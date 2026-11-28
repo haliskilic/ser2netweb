@@ -1,0 +1,367 @@
+# ser2netweb-can
+
+The developer-PC side of the CAN buses a [ser2netweb](https://github.com/haliskilic/ser2netweb)
+server shares: a USB-CAN adapter on a lab computer, used from your own computer as if it
+were plugged in there.
+
+- **`ser2netweb-can`**, a command: list the buses, watch one (candump's format or JSON),
+  send frames (cansend's syntax), capture for Wireshark (pcapng), change the bit rate,
+  lock a bus while you flash, attach a bus to a local interface.
+- **A python-can interface**, `interface="ser2netweb"`: every tool that takes its bus from
+  python-can works with the remote bus (Zephyr's `west flash --runner canopen`, canopen,
+  cantools, udsoncan, your own test scripts).
+- **Bridges** to a local CAN interface, both ways: a SocketCAN `vcan` on Linux (can-utils,
+  Wireshark, the kernel's ISO-TP and J1939, every SocketCAN program) and a Kvaser virtual
+  channel (Kvaser CanKing and the CANlib tools).
+- **A client library**, `CanClient` (asyncio) and `SyncCanClient` (threads), for your own
+  tools.
+
+**Licence: MIT** (see [LICENSE](LICENSE)). The server, ser2netweb, is AGPL-3.0 or
+commercial; this client is a separate package under the MIT licence so that it can be
+imported by any test software, open or closed, without the server's licence reaching into
+it. It contains no code of the server.
+
+It needs Python 3.9 or later and one package, `websockets`. The python-can interface and
+the Kvaser bridge need `python-can` too (the extra `python-can`).
+
+## Install
+
+From a checkout of the ser2netweb repository:
+
+```sh
+pip install "./clients/ser2netweb-can[python-can]"
+```
+
+or straight from GitHub:
+
+```sh
+pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"
+```
+
+Leave out `[python-can]` when you only need the command and the library.
+
+## The server and the token
+
+The client talks to a ser2netweb server (3.2 or later) that has a CAN bus set up: its
+REST API under `/api/v1/can` and its live stream (a WebSocket, protocol
+`ser2netweb.can.v1`). It signs in with an **API token** of the server (*Settings → API
+tokens*): a *viewer* token watches; an *operator* token may also send, lock the bus and
+flush it, and change its settings where the bus allows operators to. Sending must also be
+switched on for the bus.
+
+Each setting is taken from the first place that has it:
+
+1. the options `--url`, `--token`, `--ca-file`, `--fingerprint`
+   (python-can: `url=`, `token=`, `ca_file=`, `fingerprint=`);
+2. the environment: `SER2NETWEB_URL`, `SER2NETWEB_TOKEN`, `SER2NETWEB_CA_FILE`,
+   `SER2NETWEB_FINGERPRINT`;
+3. the config file, `~/.config/ser2netweb-can.ini` (`$XDG_CONFIG_HOME` when set; Windows:
+   `%APPDATA%\ser2netweb-can.ini`; another one with `--config FILE`):
+
+```ini
+[default]
+url = https://lab-pc:8000
+token = s2n_...
+# the bus when a command names none
+bus = lab-can
+# a self-signed certificate: its SHA-256 fingerprint
+# fingerprint = sha256:3A:7F:...
+# or the CA that signed it
+# ca_file = /etc/ssl/lab-ca.pem
+
+[rig2]
+url = https://rig2:8000
+token = s2n_...
+```
+
+`--profile rig2` (python-can: `profile="rig2"`) picks another section; its values then come
+before the environment's. Keep the file private (`chmod 600`): the command warns when
+others may read a file with a token in it.
+
+The URL is the one the browser shows for the admin UI, with the path prefix when the server
+sits behind a reverse proxy (`https://lab.example.com/ser2netweb`).
+
+### TLS
+
+With `https://` the server's certificate is checked against the system's trust store.
+A lab computer usually has a self-signed certificate; give either the CA file
+(`--ca-file`) or the certificate's **SHA-256 fingerprint** (`--fingerprint`), which is
+checked right after the TLS handshake, before the token is sent:
+
+```sh
+openssl s_client -connect lab-pc:8000 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+```
+
+With `http://` the token travels unencrypted; the command warns when the server is not on
+this computer.
+
+## Commands
+
+`BUS` is the bus's name or id; without one, `bus = ...` of the config file is used.
+
+### buses, status
+
+```console
+$ ser2netweb-can buses
+ID            NAME     STATE    LINK          BIT RATE     MODE    RX/S  LOAD  CLIENTS
+b0c4a9e1f2d3  lab-can  running  error-active  500k/2M FD   active  812   4.7%  3
+
+$ ser2netweb-can status lab-can
+lab-can (b0c4a9e1f2d3): running
+  adapter   can0 (Kvaser Leaf v3, serial 12345, usb 1-2)  caps: fd, listen-only, one-shot
+  link      error-active  TEC 0  REC 0  restarts 0  bus errors 0
+  settings  500000 bit/s, CAN FD 2000000 bit/s, takes part in the bus
+  ...
+```
+
+`--json` prints the server's answer as it is.
+
+### dump
+
+```sh
+ser2netweb-can dump lab-can                              # everything
+ser2netweb-can dump lab-can --filter 7E8:7F8 --filter 18DAF100:1FFFFF00
+ser2netweb-can dump lab-can --format json --count 100
+ser2netweb-can dump lab-can --after 0 > trace.log        # what the server still keeps, then live
+```
+
+The default output is candump's log format (`candump -L`), which `canplayer`, python-can's
+log reader and `cantools decode` read:
+
+```
+(1764420001.123456) lab-can 123#DEADBEEF R
+(1764420001.124001) lab-can 18DAF110##1000102030405060708090A0B R
+(1764420001.125310) lab-can 7DF#0201050000000000 T
+```
+
+`R` marks a frame received from the bus, `T` one the server's adapter sent (for a client
+of the server). Time stamps are the server's, taken at the adapter; `--clock local` moves
+them onto this computer's clock (by the measured offset between the two). Filters are
+candump's `ID:MASK` (hex; an identifier of 8 digits, or with a trailing `x`, is a 29-bit
+one) and are applied by the server, so only matching frames travel. Error frames are shown
+unless `--no-errors`. Frames lost on the way (a slow network, a slow reader) and frames the
+server no longer had after a reconnect are never left out silently: a `# lost N frame(s)`
+line goes to standard error (with `--format json`: an `{"event": "lost", ...}` line).
+
+### send
+
+```sh
+ser2netweb-can send lab-can 123#DEADBEEF
+ser2netweb-can send lab-can 18DAF110#0201050000000000 7DF#R8 123##1112233445566778899AABB
+ser2netweb-can send lab-can 100#01 --repeat 10 --gap 5      # 10 times, 5 ms apart on the bus
+```
+
+cansend's syntax: `123#…` an 11-bit identifier (3 hex digits), `12345678#…` a 29-bit one,
+`123#R` / `123#R4` a remote request (with its DLC), `123##F…` CAN FD where the digit `F`
+after `##` is the flags nibble (1: bit rate switch). Each frame's result is printed: `sent
+(#seq)`, or why not (`tx-disabled`, `locked`, `not-allowed`, `fd-on-classic-bus`,
+`queue-full`, `expired`, ...). The exit status is 1 when a frame was not sent.
+
+### pcap (Wireshark)
+
+```sh
+ser2netweb-can pcap lab-can | wireshark -k -i -
+ser2netweb-can pcap lab-can --filter 700:700 -o flash.pcapng
+```
+
+pcapng with link type `LINKTYPE_CAN_SOCKETCAN` (227) and nanosecond time stamps: Wireshark
+decodes CAN, CAN FD and error frames and its CANopen, J1939, ISO-TP/UDS, XCP dissectors
+apply. The packet direction tells received frames from sent ones; frames lost on the way
+are recorded (the drop count of the next packet, and the totals at the end).
+
+### set
+
+```sh
+ser2netweb-can set lab-can --bitrate 250000
+ser2netweb-can set lab-can --fd --data-bitrate 2000000
+ser2netweb-can set lab-can --listen-only        # never acknowledges, never sends
+ser2netweb-can set lab-can --normal             # takes part in the bus
+```
+
+Also `--sample-point`, `--data-sample-point`, `--one-shot` / `--no-one-shot`,
+`--restart-ms`. What is not named stays as the bus has it. Changing a shared bus needs the
+right to (an admin, or an operator where the bus allows it) and nobody else holding its
+settings lock. The answer shows what the adapter really runs.
+
+### lock, unlock
+
+```sh
+ser2netweb-can lock lab-can --minutes 30 --note "flashing the ECU"
+ser2netweb-can unlock lab-can
+```
+
+While you hold it, only your user's sessions may send (`--kind tx`) and change the bus's
+settings (`--kind config`); `all`, the default, is both. Everybody sees who holds it, until
+when, and why. A lock ends by itself at its time.
+
+### attach (a local CAN interface)
+
+**Linux, vcan:**
+
+```sh
+sudo modprobe vcan
+sudo ip link add vcan0 type vcan && sudo ip link set vcan0 mtu 72 up   # mtu 72: CAN FD
+ser2netweb-can attach lab-can --vcan vcan0
+```
+
+Now `candump vcan0`, `cansend vcan0 123#01`, Wireshark on `vcan0`, `isotpsend`, J1939
+sockets, `python-can` with `interface="socketcan"` and every other SocketCAN program work
+with the remote bus. Frames written to vcan0 are sent through your session (your user's
+rights and locks apply; refusals are counted and logged), frames of the bus are written to
+vcan0, error frames included (`candump -e vcan0`). Nothing is sent twice: the bridge never
+reads back what it wrote, and the server does not send your own frames back. When a program
+writes frames with small gaps (ISO-TP separation time, a flasher), the gaps go along, so the
+server keeps them even when the network delivered the frames in one burst (`--no-pacing`
+turns that off). The bit rate set on vcan0 means nothing: the bus's settings are changed
+with `ser2netweb-can set`. `--stats 10` prints the counters every 10 seconds; Ctrl+C ends
+the bridge.
+
+**Kvaser virtual channel (Windows; Linux with Kvaser's linuxcan), for CanKing:**
+
+1. Install the Kvaser driver with its **virtual channels** (an option of the driver's
+   set-up) and `pip install "ser2netweb-can[python-can]"`.
+2. Find the channel numbers of the virtual device:
+   `python -c "import can; print(can.detect_available_configs('kvaser'))"`
+   (for example 0 and 1: "Kvaser Virtual CAN Driver", channels 1 and 2).
+3. Attach the bus to one of them:
+   `ser2netweb-can attach lab-can --kvaser-virtual 0`
+4. In **Kvaser CanKing**, open the **other** channel of the same virtual device (1), with
+   the bit rate (and CAN FD data rate) the bus runs, and go on bus. CanKing now shows the
+   remote bus, and what it sends goes to it.
+
+The bridge refuses a channel that is not virtual (it would put the remote bus onto a real
+one). The bit rate chosen in CanKing only sets the virtual channel; the bus's own settings
+are changed with `ser2netweb-can set` (the bridge opens its channel again with the new
+values). CANlib error frames carry no detail, so CanKing shows the bus's error frames as
+plain error frames.
+
+### Exit status
+
+0 done; 1 not done (a frame not sent, a request refused, the bridge stopped); 2 wrong
+arguments or settings; 3 the server could not be used (address, token, certificate, no
+such bus).
+
+## python-can
+
+```python
+import can
+
+bus = can.Bus(interface="ser2netweb", channel="lab-can",
+              url="https://lab-pc:8000", token="s2n_...")
+bus.send(can.Message(arbitration_id=0x7DF, data=[2, 1, 0x0C], is_extended_id=False))
+print(bus.recv(1.0))
+bus.shutdown()
+```
+
+or through python-can's configuration (`~/can.conf`, `~/.canrc`; Windows: `can.ini`,
+`%APPDATA%\can.ini`), as a context:
+
+```ini
+[lab]
+interface = ser2netweb
+channel = lab-can
+url = https://lab-pc:8000
+token = s2n_...
+receive_own_messages = False
+```
+
+```python
+bus = can.Bus(config_context="lab")
+```
+
+Without `url` and `token` they come from `SER2NETWEB_URL` / `SER2NETWEB_TOKEN` or the
+`ser2netweb-can.ini` file (`profile=` picks its section). `can.detect_available_configs(
+"ser2netweb")` lists the buses of that server.
+
+How python-can's model maps onto a bus that others share:
+
+- `can_filters` are applied by the server; only matching frames travel.
+- `receive_own_messages=True` returns the echoes of this bus object's frames
+  (`is_rx=False`); frames of other clients of the server come as received frames.
+  `receive_error_frames=False` leaves error frames out.
+- `send()` does not wait for the frame to be on the bus; a refusal (the bus is locked by
+  somebody else, sending is off, ...) is logged and raised as `CanOperationError` at the
+  next `send()`. `tx_confirm=True` (or `send(msg, timeout=...)`) waits for each frame's
+  result and raises at once.
+- `send_periodic()` becomes a periodic job of the server, sent next to the adapter at exact
+  intervals whatever the network does; with a `modifier_callback` (or several messages)
+  python-can's own thread sends instead.
+- `state` is read from the bus and cannot be set (the bus is shared): `PASSIVE` when the
+  adapter only listens, `ERROR` when it is bus-off, stopped or missing, else `ACTIVE`.
+  It never means the controller is *error passive*: `bus.link_state` has its real state
+  (`error-active`, `error-warning`, `error-passive`, `bus-off`), `bus.snapshot` the whole
+  status (error counters, load, clients, locks).
+- `bitrate`, `fd`, `data_bitrate`, `timing` (`can.BitTiming` / `can.BitTimingFd`),
+  `listen_only` (or `state=can.BusState.PASSIVE`) change the bus only when given and
+  different from what it runs, and only when your user may; otherwise opening the bus fails
+  with the reason. `apply_settings=False` never changes the bus (a difference is logged).
+- `msg.timestamp` is in epoch seconds on this computer's clock: the server's stamp (taken
+  at the adapter) moved by the measured clock offset.
+- `flush_tx_buffer()` drops what waits in the server's adapter (operator).
+
+### Zephyr: `west flash --runner canopen`
+
+Zephyr's CANopen runner flashes a board over CAN through python-can and takes the bus from
+a python-can configuration context:
+
+```ini
+# ~/can.conf
+[lab]
+interface = ser2netweb
+channel = lab-can
+url = https://lab-pc:8000
+token = s2n_...
+```
+
+```sh
+west flash --runner canopen --node-id 10 --can-context lab
+```
+
+The program download is many SDO round trips: over a slow network, raise the runner's SDO
+timeout (`--sdo-timeout`). Locking the bus first (`ser2netweb-can lock lab-can --minutes 15
+--note "west flash"`) keeps other clients from sending in between. The same context works
+for Zephyr's CAN driver tests on real hardware (`west twister ... -X can:lab`).
+
+## The library
+
+```python
+import asyncio
+from ser2netweb_can import CanClient, outgoing
+
+async def main():
+    async with CanClient("https://lab-pc:8000", "lab-can", "s2n_...",
+                         filters=[(0x7E8, 0x7F8)]) as bus:
+        results = await bus.send([outgoing(0x7DF, b"\x02\x01\x0C")])
+        print(results[0].result)                       # "sent", or why not
+        async for item in bus.stream():                # frames and events
+            print(item)
+
+asyncio.run(main())
+```
+
+`SyncCanClient` is the same for code without asyncio (every method may be called from any
+thread): `recv(timeout)`, `send(frames)`, `submit(frames, callback)`,
+`subscribe(filters=..., errors=..., own=...)`, `periodic_add(frame, period, count)`,
+`lock(minutes, note)`, `unlock()`, `settings(bitrate=..., ...)`, `flush()`,
+`busrestart()`, `sync_clock()`; `snapshot`, `clock`, `stats`.
+
+Frames (`Frame`) carry the server's sequence number, its time stamp (ns since the epoch,
+server clock), the adapter's own time stamp when it has one, the identifier with the
+`linux/can.h` flag bits, the flags (CAN FD, bit rate switch, ESI, sent by the server's
+adapter) and, for the echo of a transmission, the session that sent it. Events (`Event`)
+say what else happened: `lost` (frames dropped by the server or by this client because
+nobody read them), `gap` (frames the server no longer had after a reconnect),
+`disconnected` / `reconnected`, `state`, `settings`, `lock`, `closed`.
+
+The client connects again by itself after a broken connection and asks for the frames
+after the last one it got; periodic jobs are added again. It measures the server's clock
+(the median of several round trips) when it connects and every minute.
+
+## Limits
+
+- Error frames and classic frames with a raw DLC above 8 cannot be sent (the adapters do
+  not generate them).
+- The vcan bridge needs Linux, root for creating vcan0 once, and `mtu 72` for CAN FD.
+- The Kvaser bridge has been tested with python-can's virtual interface standing in for
+  CANlib; the assumptions about CANlib it relies on are listed at the top of
+  `ser2netweb_can/bridge_kvaser.py`.

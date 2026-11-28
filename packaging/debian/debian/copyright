@@ -73,6 +73,13 @@ Files: tools/licenses/pyserial.txt
 Copyright: 2001-2020 Chris Liechti <cliechti@gmx.net>
 License: BSD-3-clause
 
+Files: clients/ser2netweb-can/*
+Copyright: 2026 Halis KILIÇ <mail@haliskilic.com.tr>
+License: Expat
+Comment: ser2netweb-can, the client of the CAN buses (its own Python distribution,
+ not part of this package), is MIT licensed so that test software under any
+ licence can import it.
+
 Files: debian/*
 Copyright: 2026 Halis KILIÇ <mail@haliskilic.com.tr>
 License: AGPL-3.0-only

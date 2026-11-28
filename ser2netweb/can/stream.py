@@ -18,6 +18,9 @@ Client to server:
   CONTROL 0x11: UTF-8 JSON {"op": ..., ...}; answered by EVENT {"event": "reply", "op": ...,
                 "ok": true|false, "error": ..., ...}
   PING    0x12: u64 the client's time (ns)
+
+data[length] is always `length` bytes: a remote request (CAN_RTR_FLAG) carries its DLC in
+length and no payload, so it is sent as that many zero bytes (the encoders pad).
 """
 from __future__ import annotations
 
@@ -76,7 +79,7 @@ def encode_frames(frames: Iterable[Any]) -> list[bytes]:
     for f in frames:
         parts.append(_FRAME.pack(f.seq, f.ts, f.hw, f.can_id, f.flags, f.length,
                                  max(-32768, min(32767, f.origin))))
-        parts.append(bytes(f.data[:f.length]))
+        parts.append(_payload(f.data, f.length))
         count += 1
         if count == MAX_BATCH:
             out.append(_COUNT.pack(FRAMES, count) + b"".join(parts))
@@ -102,7 +105,7 @@ def encode_send(requests: Iterable[WireRequest]) -> bytes:
     parts = [_COUNT.pack(SEND, len(reqs))]
     for r in reqs:
         parts.append(_REQUEST.pack(r.ref, r.can_id, r.flags, r.length, r.gap_us, r.max_age_ms))
-        parts.append(bytes(r.data[:r.length]))
+        parts.append(_payload(r.data, r.length))
     return b"".join(parts)
 
 
@@ -112,6 +115,12 @@ def encode_control(op: str, **data: Any) -> bytes:
 
 def encode_ping(client_time: int) -> bytes:
     return _PING.pack(PING, client_time)
+
+
+def _payload(data: bytes, length: int) -> bytes:
+    """Exactly `length` bytes: the data, cut or padded with zeros (a remote request has
+    a length but no data)."""
+    return bytes(data[:length]).ljust(length, b"\0")
 
 
 # ---------------------------------------------------------------- decoding
