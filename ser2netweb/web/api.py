@@ -48,12 +48,16 @@ def _caller(request: Request) -> str:
     return token.audit_label if token is not None else "api-token"
 
 
+def _token_role(request: Request, state: AppState) -> str:
+    """The role of the calling token (a named token's, else api_token_role)."""
+    token = getattr(request.state, "api_token", None)
+    return token.role if token is not None else state.config.api_token_role
+
+
 def _operator_token(request: Request, state: AppState) -> bool:
     """Is the calling token an operator's or an admin's? (GuardMiddleware refuses a viewer
     token's POST, PUT, PATCH and DELETE itself; a GET that only they may make asks here.)"""
-    token = getattr(request.state, "api_token", None)
-    role = token.role if token is not None else state.config.api_token_role
-    return ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]
+    return ROLE_RANK.get(_token_role(request, state), 0) >= ROLE_RANK["operator"]
 
 
 _NOT_FOUND = {"error": "not_found"}
@@ -491,8 +495,12 @@ def build_api_routes(state: AppState) -> list[Route]:
             plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "")
         except ConfigError as e:
             return JSONResponse({"error": "invalid_import", "detail": str(e)}, status_code=400)
+        if _token_role(request, state) != "admin":  # (as creating a CAN bus)
+            importer.without_can_buses(plan)
         answer = {"mode": mode, "dry_run": _BOOLEANS[dry], "source": plan.source,
                   "count": len(plan.mappings), "warnings": plan.warnings}
+        if plan.can_buses is not None:
+            answer["can_buses"] = len(plan.can_buses)
         if plan.pools:  # a classic ser2net file's rotators (added unless the name exists)
             answer["pools"] = [dataclasses.asdict(p) for p in plan.pools]
         if _BOOLEANS[dry]:
@@ -955,6 +963,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "dry_run": {"type": "boolean"},
             "source": {"type": "string", "description": "what the body was"},
             "count": {"type": "integer", "description": "mappings in the body"},
+            "can_buses": {"type": "integer", "description": "CAN buses in the body (only "
+                          "when it has can_buses; an admin token's import only)"},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "pools": {"type": "array", "items": {"$ref": "#/components/schemas/PortPool"},
                       "description": "the port pools a classic ser2net file's rotators "
@@ -963,7 +973,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "rows": {"type": "array", "items": {"type": "object", "properties": {
                 "name": {"type": "string"}, "kind": {"type": "string"},
                 "action": {"type": "string", "enum": ["add", "update", "same", "remove"]},
-                "target": {"type": "string", "description": "the mapping it updates"}}}},
+                "target": {"type": "string", "description": "the mapping it updates"},
+                "can": {"type": "boolean", "description": "the row is a CAN bus's"}}}},
             "summary": {"type": "object", "additionalProperties": {"type": "integer"}},
             "valid": {"type": "boolean", "description": "the result can be saved"},
             "problem": {"type": "string", "nullable": True,
@@ -1111,7 +1122,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                             "or a classic ser2net.yaml / ser2net.conf. One save and one "
                             "backup; refused as a whole (400, nothing changed) when the "
                             "result is not valid. In merge mode, a mapping updated keeps the "
-                            "settings the body doesn't have.",
+                            "settings the body doesn't have. The body's can_buses (an export "
+                            "or a config.json that has CAN buses) are imported with an admin "
+                            "token only, else left out with a warning; a body without them "
+                            "leaves the CAN buses as they are.",
                 body={"required": True, "content": {
                     "application/json": {"schema": {"type": "object"}},
                     "text/plain": {"schema": {"type": "string"}}}},

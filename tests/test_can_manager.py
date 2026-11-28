@@ -8,7 +8,8 @@ stand-in for the hub (the hub itself has tests of its own):
   * the engine starts the CAN buses after the mappings and stops them before them, within
     their budget (side by side, STOP_TIMEOUT_S in all); a slow hub is logged and left;
   * with no CAN bus nothing runs or is written: no thread, no file, no log line;
-  * a reload of config.json and a backup restore reach the hubs;
+  * a reload of config.json, a backup restore and an import reach the hubs; an operator's
+    import leaves CAN buses out; the export has them;
   * the pruning of the mappings' logs and traces leaves the CAN folders alone, the CAN
     logs are trimmed like the mappings', and the start-up removes the files of buses that
     are gone;
@@ -366,7 +367,7 @@ def _app_config() -> dict:
             "can_buses": [bus("a", "lab")]}
 
 
-def test_restore():
+def test_restore_import_export():
     StubHub.made, StubHub.stop_s = [], 0.0
     with App(_app_config()) as a:
         st = a.state
@@ -390,7 +391,54 @@ def test_restore():
                                   fields={"name": name, "_csrf": CSRF}, headers=h)
         assert status in (200, 303), (status, body[:300])
         assert st.config.get_can_bus("a") is not None and st.can.hub("a") not in (None, first)
-    print("a backup restore reaches the hubs  OK")
+        # the export has the CAN buses
+        status, _h, body = a.call("GET", "/settings/config/export", headers=h)
+        doc = json.loads(body)
+        assert status == 200 and [b["id"] for b in doc["can_buses"]] == ["a"], body[:300]
+        # an import: an operator's token leaves them out, an admin's imports them
+        doc["can_buses"][0]["bus"]["bitrate"] = 250000
+        doc["can_buses"][0]["tx"]["enabled"] = True
+        doc["can_buses"].append(bus("n", "new-bus"))
+
+        def api(token, query, body_doc):
+            status, _h, text = a.call("POST", f"/api/v1/import?{query}", json_body=body_doc,
+                                      headers={"Authorization": f"Bearer {token}"})
+            return status, json.loads(text)
+
+        status, ans = api(OP_TOKEN, "mode=merge", doc)
+        assert status == 200 and ans["applied"] and "can_buses" not in ans, ans
+        assert any("CAN buses are left out" in w for w in ans["warnings"]), ans["warnings"]
+        assert [b.id for b in st.config.can_buses] == ["a"]
+        assert st.config.can_buses[0].bus.bitrate == 500000
+        status, ans = api(ADMIN_TOKEN, "mode=merge&dry_run=true", doc)
+        assert status == 200 and ans["valid"] and ans["can_buses"] == 2, ans
+        rows = [r for r in ans["rows"] if r.get("can")]
+        assert [(r["name"], r["action"]) for r in rows] == [("lab", "update"), ("new-bus", "add")]
+        changes = {c["what"]: c for c in rows[0]["changes"]}
+        assert changes["Bit rate"]["after"] == "250000 bit/s" and changes["Transmission"]["security"]
+        hub = st.can.hub("a")
+        status, ans = api(ADMIN_TOKEN, "mode=merge", doc)
+        assert status == 200 and ans["applied"], ans
+        assert [b.id for b in st.config.can_buses] == ["a", "n"]
+        assert st.can.hub("a") is not hub and st.can.hub("n") is not None
+        assert st.config.can_buses[0].bus.bitrate == 250000
+        # a file without can_buses leaves them as they are, even in replace mode
+        status, ans = api(ADMIN_TOKEN, "mode=replace", {"mappings": []})
+        assert status == 200 and ans["applied"] and len(st.config.can_buses) == 2, ans
+        # a bus that clashes is refused, nothing changes
+        clash = dict(doc, can_buses=[bus("x", "x", services={"slcan": {
+            "enabled": True, "bind_ip": "0.0.0.0", "port": st.config.admin_ui.port}})])
+        status, ans = api(ADMIN_TOKEN, "mode=merge", clash)
+        assert status == 400 and "admin UI's port" in ans["detail"], ans
+        assert len(st.config.can_buses) == 2
+        # replace with the file's buses
+        status, ans = api(ADMIN_TOKEN, "mode=replace", dict(doc, can_buses=[bus("z", "only")]))
+        assert status == 200 and [b.id for b in st.config.can_buses] == ["z"], ans
+        assert st.can.hub("a") is None and st.can.hub("n") is None and st.can.hub("z")
+        rows = [(r["name"], r["action"]) for r in ans["rows"] if r.get("can")]
+        assert rows == [("only", "add"), ("lab", "remove"), ("new-bus", "remove")], rows
+    print("a backup restore and an import reach the hubs; an operator's import leaves CAN "
+          "buses out; the export has them  OK")
 
 
 def _touch(path: str, text: str = "x\n", age_days: float = 0) -> None:
@@ -546,7 +594,7 @@ def main():
     test_start_stop_order()
     test_stop_budget()
     test_reload_reaches_the_manager()
-    test_restore()
+    test_restore_import_export()
     test_pruning()
     test_adapters()
     test_audit_and_watch()

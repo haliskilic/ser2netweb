@@ -9,6 +9,11 @@ one of two modes:
   * replace — the file's mappings replace all current ones (the pre-v2.8 behaviour).
 Either way the previous config.json is kept in data/backups/ by ConfigStore.save.
 
+The CAN buses of a file (an export or a config.json that has can_buses) are imported the
+same way, by an admin only: a merge updates the bus with the same id, else the same name,
+and adds the others; a replace makes the file's buses all there are. A file without
+can_buses leaves the CAN buses as they are in either mode.
+
 A mapping from a ser2netweb export or config.json replaces the one it updates. One from a
 classic ser2net file says only part of what a mapping has here, so a merge takes only
 that part from it and keeps the rest (_overlay): TLS, the bind IP or the allowed clients
@@ -28,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import i18n
+from .can.config import CAN_BUSES_MAX, SERVICE_PORTS, CanBusConfig
 from .config import (
     AppConfig, ConfigError, MappingConfig, ModbusPoint, PortPool, _new_id, check_mqtt_clashes, host_port,
     normalize_cidr,
@@ -62,6 +68,9 @@ class ImportPlan:
     # the port pools a classic ser2net file's rotators become (its mappings name them);
     # an import adds those whose name no pool has yet (merged_pools)
     pools: list[PortPool] = field(default_factory=list)
+    # the CAN buses of the file (apply_can_import); None: it has none (can_buses absent),
+    # so the CAN buses stay as they are
+    can_buses: Optional[list[CanBusConfig]] = None
 
     def split_warnings(self) -> tuple[list[str], list[list[str]]]:
         """The warnings about the file as a whole, and those about each mapping (by its
@@ -175,12 +184,60 @@ def parse_mappings_file(raw: bytes, filename: str = "") -> ImportPlan:
                               "their current values; otherwise they take the defaults.").format(
                 i, m.name, ", ".join(names[:8]) + (" …" if len(names) > 8 else "")))
         mappings.append(m)
+    buses = _can_buses(doc, warnings)
     whole_config = "users" in doc or "admin_ui" in doc
     source = _("ser2netweb config.json") if whole_config else _("ser2netweb export")
-    if whole_config:
+    if whole_config and buses:
+        warnings.append(_("Only the mappings and the CAN buses are imported from a "
+                          "config.json; users, passwords and settings stay as they are."))
+    elif whole_config:
         warnings.append(_("Only the mappings are imported from a config.json; users, "
                           "passwords and settings stay as they are."))
-    return ImportPlan(source=source, mappings=mappings, warnings=warnings, absent=absent)
+    return ImportPlan(source=source, mappings=mappings, warnings=warnings, absent=absent,
+                      can_buses=buses)
+
+
+def _can_buses(doc: dict, warnings: list[str]) -> Optional[list[CanBusConfig]]:
+    """The CAN buses of an export or a config.json, each checked as an edit is
+    (CanBusConfig.validate_input); None when it has no can_buses. Raises ConfigError."""
+    if "can_buses" not in doc:
+        return None
+    raw = doc["can_buses"]
+    if not isinstance(raw, list):
+        raise ConfigError(_("{0} must be a JSON list, not {1}.").format(
+            "can_buses", _shown(repr(raw))))
+    if len(raw) > CAN_BUSES_MAX:
+        raise ConfigError(_("The file has {0} CAN buses; at most {1} can be set up.").format(
+            len(raw), CAN_BUSES_MAX))
+    buses = []
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            raise ConfigError(_("CAN bus #{0} is not an object.").format(i))
+        try:
+            bus = CanBusConfig.from_dict(item)
+            bus.validate_input()
+        except (TypeError, ValueError) as e:  # ConfigError is a ValueError
+            raise ConfigError(_("CAN bus #{0} ({1}): {2}").format(
+                i, _shown(str(item.get("name", "?"))), e)) from None
+        warnings.extend(_("CAN bus #{0} ({1}): {2}").format(i, bus.label(), w)
+                        for w in bus.input_warnings())
+        buses.append(bus)
+    return buses
+
+
+def without_can_buses(plan: ImportPlan) -> None:
+    """Leave the file's CAN buses out of the import (only an admin imports them), with a
+    warning that says so; nothing when it has none."""
+    if not plan.can_buses:
+        plan.can_buses = None
+        return
+    plan.can_buses = None
+    plan.warnings.append(_("The file's CAN buses are left out: only an admin can import "
+                           "CAN buses."))
+    if plan.log_source:
+        with i18n.english():
+            plan.log_warnings.append(_("The file's CAN buses are left out: only an admin can "
+                                       "import CAN buses."))
 
 
 _FULL_MAPPING = MappingConfig().to_dict()
@@ -410,6 +467,114 @@ def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
     return result, touched
 
 
+def _match_bus(existing: list[CanBusConfig], bus: CanBusConfig) -> Optional[CanBusConfig]:
+    return (next((e for e in existing if e.id == bus.id), None)
+            or next((e for e in existing if e.name == bus.name), None))
+
+
+def apply_can_import(current: list[CanBusConfig], incoming: Optional[list[CanBusConfig]],
+                     mode: str) -> tuple[list[CanBusConfig], list[CanBusConfig]]:
+    """(the CAN buses after an import, the ones it added or changed). Pure: the inputs are
+    not modified. `incoming` None (the file has no can_buses): the buses as they are. A
+    merge replaces the bus with the same id, else the same name (it keeps its id), and adds
+    the others; a replace makes `incoming` all there are."""
+    if mode not in MODES:
+        raise ConfigError(_("Import mode must be one of {0}.").format(", ".join(MODES)))
+    if incoming is None:
+        return list(current), []
+    if mode == "replace":
+        before = {b.id: b.to_dict() for b in current}
+        out: list[CanBusConfig] = []
+        for bus in incoming:
+            bus = copy.deepcopy(bus)
+            if any(b.id == bus.id for b in out):
+                bus.id = _new_id()
+            out.append(bus)
+        return out, [b for b in out if before.get(b.id) != b.to_dict()]
+    result = [copy.deepcopy(b) for b in current]
+    touched = []
+    for bus in incoming:
+        bus = copy.deepcopy(bus)
+        target = _match_bus(result, bus)
+        if target is not None:
+            bus.id = target.id
+            if bus.to_dict() == target.to_dict():
+                continue
+            result[result.index(target)] = bus
+        else:
+            if any(e.id == bus.id for e in result):
+                bus.id = _new_id()
+            result.append(bus)
+        touched.append(bus)
+    return result, touched
+
+
+def _can_fields(bus: CanBusConfig) -> list[tuple[str, str]]:
+    """What the preview compares of a CAN bus: (label, value as shown)."""
+    b, on, off = bus.bus, _("on"), _("off")
+    rate = f"{b.bitrate} bit/s" + (f" · CAN FD {b.data_bitrate} bit/s" if b.fd else "")
+    services = [name for name in SERVICE_PORTS if getattr(bus.services, name).enabled is True]
+    return [
+        (_("State"), _("enabled") if bus.enabled else _("disabled")),
+        (_("Adapter"), f"{bus.adapter.backend} {bus.adapter.channel}".strip()),
+        (_("Bit rate"), rate),
+        (_("Mode"), _("Listen only") if b.listen_only else _("Take part in the bus")),
+        (_("Transmission"), on if bus.tx.enabled is True else off),
+        (_("Network services"), ", ".join(services) or off),
+    ]
+
+
+def _can_looser(old: CanBusConfig, new: CanBusConfig) -> set[str]:
+    """The fields (labels of _can_fields) in which `new` does more than `old`: started,
+    taking part in the bus, transmitting, another network service."""
+    out = set()
+    if new.enabled and not old.enabled:
+        out.add(_("State"))
+    if old.bus.listen_only and not new.bus.listen_only:
+        out.add(_("Mode"))
+    if new.tx.enabled is True and old.tx.enabled is not True:
+        out.add(_("Transmission"))
+    if any(getattr(new.services, n).enabled is True and getattr(old.services, n).enabled
+           is not True for n in SERVICE_PORTS):
+        out.add(_("Network services"))
+    return out
+
+
+def _can_kind(bus: CanBusConfig) -> str:
+    adapter = bus.adapter.channel or bus.adapter.backend
+    return f"{_('CAN bus')} · {adapter} · {bus.bus.bitrate} bit/s"
+
+
+def can_rows(current: list[CanBusConfig], incoming: Optional[list[CanBusConfig]],
+             mode: str) -> list[dict]:
+    """Preview rows for the CAN buses of an import, shaped as plan_rows' (`after` None,
+    `can` True): none when the file has none."""
+    if incoming is None:
+        return []
+    rows = []
+    for bus in incoming:
+        target = _match_bus(current, bus) if mode == "merge" else None
+        changes: list[dict] = []
+        if target is None:
+            action = "add"
+        else:
+            result = copy.deepcopy(bus)
+            result.id = target.id
+            action = "same" if result.to_dict() == target.to_dict() else "update"
+            looser = _can_looser(target, bus)
+            changes = [{"what": what, "before": b, "after": a, "kept": False,
+                        "security": what in looser}
+                       for (what, b), (_l, a) in zip(_can_fields(target), _can_fields(bus),
+                                                     strict=True) if b != a]
+        rows.append({"name": bus.name, "kind": _can_kind(bus), "action": action,
+                     "target": target.name if target is not None else "", "changes": changes,
+                     "after": None, "notes": [], "can": True})
+    if mode == "replace":
+        rows += [{"name": e.name, "kind": _can_kind(e), "action": "remove", "target": "",
+                  "changes": [], "after": None, "notes": [], "can": True} for e in current]
+    return rows
+
+
 def mqtt_clash(mappings: list[MappingConfig], touched: list[MappingConfig]) -> Optional[str]:
     """Why an import that leaves ``mappings`` (adding or changing ``touched``) can't be
     applied over MQTT (see config.check_mqtt_clashes): a mapping it brings shares its MQTT
@@ -486,6 +651,8 @@ def audit_detail(plan: ImportPlan, most: int = 500) -> str:
     source, warnings = ((plan.log_source, plan.log_warnings) if plan.log_source else
                         (plan.source, plan.warnings))
     text = f"{len(plan.mappings)} mappings ({source})"
+    if plan.can_buses:
+        text = f"{len(plan.mappings)} mappings, {len(plan.can_buses)} CAN buses ({source})"
     if warnings:
         text += f"; {len(warnings)} warnings: " + "; ".join(warnings)
     return text if len(text) <= most else text[:most - 1] + "…"

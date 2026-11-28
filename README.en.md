@@ -1324,9 +1324,11 @@ updates a mapping with the same id, else the same name, and adds the others (a m
 updates keeps the settings the body doesn't have);
 `?mode=replace` makes the body's mappings the only ones. It is one save — one backup, all
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
-(HTTP 400) and nothing changes. `?dry_run=true` answers what it would do (each mapping
-added, updated, unchanged or removed, and why it would be refused) without changing
-anything:
+(HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
+are imported the same way with an admin token only (another token's import leaves them out,
+with a warning); a body without them leaves the CAN buses as they are. `?dry_run=true`
+answers what it would do (each mapping added, updated, unchanged or removed, and why it
+would be refused) without changing anything:
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   --data-binary @ser2netweb-mappings.json "http://HOST:8080/api/v1/import?mode=merge&dry_run=true"
@@ -2151,8 +2153,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   for sign-in and access, then brings back the mappings and settings; the user accounts
   and passwords, the REST API tokens and the cluster key stay as they are unless you tick
   the box to restore them too (that also signs everyone else out). *Only its mappings*
-  goes through the import preview. A restore is applied like a reload of `config.json`
-  (see below): mappings it leaves as they are keep running with their clients, its admin
+  (and its CAN buses) goes through the import preview. A restore is applied like a reload of
+  `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address
   at the next start. A restore can be undone too; a downloaded backup leaves out the
   session key. The list names each backup's accounts; an admin can delete

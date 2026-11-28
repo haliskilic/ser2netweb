@@ -1776,5 +1776,17 @@
   "Mapping '{0}' and the {1} service of CAN bus '{2}' both use {3} port {4} on overlapping addresses ({5} / {6}).": "'{0}' eşlemesi ve '{2}' CAN hattının {1} servisi çakışan adreslerde aynı {3} portunu kullanıyor: {4} ({5} / {6}).",
   "CAN bus '{0}': TCP port {1} of its {2} service is the port of the port pool {3}. Pick another port.": "'{0}' CAN hattı: {2} servisinin TCP {1} portu, {3} port havuzunun portu. Başka bir port seç.",
   "CAN bus '{0}': TCP port {1} of its {2} service is the admin UI's port. Pick another port.": "'{0}' CAN hattı: {2} servisinin TCP {1} portu yönetim arayüzünün portu. Başka bir port seç.",
-  "CAN bus '{0}': UDP port {1} of its {2} service is the LAN cluster's discovery port. Pick another port (or another discovery port under Settings → LAN cluster).": "'{0}' CAN hattı: {2} servisinin UDP {1} portu LAN cluster'ın keşif portu. Başka bir port seç (ya da Ayarlar → LAN cluster altında başka bir keşif portu)."
+  "CAN bus '{0}': UDP port {1} of its {2} service is the LAN cluster's discovery port. Pick another port (or another discovery port under Settings → LAN cluster).": "'{0}' CAN hattı: {2} servisinin UDP {1} portu LAN cluster'ın keşif portu. Başka bir port seç (ya da Ayarlar → LAN cluster altında başka bir keşif portu).",
+  "Only the mappings and the CAN buses are imported from a config.json; users, passwords and settings stay as they are.": "Bir config.json'dan yalnızca eşlemeler ve CAN hatları alınır; kullanıcılar, parolalar ve ayarlar olduğu gibi kalır.",
+  "The file has {0} CAN buses; at most {1} can be set up.": "Dosyada {0} CAN hattı var; en fazla {1} CAN hattı kurulabilir.",
+  "CAN bus #{0} is not an object.": "CAN hattı #{0} bir nesne değil.",
+  "CAN bus #{0} ({1}): {2}": "CAN hattı #{0} ({1}): {2}",
+  "The file's CAN buses are left out: only an admin can import CAN buses.": "Dosyadaki CAN hatları alınmadı: CAN hatlarını yalnızca bir yönetici içe aktarabilir.",
+  "Adapter": "Adaptör",
+  "Bit rate": "Bit hızı",
+  "Listen only": "Sadece dinle",
+  "Take part in the bus": "Hatta katıl",
+  "Transmission": "Gönderme",
+  "Network services": "Ağ servisleri",
+  "CAN bus": "CAN hattı"
 }

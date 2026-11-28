@@ -42,7 +42,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from . import ops
-from .common import Ctx, client_ip, csrf_failed, read_form
+from .common import Ctx, client_ip, csrf_failed, has_role, read_form
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
 )
@@ -1366,12 +1366,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # possibly an anonymous one, must not read them).
         if deny := require_role(request, "operator"):
             return deny
-        mappings = state.config.mappings
-        # non-ASCII text as it is (mapping and point names, topics), like config.json
-        data = {"version": 1, "mappings": [m.to_dict() for m in mappings]}
+        mappings, buses = state.config.mappings, state.config.can_buses
+        # non-ASCII text as it is (mapping and point names, topics), like config.json; the
+        # CAN buses only when there are any (an import of an older version wants mappings)
+        data = {"version": 1, "mappings": [m.to_dict() for m in mappings],
+                **({"can_buses": [b.to_dict() for b in buses]} if buses else {})}
         secrets_in = sum(1 for m in mappings if m.mqtt.password or m.mqtt.client_key_password
                          or m.network.tls_key_password)
         ctx.audit(request, "config_export", f"{len(mappings)} mappings"
+                  + (f", {len(buses)} CAN buses" if buses else "")
                   + (f", {secrets_in} with a stored password (MQTT, MQTT or TLS key)"
                      if secrets_in else ""))
         return Response(
@@ -1423,6 +1426,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if legacy:   # answered as before
                 return await settings_get(request, section="import", error=error)
             return await _failed(request, "import", error)
+        if not has_role(current_user(request), "admin"):  # (as creating a CAN bus)
+            importer.without_can_buses(plan)
         mode = form.get("mode", "merge")
         if not legacy:
             if mode not in importer.MODES:
