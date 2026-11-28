@@ -227,6 +227,7 @@ PORTABLE = [
     "test_pin_workflows.py",    # a pin bump fails one job; Dependabot branches get wheels
     "test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
+    "test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
