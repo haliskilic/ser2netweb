@@ -10,7 +10,7 @@ Windows needs nothing: Python reads the Windows certificate store.
 
 Both executables are single files that unpack themselves at every start into a new
 _MEIxxxxxx directory under $TMPDIR (/tmp) or %TEMP% and run from it for as long as
-they run: the page templates, static files, translations, ldap3 and native libraries
+they run: the page templates, static files, translations, ldap3, python-can and native libraries
 are read from there long after the start. Temp cleaners delete files nobody touched
 for some days (systemd-tmpfiles: 10 days in /tmp; tmpreaper, Windows Disk Cleanup: a
 week), which would break the web UI of an instance that runs longer. keep_unpacked()

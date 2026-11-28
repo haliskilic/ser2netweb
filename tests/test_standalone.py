@@ -18,8 +18,9 @@ CI 'standalone' jobs build the executables and set it):
      SER2NETWEB_MAX_GLIBC (default 2.28); Windows: VC++ runtime and Python inside;
   2. run with an EMPTY PATH (no python, no openssl, nothing to borrow) and no
      PYTHON* variables: --version; it boots and serves the UI; a raw TCP mapping
-     accepts a client; MQTT, LDAP and OIDC libraries are inside and import (no "not
-     installed", no "failed to import");
+     accepts a client; MQTT, LDAP and OIDC libraries and the CAN buses' python-can and
+     cantools are inside and import (no "not installed", no "failed to import"; ldap3 and
+     python-can as replaceable source files, LGPL);
      Settings → Generate self-signed certificate works (no openssl program); OIDC
      sign-in over certificate-checked HTTPS works (bundled OpenSSL + CA certificates):
      discovery, then the callback with the token exchange and the RS256 id_token
@@ -149,12 +150,14 @@ def posix_path(path):
     return os.path.normpath(path).replace(os.sep, "/")
 
 
-def spec_datas(exe=None):
+def spec_datas(exe=None, analysis_kw=None, collected=None):
     """The data entries ser2netweb.spec hands PyInstaller, without PyInstaller: the spec
     runs with stand-ins for collect_all() and the build steps (``exe``: a dict that gets
-    the executable's EXE() keywords)."""
+    the executable's EXE() keywords; ``analysis_kw``: Analysis()'s; ``collected``: a list
+    that gets the packages it collects)."""
     hooks = types.ModuleType("PyInstaller.utils.hooks")
-    hooks.collect_all = lambda package: ([], [], [])
+    hooks.collect_all = lambda package: (collected.append(package) if collected is not None
+                                         else None, ([], [], []))[1]
     fakes = {"PyInstaller": types.ModuleType("PyInstaller"),
              "PyInstaller.utils": types.ModuleType("PyInstaller.utils"),
              "PyInstaller.utils.hooks": hooks}
@@ -162,6 +165,8 @@ def spec_datas(exe=None):
 
     def analysis(scripts, **kw):
         seen.update(kw)
+        if analysis_kw is not None:
+            analysis_kw.update(kw)
         return types.SimpleNamespace(scripts=scripts, pure=[], binaries=list(kw["binaries"]),
                                      datas=list(kw["datas"]))
 
@@ -224,6 +229,26 @@ def test_spec_bundles_app_data():
                          "the executables:\n  " + "\n  ".join(missing))
     print(f"ser2netweb.spec bundles all {len(needed)} data files under ser2netweb/ "
           "(templates, static assets, translations)  OK")
+
+
+def test_spec_optional_packages():
+    """Every optional package (requirements-optional.txt) is collected by its import name, and
+    the LGPL ones are kept as source files (SER2NETWEB_LIB_OVERRIDE can replace them)."""
+    kw, collected = {}, []
+    spec_datas(analysis_kw=kw, collected=collected)
+    imports = {"paho-mqtt": "paho", "ldap3": "ldap3", "pyasn1": "pyasn1", "authlib": "authlib",
+               "cryptography": "cryptography", "python-can": "can", "wrapt": "wrapt",
+               "packaging": "packaging", "cantools": "cantools", "bitstruct": "bitstruct",
+               "textparser": "textparser", "crccheck": "crccheck",
+               "argparse-addons": "argparse_addons"}
+    with open(os.path.join(ROOT, "requirements-optional.txt"), encoding="utf-8") as fh:
+        pinned = [ln.split("==")[0].strip() for ln in fh if "==" in ln.split("#")[0]]
+    left = {"joserfc", "cffi", "pycparser"}  # (found through authlib / cryptography)
+    for dist in pinned:
+        assert dist in left or imports[dist] in collected, f"ser2netweb.spec misses {dist}"
+    assert kw["module_collection_mode"] == {"ldap3": "py", "can": "py"}, kw
+    print(f"ser2netweb.spec: the {len(pinned)} optional packages collected; ldap3 and "
+          "python-can as source files (LGPL)  OK")
 
 
 def test_spec_names_the_executable():
@@ -835,7 +860,7 @@ def test_binary():
         licenses = run.output(["--licenses"])
         for needle in ("AGPL-3.0-only", "CPython", "OpenSSL", "ldap3 2.", "LGPL", "paho-mqtt",
                        "cryptography", "pyinstaller", "starlette", "pyserial",
-                       "htmx.org 2.", "@xterm/xterm 6."):
+                       "python-can 4.", "cantools ", "htmx.org 2.", "@xterm/xterm 6."):
             assert needle in licenses, f"--licenses does not cover {needle!r}"
         # python-build-standalone's native libraries (the python.org build folded these
         # into its own LICENSE.txt; PBS — now used on Windows too — keeps them apart)
@@ -858,19 +883,24 @@ def test_binary():
                   + (f"; without an SPDX license: {unnamed}" if unnamed else ", all with SPDX licenses")
                   + "  OK")
 
-        if not IMAGE:  # LGPL: the bundled ldap3 can be replaced without rebuilding
+        if not IMAGE:  # LGPL: the bundled ldap3 and python-can can be replaced without rebuilding
             override = os.path.join(work, "override")
-            os.makedirs(os.path.join(override, "ldap3"))
-            with open(os.path.join(override, "ldap3", "__init__.py"), "w") as fh:
-                fh.write('__version__ = "0.0-override-test"\n')
+            for package in ("ldap3", "can"):
+                os.makedirs(os.path.join(override, package))
+                with open(os.path.join(override, package, "__init__.py"), "w") as fh:
+                    fh.write('__version__ = "0.0-override-test"\n')
             about = run.output(["--about"])
             assert re.search(r"ldap3\s+2\.\d", about), f"bundled ldap3 not found:\n{about}"
             assert re.search(r"pyasn1\s+0\.\d", about), f"bundled pyasn1 not found:\n{about}"
+            assert re.search(r"python-can\s+4\.\d", about), f"no bundled python-can:\n{about}"
+            assert re.search(r"cantools\s+\d+\.\d", about), f"no bundled cantools:\n{about}"
             assert "not installed" not in about and "failed to import" not in about, about
             about = run.output(["--about"], {"SER2NETWEB_LIB_OVERRIDE": override})
-            assert re.search(r"ldap3\s+0\.0-override-test", about), \
-                f"SER2NETWEB_LIB_OVERRIDE did not replace ldap3:\n{about}"
-            print(f"{where}: SER2NETWEB_LIB_OVERRIDE loads a replacement ldap3 (LGPL)  OK")
+            for name in ("ldap3", "python-can"):
+                assert re.search(rf"{name}\s+0\.0-override-test", about), \
+                    f"SER2NETWEB_LIB_OVERRIDE did not replace {name}:\n{about}"
+            print(f"{where}: SER2NETWEB_LIB_OVERRIDE loads a replacement ldap3 and python-can "
+                  "(LGPL)  OK")
         if WINDOWS and not IMAGE:
             check_package_managers(run, work)
 
@@ -983,8 +1013,9 @@ def test_binary():
         if not IMAGE:
             import psutil
             bundle = extraction_dir(run.tmp)
-            assert os.path.isfile(os.path.join(bundle, "ldap3", "__init__.py")), \
-                "ldap3 must be bundled as replaceable source files, not inside the archive"
+            for package in ("ldap3", "can"):
+                assert os.path.isfile(os.path.join(bundle, package, "__init__.py")), \
+                    f"{package} must be bundled as replaceable source files, not in the archive"
             problems, summary = (bundle_problems_windows if WINDOWS else bundle_problems_linux)(bundle)
             assert not problems, "bundle needs things from outside:\n  " + "\n  ".join(problems)
             print(f"bundle: {summary}; everything they need is bundled or part of the OS  OK")
@@ -1087,6 +1118,7 @@ def check_custom_baud(pty, port, data, where):
 def main():
     test_ca_bundle_choice()
     test_spec_bundles_app_data()
+    test_spec_optional_packages()
     test_spec_names_the_executable()
     test_unpacked_dir_kept()
     test_binary()

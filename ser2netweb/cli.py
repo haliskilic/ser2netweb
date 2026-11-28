@@ -142,8 +142,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def apply_lib_override() -> None:
     """SER2NETWEB_LIB_OVERRIDE=<dir> (or SER2NET_LIB_OVERRIDE, its 2.9.x name): import Python
-    modules from <dir> before the bundled ones. The standalone executable keeps the LGPL-licensed ldap3 as plain source files
-    for this, so it can be replaced by another (e.g. modified) version without
+    modules from <dir> before the bundled ones. The standalone executable keeps the
+    LGPL-licensed ldap3 and python-can (`can`) as plain source files
+    for this, so they can be replaced by other (e.g. modified) versions without
     rebuilding ser2netweb. Only an explicitly set variable is honoured — a directory is
     never picked up just because it exists next to the executable."""
     d = envvars.text(LIB_OVERRIDE_ENV)
