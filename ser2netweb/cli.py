@@ -278,9 +278,24 @@ OLD_SCRIPT_NOTE = ("{script} is the old name of ser2netweb.py (up to 2.9.x) and 
                    "new set-ups use ser2netweb.py")
 
 
+def run_helper(argv: list[str]) -> int:
+    """`ser2netweb helper [...]`: the privileged helper (ser2netweb/helper/), as root from
+    ser2netweb-helper.service. Before anything else of the command line, and never with
+    SER2NETWEB_LIB_OVERRIDE (nothing but this program's own code runs as root)."""
+    if not sys.platform.startswith("linux"):
+        print("ser2netweb helper: a Linux service (CAN interfaces)", file=sys.stderr)
+        return 2
+    from ser2netweb.helper.daemon import main as helper_main
+
+    return helper_main(argv)
+
+
 def main(argv: list[str] | None = None, started_as: str = "") -> int:
     """The command line. ``started_as``: the name of the start script the user ran when it
     is not ser2netweb.py (the old ser2net.py), for one line in the start-up log."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["helper"]:
+        return run_helper(argv[1:])
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:
