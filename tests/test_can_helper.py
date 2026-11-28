@@ -19,7 +19,8 @@ ip / ethtool (nothing on this machine's network changes):
     back, the helper keeps no descriptor; a socket of another family, no socket, a size
     above max_rcvbuf refused; without CAP_NET_ADMIN SO_RCVBUFFORCE is "not permitted";
   * malformed requests (not JSON, no object, too long, too many descriptors, unknown and
-    reserved ops) get an error and leave the helper running;
+    reserved ops, a usb.* op without its arguments) get an error and leave the helper
+    running (the usb.* ops themselves: test_can_helper_usb.py);
   * the client: get() (None without a helper, cached, forget()), the errors it raises
     (HelperNotPermitted is also NotPermitted, ...), a helper that does not answer in time;
   * `python -m ser2netweb.helper` / `ser2netweb helper`: starts, answers, leaves on SIGTERM
@@ -206,7 +207,8 @@ def test_ping_socket_and_log():
         got = r.client.ping()
         assert got["ok"] is True and got["version"] and got["protocol"] == helper_pkg.PROTOCOL
         assert got["ops"] == ["can.configure", "can.flush", "can.identify", "can.rcvbuf",
-                              "can.restart", "ping"], got["ops"]
+                              "can.restart", "ping", "usb.export", "usb.release", "usb.renew",
+                              "usb.status"], got["ops"]
         assert not set(helper_pkg.RESERVED_OPS) & set(daemon.OPS)
         assert f"ping: ok (pid {os.getpid()}, uid {UID})" in r.logs, r.logs
     assert not os.path.exists(r.path), "the socket is removed when it stops"
@@ -548,9 +550,9 @@ def test_malformed_requests():
         codes = [(x["id"], x["ok"], x.get("error")) for x in replies]
         assert codes == [(None, False, "invalid"), (None, False, "invalid"),
                          (None, False, "unknown_op"), ("a", False, "unknown_op"),
-                         (7, False, "not_supported"), (None, False, "invalid"),
+                         (7, False, "invalid"), (None, False, "invalid"),
                          (None, True, None), (9, True, None)], codes
-        assert "not in this release" in replies[4]["detail"], replies[4]
+        assert "busid must be a USB bus id" in replies[4]["detail"], replies[4]
         # what a peer made up is logged quoted, on the request's own line
         (reply,) = raw_exchange(r.path, b'{"op": "evil\\nline", "iface": "x"}\n')
         assert reply["error"] == "unknown_op", reply
