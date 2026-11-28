@@ -423,6 +423,20 @@ def test_detect_format():
     print("database formats are told from the name or the content  OK")
 
 
+def test_frozen_entry_runs_the_parser():
+    """A frozen build starts the parser as `<executable> --can-database-worker`: the command
+    line hands that to worker_main() before argparse sees it."""
+    from ser2netweb import cli
+    called = []
+    saved = dbc.worker_main
+    dbc.worker_main = lambda: called.append(True) or 7
+    try:
+        assert cli.main([dbc.WORKER_ARG]) == 7 and called == [True]
+    finally:
+        dbc.worker_main = saved
+    print("a frozen build's parser process reaches worker_main  OK")
+
+
 def main():
     test_pathological_files_refused_quickly()
     test_parser_process_is_isolated()
@@ -434,6 +448,7 @@ def main():
     test_detect_format()
     test_timeout_and_limits_stop_the_parser()
     test_memory_limit()
+    test_frozen_entry_runs_the_parser()
     print("\nPASS: CAN databases")
 
 
