@@ -1,8 +1,9 @@
 #!/bin/sh
 # The ser2netweb package, once its files are in place (.deb postinst, .rpm %post), on an
 # install and on an upgrade: the account and the data directory of its service, then
-# systemd reads the unit again. The service is neither enabled nor started here
-# (sudo systemctl enable --now ser2netweb); an upgrade restarts it if it was running.
+# systemd reads the units again. The services are neither enabled nor started here
+# (sudo systemctl enable --now ser2netweb, and ser2netweb-helper for the CAN buses); an
+# upgrade restarts each one that was running.
 set -e
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
@@ -32,7 +33,7 @@ if [ -d /run/systemd/system ]; then
         *) [ "$1" -lt 2 ] || upgrade=1 ;;           # .rpm: how many are installed afterwards
     esac
     if [ -n "$upgrade" ]; then
-        systemctl try-restart ser2netweb.service || true
+        systemctl try-restart ser2netweb.service ser2netweb-helper.service || true
     fi
 fi
 exit 0

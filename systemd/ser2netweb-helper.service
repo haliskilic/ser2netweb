@@ -1,0 +1,72 @@
+[Unit]
+# The privileged helper of a source checkout in /opt/ser2netweb (for the standalone binary:
+# ser2netweb-helper-standalone.service; the .deb / .rpm bring their own). A small root
+# service that does for ser2netweb, which runs unprivileged, what needs CAP_NET_ADMIN on
+# the CAN interfaces its allow-list names: their bit timing and modes, a restart after
+# bus-off, dropping what an adapter has queued (down + up), blinking its LED, and a larger
+# receive buffer for ser2netweb's CAN socket. Optional, and off until you enable it; without
+# it ser2netweb only reads an interface's settings (set them with systemd-networkd:
+# packaging/can/80-can.network, or with ip link). To use it:
+#   sudo cp /opt/ser2netweb/systemd/ser2netweb-helper.service /etc/systemd/system/
+#   sudo install -d -m 0755 /etc/ser2netweb
+#   sudo install -m 0644 /opt/ser2netweb/packaging/can/helper.json /etc/ser2netweb/
+#   sudoedit /etc/ser2netweb/helper.json   # the interfaces (or USB serial numbers) it may set up
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-helper
+# It listens on /run/ser2netweb/helper.sock (0660, group ser2netweb): only root and the
+# account ser2netweb may use it, for the interfaces in /etc/ser2netweb/helper.json (root's
+# file, which it never writes; missing: none). `journalctl -u ser2netweb-helper` shows every
+# request with the pid and uid that asked.
+# It runs the code in /opt/ser2netweb as root: keep that folder root's (sudo git clone, sudo
+# git pull). The account ser2netweb writes only data/ and lib/, and this never imports from
+# them: -E (no PYTHON* variables), -s (no user site-packages), the standard library only.
+# After an upgrade: sudo systemctl restart ser2netweb-helper.
+Description=ser2netweb helper — sets up CAN interfaces for ser2netweb (root)
+Documentation=https://github.com/haliskilic/ser2netweb
+# (only the order: when both start, ser2netweb finds it running)
+Before=ser2netweb.service
+
+[Service]
+Type=simple
+# root (no User=) with CAP_NET_ADMIN only (CapabilityBoundingSet= below); its group is
+# ser2netweb's, so its socket and /run/ser2netweb are that group's
+Group=ser2netweb
+RuntimeDirectory=ser2netweb
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/ser2netweb
+# Python 3.10 or newer (as ser2netweb.service)
+ExecStart=/usr/bin/python3 -E -s -m ser2netweb.helper
+Restart=on-failure
+RestartSec=3
+
+# --- Hardening (a root service: as tight as ip link and ethtool allow) ---
+CapabilityBoundingSet=CAP_NET_ADMIN
+NoNewPrivileges=true
+# nothing to write but its RuntimeDirectory=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+# AF_UNIX: its socket (and ethtool's ioctl socket); AF_NETLINK: ip link. No network: it
+# opens no CAN socket either (ser2netweb passes its own along for the receive buffer).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,8 @@
 #       package's scripts use systemd-sysusers / systemd-tmpfiles; without, their useradd /
 #       mkdir way. Then: --version; the unit, the sysusers.d / tmpfiles.d entries and the
 #       licences in place; the system account ser2netweb (home /var/lib/ser2netweb, no
-#       shell) and /var/lib/ser2netweb (0700, the account's); the service not enabled; no
+#       shell) and /var/lib/ser2netweb (0700, the account's); the service not enabled, nor
+#       the helper's (ser2netweb-helper.service: /usr/bin/ser2netweb helper, as root); no
 #       package named but its own (Provides / Conflicts / Replaces / Breaks / Obsoletes);
 #       --about says it is the package's, --help that its default data directory is
 #       /var/lib/ser2netweb, and --set-password without --data-dir, run as the account
@@ -18,8 +19,9 @@
 #       The .deb on the runner itself (systemd as PID 1, passwordless sudo: a throwaway
 #       machine only): neither enabled nor started; systemctl enable --now answers on
 #       /healthz, running as ser2netweb; --healthcheck as the account without --data-dir;
-#       installed again (an upgrade): restarted; removed: stopped and disabled, the data
-#       and the account kept.
+#       the helper, started in its sandbox, has its socket (0660 root:ser2netweb) and
+#       answers the account's ping; installed again (an upgrade): restarted; removed: both
+#       stopped and disabled, the data and the account kept.
 set -eu
 
 fail() {
@@ -59,6 +61,11 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     grep -qx 'ExecStart=/usr/bin/ser2netweb --data-dir /var/lib/ser2netweb' "$unit" ||
         fail "$unit doesn't run /usr/bin/ser2netweb --data-dir /var/lib/ser2netweb"
     grep -qx 'User=ser2netweb' "$unit" || fail "$unit doesn't run as ser2netweb"
+    helper_unit=/usr/lib/systemd/system/ser2netweb-helper.service
+    grep -qx 'ExecStart=/usr/bin/ser2netweb helper' "$helper_unit" ||
+        fail "$helper_unit doesn't run /usr/bin/ser2netweb helper"
+    grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' "$helper_unit" ||
+        fail "$helper_unit: more than CAP_NET_ADMIN"
     for f in /usr/lib/sysusers.d/ser2netweb.conf /usr/lib/tmpfiles.d/ser2netweb.conf; do
         [ -f "$f" ] || fail "missing: $f"
     done
@@ -102,6 +109,8 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     [ "$mode" = "700 ser2netweb ser2netweb" ] || fail "/var/lib/ser2netweb is $mode"
     [ ! -e /etc/systemd/system/multi-user.target.wants/ser2netweb.service ] ||
         fail "the install enabled the service"
+    [ ! -e /etc/systemd/system/multi-user.target.wants/ser2netweb-helper.service ] ||
+        fail "the install enabled the helper"
     want=$(inner_version "$version")
     case "$pkg" in
         *.deb)
@@ -129,7 +138,8 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     [ "$owner" = ser2netweb ] || fail "config.json belongs to $owner"
 
     remove_it
-    [ ! -e /usr/bin/ser2netweb ] && [ ! -e "$unit" ] || fail "the removal left files"
+    [ ! -e /usr/bin/ser2netweb ] && [ ! -e "$unit" ] && [ ! -e "$helper_unit" ] ||
+        fail "the removal left files"
     getent passwd ser2netweb >/dev/null || fail "the removal deleted the account"
     [ -f /var/lib/ser2netweb/config.json ] || fail "the removal deleted the data"
     install_it
@@ -164,12 +174,34 @@ host() {  # host PACKAGE VERSION: on the runner (systemd as PID 1)
     pid=$(show MainPID)
     [ "$(stat -c %U "/proc/$pid")" = ser2netweb ] || fail "runs as $(stat -c %U "/proc/$pid")"
     sudo -u ser2netweb ser2netweb --healthcheck || fail "--healthcheck without --data-dir"
+    # the helper (CAN buses): installed, off; started, its sandbox lets it run and listen
+    helper() { systemctl show -p "$1" --value ser2netweb-helper; }
+    [ "$(systemctl is-enabled ser2netweb-helper || true)" = disabled ] ||
+        fail "the install enabled the helper"
+    sudo systemctl start ser2netweb-helper
+    for _ in $(seq 1 60); do
+        sudo test -S /run/ser2netweb/helper.sock && break
+        sleep 1
+    done
+    sock=$(sudo stat -c '%a %U %G' /run/ser2netweb/helper.sock 2>&1 || true)
+    if [ "$sock" != "660 root ser2netweb" ]; then
+        sudo journalctl -u ser2netweb-helper --no-pager -o cat -n 40 || true
+        fail "the helper's socket: $sock"
+    fi
+    reply=$(sudo -u ser2netweb python3 -c 'import socket
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/ser2netweb/helper.sock")
+s.sendall(b"{\"op\": \"ping\"}\n")
+print(s.recv(4096).decode().strip())')
+    echo "$reply" | grep -qF '"ok":true' || fail "the helper's ping: $reply"
     sudo apt-get install -y -qq --reinstall "./$pkg" >/dev/null
     healthy
     [ "$(show MainPID)" != "$pid" ] || fail "an upgrade didn't restart it"
     [ "$(show ActiveState)" = active ] || { diagnose; fail "not active after the upgrade"; }
+    [ "$(helper ActiveState)" = active ] || fail "the upgrade stopped the helper"
     sudo apt-get remove -y -qq ser2netweb >/dev/null
     [ "$(show ActiveState)" = inactive ] || fail "the removal left it $(show ActiveState)"
+    [ "$(helper ActiveState)" = inactive ] || fail "the removal left the helper running"
     [ ! -e /etc/systemd/system/multi-user.target.wants/ser2netweb.service ] ||
         fail "the removal left it enabled"
     sudo test -f /var/lib/ser2netweb/config.json || fail "the removal deleted the data"

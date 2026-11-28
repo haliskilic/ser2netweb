@@ -2,12 +2,15 @@
 # nfpm (https://nfpm.goreleaser.com) through tools/build_packages.py, which sets the
 # variables below: the release's executable for the architecture (ser2netweb-linux-x64 /
 # -arm64, the same file) and its THIRD-PARTY-LICENSES.txt, the unit (made from
-# systemd/ser2netweb-standalone.service: /usr/bin/ser2netweb, data in /var/lib/ser2netweb)
+# systemd/ser2netweb-standalone.service: /usr/bin/ser2netweb, data in /var/lib/ser2netweb),
+# the privileged helper's (from systemd/ser2netweb-helper-standalone.service)
 # and the version of ser2netweb/__init__.py (a pre-release 3.0.0-rc.1 is 3.0.0~rc.1 in
 # both formats, which sorts before 3.0.0).
 #
 # Installing the package creates the account ser2netweb and /var/lib/ser2netweb (0700),
-# but neither enables nor starts the service: sudo systemctl enable --now ser2netweb.
+# but neither enables nor starts the service: sudo systemctl enable --now ser2netweb. The
+# same for the privileged helper of the CAN buses (root; optional): sudo systemctl enable
+# --now ser2netweb-helper.
 # Nothing here names the classic C ser2net daemon's package (no Provides, Conflicts or
 # Replaces): the two are unrelated and install side by side.
 name: ser2netweb
@@ -47,6 +50,12 @@ contents:
     dst: /usr/lib/systemd/system/ser2netweb.service
     file_info:
       mode: 0644
+  # the privileged helper (CAN interfaces), from systemd/ser2netweb-helper-standalone.service
+  - src: ${SER2NETWEB_HELPER_UNIT}
+    expand: true  # (the variable)
+    dst: /usr/lib/systemd/system/ser2netweb-helper.service
+    file_info:
+      mode: 0644
   - src: packaging/sysusers.conf
     dst: /usr/lib/sysusers.d/ser2netweb.conf
     file_info:
@@ -75,6 +84,15 @@ contents:
   - src: ${SER2NETWEB_LICENSES}
     expand: true  # (the variable)
     dst: /usr/share/doc/ser2netweb/THIRD-PARTY-LICENSES.txt
+    file_info:
+      mode: 0644
+  # examples: the helper's allow-list, systemd-networkd's settings of a CAN interface
+  - src: packaging/can/helper.json
+    dst: /usr/share/doc/ser2netweb/examples/helper.json
+    file_info:
+      mode: 0644
+  - src: packaging/can/80-can.network
+    dst: /usr/share/doc/ser2netweb/examples/80-can.network
     file_info:
       mode: 0644
   # (Debian's machine-readable summary of them)

@@ -1,0 +1,30 @@
+# systemd-networkd: the bit timing of a CAN interface, set whenever the adapter appears (at
+# boot, when it is plugged in), so that ser2netweb (which may only read it) finds it ready.
+# Copy it to /etc/systemd/network/80-can.network, change [Match] and the rates, then
+#   sudo systemctl enable --now systemd-networkd     # (if it doesn't run yet)
+#   sudo networkctl reload && sudo networkctl reconfigure can0
+# `ip -details link show can0` shows what the adapter runs. With ser2netweb-helper.service
+# (off by default) ser2netweb can set these itself, from the CAN bus's page; don't do both
+# for one interface, or networkd sets its own values again the next time the link appears.
+# man systemd.network, section [CAN], has every setting.
+
+[Match]
+# the interface's name; or, the same adapter whatever name it gets, its USB serial number
+# (udevadm info /sys/class/net/can0 | grep ID_SERIAL_SHORT):
+#Property=ID_SERIAL_SHORT=012345
+Name=can0
+
+[CAN]
+BitRate=500000
+SamplePoint=87.5%
+# leave bus-off by itself after 100 ms (0 would need a restart by hand)
+RestartSec=100ms
+# the controller reports every bus error, not only state changes (error counters in the UI)
+BusErrorReporting=yes
+# a monitor that never acknowledges a frame and never sends; leave it out for a node that
+# takes part (ser2netweb's "join the bus")
+#ListenOnly=yes
+# CAN FD: the data phase's bit rate (and sample point)
+#FDMode=yes
+#DataBitRate=2000000
+#DataSamplePoint=75%

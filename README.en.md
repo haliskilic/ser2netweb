@@ -835,7 +835,11 @@ the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser
 (0700), and the licence texts in `/usr/share/doc/ser2netweb`. Installing it neither enables
 nor starts the service; `sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
-a service*). Without `--data-dir` the packaged `ser2netweb` works on that data directory:
+a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets
+the bit rate and modes of the CAN interfaces `/etc/ser2netweb/helper.json` names, off as well
+(`sudo systemctl enable --now ser2netweb-helper`; examples of that file and of
+systemd-networkd's CAN settings in `/usr/share/doc/ser2netweb/examples`).
+Without `--data-dir` the packaged `ser2netweb` works on that data directory:
 `sudo -u ser2netweb ser2netweb --set-password admin` sets the first password. A newer
 package (`apt install` / `dnf install` of its file) restarts a running service; removing it
 (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) stops and disables the service

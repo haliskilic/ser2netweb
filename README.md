@@ -854,6 +854,10 @@ dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini de `/usr/share/doc/ser
 altına kurar. Kurulum servisi ne etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
 dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
+`/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını
+ayarlayan isteğe bağlı root yardımcısı `ser2netweb-helper.service`'i de kurar; o da kapalıdır
+(`sudo systemctl enable --now ser2netweb-helper`; o dosyanın ve systemd-networkd'nin CAN
+ayarlarının örnekleri `/usr/share/doc/ser2netweb/examples`'tadır).
 `--data-dir` verilmezse paketteki `ser2netweb` bu veri dizinini kullanır:
 `sudo -u ser2netweb ser2netweb --set-password admin` ilk parolayı belirler. Daha yeni bir
 paket (dosyasıyla `apt install` / `dnf install`) çalışan servisi yeniden başlatır; paketi
