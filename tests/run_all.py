@@ -230,6 +230,9 @@ PORTABLE = [
     "test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
     "test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
+    "test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
+    "test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
+    "test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
