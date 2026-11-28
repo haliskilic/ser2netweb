@@ -10,7 +10,8 @@ With vcan0 and vcan1 (Linux; tools/in_netns.sh and CI create them with the CAN F
 CAN FD frames, error frames, the own echo (MSG_CONFIRM) and frames of other programs, the
 kernel's time stamps, SO_RXQ_OVFL drops counted exactly, link info over rtnetlink without
 privilege, adapter discovery and resolving by name, the refusals for a virtual interface,
-and a burst of 20 000 frames/s through the hub to 6 LoopSinks without loss. Without vcan
+and a burst of 20 000 frames/s through the hub to 6 LoopSinks without loss (4 000/s under
+coverage's tracer). Without vcan
 that part prints a SKIP line; SER2NETWEB_VCAN_TESTS=1 (set in CI where it could create them)
 makes it fail instead.
 
@@ -38,6 +39,11 @@ from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BR
                                   F_RAW_DLC_SHIFT, F_TX)
 
 OPT_IN = envvars.get("SER2NETWEB_VCAN_TESTS") == "1"
+# frames and frames/s of the burst through the hub; coverage's tracer (tests/coverage_run.py)
+# slows the hub's reader several times over, so a traced run checks the same path at a rate
+# the traced code keeps up with (the test legs check the full rate)
+TRACED = "coverage" in sys.modules
+BURST = (20000, 4000 if TRACED else 20000)
 LOG = logging.getLogger("test_can_socketcan")
 
 
@@ -346,23 +352,15 @@ print(f"{time.monotonic() - t0:.3f}")
 
 def vcan_burst_through_hub():
     from ser2netweb.can.hub import CanHub, LoopSink
-    n, rate, readers = 20000, 20000, 6
+    (n, rate), readers = BURST, 6
     hub = CanHub(_cfg(fd=False), log=LOG)
-    hub.start()
-    deadline = time.monotonic() + 5
-    while hub.state != "running" and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert hub.state == "running", hub.snapshot()
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
+    hub.start()
     thread.start()
-    sinks = [LoopSink(loop) for _ in range(readers)]
-    for i, sink in enumerate(sinks):
-        hub.open_session("native", f"reader{i}", "viewer", "", False, sink,
-                         filters=((0x100, 0x7FF | CAN_EFF_FLAG | CAN_RTR_FLAG),))
 
     async def consume(sink):
-        got, last, lost = 0, -1, 0
+        got, last = 0, -1
         while got < n:
             item = await asyncio.wait_for(sink.get(), 20)
             if item[0] == "frames":
@@ -373,25 +371,39 @@ def vcan_burst_through_hub():
                     last = k
                     got += 1
             elif item[1] == "lost":
-                lost += item[2]["count"]
-                raise AssertionError(f"a LoopSink dropped {lost} frames")
+                raise AssertionError(f"a LoopSink dropped {item[2]['count']} frames")
         return got
 
-    futures = [asyncio.run_coroutine_threadsafe(consume(s), loop) for s in sinks]
-    sender = subprocess.run([sys.executable, "-c", SENDER, str(n), str(rate)],
-                            capture_output=True, text=True, timeout=60)
-    assert sender.returncode == 0, sender.stderr
-    results = [f.result(30) for f in futures]
-    totals = hub.snapshot()["totals"]
-    rcvbuf = hub.link().detail.get("rcvbuf")
-    hub.stop()
-    loop.call_soon_threadsafe(loop.stop)
-    thread.join(5)
+    try:
+        deadline = time.monotonic() + 5
+        while hub.state != "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert hub.state == "running", hub.snapshot()
+        sinks = [LoopSink(loop) for _ in range(readers)]
+        for i, sink in enumerate(sinks):
+            hub.open_session("native", f"reader{i}", "viewer", "", False, sink,
+                             filters=((0x100, 0x7FF | CAN_EFF_FLAG | CAN_RTR_FLAG),))
+        futures = [asyncio.run_coroutine_threadsafe(consume(s), loop) for s in sinks]
+        sender = subprocess.run([sys.executable, "-c", SENDER, str(n), str(rate)],
+                                capture_output=True, text=True, timeout=60)
+        assert sender.returncode == 0, sender.stderr
+        try:
+            results = [f.result(30) for f in futures]
+        finally:
+            totals = hub.snapshot()["totals"]
+            rcvbuf = hub.link().detail.get("rcvbuf")
+            print(f"  (totals {totals}, rcvbuf {rcvbuf} bytes)")
+    finally:
+        hub.stop()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(5)
+        loop.close()
     assert results == [n] * readers, results
     # (another program of this computer sent them through the adapter: transmitted frames)
     assert totals["dropped"] == 0 and totals["tx"] == n, (totals, rcvbuf)
-    print(f"vcan: {n} frames at {rate}/s (sent in {sender.stdout.strip()} s) through the hub "
-          f"to {readers} LoopSinks, none lost (rcvbuf {rcvbuf} bytes)  OK")
+    print(f"vcan: {n} frames at {rate}/s{' (under coverage)' if TRACED else ''} (sent in "
+          f"{sender.stdout.strip()} s) through the hub to {readers} LoopSinks, none lost "
+          f"(rcvbuf {rcvbuf} bytes)  OK")
 
 
 def main():
