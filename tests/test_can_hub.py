@@ -8,7 +8,8 @@ the oldest frames for a slow reader, counts them and reports them in order as a 
 event, wakes the loop once per pending batch; the backend's drops reach the totals; a sink
 that raises does not hurt the others; recent(after, limit) from the ring buffer; totals,
 rates, bus load and the per-identifier table (periods, timeout flag); a missing adapter is
-looked for again and the sessions carry on; stop() closes the sessions with a `closed`
+looked for again (by the hub itself, or at once with reopen()) and the sessions carry on; a
+managed adapter that is down or unconfigured is set up; stop() closes the sessions with a `closed`
 event; update() takes policy changes live and asks for a restart for adapter or bus
 changes; snapshot() has the stable keys and is JSON.
 
@@ -328,6 +329,48 @@ def test_adapter_missing_and_back():
           "sessions survive an unplug, `state` events  OK")
 
 
+def test_reopen_now_and_managed_setup():
+    name = "hub-reopen"
+    SimBus.get(name).set_present(False)
+    hub = _hub(name, start=False)
+    hub.reopen_s = 60.0   # (its own retry is far away: only reopen() can bring it back soon)
+    hub.start()
+    assert _wait(lambda: hub.state == "adapter-missing", 3), hub.state
+    SimBus.get(name).set_present(True)
+    t0 = time.monotonic()
+    hub.reopen()
+    assert _wait(lambda: hub.state == "running", 3) and time.monotonic() - t0 < 3
+    hub.reopen()   # running: nothing to do
+    assert not hub._reopen.is_set()
+    hub.stop()
+    SimBus.discard(name)
+
+    class Unset(SimBackend):
+        """A USB adapter plugged in again: down, no bit timing until it is set up."""
+        applied = []
+
+        def link_info(self):
+            info = super().link_info()
+            if not Unset.applied:
+                info.up, info.settings = False, None
+                info.detail["kind"] = "can"
+            return info
+
+        def apply(self, settings):
+            Unset.applied.append(settings.bitrate)
+            super().apply(settings)
+
+    name = "hub-unset"
+    hub = _hub(name, factory=lambda b: Unset(b))
+    assert Unset.applied == [RATE], Unset.applied
+    snap = hub.snapshot()
+    assert snap["link"]["up"] and not snap["settings"]["warning"] and not snap["error"], snap
+    hub.stop()
+    SimBus.discard(name)
+    print("re-open: reopen() looks for a missing adapter at once (a no-op while open); a "
+          "managed adapter that is down or unconfigured is set up with the wanted settings  OK")
+
+
 def test_stop_and_update():
     name = "hub-stop"
     hub = _hub(name)
@@ -396,6 +439,7 @@ def main():
     test_statistics_and_ids()
     test_load_percent()
     test_adapter_missing_and_back()
+    test_reopen_now_and_managed_setup()
     test_stop_and_update()
     test_snapshot_keys()
     test_default_factory()

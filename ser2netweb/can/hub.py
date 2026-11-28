@@ -430,6 +430,7 @@ class CanHub:
             if self._threads:
                 return
             self._stop.clear()
+            self._reopen.clear()
             self._since = time.time()
             self._set_state_locked("starting", "")
             name = self.bus.label()
@@ -482,8 +483,10 @@ class CanHub:
             return dataclasses.replace(self._link)
 
     def reopen(self) -> None:
-        """Look for a missing adapter now (instead of at the next reopen_s)."""
-        self._reopen.set()
+        """Look for a missing adapter now instead of at the next reopen_s (the hub looks
+        by itself anyway). Returns at once; a no-op while the adapter is open."""
+        if self._backend is None and self._state != "running":
+            self._reopen.set()
 
     # ------------------------------------------------------------------ sessions
     def open_session(self, kind: str, user: str, role: str, peer: str, may_tx: bool,
@@ -914,11 +917,9 @@ class CanHub:
         """Starts using an opened backend; False when the hub is stopping."""
         link = self._safe_link(backend)
         warning = ""
-        if self.bus.bus.manage:
-            actual = link.settings if link is not None else None
-            if actual is not None and settings_differ(self._wanted, actual):
-                warning = self._apply(backend, self._wanted)
-                link = self._safe_link(backend) or link
+        if self.bus.bus.manage and link is not None and self._needs_apply(link):
+            warning = self._apply(backend, self._wanted)
+            link = self._safe_link(backend) or link
         with self._lock:
             if self._stop.is_set():
                 return False
@@ -1162,6 +1163,14 @@ class CanHub:
         with self._lock:
             self._warning = ""
         return ""
+
+    def _needs_apply(self, link: LinkInfo) -> bool:
+        """Whether a managed adapter must be set up (again): it runs other settings than
+        the wanted ones, or it is down, or it is a CAN controller without bit timing yet
+        (a USB adapter plugged in again comes up down and unconfigured)."""
+        if link.settings is not None:
+            return not link.up or settings_differ(self._wanted, link.settings)
+        return not link.up or link.detail.get("kind") == "can"
 
     def _update_modes_locked(self) -> None:
         actual = self._link.settings
