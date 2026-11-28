@@ -189,7 +189,7 @@ ser2netweb, not into a fork or a process-wide patch:
 - It is removed once a release has the fix (then bump the pin and refresh
   `vendor/wheels/`).
 - BSD-licensed code (pyserial, pyserial-asyncio-fast) may be subclassed or copied with its
-  notice; LGPL code (ldap3) is used through its public API only.
+  notice; LGPL code (ldap3, python-can) is used through its public API only.
 - Every undocumented part of a dependency ser2netweb builds on (a class it subclasses, a
   method it overrides or calls, an attribute it reads or replaces: uvicorn's h11 protocol
   for `ser2netweb/web/httpguard.py`, pyserial's and pyserial-asyncio-fast's classes,
@@ -197,9 +197,10 @@ ser2netweb, not into a fork or a process-wide patch:
   (SURFACE) and checked against the installed release's code, whatever its version; the
   test also fails when a subclass uses something SURFACE doesn't list.
 
-Dependabot opens a pull request of its own for pyserial, pyserial-asyncio-fast, ldap3 and
-pyasn1 (everything else comes grouped): read their changelogs, and for ldap3 / pyasn1 check
-the CI legs that install `requirements-optional.txt`.
+Dependabot opens a pull request of its own for pyserial, pyserial-asyncio-fast, ldap3,
+pyasn1, python-can and cantools (everything else comes grouped): read their changelogs, and
+for ldap3 / pyasn1 / python-can / cantools check the CI legs that install
+`requirements-optional.txt` (cantools pins the python-can it works with).
 
 ### Commits and pull requests
 Short imperative subjects with a prefix: `feat:`, `fix:`, `test:`, `docs:`, `ci:`,
@@ -454,7 +455,7 @@ bir fork'a ya da tüm süreci değiştiren bir yamaya değil, ser2netweb'e girer
 - Düzeltmeyi içeren bir sürüm çıkınca kaldırılır (ardından sabitlenen sürüm yükseltilir ve
   `vendor/wheels/` yenilenir).
 - BSD lisanslı kod (pyserial, pyserial-asyncio-fast) alt sınıflanabilir ya da lisans notuyla
-  kopyalanabilir; LGPL kod (ldap3) yalnızca açık API'si üzerinden kullanılır.
+  kopyalanabilir; LGPL kod (ldap3, python-can) yalnızca açık API'si üzerinden kullanılır.
 - ser2netweb'in dayandığı, bir bağımlılığın belgelenmemiş her parçası (alt sınıfladığı bir
   sınıf, ezdiği ya da çağırdığı bir metot, okuduğu ya da yerine koyduğu bir nitelik:
   `ser2netweb/web/httpguard.py` için uvicorn'un h11 protokolü, pyserial'ın ve
@@ -463,9 +464,10 @@ bir fork'a ya da tüm süreci değiştiren bir yamaya değil, ser2netweb'e girer
   sürümün koduna karşı denetlenir; bir alt sınıf SURFACE'te olmayan bir şey kullanırsa test de
   başarısız olur.
 
-Dependabot pyserial, pyserial-asyncio-fast, ldap3 ve pyasn1 için ayrı birer pull request
-açar (diğerleri gruplu gelir): değişiklik günlüklerini okuyun; ldap3 / pyasn1 için
-`requirements-optional.txt`'i kuran CI ayaklarına bakın.
+Dependabot pyserial, pyserial-asyncio-fast, ldap3, pyasn1, python-can ve cantools için ayrı
+birer pull request açar (diğerleri gruplu gelir): değişiklik günlüklerini okuyun; ldap3 /
+pyasn1 / python-can / cantools için `requirements-optional.txt`'i kuran CI ayaklarına bakın
+(cantools birlikte çalıştığı python-can'i sabitler).
 
 ### Commit ve pull request
 Kısa, emir kipinde ve önekli başlıklar: `feat:`, `fix:`, `test:`, `docs:`, `ci:`,

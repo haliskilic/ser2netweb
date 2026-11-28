@@ -835,7 +835,11 @@ the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser
 (0700), and the licence texts in `/usr/share/doc/ser2netweb`. Installing it neither enables
 nor starts the service; `sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
-a service*). Without `--data-dir` the packaged `ser2netweb` works on that data directory:
+a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets
+the bit rate and modes of the CAN interfaces `/etc/ser2netweb/helper.json` names, off as well
+(`sudo systemctl enable --now ser2netweb-helper`; examples of that file and of
+systemd-networkd's CAN settings in `/usr/share/doc/ser2netweb/examples`).
+Without `--data-dir` the packaged `ser2netweb` works on that data directory:
 `sudo -u ser2netweb ser2netweb --set-password admin` sets the first password. A newer
 package (`apt install` / `dnf install` of its file) restarts a running service; removing it
 (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) stops and disables the service
@@ -892,8 +896,9 @@ pipx upgrade ser2netweb
 pip installs the dependencies from PyPI (ranges around the pins of `requirements.txt`), so it
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
-(cryptography: self-signed certificates in-process) and `all` add the optional packages
-(later: `pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
+(cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
+a Linux driver), `dbc` (cantools: DBC files) and `all` add the optional packages (later:
+`pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
 user's data folder, never next to the package:
 
 | OS | Data folder |
@@ -955,6 +960,7 @@ service that is off until you enable it:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB serial adapters (not connected by itself)
 sudo snap connect ser2netweb:hardware-observe   # the port list's details (optional)
+sudo snap connect ser2netweb:can-bus            # CAN buses: SocketCAN adapters (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # the web UI on 127.0.0.1:8080
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # the web UI on the network (use TLS there)
@@ -965,6 +971,10 @@ and `/dev/ttyACM*`: USB serial adapters, also by their `/dev/serial/by-id` names
 `serial-port` needs a slot that a gadget snap (Ubuntu Core) or snapd's experimental hotplug
 provides. Built-in UARTs (`/dev/ttyS*`, a Raspberry Pi's `/dev/ttyAMA0` / `serial0`) can't
 be reached from the snap on a regular Ubuntu: use the `.deb`, the binary or Docker for them.
+A CAN bus on a SocketCAN adapter (`can0` ...) needs the `can-bus` interface, which is not
+connected by itself either (`sudo snap connect ser2netweb:can-bus`). The snap can't change an
+interface's bit rate (the root helper, `ser2netweb-helper.service`, isn't part of it): set it
+on the host, with systemd-networkd (`packaging/can/80-can.network`) or `ip link`.
 The service runs as root inside the confinement (as snap services do), with its data in
 `/var/snap/ser2netweb/common/data`, which `sudo snap remove --purge ser2netweb` deletes;
 `sudo snap logs ser2netweb.daemon` shows its log. `snap set ser2netweb port=8090` alone is

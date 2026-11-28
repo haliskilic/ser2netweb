@@ -6,7 +6,7 @@
     and Linux with the formula's Python (also the optional ones, and what they need by their
     metadata), at the lock's versions, with a sha256 the lock records; cryptography (and
     cffi / pycparser, which it brings) is the Homebrew formula's, a depends_on; nothing
-    Windows- or Python-3.10-only;
+    Windows- or Python-3.10-only, nor the CAN buses' python-can / cantools (LEFT_OUT);
   * it refuses what it can't vouch for: a dependency the lock doesn't pin or pins at a
     version outside the requirement, an sdist whose sha256 the lock doesn't record, a
     pre-release tag, a tarball of another version;
@@ -138,7 +138,7 @@ def test_requirements():
     assert req["pyserial"] == ("3.5", "") and req["colorama"][1] == 'platform_system == "Windows"'
     optional = dict((n, v) for n, v, _m in mf.pins(_text("requirements-optional.txt")))
     assert set(optional) == {"paho-mqtt", "ldap3", "pyasn1", "authlib", "joserfc",
-                             "cryptography", "cffi", "pycparser"}, optional
+                             "cryptography", "cffi", "pycparser"} | mf.LEFT_OUT, optional
     locked = {n: v for n, v, _m in mf.pins(LOCK)}
     assert locked["typing-extensions"] and "colorama" in locked
     assert all(len(HASHES[n]) >= 1 for n in locked), "every pin has its hashes"
@@ -166,6 +166,8 @@ def test_resolve():
         assert r["url"].startswith("https://files.pythonhosted.org/packages/"), r
         assert r["url"].endswith(f"-{r['version']}.tar.gz"), r
     assert not any("cryptography" in u or "cffi" in u or "colorama" in u for u in asked), asked
+    assert not set(names) & mf.LEFT_OUT and not any(f"/{n}/" in u for n in mf.LEFT_OUT
+                                                     for u in asked), "no CAN packages"
     assert len(asked) == len(WANT), "each package asked for once"
 
     def fails(why, **kw):
@@ -226,6 +228,14 @@ def test_formula():
     assert f'    assert_equal "ser2netweb {tag[1:]}", shell_output("#{{bin}}/ser2netweb --version").strip\n' \
         in text
     assert '    assert_match "Build: Homebrew formula", about\n' in text, "this version knows it"
+    # every component in --about but the ones it leaves out (the CAN buses'), as cli.py names them
+    assert "    refute_match(/failed to import/, about)\n" in text
+    assert "    refute_match(/^  (?!(?:python-can|cantools) )\\S+ +not installed/, about)\n" \
+        in text
+    assert set(mf.ABOUT_NAMES) <= mf.LEFT_OUT
+    about = re.findall(r'\("([\w-]+)", "[\w.]+"\)', _text("ser2netweb/cli.py").split(
+        "components = ", 1)[1].split("width =", 1)[0])
+    assert set(mf.ABOUT_NAMES) == set(about) & mf.LEFT_OUT, about
     assert "/healthz" in text and "Process.kill(\"TERM\", pid)" in text
     # 3.0.0 took the formula's virtual environment for a pip install
     old = re.sub(r'HOMEBREW: "[^"]+"', "", _text("ser2netweb/layout.py"))

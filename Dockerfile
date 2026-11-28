@@ -15,8 +15,9 @@ WORKDIR /app
 # Install dependencies first for better layer caching. We install straight from
 # PyPI (the bundled vendor/wheels offline path is for air-gapped hosts, not the
 # image build), so the app runs with --no-bootstrap. requirements-lock.txt holds the
-# pins of requirements.txt and of the optional feature packages (MQTT / LDAP / OIDC,
-# requirements-optional.txt), so those work in the container out of the box, each with
+# pins of requirements.txt and of the optional feature packages (MQTT / LDAP / OIDC, the
+# CAN buses' python-can and cantools: requirements-optional.txt), so those work in the
+# container out of the box (a CAN bus needs the host's network: docs/DOCKER.md), each with
 # the sha256 of its files: pip refuses any other file and any unlocked dependency.
 # linux/arm/v7 (32-bit ARM): PyPI has no wheel of psutil and cffi (cryptography's) for it,
 # so those two are built from their source releases, hash-checked by the same lock, with

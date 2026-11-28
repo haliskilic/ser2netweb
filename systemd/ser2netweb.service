@@ -89,8 +89,12 @@ RestrictRealtime=true
 RestrictSUIDSGID=true
 LockPersonality=true
 # AF_NETLINK: the list of network interfaces and their addresses (the bind-IP pickers,
-# the cluster's directed broadcasts) is read over netlink.
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# the cluster's directed broadcasts) is read over netlink, also a CAN interface's state.
+# AF_CAN: the CAN buses of SocketCAN adapters (can0, ...). The service loads no kernel
+# module (ProtectKernelModules=): a USB-CAN adapter's driver loads when it is plugged in,
+# and changing an interface's bit rate needs root (ser2netweb-helper.service, off by
+# default, or systemd-networkd: packaging/can/80-can.network).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_CAN
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources

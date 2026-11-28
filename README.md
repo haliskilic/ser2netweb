@@ -854,6 +854,10 @@ dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini de `/usr/share/doc/ser
 altına kurar. Kurulum servisi ne etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
 dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
+`/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını
+ayarlayan isteğe bağlı root yardımcısı `ser2netweb-helper.service`'i de kurar; o da kapalıdır
+(`sudo systemctl enable --now ser2netweb-helper`; o dosyanın ve systemd-networkd'nin CAN
+ayarlarının örnekleri `/usr/share/doc/ser2netweb/examples`'tadır).
 `--data-dir` verilmezse paketteki `ser2netweb` bu veri dizinini kullanır:
 `sudo -u ser2netweb ser2netweb --set-password admin` ilk parolayı belirler. Daha yeni bir
 paket (dosyasıyla `apt install` / `dnf install`) çalışan servisi yeniden başlatır; paketi
@@ -913,8 +917,9 @@ pipx upgrade ser2netweb
 pip bağımlılıkları PyPI'den kurar (`requirements.txt`'teki sürümlerin çevresinde aralıklar),
 bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındaki wheel'ler kaynak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
-süreç içinde kendinden imzalı sertifika) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
-`pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
+süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
+adaptörleri), `dbc` (cantools: DBC dosyaları) ve `all` ekleri isteğe bağlı paketleri ekler
+(sonradan: `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
 | İşletim sistemi | Veri klasörü |
@@ -977,6 +982,7 @@ açana kadar kapalıdır:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB seri adaptörler (kendiliğinden bağlanmaz)
 sudo snap connect ser2netweb:hardware-observe   # port listesinin ayrıntıları (isteğe bağlı)
+sudo snap connect ser2netweb:can-bus            # CAN hatları: SocketCAN adaptörleri (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # web arayüzü 127.0.0.1:8080'de
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # web arayüzü ağda (orada TLS kullanın)
@@ -987,9 +993,13 @@ snapd'nin her Ubuntu'da kendisinin sağladığı ve sizin elle bağladığınız
 adlarıyla da. `serial-port` için bir gadget snap'inin (Ubuntu Core) ya da snapd'nin deneysel
 hotplug özelliğinin sağladığı bir slot gerekir. Dahili UART'lara (`/dev/ttyS*`, Raspberry Pi'nin
 `/dev/ttyAMA0` / `serial0`'ı) normal bir Ubuntu'da snap'ten erişilemez: onlar için `.deb`'i,
-binary'yi ya da Docker'ı kullanın. Servis confinement içinde root olarak çalışır (snap
-servisleri böyle çalışır); verisi `/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove
---purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
+binary'yi ya da Docker'ı kullanın. SocketCAN adaptöründeki (`can0` ...) bir CAN hattı için
+`can-bus` arayüzü gerekir; o da kendiliğinden bağlanmaz (`sudo snap connect
+ser2netweb:can-bus`). Snap bir arayüzün bit hızını değiştiremez (root yardımcısı
+`ser2netweb-helper.service` snap'te yoktur): onu host'ta systemd-networkd
+(`packaging/can/80-can.network`) ya da `ip link` ile ayarlayın. Servis confinement içinde
+root olarak çalışır (snap servisleri böyle çalışır); verisi
+`/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove --purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
 `snap set ser2netweb port=8090`, `127.0.0.1` üzerinde o port demektir; `snap unset
 ser2netweb bind-ip port` `config.json`'daki adrese döner. Classic confinement'lı (sandbox'sız)
 bir snap için bakımcının isteyeceği bir Snap Store incelemesi gerekirdi; böyle bir snap yoktur.

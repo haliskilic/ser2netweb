@@ -15,9 +15,10 @@ updates:
       python:
         patterns: ["*"]
         # one pull request each: ser2netweb carries fixes for pyserial / pyserial-asyncio-fast
-        # code (ser2netweb/engine/serial_compat.py), and ldap3 / pyasn1 bumps need their own look
-        # (CONTRIBUTING.md, "Third-party code")
-        exclude-patterns: ["pyserial", "pyserial-asyncio-fast", "ldap3", "pyasn1"]
+        # code (ser2netweb/engine/serial_compat.py), and ldap3 / pyasn1 and python-can (LGPL,
+        # like ldap3) / cantools bumps need their own look (CONTRIBUTING.md, "Third-party code")
+        exclude-patterns: ["pyserial", "pyserial-asyncio-fast", "ldap3", "pyasn1", "python-can",
+                           "cantools"]
     commit-message:
       prefix: "deps"
   # the browser libraries vendored in ser2netweb/web/static (vendor/npm/package.json records

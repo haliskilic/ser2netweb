@@ -131,8 +131,9 @@ in
         ProtectProc = "invisible";
         ProtectSystem = "strict";
         RemoveIPC = true;
-        # AF_NETLINK: the list of network interfaces
+        # AF_NETLINK: the list of network interfaces; AF_CAN: SocketCAN adapters (CAN buses)
         RestrictAddressFamilies = [
+          "AF_CAN"
           "AF_INET"
           "AF_INET6"
           "AF_NETLINK"

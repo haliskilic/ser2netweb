@@ -19,9 +19,14 @@
 #    README's drop-in (AmbientCapabilities=CAP_NET_BIND_SERVICE) it listens;
 # 7. an upgrade: lib/ as 2.8 left it (no record, an old version's metadata, a package added
 #    by hand) is refreshed on the next start, once; the added package stays;
-# 8. stop: the clean shutdown line, no restart.
+# 8. stop: the clean shutdown line, no restart;
+# 9. the privileged helper (systemd/ser2netweb-helper.service: python3 -E -s -m
+#    ser2netweb.helper as root, CAP_NET_ADMIN only): it starts in its sandbox, its socket
+#    is /run/ser2netweb/helper.sock (0660 root:ser2netweb), it answers the account's ping,
+#    and a stop removes the socket.
 # The binary unit: /usr/local/bin/ser2netweb with its data in /var/lib/ser2netweb
-# (StateDirectory=, 0700, the ser2netweb user's): /healthz, active, NRestarts=0, a clean stop.
+# (StateDirectory=, 0700, the ser2netweb user's): /healthz, active, NRestarts=0, a clean stop;
+# the helper as 9. with ser2netweb-helper-standalone.service (`ser2netweb helper`).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/.." && pwd)
@@ -42,6 +47,28 @@ fail() {
     exit 1
 }
 prop() { systemctl show -p "$2" --value "$1"; }
+# helper_check UNIT-FILE: the privileged helper of the CAN buses, started from that unit
+helper_check() {
+    sudo cp "$1" /etc/systemd/system/ser2netweb-helper.service
+    sudo systemctl daemon-reload
+    sudo systemctl start ser2netweb-helper || { journal ser2netweb-helper; fail "the helper"; }
+    for _ in $(seq 1 60); do sudo test -S /run/ser2netweb/helper.sock && break; sleep 0.5; done
+    local sock reply
+    sock=$(sudo stat -c '%a %U %G' /run/ser2netweb/helper.sock 2>&1 || true)
+    [ "$sock" = "660 root ser2netweb" ] || { journal ser2netweb-helper; fail "the helper's socket: $sock"; }
+    reply=$(sudo -u ser2netweb python3 -c 'import socket
+s = socket.socket(socket.AF_UNIX)
+s.connect("/run/ser2netweb/helper.sock")
+s.sendall(b"{\"op\": \"ping\"}\n")
+print(s.recv(4096).decode().strip())')
+    grep -qF '"ok":true' <<<"$reply" || { journal ser2netweb-helper; fail "the helper's ping: $reply"; }
+    journal ser2netweb-helper 5 | grep -q "ping: ok (pid" || fail "the helper logged no ping"
+    [ "$(prop ser2netweb-helper NRestarts)" = 0 ] || fail "the helper restarted"
+    systemd-analyze security --no-pager ser2netweb-helper | tail -n 1 || true
+    sudo systemctl stop ser2netweb-helper
+    sudo test ! -e /run/ser2netweb/helper.sock || fail "the helper's socket is left"
+    echo "helper ($(basename "$1")): runs in its sandbox, socket 0660 root:ser2netweb, answers ser2netweb's ping, stops  OK"
+}
 wait_healthy() {
     for _ in $(seq 1 90); do
         curl -fsS "$UI/healthz" 2>/dev/null | grep -q ok && return 0
@@ -101,6 +128,7 @@ if [ -n "$BINARY" ]; then
     systemd-analyze security --no-pager ser2netweb | tail -n 1 || true
     clean_stop
     echo "binary unit: StateDirectory 0700, /healthz, active without restarts, clean stop  OK"
+    helper_check "$REPO/systemd/ser2netweb-helper-standalone.service"
     echo
     echo "PASS: systemd unit (binary)"
     exit 0
@@ -237,5 +265,8 @@ echo "upgrade: lib/ refreshed once, old metadata gone, the added package kept  O
 echo "== 8. stop"
 clean_stop
 echo "stop: clean, no restart  OK"
+
+echo "== 9. the privileged helper"
+helper_check /opt/ser2netweb/systemd/ser2netweb-helper.service
 echo
 echo "PASS: systemd unit"

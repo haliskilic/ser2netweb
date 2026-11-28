@@ -1,0 +1,8 @@
+{
+  "can": [
+    {"interface": "can0"},
+    {"usb_serial": "012345"},
+    {"interface": "can1", "usb_serial": "067890"}
+  ],
+  "max_rcvbuf": 8388608
+}

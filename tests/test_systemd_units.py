@@ -2,7 +2,7 @@
 
 Every unit file there is checked (ser2netweb.service for a source checkout,
 ser2netweb-standalone.service for the binary, the per-instance template ser2netweb@.service,
-and any other one added later):
+and any other one added later; the privileged helper's, below):
 - each writable path the sandbox needs exists when the service starts: a ReadWritePaths=
   entry without '-' that is missing stops the start (status 226/NAMESPACE, again every
   3 s), also of the ExecStartPre=+ lines (systemd applies ReadWritePaths= to them), so it
@@ -11,7 +11,7 @@ and any other one added later):
 - the service runs as the unprivileged ser2netweb user with NoNewPrivileges and no
   capability; CAP_NET_BIND_SERVICE (ports below 1024) is there to uncomment;
 - netlink is allowed, which lists the network interfaces (the bind-IP pickers, the cluster's
-  directed broadcasts), and ProcSubset=pid stays;
+  directed broadcasts), AF_CAN (the CAN buses' SocketCAN adapters), and ProcSubset=pid stays;
 - a system call the filter denies fails with EPERM instead of killing the process;
 - `systemctl reload` reads config.json again (ExecReload= sends SIGHUP);
 - systemd-analyze verify accepts the file, and the template as an instance of it (Linux,
@@ -22,7 +22,15 @@ and any other one added later):
   starts with --no-bootstrap (the instances share ./lib), reads an optional
   /etc/ser2netweb/<instance>.env (SER2NETWEB_BIND_IP / SER2NETWEB_PORT) after naming the instance
   by its instance name (SER2NET_NODE_NAME, the old name, which either name in that file
-  overrides), and has every hardening line of ser2netweb.service.
+  overrides), and has every hardening line of ser2netweb.service;
+- the privileged helper (ser2netweb-helper.service for a source checkout,
+  ser2netweb-helper-standalone.service for the binary; CAN interfaces): root with
+  CAP_NET_ADMIN as its only capability, the group ser2netweb (its socket's), its socket in
+  its RuntimeDirectory /run/ser2netweb (0750) where ser2netweb/helper/ puts it, AF_UNIX and
+  AF_NETLINK only, nothing writable, the same sandbox in both but for how it is started
+  (python3 -E -s -m ser2netweb.helper from /opt/ser2netweb, which reads no ./lib; the
+  binary's `ser2netweb helper`), ordered before ser2netweb.service, enabled by hand
+  (`systemctl enable --now ser2netweb-helper`, which its comment says).
 What only a real start shows (the sandbox around a running server) is the CI job
 "systemd unit" (tests/systemd_smoke.sh).
 
@@ -37,7 +45,9 @@ import sys
 import tempfile
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-UNITS = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service")))
+ALL_UNITS = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service")))
+HELPERS = [u for u in ALL_UNITS if os.path.basename(u).startswith("ser2netweb-helper")]
+UNITS = [u for u in ALL_UNITS if u not in HELPERS]  # the server's
 
 
 def parse(path: str) -> dict[str, list[tuple[str, str]]]:
@@ -90,7 +100,7 @@ def test_new_names_only():
     dropins = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service.d", "*.conf")))
     assert [os.path.relpath(d, ROOT).replace(os.sep, "/") for d in dropins] == [
         "systemd/ser2netweb.service.d/notify.conf"], dropins
-    for path in UNITS + dropins:
+    for path in ALL_UNITS + dropins:
         unit, name = parse(path), os.path.basename(path)
         for section, entries in unit.items():
             for key, value in entries:
@@ -100,7 +110,7 @@ def test_new_names_only():
     left = [n for n in os.listdir(os.path.join(ROOT, "systemd"))
             if n.endswith((".service", ".service.d")) and old.search(n)]
     assert not left, f"a 2.x unit file is left: {left}"
-    print(f"{len(UNITS)} units and the drop-in: ser2netweb's unit names, user and paths only  OK")
+    print(f"{len(ALL_UNITS)} units and the drop-in: ser2netweb's unit names, user and paths only  OK")
 
 
 def test_writable_paths_exist_at_start():
@@ -156,9 +166,10 @@ def test_interfaces_readable():
     for path in UNITS:
         unit, name = parse(path), os.path.basename(path)
         families = one(unit, "RestrictAddressFamilies").split()
-        assert "AF_NETLINK" in families, f"{name}: {families}"
+        assert families == ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK", "AF_CAN"], \
+            f"{name}: {families}"
         assert one(unit, "ProcSubset") == "pid", name
-        print(f"{name}: AF_NETLINK allowed, ProcSubset=pid kept  OK")
+        print(f"{name}: AF_NETLINK and AF_CAN allowed, ProcSubset=pid kept  OK")
 
 
 def test_denied_calls_fail_with_eperm():
@@ -208,6 +219,56 @@ def test_template():
           "hardening  OK")
 
 
+def test_helper_units():
+    sys.path.insert(0, ROOT)
+    from ser2netweb import helper  # (constants only: the standard library)
+
+    names = sorted(os.path.basename(h) for h in HELPERS)
+    assert names == ["ser2netweb-helper-standalone.service", "ser2netweb-helper.service"], names
+    run_dir, sock = os.path.split(helper.SOCKET)
+    assert run_dir == "/run/ser2netweb" and sock == "helper.sock", helper.SOCKET
+    starts = {}
+    sandboxes = []
+    for path in HELPERS:
+        unit, name = parse(path), os.path.basename(path)
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        assert not values(unit, "User"), f"{name}: root (its capability is CAP_NET_ADMIN only)"
+        assert one(unit, "Group") == "ser2netweb", name
+        assert one(unit, "CapabilityBoundingSet") == "CAP_NET_ADMIN", name
+        assert not values(unit, "AmbientCapabilities"), name
+        assert one(unit, "RuntimeDirectory") == run_dir.rsplit("/", 1)[1], name
+        assert one(unit, "RuntimeDirectoryMode") == "0750", name
+        assert one(unit, "RestrictAddressFamilies").split() == ["AF_UNIX", "AF_NETLINK"], name
+        for key, want in (("NoNewPrivileges", "true"), ("ProtectSystem", "strict"),
+                          ("ProtectHome", "true"), ("PrivateTmp", "true"),
+                          ("PrivateDevices", "true"), ("ProtectKernelModules", "true"),
+                          ("ProtectKernelTunables", "true"), ("ProtectControlGroups", "true"),
+                          ("ProtectProc", "invisible"), ("ProcSubset", "pid"),
+                          ("RestrictNamespaces", "true"), ("RestrictSUIDSGID", "true"),
+                          ("MemoryDenyWriteExecute", "true"), ("LockPersonality", "true"),
+                          ("SystemCallErrorNumber", "EPERM"), ("UMask", "0077"),
+                          ("Restart", "on-failure")):
+            assert one(unit, key) == want, (name, key)
+        assert values(unit, "SystemCallFilter") == ["@system-service", "~@privileged @resources"]
+        assert not values(unit, "ReadWritePaths") and not values(unit, "StateDirectory"), name
+        assert values(unit, "Before", "Unit") == ["ser2netweb.service"], name
+        assert values(unit, "WantedBy", "Install") == ["multi-user.target"], name
+        assert "sudo systemctl enable --now ser2netweb-helper" in text, name
+        assert helper.SOCKET in text and helper.ALLOW_FILE in text, name
+        starts[name] = (one(unit, "ExecStart"), values(unit, "WorkingDirectory"))
+        sandboxes.append([(k, v) for k, v in unit["Service"]
+                          if k not in ("ExecStart", "WorkingDirectory")])
+    assert starts["ser2netweb-helper.service"] == (
+        "/usr/bin/python3 -E -s -m ser2netweb.helper", ["/opt/ser2netweb"]), starts
+    assert starts["ser2netweb-helper-standalone.service"] == (
+        "/usr/local/bin/ser2netweb helper", []), starts
+    assert sandboxes[0] == sandboxes[1], "the same sandbox in both"
+    print("helper units: root with CAP_NET_ADMIN only, group ser2netweb, /run/ser2netweb "
+          "(0750), AF_UNIX + AF_NETLINK, nothing writable, the same sandbox; python3 -E -s "
+          "-m ser2netweb.helper / ser2netweb helper; enabled by hand  OK")
+
+
 def test_binary_unit():
     unit = parse(os.path.join(ROOT, "systemd", "ser2netweb-standalone.service"))
     start = one(unit, "ExecStart")
@@ -228,7 +289,7 @@ def test_systemd_analyze_verify():
         return
     tmp = tempfile.mkdtemp(prefix="s2n_units_")
     try:
-        for path in UNITS:
+        for path in ALL_UNITS:
             name = os.path.basename(path)
             with open(path, encoding="utf-8") as fh:
                 text = fh.read()
@@ -265,6 +326,7 @@ if __name__ == "__main__":
     test_denied_calls_fail_with_eperm()
     test_reload()
     test_template()
+    test_helper_units()
     test_binary_unit()
     test_systemd_analyze_verify()
     print("\nPASS: systemd units")

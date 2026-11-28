@@ -193,8 +193,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         # The py3.12 legs (the binaries' and the image's Python) also install the pinned
-        # optional packages, so the LDAP / OIDC / MQTT code paths run with ldap3, authlib
-        # and paho-mqtt; the other legs keep testing ser2netweb without them.
+        # optional packages, so the LDAP / OIDC / MQTT / CAN code paths run with ldap3, authlib,
+        # paho-mqtt, python-can and cantools; the other legs keep testing ser2netweb without
+        # them.
         include:
           - python-version: "3.12"
             optional: true
@@ -234,7 +235,7 @@ jobs:
           rm -rf lib
       - name: Install dependencies (+ cryptography for the in-process certificate tests)
         run: pip install -r requirements.txt cryptography
-      - name: Install the optional packages (MQTT / LDAP / OIDC; py3.12 legs)
+      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN; py3.12 legs)
         if: matrix.optional
         run: pip install -r requirements-optional.txt
       - name: Install socat (Linux)
