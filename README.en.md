@@ -959,6 +959,7 @@ service that is off until you enable it:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB serial adapters (not connected by itself)
 sudo snap connect ser2netweb:hardware-observe   # the port list's details (optional)
+sudo snap connect ser2netweb:can-bus            # CAN buses: SocketCAN adapters (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # the web UI on 127.0.0.1:8080
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # the web UI on the network (use TLS there)
@@ -969,6 +970,10 @@ and `/dev/ttyACM*`: USB serial adapters, also by their `/dev/serial/by-id` names
 `serial-port` needs a slot that a gadget snap (Ubuntu Core) or snapd's experimental hotplug
 provides. Built-in UARTs (`/dev/ttyS*`, a Raspberry Pi's `/dev/ttyAMA0` / `serial0`) can't
 be reached from the snap on a regular Ubuntu: use the `.deb`, the binary or Docker for them.
+A CAN bus on a SocketCAN adapter (`can0` ...) needs the `can-bus` interface, which is not
+connected by itself either (`sudo snap connect ser2netweb:can-bus`). The snap can't change an
+interface's bit rate (the root helper, `ser2netweb-helper.service`, isn't part of it): set it
+on the host, with systemd-networkd (`packaging/can/80-can.network`) or `ip link`.
 The service runs as root inside the confinement (as snap services do), with its data in
 `/var/snap/ser2netweb/common/data`, which `sudo snap remove --purge ser2netweb` deletes;
 `sudo snap logs ser2netweb.daemon` shows its log. `snap set ser2netweb port=8090` alone is

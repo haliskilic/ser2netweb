@@ -981,6 +981,7 @@ açana kadar kapalıdır:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB seri adaptörler (kendiliğinden bağlanmaz)
 sudo snap connect ser2netweb:hardware-observe   # port listesinin ayrıntıları (isteğe bağlı)
+sudo snap connect ser2netweb:can-bus            # CAN hatları: SocketCAN adaptörleri (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # web arayüzü 127.0.0.1:8080'de
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # web arayüzü ağda (orada TLS kullanın)
@@ -991,9 +992,13 @@ snapd'nin her Ubuntu'da kendisinin sağladığı ve sizin elle bağladığınız
 adlarıyla da. `serial-port` için bir gadget snap'inin (Ubuntu Core) ya da snapd'nin deneysel
 hotplug özelliğinin sağladığı bir slot gerekir. Dahili UART'lara (`/dev/ttyS*`, Raspberry Pi'nin
 `/dev/ttyAMA0` / `serial0`'ı) normal bir Ubuntu'da snap'ten erişilemez: onlar için `.deb`'i,
-binary'yi ya da Docker'ı kullanın. Servis confinement içinde root olarak çalışır (snap
-servisleri böyle çalışır); verisi `/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove
---purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
+binary'yi ya da Docker'ı kullanın. SocketCAN adaptöründeki (`can0` ...) bir CAN hattı için
+`can-bus` arayüzü gerekir; o da kendiliğinden bağlanmaz (`sudo snap connect
+ser2netweb:can-bus`). Snap bir arayüzün bit hızını değiştiremez (root yardımcısı
+`ser2netweb-helper.service` snap'te yoktur): onu host'ta systemd-networkd
+(`packaging/can/80-can.network`) ya da `ip link` ile ayarlayın. Servis confinement içinde
+root olarak çalışır (snap servisleri böyle çalışır); verisi
+`/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove --purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
 `snap set ser2netweb port=8090`, `127.0.0.1` üzerinde o port demektir; `snap unset
 ser2netweb bind-ip port` `config.json`'daki adrese döner. Classic confinement'lı (sandbox'sız)
 bir snap için bakımcının isteyeceği bir Snap Store incelemesi gerekirdi; böyle bir snap yoktur.

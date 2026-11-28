@@ -5,7 +5,7 @@
   * the command and a service that is off after installing (install-mode: disable), both
     with the interfaces a USB serial port needs: raw-usb (/dev/ttyUSB*, /dev/ttyACM*;
     connected by hand), serial-port (Ubuntu Core gadgets), hardware-observe (the port list)
-    and the network ones;
+    and the network ones; can-bus for the CAN buses' SocketCAN adapters (connected by hand);
   * the service runs ser2netweb on $SNAP_COMMON/data (layout.py's default for root in the
     snap), with `snap set ser2netweb bind-ip=... port=...` as SER2NETWEB_BIND_IP / _PORT;
     the configure hook refuses a bad address or port and restarts a running service;
@@ -43,7 +43,7 @@ def test_snapcraft_yaml():
     plugs = re.search(r"(?m)^    plugs: &plugs\n((?:      - .*\n)+)", y).group(1)
     names = [p.split("#")[0].strip(" -") for p in plugs.splitlines()]
     assert names == ["network", "network-bind", "network-observe", "raw-usb",
-                     "hardware-observe", "serial-port"], names
+                     "hardware-observe", "serial-port", "can-bus"], names
     app = y.split("\n  ser2netweb:\n    command: bin/ser2netweb\n", 1)
     assert len(app) == 2, "the command ser2netweb"
     daemon = y.split("\n  daemon:\n    command: bin/daemon\n", 1)[1].split("\n\n", 1)[0]
@@ -59,8 +59,9 @@ def test_snapcraft_yaml():
                     "THIRD-PARTY-LICENSES.txt"):
         assert licence in part, licence
     assert "sudo snap connect ser2netweb:raw-usb" in y
+    assert "sudo snap connect ser2netweb:can-bus" in y
     print("snapcraft.yaml: strict, core24, amd64 + arm64, the release's executable, the "
-          "service off until enabled, raw-usb / serial-port / hardware-observe  OK")
+          "service off until enabled, raw-usb / serial-port / hardware-observe / can-bus  OK")
 
 
 def test_service_and_hook():
