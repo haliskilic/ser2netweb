@@ -1707,10 +1707,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 for f in dataclasses.fields(AppConfig):
                     if f.name not in keep:
                         setattr(cur, f.name, getattr(restored, f.name))
-                # a mapping the backup has as it is keeps its object (its runner's)
+                # a mapping the backup has as it is keeps its object (its runner's), and so
+                # does a CAN bus
                 kept = {m.id: m for m in previous["mappings"]}
                 cur.mappings = [kept[m.id] if m.id in kept and kept[m.id].to_dict() == m.to_dict()
                                 else m for m in cur.mappings]
+                buses = {b.id: b for b in previous["can_buses"]}
+                cur.can_buses = [buses[b.id] if b.id in buses
+                                 and buses[b.id].to_dict() == b.to_dict() else b
+                                 for b in cur.can_buses]
                 reload.keep_env_address(cur.admin_ui)
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
@@ -1742,7 +1747,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway
         # as a reload applies config.json: an unchanged mapping keeps running with its
         # clients, a changed one restarts, a removed one goes, the cluster restarts only
-        # when its settings changed
+        # when its settings changed (and the CAN buses: CanManager.apply)
         await reload.apply_changes(state, applied_from)
         if state.admin_guard is not None:
             state.admin_guard.use_limits(cur.admin_ui)

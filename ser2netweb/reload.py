@@ -11,7 +11,9 @@ in place (the objects the cluster, the notifier and the requests hold stay the o
 and part by part (``apply_changes``): a mapping whose settings didn't change keeps running
 with its clients (one that should run but doesn't is started); one that changed is stopped
 and started with its new settings, one that is gone is removed, a new one started; the
-cluster is restarted only when its settings changed. The admin UI's certificate files, and
+cluster is restarted only when its settings changed. The CAN buses are brought in line the
+same way (CanManager.apply: a bus whose adapter, bus or record settings changed starts afresh,
+another change is applied to it live). The admin UI's certificate files, and
 those of the TLS listeners of unchanged mappings, are read again for new connections
 (ser2netweb/tlsreload.py). The admin UI's address can't move while it listens: a changed one is
 reported, and used from the next start.
@@ -33,18 +35,21 @@ class Before:
     """What apply_changes compares the configuration with: the parts as they were."""
     mappings: dict[str, dict]   # id -> MappingConfig.to_dict()
     parts: dict[str, Any]       # the other top-level parts of config.json, as saved
+    # id -> CanBusConfig.to_dict()
+    can_buses: dict[str, dict] = dataclasses.field(default_factory=dict)
 
 
 def _parts(config: AppConfig) -> dict[str, Any]:
     d = config.to_dict()
-    for key in ("mappings", "written_by"):
+    for key in ("mappings", "can_buses", "written_by"):
         d.pop(key, None)
     return d
 
 
 def capture(config: AppConfig) -> Before:
     return Before(mappings={m.id: m.to_dict() for m in config.mappings},
-                  parts=_parts(config))
+                  parts=_parts(config),
+                  can_buses={b.id: b.to_dict() for b in config.can_buses})
 
 
 @dataclasses.dataclass
@@ -57,11 +62,16 @@ class Applied:
     failed: list[str] = dataclasses.field(default_factory=list)     # "name: why"
     sections: list[str] = dataclasses.field(default_factory=list)   # other parts that changed
     tls_renewed: int = 0   # listeners of unchanged mappings that read their certificate again
+    can_added: list[str] = dataclasses.field(default_factory=list)    # CAN bus names
+    can_changed: list[str] = dataclasses.field(default_factory=list)
+    can_removed: list[str] = dataclasses.field(default_factory=list)
 
     def summary(self) -> str:
         parts = [f"{label}: {', '.join(names)}" for label, names in (
             ("mappings added", self.added), ("mappings changed (restarted)", self.changed),
-            ("mappings removed", self.removed), ("mappings started again", self.started))
+            ("mappings removed", self.removed), ("mappings started again", self.started),
+            ("CAN buses added", self.can_added), ("CAN buses changed", self.can_changed),
+            ("CAN buses removed", self.can_removed))
             if names]
         if self.sections:
             parts.append("settings changed: " + ", ".join(self.sections))
@@ -123,6 +133,14 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
                 state.log(f"[{m.name}] WARNING: the TLS certificate files can't be loaded "
                           f"again ({why}): new connections keep the certificate in use")
     await sup.apply_pools(cfg.pools)  # (only the pools that changed stop or start)
+    buses = {b.id: b for b in cfg.can_buses}
+    done.can_removed = [str(d.get("name") or bid) for bid, d in before.can_buses.items()
+                        if bid not in buses]
+    done.can_added = [b.label() for bid, b in buses.items() if bid not in before.can_buses]
+    done.can_changed = [b.label() for bid, b in buses.items()
+                        if bid in before.can_buses and before.can_buses[bid] != b.to_dict()]
+    can = await state.can.apply(cfg.can_buses)
+    done.failed += [f"CAN bus {why}" for why in can.failed]
     now_parts = _parts(cfg)
     changed_parts = [k for k in now_parts if now_parts[k] != before.parts.get(k)]
     done.sections = [f"{k} (everyone was signed out)" if k == "secret_key" else k
@@ -179,12 +197,24 @@ def _refusals(cur: AppConfig, new: AppConfig) -> tuple[list[str], dict[str, Any]
                          or next((c.text() for c in mqtt_clashes(m, new.mappings)
                                   if c.refused), "")):
                 problems.append(clash)
+    for b in new.can_buses:
+        old_bus = cur.get_can_bus(b.id)
+        if old_bus is None or old_bus.to_dict() != b.to_dict():
+            # what an edit of the bus is held to as well (its own rules, its ports, the
+            # number of buses)
+            try:
+                b.validate_input()
+            except Exception as e:
+                problems.append(f"CAN bus '{b.label()}': {e}")
+                continue
+            if clash := new.can_bus_problem(b):
+                problems.append(clash)
     return problems, still
 
 
 def _copy_into(cur: AppConfig, new: AppConfig) -> None:
     """Make `cur` hold `new` in place. A mapping that didn't change keeps its object (its
-    runner was built from it)."""
+    runner was built from it), and so does a CAN bus."""
     for f in dataclasses.fields(AppConfig):
         if f.name in ("load_notes", "ids_created", "tolerated"):
             continue
@@ -194,6 +224,11 @@ def _copy_into(cur: AppConfig, new: AppConfig) -> None:
                 old = cur.get_mapping(m.id)
                 kept.append(old if old is not None and old.to_dict() == m.to_dict() else m)
             cur.mappings[:] = kept
+        elif f.name == "can_buses":
+            buses = {b.id: b for b in cur.can_buses}
+            cur.can_buses[:] = [buses[b.id] if b.id in buses
+                                and buses[b.id].to_dict() == b.to_dict() else b
+                                for b in new.can_buses]
         else:
             setattr(cur, f.name, getattr(new, f.name))
 

@@ -2220,6 +2220,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   too, that many days after its last write). Deleting a
   mapping deletes its traces; those of mappings a replace import or a restore removed stay until
   the next start (an undone restore finds them), which deletes them and logs how many.
+- `can/<bus id>/`, `logs/can/<bus id>.log`, `traces/can/` — a CAN bus's own files, its log
+  (trimmed like a mapping's) and its traces. They exist only once a CAN bus is set up; those
+  of a bus that is gone are deleted at the next start, which logs it.
 - `tls/` — certificate/key if self-signed is generated, and the TLS files uploaded in the
   browser (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`, set as the relative paths
   `tls/uploaded-…`). A relative TLS path (admin UI, a
