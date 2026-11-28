@@ -11,7 +11,7 @@ and any other one added later; the privileged helper's, below):
 - the service runs as the unprivileged ser2netweb user with NoNewPrivileges and no
   capability; CAP_NET_BIND_SERVICE (ports below 1024) is there to uncomment;
 - netlink is allowed, which lists the network interfaces (the bind-IP pickers, the cluster's
-  directed broadcasts), and ProcSubset=pid stays;
+  directed broadcasts), AF_CAN (the CAN buses' SocketCAN adapters), and ProcSubset=pid stays;
 - a system call the filter denies fails with EPERM instead of killing the process;
 - `systemctl reload` reads config.json again (ExecReload= sends SIGHUP);
 - systemd-analyze verify accepts the file, and the template as an instance of it (Linux,
@@ -166,9 +166,10 @@ def test_interfaces_readable():
     for path in UNITS:
         unit, name = parse(path), os.path.basename(path)
         families = one(unit, "RestrictAddressFamilies").split()
-        assert "AF_NETLINK" in families, f"{name}: {families}"
+        assert families == ["AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK", "AF_CAN"], \
+            f"{name}: {families}"
         assert one(unit, "ProcSubset") == "pid", name
-        print(f"{name}: AF_NETLINK allowed, ProcSubset=pid kept  OK")
+        print(f"{name}: AF_NETLINK and AF_CAN allowed, ProcSubset=pid kept  OK")
 
 
 def test_denied_calls_fail_with_eperm():
