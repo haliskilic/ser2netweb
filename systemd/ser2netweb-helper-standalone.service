@@ -17,6 +17,8 @@
 # file, which it never writes; missing: none; packaging/can/helper.json is an example).
 # `journalctl -u ser2netweb-helper` shows every request with the pid and uid that asked.
 # After replacing the binary: sudo systemctl restart ser2netweb-helper.
+# Lending a USB adapter over USB/IP (a CAN bus's exclusive mode) also needs the drop-in
+# packaging/can/helper-usbip.conf (sysfs writes) and the kernel module usbip-host.
 Description=ser2netweb helper — sets up CAN interfaces for ser2netweb (root)
 Documentation=https://github.com/haliskilic/ser2netweb
 # (only the order: when both start, ser2netweb finds it running)

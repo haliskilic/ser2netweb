@@ -50,6 +50,7 @@ WANT_FILES = {
     "/usr/lib/systemd/system/ser2netweb-helper.service",
     "/usr/share/doc/ser2netweb/examples/helper.json",
     "/usr/share/doc/ser2netweb/examples/80-can.network",
+    "/usr/share/doc/ser2netweb/examples/helper-usbip.conf",
     "/usr/lib/sysusers.d/ser2netweb.conf", "/usr/lib/tmpfiles.d/ser2netweb.conf",
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
@@ -175,7 +176,8 @@ def test_config():
     assert read(PKG, "tmpfiles.conf").splitlines()[-1] == \
         "d /var/lib/ser2netweb 0700 ser2netweb ser2netweb -"
     assert {e["src"] for e in entries if "/examples/" in e["dst"]} == {
-        "packaging/can/helper.json", "packaging/can/80-can.network"}
+        "packaging/can/helper.json", "packaging/can/80-can.network",
+        "packaging/can/helper-usbip.conf"}
     print("nfpm.yaml: the executable, the units, sysusers.d / tmpfiles.d, the licences, the "
           "CAN examples; no other package named  OK")
 

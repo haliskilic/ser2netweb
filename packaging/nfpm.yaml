@@ -95,6 +95,11 @@ contents:
     dst: /usr/share/doc/ser2netweb/examples/80-can.network
     file_info:
       mode: 0644
+  # ... and the helper's drop-in for lending a USB adapter over USB/IP
+  - src: packaging/can/helper-usbip.conf
+    dst: /usr/share/doc/ser2netweb/examples/helper-usbip.conf
+    file_info:
+      mode: 0644
   # (Debian's machine-readable summary of them)
   - src: packaging/copyright
     dst: /usr/share/doc/ser2netweb/copyright

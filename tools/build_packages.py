@@ -26,8 +26,9 @@ tools/release_guard.py lists them for ser2netweb/__init__.py's version:
   /usr/share/doc/ser2netweb/                  LICENSE, NOTICE, COMMERCIAL_LICENSE.md,
                                               THIRD-PARTY-NOTICES.md, the executable's
                                               THIRD-PARTY-LICENSES.txt (+ copyright, .deb),
-                                              examples/: the helper's allow-list and
+                                              examples/: the helper's allow-list,
                                               systemd-networkd's settings of a CAN interface
+                                              and the helper's drop-in for USB/IP lending
                                               (packaging/can/)
 
 with the scripts in packaging/ (the account and the folder where systemd-sysusers /
@@ -93,7 +94,8 @@ PACKAGE_HELPER_HEADER = """\
 # it now and at boot:
 #   sudo systemctl enable --now ser2netweb-helper
 # Without it ser2netweb only reads a CAN interface's settings (systemd-networkd can set them:
-# /usr/share/doc/ser2netweb/examples/80-can.network). It listens on
+# /usr/share/doc/ser2netweb/examples/80-can.network). Lending a USB adapter over USB/IP
+# also needs the drop-in /usr/share/doc/ser2netweb/examples/helper-usbip.conf. It listens on
 # /run/ser2netweb/helper.sock (0660, group ser2netweb) for root and the account ser2netweb.
 # An upgrade of the package replaces this file: put changes into a drop-in (sudo systemctl
 # edit ser2netweb-helper), which stays. Made from
