@@ -240,6 +240,27 @@ jobs:
       - name: Install socat (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y socat
+      # tests/test_can_socketcan.py: two virtual CAN interfaces with the CAN FD MTU. Where
+      # the runner's kernel can't have them (no vcan module), the test skips that part
+      # with a warning here; where they were made, SER2NETWEB_VCAN_TESTS=1 makes a
+      # missing one fail it instead.
+      - name: Virtual CAN interfaces vcan0 / vcan1 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! sudo modprobe vcan 2>/dev/null; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan || true
+          fi
+          ok=1
+          for i in 0 1; do
+            { sudo ip link add "vcan$i" type vcan && sudo ip link set "vcan$i" mtu 72 &&
+              sudo ip link set "vcan$i" up; } || ok=0
+          done
+          if [ "$ok" = 1 ]; then
+            echo "SER2NETWEB_VCAN_TESTS=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no vcan on this runner (kernel $(uname -r)): the SocketCAN tests on vcan skip"
+          fi
       - name: Install pydivert (Windows dead-peer test)
         if: runner.os == 'Windows'
         run: pip install pydivert==4.0.1
@@ -368,6 +389,23 @@ jobs:
       # with the optional packages, so the LDAP / OIDC / MQTT code is measured too
       - run: pip install -r requirements.txt -r requirements-optional.txt coverage==7.17.1
       - run: sudo apt-get update && sudo apt-get install -y socat
+      # vcan0 / vcan1 as in the test job, so the SocketCAN backend is measured too
+      - name: Virtual CAN interfaces vcan0 / vcan1
+        shell: bash
+        run: |
+          if ! sudo modprobe vcan 2>/dev/null; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan || true
+          fi
+          ok=1
+          for i in 0 1; do
+            { sudo ip link add "vcan$i" type vcan && sudo ip link set "vcan$i" mtu 72 &&
+              sudo ip link set "vcan$i" up; } || ok=0
+          done
+          if [ "$ok" = 1 ]; then
+            echo "SER2NETWEB_VCAN_TESTS=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no vcan on this runner (kernel $(uname -r)): the SocketCAN tests on vcan skip"
+          fi
       - name: Run the suite under coverage (servers the tests spawn are measured too)
         run: python tests/coverage_run.py
       - name: Report
