@@ -1375,7 +1375,10 @@ yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`
 günceller (güncellenen bir eşleme gövdede olmayan ayarlarını korur), diğerlerini ekler;
 `?mode=replace` mevcut eşlemelerin hepsini gövdedekilerle
 değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan bir sonuç (aynı portta
-iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. `?dry_run=true` hiçbir
+iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
+da `config.json`'un CAN hatları (`can_buses`) aynı şekilde, yalnızca yönetici token'ıyla içe
+aktarılır (başka bir token'ın içe aktarması onları bir uyarıyla dışarıda bırakır); onları
+içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. `?dry_run=true` hiçbir
 şeyi değiştirmeden ne olacağını döndürür: her eşleme eklenecek mi, güncellenecek mi, aynı mı
 kalacak, kaldırılacak mı; sonuç reddedilecekse de nedeni:
 ```bash
@@ -2223,7 +2226,7 @@ klasörünü verin:
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
   kullanıcı hesapları ve parolaları, REST API token'ları ve cluster anahtarı, onları da geri
   yüklemek için kutu işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin
-  oturumu da kapanır). *Yalnızca eşlemeleri* içe aktarma önizlemesinden geçer. Geri yükleme,
+  oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -2299,6 +2302,9 @@ klasörünü verin:
   Bir eşleme silinince trace'leri de silinir; değiştirerek içe aktarma (replace) ya da geri yüklemeyle kaldırılan
   eşlemelerinkiler sonraki açılışa kadar kalır (geri alınan bir geri yükleme onları bulur),
   açılış onları siler ve kaç dosya olduğunu log'a yazar.
+- `can/<hat kimliği>/`, `logs/can/<hat kimliği>.log`, `traces/can/` — bir CAN hattının kendi
+  dosyaları, log'u (bir eşlemeninki gibi kırpılır) ve trace'leri. Yalnızca bir CAN hattı
+  kurulunca oluşurlar; artık olmayan bir hattınkileri sonraki açılış siler ve log'a yazar.
 - `tls/` — self-signed üretilirse sertifika/anahtar ve tarayıcıdan yüklenen TLS dosyaları
   (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`; göreli `tls/uploaded-…` yollarıyla
   ayarlanır). Göreli bir TLS yolu (yönetim arayüzü,

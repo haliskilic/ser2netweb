@@ -6,14 +6,15 @@ CanBusConfig.validate_input() checks an edit (the UI, the REST API, an import) o
 from __future__ import annotations
 
 import dataclasses
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
 from ..config import (_ONLY_TRUE, ConfigError, FieldNote, _mapping_id_from, _new_id,
                       _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
-                      client_networks, valid_mapping_id)
+                      client_networks, unstorable_text, valid_mapping_id)
 from ..i18n import _
-from .backend import BusSettings
+from .backend import BusSettings, default_backend
 from .frame import CAN_EFF_FLAG, FD_LENGTHS, parse_id
 
 BACKENDS = ("auto", "socketcan", "pythoncan", "sim")
@@ -23,6 +24,8 @@ RING_MIN, RING_MAX = 1000, 2_000_000
 PERIODIC_MAX = 256
 BITRATE_MIN, BITRATE_MAX = 5_000, 1_000_000
 DATA_BITRATE_MAX = 15_000_000
+# a Linux network interface name (IFNAMSIZ - 1 characters, no "/" or white space)
+_IFNAME = re.compile(r"[^\s/:]{1,15}")
 
 
 @dataclass
@@ -191,6 +194,21 @@ class CanBusConfig:
     def label(self) -> str:
         return self.name or self.id
 
+    def listeners(self) -> list[tuple[str, str, int, str]]:
+        """Where the bus's network services that are on listen: ("tcp" | "udp", bind IP,
+        port, service name), for the checks against every other listener of ser2netweb
+        (AppConfig._clashes). cannelloni listens on UDP and / or TCP; pcap on port 0 is
+        served over HTTP only."""
+        out = []
+        for name in SERVICE_PORTS:
+            svc: CanService = getattr(self.services, name)
+            if svc.enabled is not True or not isinstance(svc.port, int) or svc.port <= 0:
+                continue
+            protos = ((["udp"] if svc.udp else []) + (["tcp"] if svc.tcp else [])
+                      if name == "cannelloni" else ["tcp"])
+            out += [(proto, svc.bind_ip, svc.port, name) for proto in protos]
+        return out
+
     # ---------------------------------------------------------------- checks
     def validate(self) -> None:
         """What a stored bus must be for it to be used at all; never stricter than what an
@@ -202,6 +220,9 @@ class CanBusConfig:
         """An edit's checks (the UI, the REST API, an import): raises ConfigError, in the
         language of the request."""
         self.validate()
+        if (spot := unstorable_text(self.to_dict())) is not None:
+            raise ConfigError(_("{0} has a character that can't be stored: an unpaired "
+                                "surrogate escape (\\ud800 to \\udfff).").format(spot))
         for note in self.input_notes:
             if note.kind in ("invalid", "switch_text"):
                 raise ConfigError(note.error())
@@ -213,10 +234,23 @@ class CanBusConfig:
         a = self.adapter
         if a.backend not in BACKENDS:
             raise ConfigError(_("The CAN backend must be one of {0}.").format(", ".join(BACKENDS)))
-        if a.backend in ("socketcan", "sim") and not (a.channel or a.match.serial
-                                                       or a.match.usb_path):
+        kind = default_backend() if a.backend == "auto" else a.backend
+        if kind in ("socketcan", "sim") and not (a.channel or a.match.serial
+                                                 or a.match.usb_path):
             raise ConfigError(_("Choose the CAN adapter (its interface or its serial number)."))
+        if kind == "socketcan" and a.channel and not _IFNAME.fullmatch(a.channel):
+            raise ConfigError(_("Not a network interface name: {0}.").format(_shown(a.channel)))
+        if kind == "pythoncan" and not a.pythoncan.interface.strip():
+            raise ConfigError(_("Name the python-can interface (kvaser, pcan, ixxat …)."))
         b = self.bus
+        timing = (b.sjw, b.data_sjw, b.tq, b.prop_seg, b.phase_seg1, b.phase_seg2, b.data_tq,
+                  b.data_prop_seg, b.data_phase_seg1, b.data_phase_seg2)
+        if any(value < 0 for value in timing):
+            raise ConfigError(_("Bit timing values can't be negative (0: the adapter's choice)."))
+        for tq, seg1, seg2 in ((b.tq, b.phase_seg1, b.phase_seg2),
+                               (b.data_tq, b.data_phase_seg1, b.data_phase_seg2)):
+            if tq and not (seg1 and seg2):
+                raise ConfigError(_("A time quantum needs both phase segments too."))
         if not BITRATE_MIN <= b.bitrate <= BITRATE_MAX and not b.tq:
             raise ConfigError(_("The bit rate must be between {0} and {1} bit/s.").format(
                 BITRATE_MIN, BITRATE_MAX))
@@ -271,7 +305,7 @@ class CanBusConfig:
         unknown = [n.path for n in self.input_notes if n.kind == "unknown"]
         out = []
         if unknown:
-            out.append(_("Not settings of this version, so they were left out: {0}").format(
+            out.append(_("Not settings of this version, so they are ignored: {0}.").format(
                 ", ".join(unknown[:20])))
         if self.tx.enabled and self.bus.listen_only:
             out.append(_("Transmission is on, but the adapter only listens: nothing can be "
@@ -286,16 +320,19 @@ def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:
     if raw is None:
         return []
     if not isinstance(raw, list):
-        notes.append(FieldNote(path, "invalid", raw, [], "object"))
+        notes.append(FieldNote(path, "invalid", raw, [], "list"))
         return []
-    out = []
+    out: list[PeriodicJob] = []
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
             continue
-        job = PeriodicJob(**_read_fields(PeriodicJob, item, notes, f"{path}[{i}]."))
-        if not job.id or not valid_mapping_id(job.id):
-            job.id = _new_id()
+        job = PeriodicJob(**_read_fields(PeriodicJob, item, notes, f"{path}[{i}].",
+                                         skip=("id",)))
+        # (derived from what is there, so the id is the same at every load; one id per job)
+        job.id = _mapping_id_from(item.get("id"))
+        if any(j.id == job.id for j in out):
+            job.id = _mapping_id_from(f"{path}[{i}] {job.id}")
         out.append(job)
     return out
 
@@ -335,10 +372,10 @@ def allow_ids_ranges(text: str) -> list[tuple[int, int]]:
         part = part.strip()
         if not part:
             continue
-        low_text, _sep, high_text = part.partition("-")
+        low_text, sep, high_text = part.partition("-")
         try:
             low = parse_id(low_text)
-            high = parse_id(high_text) if high_text.strip() else low
+            high = parse_id(high_text) if sep else low  # ("100-" is no range)
         except ValueError:
             raise ConfigError(_("Not an identifier or a range of them: {0}.").format(
                 _shown(part))) from None
