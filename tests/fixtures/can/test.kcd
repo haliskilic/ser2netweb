@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<NetworkDefinition xmlns="http://kayak.2codeornot2code.org/1.0">
+  <Document name="ser2netweb test" version="1.0"/>
+  <Node id="1" name="ECU1"/>
+  <Bus name="Bus1">
+    <Message id="0x123" name="Status" length="8" interval="50">
+      <Producer><NodeRef id="1"/></Producer>
+      <Signal name="Speed" offset="0" length="16">
+        <Value type="unsigned" slope="0.1" intercept="0" unit="km/h" min="0" max="6553.5"/>
+      </Signal>
+      <Signal name="Temp" offset="16" length="8">
+        <Value type="signed" intercept="-40"/>
+      </Signal>
+      <Signal name="Level" offset="24" length="12" endianess="big">
+        <Value type="unsigned"/>
+      </Signal>
+      <Signal name="State" offset="40" length="2">
+        <LabelSet>
+          <Label name="Off" value="0"/>
+          <Label name="On" value="1"/>
+        </LabelSet>
+      </Signal>
+    </Message>
+  </Bus>
+</NetworkDefinition>
