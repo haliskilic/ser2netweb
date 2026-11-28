@@ -1,0 +1,1329 @@
+"""One CAN bus shared by everybody who uses it: the adapter is read by one thread here, every
+frame gets its sequence number once, and the sessions (web pages, API clients, network
+services) get the frames they asked for; what they send goes through the TxScheduler.
+
+Threads: the reader (opens the adapter, re-opens it when it is gone, adapter -> sessions),
+the scheduler (sessions -> adapter, periodic jobs; scheduler.py), and the status thread
+(the link twice a second, the rates once a second, lock expiry, the transmit audit). All
+public methods are thread-safe. They return at once, except settings_set(), flush() and
+bus_restart(), which wait for the adapter (up to about a second with the helper): call
+those from a worker thread (asyncio.to_thread), not from the event loop.
+
+Loss is never silent: the backend's drops (kernel socket overflow, adapter overrun) are
+counted in the totals, and a LoopSink that has to drop frames for a slow reader says how
+many, in order, with a `lost` event."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import logging
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from itertools import islice
+from typing import Any, Callable, Optional, Protocol
+
+from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
+                      NotPermitted, NotSupported, RawRx, make_backend)
+from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
+from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters,
+                     reported_state)
+from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
+                    ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id)
+from .scheduler import (PERIOD_MAX_NS, PERIOD_MIN_NS, Pending, TxOutcome, TxScheduler,
+                        frame_problem)
+from .sim import settings_of
+
+ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
+LOCK_KINDS = ("tx", "config")
+IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer sends them all)
+STATUS_S = 0.5            # link info this often
+JOB_USER = "periodic"     # the user of the hub's own periodic list
+
+
+class HubError(Exception):
+    """A refused call: `code` for programs (the refusal codes of the scheduler, plus
+    bad-request, not-managed, not-permitted, not-supported, failed), the text for people."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+class FrameSink(Protocol):
+    """Where a session's frames and events go. frames() is called by the hub's delivery
+    (one thread at a time, mostly the reader) and must return fast: a slow consumer must
+    buffer and drop on its own (LoopSink does); event() may come from any hub thread."""
+
+    def frames(self, batch: list[Frame]) -> None: ...
+
+    def event(self, kind: str, data: dict[str, Any]) -> None: ...
+
+
+@dataclass(eq=False)
+class Session:
+    id: int                  # unique per hub, from 1
+    kind: str                # web | api | native | socketcand | slcan | cannelloni | pcap | mqtt | job
+    user: str                # account, token name, or the peer address for services without login
+    role: str                # admin | operator | viewer
+    peer: str                # "ip:port" or ""
+    may_tx: bool             # after the service's own switch and the role
+    want_own: bool = False   # this session's own echoes as frames too (monitors: True)
+    want_errors: bool = True
+    filters: tuple[tuple[int, int], ...] = ()   # (can_id, mask) pairs, OR-ed; () = every frame
+    rx_frames: int = 0
+    rx_lost: int = 0
+    tx_ok: int = 0
+    tx_refused: int = 0
+    tx_expired: int = 0
+    tx_failed: int = 0
+    sink: Optional[FrameSink] = field(default=None, repr=False)
+    opened: float = field(default_factory=time.time)
+    closed: bool = False
+    sink_errors: int = 0     # calls of its sink that raised (logged the first time only)
+
+    def describe(self) -> dict[str, Any]:
+        lost = getattr(self.sink, "lost", None)
+        return {"id": self.id, "kind": self.kind, "user": self.user, "role": self.role,
+                "peer": self.peer, "may_tx": self.may_tx, "want_own": self.want_own,
+                "want_errors": self.want_errors,
+                "filters": [[fid, mask] for fid, mask in self.filters],
+                "rx_frames": self.rx_frames,
+                "rx_lost": lost if isinstance(lost, int) else self.rx_lost,
+                "tx_ok": self.tx_ok, "tx_refused": self.tx_refused,
+                "tx_expired": self.tx_expired, "tx_failed": self.tx_failed,
+                "sink_errors": self.sink_errors, "opened": self.opened}
+
+
+@dataclass
+class Lock:
+    kinds: tuple[str, ...]
+    user: str
+    until: float             # time.time()
+    note: str = ""
+    since: float = 0.0
+    peer: str = ""
+
+    def describe(self) -> dict[str, Any]:
+        return {"kinds": list(self.kinds), "user": self.user, "until": self.until,
+                "note": self.note, "since": self.since}
+
+
+# ---------------------------------------------------------------------------- sinks
+class LoopSink:
+    """The bridge to asyncio: a bounded buffer the hub fills and a coroutine empties.
+
+    Holds at most `maxlen` frames; beyond that the oldest are dropped, counted (`lost`)
+    and reported where they were, as a ("event", "lost", {"count": n}) item. Events are
+    kept (at most `max_events`; beyond that the oldest are dropped and counted in the same
+    item as "events"). The loop is woken with call_soon_threadsafe once per batch that
+    finds the buffer empty."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, maxlen: int = 20000,
+                 max_batch: int = 4096, max_events: int = 20000) -> None:
+        self._loop = loop
+        self.maxlen = max(1, maxlen)
+        self.max_batch = max(1, max_batch)
+        self.max_events = max(1, max_events)
+        self._mutex = threading.Lock()
+        self._items: deque[list[Any]] = deque()   # ["frames", list] | ["event", kind, data]
+        self._frames = 0
+        self._events = 0
+        self._wake_pending = False
+        self._ready = asyncio.Event()
+        self.lost = 0
+        self.lost_events = 0
+
+    def frames(self, batch: list[Frame]) -> None:
+        if not batch:
+            return
+        with self._mutex:
+            self._items.append(["frames", batch])
+            self._frames += len(batch)
+            if self._frames > self.maxlen:
+                self._trim()
+            wake = not self._wake_pending
+            self._wake_pending = True
+        if wake:
+            self._call_wake()
+
+    def event(self, kind: str, data: dict[str, Any]) -> None:
+        with self._mutex:
+            self._items.append(["event", kind, data])
+            self._events += 1
+            if self._events > self.max_events:
+                self._trim()
+            wake = not self._wake_pending
+            self._wake_pending = True
+        if wake:
+            self._call_wake()
+
+    async def get(self) -> tuple[Any, ...]:
+        """The next item: ("frames", [Frame, ...]) (consecutive batches merged up to
+        max_batch frames) or ("event", kind, data)."""
+        while True:
+            with self._mutex:
+                item = self._pop()
+                if item is None:
+                    self._wake_pending = False
+                    self._ready.clear()
+            if item is not None:
+                return item
+            await self._ready.wait()
+
+    def get_nowait(self) -> Optional[tuple[Any, ...]]:
+        """The next item, None when there is none."""
+        with self._mutex:
+            return self._pop()
+
+    def pending(self) -> int:
+        with self._mutex:
+            return self._frames
+
+    def _pop(self) -> Optional[tuple[Any, ...]]:
+        if not self._items:
+            return None
+        item = self._items.popleft()
+        if item[0] == "event":
+            self._events -= 1
+            return ("event", item[1], item[2])
+        out: list[Frame] = item[1]
+        while (self._items and self._items[0][0] == "frames"
+               and len(out) + len(self._items[0][1]) <= self.max_batch):
+            out = out + self._items.popleft()[1]
+        self._frames -= len(out)
+        return ("frames", out)
+
+    def _trim(self) -> None:
+        """Drops the oldest frames (and events) beyond the bounds; one `lost` item in
+        front says how many. A batch is never changed in place (sinks share them)."""
+        items = self._items
+        frames = events = 0
+        before_frames = before_events = 0   # of earlier `lost` items merged into this one
+        kept: list[list[Any]] = []
+        while items and self._frames > self.maxlen:
+            item = items.popleft()
+            if item[0] == "frames":
+                excess = self._frames - self.maxlen
+                n = len(item[1])
+                if n > excess:
+                    items.appendleft(["frames", item[1][excess:]])
+                    n = excess
+                frames += n
+                self._frames -= n
+            elif item[1] == "lost":
+                before_frames += item[2].get("count", 0)
+                before_events += item[2].get("events", 0)
+                self._events -= 1
+            else:
+                kept.append(item)
+        items.extendleft(reversed(kept))
+        if self._events > self.max_events:
+            rest: deque[list[Any]] = deque()
+            for item in items:
+                if item[0] == "event" and self._events > self.max_events:
+                    self._events -= 1
+                    if item[1] == "lost":
+                        before_frames += item[2].get("count", 0)
+                        before_events += item[2].get("events", 0)
+                    else:
+                        events += 1
+                    continue
+                rest.append(item)
+            self._items = items = rest
+        self.lost += frames
+        self.lost_events += events
+        data = {"count": before_frames + frames}
+        if before_events + events:
+            data["events"] = before_events + events
+        items.appendleft(["event", "lost", data])
+        self._events += 1
+
+    def _call_wake(self) -> None:
+        try:
+            self._loop.call_soon_threadsafe(self._ready.set)
+        except RuntimeError:   # the loop is closed: nobody reads any more
+            pass
+
+
+class CollectSink:
+    """A FrameSink that keeps everything, for threads (tests, a REST call that waits for
+    its results)."""
+
+    def __init__(self) -> None:
+        self._cv = threading.Condition()
+        self.batches: list[list[Frame]] = []
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def frames(self, batch: list[Frame]) -> None:
+        with self._cv:
+            self.batches.append(batch)
+            self._cv.notify_all()
+
+    def event(self, kind: str, data: dict[str, Any]) -> None:
+        with self._cv:
+            self.events.append((kind, data))
+            self._cv.notify_all()
+
+    def all_frames(self) -> list[Frame]:
+        with self._cv:
+            return [f for batch in self.batches for f in batch]
+
+    def of_kind(self, kind: str) -> list[dict[str, Any]]:
+        with self._cv:
+            return [data for k, data in self.events if k == kind]
+
+    def wait(self, predicate: Callable[[CollectSink], bool], timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + timeout
+        with self._cv:
+            while not predicate(self):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                self._cv.wait(min(left, 0.05))
+        return True
+
+
+# ---------------------------------------------------------------------------- statistics
+class _IdStat:
+    __slots__ = ("count", "tx", "last_ts", "last_data", "length", "flags", "intervals",
+                 "iv_sum")
+
+    def __init__(self) -> None:
+        self.count = 0
+        self.tx = 0
+        self.last_ts = 0
+        self.last_data = b""
+        self.length = 0
+        self.flags = 0
+        self.intervals: deque[int] = deque(maxlen=64)
+        self.iv_sum = 0
+
+
+class _Stats:
+    def __init__(self) -> None:
+        self.rx = 0
+        self.tx = 0
+        self.errors = 0
+        self.dropped = 0
+        self.error_classes: dict[str, int] = {}
+        self.bits_nominal = 0
+        self.bits_data = 0
+        self.ids_overflow = 0
+        # once a second, by the status thread
+        self.rx_fps = 0.0
+        self.tx_fps = 0.0
+        self.err_fps = 0.0
+        self.load_percent = 0.0
+        self._mark: tuple[float, int, int, int, int, int] = (time.monotonic(), 0, 0, 0, 0, 0)
+
+    def roll(self, bitrate: int, data_bitrate: int) -> None:
+        now = time.monotonic()
+        t0, rx, tx, err, nominal, data = self._mark
+        span = now - t0
+        if span <= 0:
+            return
+        self.rx_fps = (self.rx - rx) / span
+        self.tx_fps = (self.tx - tx) / span
+        self.err_fps = (self.errors - err) / span
+        busy = (self.bits_nominal - nominal) / max(1, bitrate)
+        if self.bits_data - data:
+            busy += (self.bits_data - data) / max(1, data_bitrate)
+        self.load_percent = min(100.0, 100.0 * busy / span)
+        self._mark = (now, self.rx, self.tx, self.errors, self.bits_nominal, self.bits_data)
+
+
+def _settings_dict(s: Optional[BusSettings]) -> Optional[dict[str, Any]]:
+    return dataclasses.asdict(s) if s is not None else None
+
+
+_COMPARED = ("bitrate", "fd", "listen_only", "one_shot", "restart_ms", "berr_reporting")
+
+
+def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
+    """Whether an adapter runs other settings than the wanted ones (values left 0 in
+    `wanted` are the adapter's choice and not compared)."""
+    if actual is None:
+        return False
+    if any(getattr(wanted, k) != getattr(actual, k) for k in _COMPARED):
+        return True
+    if wanted.fd and wanted.data_bitrate != actual.data_bitrate:
+        return True
+    for key, tolerance in (("sample_point", 0.006), ("sjw", 0)):
+        w, a = getattr(wanted, key), getattr(actual, key)
+        if w and a and abs(w - a) > tolerance:
+            return True
+    if wanted.fd:
+        for key, tolerance in (("data_sample_point", 0.006), ("data_sjw", 0)):
+            w, a = getattr(wanted, key), getattr(actual, key)
+            if w and a and abs(w - a) > tolerance:
+                return True
+    return False
+
+
+def _short(s: Optional[BusSettings]) -> str:
+    if s is None:
+        return "unknown"
+    text = f"{s.bitrate} bit/s"
+    if s.fd:
+        text += f", CAN FD {s.data_bitrate} bit/s"
+    modes = [name for name, on in (("listen-only", s.listen_only), ("one-shot", s.one_shot))
+             if on]
+    text += ", " + (", ".join(modes) if modes else "normal")
+    return text + f", restart {s.restart_ms} ms"
+
+
+# ---------------------------------------------------------------------------- the hub
+class CanHub:
+    """The engine of one configured CAN bus (see the module docstring)."""
+
+    reopen_s = 2.0     # how often a missing adapter is looked for (tests make it shorter)
+    recv_s = 0.2       # the reader's longest wait in backend.recv()
+
+    def __init__(self, bus: CanBusConfig, *,
+                 backend_factory: Optional[Callable[[CanBusConfig], CanBackend]] = None,
+                 log: logging.Logger,
+                 audit: Optional[Callable[[str, str, str, str], None]] = None,
+                 data_dir: str = "") -> None:
+        self.bus = bus
+        self.log = log
+        self.data_dir = data_dir
+        # audit(user, action, detail, peer): the detail does not name the bus (the caller
+        # that keeps the audit log does)
+        self._audit = audit
+        self._factory = backend_factory or (lambda b: make_backend(b, self._backend_log))
+        self._lock = threading.RLock()          # sessions, locks, state, link
+        self._deliver_lock = threading.Lock()   # seq, ring, statistics, fan-out
+        self._sessions: dict[int, Session] = {}
+        self._subscribers: tuple[Session, ...] = ()
+        self._next_sid = 1
+        self._seq = 0
+        self._ring: deque[Frame] = deque(maxlen=max(1, int(bus.record.ring_frames or 1)))
+        self._stats = _Stats()
+        self._ids: dict[int, _IdStat] = {}
+        self._state = "stopped"
+        self._error = ""
+        self._warning = ""
+        self._backend: Optional[CanBackend] = None
+        self._link = LinkInfo()
+        self._wanted = settings_of(bus.bus)
+        self._one_shot = self._wanted.one_shot
+        self._prev_error = False
+        self._locks: dict[str, Lock] = {}
+        self._allow = self._allow_list(bus)
+        self._stop = threading.Event()
+        self._reopen = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._since = 0.0
+        self._job_session: Optional[Session] = None
+        self._tx_audit: dict[int, list[Any]] = {}   # session id -> [count, ids]
+        self._last_summary: dict[str, Any] = {}
+        self.sched = TxScheduler(self)
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        """Starts the threads; the adapter is opened in the background (a missing one is
+        looked for every reopen_s seconds)."""
+        with self._lock:
+            if self._threads:
+                return
+            self._stop.clear()
+            self._since = time.time()
+            self._set_state_locked("starting", "")
+            name = self.bus.label()
+            self._threads = [
+                threading.Thread(target=self._reader, name=f"can-rx-{name}", daemon=True),
+                threading.Thread(target=self._status, name=f"can-status-{name}", daemon=True)]
+        self.sched.start(f"can-tx-{name}")
+        for t in self._threads:
+            t.start()
+
+    def stop(self, timeout: float = 3.0) -> None:
+        """Closes every session (a `closed` event) and stops the threads."""
+        deadline = time.monotonic() + timeout
+        self._stop.set()
+        self._reopen.set()
+        with self._lock:
+            sessions = list(self._sessions.values())
+            threads, self._threads = self._threads, []
+        for s in sessions:
+            self.close_session(s, "stopped")
+        self.sched.stop(max(0.1, deadline - time.monotonic()))
+        for t in threads:
+            t.join(max(0.1, deadline - time.monotonic()))
+        with self._lock:
+            self._set_state_locked("stopped", "")
+
+    def update(self, bus: CanBusConfig) -> bool:
+        """Takes over live changes (transmit policy, services, locks, notes, the name);
+        False when the change needs a restart of the hub (adapter, bus or record)."""
+        old = self.bus
+        if old.adapter != bus.adapter or old.bus != bus.bus or old.record != bus.record:
+            return False
+        tx_off = old.tx.enabled and not bus.tx.enabled
+        with self._lock:
+            self.bus = bus
+            self._allow = self._allow_list(bus)
+        if tx_off:
+            self.sched.refuse_queued("tx-disabled")
+        self._sync_jobs()
+        self.sched.kick()
+        self._state_event()
+        return True
+
+    @property
+    def state(self) -> str:
+        return self._state
+
+    def link(self) -> LinkInfo:
+        with self._lock:
+            return dataclasses.replace(self._link)
+
+    def reopen(self) -> None:
+        """Look for a missing adapter now (instead of at the next reopen_s)."""
+        self._reopen.set()
+
+    # ------------------------------------------------------------------ sessions
+    def open_session(self, kind: str, user: str, role: str, peer: str, may_tx: bool,
+                     sink: Optional[FrameSink], *, want_own: bool = False,
+                     want_errors: bool = True,
+                     filters: tuple[tuple[int, int], ...] = ()) -> Session:
+        with self._lock:
+            s = Session(self._next_sid, kind, user, role if role in ROLE_RANK else "viewer",
+                        peer, bool(may_tx) and role != "viewer", want_own=want_own,
+                        want_errors=want_errors, filters=tuple(filters), sink=sink)
+            self._next_sid += 1
+            self._sessions[s.id] = s
+            self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
+        return s
+
+    def close_session(self, s: Session, reason: str = "") -> None:
+        """Ends a session: its queue and periodic jobs go; with a `reason`, its sink gets
+        a `closed` event."""
+        with self._lock:
+            if s.closed or self._sessions.get(s.id) is not s:
+                return
+            s.closed = True
+            del self._sessions[s.id]
+            self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
+            if self._job_session is s:
+                self._job_session = None
+        self.sched.close_session(s.id)
+        self._flush_tx_audit(only=s.id)
+        if reason and s.sink is not None:
+            self._call_event(s, "closed", {"reason": reason})
+
+    def subscribe(self, s: Session, *, filters: Optional[tuple[tuple[int, int], ...]] = None,
+                  want_errors: Optional[bool] = None, want_own: Optional[bool] = None) -> None:
+        """Changes what a session receives."""
+        with self._lock:
+            if filters is not None:
+                s.filters = tuple(filters)
+            if want_errors is not None:
+                s.want_errors = want_errors
+            if want_own is not None:
+                s.want_own = want_own
+
+    def sessions(self) -> list[Session]:
+        with self._lock:
+            return list(self._sessions.values())
+
+    # ------------------------------------------------------------------ reception
+    def recent(self, after_seq: int = 0, limit: int = 1000) -> list[Frame]:
+        """Frames of the ring buffer with seq > after_seq, oldest first, at most limit."""
+        limit = max(0, limit)
+        with self._deliver_lock:
+            ring = self._ring
+            if not ring or limit == 0:
+                return []
+            count = min(ring[-1].seq - max(after_seq, 0), len(ring))
+            if count <= 0:
+                return []
+            if count <= len(ring) // 2:
+                tail = list(islice(reversed(ring), count))
+                tail.reverse()
+                return tail[:limit]
+            start = len(ring) - count
+            return list(islice(ring, start, start + limit))
+
+    def ids(self) -> list[dict[str, Any]]:
+        """The per-identifier table, by identifier. Times: last_ts in ns since the epoch
+        (as text, like the JSON frames), periods in ms; `timeout` when nothing came for
+        more than 3 times the average period."""
+        now = time.time_ns()
+        with self._deliver_lock:
+            items = sorted(self._ids.items())
+            out = []
+            for can_id, st in items:
+                n = len(st.intervals)
+                avg = st.iv_sum / n if n else 0.0
+                out.append({
+                    "id": fmt_id(can_id), "can_id": can_id, "count": st.count, "tx": st.tx,
+                    "len": st.length, "data": st.last_data.hex(),
+                    "fd": bool(st.flags & F_FD), "brs": bool(st.flags & F_BRS),
+                    "rtr": bool(can_id & CAN_RTR_FLAG),
+                    "last_ts": str(st.last_ts), "age_ms": (now - st.last_ts) / 1e6,
+                    "period_min_ms": min(st.intervals) / 1e6 if n else None,
+                    "period_avg_ms": avg / 1e6 if n else None,
+                    "period_max_ms": max(st.intervals) / 1e6 if n else None,
+                    "timeout": bool(n >= 2 and now - st.last_ts > 3 * avg)})
+            return out
+
+    # ------------------------------------------------------------------ transmission
+    def submit(self, s: Session, requests: list[TxRequest]) -> list[str]:
+        """Queues frames to send. Per request "queued" or its refusal code; every request
+        gets one `tx` event with its result (a refusal at once)."""
+        codes = self.sched.submit(s, requests)
+        ok = [r for r, c in zip(requests, codes, strict=True) if c == "queued"]
+        if ok:
+            with self._lock:
+                entry = self._tx_audit.setdefault(s.id, [0, set()])
+                entry[0] += len(ok)
+                if len(entry[1]) < 16:
+                    entry[1].update(r.can_id for r in ok)
+        return codes
+
+    def flush(self, s: Session) -> dict[str, Any]:
+        """Drops everything not on the wire yet: the adapter's queue (backend.flush_tx())
+        and every session's queued frames (`flushed`). Operators (not while somebody
+        else holds the transmit lock) and admins."""
+        if ROLE_RANK.get(s.role, 0) < 1:
+            raise HubError("not-allowed", "Flushing the transmit queue needs the operator role.")
+        held = self._holder("tx")
+        if held is not None and held.user != s.user and s.role != "admin":
+            raise HubError("locked", f"{held.user} holds the transmit lock.")
+        backend = self._backend
+        error = ""
+        self.sched.pause("flush")   # nothing goes in between the adapter's flush and ours
+        try:
+            if backend is not None:
+                try:
+                    backend.flush_tx()
+                except (BackendError, OSError) as e:
+                    error = str(e) or type(e).__name__
+            count = self.sched.flush(in_flight=not error)
+        finally:
+            self.sched.resume("flush")
+        self._audit_record(s.user, "can_flush", f"{count} frame(s) dropped"
+                           + (f"; the adapter's queue stays: {error}" if error else ""), s.peer)
+        self._state_event()
+        return {"ok": not error, "flushed": count, "error": error}
+
+    def bus_restart(self, s: Session) -> None:
+        """Leaves bus-off now (backend.restart()). Operators and admins."""
+        if ROLE_RANK.get(s.role, 0) < 1:
+            raise HubError("not-allowed", "Restarting the bus needs the operator role.")
+        backend = self._backend
+        if backend is None:
+            raise HubError("stopped", "The adapter is not open.")
+        try:
+            backend.restart()
+        except NotPermitted as e:
+            raise HubError("not-permitted", str(e)) from None
+        except NotSupported as e:
+            raise HubError("not-supported", str(e)) from None
+        except (BackendError, OSError) as e:
+            raise HubError("failed", str(e)) from None
+        self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
+
+    def periodic_add(self, s: Session, request: TxRequest, period_ns: int,
+                     count: int = 0) -> str:
+        """Sends `request` every period_ns (count times, 0: until removed) from the
+        scheduler thread, at absolute deadlines. The job belongs to the session and ends
+        with it. Raises HubError with a refusal code."""
+        if not PERIOD_MIN_NS <= period_ns <= PERIOD_MAX_NS:
+            raise HubError("bad-request", "The period must be between 0.1 ms and one hour.")
+        code = (self.tx_refusal(s, request.can_id, request.flags, False)
+                or frame_problem(request.can_id, request.flags, request.length, request.data))
+        if code:
+            raise HubError(code, f"This frame can't be sent periodically: {code}.")
+        job_id = self.sched.add_job(s, request, period_ns, count)
+        self._audit_record(s.user, "can_periodic_add",
+                           f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
+        return job_id
+
+    def periodic_remove(self, s: Session, job_id: str) -> bool:
+        """Ends a periodic job of the session (an admin's session: any job)."""
+        owner = self.sched.job_session(job_id)
+        if owner is None:
+            return False
+        if owner is not s and s.role != "admin":
+            raise HubError("not-allowed", "That periodic frame belongs to another session.")
+        self.sched.remove_job(job_id)
+        return True
+
+    def periodic_list(self, s: Optional[Session] = None) -> list[dict[str, Any]]:
+        return self.sched.jobs(s.id if s is not None else None)
+
+    # ------------------------------------------------------------------ locks
+    def lock_take(self, user: str, kinds: tuple[str, ...] | list[str], seconds: float,
+                  note: str = "", *, role: str = "operator", peer: str = "",
+                  force: bool = False) -> Lock:
+        """Takes the transmit ("tx") and/or settings ("config") lock for `seconds` (at
+        most locks.max_minutes). Held by another user: HubError("locked"), unless an admin
+        breaks it with force. Taking the transmit lock fails the other users' queued
+        frames with `locked`."""
+        if isinstance(kinds, str):
+            kinds = (kinds,)
+        wanted = tuple(k for k in LOCK_KINDS if k in set(kinds))
+        if not wanted or set(kinds) - set(LOCK_KINDS):
+            raise HubError("bad-request", "The lock kinds are tx and config.")
+        if ROLE_RANK.get(role, 0) < 1:
+            raise HubError("not-allowed", "Taking a lock needs the operator role.")
+        longest = max(1, int(self.bus.locks.max_minutes or 1)) * 60
+        seconds = min(max(1.0, float(seconds)), float(longest))
+        now = time.time()
+        with self._lock:
+            self._expire_locks_locked(now)
+            for kind in wanted:
+                held = self._locks.get(kind)
+                if held is not None and held.user != user and not (force and role == "admin"):
+                    raise HubError("locked", f"{held.user} holds the {kind} lock until "
+                                   f"{time.strftime('%H:%M:%S', time.localtime(held.until))}.")
+            lock = Lock(wanted, user, now + seconds, note[:200], now, peer)
+            for kind in wanted:
+                self._locks[kind] = lock
+        if "tx" in wanted:
+            self.sched.refuse_queued("locked", keep_user=user)
+        self._audit_record(user, "can_lock", f"{', '.join(wanted)} for {int(seconds)} s"
+                           + (f" ({note[:100]})" if note else ""), peer)
+        self._broadcast("lock", {"action": "take", **lock.describe()})
+        return lock
+
+    def lock_release(self, user: str, kinds: tuple[str, ...] | list[str] = LOCK_KINDS, *,
+                     role: str = "operator", peer: str = "", force: bool = False) -> list[str]:
+        """Releases the user's locks of these kinds (an admin with force: anybody's);
+        the kinds released."""
+        if isinstance(kinds, str):
+            kinds = (kinds,)
+        released = []
+        with self._lock:
+            for kind in LOCK_KINDS:
+                held = self._locks.get(kind)
+                if kind in kinds and held is not None and (
+                        held.user == user or (force and role == "admin")):
+                    del self._locks[kind]
+                    released.append(kind)
+        if released:
+            self._audit_record(user, "can_unlock", ", ".join(released), peer)
+            self._broadcast("lock", {"action": "release", "kinds": released, "user": user})
+        return released
+
+    def locks(self) -> list[Lock]:
+        with self._lock:
+            self._expire_locks_locked(time.time())
+            out: list[Lock] = []
+            for lock in self._locks.values():
+                if not any(x is lock for x in out):
+                    out.append(lock)
+            return out
+
+    def lock_holder(self, kind: str) -> Optional[str]:
+        held = self._holder(kind)
+        return held.user if held is not None else None
+
+    # ------------------------------------------------------------------ settings
+    def settings_set(self, s: Session, settings: BusSettings) -> dict[str, Any]:
+        """Sets the adapter up anew (admins; operators when tx.operators_may_configure and
+        nobody else holds the settings lock). An adapter that may not be changed from
+        here (NotPermitted) becomes a status warning, not an error."""
+        rank = ROLE_RANK.get(s.role, 0)
+        if rank < 1 or (rank == 1 and not self.bus.tx.operators_may_configure):
+            raise HubError("not-allowed", "Changing the bus settings needs the admin role.")
+        held = self._holder("config")
+        if held is not None and held.user != s.user and s.role != "admin":
+            raise HubError("locked", f"{held.user} holds the settings lock.")
+        if not self.bus.bus.manage:
+            raise HubError("not-managed", "This bus leaves the adapter's settings alone "
+                           "(bus.manage is off).")
+        backend = self._backend
+        if backend is None:
+            raise HubError("stopped", "The adapter is not open.")
+        with self._lock:
+            self._wanted = dataclasses.replace(settings)
+        self.sched.pause("settings")
+        try:
+            warning = self._apply(backend, self._wanted)
+            self.sched.fail_in_flight("settings")
+            link = self._safe_link(backend)
+            if link is not None:
+                with self._lock:
+                    self._link = link
+                    self._update_modes_locked()
+        finally:
+            self.sched.resume("settings")
+        actual = link.settings if link is not None else None
+        result = {"ok": not warning, "warning": warning,
+                  "wanted": _settings_dict(self._wanted), "actual": _settings_dict(actual),
+                  "differs": settings_differ(self._wanted, actual), "user": s.user}
+        self._audit_record(s.user, "can_settings", _short(settings)
+                           + (f" (not applied: {warning})" if warning else ""), s.peer)
+        self._broadcast("settings", result)
+        return result
+
+    # ------------------------------------------------------------------ status
+    def snapshot(self) -> dict[str, Any]:
+        """The status, JSON-ready (section 4.6 of the CAN contract)."""
+        sched = self.sched.snapshot()
+        with self._lock:
+            self._expire_locks_locked(time.time())
+            link = self._link
+            actual = link.settings
+            sessions = [x.describe() for x in self._sessions.values()]
+            locks = [x.describe() for x in self.locks()]
+            st = self._stats
+            snap = {
+                "id": self.bus.id, "name": self.bus.name, "state": self._state,
+                "error": self._error_text_locked(),
+                "adapter": {"name": link.name, "hardware": link.hardware,
+                            "caps": sorted(link.caps)},
+                "link": {"state": link.state, "up": link.up, "tec": link.tec, "rec": link.rec,
+                         "restarts": link.restarts, "bus_errors": link.bus_errors,
+                         "arbitration_lost": link.arbitration_lost,
+                         "detail": dict(link.detail)},
+                "settings": {"wanted": _settings_dict(self._wanted),
+                             "actual": _settings_dict(actual),
+                             "differs": settings_differ(self._wanted, actual),
+                             "manage": bool(self.bus.bus.manage), "warning": self._warning},
+                "rates": {"rx_fps": round(st.rx_fps, 1), "tx_fps": round(st.tx_fps, 1),
+                          "err_fps": round(st.err_fps, 1),
+                          "load_percent": round(st.load_percent, 2)},
+                "totals": {"rx": st.rx, "tx": st.tx, "errors": st.errors,
+                           "dropped": st.dropped, "error_classes": dict(st.error_classes),
+                           "ids_overflow": st.ids_overflow},
+                "tx": {"enabled": bool(self.bus.tx.enabled), **sched},
+                "sessions": sessions, "locks": locks,
+                "since": self._since}
+        snap["periodic"] = self.sched.jobs()
+        with self._deliver_lock:
+            ring = self._ring
+            snap["ring"] = {"frames": len(ring), "first_seq": ring[0].seq if ring else 0,
+                            "last_seq": ring[-1].seq if ring else 0,
+                            "size": ring.maxlen}
+        return snap
+
+    def load_percent(self) -> float:
+        return self._stats.load_percent
+
+    # ------------------------------------------------------------------ the scheduler's host
+    def tx_refusal(self, s: Session, can_id: int, flags: int,
+                   generated: bool) -> Optional[str]:
+        """The hub's part of the policy checks, in their order (lock-free: the scheduler
+        calls it with its own lock held)."""
+        if self._state != "running" or self._backend is None:
+            return "stopped"
+        if self._listen_only():
+            return "listen-only"
+        if not self.bus.tx.enabled:
+            return "tx-disabled"
+        if not s.may_tx or s.closed:
+            return "not-allowed"
+        held = self._holder("tx")
+        if held is not None and held.user != s.user:
+            return "locked"
+        if not can_id & CAN_ERR_FLAG and not id_allowed(self._allow, can_id & ~CAN_RTR_FLAG):
+            return "id-not-allowed"
+        if flags & F_FD and not self._fd_on():
+            return "fd-on-classic-bus"
+        return None
+
+    def tx_outcomes(self, outcomes: list[TxOutcome]) -> None:
+        sessions = self._sessions
+        for o in outcomes:
+            s = sessions.get(o.sid)
+            if s is None:
+                continue
+            if o.result == "sent":
+                s.tx_ok += 1
+            elif o.result == "expired":
+                s.tx_expired += 1
+            elif o.result in ("failed", "flushed"):
+                s.tx_failed += 1
+            else:
+                s.tx_refused += 1
+            if s.sink is not None:
+                data: dict[str, Any] = {"ref": o.ref, "result": o.result, "seq": o.seq,
+                                        "ts": o.ts, "hw": o.hw}
+                if o.error:
+                    data["error"] = o.error
+                self._call_event(s, "tx", data)
+
+    def tx_estimated(self, entries: list[Pending]) -> None:
+        """Frames a backend without echoes has (by now) sent: shown as if echoed."""
+        raws = [RawRx(time.time_ns(), 0, p.can_id, p.flags, p.length, p.data, False, 0)
+                for p in entries]
+        self._handle(raws, estimated=entries)
+
+    def tx_state_changed(self) -> None:
+        self._state_event()
+
+    # ------------------------------------------------------------------ the reader
+    def _reader(self) -> None:
+        while not self._stop.is_set():
+            backend = self._open()
+            if backend is None:
+                break
+            try:
+                while not self._stop.is_set():
+                    batch = backend.recv(self.recv_s)
+                    if batch:
+                        self._handle(batch)
+            except AdapterMissing as e:
+                self._adapter_gone("adapter-missing", str(e))
+            except Exception as e:  # the reader must go on: log it, open the adapter again
+                if not isinstance(e, BackendError):
+                    self.log.exception("CAN bus %s: reading the adapter failed",
+                                       self.bus.label())
+                self._adapter_gone("error", str(e) or type(e).__name__)
+            finally:
+                self._detach_backend(backend)
+
+    def _open(self) -> Optional[CanBackend]:
+        said = ""   # what the log was last told (once per reason, not every retry)
+        while not self._stop.is_set():
+            try:
+                backend = self._factory(self.bus)
+                backend.open()
+            except AdapterMissing as e:
+                state, text = "adapter-missing", str(e)
+            except BackendError as e:
+                state, text = "error", str(e)
+            except Exception as e:
+                state, text = "error", str(e) or type(e).__name__
+                if text != said:
+                    self.log.exception("CAN bus %s: opening the adapter failed",
+                                       self.bus.label())
+                    said = text
+            else:
+                if self._attach_backend(backend):
+                    return backend
+                self._detach_backend(backend)
+                return None
+            if text != said:
+                self.log.warning("CAN bus %s: %s (looking for it every %g s)",
+                                 self.bus.label(), text, self.reopen_s)
+                said = text
+            self._set_state(state, text)
+            self._reopen.wait(self.reopen_s)
+            self._reopen.clear()
+        return None
+
+    def _attach_backend(self, backend: CanBackend) -> bool:
+        """Starts using an opened backend; False when the hub is stopping."""
+        link = self._safe_link(backend)
+        warning = ""
+        if self.bus.bus.manage:
+            actual = link.settings if link is not None else None
+            if actual is not None and settings_differ(self._wanted, actual):
+                warning = self._apply(backend, self._wanted)
+                link = self._safe_link(backend) or link
+        with self._lock:
+            if self._stop.is_set():
+                return False
+            self._backend = backend
+            if link is not None:
+                self._link = link
+            self._warning = warning
+            self._prev_error = False
+            self._update_modes_locked()
+            self._set_state_locked("running", "")
+        self.log.info("CAN bus %s: adapter %s open", self.bus.label(),
+                      (link.name if link is not None else "") or self.bus.adapter.channel)
+        if link is not None and link.state == "bus-off":
+            self.sched.pause("bus-off")
+        else:
+            self.sched.resume("bus-off")
+        self.sched.attach(backend)
+        self._sync_jobs()
+        self._state_event()
+        return True
+
+    def _detach_backend(self, backend: CanBackend) -> None:
+        with self._lock:
+            if self._backend is backend:
+                self._backend = None
+        self.sched.detach("adapter-missing")
+        try:
+            backend.close()
+        except Exception:
+            self.log.debug("CAN bus %s: closing the adapter failed", self.bus.label(),
+                           exc_info=True)
+
+    def _adapter_gone(self, state: str, text: str) -> None:
+        if self._stop.is_set():
+            return
+        self.log.warning("CAN bus %s: %s", self.bus.label(), text)
+        self._set_state(state, text)
+
+    def _handle(self, batch: list[RawRx], estimated: Optional[list[Pending]] = None) -> None:
+        """Turns what the backend read into Frames and hands them out."""
+        outcomes: list[TxOutcome] = []
+        bus_off = restarted = unstuck = False
+        new_link: Optional[tuple[Optional[str], Optional[tuple[int, int]]]] = None
+        stats = self._stats
+        ids = self._ids
+        with self._deliver_lock:
+            frames: list[Frame] = []
+            p: Optional[Pending]
+            one_shot = self._one_shot
+            prev_error = self._prev_error
+            seq = self._seq
+            for i, raw in enumerate(batch):
+                if raw.dropped:
+                    stats.dropped += raw.dropped
+                can_id = raw.can_id
+                if can_id & CAN_ERR_FLAG:
+                    seq += 1
+                    f = Frame(seq, raw.ts, raw.hw, can_id, 0, raw.length, raw.data, ORIGIN_BUS)
+                    stats.errors += 1
+                    for bit, name in CLASS_NAMES.items():
+                        if can_id & bit:
+                            stats.error_classes[name] = stats.error_classes.get(name, 0) + 1
+                    bus_off = bus_off or bool(can_id & CAN_ERR_BUSOFF)
+                    restarted = restarted or bool(can_id & CAN_ERR_RESTARTED)
+                    new_link = (reported_state(can_id, raw.data), counters(can_id, raw.data))
+                    prev_error = True
+                    frames.append(f)
+                    continue
+                if estimated is not None:
+                    p = estimated[i]
+                    origin = p.sid if p is not None else ORIGIN_LOCAL
+                    flags = raw.flags | F_TX
+                elif raw.own:
+                    failed = one_shot and prev_error
+                    p, lost, changed = self.sched.on_echo(can_id, raw.flags, raw.length,
+                                                          raw.data, failed)
+                    outcomes += lost
+                    unstuck = unstuck or changed
+                    prev_error = False
+                    if failed:
+                        # one-shot: tried once, not acknowledged; it never was on the bus
+                        if p is not None and p.job is None:
+                            outcomes.append(p.outcome("failed", "no-ack"))
+                        continue
+                    origin = p.sid if p is not None else ORIGIN_LOCAL
+                    flags = raw.flags | F_TX
+                else:
+                    p = None
+                    prev_error = False
+                    flags = raw.flags
+                    origin = ORIGIN_LOCAL if flags & F_TX else ORIGIN_BUS
+                seq += 1
+                f = Frame(seq, raw.ts, raw.hw, can_id, flags, raw.length, raw.data, origin)
+                frames.append(f)
+                if p is not None and p.job is None:
+                    outcomes.append(p.outcome("sent", "", seq, raw.ts, raw.hw))
+                nominal, data_bits = frame_bits(can_id, flags, raw.length)
+                stats.bits_nominal += nominal
+                stats.bits_data += data_bits
+                if flags & F_TX:
+                    stats.tx += 1
+                else:
+                    stats.rx += 1
+                st = ids.get(can_id)
+                if st is None:
+                    if len(ids) >= IDS_MAX:
+                        stats.ids_overflow += 1
+                        continue
+                    st = ids[can_id] = _IdStat()
+                st.count += 1
+                if flags & F_TX:
+                    st.tx += 1
+                if st.last_ts and raw.ts > st.last_ts:
+                    if len(st.intervals) == 64:
+                        st.iv_sum -= st.intervals[0]
+                    interval = raw.ts - st.last_ts
+                    st.intervals.append(interval)
+                    st.iv_sum += interval
+                st.last_ts = raw.ts
+                st.last_data = raw.data
+                st.length = raw.length
+                st.flags = flags
+            self._seq = seq
+            self._prev_error = prev_error
+            if frames:
+                self._ring.extend(frames)
+                self._fan_out(frames)
+        if new_link is not None:
+            self._note_error_frame(*new_link)
+        if bus_off:
+            self.sched.pause("bus-off")
+            self.sched.fail_in_flight("bus-off")
+        elif restarted:
+            self.sched.resume("bus-off")
+        if outcomes:
+            self.tx_outcomes(outcomes)
+        if unstuck:
+            self._state_event()
+
+    def _fan_out(self, frames: list[Frame]) -> None:
+        senders = {f.origin for f in frames if f.origin > 0}
+        errors = any(f.can_id & CAN_ERR_FLAG for f in frames)
+        for s in self._subscribers:
+            sink = s.sink
+            if sink is None or s.closed:
+                continue
+            if (s.filters or (errors and not s.want_errors)
+                    or (not s.want_own and s.id in senders)):
+                out = [f for f in frames if self._wants(s, f)]
+            else:
+                out = frames
+            if not out:
+                continue
+            s.rx_frames += len(out)
+            try:
+                sink.frames(out)
+            except Exception:
+                self._sink_failed(s, "frames")
+
+    @staticmethod
+    def _wants(s: Session, f: Frame) -> bool:
+        can_id = f.can_id
+        if can_id & CAN_ERR_FLAG:
+            return s.want_errors
+        if f.origin == s.id and not s.want_own:
+            return False
+        if not s.filters:
+            return True
+        return any((can_id & mask) == (fid & mask) for fid, mask in s.filters)
+
+    def _note_error_frame(self, state: Optional[str], counts: Optional[tuple[int, int]]) -> None:
+        with self._lock:
+            link = self._link
+            if state is not None and state != link.state:
+                link.state = state
+            if counts is not None:
+                link.tec, link.rec = counts
+
+    # ------------------------------------------------------------------ the status thread
+    def _status(self) -> None:
+        next_roll = time.monotonic() + 1.0
+        while not self._stop.wait(STATUS_S):
+            try:
+                self._status_step()
+                if time.monotonic() >= next_roll:
+                    next_roll += 1.0
+                    actual = self._link.settings or self._wanted
+                    self._stats.roll(actual.bitrate, actual.data_bitrate)
+                    self._flush_tx_audit()
+            except Exception:
+                self.log.exception("CAN bus %s: status update failed", self.bus.label())
+
+    def _status_step(self) -> None:
+        backend = self._backend
+        if backend is not None:
+            link = self._safe_link(backend)
+            if link is not None:
+                with self._lock:
+                    if self._backend is backend:
+                        self._link = link
+                        self._update_modes_locked()
+                if link.state == "bus-off":
+                    self.sched.pause("bus-off")
+                else:
+                    self.sched.resume("bus-off")
+        expired = []
+        with self._lock:
+            expired = self._expire_locks_locked(time.time())
+        for lock in expired:
+            self._broadcast("lock", {"action": "expired", **lock.describe()})
+        self._state_event()
+
+    def _safe_link(self, backend: CanBackend) -> Optional[LinkInfo]:
+        try:
+            return backend.link_info()
+        except Exception as e:
+            self.log.debug("CAN bus %s: link info failed: %s", self.bus.label(), e)
+            return None
+
+    # ------------------------------------------------------------------ inside
+    def _backend_log(self, text: str) -> None:
+        self.log.info("CAN bus %s: %s", self.bus.label(), text)
+
+    def _apply(self, backend: CanBackend, settings: BusSettings) -> str:
+        """Applies settings; the warning text when the adapter could not take them."""
+        try:
+            backend.apply(settings)
+        except (NotPermitted, NotSupported) as e:
+            actual = (self._safe_link(backend) or LinkInfo()).settings
+            warning = f"wanted {_short(settings)} / adapter has {_short(actual)}: {e}"
+            self.log.warning("CAN bus %s: %s", self.bus.label(), warning)
+            with self._lock:
+                self._warning = warning
+            return warning
+        except (BackendError, OSError) as e:
+            warning = f"setting the adapter up failed: {e}"
+            self.log.warning("CAN bus %s: %s", self.bus.label(), warning)
+            with self._lock:
+                self._warning = warning
+            return warning
+        with self._lock:
+            self._warning = ""
+        return ""
+
+    def _update_modes_locked(self) -> None:
+        actual = self._link.settings
+        self._one_shot = actual.one_shot if actual is not None else self._wanted.one_shot
+
+    def _listen_only(self) -> bool:
+        """Listen-only: what the adapter runs says so, or (while ser2netweb manages it,
+        or the adapter does not tell) what is wanted."""
+        actual = self._link.settings
+        if actual is not None and actual.listen_only:
+            return True
+        return bool(self._wanted.listen_only) if self.bus.bus.manage or actual is None else False
+
+    def _fd_on(self) -> bool:
+        actual = self._link.settings
+        if actual is not None:
+            return bool(actual.fd) and (bool(self._wanted.fd) or not self.bus.bus.manage)
+        if self._link.caps and "fd" not in self._link.caps:
+            return False
+        return bool(self._wanted.fd)
+
+    def _holder(self, kind: str) -> Optional[Lock]:
+        held = self._locks.get(kind)
+        if held is not None and held.until <= time.time():
+            return None
+        return held
+
+    def _expire_locks_locked(self, now: float) -> list[Lock]:
+        gone: list[Lock] = []
+        for kind in list(self._locks):
+            lock = self._locks[kind]
+            if lock.until <= now:
+                del self._locks[kind]
+                if not any(x is lock for x in gone):
+                    gone.append(lock)
+        return gone
+
+    @staticmethod
+    def _allow_list(bus: CanBusConfig) -> list[tuple[int, int]]:
+        try:
+            return allow_ids_ranges(bus.tx.allow_ids)
+        except ConfigError:
+            # a stored list this release can't read: nothing is allowed rather than all
+            return [(-1, -1)]
+
+    def _sync_jobs(self) -> None:
+        """The hub's own periodic jobs follow tx.periodic of the bus config while
+        transmission is allowed."""
+        wanted: dict[str, tuple[Any, ...]] = {}
+        if self.bus.tx.enabled and self._state == "running" and not self._listen_only():
+            for job in self.bus.tx.periodic:
+                if not job.enabled:
+                    continue
+                try:
+                    can_id = parse_id(job.can_id)
+                    data = hex_bytes(job.data)
+                except (ValueError, ConfigError):
+                    self.log.warning("CAN bus %s: periodic frame %s is not a valid frame; "
+                                     "skipped", self.bus.label(), job.id)
+                    continue
+                flags = (F_FD if job.fd else 0) | (F_BRS if job.fd and job.brs else 0)
+                period = int(float(job.period_ms) * 1e6)
+                if frame_problem(can_id, flags, len(data), data) or not \
+                        PERIOD_MIN_NS <= period <= PERIOD_MAX_NS:
+                    self.log.warning("CAN bus %s: periodic frame %s can't be sent; skipped",
+                                     self.bus.label(), job.id)
+                    continue
+                wanted[job.id] = (can_id, flags, data, period, job.note)
+        have = self.sched.owned_jobs()
+        for job_id, spec in have.items():
+            if wanted.get(job_id, (None,))[:4] != spec:
+                self.sched.remove_job(job_id)
+        if not wanted:
+            return
+        with self._lock:
+            s = self._job_session
+            if s is None:
+                s = self._job_session = self.open_session("job", JOB_USER, "admin", "", True,
+                                                          None)
+        have = self.sched.owned_jobs()
+        for job_id, (can_id, flags, data, period, note) in wanted.items():
+            if job_id not in have:
+                req = TxRequest(0, can_id, flags, len(data), data, 0, 0)
+                self.sched.add_job(s, req, period, job_id=job_id, owned=True, note=note)
+
+    def _error_text_locked(self) -> str:
+        # (a link never read has no name: nothing known, nothing said)
+        if self._error or self._state != "running" or self._link.up or not self._link.name:
+            return self._error
+        return f"The interface {self._link.name} is down."
+
+    def _set_state(self, state: str, error: str) -> None:
+        with self._lock:
+            self._set_state_locked(state, error)
+        self._state_event()
+
+    def _set_state_locked(self, state: str, error: str) -> None:
+        if self._stop.is_set() and state != "stopped":
+            return   # (a reader thread late to notice the stop)
+        self._state = state
+        self._error = error
+
+    def _summary(self) -> dict[str, Any]:
+        sched = self.sched.snapshot()
+        with self._lock:
+            link = self._link
+            return {"state": self._state, "error": self._error_text_locked(),
+                    "warning": self._warning,
+                    "link": {"state": link.state, "up": link.up, "tec": link.tec,
+                             "rec": link.rec},
+                    "tx": {"stuck": sched["stuck"], "stuck_since": sched["stuck_since"],
+                           "stuck_frame": sched["stuck_frame"], "paused": sched["paused"]}}
+
+    def _state_event(self) -> None:
+        """A `state` event to every session when the summary changed."""
+        summary = self._summary()
+        with self._lock:
+            if summary == self._last_summary:
+                return
+            self._last_summary = summary
+        self._broadcast("state", summary)
+
+    def _broadcast(self, kind: str, data: dict[str, Any]) -> None:
+        for s in self._subscribers:
+            self._call_event(s, kind, data)
+
+    def _call_event(self, s: Session, kind: str, data: dict[str, Any]) -> None:
+        sink = s.sink
+        if sink is None:
+            return
+        try:
+            sink.event(kind, data)
+        except Exception:
+            self._sink_failed(s, "an event")
+
+    def _sink_failed(self, s: Session, what: str) -> None:
+        s.sink_errors += 1
+        if s.sink_errors == 1:   # once: the next ones only count
+            self.log.exception("CAN bus %s: session %d (%s) failed to take %s",
+                               self.bus.label(), s.id, s.kind, what)
+
+    def _audit_record(self, user: str, action: str, detail: str, peer: str) -> None:
+        if self._audit is None:
+            return
+        try:
+            self._audit(user, action, detail, peer)
+        except Exception:
+            self.log.exception("CAN bus %s: writing the audit record failed",
+                               self.bus.label())
+
+    def _flush_tx_audit(self, only: Optional[int] = None) -> None:
+        """One record per session and second: "N frames, ids ...". """
+        with self._lock:
+            if only is not None:
+                pending = {only: self._tx_audit.pop(only)} if only in self._tx_audit else {}
+            else:
+                pending, self._tx_audit = self._tx_audit, {}
+            who = {sid: self._sessions.get(sid) for sid in pending}
+        for sid, (count, ids) in pending.items():
+            s = who.get(sid)
+            user = s.user if s is not None else ""
+            peer = s.peer if s is not None else ""
+            shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
+            more = " …" if len(ids) > 8 else ""
+            self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)

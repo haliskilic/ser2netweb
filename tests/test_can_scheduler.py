@@ -1,0 +1,548 @@
+"""Transmission through the CAN hub (ser2netweb/can/scheduler.py), on the simulated bus.
+
+Checked: the next frame is the lowest identifier among the heads of the session queues,
+sessions with the same identifier take turns, each session's own order is kept; at most
+`tx.window` frames are inside the adapter; a frame nobody acknowledges marks the bus stuck
+(nothing more goes in) until an echo comes or flush() drops everything (`flushed`), and
+flush() is for operators unless somebody else holds the transmit lock; queued frames
+expire after max_age; gap_ns paces a session; periodic jobs keep their absolute deadlines
+(no drift over 2 s at 10 ms), skip beats while generated traffic is held back above
+tx.max_load_percent, end with their session, and the bus config's own list runs while
+transmission is allowed; one-shot frames without an acknowledgement fail with `no-ack`;
+bus-off fails what was in flight; transmit and settings locks (holder, admin break,
+expiry, queued frames of others refused); settings_set (roles, manage, the `settings`
+event, audit); every refusal code in its order; a backend without echoes still reports
+`sent` and shows the frames.
+
+Pure Python on the simulated bus. Run: python3 tests/test_can_scheduler.py
+"""
+import logging
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from ser2netweb.can.backend import BusSettings
+from ser2netweb.can.config import CanBusConfig
+from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_LOCAL,
+                                  TxRequest)
+from ser2netweb.can.hub import CanHub, CollectSink, HubError
+from ser2netweb.can.sim import SimBackend, SimBus, SimNode
+
+RATE = 125000
+LOG = logging.getLogger("test_can_scheduler")
+
+
+def _wait(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.005)
+    return True
+
+
+def _hub(name, *, bus=None, tx=None, factory=None, audit=None, start=True, **extra):
+    d = {"name": name, "adapter": {"backend": "sim", "channel": name},
+         "bus": {"bitrate": RATE, "listen_only": False, "berr_reporting": False, **(bus or {})},
+         "tx": {"enabled": True, **(tx or {})}, **extra}
+    hub = CanHub(CanBusConfig.from_dict(d), log=LOG, backend_factory=factory, audit=audit)
+    hub.reopen_s = 0.1
+    if start:
+        hub.start()
+        assert _wait(lambda: hub.state == "running", 5), hub.snapshot()
+    return hub
+
+
+def _req(can_id, data=b"", ref=0, flags=0, gap_ns=0, max_age_ns=0, length=None):
+    return TxRequest(ref, can_id, flags, len(data) if length is None else length, data, gap_ns,
+                     max_age_ns)
+
+
+def _results(sink):
+    return [(e["ref"], e["result"], e.get("error", "")) for e in sink.of_kind("tx")]
+
+
+def _session(hub, user="alice", role="operator", may_tx=True, sink=None, **kw):
+    sink = sink or CollectSink()
+    return hub.open_session("api", user, role, "", may_tx, sink, **kw), sink
+
+
+def _blocked(hub, ident=0x7F0):
+    """A frame nobody acknowledges in the adapter: the window is full until a peer
+    comes (window 1)."""
+    s, sink = _session(hub, "blocker")
+    hub.submit(s, [_req(ident, b"\xff")])
+    assert _wait(lambda: hub.snapshot()["tx"]["in_flight"] == 1, 3)
+    return s, sink
+
+
+def test_priority_pick_and_fifo_per_session():
+    name = "tx-prio"
+    hub = _hub(name, tx={"window": 1, "stuck_ms": 100})
+    _blocked(hub)
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3), "nobody acknowledges: stuck"
+    snap = hub.snapshot()["tx"]
+    assert snap["stuck_frame"]["id"] == "7F0" and snap["stuck_since"], snap
+    a, _ = _session(hub, "a")
+    b, _ = _session(hub, "b")
+    c, _ = _session(hub, "c")
+    hub.submit(a, [_req(0x300, b"a"), _req(0x100, b"a")])
+    hub.submit(b, [_req(0x200, b"b"), _req(0x050, b"b")])
+    hub.submit(c, [_req(0x400, b"c")])
+    assert hub.snapshot()["tx"]["queued"] == 5
+    peer = SimNode(name, "peer", RATE)
+    assert peer.wait(lambda p: len(p.frames()) == 6, 5)
+    order = [hex(f.can_id) for f in peer.frames()]
+    # heads 300/200/400 -> 200; then b's 050; then a's 300, then a's 100 (FIFO), then 400
+    assert order == ["0x7f0", "0x200", "0x50", "0x300", "0x100", "0x400"], order
+    assert not hub.snapshot()["tx"]["stuck"], "an echo ends the stuck state"
+    hub.stop()
+    SimBus.discard(name)
+    print("priority: the lowest identifier among the session heads goes next, each "
+          "session's own order kept; stuck while nobody acknowledges, cleared by the echo  OK")
+
+
+def test_equal_identifiers_take_turns():
+    name = "tx-turns"
+    hub = _hub(name, tx={"window": 1})
+    _blocked(hub)
+    a, _ = _session(hub, "a")
+    b, _ = _session(hub, "b")
+    hub.submit(a, [_req(0x100, b"a" + bytes([i])) for i in range(3)])
+    hub.submit(b, [_req(0x100, b"b" + bytes([i])) for i in range(3)])
+    peer = SimNode(name, "peer", RATE)
+    assert peer.wait(lambda p: len(p.frames()) == 7, 5)
+    who = [f.data[:1].decode() for f in peer.frames()[1:]]
+    assert who in (list("ababab"), list("bababa")), who
+    hub.stop()
+    SimBus.discard(name)
+    print("fairness: sessions with the same identifier take turns  OK")
+
+
+class _Watched(SimBackend):
+    """Records the most frames the adapter's queue held while the hub fed it."""
+    most = 0
+
+    def send(self, can_id, flags, length, data):
+        super().send(can_id, flags, length, data)
+        _Watched.most = max(_Watched.most, self.link_info().detail["queued"])
+
+
+def test_window():
+    name = "tx-window"
+    _Watched.most = 0
+    hub = _hub(name, tx={"window": 2}, factory=lambda b: _Watched(b))
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x100 + i, bytes([i])) for i in range(10)])
+    assert _wait(lambda: hub.snapshot()["tx"]["in_flight"] == 2, 3)
+    time.sleep(0.1)
+    snap = hub.snapshot()["tx"]
+    assert snap["in_flight"] == 2 and snap["queued"] == 8, snap
+    assert _wait(lambda: hub.link().detail["queued"] == 2, 3), "(the status thread's view)"
+    peer = SimNode(name, "peer", RATE)
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 10, 5)
+    assert all(r == "sent" for _ref, r, _e in _results(sink))
+    assert _Watched.most == 2, _Watched.most
+    assert [f.can_id for f in peer.frames()] == [0x100 + i for i in range(10)]
+    hub.stop()
+    SimBus.discard(name)
+    print("window: at most tx.window frames inside the adapter; the rest wait in the hub  OK")
+
+
+def test_stuck_and_flush():
+    name = "tx-stuck"
+    audit = []
+    hub = _hub(name, tx={"stuck_ms": 100}, audit=lambda *a: audit.append(a))
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x10 + i, ref=i + 1) for i in range(6)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    assert sink.wait(lambda k: any(d["tx"]["stuck"] for d in k.of_kind("state")), 2)
+    snap = hub.snapshot()["tx"]
+    assert snap["in_flight"] == 4 and snap["queued"] == 2, snap
+    viewer, _ = _session(hub, "v", "viewer", False)
+    try:
+        hub.flush(viewer)
+        raise AssertionError("a viewer flushed")
+    except HubError as e:
+        assert e.code == "not-allowed"
+    holder, _ = _session(hub, "holder")
+    hub.lock_take("holder", ["tx"], 60)
+    try:
+        hub.flush(s)
+        raise AssertionError("flushed under somebody else's transmit lock")
+    except HubError as e:
+        assert e.code == "locked"
+    admin, _ = _session(hub, "root", "admin")
+    result = hub.flush(admin)
+    assert result == {"ok": True, "flushed": 4, "error": ""}, result
+    # the two queued ones went when the transmit lock was taken, the four in flight now
+    assert sorted(_results(sink)) == [(1, "flushed", ""), (2, "flushed", ""),
+                                      (3, "flushed", ""), (4, "flushed", ""),
+                                      (5, "locked", ""), (6, "locked", "")], _results(sink)
+    snap = hub.snapshot()["tx"]
+    assert not snap["stuck"] and snap["in_flight"] == 0 and snap["queued"] == 0, snap
+    assert _wait(lambda: hub.link().detail["queued"] == 0, 3), "the adapter's queue too"
+    assert any(a[1] == "can_flush" and "4 frame(s)" in a[2] for a in audit), audit
+    hub.lock_release("holder", ["tx"])
+    hub.stop()
+    SimBus.discard(name)
+    print("stuck + flush: no acknowledgement -> stuck (a `state` event), flush() drops the "
+          "adapter's queue and the hub's (`flushed`), operator+ and the lock respected  OK")
+
+
+def test_expiry_and_gap():
+    name = "tx-expiry"
+    hub = _hub(name, tx={"window": 1})
+    _blocked(hub)
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x100, ref=1, max_age_ns=100_000_000),
+                   _req(0x101, ref=2, max_age_ns=100_000_000),
+                   _req(0x102, ref=3)])   # the bus's 2000 ms
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 2, 3)
+    assert _results(sink) == [(1, "expired", ""), (2, "expired", "")]
+    assert hub.snapshot()["tx"]["queued"] == 1
+    hub.flush(s)
+    hub.stop()
+    SimBus.discard(name)
+    # gap_ns: not before this long after the session's frame before went out
+    name = "tx-gap"
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name)
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x200 + i, ref=i, gap_ns=60_000_000) for i in range(4)])
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 4, 5)
+    assert len(peer.frames()) == 4
+    stamps = [e["hw"] for e in sink.of_kind("tx")]   # (the adapter's clock: monotonic)
+    gaps = [(b - a) / 1e6 for a, b in zip(stamps, stamps[1:], strict=False)]
+    assert all(g >= 55 for g in gaps), gaps
+    hub.stop()
+    SimBus.discard(name)
+    print("expiry: a frame not sent within max_age is dropped (`expired`); gap_ns paces a "
+          "session's frames  OK")
+
+
+def test_periodic_without_drift():
+    name = "tx-periodic"
+    peer = SimNode(name, "peer", 500000)
+    hub = _hub(name, bus={"bitrate": 500000})
+    s, sink = _session(hub)
+    job = hub.periodic_add(s, _req(0x123, b"\x11\x22"), 10_000_000)
+    time.sleep(2.05)
+    jobs = {j["id"]: j for j in hub.periodic_list(s)}
+    hub.periodic_remove(s, job)
+    info = jobs[job]
+    time.sleep(0.05)
+    frames = [f for f in peer.frames() if f.can_id == 0x123]
+    n = len(frames)
+    # (coarse timers, as Windows' with Python 3.10, skip beats; they are counted)
+    assert n >= 50 and n + info["skipped"] >= 190, (n, info)
+    beats = n - 1 + info["skipped"]
+    mean = (frames[-1].hw - frames[0].hw) / beats / 1e6   # the peer's clock: monotonic
+    drift = abs(mean - 10.0) / 10.0
+    assert drift < 0.02, (mean, info)
+    if not info["skipped"]:
+        assert abs(info["measured_period_ms"] - 10) < 1.0, info
+    assert info["measured_period_ms"] >= 9, info
+    assert not [x for x in sink.of_kind("tx")], "jobs report no per-frame events"
+    # count: that many frames, then the job ends by itself
+    hub.periodic_add(s, _req(0x124, b"\x01"), 5_000_000, count=5)
+    assert peer.wait(lambda p: len([f for f in p.frames() if f.can_id == 0x124]) == 5, 3)
+    assert _wait(lambda: not hub.periodic_list(s), 2)
+    # a session's jobs end with it
+    hub.periodic_add(s, _req(0x125, b"\x02"), 20_000_000)
+    hub.close_session(s)
+    assert not hub.periodic_list()
+    hub.stop()
+    SimBus.discard(name)
+    print(f"periodic: absolute deadlines, mean period {mean:.3f} ms over 2 s "
+          f"({drift * 100:.2f} % off, {info['skipped']} skipped); count; ends with the "
+          "session  OK")
+
+
+def test_periodic_held_above_max_load():
+    name = "tx-maxload"
+    peer = SimNode(name, "peer", RATE, queue_depth=5000)
+    hub = _hub(name, tx={"max_load_percent": 30})
+    s, _ = _session(hub)
+    for _ in range(2500):
+        peer.send(0x700, bytes(8))   # about 2.7 s of a saturated bus
+    assert _wait(lambda: hub.load_percent() > 50, 3), hub.load_percent()
+    job = hub.periodic_add(s, _req(0x010, b"\x10"), 20_000_000)
+    time.sleep(0.6)
+    held = hub.periodic_list(s)[0]
+    assert held["skipped"] >= 20 and held["sent"] == 0, held
+    peer.flush()
+    assert _wait(lambda: hub.load_percent() < 30, 3)
+    assert _wait(lambda: hub.periodic_list(s)[0]["sent"] >= 5, 3), hub.periodic_list(s)
+    hub.periodic_remove(s, job)
+    hub.stop()
+    SimBus.discard(name)
+    print("max load: generated traffic waits (beats skipped) while the bus load is above "
+          "tx.max_load_percent  OK")
+
+
+def test_hub_owned_periodic_list():
+    name = "tx-owned"
+    peer = SimNode(name, "peer", RATE)
+    jobs = [{"id": "aaaaaaaaaaaa", "can_id": "0F0", "data": "0102", "period_ms": 20},
+            {"id": "bbbbbbbbbbbb", "can_id": "0F1", "data": "03", "period_ms": 20,
+             "enabled": False}]
+    hub = _hub(name, tx={"periodic": jobs})
+    assert peer.wait(lambda p: len([f for f in p.frames() if f.can_id == 0xF0]) >= 3, 3)
+    listed = hub.periodic_list()
+    assert [j["id"] for j in listed] == ["aaaaaaaaaaaa"] and listed[0]["owned"], listed
+    assert not [f for f in peer.frames() if f.can_id == 0xF1], "a disabled one does not run"
+    cfg = CanBusConfig.from_dict({**hub.bus.to_dict(), "tx": {**hub.bus.tx.__dict__,
+                                                              "periodic": []}})
+    assert hub.update(cfg)
+    assert not hub.periodic_list()
+    hub.stop()
+    SimBus.discard(name)
+    print("tx.periodic: the bus config's own periodic list runs while transmission is "
+          "allowed, follows update()  OK")
+
+
+def test_one_shot_no_ack_and_bus_off():
+    name = "tx-oneshot"
+    hub = _hub(name, bus={"one_shot": True})
+    s, sink = _session(hub)
+    monitor = CollectSink()
+    hub.open_session("web", "m", "viewer", "", False, monitor, want_errors=False)
+    hub.submit(s, [_req(0x55, b"\x01", ref=1)])
+    assert sink.wait(lambda k: k.of_kind("tx"), 3)
+    assert _results(sink) == [(1, "failed", "no-ack")], _results(sink)
+    assert not monitor.all_frames(), "it never was on the bus"
+    peer = SimNode(name, "peer", RATE)
+    hub.submit(s, [_req(0x56, b"\x02", ref=2)])
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 2, 3)
+    assert _results(sink)[1] == (2, "sent", "")
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+    # bus-off: what is in flight fails; after restart_ms frames go again
+    name = "tx-busoff"
+    other = SimNode(name, "other", 250000)
+    hub = _hub(name, bus={"restart_ms": 300})
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x60, ref=1), _req(0x61, ref=2)])
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 2, 5)
+    assert _results(sink) == [(1, "failed", "bus-off"), (2, "failed", "bus-off")]
+    assert "bus-off" in hub.snapshot()["tx"]["paused"]
+    other.close()
+    peer = SimNode(name, "peer", RATE)
+    assert _wait(lambda: hub.link().state == "error-active", 3), hub.link()
+    assert _wait(lambda: not hub.snapshot()["tx"]["paused"], 3)
+    hub.submit(s, [_req(0x62, ref=3)])
+    assert peer.wait(lambda p: len(p.frames()) == 1, 3)
+    hub.stop()
+    SimBus.discard(name)
+    print("one-shot: an error frame right before the echo -> `failed` (no-ack), not shown as "
+          "a frame; bus-off fails what was in flight, sending resumes after the restart  OK")
+
+
+def test_locks():
+    name = "tx-locks"
+    peer = SimNode(name, "peer", RATE)
+    audit = []
+    hub = _hub(name, tx={"operators_may_configure": True}, audit=lambda *a: audit.append(a))
+    a1, _ = _session(hub, "alice")
+    a2, a2sink = _session(hub, "alice")
+    b, bsink = _session(hub, "bob")
+    hub.sched.pause("test")              # bob's frame waits in the queue ...
+    hub.submit(b, [_req(0x10, ref=1)])
+    lock = hub.lock_take("alice", ["tx"], 60, "flashing")
+    assert bsink.wait(lambda k: k.of_kind("tx"), 2)
+    assert _results(bsink) == [(1, "locked", "")], "... and is refused when alice locks"
+    hub.sched.resume("test")
+    assert hub.submit(b, [_req(0x11)]) == ["locked"]
+    assert hub.submit(a2, [_req(0x12)]) == ["queued"], "every session of the holder"
+    assert a2sink.wait(lambda k: _results(k) == [(0, "sent", "")], 3), _results(a2sink)
+    assert hub.lock_holder("tx") == "alice" and lock.note == "flashing"
+    assert [x.describe()["kinds"] for x in hub.locks()] == [["tx"]]
+    try:
+        hub.lock_take("bob", ["tx"], 60)
+        raise AssertionError("bob took alice's lock")
+    except HubError as e:
+        assert e.code == "locked" and "alice" in str(e)
+    try:
+        hub.lock_take("vic", ["tx"], 60, role="viewer")
+        raise AssertionError("a viewer took a lock")
+    except HubError as e:
+        assert e.code == "not-allowed"
+    hub.lock_take("root", ["tx"], 60, role="admin", force=True)
+    assert hub.lock_holder("tx") == "root"
+    assert hub.submit(a1, [_req(0x13)]) == ["locked"]
+    assert hub.lock_release("alice", ["tx"]) == [], "not alice's any more"
+    assert hub.lock_release("root", ["tx"]) == ["tx"]
+    # expiry
+    hub.lock_take("alice", ["tx", "config"], 1)
+    assert hub.submit(b, [_req(0x14)]) == ["locked"]
+    assert _wait(lambda: hub.lock_holder("tx") is None, 3)
+    assert hub.submit(b, [_req(0x15)]) == ["queued"]
+    assert peer.wait(lambda p: len(p.frames()) == 2, 3)
+    assert [f.can_id for f in peer.frames()] == [0x12, 0x15]
+    # the settings lock
+    hub.lock_take("alice", ["config"], 60)
+    try:
+        hub.settings_set(b, BusSettings(bitrate=RATE, listen_only=False))
+        raise AssertionError("bob changed the settings under alice's lock")
+    except HubError as e:
+        assert e.code == "locked"
+    result = hub.settings_set(a1, BusSettings(bitrate=RATE, listen_only=False,
+                                              berr_reporting=False))
+    assert result["ok"] and not result["differs"], result
+    assert {x[1] for x in audit} >= {"can_lock", "can_unlock", "can_settings"}, audit
+    hub.stop()
+    SimBus.discard(name)
+    print("locks: the transmit lock keeps out other users (their queued frames refused), all "
+          "the holder's sessions may send; admin break; expiry; the settings lock  OK")
+
+
+def test_settings_set():
+    name = "tx-settings"
+    audit = []
+    hub = _hub(name, audit=lambda *a: audit.append(a))
+    op, _ = _session(hub, "op")
+    admin, asink = _session(hub, "root", "admin")
+    try:
+        hub.settings_set(op, BusSettings(bitrate=250000))
+        raise AssertionError("an operator changed the settings")
+    except HubError as e:
+        assert e.code == "not-allowed"
+    result = hub.settings_set(admin, BusSettings(bitrate=250000, listen_only=False,
+                                                 berr_reporting=False))
+    assert result["ok"] and result["actual"]["bitrate"] == 250000, result
+    assert hub.link().settings.bitrate == 250000
+    assert asink.wait(lambda k: k.of_kind("settings"), 2)
+    assert hub.snapshot()["settings"]["wanted"]["bitrate"] == 250000
+    assert any(a[1] == "can_settings" and "250000" in a[2] for a in audit), audit
+    peer = SimNode(name, "peer", 250000)
+    hub.submit(admin, [_req(0x1, b"\x01")])
+    assert peer.wait(lambda p: len(p.frames()) == 1, 3)
+    hub.stop()
+    SimBus.discard(name)
+    hub = _hub("tx-unmanaged", bus={"manage": False})
+    admin, _ = _session(hub, "root", "admin")
+    try:
+        hub.settings_set(admin, BusSettings(bitrate=250000))
+        raise AssertionError("bus.manage off, but settings applied")
+    except HubError as e:
+        assert e.code == "not-managed"
+    hub.stop()
+    SimBus.discard("tx-unmanaged")
+    print("settings_set: admins (operators only when allowed), applied live, a `settings` "
+          "event and an audit record; refused when bus.manage is off  OK")
+
+
+def test_refusal_codes():
+    codes = []
+
+    def check(hub, session, req, want):
+        got = hub.submit(session, [req])
+        assert got == [want], (want, got)
+        codes.append(want)
+
+    hub = _hub("tx-codes-stopped", start=False)
+    s, sink = _session(hub)
+    check(hub, s, _req(0x1), "stopped")
+    assert _results(sink) == [(0, "stopped", "")], "a refusal is a `tx` event too, at once"
+    hub = _hub("tx-codes-lo", bus={"listen_only": True}, tx={"enabled": False})
+    s, _ = _session(hub, may_tx=False)
+    check(hub, s, _req(0x1), "listen-only")   # (first in the order)
+    hub.stop()
+    hub = _hub("tx-codes-off", tx={"enabled": False})
+    s, _ = _session(hub, may_tx=False)
+    check(hub, s, _req(0x1), "tx-disabled")
+    hub.stop()
+    hub = _hub("tx-codes", tx={"allow_ids": "100-1FF, 18DA0000x-18DAFFFFx", "rate_limit": 4,
+                               "session_queue": 2})
+    nope, _ = _session(hub, may_tx=False)
+    check(hub, nope, _req(0x100), "not-allowed")
+    viewer, _ = _session(hub, "v", "viewer", True)
+    check(hub, viewer, _req(0x100), "not-allowed")
+    s, _ = _session(hub)
+    hub.lock_take("someone", ["tx"], 30)
+    check(hub, s, _req(0x100), "locked")
+    hub.lock_release("someone")
+    check(hub, s, _req(0x200), "id-not-allowed")
+    check(hub, s, _req(0x18DB0000 | CAN_EFF_FLAG), "id-not-allowed")
+    check(hub, s, _req(0x100, bytes(12), flags=F_FD), "fd-on-classic-bus")
+    check(hub, s, _req(0x100, bytes(2), flags=F_BRS), "bad-frame")
+    check(hub, s, _req(0x100 | CAN_ERR_FLAG), "bad-frame")
+    check(hub, s, _req(0x100, bytes(9)), "bad-length")
+    check(hub, s, _req(0x100, bytes(3), length=4), "bad-length")
+    hub.sched.pause("test")
+    check(hub, s, _req(0x101), "queued")
+    check(hub, s, _req(0x102), "queued")
+    check(hub, s, _req(0x103), "queue-full")
+    check(hub, s, _req(0x104), "queue-full")
+    check(hub, s, _req(0x105), "rate-limit")   # 4 per second: the fifth
+    hub.sched.resume("test")
+    hub.stop()
+    SimBus.discard("tx-codes")
+    fd = _hub("tx-codes-fd", bus={"fd": True})
+    s, _ = _session(fd)
+    for length, want in ((12, "queued"), (13, "bad-length"), (64, "queued")):
+        check(fd, s, _req(0x100, bytes(length), flags=F_FD | F_BRS), want)
+    fd.stop()
+    for name in ("tx-codes-stopped", "tx-codes-lo", "tx-codes-off", "tx-codes-fd"):
+        SimBus.discard(name)
+    want = {"stopped", "listen-only", "tx-disabled", "not-allowed", "locked", "id-not-allowed",
+            "fd-on-classic-bus", "bad-frame", "bad-length", "rate-limit", "queue-full"}
+    assert want <= set(codes), want - set(codes)
+    print("refusals: stopped, listen-only, tx-disabled, not-allowed, locked, id-not-allowed, "
+          "fd-on-classic-bus, bad-frame, bad-length, rate-limit, queue-full  OK")
+
+
+class _NoEcho(SimBackend):
+    """A backend without transmit confirmation (its own frames never come back)."""
+    confirms_tx = False
+
+    def recv(self, timeout):
+        return [r for r in super().recv(timeout) if not r.own]
+
+
+def test_backend_without_echoes():
+    name = "tx-noecho"
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name, tx={"window": 2}, factory=lambda b: _NoEcho(b))
+    s, sink = _session(hub)
+    monitor = CollectSink()
+    hub.open_session("web", "m", "viewer", "", False, monitor)
+    hub.submit(s, [_req(0x300 + i, bytes([i]), ref=i) for i in range(5)])
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 5, 5)
+    assert all(r == "sent" for _ref, r, _e in _results(sink))
+    assert peer.wait(lambda p: len(p.frames()) == 5, 3)
+    shown = monitor.all_frames()
+    assert [f.can_id for f in shown] == [0x300 + i for i in range(5)]
+    assert all(f.flags & F_TX and f.origin == s.id for f in shown)
+    assert hub.snapshot()["tx"]["confirms"] is False
+    assert ORIGIN_LOCAL == -1
+    hub.stop()
+    SimBus.discard(name)
+    print("no echoes: a slot frees after the frame's estimated time, `sent`, and the frame "
+          "is shown as transmitted  OK")
+
+
+def main():
+    logging.basicConfig(level=logging.ERROR)
+    test_priority_pick_and_fifo_per_session()
+    test_equal_identifiers_take_turns()
+    test_window()
+    test_stuck_and_flush()
+    test_expiry_and_gap()
+    test_periodic_without_drift()
+    test_periodic_held_above_max_load()
+    test_hub_owned_periodic_list()
+    test_one_shot_no_ack_and_bus_off()
+    test_locks()
+    test_settings_set()
+    test_refusal_codes()
+    test_backend_without_echoes()
+    print("\nPASS: CAN transmission (scheduler)")
+
+
+if __name__ == "__main__":
+    main()

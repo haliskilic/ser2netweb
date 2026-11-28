@@ -1,0 +1,705 @@
+"""The transmit side of a CAN hub: one queue per session, the frames handed to the adapter
+a few at a time, periodic jobs.
+
+What this answers: an adapter's transmit queue is first in, first out (a Kvaser Leaf holds
+about 128 frames in the device and 10 in the kernel), nothing in it can be taken back but
+by taking the interface down, and a frame nobody acknowledges is retried forever, in front
+of everybody else's. So the hub keeps the frames itself and lets at most `tx.window` of them
+into the adapter ("in flight"); a slot frees when the frame's echo comes back (the
+transmission completed), or, for a backend without echoes, after the frame's estimated
+time on the wire. When a slot is free, the frame that goes next is the one with the lowest
+identifier among the heads of the session queues, as arbitration between the sessions
+would pick it if each were a node of its own; sessions with the same identifier take turns.
+An in-flight frame without an echo for `tx.stuck_ms` marks the bus stuck (nobody
+acknowledges): nothing more goes in until an echo arrives or the hub flushes.
+
+Periodic jobs run in this module's thread at absolute deadlines (t0 + n * period): the
+kernel's CAN_BCM re-arms relative to "now" and drifts (+2.6 % measured at 1 ms), and it
+would bypass the hub's queues and accounting. A beat that finds the previous frame still
+waiting is skipped and counted.
+
+Everything here is guarded by one condition variable; results go out through the host
+(the hub) after it is released."""
+from __future__ import annotations
+
+import logging
+import sys
+import threading
+import time
+from collections import deque
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Protocol
+
+from .backend import AdapterMissing, BackendError, CanBackend, TxQueueFull
+from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
+                    F_FD, F_RAW_DLC_SHIFT, TxRequest, fmt_id, frame_bits, len_ok)
+from .sim import arbitration_key
+
+if TYPE_CHECKING:
+    from .config import CanBusConfig
+    from .hub import Session
+
+WINDOW_MAX = 8
+PERIOD_MIN_NS = 100_000              # 0.1 ms, as the config's periodic list
+PERIOD_MAX_NS = 3_600 * 1_000_000_000
+_EXPIRY_SCAN_NS = 10_000_000         # how often every queued frame's age is looked at
+_LOAD_RECHECK_NS = 20_000_000        # generated traffic held back: look again this soon
+_FULL_RETRY_NS = 1_000_000           # the adapter said TxQueueFull: try again this soon
+_RAW_DLC_BITS = 0x0F << F_RAW_DLC_SHIFT
+# Windows: a timed wait on a lock has the system timer's resolution (15.6 ms), time.sleep()
+# a high resolution one (Python 3.11 on): short waits sleep instead (a submit then waits at
+# most that long)
+_FINE_SLEEP_S = 0.02 if sys.platform == "win32" else 0.0
+
+
+class TxOutcome(NamedTuple):
+    """The end of one request: what the session's `tx` event says."""
+    sid: int
+    ref: int
+    result: str      # sent | expired | flushed | failed | a refusal code
+    error: str = ""  # for failed: no-ack, bus-off, adapter-missing, lost, settings, ...
+    seq: int = 0
+    ts: int = 0
+    hw: int = 0
+
+
+class Pending:
+    """A request on its way: queued, then in flight."""
+    __slots__ = ("sid", "ref", "can_id", "flags", "length", "data", "gap_ns", "deadline_ns",
+                 "job", "queued_ns", "sent_ns", "done_ns")
+
+    def __init__(self, sid: int, req: TxRequest, deadline_ns: int, job: Optional[_Job],
+                 now: int) -> None:
+        self.sid = sid
+        self.ref = req.ref
+        self.can_id = req.can_id
+        self.flags = req.flags
+        self.length = req.length
+        self.data = bytes(req.data)
+        self.gap_ns = max(0, req.gap_ns)
+        self.deadline_ns = deadline_ns
+        self.job = job
+        self.queued_ns = now
+        self.sent_ns = 0
+        self.done_ns = 0
+
+    def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
+                hw: int = 0) -> TxOutcome:
+        return TxOutcome(self.sid, self.ref, result, error, seq, ts, hw)
+
+    def describe(self) -> dict[str, Any]:
+        return {"id": fmt_id(self.can_id), "len": self.length, "data": self.data.hex(),
+                "fd": bool(self.flags & F_FD), "session": self.sid}
+
+
+class _Queue:
+    """One session's transmit queue and what the scheduler keeps about the session."""
+    __slots__ = ("session", "items", "tokens", "refill_ns", "last_done_ns", "in_flight",
+                 "served")
+
+    def __init__(self, session: Session, now: int) -> None:
+        self.session = session
+        self.items: deque[Pending] = deque()
+        self.tokens = -1.0        # rate limit bucket, filled on first use
+        self.refill_ns = now
+        self.last_done_ns = 0     # when its previous frame went out (for gap_ns)
+        self.in_flight = 0
+        self.served = 0           # tick it was last picked at (equal identifiers take turns)
+
+
+class _Job:
+    __slots__ = ("id", "session", "req", "period_ns", "count", "t0_ns", "beat", "next_ns",
+                 "created", "sent", "skipped", "failed", "pending", "owned", "last_echo_ns",
+                 "intervals", "iv_sum", "note")
+
+    def __init__(self, job_id: str, session: Session, req: TxRequest, period_ns: int,
+                 count: int, owned: bool, now: int, note: str = "") -> None:
+        self.id = job_id
+        self.session = session
+        self.req = req
+        self.period_ns = period_ns
+        self.count = count
+        self.t0_ns = now
+        self.beat = 0             # beats that are due or past
+        self.next_ns = now
+        self.created = 0          # frames it put in the queue
+        self.sent = 0
+        self.skipped = 0
+        self.failed = 0
+        self.pending: Optional[Pending] = None
+        self.owned = owned        # the hub's own (tx.periodic of the bus config)
+        self.last_echo_ns = 0
+        self.intervals: deque[int] = deque(maxlen=64)
+        self.iv_sum = 0
+        self.note = note
+
+    def done(self) -> bool:
+        return bool(self.count) and self.created >= self.count and self.pending is None
+
+
+class SchedulerHost(Protocol):
+    """What the scheduler needs from its hub. tx_refusal() and load_percent() are called
+    with the scheduler's lock held: they must not wait for a lock of the hub's (the hub
+    calls into the scheduler while holding its own); the others are called without it."""
+    bus: CanBusConfig
+    log: logging.Logger
+
+    def tx_refusal(self, session: Session, can_id: int, flags: int,
+                   generated: bool) -> Optional[str]: ...
+
+    def tx_outcomes(self, outcomes: list[TxOutcome]) -> None: ...
+
+    def tx_estimated(self, entries: list[Pending]) -> None: ...
+
+    def tx_state_changed(self) -> None: ...
+
+    def load_percent(self) -> float: ...
+
+
+def frame_problem(can_id: int, flags: int, length: int, data: bytes) -> Optional[str]:
+    """"bad-frame" or "bad-length" for a request that is no CAN frame, else None."""
+    if can_id & CAN_ERR_FLAG or can_id < 0 or can_id > 0xFFFFFFFF:
+        return "bad-frame"
+    ident = can_id & ~(CAN_EFF_FLAG | CAN_RTR_FLAG)
+    if ident > (CAN_EFF_MASK if can_id & CAN_EFF_FLAG else CAN_SFF_MASK):
+        return "bad-frame"
+    fd = bool(flags & F_FD)
+    if flags & ~(F_FD | F_BRS | _RAW_DLC_BITS):
+        return "bad-frame"
+    if flags & F_BRS and not fd:
+        return "bad-frame"
+    if fd and can_id & CAN_RTR_FLAG:
+        return "bad-frame"      # CAN FD has no remote frames
+    if flags & _RAW_DLC_BITS and (fd or length != 8
+                                  or not 9 <= (flags >> F_RAW_DLC_SHIFT) & 0x0F <= 15):
+        return "bad-frame"
+    if not len_ok(length, fd):
+        return "bad-length"
+    if can_id & CAN_RTR_FLAG:
+        return "bad-length" if data else None
+    return None if len(data) == length else "bad-length"
+
+
+class TxScheduler:
+    """The transmit queues of one hub, and the thread that feeds the adapter."""
+
+    def __init__(self, host: SchedulerHost) -> None:
+        self._host = host
+        self._cv = threading.Condition()
+        self._queues: dict[int, _Queue] = {}
+        self._in_flight: deque[Pending] = deque()
+        self._jobs: dict[str, _Job] = {}
+        self._backend: Optional[CanBackend] = None
+        self._confirms = True
+        self._paused: set[str] = set()
+        self._stuck_since = 0.0           # time.time() it got stuck, 0: not stuck
+        self._stuck_frame: Optional[dict[str, Any]] = None
+        self._tick = 0
+        self._next_scan = 0
+        self._retry_ns = 0
+        self._recheck_ns = 0
+        self._job_seq = 0
+        self._stop = False
+        self._thread: Optional[threading.Thread] = None
+        self.sent = 0
+        self.expired = 0
+        self.flushed = 0
+        self.failed = 0
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self, name: str = "can-tx") -> None:
+        with self._cv:
+            if self._thread is not None:
+                return
+            self._stop = False
+            self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+            self._thread.start()
+
+    def stop(self, timeout: float = 1.0) -> None:
+        with self._cv:
+            self._stop = True
+            thread, self._thread = self._thread, None
+            self._cv.notify_all()
+        if thread is not None:
+            thread.join(timeout)
+
+    def attach(self, backend: CanBackend) -> None:
+        """The adapter is open: feed it."""
+        with self._cv:
+            self._backend = backend
+            self._confirms = bool(getattr(backend, "confirms_tx", True))
+            self._cv.notify_all()
+
+    def detach(self, error: str = "adapter-missing") -> None:
+        """The adapter is gone: what was in it failed; queued frames wait (until max_age)."""
+        with self._cv:
+            self._backend = None
+            out = self._fail_in_flight_locked(error)
+        self._emit(out)
+
+    def pause(self, reason: str) -> None:
+        with self._cv:
+            self._paused.add(reason)
+
+    def resume(self, reason: str) -> None:
+        with self._cv:
+            if reason in self._paused:
+                self._paused.discard(reason)
+                self._cv.notify_all()
+
+    def paused(self) -> frozenset[str]:
+        with self._cv:
+            return frozenset(self._paused)
+
+    def kick(self) -> None:
+        with self._cv:
+            self._cv.notify_all()
+
+    # ------------------------------------------------------------------ sessions
+    def submit(self, session: Session, requests: list[TxRequest]) -> list[str]:
+        """Queues requests of `session`: per request "queued" or the refusal code. Every
+        refused request also gets its tx outcome now."""
+        host = self._host
+        tx = host.bus.tx
+        now = time.monotonic_ns()
+        codes: list[str] = []
+        refused: list[TxOutcome] = []
+        with self._cv:
+            q = self._queue(session, now)
+            for req in requests:
+                code = (host.tx_refusal(session, req.can_id, req.flags, False)
+                        or frame_problem(req.can_id, req.flags, req.length, req.data)
+                        or self._rate_check(q, tx.rate_limit, now)
+                        or (None if len(q.items) < max(1, tx.session_queue) else "queue-full"))
+                if code is not None:
+                    codes.append(code)
+                    refused.append(TxOutcome(session.id, req.ref, code))
+                    continue
+                age = req.max_age_ns if req.max_age_ns > 0 else max(1, tx.max_age_ms) * 1_000_000
+                q.items.append(Pending(session.id, req, now + age, None, now))
+                codes.append("queued")
+            if len(codes) != len(refused):
+                self._cv.notify_all()
+        self._emit(refused)
+        return codes
+
+    def close_session(self, sid: int) -> None:
+        """Drops a session's queue and jobs (no outcomes: the session is gone)."""
+        with self._cv:
+            self._queues.pop(sid, None)
+            for job_id in [j.id for j in self._jobs.values() if j.session.id == sid]:
+                del self._jobs[job_id]
+
+    def refuse_queued(self, code: str, keep_user: Optional[str] = None) -> int:
+        """Fails every queued frame (of every user but `keep_user`) with `code`: the
+        transmit lock was taken, transmission was switched off."""
+        out: list[TxOutcome] = []
+        with self._cv:
+            for q in self._queues.values():
+                if keep_user is not None and q.session.user == keep_user:
+                    continue
+                out += [p.outcome(code) for p in q.items]
+                q.items.clear()
+        self._emit(out)
+        return len(out)
+
+    # ------------------------------------------------------------------ the reader's side
+    def on_echo(self, can_id: int, flags: int, length: int, data: bytes,
+                failed: bool = False) -> tuple[Optional[Pending], list[TxOutcome], bool]:
+        """An echo came back: the in-flight request it confirms (None: not ours), the
+        outcomes of requests before it that were lost on the way (for the caller to
+        emit), and whether the stuck state ended. Frees the slot."""
+        now = time.monotonic_ns()
+        lost: list[TxOutcome] = []
+        changed = False
+        with self._cv:
+            index = None
+            key = flags & (F_FD | F_BRS)
+            for i, p in enumerate(self._in_flight):
+                if (p.can_id == can_id and (p.flags & (F_FD | F_BRS)) == key
+                        and p.length == length and p.data == data):
+                    index = i
+                    break
+            if self._stuck_since:
+                self._stuck_since, self._stuck_frame, changed = 0.0, None, True
+            if index is None:
+                return None, lost, changed
+            for _ in range(index):
+                skipped = self._in_flight.popleft()
+                self._done(skipped, now)
+                self.failed += 1
+                if skipped.job is not None:
+                    skipped.job.failed += 1
+                else:
+                    lost.append(skipped.outcome("failed", "lost"))
+            entry = self._in_flight.popleft()
+            self._done(entry, now)
+            if failed:
+                self.failed += 1
+            else:
+                self.sent += 1
+            job = entry.job
+            if job is not None:
+                if failed:
+                    job.failed += 1
+                else:
+                    job.sent += 1
+                    if job.last_echo_ns:
+                        if len(job.intervals) == job.intervals.maxlen:
+                            job.iv_sum -= job.intervals[0]
+                        interval = now - job.last_echo_ns
+                        job.intervals.append(interval)
+                        job.iv_sum += interval
+                    job.last_echo_ns = now
+            self._cv.notify_all()
+        return entry, lost, changed
+
+    def fail_in_flight(self, error: str) -> None:
+        """What is inside the adapter will not come back (bus-off, reconfigured)."""
+        with self._cv:
+            out = self._fail_in_flight_locked(error)
+            self._cv.notify_all()
+        self._emit(out)
+
+    def flush(self, in_flight: bool = True) -> int:
+        """Fails everything queued (and, when the adapter's queue was flushed too,
+        everything in flight) with `flushed`; the stuck state ends."""
+        out: list[TxOutcome] = []
+        changed = False
+        with self._cv:
+            for q in self._queues.values():
+                out += [p.outcome("flushed") for p in q.items]
+                q.items.clear()
+            for job in self._jobs.values():
+                job.pending = None
+            if in_flight:
+                now = time.monotonic_ns()
+                while self._in_flight:
+                    p = self._in_flight.popleft()
+                    self._done(p, now)
+                    if p.job is None:
+                        out.append(p.outcome("flushed"))
+                if self._stuck_since:
+                    self._stuck_since, self._stuck_frame, changed = 0.0, None, True
+            self.flushed += len(out)
+            self._cv.notify_all()
+        self._emit(out)
+        if changed:
+            self._host.tx_state_changed()
+        return len(out)
+
+    # ------------------------------------------------------------------ periodic jobs
+    def add_job(self, session: Session, req: TxRequest, period_ns: int, count: int = 0, *,
+                job_id: str = "", owned: bool = False, note: str = "") -> str:
+        with self._cv:
+            if not job_id:
+                self._job_seq += 1
+                job_id = f"j{self._job_seq}"
+            self._jobs[job_id] = _Job(job_id, session, req, period_ns, max(0, count), owned,
+                                      time.monotonic_ns(), note)
+            self._cv.notify_all()
+        return job_id
+
+    def remove_job(self, job_id: str) -> Optional[Session]:
+        """Removes a job; its session, None when there was none."""
+        with self._cv:
+            job = self._jobs.pop(job_id, None)
+            return job.session if job is not None else None
+
+    def job_session(self, job_id: str) -> Optional[Session]:
+        with self._cv:
+            job = self._jobs.get(job_id)
+            return job.session if job is not None else None
+
+    def jobs(self, sid: Optional[int] = None) -> list[dict[str, Any]]:
+        with self._cv:
+            out = []
+            for job in self._jobs.values():
+                if sid is not None and job.session.id != sid:
+                    continue
+                measured = (job.iv_sum / len(job.intervals) / 1e6) if job.intervals else None
+                out.append({"id": job.id, "session": job.session.id,
+                            "owned": job.owned, "can_id": fmt_id(job.req.can_id),
+                            "fd": bool(job.req.flags & F_FD), "brs": bool(job.req.flags & F_BRS),
+                            "data": bytes(job.req.data).hex(), "len": job.req.length,
+                            "period_ms": job.period_ns / 1e6, "count": job.count,
+                            "sent": job.sent, "skipped": job.skipped, "failed": job.failed,
+                            "measured_period_ms": measured, "note": job.note})
+            return out
+
+    def owned_jobs(self) -> dict[str, tuple[Any, ...]]:
+        """The hub's own jobs: id -> (can_id, flags, data, period_ns)."""
+        with self._cv:
+            return {j.id: (j.req.can_id, j.req.flags, bytes(j.req.data), j.period_ns)
+                    for j in self._jobs.values() if j.owned}
+
+    # ------------------------------------------------------------------ status
+    def snapshot(self) -> dict[str, Any]:
+        with self._cv:
+            return {"queued": sum(len(q.items) for q in self._queues.values()),
+                    "in_flight": len(self._in_flight),
+                    "stuck": bool(self._stuck_since),
+                    "stuck_since": self._stuck_since or None,
+                    "stuck_frame": dict(self._stuck_frame) if self._stuck_frame else None,
+                    "window": self._window(), "confirms": self._confirms,
+                    "paused": sorted(self._paused),
+                    "sent": self.sent, "expired": self.expired, "flushed": self.flushed,
+                    "failed": self.failed}
+
+    def stuck(self) -> bool:
+        with self._cv:
+            return bool(self._stuck_since)
+
+    def session_counts(self, sid: int) -> tuple[int, int]:
+        """(queued, in flight) of one session."""
+        with self._cv:
+            q = self._queues.get(sid)
+            return (len(q.items), q.in_flight) if q is not None else (0, 0)
+
+    # ------------------------------------------------------------------ inside
+    def _queue(self, session: Session, now: int) -> _Queue:
+        q = self._queues.get(session.id)
+        if q is None:
+            q = self._queues[session.id] = _Queue(session, now)
+        return q
+
+    @staticmethod
+    def _rate_check(q: _Queue, rate: int, now: int) -> Optional[str]:
+        if rate <= 0:
+            return None
+        if q.tokens < 0:
+            q.tokens = float(rate)
+        else:
+            q.tokens = min(float(rate), q.tokens + (now - q.refill_ns) * rate / 1e9)
+        q.refill_ns = now
+        if q.tokens < 1.0:
+            return "rate-limit"
+        q.tokens -= 1.0
+        return None
+
+    def _window(self) -> int:
+        return max(1, min(WINDOW_MAX, int(self._host.bus.tx.window or 1)))
+
+    def _done(self, p: Pending, now: int) -> None:
+        q = self._queues.get(p.sid)
+        if q is not None:
+            q.in_flight = max(0, q.in_flight - 1)
+            q.last_done_ns = now
+        if p.job is not None and p.job.pending is p:
+            p.job.pending = None
+
+    def _fail_in_flight_locked(self, error: str) -> list[TxOutcome]:
+        out = []
+        now = time.monotonic_ns()
+        while self._in_flight:
+            p = self._in_flight.popleft()
+            self._done(p, now)
+            self.failed += 1
+            if p.job is not None:
+                p.job.failed += 1
+            else:
+                out.append(p.outcome("failed", error))
+        if self._stuck_since:
+            self._stuck_since, self._stuck_frame = 0.0, None
+        return out
+
+    def _emit(self, outcomes: list[TxOutcome]) -> None:
+        if outcomes:
+            self._host.tx_outcomes(outcomes)
+
+    def _run(self) -> None:
+        while True:
+            out: list[TxOutcome] = []
+            estimated: list[Pending] = []
+            fine = 0.0
+            with self._cv:
+                if self._stop:
+                    return
+                now = time.monotonic_ns()
+                changed = self._check_stuck(now)
+                self._expire(now, out)
+                self._fire_jobs(now)
+                self._complete_estimated(now, estimated)
+                self._feed(now, out)
+                if not out and not estimated and not changed:
+                    wait = self._wait_s(time.monotonic_ns())
+                    if 0 < wait < _FINE_SLEEP_S:
+                        fine = wait
+                    else:
+                        self._cv.wait(wait)
+            if fine:
+                time.sleep(fine)
+            try:
+                self._emit(out)
+                if estimated:
+                    self._host.tx_estimated(estimated)
+                if changed:
+                    self._host.tx_state_changed()
+            except Exception:  # a host callback must not end transmission for good
+                self._host.log.exception("CAN transmit: reporting a result failed")
+
+    def _check_stuck(self, now: int) -> bool:
+        if self._stuck_since or not self._in_flight or not self._confirms:
+            return False
+        oldest = self._in_flight[0]
+        if now - oldest.sent_ns < max(10, self._host.bus.tx.stuck_ms) * 1_000_000:
+            return False
+        self._stuck_since = time.time()
+        self._stuck_frame = oldest.describe()
+        return True
+
+    def _expire(self, now: int, out: list[TxOutcome]) -> None:
+        if now < self._next_scan:
+            # between full scans, only the heads (where it matters first)
+            for q in self._queues.values():
+                while q.items and q.items[0].deadline_ns <= now:
+                    out.append(q.items.popleft().outcome("expired"))
+                    self.expired += 1
+            return
+        self._next_scan = now + _EXPIRY_SCAN_NS
+        for q in self._queues.values():
+            if any(p.deadline_ns <= now for p in q.items):
+                keep = deque(p for p in q.items if p.deadline_ns > now)
+                for p in q.items:
+                    if p.deadline_ns <= now:
+                        out.append(p.outcome("expired"))
+                        self.expired += 1
+                q.items = keep
+
+    def _fire_jobs(self, now: int) -> None:
+        for job_id in [j.id for j in self._jobs.values() if j.done()]:
+            del self._jobs[job_id]
+        for job in self._jobs.values():
+            if now < job.next_ns or (job.count and job.created >= job.count):
+                continue
+            beats = (now - job.next_ns) // job.period_ns + 1
+            job.beat += beats
+            job.next_ns = job.t0_ns + job.beat * job.period_ns
+            req = job.req
+            if job.pending is not None and job.pending.sent_ns == 0:
+                # the frame of the beat before never got into the adapter: that beat is
+                # skipped, this one takes its place
+                job.pending = None
+                job.skipped += 1
+                job.created -= 1
+            if job.pending is not None or self._host.tx_refusal(job.session, req.can_id,
+                                                                req.flags, True):
+                job.skipped += beats
+                continue
+            q = self._queue(job.session, now)
+            if self._rate_check(q, self._host.bus.tx.rate_limit, now):
+                job.skipped += beats
+                continue
+            job.skipped += beats - 1
+            job.pending = Pending(job.session.id, req, job.next_ns, job, now)
+            job.created += 1
+
+    def _complete_estimated(self, now: int, out: list[Pending]) -> None:
+        if self._confirms:
+            return
+        while self._in_flight and self._in_flight[0].done_ns <= now:
+            p = self._in_flight.popleft()
+            self._done(p, now)
+            self.sent += 1
+            if p.job is not None:
+                p.job.sent += 1
+            out.append(p)
+
+    def _feed(self, now: int, out: list[TxOutcome]) -> None:
+        backend = self._backend
+        if backend is None or self._paused or self._stuck_since or now < self._retry_ns:
+            return
+        window = self._window()
+        while len(self._in_flight) < window:
+            pick = self._pick(now)
+            if pick is None:
+                return
+            q, p = pick
+            try:
+                backend.send(p.can_id, p.flags, p.length, p.data)
+            except TxQueueFull:
+                self._retry_ns = now + _FULL_RETRY_NS
+                return
+            except (AdapterMissing, BackendError, OSError) as e:
+                self._take(q, p)
+                self.failed += 1
+                if p.job is not None:
+                    p.job.pending = None
+                    p.job.failed += 1
+                else:
+                    out.append(p.outcome("failed", "adapter-missing" if isinstance(
+                        e, AdapterMissing) else str(e) or "send failed"))
+                if isinstance(e, AdapterMissing):
+                    self._backend = None
+                    return
+                continue
+            self._take(q, p)
+            p.sent_ns = now
+            if not self._confirms:
+                nominal, data = frame_bits(p.can_id, p.flags, p.length)
+                s = self._host.bus.bus
+                est = nominal * 1e9 / max(1, s.bitrate)
+                if data:
+                    est += data * 1e9 / max(1, s.data_bitrate)
+                start = max(now, self._in_flight[-1].done_ns if self._in_flight else 0)
+                p.done_ns = start + int(est) + 200_000
+            self._in_flight.append(p)
+            q.in_flight += 1
+            self._tick += 1
+            q.served = self._tick
+
+    def _take(self, q: _Queue, p: Pending) -> None:
+        if p.job is None:
+            q.items.popleft()
+
+    def _pick(self, now: int) -> Optional[tuple[_Queue, Pending]]:
+        best: Optional[tuple[tuple[int, int], _Queue, Pending]] = None
+        for q in self._queues.values():
+            if not q.items:
+                continue
+            p = q.items[0]
+            if p.gap_ns and (q.in_flight or now < q.last_done_ns + p.gap_ns):
+                continue
+            key = (arbitration_key(p.can_id, p.flags), q.served)
+            if best is None or key < best[0]:
+                best = (key, q, p)
+        held = False
+        ceiling = float(self._host.bus.tx.max_load_percent or 0)
+        for job in self._jobs.values():
+            jp = job.pending
+            if jp is None or jp.sent_ns:
+                continue
+            if ceiling and self._host.load_percent() > ceiling:
+                held = True
+                continue
+            q = self._queue(job.session, now)
+            key = (arbitration_key(jp.can_id, jp.flags), q.served)
+            if best is None or key < best[0]:
+                best = (key, q, jp)
+        self._recheck_ns = now + _LOAD_RECHECK_NS if held else 0
+        return (best[1], best[2]) if best is not None else None
+
+    def _wait_s(self, now: int) -> float:
+        times = [now + 500_000_000]
+        for job in self._jobs.values():
+            if not job.count or job.created < job.count:
+                times.append(job.next_ns)
+        if self._in_flight:
+            if self._confirms and not self._stuck_since:
+                times.append(self._in_flight[0].sent_ns
+                             + max(10, self._host.bus.tx.stuck_ms) * 1_000_000)
+            elif not self._confirms:
+                times.append(self._in_flight[0].done_ns)
+        queued = False
+        for q in self._queues.values():
+            if q.items:
+                queued = True
+                times.append(q.items[0].deadline_ns)
+                gap = q.items[0].gap_ns
+                if gap and not q.in_flight:
+                    times.append(q.last_done_ns + gap)
+        if queued:
+            times.append(self._next_scan)
+        for t in (self._retry_ns, self._recheck_ns):
+            if t > now:
+                times.append(t)
+        return max(0.0, (min(times) - now) / 1e9)
