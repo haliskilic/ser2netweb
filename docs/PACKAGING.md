@@ -38,7 +38,10 @@ packages it with the rest, and the check step's tests see it too):
 - `optional`: how the distribution installs an optional package, for the hint about a missing
   one: a command with `{dist}` (the PyPI name: `paho-mqtt`, `ldap3`, `authlib`,
   `cryptography`) or `{extra}` (`mqtt`, `ldap`, `oidc`, `tls`), or an object with a command per
-  PyPI name, where a name left out means the distribution has no package of it.
+  PyPI name, where a name left out means the distribution has no package of it. The CAN
+  buses' `python-can` and `cantools` are left out of every recipe here (a SocketCAN adapter
+  needs neither): their hint says the package doesn't bring them, unless the object names a
+  command for one.
 
 Without the file (a package of another recipe, or one that can't be read) ser2netweb keeps
 pip's layout. A marker in the package was chosen over the `.dist-info`'s `INSTALLER`: not
@@ -69,8 +72,11 @@ ser2netweb, and none is.
 | exceptiongroup | 1.2.0 | Python 3.10 only | the backport of exception groups |
 | taskgroup | 0.2.2 | Python 3.10 only | the backports of `asyncio.TaskGroup` / `asyncio.Runner` |
 
-The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[all]`): each feature says in
-the UI and the log what is missing without its package.
+The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[can]`, `[dbc]`, `[all]`): each
+feature says in the UI and the log what is missing without its package. The recipes here
+offer the first four (`Recommends`, `optdepends` ...), not `can` and `dbc`: the CAN buses'
+SocketCAN adapters need neither package (python-can is for adapters without a Linux driver,
+cantools for DBC files), and the distributions' names and versions of them differ widely.
 
 | Extra | Package | Floor | What sets it |
 |---|---|---|---|
@@ -78,6 +84,8 @@ the UI and the log what is missing without its package.
 | ldap | ldap3 | 2.9.1 | its last release, which every distribution ships |
 | oidc | authlib | 1.4.0 | Fedora 43; 1.3 refuses an ID token without a `kid` against the provider's key set |
 | tls | cryptography | 43.0.0 | Debian 13 |
+| can | python-can | 4.6.0 | the release cantools 45 needs |
+| dbc | cantools | 40.0.0 | the first release of the 40 line |
 
 How the floors are kept true:
 

@@ -242,7 +242,8 @@ def print_about() -> int:
     components = (("pyserial", "serial"), ("pyserial-asyncio-fast", "serial_asyncio_fast"),
                   ("starlette", "starlette"), ("uvicorn", "uvicorn"), ("anyio", "anyio"),
                   ("psutil", "psutil"), ("paho-mqtt", "paho.mqtt"), ("ldap3", "ldap3"), ("pyasn1", "pyasn1"),
-                  ("authlib", "authlib"), ("cryptography", "cryptography"))
+                  ("authlib", "authlib"), ("cryptography", "cryptography"),
+                  ("python-can", "can"), ("cantools", "cantools"))
     width = max(len(dist) for dist, _module in components)
     for dist, module in components:
         mod, problem = optional.load(module, dist, module)

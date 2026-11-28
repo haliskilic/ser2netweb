@@ -1,6 +1,6 @@
 """The optional packages (requirements-optional.txt: paho-mqtt, ldap3, authlib,
-cryptography): ser2netweb runs without them, and a feature that needs one says why it
-can't work.
+cryptography, python-can, cantools): ser2netweb runs without them, and a feature that needs
+one says why it can't work.
 
 It says so truthfully: "not installed" only when Python finds no such package at all.
 A package that is there but fails to import (a missing or incompatible dependency, an
@@ -20,7 +20,12 @@ from . import envvars, layout
 REQUIREMENTS = "requirements-optional.txt"
 LIB_OVERRIDE_ENV = "SER2NETWEB_LIB_OVERRIDE"
 # a pip install's extras that bring each package (pyproject.toml [project.optional-dependencies])
-EXTRAS = {"paho-mqtt": "mqtt", "ldap3": "ldap", "authlib": "oidc", "cryptography": "tls"}
+EXTRAS = {"paho-mqtt": "mqtt", "ldap3": "ldap", "authlib": "oidc", "cryptography": "tls",
+          "python-can": "can", "cantools": "dbc"}
+# the ones the recipes of packaging/ (a distribution's package) and the Homebrew formula
+# leave out: the CAN buses' (SocketCAN adapters need neither); the executables, the Docker
+# image and the extras have them
+NOT_PACKAGED = frozenset({"python-can", "cantools"})
 
 
 @dataclass
@@ -44,6 +49,9 @@ class Problem:
             return f"{self.override_env} puts {self.override} first: check the {self.dist} there"
         if self.frozen:
             return f"this executable should contain {self.dist}; please report it"
+        if self.homebrew and self.dist in NOT_PACKAGED and self.missing:
+            return (f"the Homebrew formula doesn't include {self.dist}: pipx install "
+                    f'"ser2netweb[{EXTRAS[self.dist]}]" has it')
         if self.homebrew:
             return (f"the Homebrew formula installs {self.dist}: brew reinstall ser2netweb"
                     + ("" if self.missing else ", then restart ser2netweb"))
@@ -62,6 +70,10 @@ class Problem:
         info = self.distro or {}
         name = str(info.get("distribution", "")).strip()
         how = info.get("optional")
+        if self.dist in NOT_PACKAGED and not (isinstance(how, dict) and self.dist in how):
+            # (a recipe's command would be a guess at the distribution's name of it)
+            return (f"the {name} package of ser2netweb doesn't bring {self.dist}: install "
+                    f"{name}'s package of it")
         if isinstance(how, dict):
             how = how.get(self.dist)
             if not isinstance(how, str) or not how.strip():

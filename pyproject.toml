@@ -92,7 +92,11 @@ mqtt = ["paho-mqtt>=1.6.1"]                  # MQTT publishing, Sparkplug B (1.x
 ldap = ["ldap3>=2.9.1"]                      # LDAP / Active Directory sign-in (its last release)
 oidc = ["authlib>=1.4.0"]                    # OpenID Connect single sign-on (Fedora 43)
 tls = ["cryptography>=43.0.0"]               # self-signed certificates in-process (Debian 13)
-all = ["ser2netweb[mqtt,ldap,oidc,tls]"]
+# CAN buses: SocketCAN adapters on Linux need neither; python-can opens the adapters that
+# have no Linux driver (Windows: Kvaser CANlib), cantools reads DBC files
+can = ["python-can>=4.6.0"]                  # the release cantools 45 needs
+dbc = ["cantools>=40.0.0"]
+all = ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc]"]
 
 [project.scripts]
 ser2netweb = "ser2netweb.cli:main"

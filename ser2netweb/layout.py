@@ -82,6 +82,7 @@ PIP_KINDS = (PIP, HOMEBREW, DISTRO)
 #   "optional"      how to install an optional package (paho-mqtt, ldap3, authlib,
 #                   cryptography): a command with {dist} (that PyPI name) or {extra} (the
 #                   extra that brings it: mqtt, ldap, oidc, tls), or {PyPI name: command}
+#                   (python-can / cantools only by name: optional.NOT_PACKAGED)
 DISTRO_FILE = "distro.json"
 # the package's PackageIdentifier in winget (packaging/winget), which names the folder winget
 # puts a portable package in: <root>\<PackageIdentifier>_<source>

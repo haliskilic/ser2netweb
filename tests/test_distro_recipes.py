@@ -10,7 +10,9 @@ containers: .github/workflows/distro-packages.yml):
     itself, from which its %prep takes pyserial-asyncio-fast out), the extras as Recommends
     or optdepends. pyserial-asyncio-fast, which none of these distributions packages, is
     left out everywhere (ser2netweb runs on its built-in copy of the transport), the
-    Python 3.10 backports too (no distribution here has a Python that old);
+    Python 3.10 backports too (no distribution here has a Python that old), and so are the
+    CAN buses' extras (can, dbc: a SocketCAN adapter needs neither; optional.NOT_PACKAGED,
+    whose hint then says the distribution's package of ser2netweb doesn't bring them);
   * no recipe names the classic C ser2net's package (Provides, Conflicts, Replaces, Breaks,
     Obsoletes): Arch's only conflict is the AUR's ser2netweb-bin, which installs the same
     files;
@@ -77,6 +79,8 @@ ACCOUNT_FILES = {"debian": "debian/debian", "fedora": "fedora", "opensuse": "ope
                  "arch": "arch/ser2netweb"}
 # the one dependency no distribution here packages: the built-in transport stands in
 LEFT_OUT = "pyserial-asyncio-fast"
+# the extras the recipes leave out: the CAN buses' (SocketCAN adapters need neither package)
+CAN_EXTRAS = {"can", "dbc"}
 # PyPI name -> the distribution's package (runtime dependencies and the extras' packages)
 NAMES = {
     "debian": {"pyserial": "python3-serial", "starlette": "python3-starlette",
@@ -135,7 +139,7 @@ def pyproject():
             assert name == LEFT_OUT or marker == 'python_version < "3.11"', text
     extras = {}
     for extra, reqs in project["optional-dependencies"].items():
-        if extra != "all":
+        if extra not in ("all", *CAN_EXTRAS):
             for text in reqs:
                 name, floor, _m = _requirement(text)
                 extras[name] = floor
@@ -416,8 +420,10 @@ def test_check_steps():
 
 def test_distro_file():
     # (Fedora's and Alpine's names of the extras' packages: python3-<name>, py3-<name>)
-    names = dict(NAMES, fedora={d: f"python3-{d}" for d in optional.EXTRAS},
-                 alpine={d: f"py3-{d}" for d in optional.EXTRAS})
+    packaged = [d for d in optional.EXTRAS if d not in optional.NOT_PACKAGED]
+    assert {optional.EXTRAS[d] for d in optional.NOT_PACKAGED} == CAN_EXTRAS
+    names = dict(NAMES, fedora={d: f"python3-{d}" for d in packaged},
+                 alpine={d: f"py3-{d}" for d in packaged})
     for name in ("debian", "fedora", "opensuse", "arch", "alpine"):
         _text, info = _distro_files.distro_file(name)
         assert set(info) == {"distribution", "data_dir", "optional"}, (name, info)
@@ -426,10 +432,14 @@ def test_distro_file():
             with open(os.path.join(tmp, layout.DISTRO_FILE), "w", encoding="utf-8") as fh:
                 json.dump(info, fh)
             assert layout.distro_info(tmp) == info, name
-        for dist in optional.EXTRAS:
+        for dist in packaged:
             hint = optional.Problem(dist, True, "", distro=info).hint
             assert hint.startswith(("sudo ", "doas ")) and hint.split()[-1] == \
                 names[name][dist], (name, dist, hint)
+        for dist in optional.NOT_PACKAGED:
+            hint = optional.Problem(dist, True, "", distro=info).hint
+            assert hint.startswith(f"the {info['distribution']} package of ser2netweb doesn't "
+                                   f"bring {dist}"), (name, hint)
     raw, _info = _distro_files.distro_file("fedora")
     assert '"%{?fedora:Fedora}%{?rhel:EPEL}"' in raw, "EPEL's build names EPEL"
     assert "ser2netweb/distro.json" in _entries(read("debian", "debian", "clean"))

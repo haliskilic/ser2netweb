@@ -896,8 +896,9 @@ pipx upgrade ser2netweb
 pip installs the dependencies from PyPI (ranges around the pins of `requirements.txt`), so it
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
-(cryptography: self-signed certificates in-process) and `all` add the optional packages
-(later: `pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
+(cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
+a Linux driver), `dbc` (cantools: DBC files) and `all` add the optional packages (later:
+`pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
 user's data folder, never next to the package:
 
 | OS | Data folder |

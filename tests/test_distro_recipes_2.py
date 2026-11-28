@@ -107,8 +107,11 @@ def pyproject() -> tuple[set[str], set[str]]:
         return norm(re.match(r"[A-Za-z0-9._-]+", req).group(0))
 
     required = {name(r) for r in project["dependencies"] if 'python_version < "3.11"' not in r}
+    # (not the CAN buses' extras, which the recipes leave out: optional.NOT_PACKAGED)
     extras = {name(r) for extra, reqs in project["optional-dependencies"].items()
-              if extra != "all" for r in reqs}
+              if extra not in ("all", "can", "dbc") for r in reqs}
+    assert {name(r) for x in ("can", "dbc") for r in project["optional-dependencies"][x]} \
+        == set(optional.NOT_PACKAGED)
     return required, extras
 
 
@@ -205,7 +208,10 @@ def test_distro_file():
         missing = MISSING_EXTRAS.get(name, set())
         for dist, extra in optional.EXTRAS.items():
             hint = optional.Problem(dist, True, "", distro=info).hint
-            if dist in missing:
+            if dist in optional.NOT_PACKAGED:
+                assert hint.startswith(f"the {info['distribution']} package of ser2netweb "
+                                       f"doesn't bring {dist}"), (name, hint)
+            elif dist in missing:
                 assert hint == f"{info['distribution']} has no package of it", (name, hint)
             elif command:
                 assert hint == command.format(dist), (name, hint)

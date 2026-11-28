@@ -122,7 +122,27 @@ def test_classification():
             p = optional.problem(exc, "ldap3")
             assert p.frozen and "pip" not in p.hint, p
             assert p.hint == "this executable should contain ldap3; please report it", p
-    print("not installed only for the package itself; else the import error, with the hint  OK")
+    # python-can is the package `can`; the packages the distributions' recipes and Homebrew
+    # leave out (the CAN buses') are named as that, not as one their command would install
+    assert optional.problem(missing_module("can"), "python-can", "can").missing
+    with environment():
+        assert optional.problem(missing_module("can"), "python-can", "can").hint == PIP
+    for dist, extra in (("python-can", "can"), ("cantools", "dbc")):
+        assert dist in optional.NOT_PACKAGED and optional.EXTRAS[dist] == extra
+        assert optional.Problem(dist, True, "", pip=True).hint.startswith(
+            f'pip install "ser2netweb[{extra}]"')
+        assert optional.Problem(dist, True, "", homebrew=True).hint == (
+            f"the Homebrew formula doesn't include {dist}: pipx install "
+            f'"ser2netweb[{extra}]" has it')
+        for how in ("sudo apt install python3-{dist}", {"ldap3": "sudo x ldap3"}):
+            hint = optional.Problem(dist, True, "", distro={"distribution": "Debian",
+                                                            "optional": how}).hint
+            assert hint == (f"the Debian package of ser2netweb doesn't bring {dist}: install "
+                            "Debian's package of it"), hint
+        named = {"distribution": "Void Linux", "optional": {dist: "sudo xbps-install x"}}
+        assert optional.Problem(dist, True, "", distro=named).hint == "sudo xbps-install x"
+    print("not installed only for the package itself; else the import error, with the hint; "
+          "the CAN packages' hints where the distributions' packages leave them out  OK")
 
 
 def test_load():

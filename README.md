@@ -917,8 +917,9 @@ pipx upgrade ser2netweb
 pip bağımlılıkları PyPI'den kurar (`requirements.txt`'teki sürümlerin çevresinde aralıklar),
 bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındaki wheel'ler kaynak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
-süreç içinde kendinden imzalı sertifika) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
-`pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
+süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
+adaptörleri), `dbc` (cantools: DBC dosyaları) ve `all` ekleri isteğe bağlı paketleri ekler
+(sonradan: `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
 | İşletim sistemi | Veri klasörü |
