@@ -1788,5 +1788,11 @@
   "Take part in the bus": "Hatta katıl",
   "Transmission": "Gönderme",
   "Network services": "Ağ servisleri",
-  "CAN bus": "CAN hattı"
+  "CAN bus": "CAN hattı",
+  "Lending listens on a loopback address: a developer PC can reach it only through an SSH tunnel. Set its address to 0.0.0.0 or to this computer's LAN address.": "Ödünç verme bir loopback adresinde dinliyor: geliştirici bilgisayarı ona yalnızca bir SSH tüneliyle ulaşabilir. Adresini 0.0.0.0 ya da bu bilgisayarın yerel ağ adresi yapın.",
+  "Lending the adapter over USB/IP needs a Linux computer; on Windows share it by hand with usbipd-win.": "Adaptörü USB/IP ile ödünç vermek için Linux bir bilgisayar gerekir; Windows'ta onu usbipd-win ile elle paylaşın.",
+  "The simulated bus has no USB adapter to lend.": "Benzetilmiş hattın ödünç verilecek bir USB adaptörü yok.",
+  "Without a lease, name the client addresses that may attach the adapter (lend.allowed_client_ips).": "Ödünç kaydı olmadan bağlanmaya izin verilecekse adaptörü bağlayabilecek istemci adreslerini yazın (lend.allowed_client_ips).",
+  "lend.max_minutes must be between 1 and {0}.": "lend.max_minutes 1 ile {0} arasında olmalı.",
+  "lend.reattach_seconds must be between 0 and {0}.": "lend.reattach_seconds 0 ile {0} arasında olmalı."
 }
