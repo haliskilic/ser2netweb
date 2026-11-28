@@ -61,6 +61,7 @@ PORTABLE = [
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
+    "test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "test_mqtt_pub.py",
     "test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
