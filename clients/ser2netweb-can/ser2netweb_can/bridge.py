@@ -1,0 +1,218 @@
+"""A bridge between a remote CAN bus and a local CAN interface of this computer, both ways:
+every frame the server delivers is written to the local interface (error frames too, when
+asked), every frame a local program writes there is sent to the server through this
+client's session (so the server's locks, audit and rights apply to the user of the token).
+
+No echo loop: the bridge's own writes are not read back (the local port never returns
+them), and the server does not send this session's own transmissions back (own=False).
+Pacing: when a local program writes frames with gaps of less than `max_gap` between them
+(an ISO-TP sender keeping STmin, a flash tool), the gap goes along with the frame, so the
+server keeps it even when the network delivered the frames in one burst."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any, Dict, List, NamedTuple, Optional, Protocol
+
+from .client import SyncCanClient, _settings_of
+from .frames import CAN_ERR_FLAG, F_BRS, F_FD, Event, Frame, Outgoing, TxResult
+
+log = logging.getLogger("ser2netweb_can")
+
+
+class BridgeError(Exception):
+    """The local side cannot be opened or used (the text says what to do)."""
+
+
+class LocalFrame(NamedTuple):
+    """A frame a local program wrote to the local interface."""
+    can_id: int        # with CAN_EFF_FLAG / CAN_RTR_FLAG
+    flags: int         # F_FD, F_BRS
+    length: int
+    data: bytes
+    ts_ns: int         # when it was written (any clock, used for the gaps between frames)
+
+
+class LocalPort(Protocol):
+    name: str
+
+    def open(self, settings: Dict[str, Any]) -> None:
+        """settings: the remote bus's actual settings (bitrate, fd, data_bitrate, ...)."""
+        ...
+
+    def read(self, timeout: float) -> List[LocalFrame]:
+        """Frames local programs wrote (never the port's own writes), up to `timeout` s."""
+        ...
+
+    def write(self, frame: Frame) -> bool:
+        """Writes a frame from the server; False when the interface did not take it."""
+        ...
+
+    def reconfigure(self, settings: Dict[str, Any]) -> None:
+        """The remote bus's settings changed."""
+        ...
+
+    def close(self) -> None: ...
+
+
+class Bridge:
+    def __init__(self, client: SyncCanClient, port: LocalPort, *, errors: bool = True,
+                 pacing: bool = True, max_gap: float = 0.1) -> None:
+        self.client = client
+        self.port = port
+        self.errors = errors
+        self.pacing = pacing
+        self.max_gap_us = int(max_gap * 1e6)
+        self.stats: Dict[str, int] = {"to_local": 0, "to_server": 0, "refused": 0,
+                                      "local_dropped": 0, "lost": 0, "missed": 0}
+        self.refusals: Dict[str, int] = {}
+        self.error: Optional[str] = None     # why the bridge stopped by itself
+        self._stop = threading.Event()
+        self._threads: List[threading.Thread] = []
+        self._lock = threading.Lock()
+        self._settings: Dict[str, Any] = {}
+        self._last_note: Dict[str, float] = {}
+
+    # ------------------------------------------------------------------ life cycle
+    def start(self) -> None:
+        self._settings = dict(_settings_of(self.client.snapshot))
+        self.port.open(self._settings)
+        for name, target in (("down", self._down), ("up", self._up)):
+            t = threading.Thread(target=self._guard, args=(target,), daemon=True,
+                                 name=f"ser2netweb-can-{name}")
+            self._threads.append(t)
+            t.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        for t in self._threads:
+            if t is not threading.current_thread():
+                t.join(5)
+        self._threads = []
+        self.port.close()
+
+    @property
+    def running(self) -> bool:
+        return not self._stop.is_set()
+
+    def wait(self, timeout: Optional[float] = None) -> bool:
+        """True once the bridge stopped (by stop() or by itself: see .error)."""
+        return self._stop.wait(timeout)
+
+    def summary(self) -> str:
+        s = self.stats
+        text = (f"to {self.port.name}: {s['to_local']}, from {self.port.name}: {s['to_server']}"
+                f" (not sent: {s['refused']}), lost: {s['lost'] + s['missed']}")
+        if s["local_dropped"]:
+            text += f", {self.port.name} did not take {s['local_dropped']}"
+        if self.refusals:
+            text += " [" + ", ".join(f"{k} {v}" for k, v in sorted(self.refusals.items())) + "]"
+        return text
+
+    def _guard(self, target: Any) -> None:
+        try:
+            target()
+        except Exception as e:  # one side failed: the bridge stops, and says why
+            self.error = f"{type(e).__name__}: {e}"
+            log.exception("bridge %s: stopped", self.port.name)
+            self._stop.set()
+
+    def _note(self, key: str, message: str, *args: Any) -> None:
+        """A warning, at most once per 10 s for the same key."""
+        now = time.monotonic()
+        if now - self._last_note.get(key, -1e9) >= 10.0:
+            self._last_note[key] = now
+            log.warning(message, *args)
+
+    # ------------------------------------------------------------------ server -> local
+    def _down(self) -> None:
+        while not self._stop.is_set():
+            item = self.client.recv(0.5)
+            if item is None:
+                if self.client.closed:
+                    self.error = self.error or self.client.client.closed_reason or "closed"
+                    self._stop.set()
+                continue
+            if isinstance(item, Frame):
+                if self.client.is_own(item) or item.error and not self.errors:
+                    continue
+                if self.port.write(item):
+                    self.stats["to_local"] += 1
+                else:
+                    self.stats["local_dropped"] += 1
+                    self._note("drop", "bridge: %s did not take a frame (%d so far)",
+                               self.port.name, self.stats["local_dropped"])
+            else:
+                self._event(item)
+
+    def _event(self, ev: Event) -> None:
+        if ev.kind == "lost":
+            n = int(ev.data.get("count") or 0)
+            self.stats["lost"] += n
+            self._note("lost", "bridge: %d frame(s) of the bus were lost on the way (%s)", n,
+                       ev.data.get("where", "server"))
+        elif ev.kind == "gap":
+            n = int(ev.data.get("missed") or 0)
+            self.stats["missed"] += n
+            log.warning("bridge: %s frame(s) of the bus could not be fetched after the "
+                        "reconnect", n if n else "some")
+        elif ev.kind == "disconnected":
+            log.warning("bridge: %s; connecting again", ev.data.get("reason"))
+        elif ev.kind == "reconnected":
+            log.warning("bridge: connected again")
+        elif ev.kind in ("settings", "state"):
+            actual = dict(_settings_of(self.client.snapshot))
+            if actual and actual != self._settings:
+                self._settings = actual
+                self.port.reconfigure(actual)
+        elif ev.kind == "closed":
+            self.error = str(ev.data.get("reason") or "the server ended the stream")
+            self._stop.set()
+
+    # ------------------------------------------------------------------ local -> server
+    def _up(self) -> None:
+        prev_ts: Optional[int] = None
+        while not self._stop.is_set():
+            frames = self.port.read(0.5)
+            out = []
+            for lf in frames:
+                if lf.can_id & CAN_ERR_FLAG:
+                    continue          # (a local program's error frame: nothing to send)
+                gap = 0
+                if self.pacing and prev_ts is not None:
+                    delta = (lf.ts_ns - prev_ts) // 1000
+                    if 0 < delta < self.max_gap_us:
+                        gap = delta
+                prev_ts = lf.ts_ns
+                try:
+                    out.append(Outgoing(lf.can_id, lf.data, lf.flags & (F_FD | F_BRS),
+                                        lf.length, gap_us=gap).checked())
+                except ValueError as e:
+                    self._result(TxResult(0, "bad-frame", detail=str(e)))
+            if out:
+                self.client.submit(out, self._result)
+
+    def _result(self, r: TxResult) -> None:
+        with self._lock:
+            if r.ok:
+                self.stats["to_server"] += 1
+                return
+            self.stats["refused"] += 1
+            self.refusals[r.result] = self.refusals.get(r.result, 0) + 1
+        self._note("refused:" + r.result, "bridge: frames from %s are not sent: %s%s (%d so "
+                   "far)", self.port.name, r.result, f" ({r.detail})" if r.detail else "",
+                   self.refusals[r.result])
+
+    # ------------------------------------------------------------------ running it
+    def run(self, stats_every: float = 0.0) -> None:
+        """Starts the bridge and blocks until it stops (Ctrl+C stops it too)."""
+        self.start()
+        try:
+            next_stats = time.monotonic() + stats_every if stats_every > 0 else None
+            while not self.wait(0.5):
+                if next_stats is not None and time.monotonic() >= next_stats:
+                    log.warning("bridge: %s", self.summary())
+                    next_stats += stats_every
+        finally:
+            self.stop()

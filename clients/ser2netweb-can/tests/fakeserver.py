@@ -1,0 +1,545 @@
+"""A stand-in for the CAN API of a ser2netweb server, for the tests of this package only:
+the REST calls the package makes (/api/v1/can/...) and the native stream (protocol v1)
+over WebSocket, on 127.0.0.1 and a free port, in a thread of its own. It keeps one bus
+with a ring buffer, sessions with filters, transmissions answered by echo frames, periodic
+jobs, locks and settings, so the client can be checked end to end; test hooks inject
+frames, losses and broken connections.
+
+    with FakeServer() as srv:
+        srv.url, srv.TOKEN
+        srv.inject(0x123, b"\\x01")            # a frame from the bus
+        srv.sent                               # [(session id, user, WireRequest)]
+"""
+from __future__ import annotations
+
+import asyncio
+import collections
+import contextlib
+import json
+import os
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from typing import Any, Optional
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+from ser2netweb_can import stream
+from ser2netweb_can.frames import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD, F_TX, Frame,
+                                   matches, parse_id)
+
+OPERATOR, VIEWER, ADMIN = "tok-operator", "tok-viewer", "tok-admin"
+TOKENS = {OPERATOR: ("alice", "operator"), VIEWER: ("victor", "viewer"),
+          ADMIN: ("root", "admin")}
+RANK = {"viewer": 0, "operator": 1, "admin": 2}
+
+
+class Session:
+    def __init__(self, sid: int, user: str, role: str, writer: asyncio.StreamWriter,
+                 proto: Any) -> None:
+        self.id = sid
+        self.user = user
+        self.role = role
+        self.writer = writer
+        self.proto = proto
+        self.subscribed = False
+        self.filters: list[tuple[int, int]] = []
+        self.errors = True
+        self.own = False
+        self.jobs: dict[str, asyncio.TimerHandle] = {}
+
+    def wants(self, f: Frame) -> bool:
+        if not self.subscribed:
+            return False
+        if f.can_id & CAN_ERR_FLAG:
+            return self.errors
+        if f.flags & F_TX and f.origin == self.id and not self.own:
+            return False
+        return matches(self.filters, f.can_id)
+
+
+class FakeServer:
+    TOKEN = OPERATOR
+
+    def __init__(self, *, name: str = "lab-can", bus_id: str = "b0c4a9e1f2d3",
+                 prefix: str = "", tls: Optional[tuple[str, str]] = None,
+                 clock_skew_ns: int = 0, ring_max: int = 1000, echo_req: bool = True,
+                 send_session: bool = True, fd: bool = False) -> None:
+        self.name, self.bus_id, self.prefix = name, bus_id, prefix
+        self.tls = tls
+        self.clock_skew_ns = clock_skew_ns
+        self.ring: collections.deque[Frame] = collections.deque(maxlen=ring_max)
+        self.echo_req = echo_req
+        self.send_session = send_session
+        self.seq = 0
+        self.settings: dict[str, Any] = {"bitrate": 500000, "sample_point": 0.0, "sjw": 0,
+                                         "fd": fd, "data_bitrate": 2000000,
+                                         "data_sample_point": 0.0, "data_sjw": 0,
+                                         "listen_only": False, "one_shot": False,
+                                         "restart_ms": 100, "berr_reporting": True}
+        self.tx_enabled = True
+        self.tx_result = ""            # a refusal code every SEND gets ("" = send)
+        self.tx_silent = False         # no tx events at all (the client must time out)
+        self.operators_may_configure = True
+        self.link_state = "error-active"
+        self.locks: list[dict[str, Any]] = []
+        # what happened, for the tests
+        self.requests: list[tuple[str, str, dict[str, str], Any]] = []
+        self.ws_headers: list[dict[str, str]] = []
+        self.controls: list[tuple[int, str, dict[str, Any]]] = []
+        self.sent: list[tuple[int, str, stream.WireRequest]] = []
+        self.sessions: dict[int, Session] = {}
+        self.closed_sessions = 0
+        self._next_session = 0
+        self._next_job = 0
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self._loop.run_forever, daemon=True,
+                                        name="fake-ser2netweb")
+        self._server: Optional[asyncio.base_events.Server] = None
+        self.port = 0
+
+    # ------------------------------------------------------------------ life cycle
+    def __enter__(self) -> FakeServer:
+        self.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.stop()
+
+    def start(self) -> None:
+        self._thread.start()
+        self.call(self._start())
+
+    async def _start(self) -> None:
+        ctx = None
+        if self.tls:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(*self.tls)
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0, ssl=ctx)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    def stop(self) -> None:
+        with contextlib.suppress(Exception):
+            self.call(self._stop(), 10)
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(10)
+        if not self._thread.is_alive():
+            self._loop.close()
+
+    async def _stop(self) -> None:
+        for s in list(self.sessions.values()):
+            s.writer.close()
+        if self._server is not None:
+            self._server.close()
+
+    def call(self, coro: Any, timeout: float = 10) -> Any:
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout)
+
+    @property
+    def url(self) -> str:
+        return f"{'https' if self.tls else 'http'}://127.0.0.1:{self.port}{self.prefix}"
+
+    # ------------------------------------------------------------------ test hooks
+    def inject(self, can_id: int, data: bytes = b"", flags: int = 0, origin: int = 0,
+               length: Optional[int] = None) -> Frame:
+        """A frame from the bus (or, with F_TX and origin, from another client)."""
+        return self.call(self._inject(can_id, data, flags, origin, length))
+
+    async def _inject(self, can_id: int, data: bytes, flags: int, origin: int,
+                      length: Optional[int]) -> Frame:
+        f = self._frame(can_id, data, flags, origin, length)
+        self._broadcast([f])
+        return f
+
+    def inject_quietly(self, count: int) -> None:
+        """Frames into the ring that no session is sent (they happen while a client is
+        away)."""
+        async def go() -> None:
+            for i in range(count):
+                self._frame(0x300, bytes([i & 0xFF]), 0, 0, None)
+        self.call(go())
+
+    def lose(self, count: int) -> None:
+        """Every session is told that `count` frames were lost for it."""
+        async def go() -> None:
+            for s in self.sessions.values():
+                self._send(s, stream.encode_event("lost", count=count))
+        self.call(go())
+
+    def event(self, kind: str, **data: Any) -> None:
+        async def go() -> None:
+            for s in self.sessions.values():
+                self._send(s, stream.encode_event(kind, **data))
+        self.call(go())
+
+    def kick(self, abort: bool = False, code: int = 1011) -> None:
+        """Ends every stream connection (abort: the TCP connection just breaks)."""
+        async def go() -> None:
+            for s in list(self.sessions.values()):
+                if abort:
+                    transport = s.writer.transport
+                    transport.abort()
+                else:
+                    s.proto.send_close(code, "test")
+                    self._flush(s)
+        self.call(go())
+
+    def wait_for(self, predicate: Any, timeout: float = 15.0, what: str = "") -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.02)
+        raise AssertionError(f"timed out waiting for {what or predicate}")
+
+    def snapshot(self) -> dict[str, Any]:
+        first = self.ring[0].seq if self.ring else self.seq + 1
+        return {"id": self.bus_id, "name": self.name, "state": "running", "error": "",
+                "adapter": {"name": "sim0", "hardware": "simulated", "caps": ["fd"]},
+                "link": {"state": self.link_state, "up": True, "tec": 0, "rec": 0},
+                "settings": {"wanted": dict(self.settings), "actual": dict(self.settings),
+                             "differs": False},
+                "rates": {"rx_fps": 0, "tx_fps": 0, "err_fps": 0, "load_percent": 0.0},
+                "totals": {"rx": self.seq, "tx": 0, "errors": 0, "dropped": 0},
+                "tx": {"enabled": self.tx_enabled, "queued": 0, "in_flight": 0,
+                       "stuck": False, "window": 4},
+                "sessions": [{"id": s.id, "kind": "native", "user": s.user, "role": s.role}
+                             for s in self.sessions.values()],
+                "locks": list(self.locks), "periodic": [],
+                "ring": {"frames": len(self.ring), "first_seq": first, "last_seq": self.seq},
+                "since": 0}
+
+    # ------------------------------------------------------------------ the bus
+    def _frame(self, can_id: int, data: bytes, flags: int, origin: int,
+               length: Optional[int]) -> Frame:
+        self.seq += 1
+        n = len(data) if length is None else length
+        f = Frame(self.seq, time.time_ns() + self.clock_skew_ns, 0, can_id, flags, n,
+                  b"" if can_id & CAN_RTR_FLAG else data, origin)
+        self.ring.append(f)
+        return f
+
+    def _broadcast(self, frames: list[Frame]) -> None:
+        for s in list(self.sessions.values()):
+            mine = [f for f in frames if s.wants(f)]
+            for message in stream.encode_frames(mine):
+                self._send(s, message)
+
+    def _send(self, s: Session, message: bytes) -> None:
+        with contextlib.suppress(Exception):
+            s.proto.send_binary(message)
+            self._flush(s)
+
+    def _flush(self, s: Session) -> None:
+        for chunk in s.proto.data_to_send():
+            if chunk:
+                s.writer.write(chunk)
+            else:
+                with contextlib.suppress(Exception):
+                    s.writer.write_eof()
+
+    # ------------------------------------------------------------------ HTTP
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError):
+            writer.close()
+            return
+        lines = head.decode("latin-1").split("\r\n")
+        method, target, _version = lines[0].split(" ", 2)
+        headers = {}
+        for line in lines[1:]:
+            if ":" in line:
+                k, v = line.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        body: Any = None
+        n = int(headers.get("content-length", "0") or 0)
+        if n:
+            raw = await reader.readexactly(n)
+            body = json.loads(raw.decode("utf-8"))
+        url = urllib.parse.urlsplit(target)
+        path = url.path
+        query = dict(urllib.parse.parse_qsl(url.query))
+        self.requests.append((method, path, headers, body))
+        if self.prefix:
+            if not path.startswith(self.prefix + "/"):
+                return self._reply(writer, 404, {"error": "not_found", "detail": "no page"})
+            path = path[len(self.prefix):]
+        auth = headers.get("authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else ""
+        if token not in TOKENS:
+            return self._reply(writer, 401, {"error": "unauthorized",
+                                             "detail": "API token missing or not valid"})
+        user, role = TOKENS[token]
+        api = "/api/v1/can/buses"
+        if path == api and method == "GET":
+            return self._reply(writer, 200, {"buses": [self._bus_entry()]})
+        if not path.startswith(api + "/"):
+            return self._reply(writer, 404, {"error": "not_found", "detail": "no such route"})
+        rest = path[len(api) + 1:].split("/")
+        if rest[0] != self.bus_id:
+            return self._reply(writer, 404, {"error": "not_found",
+                                             "detail": f"no CAN bus {rest[0]}"})
+        action = "/".join(rest[1:])
+        if action == "" and method == "GET":
+            return self._reply(writer, 200, self._bus_entry())
+        if action == "status" and method == "GET":
+            return self._reply(writer, 200, self.snapshot())
+        if action == "stream" and method == "GET":
+            self.ws_headers.append(headers)
+            return await self._stream(reader, writer, head, user, role)
+        if action == "settings" and method == "PUT":
+            if not self._may_configure(role):
+                return self._reply(writer, 403, {"error": "forbidden",
+                                                 "detail": "changing the bus needs admin"})
+            self._apply_settings(body)
+            return self._reply(writer, 200, self.snapshot()["settings"])
+        if action == "lock" and method == "POST":
+            if RANK[role] < 1:
+                return self._reply(writer, 403, {"error": "forbidden", "detail": "operator"})
+            return self._reply(writer, 200, self._lock(user, body or {}))
+        if action == "lock" and method == "DELETE":
+            kinds = query.get("kinds", "").split(",") if query.get("kinds") else None
+            self._unlock(user, kinds)
+            return self._reply(writer, 200, {"locks": self.locks})
+        return self._reply(writer, 404, {"error": "unknown_action", "detail": action})
+
+    def _bus_entry(self) -> dict[str, Any]:
+        return {"id": self.bus_id, "name": self.name, "enabled": True,
+                "bus": dict(self.settings), "status": self.snapshot()}
+
+    def _reply(self, writer: asyncio.StreamWriter, status: int, data: Any) -> None:
+        body = json.dumps(data).encode("utf-8")
+        reason = {200: "OK", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found"}.get(
+            status, "Error")
+        writer.write(f"HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n"
+                     f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
+                     + body)
+        writer.close()
+
+    def _may_configure(self, role: str) -> bool:
+        return role == "admin" or (role == "operator" and self.operators_may_configure)
+
+    def _apply_settings(self, body: Any) -> None:
+        for k, v in (body or {}).items():
+            if k in self.settings:
+                self.settings[k] = v
+        for s in self.sessions.values():
+            self._send(s, stream.encode_event("settings", settings=self.snapshot()["settings"]))
+
+    def _lock(self, user: str, body: dict[str, Any]) -> dict[str, Any]:
+        lock = {"kinds": body.get("kinds", ["tx", "config"]), "user": user,
+                "until": time.time() + 60 * float(body.get("minutes", 1)),
+                "note": body.get("note", "")}
+        self.locks = [lk for lk in self.locks if lk["user"] != user] + [lock]
+        for s in self.sessions.values():
+            self._send(s, stream.encode_event("lock", locks=self.locks))
+        return lock
+
+    def _unlock(self, user: str, kinds: Optional[list[str]]) -> None:
+        self.locks = [lk for lk in self.locks if lk["user"] != user]
+        for s in self.sessions.values():
+            self._send(s, stream.encode_event("lock", locks=self.locks))
+
+    # ------------------------------------------------------------------ WebSocket
+    async def _stream(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                      head: bytes, user: str, role: str) -> None:
+        from websockets.frames import Opcode
+        from websockets.server import ServerProtocol
+        proto = ServerProtocol(subprotocols=[stream.SUBPROTOCOL], max_size=stream.MAX_MESSAGE)
+        proto.receive_data(head)
+        request = proto.events_received()[0]
+        response = proto.accept(request)
+        proto.send_response(response)
+        for chunk in proto.data_to_send():
+            writer.write(chunk)
+        if response.status_code != 101:
+            writer.close()
+            return
+        self._next_session += 1
+        s = Session(self._next_session, user, role, writer, proto)
+        self.sessions[s.id] = s
+        hello: dict[str, Any] = {"protocol": stream.PROTOCOL, "bus": self.snapshot(),
+                                 "server_time": time.time_ns() + self.clock_skew_ns}
+        if self.send_session:
+            hello["session"] = s.id
+        self._send(s, stream.encode_event("hello", **hello))
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    proto.receive_eof()
+                else:
+                    proto.receive_data(data)
+                for ev in proto.events_received():
+                    if ev.opcode == Opcode.BINARY:
+                        self._message(s, bytes(ev.data))
+                self._flush(s)
+                if not data or proto.close_expected():
+                    break
+        except (ConnectionError, OSError):
+            pass
+        finally:
+            for handle in s.jobs.values():
+                handle.cancel()
+            self.sessions.pop(s.id, None)
+            self.closed_sessions += 1
+            writer.close()
+
+    def _message(self, s: Session, message: bytes) -> None:
+        kind = stream.message_type(message)
+        if kind == stream.SEND:
+            self._on_send(s, stream.decode_send(message))
+        elif kind == stream.CONTROL:
+            self._on_control(s, stream.decode_json(message, stream.CONTROL))
+        elif kind == stream.PING:
+            self._send(s, stream.encode_pong(stream.decode_ping(message),
+                                             time.time_ns() + self.clock_skew_ns))
+
+    def _refusal(self, s: Session, r: stream.WireRequest) -> str:
+        if self.tx_result:
+            return self.tx_result
+        if not self.tx_enabled:
+            return "tx-disabled"
+        if RANK[s.role] < 1:
+            return "not-allowed"
+        if any("tx" in lk["kinds"] and lk["user"] != s.user for lk in self.locks):
+            return "locked"
+        if r.flags & F_FD and not self.settings["fd"]:
+            return "fd-on-classic-bus"
+        return ""
+
+    def _on_send(self, s: Session, requests: list[stream.WireRequest]) -> None:
+        echoes, results = [], []
+        for r in requests:
+            self.sent.append((s.id, s.user, r))
+            refusal = self._refusal(s, r)
+            if refusal:
+                results.append({"ref": r.ref, "result": refusal})
+                continue
+            f = self._frame(r.can_id, r.data, (r.flags & 0x03) | F_TX, s.id, r.length)
+            echoes.append(f)
+            results.append({"ref": r.ref, "result": "sent", "seq": f.seq, "ts": str(f.ts),
+                            "hw": "0"})
+        self._broadcast(echoes)
+        if self.tx_silent:
+            return
+        for res in results:
+            self._send(s, stream.encode_event("tx", **res))
+
+    def _reply_to(self, s: Session, d: dict[str, Any], ok: bool = True, **data: Any) -> None:
+        if self.echo_req and "req" in d:
+            data["req"] = d["req"]
+        self._send(s, stream.encode_event("reply", op=d.get("op"), ok=ok, **data))
+
+    def _on_control(self, s: Session, d: dict[str, Any]) -> None:
+        op = d.get("op", "")
+        self.controls.append((s.id, op, d))
+        if op == "subscribe":
+            s.filters = [(int(a), int(b)) for a, b in d.get("filters") or []]
+            s.errors = bool(d.get("errors", True))
+            s.own = bool(d.get("own", False))
+            s.subscribed = True
+            after = d.get("after_seq")
+            self._reply_to(s, d)
+            if after is not None:
+                replay = [f for f in self.ring if f.seq > after and s.wants(f)]
+                for message in stream.encode_frames(replay):
+                    self._send(s, message)
+        elif op == "periodic_add":
+            if RANK[s.role] < 1 or not self.tx_enabled:
+                return self._reply_to(s, d, False, error="not-allowed")
+            self._next_job += 1
+            job = f"j{self._next_job}"
+            self._start_job(s, job, d["frame"], float(d["period_ms"]) / 1000.0,
+                            int(d.get("count") or 0))
+            self._reply_to(s, d, job=job)
+        elif op == "periodic_remove":
+            handle = s.jobs.pop(d.get("job"), None)
+            if handle is None:
+                return self._reply_to(s, d, False, error="not_found")
+            handle.cancel()
+            self._reply_to(s, d)
+        elif op == "lock":
+            if RANK[s.role] < 1:
+                return self._reply_to(s, d, False, error="forbidden")
+            self._reply_to(s, d, lock=self._lock(s.user, d))
+        elif op == "unlock":
+            self._unlock(s.user, d.get("kinds"))
+            self._reply_to(s, d)
+        elif op == "settings":
+            if not self._may_configure(s.role):
+                return self._reply_to(s, d, False, error="forbidden",
+                                      detail="changing the bus needs admin")
+            self._apply_settings(d.get("settings"))
+            self._reply_to(s, d, settings=self.snapshot()["settings"])
+        elif op in ("flush", "busrestart"):
+            if RANK[s.role] < 1:
+                return self._reply_to(s, d, False, error="forbidden")
+            self._reply_to(s, d)
+        else:
+            self._reply_to(s, d, False, error="unknown_op")
+
+    def _start_job(self, s: Session, job: str, frame: dict[str, Any], period: float,
+                   count: int) -> None:
+        can_id = parse_id(frame["id"]) | (CAN_RTR_FLAG if frame.get("rtr") else 0)
+        data = bytes.fromhex(frame.get("data", ""))
+        flags = (F_FD if frame.get("fd") else 0) | (0x02 if frame.get("brs") else 0)
+        left = [count]
+
+        def beat() -> None:
+            f = self._frame(can_id, data, flags | F_TX, s.id, int(frame.get("len", len(data))))
+            self._broadcast([f])
+            left[0] -= 1
+            if count and left[0] <= 0:
+                s.jobs.pop(job, None)
+                return
+            s.jobs[job] = self._loop.call_later(period, beat)
+
+        s.jobs[job] = self._loop.call_later(period, beat)
+
+
+def make_cert(folder: str) -> Optional[tuple[str, str]]:
+    """A self-signed certificate for 127.0.0.1 (cert, key paths): with cryptography, else
+    the openssl command; None with neither."""
+    cert, key = os.path.join(folder, "cert.pem"), os.path.join(folder, "key.pem")
+    try:
+        import datetime
+        import ipaddress
+
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+    except ImportError:
+        try:
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                            "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2",
+                            "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+                            "-keyout", key, "-out", cert], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return cert, key
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    k = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    c = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+         .public_key(k.public_key()).serial_number(x509.random_serial_number())
+         .not_valid_before(now - datetime.timedelta(minutes=5))
+         .not_valid_after(now + datetime.timedelta(days=2))
+         .add_extension(x509.SubjectAlternativeName(
+             [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), critical=False)
+         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+         .sign(k, hashes.SHA256()))
+    with open(cert, "wb") as fh:
+        fh.write(c.public_bytes(serialization.Encoding.PEM))
+    with open(key, "wb") as fh:
+        fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                 serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption()))
+    return cert, key
