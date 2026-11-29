@@ -39,6 +39,7 @@ import ctypes
 import dataclasses
 import importlib
 import logging
+import queue
 import sys
 import threading
 import time
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
 MAX_BATCH = 256        # frames one recv() returns at most
 WAIT_SLICE = 0.1       # recv() waits in slices this long: apply() and close() never wait longer
 RESYNC_S = 10.0        # how often the Kvaser clock offset is measured again
+BLINK_MS = 300         # identify: the LEDs on, then off, this long each
 MAX_PENDING = 1024     # Kvaser: own frames waiting for their echo, at most
 MATCH_DEPTH = 16       # Kvaser: how deep an echo is looked for among them
 
@@ -790,7 +792,44 @@ class KvaserLink:
         self.forget_pending()
 
     def identify(self, seconds: int) -> None:
-        self.cl.flash_leds(self.status_handle(), max(1, seconds) * 1000)
+        """Blinks the LEDs for `seconds`: all on and all off in turn (kvFlashLeds). A Leaf
+        v3 on bus shows no change for one long "all on"; on and off in turn it blinks. A
+        thread of its own with a handle of its own (a CANlib handle stays with the thread
+        that opened it); the first call's error is raised here."""
+        first: queue.Queue[BaseException | None] = queue.Queue()
+
+        def blink() -> None:
+            try:
+                handle = self.cl.open_channel(self.channel, self.status_flags)
+            except kv.CanlibError as e:
+                first.put(e)
+                return
+            try:
+                end = time.monotonic() + max(1, seconds)
+                on = True
+                while True:
+                    self.cl.flash_leds(handle, BLINK_MS, kv.kvLED_ACTION_ALL_LEDS_ON if on
+                                       else kv.kvLED_ACTION_ALL_LEDS_OFF)
+                    if on and first.empty():
+                        first.put(None)
+                    on = not on
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(BLINK_MS / 1000)
+            except kv.CanlibError as e:
+                if first.empty():
+                    first.put(e)
+            finally:
+                with contextlib.suppress(kv.CanlibError, OSError):
+                    self.cl.close(handle)
+
+        threading.Thread(target=blink, name="kvaser-identify", daemon=True).start()
+        try:
+            error = first.get(timeout=5)
+        except queue.Empty:
+            return
+        if error is not None:
+            raise error
 
     def poll(self, wanted: BusSettings, manage: bool,
              want_bitrate: int) -> tuple[LinkInfo, list[tuple[int, bytes]]]:

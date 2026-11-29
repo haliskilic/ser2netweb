@@ -606,8 +606,15 @@ def test_kvaser_status():
             assert got[0].can_id & errframe.CAN_ERR_BUSOFF, got
             assert got[1].can_id & errframe.CAN_ERR_RESTARTED, got
             assert b.link_info().state == "error-active"
-            b.identify(3)
-            assert leaf.leds == [(kv.kvLED_ACTION_ALL_LEDS_ON, 3000)], leaf.leds
+            before = set(fake.handles)
+            b.identify(1)
+            # it blinks: all on and all off in turn, from a handle of its own (a Leaf v3 on
+            # bus shows no change for one long "all on"), closed when it is done
+            on, off = (kv.kvLED_ACTION_ALL_LEDS_ON, pc.BLINK_MS), (kv.kvLED_ACTION_ALL_LEDS_OFF,
+                                                                  pc.BLINK_MS)
+            assert eventually(lambda: len(leaf.leds) >= 3), leaf.leds
+            assert leaf.leds[:3] == [on, off, on], leaf.leds
+            assert eventually(lambda: set(fake.handles) == before), "its handle is closed"
         finally:
             b.close()
         assert not fake.handles_of(0), fake.handles_of(0)

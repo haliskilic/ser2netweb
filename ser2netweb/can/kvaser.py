@@ -505,8 +505,8 @@ class Canlib:
         self.check("kvReadTimer", handle_value(handle), ctypes.byref(value))
         return int(value.value)
 
-    def flash_leds(self, handle: Any, ms: int) -> None:
-        self.check("kvFlashLeds", handle_value(handle), kvLED_ACTION_ALL_LEDS_ON, int(ms))
+    def flash_leds(self, handle: Any, ms: int, action: int = kvLED_ACTION_ALL_LEDS_ON) -> None:
+        self.check("kvFlashLeds", handle_value(handle), int(action), int(ms))
 
 
 ULONG_BITS = 8 * ctypes.sizeof(ctypes.c_ulong)   # canReadWait's time stamp: 32 bits on Windows
