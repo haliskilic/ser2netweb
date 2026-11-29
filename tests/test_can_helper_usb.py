@@ -30,7 +30,6 @@ tools' netns runner)
 from __future__ import annotations
 
 import errno
-import fcntl
 import json
 import os
 import shutil
@@ -49,6 +48,8 @@ if not sys.platform.startswith("linux"):
     print("SKIP the helper's USB/IP ops: the helper is a Linux service")
     print("\nPASS: helper USB/IP (skipped)")
     raise SystemExit(0)
+
+import fcntl  # (Linux only)
 
 from ser2netweb.can import helperclient as hc
 from ser2netweb.helper import daemon, usb
