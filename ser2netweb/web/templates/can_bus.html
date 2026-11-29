@@ -5,16 +5,19 @@
     talks the native stream (static/can-trace.js, /api/v1/can/buses/{id}/stream with the
     session cookie); the other tabs call /api/can/...: static/can.js (identifiers,
     transmit, settings, lending), static/can-signals.js (signals, the rest-bus simulation,
-    a traced frame's signals), static/can-tools.js (tools, diagnosis, bit timing). #}
+    a traced frame's signals), static/can-tools.js (tools, diagnosis, bit timing),
+    static/can-record.js (recording, replay: _can_recording.html). #}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ bus.label() }} — {{ _("CAN buses") }} — ser2netweb{% endblock %}
 {% block head %}
   <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-trace.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-signals.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-record.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% include "_can_texts.html" %}
+{% include "_can_record_texts.html" %}
 
 {% set may_send = can_operate and bus.tx.enabled and not bus.bus.listen_only %}
 <section class="panel can-bus" data-can-page="bus" data-bid="{{ bus.id }}" data-bus-name="{{ bus.label() }}"
@@ -81,9 +84,8 @@
     <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>
   </details>
 
-  {#- (a recording tab goes after the signals: ('recording', _('Recording'))) #}
-  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers')), ('signals', _('Signals'))]
-       + ([('transmit', _('Transmit')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
+  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers')), ('signals', _('Signals')), ('recording', _('Recording'))]
+       + ([('transmit', _('Transmit')), ('replay', _('Replay')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
        + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
        + ([('settings', _('Settings'))] if may_configure else [])
        + [('clients', _('Clients'))]
@@ -216,6 +218,9 @@
     </form>
     {% endif %}
   </div>
+
+  {#- Recording, Replay #}
+  {% include "_can_recording.html" %}
 
   {# ------------------------------------------------------------ Transmit #}
   {% if can_operate %}

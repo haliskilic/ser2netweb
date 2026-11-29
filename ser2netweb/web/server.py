@@ -74,19 +74,24 @@ QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico"}
 # ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
 # header, clients, lending and identifier table, its frames, and what its tabs of tools
-# poll: the diagnosis, the signals and a plot's history, the simulation, the jobs)
+# poll: the diagnosis, the signals and a plot's history, the simulation, the jobs, the
+# recordings' files, captures and replays; the timelines and the one shown)
 QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic|header"
                            r"|clients|lend|diagnosis|signals(?:/history)?|restbus"
-                           r"|jobs(?:/[^/]+)?|databases))?")
+                           r"|jobs(?:/[^/]+)?|databases|recordings|captures(?:/[^/]+)?"
+                           r"|replays(?:/[^/]+)?))?"
+                           r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
                    "/api/v1/openapi.json"}
-# ... and a CAN bus's live state (they hold no secrets)
+# ... and a CAN bus's live state (they hold no secrets), its recordings' list and the
+# state of its captures and replays
 API_QUIET_PATTERN = re.compile(r"/api/v1/can/buses(?:/[^/]+/(?:status|ids|frames|periodic"
                                r"|diagnosis|signals(?:/history)?|restbus"
-                               r"|jobs(?:/[^/]+)?))?")
+                               r"|jobs(?:/[^/]+)?|recordings|captures(?:/[^/]+)?"
+                               r"|replays(?:/[^/]+)?))?")
 # What monitoring polls in the web UI: not logged while it is answered (a refusal or an
 # error is), and a client that is not a browser is refused with 401, not sent to the
 # sign-in page (_monitoring_refusal)

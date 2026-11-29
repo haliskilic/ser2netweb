@@ -10,12 +10,16 @@ var CAN = (function () {
   "use strict";
   var texts = null;
 
-  // the page's texts (_can_texts.html: <div id="can-i18n" data-can-i18n>), also given
-  // to app.js's tr() / trn()
+  // the page's texts (_can_texts.html: <div id="can-i18n" data-can-i18n>, and the other
+  // [data-can-i18n] elements: _can_record_texts.html's), also given to app.js's tr() / trn()
   function load() {
     if (texts) return texts;
-    var el = document.getElementById("can-i18n");
-    try { texts = JSON.parse(el ? el.getAttribute("data-can-i18n") || "{}" : "{}") || {}; } catch (e) { texts = {}; }
+    texts = {};
+    Array.prototype.forEach.call(document.querySelectorAll("[data-can-i18n]"), function (el) {
+      var part = {};
+      try { part = JSON.parse(el.getAttribute("data-can-i18n") || "{}") || {}; } catch (e) {}
+      Object.keys(part).forEach(function (k) { texts[k] = part[k]; });
+    });
     if (typeof I18N === "object" && I18N)
       Object.keys(texts).forEach(function (k) { I18N[k] = texts[k]; });
     return texts;

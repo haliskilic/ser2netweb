@@ -6,8 +6,9 @@ bus, "quiet" listens on it, "off" is switched off).
     the buttons a role gets (a viewer none, an operator start / stop / restart, an admin
     also edit and delete, and "+ Add CAN bus"); a server without buses says what a CAN
     bus is and that the adapter must be plugged in;
-  * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, diagnosis, bit
-    timing, clients; an operator also transmit, simulation and tools; settings for admins,
+  * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, recording,
+    diagnosis, bit timing, clients; an operator also transmit, replay, simulation and tools;
+    settings for admins,
     and for operators where the bus allows it; lending only on a bus that lends), the
     stream's address under the page's base path, the
     "connect from your PC" lines with the bus's name (vcan0 made with the CAN FD MTU;
@@ -104,8 +105,8 @@ def _pages(srv: Server, pcap_port: int) -> None:
 
     # ---------------------------------------------------------------- one bus
     st, _h, page = view.get(f"/can/{LAB}")
-    assert st == 200 and tabs(page) == ["trace", "ids", "signals", "diagnosis", "bittiming",
-                                        "clients"], tabs(page)
+    assert st == 200 and tabs(page) == ["trace", "ids", "signals", "recording", "diagnosis",
+                                        "bittiming", "clients"], tabs(page)
     assert f'data-stream="/api/v1/can/buses/{LAB}/stream"' in page
     assert "/static/can-trace.js?v=" in page and "<script>" not in page
     assert "ser2netweb-can dump lab" in page and 'href="/settings#access-tokens"' in page
@@ -122,16 +123,19 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert "Bench 2 &lt;b&gt;not bold&lt;/b&gt;" in page, "notes are text"
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
-    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
-                          "diagnosis", "bittiming", "settings", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
+                          "simulation", "tools", "diagnosis", "bittiming", "settings",
+                          "clients"], tabs(page)
     assert "ser2netweb-can send lab 123#DEADBEEF" in page
     assert 'id="bus-identify"' not in page, "a simulated adapter has no LED to blink"
     st, _h, page = op.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
-                          "diagnosis", "bittiming", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
+                          "simulation", "tools", "diagnosis", "bittiming",
+                          "clients"], tabs(page)
     st, _h, page = admin.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
-                          "diagnosis", "bittiming", "settings", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
+                          "simulation", "tools", "diagnosis", "bittiming", "settings",
+                          "clients"], tabs(page)
     assert f'href="/can/{PEER}/edit"' in page
     st, _h, page = op.get(f"/can/{QUIET}")
     assert "The adapter only listens: it can’t send." in page, "transmit tab says why"

@@ -257,6 +257,7 @@ PORTABLE = [
     "test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
+    "test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
