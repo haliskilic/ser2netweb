@@ -141,7 +141,10 @@ working there.
   channel="lab-can", …)`, also for `west flash --runner canopen`), and bridges of a bus to a
   local `vcan` (Linux: can-utils, Wireshark, ISO-TP) or a Kvaser virtual channel (Windows:
   CanKing). It reconnects by itself and reports what it could not fetch; TLS certificates are
-  verified or pinned by their SHA-256 fingerprint.
+  verified or pinned by their SHA-256 fingerprint. On PyPI as `ser2netweb-can`
+  (`pipx install "ser2netweb-can[python-can]"`): a release uploads it by trusted publishing
+  from the sdist and wheel CI built with the hash-locked tools and checked, only when its own
+  version is new and not for a pre-release.
 - **Exclusive mode (experimental, Linux server):** an operator lends a bus's USB adapter to one
   PC for a time-boxed lease over USB/IP, so the vendor's tools there (the Kvaser driver,
   CanKing, CANlib) use it as if it were plugged in; the bus shows who has it until when, and
