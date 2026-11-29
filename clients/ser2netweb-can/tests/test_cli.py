@@ -28,8 +28,9 @@ class Out(io.TextIOWrapper):
         super().__init__(self.raw_bytes, encoding="utf-8", write_through=True)
 
     def text(self) -> str:
+        """What was written, with "\n" for a line end (Windows writes os.linesep)."""
         self.flush()
-        return self.raw_bytes.getvalue().decode("utf-8", "replace")
+        return self.raw_bytes.getvalue().decode("utf-8", "replace").replace("\r\n", "\n")
 
     def data(self) -> bytes:
         self.flush()

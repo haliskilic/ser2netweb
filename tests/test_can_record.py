@@ -170,7 +170,11 @@ def test_ring_export_every_format():
         path = os.path.join(env.dir, "window.csv")
         got = export_ring(hub, path, "csv", start_ns=mid, end_ns=ring[30].ts)
         back = [r.frame for r in read_frames(path)]
-        assert [f.seq for f in back] == [f.seq for f in ring[20:31]], [f.seq for f in back]
+        # (the frames stamped in the window: on Windows before Python 3.13 the simulated
+        # frames' wall clock moves in steps of ~15 ms, so neighbours share a stamp)
+        want = [f.seq for f in ring if mid <= f.ts <= ring[30].ts]
+        assert ring[20].seq in want and ring[30].seq in want, want
+        assert [f.seq for f in back] == want, ([f.seq for f in back], want)
         path = os.path.join(env.dir, "ids.log")
         export_ring(hub, path, "candump", filt=FrameFilter(ids="100-103"))
         back = [r.frame for r in read_frames(path)]

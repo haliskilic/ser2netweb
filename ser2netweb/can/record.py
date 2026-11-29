@@ -742,6 +742,15 @@ def bus_tag(bus: CanBusConfig) -> str:
     return "".join(c for c in tag if not c.isspace()) or bus.id
 
 
+def _format_gzip(d: dict[str, Any], w: str) -> tuple[str, bool]:
+    """The format and gzip of a spec: a bad pair is refused before a format that needs a
+    missing package (a bad request whatever is installed)."""
+    fmt, gz = _text(d, "format", "candump", w), _bool(d, "gzip", False, w)
+    if fmt == "blf" and gz:
+        raise JobError("bad-request", "A BLF file is compressed already: switch gzip off.")
+    return _format(fmt), gz
+
+
 def _format(fmt: str) -> str:
     if fmt not in RECORD_FORMATS:
         raise JobError("bad-request", f"format must be one of {', '.join(RECORD_FORMATS)}.")
@@ -1056,10 +1065,10 @@ class CaptureSpec:
     def from_dict(cls, d: Any) -> CaptureSpec:
         d = _known_keys(d, cls.KEYS, "capture")
         w = "capture"
+        fmt, gz = _format_gzip(d, w)
         spec = cls(
             label=safe_label(_text(d, "label", "capture", w, 64), "capture"),
-            format=_format(_text(d, "format", "candump", w)),
-            gzip=_bool(d, "gzip", False, w), notes=_bool(d, "notes", True, w),
+            format=fmt, gzip=gz, notes=_bool(d, "notes", True, w),
             python_can=_bool(d, "python_can", False, w),
             start=Trigger.from_dict(d["start"], "capture.start") if d.get("start") else None,
             stop=Trigger.from_dict(d["stop"], "capture.stop") if d.get("stop") else None,
@@ -1071,8 +1080,6 @@ class CaptureSpec:
             rotate_mb=_number(d, "rotate_mb", 0.0, w, 0, 4096) or 0.0,
             rotate_minutes=_number(d, "rotate_minutes", 0.0, w, 0, 7 * 1440) or 0.0,
             filter=FrameFilter.from_dict(d.get("filter"), "capture.filter"))
-        if spec.format == "blf" and spec.gzip:
-            raise JobError("bad-request", "A BLF file is compressed already: switch gzip off.")
         return spec
 
     def to_dict(self) -> dict[str, Any]:
@@ -1504,14 +1511,12 @@ class ExportSpec:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise JobError("bad-request", f"{w}.{key} must be a whole number >= 0.")
             ints[key] = value
+        fmt, gz = _format_gzip(d, w)
         spec = cls(label=safe_label(_text(d, "label", "export", w, 64), "export"),
-                   format=_format(_text(d, "format", "candump", w)),
-                   gzip=_bool(d, "gzip", False, w), notes=_bool(d, "notes", True, w),
+                   format=fmt, gzip=gz, notes=_bool(d, "notes", True, w),
                    python_can=_bool(d, "python_can", False, w),
                    last_s=_number(d, "last_s", 0.0, w, 0, 30 * 86400.0) or 0.0,
                    filter=FrameFilter.from_dict(d.get("filter"), "export.filter"), **ints)
-        if spec.format == "blf" and spec.gzip:
-            raise JobError("bad-request", "A BLF file is compressed already: switch gzip off.")
         return spec
 
     def to_dict(self) -> dict[str, Any]:

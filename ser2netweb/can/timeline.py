@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import codecs
 import csv
-import io
 import itertools
 import json
 import os
@@ -372,6 +371,18 @@ class Rule:
         d.update({"id": self.id, "fired": self.fired, "last_fired": self.last_fired,
                   "captures": list(self.captures)})
         return d
+
+
+class _Utf8Writer:
+    """Text written as UTF-8 into a binary file (io.TextIOWrapper wants readable() and
+    seekable(), which tempfile.SpooledTemporaryFile has only since Python 3.11)."""
+
+    def __init__(self, f: Any) -> None:
+        self.f = f
+
+    def write(self, text: str) -> int:
+        self.f.write(text.encode("utf-8"))
+        return len(text)
 
 
 @dataclass
@@ -808,30 +819,26 @@ class Timeline:
         own = isinstance(out, (str, os.PathLike))
         f: Any = open(out, "wb") if own else out
         try:
-            text = io.TextIOWrapper(f, encoding="utf-8", newline="", write_through=True)
-            try:
-                if fmt == "text":
-                    for _seq, it, _late in rows:
-                        text.write(_item_text(it) + "\n")
-                elif fmt == "csv":
-                    w = csv.writer(text, lineterminator="\n")
-                    w.writerow(CSV_COLUMNS)
-                    for seq, it, _late in rows:
-                        j = item_json(seq, it)
-                        cell = j.get("text", "")
-                        if cell[:1] in ("=", "+", "-", "@"):
-                            cell = "'" + cell
-                        w.writerow([seq, j["ts"], it.source, it.kind, j.get("dir", ""),
-                                    j.get("id", ""), j.get("len", ""), j.get("data", ""), cell])
-                else:
-                    text.write("[\n")
-                    for i, (seq, it, late) in enumerate(rows):
-                        text.write((",\n" if i else "") + json.dumps(item_json(seq, it, late),
-                                                                    ensure_ascii=False))
-                    text.write("\n]\n")
-            finally:
-                text.flush()
-                text.detach()
+            text = _Utf8Writer(f)
+            if fmt == "text":
+                for _seq, it, _late in rows:
+                    text.write(_item_text(it) + "\n")
+            elif fmt == "csv":
+                w = csv.writer(text, lineterminator="\n")
+                w.writerow(CSV_COLUMNS)
+                for seq, it, _late in rows:
+                    j = item_json(seq, it)
+                    cell = j.get("text", "")
+                    if cell[:1] in ("=", "+", "-", "@"):
+                        cell = "'" + cell
+                    w.writerow([seq, j["ts"], it.source, it.kind, j.get("dir", ""),
+                                j.get("id", ""), j.get("len", ""), j.get("data", ""), cell])
+            else:
+                text.write("[\n")
+                for i, (seq, it, late) in enumerate(rows):
+                    text.write((",\n" if i else "") + json.dumps(item_json(seq, it, late),
+                                                                ensure_ascii=False))
+                text.write("\n]\n")
         finally:
             if own:
                 f.close()

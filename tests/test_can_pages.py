@@ -36,12 +36,14 @@ import html
 import io
 import json
 import re
+import sys
 
 from _can_server import LAB, OFF, PEER, PW, QUIET, Api, config, running, signed_in, until
 from _server import Browser, Server, free_port
 
 from ser2netweb.can import formats
 from ser2netweb.can.config import CanBusConfig
+from ser2netweb.can.lend import WINDOWS_ROUTE
 
 
 def tabs(page: str) -> list[str]:
@@ -219,8 +221,9 @@ def _pages(srv: Server, pcap_port: int) -> None:
     # ---------------------------------------------------------------- lending
     st, out = Api(base, browser=view).get(f"/buses/{LAB}/lend")
     assert st == 200 and out["enabled"] is False and isinstance(out["server_time"], float), out
-    assert out["problem"] == ("The adapter can’t be lent: Lending is off for this CAN bus "
-                              "(lend.enabled).") and out["lease"] is None, out
+    assert out["problem"] == "The adapter can’t be lent: " + (
+        WINDOWS_ROUTE if not sys.platform.startswith("linux") else
+        "Lending is off for this CAN bus (lend.enabled).") and out["lease"] is None, out
     st, out = Api(base, browser=view).post(f"/buses/{LAB}/lend", {"minutes": 5})
     assert st == 403 and out == "Forbidden: requires the operator role.", out
     st, out = peer.post(f"/buses/{LAB}/lend", {"minutes": 5})
