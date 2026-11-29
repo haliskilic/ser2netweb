@@ -213,6 +213,7 @@ class ReplayJob(Job):
         code = self._tx.refusal(0)
         if code in ENDING:
             raise refusal_error(code)
+        self._publish()
 
     def run(self) -> None:
         self._scan()
@@ -220,6 +221,7 @@ class ReplayJob(Job):
             raise JobError("bad-request", "No frame of the file is in the window and passes "
                            "the filters.")
         self.progress(0, self.total * self.spec.loops if self.spec.loops else None)
+        self._publish()
         loops = self.spec.loops
         start_offset = 0
         self._base = time.monotonic_ns()

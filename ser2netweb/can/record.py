@@ -48,7 +48,7 @@ from .formats import FORMATS, EncodedWriter, FormatUnavailable, PcapngEncoder, W
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_TX,
                     Frame, parse_id)
 from .hub import ROLE_RANK
-from .jobs import HubPort, Job, JobError
+from .jobs import INBOX_FRAMES, HubPort, Job, JobError
 
 if TYPE_CHECKING:
     import logging
@@ -954,10 +954,18 @@ class _Recording:
         port dropped at the end of a recording."""
         if not self._last_seq:
             return
-        for chunk in ring_frames(self.rec_hub, self._last_seq, 0, end_ns=end_ns):
+        missing, said = [0], 0
+        why = "the recording could not keep up and the ring no longer had them"
+        for chunk in ring_frames(self.rec_hub, self._last_seq, 0, end_ns=end_ns,
+                                 missing=missing):
+            if missing[0] > said:
+                self._lost(missing[0] - said, why)
+                said = missing[0]
             self.recovered += len(chunk)
             self._last_seq = chunk[-1].seq
             self._write(chunk)
+        if missing[0] > said:
+            self._lost(missing[0] - said, why)
 
     def _write(self, frames: list[Frame]) -> None:
         kept = self.filter.keep(frames)
@@ -1088,6 +1096,7 @@ class Capture(Job, _Recording):
     kind = "capture"
     Params = CaptureSpec
     transmits = False
+    PORT_FRAMES = INBOX_FRAMES     # frames its session holds for its thread
 
     def __init__(self, hub: Any, params: Any = None, *, user: str, role: str, peer: str = "",
                  audit: Optional[Callable[[str, str, str, str], None]] = None,
@@ -1137,7 +1146,8 @@ class Capture(Job, _Recording):
         if link is not None:
             state = getattr(link(), "state", "")
             self._link_state = state if state in STATES else ""
-        self.rec_port = self.port(kind="job", may_tx=False, want_own=True, want_errors=True)
+        self.rec_port = self.port(kind="job", may_tx=False, want_own=True, want_errors=True,
+                                  max_frames=self.PORT_FRAMES)
         self._armed_mono = time.monotonic()
         if self.spec.start is None:
             self._command("start", ts=time.time_ns(), detail="started")
@@ -1619,8 +1629,10 @@ def signal_test(signals: Any, cond: dict[str, Any]) -> Callable[[Frame], Optiona
         msg = signals.message(message)
     except SignalsError as e:
         raise ValueError(e.detail) from None
-    if msg.signal(signal) is None:
-        raise ValueError(f"the message {message} has no signal {signal}")
+    try:
+        msg.signal(signal)
+    except KeyError:
+        raise ValueError(f"the message {message} has no signal {signal}") from None
     value = float(nums["value"] or 0)
     low, high = nums["low"], nums["high"]
     prev: list[Optional[float]] = [None]
