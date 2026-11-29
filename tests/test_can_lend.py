@@ -480,6 +480,9 @@ def test_lease_and_attach():
         for want in ("api_can_lend_take", "can_lend_attach", "can_lend_detach",
                      "can_lend_end"):
             assert want in actions, (want, actions)
+        ends = [r for r in st.read_audit() if r.get("action") == "can_lend_end"]
+        assert all(" by " + str(r.get("user")) not in str(r.get("detail", "")) for r in ends), \
+            ends   # (the record's user is the holder: not named twice)
     print("a lease: 201 with the bus id and the command lines; the hub stops, the bus is "
           "lent; GET; 409 for others, the holder extends (the helper too); the listener "
           "lists and attaches for the lease's address and bus id only, busy while attached; "

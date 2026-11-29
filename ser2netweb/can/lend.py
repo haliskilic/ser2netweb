@@ -734,7 +734,8 @@ class LendService:
                                          "gives it back at the lease's end or when it starts "
                                          "again", warning=True)
         self._bus_log(lease.bus, f"ended ({reason}); it was {lease.text()}")
-        self._audit(lease, "can_lend_end", reason)
+        # (the record names the holder: "given back by admin by admin" said it twice)
+        self._audit(lease, "can_lend_end", reason.removesuffix(f" by {lease.user}"))
         if resume:
             await self.manager.end_lend(lease.bus)
 
