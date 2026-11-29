@@ -2827,5 +2827,10 @@
   "A CAN FD frame was seen on this bus: {0}.": "Bu hatta bir CAN FD çerçevesi görüldü: {0}.",
   "CAN FD frames were seen on this bus: {0}.": "Bu hatta CAN FD çerçeveleri görüldü: {0}.",
   "{0} error frame reports a form error at a reserved bit, where a CAN FD frame has its FDF bit.": "{0} hata çerçevesi, CAN FD çerçevesinin FDF bitinin bulunduğu ayrılmış bitte biçim hatası bildiriyor.",
-  "{0} error frames report a form error at a reserved bit, where a CAN FD frame has its FDF bit.": "{0} hata çerçevesi, CAN FD çerçevesinin FDF bitinin bulunduğu ayrılmış bitte biçim hatası bildiriyor."
+  "{0} error frames report a form error at a reserved bit, where a CAN FD frame has its FDF bit.": "{0} hata çerçevesi, CAN FD çerçevesinin FDF bitinin bulunduğu ayrılmış bitte biçim hatası bildiriyor.",
+  "Blink its LED": "LED’ini yakıp söndür",
+  "Blinks the adapter’s LED for a few seconds, to find it among others": "Adaptörü diğerlerinin arasında bulmak için LED’ini birkaç saniye yakıp söndürür",
+  "The adapter’s LED blinks for {0} s.": "Adaptörün LED’i {0} sn yanıp sönüyor.",
+  "The LED blinks for 1 to {0} seconds.": "LED 1 ile {0} saniye arası yanıp söner.",
+  "The adapter’s LED can’t be blinked from here: {0}": "Adaptörün LED’i buradan yakılıp söndürülemiyor: {0}"
 }

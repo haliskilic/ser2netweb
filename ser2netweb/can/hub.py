@@ -40,6 +40,7 @@ LOCK_KINDS = ("tx", "config")
 IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer sends them all)
 STATUS_S = 0.5            # link info this often
 JOB_USER = "periodic"     # the user of the hub's own periodic list
+IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
 
 
 class HubError(Exception):
@@ -636,6 +637,33 @@ class CanHub:
         except (BackendError, OSError) as e:
             raise HubError("failed", str(e)) from None
         self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
+
+    def identify(self, s: Session, seconds: int = IDENTIFY_S) -> dict[str, Any]:
+        """Blinks the adapter's LED for `seconds` (1..IDENTIFY_MAX_S), to find it among
+        others (adapters with the "identify" capability: a Kvaser through the helper on
+        Linux, through CANlib with python-can). Operators and admins; audited."""
+        if ROLE_RANK.get(s.role, 0) < 1:
+            raise HubError("not-allowed", "Blinking the adapter's LED needs the operator role.")
+        if isinstance(seconds, bool) or not isinstance(seconds, int) or \
+                not 1 <= seconds <= IDENTIFY_MAX_S:
+            raise HubError("bad-request", f"seconds must be 1 to {IDENTIFY_MAX_S}.")
+        backend = self._backend
+        if backend is None:
+            raise HubError("stopped", "The adapter is not open.")
+        blink = getattr(backend, "identify", None)
+        if blink is None:
+            raise HubError("not-supported", "This adapter has no LED to blink.")
+        try:
+            blink(seconds)
+        except NotPermitted as e:
+            raise HubError("not-permitted", str(e)) from None
+        except NotSupported as e:
+            raise HubError("not-supported", str(e)) from None
+        except (BackendError, OSError) as e:
+            raise HubError("failed", str(e) or type(e).__name__) from None
+        self._audit_record(s.user, "can_identify", f"the adapter's LED blinks for {seconds} s",
+                           s.peer)
+        return {"ok": True, "seconds": seconds}
 
     def periodic_add(self, s: Session, request: TxRequest, period_ns: int,
                      count: int = 0, *, source: Optional[Callable[[], Optional[bytes]]] = None,

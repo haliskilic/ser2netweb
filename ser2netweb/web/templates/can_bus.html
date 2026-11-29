@@ -33,6 +33,7 @@
       {% else %}
       <button class="btn sm" type="button" id="bus-start" data-can-action="start" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-after="reload">{{ _("Start") }}</button>
       {% endif %}
+      {% if 'identify' in ((st.adapter or {}).caps or []) %}<button class="btn sm" type="button" id="bus-identify" data-can-call="identify" title="{{ _('Blinks the adapter’s LED for a few seconds, to find it among others') }}">{{ _("Blink its LED") }}</button>{% endif %}
       {% endif %}
       {% if is_admin %}<a class="btn sm" id="bus-edit" href="{{ base }}/can/{{ bus.id }}/edit">{{ _("Edit") }}</a>{% endif %}
       <a class="btn sm" id="bus-all" href="{{ base }}/can">{{ _("All CAN buses") }}</a>

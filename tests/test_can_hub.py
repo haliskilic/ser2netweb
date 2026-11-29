@@ -11,7 +11,8 @@ rates, bus load and the per-identifier table (periods, timeout flag); a missing 
 looked for again (by the hub itself, or at once with reopen()) and the sessions carry on; a
 managed adapter that is down or unconfigured is set up; stop() closes the sessions with a `closed`
 event; update() takes policy changes live and asks for a restart for adapter or bus
-changes; snapshot() has the stable keys and is JSON.
+changes; snapshot() has the stable keys and is JSON; identify() blinks the LED of an
+adapter that can (operators, 1 to 60 s, audited) and says why not for the others.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_hub.py
 """
@@ -25,11 +26,11 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from ser2netweb.can.backend import make_backend
+from ser2netweb.can.backend import NotPermitted, make_backend
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_TX,
                                   ORIGIN_BUS, TxRequest)
-from ser2netweb.can.hub import CanHub, CollectSink, LoopSink
+from ser2netweb.can.hub import CanHub, CollectSink, HubError, LoopSink
 from ser2netweb.can.sim import SimBackend, SimBus, SimNode
 
 RATE = 125000
@@ -450,6 +451,49 @@ def test_default_factory():
     print("make_backend(): \"sim\" is the simulated bus  OK")
 
 
+def test_identify():
+    blinks, audits = [], []
+
+    class Blinking(SimBackend):
+        def identify(self, seconds):
+            blinks.append(seconds)
+
+    class Refusing(SimBackend):
+        def identify(self, seconds):
+            raise NotPermitted("Blinking the LED of can0 needs the ser2netweb helper.")
+
+    def refused(hub, s, seconds, code):
+        try:
+            hub.identify(s, seconds)
+        except HubError as e:
+            assert e.code == code, (code, e.code, e.detail)
+            return e.detail
+        raise AssertionError(f"identify({seconds}) was not refused ({code})")
+
+    hub = _hub("hub-blink", factory=Blinking, audit=lambda *a: audits.append(a))
+    op = hub.open_session("api", "ann", "operator", "10.0.0.1:5000", True, CollectSink())
+    viewer = hub.open_session("api", "vic", "viewer", "", False, CollectSink())
+    assert hub.identify(op) == {"ok": True, "seconds": 5} and hub.identify(op, 60)["ok"]
+    assert blinks == [5, 60], blinks
+    assert ("ann", "can_identify", "the adapter's LED blinks for 60 s", "10.0.0.1:5000") in \
+        audits, audits
+    refused(hub, viewer, 5, "not-allowed")
+    for bad in (0, 61, True, "5"):
+        refused(hub, op, bad, "bad-request")
+    assert blinks == [5, 60], "nothing more blinked"
+    hub.stop()
+    SimBus.discard("hub-blink")
+    for factory, code, text in ((None, "not-supported", "no LED"),
+                                (Refusing, "not-permitted", "needs the ser2netweb helper")):
+        hub = _hub("hub-noblink", factory=factory)
+        s = hub.open_session("api", "ann", "admin", "", True, CollectSink())
+        assert text in refused(hub, s, 5, code)
+        hub.stop()
+        SimBus.discard("hub-noblink")
+    print("identify: an adapter that can blinks (operators, 1 to 60 s, audited); a viewer, a "
+          "bad time, an adapter without an LED and a missing helper are refused  OK")
+
+
 def main():
     logging.basicConfig(level=logging.WARNING)
     test_fan_out_filters_and_sequence()
@@ -465,6 +509,7 @@ def main():
     test_stop_and_update()
     test_snapshot_keys()
     test_default_factory()
+    test_identify()
     print("\nPASS: the CAN hub")
 
 

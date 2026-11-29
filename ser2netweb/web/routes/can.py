@@ -829,6 +829,40 @@ class CanCalls:
         """POST .../busrestart: leave bus-off now."""
         return await self._blocking(request, c, lambda hub, s: hub.bus_restart(s))
 
+    async def identify(self, request: Request, c: Caller) -> Response:
+        """POST .../identify {"seconds": 1..60 (default 5)} (the body is optional): blink
+        the adapter's LED, to find it among others (its status' adapter.caps has
+        "identify"; on Linux through the ser2netweb helper)."""
+        from ...can.hub import IDENTIFY_MAX_S, IDENTIFY_S
+        seconds: Any = IDENTIFY_S
+        if (await request.body()).strip():
+            body, bad = await _json_body(request)
+            if bad is not None or (bad := _object(body)) is not None:
+                return bad
+            seconds = body.get("seconds", IDENTIFY_S)
+        if isinstance(seconds, bool) or not isinstance(seconds, int) or \
+                not 1 <= seconds <= IDENTIFY_MAX_S:
+            return _error(400, "validation", f"seconds: 1 to {IDENTIFY_MAX_S}" if c.rest else _(
+                "The LED blinks for 1 to {0} seconds.").format(IDENTIFY_MAX_S))
+        from ...can.hub import HubError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        session = self._session(hub, c)
+        try:
+            result = await asyncio.to_thread(hub.identify, session, seconds)
+        except HubError as e:
+            if e.code == "not-permitted" and not c.rest:  # (not about the bus's settings)
+                return _error(409, "conflict", _("The adapter’s LED can’t be blinked from "
+                                                 "here: {0}").format(e.detail), reason=e.code)
+            return _hub_refused(c, e)
+        finally:
+            hub.close_session(session)
+        return JSONResponse({"id": bus.id, **result})
+
     # ------------------------------------------------------------ locks
     async def lock_take(self, request: Request, c: Caller) -> Response:
         """POST .../lock {"kinds": ["tx", "config"] (or one; default tx), "seconds", "note",
@@ -933,6 +967,7 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("PUT", "/buses/{bid}/settings", "operator", "settings"),
     ("POST", "/buses/{bid}/flush", "operator", "flush"),
     ("POST", "/buses/{bid}/busrestart", "operator", "busrestart"),
+    ("POST", "/buses/{bid}/identify", "operator", "identify"),
     ("POST", "/buses/{bid}/lock", "operator", "lock_take"),
     ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
 )

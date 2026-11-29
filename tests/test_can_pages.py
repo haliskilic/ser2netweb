@@ -125,6 +125,7 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
                           "diagnosis", "bittiming", "settings", "clients"], tabs(page)
     assert "ser2netweb-can send lab 123#DEADBEEF" in page
+    assert 'id="bus-identify"' not in page, "a simulated adapter has no LED to blink"
     st, _h, page = op.get(f"/can/{PEER}")
     assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
                           "diagnosis", "bittiming", "clients"], tabs(page)

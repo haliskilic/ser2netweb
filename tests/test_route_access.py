@@ -181,6 +181,7 @@ ROUTES = {
     ("PUT", "/api/v1/can/buses/{bid}/settings"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/flush"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/busrestart"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/identify"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/lock"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/can/buses/{bid}/lock"): (TOKEN_WRITE, NONE),
     # ---- routes/can_tools.py: a bus's tools in the REST API (diagnosis, bit timing, jobs,
@@ -238,6 +239,7 @@ ROUTES = {
     ("PUT", "/api/can/buses/{bid}/settings"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/flush"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/busrestart"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/identify"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
     ("DELETE", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
     # ---- routes/can_tools.py: the same tools for the pages ----

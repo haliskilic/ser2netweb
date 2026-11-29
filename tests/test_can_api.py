@@ -18,7 +18,8 @@ the session cookie and the CSRF header), against a real server with simulated bu
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
     settings live (wanted/actual, refused for an operator where the bus doesn't allow
     it, a bad value 400), flush, busrestart, lock / unlock (another user's frames are
-    refused while it is held; an admin breaks it); the live pcapng stream (any token or
+    refused while it is held; an admin breaks it); identify (operators; a simulated
+    adapter has no LED: 409 not-supported; a bad time 400); the live pcapng stream (any token or
     session: the frames from then on as pcapng; its session ends with the connection; a
     fifth one of a user 409 busy; a revoked token ends it; a stopped bus 409);
   * the web UI twin: the same answers with a session; a change without the CSRF header
@@ -386,6 +387,13 @@ def _all(srv: Server) -> None:
     st, out = operator.post(f"/buses/{LAB}/busrestart")   # (it reaches the adapter)
     assert st == 409 and out["reason"] == "failed" and "bus-off" in out["detail"], out
     assert viewer.post(f"/buses/{LAB}/busrestart")[0] == 403
+    st, out = operator.post(f"/buses/{LAB}/identify")   # (a simulated adapter has no LED)
+    assert st == 409 and out["reason"] == "not-supported" and "no LED" in out["detail"], out
+    for body in ({"seconds": 0}, {"seconds": 61}, {"seconds": "5"}, []):
+        st, out = operator.post(f"/buses/{LAB}/identify", body)
+        assert st == 400, (body, st, out)
+    assert viewer.post(f"/buses/{LAB}/identify")[0] == 403
+    assert operator.post(f"/buses/{OFF}/identify")[1]["reason"] == "stopped"
     st, out = operator.post(f"/buses/{LAB}/lock", {"kinds": ["tx"], "minutes": 5,
                                                    "note": "measuring"})
     assert st == 200 and out["lock"]["user"] == "api-token:robot", out
@@ -403,8 +411,9 @@ def _all(srv: Server) -> None:
     for body in ({"kinds": ["nope"]}, {"minutes": -1}, {"kinds": 5}):
         st, out = operator.post(f"/buses/{LAB}/lock", body)
         assert st == 400, (body, st, out)
-    print("flush, busrestart (not in bus-off: the adapter says so); lock: the holder sends, "
-          "others are refused (locked), an admin breaks it with force  OK")
+    print("flush, busrestart (not in bus-off: the adapter says so); identify (no LED on a "
+          "simulated adapter); lock: the holder sends, others are refused (locked), an admin "
+          "breaks it with force  OK")
 
     # ---------------------------------------------------------------- the web UI twin
     web_ui(srv)
