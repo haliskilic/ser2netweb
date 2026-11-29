@@ -1067,6 +1067,10 @@ def health_lines(report: dict[str, Any]) -> list[str]:
             kernel.get("release", "?"),
             "loaded" if kv.get("loaded") else ("available" if kv.get("available") else "missing"),
             "yes" if (report.get("helper") or {}).get("available") else "no"))
+    else:   # (elsewhere the adapters are python-can's: a line even when all is well)
+        lines.append("CAN: {0}, python-can {1}".format(
+            report.get("platform", "?"),
+            "available" if (report.get("python_can") or {}).get("available") else "missing"))
     for dev in report.get("usb") or []:
         lines.append("CAN: USB {0}:{1} {2} serial {3} at {4}: {5}".format(
             dev["vendor"], dev["product_id"], dev["name"], dev["serial"] or "-", dev["path"],

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import io
+import sys
 
 from _can_server import (ADMIN_T, LAB, OFF, OP_T, PEER, QUIET, VIEW_T, Api, bus, config,
                          running, signed_in, until)
@@ -75,7 +76,8 @@ def _tools(srv: Server) -> None:
     st, rep2 = viewer.get("/health?refresh=1")
     assert st == 200 and rep2["time"] >= rep["time"], rep2
     log = srv.output()
-    assert "CAN: " in log and ("CAN: Linux" in log or "CAN: " in log), "health lines logged"
+    head = "CAN: Linux " if sys.platform.startswith("linux") else f"CAN: {sys.platform}, "
+    assert head in log, "health lines logged"
     tr = Browser(base)
     tr.get("/lang/tr")
     tr.login("view", "can-e2e-pass-1")

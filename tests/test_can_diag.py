@@ -384,6 +384,9 @@ def test_health_report():
     r = diag.health_report(plat="win32", python_can=lambda: {"available": False,
                                                              "problem": "No module named 'can'"})
     assert codes(r["findings"]) == ["python-can-missing"] and "kernel" not in r
+    assert diag.health_lines(r)[0] == "CAN: win32, python-can missing", diag.health_lines(r)
+    r = diag.health_report(plat="win32", python_can=lambda: {"available": True})
+    assert diag.health_lines(r) == ["CAN: win32, python-can available"], "a line all the same"
     # this computer, as it is (no socket opened, no helper asked)
     r = diag.health_report(af_can=lambda: (True, ""), helper=lambda: False)
     json.dumps(r)
