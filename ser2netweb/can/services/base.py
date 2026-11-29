@@ -27,6 +27,7 @@ from ...engine import bindhint
 from ...engine.access import AccessPolicy, connection_order
 from ...engine.netguard import (BindError, LogEvery, RefusalLog, client_label, peer_address,
                                 start_server)
+from ...engine.sockopts import enable_keepalive
 from ..config import CanService
 from ..frame import CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, Frame
 from ..hub import LoopSink
@@ -40,6 +41,7 @@ WRITE_LIMIT = 1 << 20       # replies a client does not read: past this it is dr
 CLOSE_S = 1.0               # how long a closing connection may take to send what it has
 SINK_FRAMES = 20000         # frames held for a client that reads slowly (then: lost)
 PENDING_MAX = 20000         # transmissions a client waits results for (bounded bookkeeping)
+KEEPALIVE = (60, 10, 6)     # TCP keepalive: idle s, interval s, probes (a dead client: ~2 min)
 
 
 def exact_filter(can_id: int) -> tuple[int, int]:
@@ -427,6 +429,9 @@ class TcpClient(Endpoint):
         if sock is not None:
             with contextlib.suppress(OSError, AttributeError):
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            # a client gone without a word (cable, Wi-Fi, a crashed PC) gives its place back
+            with contextlib.suppress(OSError, AttributeError, ValueError, OverflowError):
+                enable_keepalive(sock, *KEEPALIVE)
 
     # ------------------------------------------------------------------ AccessPolicy's
     @property

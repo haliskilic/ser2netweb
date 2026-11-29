@@ -970,6 +970,8 @@ def test_access_and_tx_off():
         assert reply.startswith(b"< error 000 ") and b"not-allowed" in reply, reply
         session = [x for x in bench.hub.snapshot()["sessions"] if x["kind"] == "socketcand"][0]
         assert session["role"] == "viewer" and not session["may_tx"], session
+        sock = bench.svc("socketcand").clients[0].writer.get_extra_info("socket")
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE), "keepalive on"
         assert session["user"] == "127.0.0.1" and session["peer"].startswith("127.0.0.1:")
         if need("can", what="python-can reading a refusal of raw mode"):
             import can
