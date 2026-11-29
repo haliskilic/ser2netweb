@@ -237,6 +237,7 @@ PORTABLE = [
     "test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
     "test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
+    "test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

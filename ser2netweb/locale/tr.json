@@ -1788,5 +1788,15 @@
   "Take part in the bus": "Hatta katıl",
   "Transmission": "Gönderme",
   "Network services": "Ağ servisleri",
-  "CAN bus": "CAN hattı"
+  "CAN bus": "CAN hattı",
+  "No setting of this controller gives this bit rate at this clock.": "Bu denetleyicinin hiçbir ayarı bu saatle bu bit hızını vermiyor.",
+  "This controller has no CAN FD data phase.": "Bu denetleyicinin CAN FD veri evresi yok.",
+  "No valid frames at the {0} bit rate tried.": "Denenen {0} bit hızında geçerli çerçeve yok.",
+  "No valid frames at any of the {0} bit rates tried.": "Denenen {0} bit hızının hiçbirinde geçerli çerçeve yok.",
+  "No setting of this controller gives this data bit rate at this clock.": "Bu denetleyicinin hiçbir ayarı bu saatle bu veri bit hızını vermiyor.",
+  "Above 1 Mbit/s the data phase needs transmitter delay compensation (TDC) on: its offset is the tdco value.": "1 Mbit/s üstünde veri evresi için verici gecikme dengelemesi (TDC) açık olmalı: ofseti tdco değeridir.",
+  "Valid frames at {0} bit/s.": "{0} bit/s hızında geçerli çerçeveler var.",
+  "No exact setting: the closest one is {0:.2f} % off.": "Tam tutan bir ayar yok: en yakını %{0:.2f} sapıyor.",
+  "The data phase uses another prescaler than the arbitration phase; CiA 601-3 recommends the same one.": "Veri evresi hakem (arbitration) evresinden başka bir ön bölücü kullanıyor; CiA 601-3 aynısını önerir.",
+  "Valid frames at {0} bit/s (data phase {1} bit/s).": "{0} bit/s hızında (veri evresi {1} bit/s) geçerli çerçeveler var."
 }
