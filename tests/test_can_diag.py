@@ -4,14 +4,17 @@
     at TEC 128, no ACK errors needed), different bit rates (errors, no valid frame, REC
     climbing), listen-only with error frames only, bus-off loops and a bus-off that
     waits for a manual restart, a stuck transmit path, bus errors between valid frames,
-    error passive from receive errors, a classic adapter on a CAN FD bus and CAN FD frames
-    destroyed by a classic node, loss in the adapter / on the computer / for one client,
+    error passive from receive errors, a classic adapter on a CAN FD bus (only with a sign
+    of CAN FD: wanted, CAN FD frames seen, error frames at the FDF bit; never for bus
+    errors alone, as a node at another bit rate on a classic bench makes them) and CAN FD
+    frames destroyed by a classic node, loss in the adapter / on the computer / for one client,
     expired frames, bus load, identifiers that stop (one node, the whole bus) or come and
     go, settings that differ (CANlib's init access, the missing helper), berr-reporting
     off, "works only with the analyzer attached", a missing adapter, a down interface;
     no duplicate findings for one cause, worst first, Turkish texts;
   * the same on the simulated bus: a lone transmitter, a node at another bit rate, this
-    adapter at another bit rate than an active node (bus-off loop);
+    adapter at another bit rate than an active node (bus-off loop); on a classic bench a
+    node at another bit rate among valid frames is no CAN FD bus, a CAN FD node is;
   * the health report on a made-up /sys, /lib/modules and /etc/modprobe.d: a Leaf v3 on
     a kernel older than 6.9, linuxcan's blacklist and drivers, a missing kvaser_usb, CAN
     sockets refused, no helper; Windows without python-can; the log lines.
@@ -31,8 +34,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ser2netweb import i18n
 from ser2netweb.can import diag
 from ser2netweb.can.config import CanBusConfig
-from ser2netweb.can.errors import CAN_ERR_ACK, CAN_ERR_PROT, CAN_ERR_PROT_BIT, error_frame
-from ser2netweb.can.frame import Frame, TxRequest
+from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
+                                   CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_RES0, error_frame)
+from ser2netweb.can.frame import F_BRS, F_FD, Frame, TxRequest
 from ser2netweb.can.hub import CanHub, CollectSink
 from ser2netweb.can.sim import SimBus, SimNode
 
@@ -157,12 +161,26 @@ def test_errors_passive_and_fd():
     assert codes(f) == ["error-passive"] and "receive" in f[0]["title"].lower(), f
     s = snap(link={"state": "error-passive", "tec": 140})
     assert "never goes bus-off" in run(s)[0]["explanation"]
-    # a classic adapter that takes part, error frames between valid classic frames
+    # a classic adapter that takes part, error frames between valid classic frames: no
+    # sign of CAN FD (a node at another bit rate on a classic bench makes the same)
     s = snap(totals={"rx": 1000, "errors": 30})
     f = run(s)
-    assert "classic-adapter-on-fd-bus" in codes(f), codes(f)
-    s["settings"]["actual"]["listen_only"] = True
-    assert "classic-adapter-on-fd-bus" not in codes(run(s))
+    assert codes(f) == ["bus-errors"], codes(f)
+    # ... with one: CAN FD wanted, CAN FD frames seen, error frames at the FDF bit
+    fdf = error_frame(CAN_ERR_PROT, prot=CAN_ERR_PROT_FORM, loc=CAN_ERR_PROT_LOC_RES0)
+    for kw, sign in (({"s": snap(totals={"rx": 1000, "errors": 30},
+                                 settings={"wanted": {"fd": True}})}, "CAN FD is wanted"),
+                     ({"ids": [ids_row("100"), ids_row("18DA00F1x", fd=True)]},
+                      "A CAN FD frame was seen on this bus: 18DA00F1x."),
+                     ({"errors": [Frame(i, 0, 0, fdf[0], 0, 8, fdf[1], 0) for i in range(3)]},
+                      "3 error frames report a form error at a reserved bit")):
+        f = run(kw.pop("s", s), **kw)
+        found = next((x for x in f if x["code"] == "classic-adapter-on-fd-bus"), None)
+        assert found is not None and any(e.startswith(sign) for e in found["evidence"]), \
+            (sign, f)
+    s = snap(totals={"rx": 1000, "errors": 30}, settings={"wanted": {"fd": True},
+                                                          "actual": {"listen_only": True}})
+    assert "classic-adapter-on-fd-bus" not in codes(run(s)), "a listening adapter"
     # CAN FD on, the stuck frame is CAN FD, classic frames from others arrive
     s = snap(settings={"actual": {"fd": True}, "wanted": {"fd": True}},
              tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "123", "fd": True}})
@@ -336,8 +354,36 @@ def test_on_the_simulated_bus():
     hub.stop()
     acker.close()
     SimBus.discard(name)
+    # a classic bench: a node at another bit rate among valid frames is no CAN FD bus...
+    for name, dut in (("diag-classic", {"bitrate": 2 * RATE}),
+                      ("diag-fd", {"bitrate": RATE, "fd": True, "data_bitrate": 4 * RATE})):
+        hub = _hub(name)
+        peer = SimNode(name, "peer", RATE)
+        # (its frame fails until it is bus-off, where it stays a while: the peer's frames
+        # get through meanwhile, as on a bench whose odd node keeps going bus-off)
+        other = SimNode(name, "dut", restart_ms=5000, **dut)
+        obs = diag.BusObserver()
+        diag.diagnose(hub, obs)
+        if dut.get("fd"):
+            other.send(0x200, b"\x02" * 12, flags=F_FD | F_BRS)
+        else:
+            other.send(0x200, b"\x02")
+        assert _wait(lambda: hub.snapshot()["totals"]["errors"] >= 10, 10), \
+            hub.snapshot()["totals"]
+        for i in range(30):
+            peer.send(0x100 + i % 4, b"\x01")
+        assert _wait(lambda: hub.snapshot()["totals"]["rx"] >= 30, 10), hub.snapshot()["totals"]
+        f = diag.diagnose(hub, obs)
+        assert "bus-errors" in codes(f), (name, codes(f))
+        # ...a node that sends CAN FD frames is: this classic adapter destroys them
+        assert ("classic-adapter-on-fd-bus" in codes(f)) == bool(dut.get("fd")), (name, codes(f))
+        hub.stop()
+        peer.close()
+        other.close()
+        SimBus.discard(name)
     print("on the simulated bus: a lone transmitter (no ACK), a node at another bit rate, "
-          "this adapter bus-off over and over  OK")
+          "this adapter bus-off over and over; a classic bench with a node at another bit "
+          "rate is no CAN FD bus, one with a CAN FD node is  OK")
 
 
 # ---------------------------------------------------------------------------- health

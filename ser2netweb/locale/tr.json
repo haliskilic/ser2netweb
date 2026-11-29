@@ -2822,5 +2822,10 @@
   "Wireshark straight from the pcapng service, on Linux": "Doğrudan pcapng servisinden Wireshark, Linux’ta",
   "Wireshark straight from the pcapng service, on Windows (in PowerShell; ncat comes with Nmap)": "Doğrudan pcapng servisinden Wireshark, Windows’ta (PowerShell’de; ncat, Nmap ile gelir)",
   "Wireshark reads the frames live: nc HOST PORT | wireshark -k -i -. Read only. Port 0: no listener; the same stream comes with an access token from /api/v1/can/buses/ID/pcap.": "Wireshark çerçeveleri canlı okur: nc HOST PORT | wireshark -k -i -. Salt okunur. Port 0: dinleyici yok; aynı akış bir erişim token’ıyla /api/v1/can/buses/ID/pcap adresinden alınır.",
-  "Too many pcapng streams of this CAN bus are open.": "Bu CAN hattının açık pcapng akışı çok fazla."
+  "Too many pcapng streams of this CAN bus are open.": "Bu CAN hattının açık pcapng akışı çok fazla.",
+  "CAN FD is wanted for this bus, but the adapter runs classic CAN.": "Bu hat için CAN FD isteniyor, ama adaptör klasik CAN çalıştırıyor.",
+  "A CAN FD frame was seen on this bus: {0}.": "Bu hatta bir CAN FD çerçevesi görüldü: {0}.",
+  "CAN FD frames were seen on this bus: {0}.": "Bu hatta CAN FD çerçeveleri görüldü: {0}.",
+  "{0} error frame reports a form error at a reserved bit, where a CAN FD frame has its FDF bit.": "{0} hata çerçevesi, CAN FD çerçevesinin FDF bitinin bulunduğu ayrılmış bitte biçim hatası bildiriyor.",
+  "{0} error frames report a form error at a reserved bit, where a CAN FD frame has its FDF bit.": "{0} hata çerçevesi, CAN FD çerçevesinin FDF bitinin bulunduğu ayrılmış bitte biçim hatası bildiriyor."
 }

@@ -48,7 +48,8 @@ from .errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF, CAN_ERR_CRTL
                      CAN_ERR_CRTL_ACTIVE, CAN_ERR_CRTL_RX_PASSIVE, CAN_ERR_CRTL_RX_WARNING,
                      CAN_ERR_CRTL_TX_PASSIVE, CAN_ERR_CRTL_TX_WARNING, CAN_ERR_LOSTARB,
                      CAN_ERR_PROT, CAN_ERR_PROT_BIT, CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_ACK,
-                     CAN_ERR_PROT_TX, CAN_ERR_RESTARTED, error_frame, state_of)
+                     CAN_ERR_PROT_LOC_RES0, CAN_ERR_PROT_LOC_RES1, CAN_ERR_PROT_TX,
+                     CAN_ERR_RESTARTED, error_frame, state_of)
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK,
                     F_BRS, F_ESI, F_FD, frame_bits)
 
@@ -440,14 +441,20 @@ class SimBus:
         if tx.settings.berr_reporting and not tx.settings.one_shot:
             out.put(tx, tx.error(CAN_ERR_PROT | CAN_ERR_BUSERROR,
                                  prot=CAN_ERR_PROT_BIT | CAN_ERR_PROT_TX))
+        # a node that takes no CAN FD, at the frame's bit rate, sees the FDF bit recessive
+        # where its classic frame has a reserved bit: a form error there (ISO 11898-1)
+        fdf_at = (CAN_ERR_PROT_LOC_RES1 if frame.can_id & CAN_EFF_FLAG else
+                  CAN_ERR_PROT_LOC_RES0) if frame.flags & F_FD else 0
         for node in others:
             if node.settings.listen_only:
                 continue
             node.bus_errors += 1
             node.rec = min(node.rec + 8, 128) if node in spoilers else min(node.rec + 1, 255)
             if node.settings.berr_reporting:
+                loc = fdf_at if fdf_at and not node.settings.fd and \
+                    node.settings.bitrate == tx.settings.bitrate else 0
                 out.put(node, node.error(CAN_ERR_PROT | CAN_ERR_BUSERROR,
-                                         prot=CAN_ERR_PROT_FORM))
+                                         prot=CAN_ERR_PROT_FORM, loc=loc))
             self._update_state(node, out)
         self._failed(tx, frame, out, CAN_ERR_PROT | CAN_ERR_BUSERROR)
 

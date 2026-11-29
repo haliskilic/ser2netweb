@@ -64,6 +64,8 @@ CAN_ERR_PROT_TX = 0x80      # found while transmitting
 # data[3]: where (a few of them)
 CAN_ERR_PROT_LOC_UNSPEC = 0x00
 CAN_ERR_PROT_LOC_SOF = 0x03
+CAN_ERR_PROT_LOC_RES1 = 0x0D   # reserved bit 1: a CAN FD frame's FDF bit (extended format)
+CAN_ERR_PROT_LOC_RES0 = 0x09   # reserved bit 0: a CAN FD frame's FDF bit (base format)
 CAN_ERR_PROT_LOC_DATA = 0x0A
 CAN_ERR_PROT_LOC_CRC_SEQ = 0x08
 CAN_ERR_PROT_LOC_ACK = 0x19
