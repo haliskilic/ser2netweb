@@ -2306,8 +2306,6 @@
   "Windows (usbip-win2)": "Windows (usbip-win2)",
   "Windows: the bus as Kvaser virtual channel 1 (CanKing, CANlib tools)": "Windows: hat Kvaser sanal kanalı 1 olarak (CanKing, CANlib araçları)",
   "Wireshark reads the frames live: wireshark -k -i TCP@HOST:PORT. Read only.": "Wireshark çerçeveleri canlı okur: wireshark -k -i TCP@HOST:PORT. Salt okunur.",
-  "Wireshark straight from the pcapng service": "Doğrudan pcapng servisinden Wireshark",
-  "Wireshark, live": "Wireshark, canlı",
   "You held no lock.": "Sende kilit yoktu.",
   "You hold the lock until {0}.": "Kilit {0} saatine kadar sende.",
   "a UDP beacon on port 42000 that SavvyCAN and Kayak list": "SavvyCAN ve Kayak’ın listelediği, 42000 numaralı UDP portunda bir işaret",
@@ -2818,5 +2816,10 @@
   "{0}: {1} messages, {2} signals.": "{0}: {1} mesaj, {2} sinyal.",
   "— no database attached —": "— bağlı veritabanı yok —",
   "… at least every (s)": "… en az şu aralıkla (sn)",
-  "…or take them from a CAN log file (candump, ASC, CSV, TRC, pcapng, BLF)": "…ya da bir CAN kayıt dosyasından al (candump, ASC, CSV, TRC, pcapng, BLF)"
+  "…or take them from a CAN log file (candump, ASC, CSV, TRC, pcapng, BLF)": "…ya da bir CAN kayıt dosyasından al (candump, ASC, CSV, TRC, pcapng, BLF)",
+  "Linux, once per boot: make vcan0 (mtu 72, so CAN FD frames fit too)": "Linux, her açılışta bir kez: vcan0’ı oluştur (mtu 72: CAN FD çerçeveleri de sığsın)",
+  "Wireshark, live, on Windows (in PowerShell; cmd carries the pipe, as PowerShell 5.1 garbles binary pipes)": "Wireshark, canlı, Windows’ta (PowerShell’de; PowerShell 5.1 ikili veriyi bozduğu için boruyu cmd taşır)",
+  "Wireshark, live, on Linux": "Wireshark, canlı, Linux’ta",
+  "Wireshark straight from the pcapng service, on Windows (PowerShell)": "Doğrudan pcapng servisinden Wireshark, Windows’ta (PowerShell)",
+  "Wireshark straight from the pcapng service, on Linux": "Doğrudan pcapng servisinden Wireshark, Linux’ta"
 }

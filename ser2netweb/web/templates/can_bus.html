@@ -59,8 +59,10 @@
     {{ snippet("sn-dump", _("Watch the frames (candump’s format)"), 'ser2netweb-can dump ' ~ shell_name) }}
     {% if may_send %}{{ snippet("sn-send", _("Send a frame (cansend’s format)"), 'ser2netweb-can send ' ~ shell_name ~ ' 123#DEADBEEF') }}{% endif %}
     {{ snippet("sn-kvaser", _("Windows: the bus as Kvaser virtual channel 1 (CanKing, CANlib tools)"), 'ser2netweb-can attach ' ~ shell_name ~ ' --kvaser-virtual 1') }}
-    {{ snippet("sn-vcan", _("Linux: the bus as vcan0 (can-utils, Wireshark, every SocketCAN program)"), 'sudo ip link add vcan0 type vcan; sudo ip link set vcan0 up; ser2netweb-can attach ' ~ shell_name ~ ' --vcan vcan0') }}
-    {{ snippet("sn-wireshark", _("Wireshark, live"), 'ser2netweb-can pcap ' ~ shell_name ~ ' | wireshark -k -i -') }}
+    {{ snippet("sn-vcan-make", _("Linux, once per boot: make vcan0 (mtu 72, so CAN FD frames fit too)"), 'sudo ip link add vcan0 type vcan && sudo ip link set vcan0 mtu 72 up') }}
+    {{ snippet("sn-vcan", _("Linux: the bus as vcan0 (can-utils, Wireshark, every SocketCAN program)"), 'ser2netweb-can attach ' ~ shell_name ~ ' --vcan vcan0') }}
+    {{ snippet("sn-wireshark-win", _("Wireshark, live, on Windows (in PowerShell; cmd carries the pipe, as PowerShell 5.1 garbles binary pipes)"), 'cmd /c \'ser2netweb-can pcap ' ~ shell_name ~ ' | "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i -\'') }}
+    {{ snippet("sn-wireshark", _("Wireshark, live, on Linux"), 'ser2netweb-can pcap ' ~ shell_name ~ ' | wireshark -k -i -') }}
     {{ snippet("sn-pythoncan", "python-can", 'bus = can.Bus(interface="ser2netweb", channel="' ~ shell_name ~ '")') }}
     {% for name, s in services if s.enabled %}
     {% set host = service_host(s.bind_ip) %}
@@ -71,7 +73,8 @@
     {% elif name == 'cannelloni' %}
     {{ snippet("sn-cannelloni", _("cannelloni on a Linux PC (to its vcan0)"), 'cannelloni -I vcan0 -R ' ~ host ~ ' -r ' ~ s.port ~ ((' -l ' ~ s.peer.rpartition(':')[2]) if s.peer else '')) }}
     {% elif name == 'pcap' and s.port %}
-    {{ snippet("sn-pcap", _("Wireshark straight from the pcapng service"), 'wireshark -k -i TCP@' ~ host ~ ':' ~ s.port) }}
+    {{ snippet("sn-pcap-win", _("Wireshark straight from the pcapng service, on Windows (PowerShell)"), '& "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i TCP@' ~ host ~ ':' ~ s.port) }}
+    {{ snippet("sn-pcap", _("Wireshark straight from the pcapng service, on Linux"), 'wireshark -k -i TCP@' ~ host ~ ':' ~ s.port) }}
     {% endif %}
     {% endfor %}
     <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>

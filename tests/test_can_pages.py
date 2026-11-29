@@ -10,7 +10,9 @@ bus, "quiet" listens on it, "off" is switched off).
     timing, clients; an operator also transmit, simulation and tools; settings for admins,
     and for operators where the bus allows it; lending only on a bus that lends), the
     stream's address under the page's base path, the
-    "connect from your PC" lines with the bus's name, a link to the access tokens;
+    "connect from your PC" lines with the bus's name (vcan0 made with the CAN FD MTU;
+    Wireshark live on Windows through cmd with its full path, and on Linux; the pcapng
+    service's line for both), a link to the access tokens;
   * the polled fragments (the table, the header, the clients) answer 204 while the
     browser has them; the header shows a lock with its holder and note;
   * /can/new and /can/{id}/edit: admins only; a new bus has the listen-only / take-part
@@ -34,7 +36,7 @@ import json
 import re
 
 from _can_server import LAB, OFF, PEER, PW, QUIET, Api, config, running, signed_in, until
-from _server import Browser, Server
+from _server import Browser, Server, free_port
 
 from ser2netweb.can import formats
 from ser2netweb.can.config import CanBusConfig
@@ -63,15 +65,17 @@ def form_keys(page: str) -> dict[str, str]:
 def test_pages() -> None:
     cfg = config()
     cfg["can_buses"][0]["notes"] = "Bench 2 <b>not bold</b>"
+    port = free_port()
+    cfg["can_buses"][0]["services"] = {"pcap": {"enabled": True, "port": port}}
     with Server(cfg) as srv:
         try:
-            _pages(srv)
+            _pages(srv, port)
         except BaseException:
             print("--- server log (tail) ---\n" + srv.output()[-4000:])
             raise
 
 
-def _pages(srv: Server) -> None:
+def _pages(srv: Server, pcap_port: int) -> None:
     base = srv.base
     admin, op, view = (signed_in(base, u) for u in ("admin", "op", "view"))
     adm = Api(base, browser=admin)
@@ -104,6 +108,15 @@ def _pages(srv: Server) -> None:
     assert f'data-stream="/api/v1/can/buses/{LAB}/stream"' in page
     assert "/static/can-trace.js?v=" in page and "<script>" not in page
     assert "ser2netweb-can dump lab" in page and 'href="/settings#access-tokens"' in page
+    shown = html.unescape(page)
+    for line in ("sudo ip link add vcan0 type vcan && sudo ip link set vcan0 mtu 72 up",
+                 "ser2netweb-can attach lab --vcan vcan0",
+                 "cmd /c 'ser2netweb-can pcap lab | \"C:\\Program Files\\Wireshark\\"
+                 "Wireshark.exe\" -k -i -'",
+                 "ser2netweb-can pcap lab | wireshark -k -i -",
+                 f'& "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i TCP@127.0.0.1:{pcap_port}',
+                 f"wireshark -k -i TCP@127.0.0.1:{pcap_port}"):
+        assert f">{line}</code>" in shown, line
     assert "Bench 2 &lt;b&gt;not bold&lt;/b&gt;" in page, "notes are text"
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
