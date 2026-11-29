@@ -565,8 +565,25 @@ def client_package(srv: Server, rest: Api) -> None:
         rest.post(f"/buses/{PEER}/send", {"id": "158", "data": "CD"})
         until(lambda: any(getattr(f, "can_id", None) == 0x158 for f in [c.recv(0.2)]),
               15, "a frame after the reconnect")
+    # the command's lock and unlock (REST): the end it prints is the server's lock's
+    import io
+    import tempfile
+
+    from ser2netweb_can import cli
+    with tempfile.TemporaryDirectory() as tmp:
+        common = ["--config", os.path.join(tmp, "none.ini"), "--url", srv.base, "--token", OP_T]
+        out, err = io.StringIO(), io.StringIO()
+        assert cli.main([*common, "lock", "lab", "--minutes", "5", "--note", "cli"], out,
+                        err) == 0, err.getvalue()
+        (held,) = rest.get(f"/buses/{LAB}/status")[1]["locks"]
+        end = time.strftime("%H:%M", time.localtime(held["until"]))
+        assert out.getvalue() == f"lab: locked (tx, config) until {end}\n", out.getvalue()
+        assert held["note"] == "cli" and held["user"] == "api-token:robot", held
+        assert cli.main([*common, "unlock", "lab"], io.StringIO(), err) == 0, err.getvalue()
+        assert rest.get(f"/buses/{LAB}/status")[1]["locks"] == []
     print("client package: by name, receive, send (result with seq), periodic, lock, "
-          "settings, reconnect after a bus restart  OK")
+          "settings, reconnect after a bus restart; the command's lock prints the lock's "
+          "end  OK")
 
 
 def main() -> None:

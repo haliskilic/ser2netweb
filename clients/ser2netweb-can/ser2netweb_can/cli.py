@@ -477,7 +477,8 @@ def cmd_lock(ctx: Context) -> int:
     bus = rest.bus(ctx.bus)
     kinds = _kinds(ctx.args.kind)
     answer = rest.lock(str(bus["id"]), ctx.args.minutes, ctx.args.note, kinds)
-    until = answer.get("until") if isinstance(answer, dict) else None
+    lock = answer.get("lock") if isinstance(answer, dict) else None   # {id, lock, locks}
+    until = lock.get("until") if isinstance(lock, dict) else None
     when = (time.strftime("%H:%M", time.localtime(float(until)))
             if isinstance(until, (int, float)) else f"in {ctx.args.minutes:g} min")
     ctx.out.write(f"{bus.get('name') or bus['id']}: locked ({', '.join(kinds)}) until {when}\n")
