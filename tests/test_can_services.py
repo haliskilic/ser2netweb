@@ -42,7 +42,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
 from _optional import need
-from _server import free_port
+from _server import free_port, free_udp_port
 
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.formats import read_frames
@@ -793,7 +793,7 @@ def test_cannelloni_udp():
     me.bind(("127.0.0.1", 0))
     me.settimeout(TIMEOUT)
     peer = f"127.0.0.1:{me.getsockname()[1]}"
-    port = free_port()
+    port = free_udp_port()   # (the service listens on UDP: a free TCP port may not be)
     bench = Bench("svc-cnl-udp", {"cannelloni": service(port, peer=peer, tx=True)}, fd=True,
                   berr_reporting=True)
     try:
