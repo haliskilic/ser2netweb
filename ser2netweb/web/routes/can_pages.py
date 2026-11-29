@@ -167,7 +167,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             bitrates=BITRATES, data_bitrates=DATA_BITRATES, export_formats=EXPORT_FORMATS,
             controllers=list(CONTROLLERS.values()), tools=tool_forms(),
             scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(),
-            me=caller.user if caller is not None else "", **roles(request))
+            me=caller.user if caller is not None else "",
+            mappings=list(state.config.mappings), **roles(request))
 
     async def header(request: Request) -> Response:
         bus = bus_of(request)

@@ -16,6 +16,7 @@ One module per area; each exposes ``routes(ctx)``:
   system     /healthz, /metrics, serial port list
   can        the CAN buses' calls for the pages (/api/can/...) and their stream (can_stream)
   can_pages  the CAN buses' pages (/can, /can/{id}) and the fragments they poll
+  can_record the CAN recordings' calls (with can.py's) and the timeline's page
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
 """
 from __future__ import annotations
@@ -26,7 +27,8 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import can, can_pages, cluster, console, login, mappings, settings, system, totp
+from . import (can, can_pages, can_record, cluster, console, login, mappings, settings,
+               system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -76,6 +78,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *mappings.routes(ctx),
         # the CAN buses' calls for the pages (/api/can) and their stream
         *can.routes(ctx),
+        # the serial + CAN timeline's page (before /can/{bid})
+        *can_record.page_routes(ctx),
         # the CAN buses' pages (/can) and the fragments they poll
         *can_pages.routes(ctx),
         *cluster.routes(ctx),

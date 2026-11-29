@@ -453,7 +453,7 @@ def test_no_root_relative_addresses() -> None:
         assert js[max(0, m.start() - 13):m.start()] == "basePath() + ", js[m.start() - 40:m.end()]
     # the CAN pages' scripts: under CAN.base() (the same prefix), the CAN pages too
     can_literal = re.compile(r"""['"]/(?:api|auth|settings|login|logout|setup|static|lang|can)\b""")
-    for name in ("can.js", "can-trace.js", "can-signals.js", "can-tools.js"):
+    for name in ("can.js", "can-trace.js", "can-signals.js", "can-tools.js", "can-record.js"):
         with open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8") as fh:
             js = fh.read()
         for m in can_literal.finditer(js):

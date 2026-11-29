@@ -209,6 +209,7 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
         "CanDeleted": {"type": "object", "properties": {"deleted": {"type": "string"}}},
     })
     out.update(tool_schemas())
+    out.update(record_schemas())
     return out
 
 
@@ -330,6 +331,7 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                         "CANlib). Operator and admin tokens; audited. 409 with reason "
                         "not-supported, not-permitted (no helper) or failed.")},
         **tool_paths(op, body, bid),
+        **record_paths(op, body, bid),
         "/can/buses/{bid}/lock": {
             "parameters": [bid],
             "post": op("Take the transmit and/or settings lock", ("200", "CanLocks",
@@ -550,4 +552,249 @@ def tool_schemas() -> dict[str, Any]:
             "message": s, "signal": s, "value": {"description": "a number or a value's "
                                                                 "name"},
             "values": arr}},
+    }
+
+
+def record_paths(op: Callable[..., dict], body: Callable[[str], dict],
+                 bid: dict[str, Any]) -> dict[str, Any]:
+    """The recordings' paths (routes/can_record.py): a bus's trace files, the flight
+    recorder, captures, replays; the serial + CAN timelines."""
+    from ..can.config import RECORD_FORMATS
+    job = {"name": "job", "in": "path", "required": True, "schema": {"type": "string"}}
+    name = {"name": "name", "in": "path", "required": True, "schema": {"type": "string"},
+            "description": "a name of the bus's own list (GET .../recordings)"}
+
+    def q(key: str, kind: str = "string", text: str = "", **extra: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": key, "in": "query", "schema": {"type": kind, **extra}}
+        if text:
+            out["description"] = text
+        return out
+
+    def download(summary: str, media: str, text: str, *errors: str,
+                 parameters: list[dict[str, Any]] | None = None,
+                 operator: bool = False) -> dict[str, Any]:
+        """A GET that answers a file (not JSON): op()'s errors, its own 200."""
+        out = op(summary, ("200", "CanDeleted", text), *errors, operator=operator,
+                 parameters=parameters)
+        out["responses"]["200"] = {"description": text, "content": {media: {
+            "schema": {"type": "string", "format": "binary"}}}}
+        return out
+
+    window = [q("format", enum=list(RECORD_FORMATS), text="default candump (blf needs "
+                                                           "python-can)"),
+              q("gzip", "boolean", "compress the file (.gz; not blf)"),
+              q("start_ns", text="ns since the epoch (the frames' ts)"),
+              q("end_ns", text="ns since the epoch"),
+              q("last_s", "number", "the last this many seconds (instead of start_ns)"),
+              q("after_seq", "integer", "the frames after this sequence number"),
+              q("until_seq", "integer", "up to this sequence number"),
+              q("ids", text="identifiers and ranges as tx.allow_ids (100-1FF, 7DF, "
+                            "18DA0000x-18DAFFFFx)"),
+              q("exclude", "boolean", "every identifier but those"),
+              q("errors", "boolean", "error frames (default true)"),
+              q("rx", "boolean", "frames received (default true)"),
+              q("tx", "boolean", "frames this adapter sent (default true)"),
+              q("python_can", "boolean", "a file python-can 4.6 reads (candump without raw "
+                                         "DLC and comments, its CSV)"),
+              q("notes", "boolean", "comments where frames are missing (default true)"),
+              q("label", text="a part of the file name")]
+    capture_errors = ("BadRequest", "NotFound", "Conflict", "TooLarge")
+    replay_ops = {
+        "pause": ("Pause a replay", "", "Step sends frames while it is paused."),
+        "resume": ("Resume a replay", "", "From here, with the file's times again."),
+        "step": ("Send the next frames of a replay", "CanReplayStep",
+                 "In step mode or while it is paused."),
+        "step-mode": ("Switch a replay's step mode", "CanReplayStepMode",
+                      "On: frames only on step; off: the file's times again from the next "
+                      "frame."),
+        "stop": ("Stop a replay", "", "What is not sent yet is dropped."),
+    }
+    timeline = {"description": "operator and admin tokens (a timeline shows what is sent to "
+                               "a serial device too)"}
+    return {
+        "/can/buses/{bid}/recordings": {
+            "parameters": [bid],
+            "get": op("A bus's recordings", ("200", "CanRecordings", "files and settings"),
+                      "NotFound", description="The files of traces/can (the continuous "
+                      "trace, captures, exports), newest first (`writing`: being written "
+                      "now), the continuous trace's state, the record settings, the "
+                      "retention and the formats this server writes."),
+            "post": op("Keep the ring as a file of the bus", ("201", "CanJob",
+                                                              "the export job, ended (202: "
+                                                              "still running)"),
+                       *capture_errors, write=True, body=body("CanExport"),
+                       description="An export job of the token's user into a new file of "
+                                   "traces/can."),
+            "delete": op("Delete every recording of a bus", ("200", "CanFilesDeleted",
+                                                             "deleted, and what was not"),
+                         "NotFound", write=True,
+                         description="Files being written are left (failed)."),
+        },
+        "/can/buses/{bid}/recordings/{name}": {
+            "parameters": [bid, name],
+            "get": download("Download a recording", "application/octet-stream",
+                            "the file as it is now (one being written: what it has so far)",
+                            "NotFound"),
+            "delete": op("Delete a recording", ("200", "CanFilesDeleted", "deleted"),
+                         "NotFound", "Conflict", write=True,
+                         description="409 for a file being written (stop its recording "
+                                     "first)."),
+        },
+        "/can/buses/{bid}/ring": {"parameters": [bid], "get": download(
+            "The ring buffer as a log file (flight recorder)", "application/octet-stream",
+            "the log file; X-Frames, X-First-Seq, X-Last-Seq, X-Missing tell what it has",
+            "BadRequest", "NotFound", "Conflict", parameters=window)},
+        "/can/buses/{bid}/captures": {
+            "parameters": [bid],
+            "get": op("A bus's captures", ("200", "CanCaptures", "captures, newest first"),
+                      "NotFound"),
+            "post": op("Arm or start a capture", ("201", "CanJob", "armed (result.phase "
+                                                             "armed) or recording"),
+                       *capture_errors, write=True, body=body("CanCapture"),
+                       description="As the token's user, into traces/can: a start trigger "
+                                   "(none: at once), pre_s from the ring, post_s or a stop "
+                                   "trigger, limits, rotation, a filter. Counts toward the "
+                                   "bus's jobs (4 at a time)."),
+        },
+        "/can/buses/{bid}/captures/{job}": {"parameters": [bid, job], "get": op(
+            "A capture's state", ("200", "CanJob", "result: phase, trigger, frames, lost, "
+                                               "files, end_reason"), "NotFound")},
+        "/can/buses/{bid}/captures/{job}/stop": {"parameters": [bid, job], "post": op(
+            "Stop a capture", ("200", "CanJob", "ended (done)"), "NotFound", write=True,
+            description="Its owner's or an admin token; the files stay.")},
+        "/can/buses/{bid}/captures/{job}/fire": {"parameters": [bid, job], "post": op(
+            "Trigger a capture", ("200", "CanJob", "its state"), "BadRequest", "NotFound",
+            "TooLarge", write=True, body=body("CanFire"),
+            description="Starts an armed capture (whatever its start trigger), or ends a "
+                        "recording one that has a stop trigger, after its post_s.")},
+        "/can/buses/{bid}/replays": {
+            "parameters": [bid],
+            "get": op("A bus's replays", ("200", "CanReplays", "replays, newest first"),
+                      "NotFound"),
+            "post": op("Replay a log file into the bus", ("201", "CanJob", "started"),
+                       *capture_errors, write=True,
+                       body={"required": True, "content": {
+                           "application/json": {"schema": {
+                               "$ref": "#/components/schemas/CanReplay"}},
+                           "application/octet-stream": {"schema": {
+                               "type": "string", "format": "binary"}}}},
+                       parameters=[q("name", text="an uploaded file's name (its extension "
+                                                  "and .gz tell the format)"),
+                                   q("speed", "number"), q("loops", "integer", "0: endless"),
+                                   q("start_s", "number"), q("end_s", "number"), q("ids"),
+                                   q("exclude", "boolean"),
+                                   q("remap", text="123=456, 18DAF110x=7E0"), q("bus"),
+                                   q("direction", enum=["all", "rx", "tx"]),
+                                   q("gap_ms", "number"), q("loop_gap_ms", "number"),
+                                   q("step", "boolean"), q("late_ms", "number"),
+                                   q("format"), q("max_age_ms", "integer")],
+                       description="As the token's user, through the bus's transmit policy "
+                                   "and locks. JSON {\"file\": a recording of the bus, "
+                                   "...the replay's settings}; or the log file itself as the "
+                                   "body (candump, ASC, CSV, TRC, pcapng, pcap, BLF, also "
+                                   ".gz; up to 256 MB, kept while it plays) with the "
+                                   "settings as query parameters. 409 with reason: stopped, "
+                                   "listen-only, tx-disabled, locked, busy."),
+        },
+        "/can/buses/{bid}/replays/{job}": {"parameters": [bid, job], "get": op(
+            "A replay's progress", ("200", "CanJob", "result: frames, sent, late, lag, "
+                                                 "position_s, paused, step_mode"),
+            "NotFound")},
+        **{f"/can/buses/{{bid}}/replays/{{job}}/{what}": {"parameters": [bid, job], "post": op(
+            text, ("200", "CanJob", "its state"), "BadRequest", "NotFound", "TooLarge",
+            write=True, description=f"{more} Its owner's or an admin token.",
+            **({"body": body(schema)} if schema else {}))}
+           for what, (text, schema, more) in replay_ops.items()},
+        "/can/timelines": {
+            "get": op("Serial + CAN timelines", ("200", "CanTimelines", "timelines and "
+                                                                     "the sources"),
+                      operator=True, **timeline),
+            "post": op("Start a timeline", ("201", "CanTimeline", "started"),
+                       "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+                       body=body("CanTimelineStart"),
+                       description="CAN buses and serial mappings on one time line, with "
+                                   "cross triggers (rules): a serial text marks the CAN "
+                                   "side and can start a capture with its history; a CAN "
+                                   "condition marks the serial side (and its trace)."),
+        },
+        "/can/timelines/{job}": {
+            "parameters": [job],
+            "get": op("A timeline's state", ("200", "CanTimeline", "the timeline"),
+                      "NotFound", operator=True, **timeline),
+            "delete": op("Remove a timeline", ("200", "CanDeleted", "removed"), "NotFound",
+                         write=True, description="Ends it and lets go of what it holds; "
+                                                 "its owner's or an admin token."),
+        },
+        "/can/timelines/{job}/stop": {"parameters": [job], "post": op(
+            "Stop a timeline", ("200", "CanTimeline", "ended; its items stay readable"),
+            "NotFound", write=True)},
+        "/can/timelines/{job}/items": {"parameters": [job], "get": op(
+            "A timeline's items", ("200", "CanTimelineItems", "items after `after`"),
+            "BadRequest", "NotFound", operator=True, parameters=[
+                q("after", "integer", "a sequence number: the items after it"),
+                q("limit", "integer", "default 500, at most 5000"),
+                q("sources", text="comma-separated: can:<bus id>, serial:<mapping id>")],
+            **timeline)},
+        "/can/timelines/{job}/export": {"parameters": [job], "get": download(
+            "Export a timeline's window", "text/plain", "text, CSV or JSON", "BadRequest",
+            "NotFound", "Conflict", operator=True, parameters=[
+                q("format", enum=["text", "csv", "json"]),
+                q("start_ns", text="ns since the epoch"), q("end_ns", text="ns since the epoch"),
+                q("sources", text="comma-separated: can:<bus id>, serial:<mapping id>")])},
+    }
+
+
+def record_schemas() -> dict[str, Any]:
+    """The schemas of the recordings' answers and bodies (open: they grow)."""
+    def obj(text: str, **props: Any) -> dict[str, Any]:
+        return {**_OPEN, "description": text, **({"properties": props} if props else {})}
+
+    s, n, b, arr = ({"type": "string"}, {"type": "number"}, {"type": "boolean"},
+                    {"type": "array", "items": _OPEN})
+    trigger = obj("kind: frame (can_id, mask, data, data_mask: hex), error (classes), state "
+                  "(states: error-active, error-warning, error-passive, bus-off), signal "
+                  "(signal: {message, signal, op, value, low, high}), serial (mapping, "
+                  "pattern, regex, direction rx|tx|both), external (POST .../fire); note.",
+                  kind={"type": "string", "enum": ["frame", "error", "state", "signal",
+                                                   "serial", "external"]})
+    filt = obj("ids (as tx.allow_ids), exclude, errors, rx, tx.")
+    return {
+        "CanRecordings": obj("files [name, size, time (s since the epoch), format, gzip, "
+                             "writing], bytes, trace (the continuous trace's state or null), "
+                             "record (the settings), keep {max_age_days, max_mb}, formats "
+                             "{format: writable here}, upload_max.", id=s, files=arr),
+        "CanFilesDeleted": obj("deleted (names), failed [{name, detail}].", deleted=arr,
+                               failed=arr),
+        "CanExport": obj("label, format, gzip, notes, python_can, start_ns, end_ns (ns as "
+                         "text or numbers), last_s, after_seq, until_seq, filter.",
+                         filter=filt),
+        "CanCapture": obj("label, format (candump, asc, csv, trc, pcapng, blf), gzip, notes, "
+                          "python_can, start (a trigger; null: at once), stop (a trigger), "
+                          "pre_s, post_s (null: until stopped), max_s, max_mb, "
+                          "arm_timeout_s, rotate_mb, rotate_minutes, filter.",
+                          start=trigger, stop=trigger, filter=filt, pre_s=n,
+                          post_s={"type": "number", "nullable": True}),
+        "CanCaptures": obj("captures (CanJob, newest first).", id=s, captures=arr),
+        "CanFire": obj("detail: a text for the file's note.", detail=s),
+        "CanReplay": obj("file (a recording of the bus), speed, loops (0 endless), start_s, "
+                         "end_s, ids, exclude, remap {id: id}, bus, direction (all, rx, tx), "
+                         "gap_ms, loop_gap_ms, step, late_ms, format, max_age_ms.",
+                         file=s, speed=n, step=b),
+        "CanReplays": obj("replays (CanJob, newest first), upload_max.", id=s, replays=arr),
+        "CanReplayStep": obj("count: frames, 1 to 10000.", count={"type": "integer"}),
+        "CanReplayStepMode": {"type": "object", "required": ["on"], "properties": {"on": b}},
+        "CanTimelines": obj("timelines (CanTimeline, newest first), sources {buses [id, "
+                            "name, running], mappings [id, name, enabled]}.",
+                            timelines=arr),
+        "CanTimeline": obj("As CanJob (kind timeline), with buses, mappings, labels {source: "
+                           "name}, result {sources, counts, lost, items, first_seq, "
+                           "last_seq, dropped, late, end_reason}."),
+        "CanTimelineStart": obj("buses, mappings (ids), rules [{kind serial|can, label, "
+                                "mapping, pattern, regex, direction, bus, trigger (frame, "
+                                "error or state), mark, annotate, capture (a capture without "
+                                "start), capture_bus, holdoff_ms}], max_items, max_mb, "
+                                "hold_ms, max_s, label.", buses=arr, mappings=arr, rules=arr),
+        "CanTimelineItems": obj("items [seq, ts, source, kind (frame, data, mark, lost), dir, "
+                                "id, len, data, fd, brs, rtr, err, bus_seq, text, decoded], "
+                                "first_seq, last_seq, dropped, state.", items=arr),
     }

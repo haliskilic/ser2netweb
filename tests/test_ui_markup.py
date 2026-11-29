@@ -32,6 +32,7 @@ import json
 import os
 import re
 import sys
+import types
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -1316,7 +1317,7 @@ def test_can_header():
     print("CAN bus header: locks, a stuck transmit path, error states, differing settings  OK")
 
 
-CAN_SCRIPTS = ("can.js", "can-trace.js", "can-signals.js", "can-tools.js")
+CAN_SCRIPTS = ("can.js", "can-trace.js", "can-signals.js", "can-tools.js", "can-record.js")
 
 
 def bus_page_ctx(bus, can_operate, is_admin, may_configure):
@@ -1333,7 +1334,8 @@ def bus_page_ctx(bus, can_operate, is_admin, may_configure):
                 may_configure=may_configure, services=[(n, getattr(bus.services, n))
                                                        for n in SERVICE_PORTS],
                 service_host=lambda ip: ip, bitrates=BITRATES, data_bitrates=DATA_BITRATES,
-                export_formats=EXPORT_FORMATS, can_operate=can_operate, is_admin=is_admin)
+                export_formats=EXPORT_FORMATS, can_operate=can_operate, is_admin=is_admin,
+                mappings=[types.SimpleNamespace(id="m1", name=EVIL)])
 
 
 def test_can_bus_page():
@@ -1344,9 +1346,9 @@ def test_can_bus_page():
     from ser2netweb.can.config import CanBusConfig
     lends = CanBusConfig.from_dict({"id": "b3", "name": "lab", "lend": {"enabled": True},
                                     "adapter": {"backend": "socketcan", "channel": "can0"}})
-    viewer = ["trace", "ids", "signals", "diagnosis", "bittiming"]
-    operator = ["trace", "ids", "signals", "transmit", "simulation", "tools", "diagnosis",
-                "bittiming"]
+    viewer = ["trace", "ids", "signals", "recording", "diagnosis", "bittiming"]
+    operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
+                "tools", "diagnosis", "bittiming"]
     for bus, args, want in (
             (can_buses()[0], (False, False, False), viewer + ["clients"]),
             (can_buses()[0], (True, False, False), operator + ["clients"]),
@@ -1366,12 +1368,14 @@ def test_can_bus_page():
         assert all(n.attrs.get("src") for n in scripts), "no inline script (CSP)"
         srcs = [n.attrs["src"] for n in scripts]
         version = asset_version()
-        for name in ("can.js", "can-trace.js", "can-signals.js", "can-tools.js"):
+        for name in CAN_SCRIPTS:
             assert f"/static/{name}?v={version}" in srcs, name
         ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
         assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
-    texts = json.loads(next(n for n in root.walk() if n.attrs.get("id") == "can-i18n")
-                       .attrs["data-can-i18n"])
+    texts: dict = {}   # (can.js merges every [data-can-i18n] element of the page)
+    for n in root.walk():
+        if "data-can-i18n" in n.attrs:
+            texts.update(json.loads(n.attrs["data-can-i18n"]))
     used = set()
     for name in CAN_SCRIPTS:
         src = open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8").read()
@@ -1438,6 +1442,56 @@ def test_can_form():
           "editors, write-only MQTT secrets  OK")
 
 
+def test_can_recording():
+    """The Recording and Replay tabs and the timeline's page: every field the scripts read
+    inside a label, each data-when of a trigger names a kind its select offers, mapping and
+    bus names escaped, ids unique, the timeline page's scripts from /static only; a viewer
+    gets no capture form, no deleting and no trace settings."""
+    bus = can_buses()[0]
+    for args in ((False, False, False), (True, True, True)):
+        out = can_page("can_bus.html", **bus_page_ctx(bus, *args))
+        assert "<img" not in out and "&lt;img" in out
+        root = parse(out)
+        panel = next(n for n in root.walk() if n.attrs.get("id") == "panel-recording")
+        ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+        assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+        for n in panel.walk():
+            if n.tag in ("input", "select") and n.attrs.get("type") != "hidden":
+                assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+        for fs in (n for n in panel.walk() if "data-trigger" in n.attrs):
+            kinds = {o.attrs.get("value") for o in fs.walk() if o.tag == "option"
+                     and any("data-trig-kind" in a.attrs for a in o.ancestors())}
+            for n in fs.walk():
+                if "data-when" in n.attrs:
+                    assert set(n.attrs["data-when"].split()) <= kinds, (n.attrs, kinds)
+        operator = args[0]
+        for part in ('id="rec-capture"', 'id="rec-delete-all"', 'id="rec-x-save"',
+                     'id="panel-replay"', 'id="rp-form"'):
+            assert (part in out) == operator, (part, operator)
+        assert ('id="rec-trace"' in out) == args[1]
+        if operator:
+            assert 'value="m1"' in out, "the mappings for a serial trigger"
+    out = can_page("can_timeline.html", buses=can_buses(), me="me", is_admin=False,
+                   mappings=[types.SimpleNamespace(id="m1", name=EVIL)], can_operate=True)
+    assert "<img" not in out and "&lt;img" in out
+    root = parse(out)
+    scripts = [n for n in root.walk() if n.tag == "script"]
+    srcs = [n.attrs.get("src") or "" for n in scripts]
+    assert all(srcs), "no inline script (CSP)"
+    assert {f"/static/{name}?v={asset_version()}" for name in ("can.js", "can-record.js")} <= \
+        set(srcs), srcs
+    ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+    assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    for n in root.walk():
+        if n.tag in ("input", "select") and n.attrs.get("type") != "hidden":
+            assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+    template = next(n for n in root.walk() if "data-tl-rule-template" in n.attrs)
+    assert "hidden" in template.attrs and not any(n.attrs.get("id") for n in template.walk()
+                                                  if n is not template)
+    print("CAN recording, replay and timeline: labelled fields, trigger fields of the kinds "
+          "offered, escaping, unique ids, by role  OK")
+
+
 def test_can_js_inserts_no_server_html():
     """The CAN scripts put server texts into the page with textContent only: no innerHTML
     (but emptying), no other HTML sinks, no eval."""
@@ -1490,6 +1544,7 @@ def main():
     test_can_header()
     test_can_bus_page()
     test_can_form()
+    test_can_recording()
     test_can_js_inserts_no_server_html()
     print("\nPASS: UI markup contract")
 

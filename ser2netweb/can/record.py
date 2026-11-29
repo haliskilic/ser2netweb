@@ -1741,14 +1741,60 @@ class RecordManager:
         return self.jobs.add(job)
 
     def replay(self, bus_id: str, path: str, spec: Any, *, user: str, role: str,
-               peer: str = "") -> Any:
+               peer: str = "", name: str = "", discard: bool = False) -> Any:
         """Starts a replay of a log file into the bus (replay.ReplayJob; operators):
-        JobError with the hub's refusal code when transmission is not allowed."""
-        from .replay import ReplayJob
-        hub = self._hub(bus_id)
-        job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
-                        audit=self.can.job_audit(bus_id), path=path, log=self._logger(bus_id))
-        return self.jobs.add(job)
+        JobError with the hub's refusal code when transmission is not allowed. `discard`:
+        the file is an upload (upload_path), deleted when the replay ends; also when it
+        can't start."""
+        from .replay import ReplayJob, discard_upload
+        try:
+            hub = self._hub(bus_id)
+            job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
+                            audit=self.can.job_audit(bus_id), path=path,
+                            log=self._logger(bus_id), name=name, discard=discard)
+            return self.jobs.add(job)
+        except BaseException:
+            if discard:
+                discard_upload(path)
+            raise
+
+    def upload_path(self, bus_id: str, name: str) -> str:
+        """Where a log file uploaded for a replay of the bus goes: <data>/can/<bus id>/replay/
+        <random>/<name> (a folder of its own, made now; the name is the caller's safe
+        one). Uploads no running replay uses are deleted first (left by a crash). Raises
+        ValueError for an invalid bus id. Blocking."""
+        import secrets
+        root = os.path.join(self.can.data_path(bus_id), "replay")
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        self.prune_uploads(bus_id)
+        folder = os.path.join(root, secrets.token_hex(8))
+        os.mkdir(folder, 0o700)
+        return os.path.join(folder, name)
+
+    def prune_uploads(self, bus_id: str) -> int:
+        """Deletes the uploads of a bus that no running replay uses; how many. Blocking."""
+        import shutil
+        root = os.path.join(self.can.data_path(bus_id), "replay")
+        used = {os.path.normcase(os.path.abspath(os.path.dirname(j.path)))
+                for j in self.jobs.jobs(bus_id)
+                if not j.finished and getattr(j, "discard", False)}
+        gone = 0
+        try:
+            entries = list(os.scandir(root))
+        except OSError:
+            return 0
+        for entry in entries:
+            if os.path.normcase(os.path.abspath(entry.path)) in used:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                try:
+                    os.remove(entry.path)
+                except OSError:
+                    continue
+            gone += 1
+        return gone
 
     def timeline(self, spec: Any, *, user: str, role: str, peer: str = "") -> Any:
         """Starts a serial + CAN timeline (timeline.Timeline; viewers watch, rules that
@@ -1772,6 +1818,11 @@ class RecordManager:
                 del self.timelines[old.id]
             self.timelines[job.id] = job
         return job.start()
+
+    def timeline_jobs(self) -> list[Any]:
+        """The timelines kept (running, and the last ones that ended)."""
+        with self._lock:
+            return list(self.timelines.values())
 
     def job(self, job_id: str) -> Any:
         """A job of the CAN jobs, or a timeline; None when there is none of that id."""
@@ -1807,6 +1858,16 @@ class RecordManager:
             job.cancel()
         return job
 
+    def forget_timeline(self, job_id: str, *, user: str, role: str) -> Any:
+        """Ends a timeline (its user's, or an admin's) and lets go of what it holds."""
+        job = self._control(job_id, user, role)
+        if job.kind != "timeline":
+            raise JobError("bad-request", "Only a timeline is forgotten this way.")
+        job.stop(user)
+        with self._lock:
+            self.timelines.pop(job.id, None)
+        return job
+
     def stop_all(self, timeout: float = 1.0) -> None:
         """Ends the timelines (the application stops; the jobs end with their buses).
         Blocking."""
@@ -1820,7 +1881,16 @@ class RecordManager:
 
     # ------------------------------------------------------------------ files
     def busy_files(self) -> set[str]:
-        """Paths being written now (left alone by retention and deletion)."""
+        """Paths being written or replayed now (left alone by retention and deletion)."""
+        return self.written_files() | self.replayed_files()
+
+    def replayed_files(self) -> set[str]:
+        """Paths a running replay reads."""
+        return {os.path.normcase(os.path.abspath(j.path)) for j in self.jobs.jobs()
+                if not j.finished and j.kind == "replay" and getattr(j, "path", "")}
+
+    def written_files(self) -> set[str]:
+        """Paths being written now."""
         out = set()
         for bus in list(self.can.state.config.can_buses):
             trace = getattr(self.can.extras(bus.id), "trace", None)
@@ -1828,7 +1898,7 @@ class RecordManager:
             if path:
                 out.add(path)
         for job in self.jobs.jobs():
-            if job.finished:
+            if job.finished or job.kind == "replay":
                 continue
             files = getattr(job, "files", None)
             path = files.path if isinstance(files, TraceFiles) else getattr(job, "path", "")
@@ -1837,12 +1907,14 @@ class RecordManager:
         return {os.path.normcase(os.path.abspath(p)) for p in out}
 
     def files(self, bus_id: str) -> list[dict[str, Any]]:
-        """The trace files of a bus, newest first, with `writing` for the ones being written.
-        Blocking."""
-        busy = self.busy_files()
+        """The trace files of a bus, newest first, with `writing` for the ones being written
+        and `replaying` for those a running replay reads. Blocking."""
+        written, replayed = self.written_files(), self.replayed_files()
         out = []
         for f in reversed(bus_files(self.folder, bus_id)):
-            f["writing"] = os.path.normcase(os.path.abspath(f["path"])) in busy
+            path = os.path.normcase(os.path.abspath(f["path"]))
+            f["writing"] = path in written
+            f["replaying"] = path in replayed
             out.append(f)
         return out
 
@@ -1860,7 +1932,7 @@ class RecordManager:
         file being written is not deleted. Blocking."""
         files = {f["name"]: f for f in bus_files(self.folder, bus_id)}
         wanted = list(files) if names is None else list(dict.fromkeys(names))
-        busy = self.busy_files()
+        written, replayed = self.written_files(), self.replayed_files()
         deleted: list[str] = []
         failed: list[tuple[str, str]] = []
         for name in wanted:
@@ -1868,8 +1940,9 @@ class RecordManager:
             if f is None:
                 failed.append((name, "Trace file not found"))
                 continue
-            if os.path.normcase(os.path.abspath(f["path"])) in busy:
-                failed.append((name, "being written"))
+            path = os.path.normcase(os.path.abspath(f["path"]))
+            if path in written or path in replayed:
+                failed.append((name, "being written" if path in written else "being replayed"))
                 continue
             try:
                 os.remove(f["path"])

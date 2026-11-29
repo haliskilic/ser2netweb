@@ -41,7 +41,7 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 # 1.0.0, so a client can tell what it may use without parsing the software version.
 API_VERSION = "1.3.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
-                "can-lend")
+                "can-lend", "can-record")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -1012,7 +1012,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "Unauthorized": _json("Error", "No token, a wrong or expired one (unauthorized), or no API "
                                        "token configured (api_token_not_configured)."),
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "
-                                    "are for operator and admin tokens only."),
+                                    "and the CAN timelines are for operator and admin tokens "
+                                    "only; a CAN job, capture, replay or timeline is changed "
+                                    "by its owner's or an admin token."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
                                    "can't be deleted now; a CAN bus that is not running, "
@@ -1107,7 +1109,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "PUT / DELETE, `traces`: the trace file calls, "
                                             "`capture`: timed capture, `pools`: the port "
                                             "pool calls, `can-lend`: lending a CAN bus's "
-                                            "USB adapter over USB/IP).")},
+                                            "USB adapter over USB/IP, `can-record`: a CAN "
+                                            "bus's recordings, captures, replays and the "
+                                            "serial + CAN timelines).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {

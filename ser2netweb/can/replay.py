@@ -142,6 +142,19 @@ def open_log(path: str, fmt: str = "") -> Reader:
         raise JobError("bad-request", f"{os.path.basename(path)}: {e}") from None
 
 
+def discard_upload(path: str) -> None:
+    """Deletes an uploaded log file and the folder of its own it was put in (RecordManager
+    .upload_path)."""
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    try:
+        os.rmdir(os.path.dirname(path))
+    except OSError:
+        pass
+
+
 WAKE = "replay"   # a HubPort event of the replay's own: something changed, look again
 
 
@@ -149,22 +162,30 @@ class ReplayJob(Job):
     """See the module docstring. A job of the bus (jobs.Job): JobRegistry.add() starts it
     (JobError with the hub's refusal code when transmission is not allowed, bad-request /
     not-found / unavailable for the file); pause(), resume(), step(n), set_step(on), stop()
-    and cancel() control it from any thread; status()["result"] says how far it is."""
+    and cancel() control it from any thread; status()["result"] says how far it is.
+    `name`: what the result calls the file (default: its base name); `discard`: the file is
+    the replay's own (an upload), deleted with its folder when the replay ends."""
 
     kind = "replay"
     Params = ReplaySpec
     transmits = True
     WINDOW = 256          # frames handed to the hub and not answered yet, at most
+    PUBLISH_S = 0.25      # the status shows the frames' results at least this often
     BATCH_NS = 200_000    # frames due within this much of the first of a batch go with it
 
     def __init__(self, hub: Any, params: Any = None, *, user: str, role: str, peer: str = "",
                  audit: Optional[Callable[[str, str, str, str], None]] = None, path: str = "",
-                 log: Optional[logging.Logger] = None) -> None:
+                 log: Optional[logging.Logger] = None, name: str = "",
+                 discard: bool = False) -> None:
         spec = params if isinstance(params, ReplaySpec) else ReplaySpec.from_dict(params)
         super().__init__(hub, spec, user=user, role=role, peer=peer, audit=audit)
         self.spec = spec
         self.path = path
         self.log = log
+        # what the status calls the file (an upload's own name), and whether the file is
+        # the replay's own (an upload): deleted when it ends
+        self.name = name or os.path.basename(path)
+        self.discard = discard
         self._filter = spec.filter()
         self._remap = spec.remap_ids()
         self._tx: Optional[HubPort] = None
@@ -198,13 +219,24 @@ class ReplayJob(Job):
         self.lag_count = 0
         self.lag_max_ms = 0.0
         self.position_s = 0.0
+        self._published = 0.0
+        self._dirty = False            # results or frames the status does not show yet
 
     # ------------------------------------------------------------------ the job
     def prepare(self) -> None:
         """Checks the file and the transmission policy now (in the caller's thread)."""
         if not self.path or not os.path.isfile(self.path):
             raise JobError("not-found", f"No such file: {os.path.basename(self.path)}.")
-        open_log(self.path, self.spec.format).close()
+        reader = open_log(self.path, self.spec.format)
+        try:   # (a file that holds no frame at all is no CAN log: refused now)
+            first = next(iter(reader), None)
+        except (FormatError, OSError, EOFError, ValueError, gzip_module.BadGzipFile) as e:
+            raise JobError("bad-request", f"{self.name}: {e}") from None
+        finally:
+            reader.close()
+        if first is None:
+            why = f" ({reader.problems[0]})" if reader.problems else ""
+            raise JobError("bad-request", f"{self.name}: no CAN frame in it{why}.")
         self._tx = self.port(kind="job", may_tx=True, want_own=False, want_errors=False,
                              filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
         tx = getattr(self.hub.bus, "tx", None)
@@ -240,7 +272,7 @@ class ReplayJob(Job):
         self._publish()
         if self.log is not None:
             self.log.info("CAN replay %s of %s ended: %d of %d frame(s) sent, %d late, "
-                          "refused %s", self.id, os.path.basename(self.path), self.sent,
+                          "refused %s", self.id, self.name, self.sent,
                           self.submitted, self.late, self.refused or "none")
         if self._end_error is not None:
             raise self._end_error
@@ -286,6 +318,11 @@ class ReplayJob(Job):
             self.stopped_by = user
         self.cancel()
 
+    def _cleanup(self) -> None:
+        super()._cleanup()
+        if self.discard and self.path:
+            discard_upload(self.path)
+
     def _poke(self) -> None:
         port = self._tx
         if port is not None:
@@ -304,8 +341,12 @@ class ReplayJob(Job):
                 continue
             if item[1] == "tx":
                 self._result(item[2])
+                self._dirty = True
             elif item[1] == "closed" and self._end_error is None:
                 self._end_error = JobError("closed", "The CAN bus stopped.")
+        # (the status follows what was sent at least every PUBLISH_S, also between steps)
+        if self._dirty and time.monotonic() - self._published >= self.PUBLISH_S:
+            self._publish()
 
     def _result(self, data: dict[str, Any]) -> None:
         result = data.get("result", "")
@@ -482,6 +523,7 @@ class ReplayJob(Job):
             self.position_s = batch[-1][0] / 1e9
         port.send(reqs)
         self.progress(self.submitted)
+        self._dirty = True
         if self.submitted % 64 < len(reqs):
             self._publish()
         return not self._ended()
@@ -493,10 +535,12 @@ class ReplayJob(Job):
             self._pump(0.05)
 
     def _publish(self) -> None:
+        self._published = time.monotonic()
+        self._dirty = False
         with self._cv:
             spec = self.spec
             out = {
-                "file": os.path.basename(self.path), "frames": self.total,
+                "file": self.name, "frames": self.total,
                 "duration_s": round(self.total * spec.gap_ms / 1e3 if spec.gap_ms
                                     else self.duration_s / spec.speed, 6),
                 "loop": self.loop, "submitted": self.submitted, "sent": self.sent,

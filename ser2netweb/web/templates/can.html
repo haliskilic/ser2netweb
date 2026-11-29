@@ -10,6 +10,7 @@
     <h2>{{ _("CAN buses") }}</h2>
     <div class="actions">
       <a class="btn sm" id="can-bittiming" href="{{ base }}/can/bittiming">{{ _("Bit-timing calculator") }}</a>
+      {% if can_operate %}<a class="btn sm" id="can-timeline" href="{{ base }}/can/timeline">{{ _("Serial + CAN timeline") }}</a>{% endif %}
       {% if is_admin and room %}<a class="btn primary" id="add-can-bus" href="{{ base }}/can/new">{{ _("+ Add CAN bus") }}</a>{% endif %}
     </div>
   </div>

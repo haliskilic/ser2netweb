@@ -997,13 +997,18 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
 
 def _tool_routes(base: str, state: AppState,
                  wrap: Callable[[Handler, str], Callable[..., Any]]) -> list[Route]:
-    """The tools' calls (routes/can_tools.py), with their own body limits."""
+    """The tools' calls (routes/can_tools.py) and the recordings' (routes/can_record.py),
+    with their own body limits."""
     from ..starlette_compat import Route as LimitedRoute
+    from .can_record import RECORD_CALLS, CanRecordCalls
     from .can_tools import TOOL_CALLS, CanToolCalls
-    tools = CanToolCalls(state)
-    return [LimitedRoute(base + path, wrap(getattr(tools, name), role), methods=[method],
-                         max_body_size=limit or None)
-            for method, path, role, name, limit in TOOL_CALLS]
+    tools, records = CanToolCalls(state), CanRecordCalls(state)
+    return [*(LimitedRoute(base + path, wrap(getattr(tools, name), role), methods=[method],
+                           max_body_size=limit or None)
+              for method, path, role, name, limit in TOOL_CALLS),
+            *(LimitedRoute(base + path, wrap(getattr(records, name), role), methods=[method],
+                           max_body_size=limit or None)
+              for method, path, role, name, limit in RECORD_CALLS)]
 
 
 def api_routes(state: AppState) -> list[Route]:

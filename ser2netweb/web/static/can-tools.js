@@ -325,6 +325,7 @@
   }
 
   // ------------------------------------------------------------ jobs
+  var RECORDING = ["capture", "export", "replay"];
   // the result's table of a kind (as routes/can_tools.py's CSV)
   var TABLES = {canfdtest: ["problems.items"], sequence: ["problems.items"], "id-sweep": ["rows"],
                 "timing-matrix": ["steps"], latency: ["histogram_us"], expect: ["missing", "different", "extra", "timing"],
@@ -480,7 +481,9 @@
         inFlight = false;
         if (!res.ok) return;
         var jobs = res.data.jobs || [];
-        render(self.list, jobs.filter(function (j) { return j.kind !== "bitrate-scan"; }), t("jobs_none", "No job ran on this bus in the last hour."));
+        // (captures, exports and replays are the Recording and Replay tabs')
+        render(self.list, jobs.filter(function (j) { return j.kind !== "bitrate-scan" && RECORDING.indexOf(j.kind) < 0; }),
+               t("jobs_none", "No job ran on this bus in the last hour."));
         render(self.scan, jobs.filter(function (j) { return j.kind === "bitrate-scan"; }).slice(0, 1), "");
       });
     };

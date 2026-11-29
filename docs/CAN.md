@@ -223,8 +223,8 @@ things for ser2netweb, for the interfaces an admin lists, and nothing else.
 - **What it may do**, for an allow-listed interface: set the bit timing and modes (down,
   `ip link set … type can …`, up), restart it after bus-off, drop its transmit queue (down +
   up), and raise the receive buffer of ser2netweb's own CAN socket (up to `max_rcvbuf`,
-  8 MiB). It can also blink an adapter's LED (`ethtool --identify`), but only as an
-  operation of the helper itself: no page or REST route of this release asks for it. With the
+  8 MiB). It also blinks an adapter's LED (`ethtool --identify`) for the bus page's **Blink
+  its LED** and `POST /api/v1/can/buses/{id}/identify` (operators). With the
   drop-in of [Lending](#lending-the-adapter-over-usbip) it also lends allow-listed USB
   devices. It listens on `/run/ser2netweb/helper.sock` (0660, group `ser2netweb`) and
   answers root and the account `ser2netweb` only. It runs with `CAP_NET_ADMIN` and nothing
@@ -282,7 +282,11 @@ container. More in [DOCKER.md](DOCKER.md#can-buses).
 
 **CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
 second and load, error state with the counters, and clients; Start / Stop / Restart
-(operators), Edit / Delete (admins). `/can/bittiming` is the bit-timing calculator.
+(operators), Edit / Delete (admins). `/can/bittiming` is the bit-timing calculator,
+`/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
+with **Blink its LED** on its bus's page when the adapter can (`POST
+/api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
+adapter through the helper).
 
 A bus's page has a header that follows the bus every 2 seconds (state, *On the bus*: the
 error state, error counters, frames per second in and out, bus load, frames in and out,
@@ -298,7 +302,9 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Trace** | everybody | the frames live, newest at the bottom (the page keeps the newest 20 000): pause, clear, an identifier filter (`123, 7E0-7EF, 18DA00F1x, 100/700`), error frames and own frames on or off, the time as time of day, since the first frame, since the frame before or since the same identifier before; error frames in words; a click shows everything of a frame (and its signals). *Save what is shown* (candump, CSV) and *Download the bus's recent frames* (candump, Vector ASC, CSV, PEAK TRC, pcapng) |
 | **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when it is overdue |
 | **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots, sending a message by its signal values |
+| **Recording** | everybody (captures, deleting: operators; the continuous trace: admins) | the bus's files on the server (download, delete), the flight recorder's export of its recent frames, captures with their triggers, the continuous trace; see [Recording](#recording) |
 | **Transmit** | operators | one frame with its result in plain words; the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
+| **Replay** | operators | a recording or a log file of yours played into the bus: speed, loops, a window, identifier filter and remapping, step mode, pause |
 | **Simulation** | operators | the rest-bus simulation of a database's nodes |
 | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
 | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
@@ -717,15 +723,110 @@ that.
 
 ## Recording
 
-Recording a bus into files and playing a recording back are still being finished, and will
-be described here when they are. Until then: the Trace tab's *Save* and *Download*,
-`ser2netweb-can dump` (a candump log) and `ser2netweb-can pcap -o FILE`.
+A bus's **Recording** tab (everybody) lists its files on the server, exports what the server
+keeps of the bus, and (operators) arms captures; admins switch the continuous trace there.
+The **Replay** tab (operators) plays a log file into the bus, and `/can/timeline`
+(operators; *Serial + CAN timeline* on the CAN page and in the Recording tab) puts CAN buses
+and serial consoles on one time line.
+
+**Files.** Every recording of a bus is a file in `traces/can/` in the data directory,
+`<bus id>-<name>-<UTC time>[-n].<ext>[.gz]`: candump (`.log`), Vector ASC, CSV, PEAK TRC,
+pcapng, and Vector BLF when python-can is installed; any of them gzip-compressed except
+BLF. The tab shows each with its format, size, last write and *being written*; anybody may
+download one (as it is at that moment, also one being written; recorded in the audit log),
+operators delete them (not one being written: stop its recording first). They go with the
+bus when it is deleted, and the mappings' trace clean-up leaves them alone. **Retention**, for
+all recordings of a bus together, hourly (and at each new file of the continuous trace):
+files older than `record.keep_days` go (0: Settings' trace age), then the oldest while they
+take more than `record.keep_mb` (1024 MB by default; 0: no limit). Below the free-space floor
+of the traces a recording pauses, and goes on in a new file once there is room.
+
+**Loss is never silent.** A recording reads the bus through a session of its own; frames it
+could not take in time are read from the ring buffer afterwards, and what the ring no
+longer had is counted (the capture's *lost*) and written into the file as a comment where
+the format has comments (candump `#`, ASC `//`, TRC `;`, pcapng; not CSV or BLF).
+
+**Flight recorder.** What the server keeps of the bus — the newest `record.ring_frames`
+frames, the form's *Recent frames kept* (100 000) — as a log file: all of it, the last
+seconds, or a range of sequence numbers; only some identifiers (`100-1FF, 7DF,
+18DA0000x-18DAFFFFx`) or all but them; error frames, received and sent frames on or off;
+gzip; *for python-can* (candump without raw DLC and comments, python-can's CSV columns,
+for python-can 4.6's readers). *Download* is for everybody; *Keep as a file on the
+server* (operators) makes it one of the bus's recordings.
+
+**Captures** (operators) run on the server as the person who arms them, also when the page
+is closed. What starts one: nothing (at once), a frame (an identifier, with a mask, and the
+data it begins with, with a mask), an error frame (of some classes, or any), a change of the
+bus state (to error warning, error passive, bus-off, error active again, or any), a
+signal's value (with a database: above, at least, below, at most, equals, is not, inside,
+outside, changes by more than), a text on a serial console (a mapping: plain text or a
+regular expression, in what the device sends, what is sent to it, or both), or *Trigger
+now* (`POST .../captures/{job}/fire`). It then writes the seconds before the trigger, taken
+from the ring as far back as it reaches (the file says when it had less), and the seconds
+after it; or, with something that ends it (the same kinds), up to that and the seconds after
+that; with neither, until *Stop*. Limits: at most a day (`max_s`) and 1024 MB (`max_mb`) by
+default, how long to wait for the trigger (`arm_timeout_s`), a new file after some MB or
+minutes, an identifier filter. A capture is armed once; arm another one for the next event.
+Captures, exports kept on the server and replays are jobs of the bus: at most 4 run on a bus
+at a time together with the Tools tab's; finished ones are listed for an hour. Only the
+person who started one, or an admin, triggers or stops it.
+
+**Continuous trace** (admins; the Recording tab, or `PATCH /api/v1/can/buses/{id}` with
+`{"record": {"trace": true, ...}}`): every frame of the bus while it runs, a new file after
+`rotate_mb` (64) or `rotate_minutes` (60; 0: by size only), in `format` (candump) with
+`gzip`, kept as above. Off by default; switching it or changing its settings does not
+restart the bus (only *Recent frames kept* does).
+
+**Replay** (operators): a recording of the bus, or a log file from your computer
+(candump, ASC, CSV, TRC, pcapng, pcap, BLF, also `.gz`; up to 256 MB, streamed to the server
+and deleted when the replay ends), sent at the file's times as the person who starts it,
+through the bus's transmit policy and locks: refused when the bus can't send (not running,
+listen only, transmission off, somebody else's transmit lock), ended when that changes;
+a frame refused on its own (an identifier the bus may not send, the rate limit) is counted
+and skipped; error frames of the file are never sent. Speed 0.01 to 1000, loops (0: until
+stopped), from and to (seconds of the file), only some identifiers or all but them, *Send
+under another ID* (`123=456, 18DAF110x=7E0`), only the frames the file has as received or
+as sent, one bus of a file with several, a fixed gap instead of the file's times, a gap
+between loops; step mode (a frame on *Next frame*), pause, resume, stop. Frames go at
+absolute times (delays never add up); the card shows how many went, how many were late and
+how long after their time they were on the bus.
+
+**Serial + CAN timeline** (operators: it shows what is sent to a serial device too, which a
+viewer's console does not): CAN buses and serial mappings in one list in time order, each
+row with its source; a CAN row shows its message and first signals when the bus has a
+database, a serial row the text. *Cross triggers*: a text on a serial console (`HardFault`,
+`ASSERT`; plain or a regular expression) marks the CAN side and can start a capture of a bus
+(or of every bus of the timeline) whose trigger time is the moment of the text, so it has
+the frames before it; a CAN frame, error frame or bus state marks the serial side and,
+optionally, writes a note into the mappings' trace files while they are traced. A trigger
+fires at most once per second by default. A timeline keeps its newest 100 000 items or
+16 MB (the oldest go, counted), runs at most a day, and stays readable after it is stopped
+until it is removed (the server keeps the last ended ones); *Save as* exports what it keeps
+(or a time window, one source) as text, CSV or JSON.
+
+**From a PC:** `ser2netweb-can dump` writes a candump log, `ser2netweb-can pcap -o FILE` a
+pcapng file, and `GET /api/v1/can/buses/{id}/pcap` is a live pcapng stream for any token
+(`curl -sN -H "Authorization: Bearer $TOKEN" URL | wireshark -k -i -`).
+
+**REST** (`can-record` in `features`): `GET /can/buses/{id}/recordings` (the files, the
+continuous trace's state, the settings), `GET`/`DELETE .../recordings/{name}`, `DELETE
+.../recordings` (all but those being written), `GET .../ring?format=&gzip=&last_s=&after_seq=
+&until_seq=&ids=&exclude=&errors=&rx=&tx=&python_can=` (a download; `X-Frames` says how
+many), `POST .../recordings` (keep the ring as a file; operator tokens); `GET`/`POST
+.../captures`, `GET .../captures/{job}`, `POST .../captures/{job}/fire`, `.../stop`;
+`GET`/`POST .../replays` (JSON `{"file": a recording, "speed": 2, ...}`, or the log file
+itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GET
+.../replays/{job}`, `POST .../replays/{job}/pause`, `resume`, `step` (`{"count": n}`),
+`step-mode` (`{"on": true}`), `stop`; `GET`/`POST /can/timelines`, `GET`/`DELETE
+/can/timelines/{id}`, `POST .../stop`, `GET .../items?after=SEQ`, `GET
+.../export?format=text|csv|json` (operator tokens only, also for reading).
 
 ## REST API, stream protocol, metrics
 
 - **REST:** `/api/v1/can/...` with a bearer token; the whole list with the bodies and
   answers is in `GET /api/v1/openapi.json` (no token needed), and an overview in the
-  README's *REST API*. `GET /api/v1/info` lists the features `can` and `can-lend`. Frames
+  README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend` and
+  `can-record`. Frames
   in JSON: `{"id": "123" | "18DAF110x", "data": "0102", "fd": false, "brs": false, "rtr":
   false, "len": n, ...}` (a 29-bit identifier ends in `x`).
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
@@ -743,8 +844,12 @@ be described here when they are. Until then: the Trace tab's *Save* and *Downloa
   `ser2net_can_tec`, `ser2net_can_rec`, `ser2net_can_sessions`; labels `bus` and `id`. The
   counters start again when a bus starts. `/api/v1/health`, the systemd status line and the
   LAN cluster's fleet view count the running buses.
-- **Files:** `can/<bus id>/` (its databases), `logs/can/<bus id>.log`, `traces/can/` in the
-  data directory; backups and the mappings export carry the buses (`can_buses`). A 3.1
+- **Live pcapng over HTTP:** `GET /api/v1/can/buses/{id}/pcap` (any token; the page's
+  session too) streams the bus's frames from then on as pcapng until the bus stops or the
+  client goes, with the native stream's limits; `POST .../identify` (operators) blinks the
+  adapter's LED.
+- **Files:** `can/<bus id>/` (its databases; `replay/`: log files uploaded for a running
+  replay), `logs/can/<bus id>.log`, `traces/can/` (its recordings) in the data directory; backups and the mappings export carry the buses (`can_buses`). A 3.1
   release drops `can_buses` from `config.json` at its first save (the newest backup keeps
   them).
 
