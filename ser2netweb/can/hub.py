@@ -514,7 +514,7 @@ class CanHub:
             if self._job_session is s:
                 self._job_session = None
         self.sched.close_session(s.id)
-        self._flush_tx_audit(only=s.id)
+        self._flush_tx_audit(only=s)
         if reason and s.sink is not None:
             self._call_event(s, "closed", {"reason": reason})
 
@@ -1321,14 +1321,17 @@ class CanHub:
             self.log.exception("CAN bus %s: writing the audit record failed",
                                self.bus.label())
 
-    def _flush_tx_audit(self, only: Optional[int] = None) -> None:
-        """One record per session and second: "N frames, ids ...". """
+    def _flush_tx_audit(self, only: Optional[Session] = None) -> None:
+        """One record per session and second: "N frames, ids ...". `only`: the record of
+        a session that ends (it is no longer listed)."""
         with self._lock:
             if only is not None:
-                pending = {only: self._tx_audit.pop(only)} if only in self._tx_audit else {}
+                pending = ({only.id: self._tx_audit.pop(only.id)}
+                           if only.id in self._tx_audit else {})
+                who: dict[int, Optional[Session]] = {only.id: only}
             else:
                 pending, self._tx_audit = self._tx_audit, {}
-            who = {sid: self._sessions.get(sid) for sid in pending}
+                who = {sid: self._sessions.get(sid) for sid in pending}
         for sid, (count, ids) in pending.items():
             s = who.get(sid)
             user = s.user if s is not None else ""
