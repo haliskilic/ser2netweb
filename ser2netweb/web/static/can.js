@@ -72,7 +72,7 @@ var CAN = (function () {
     if (b && path.indexOf(b + "/") === 0) path = path.slice(b.length) || "/";
     var here = path + location.search;
     feedback.show("session", "error", tr("session_ended", "Your session has ended: this page is not up to date, and changes can’t be saved until you sign in again."),
-                  {href: b + "/login" + (here !== "/" ? "?next=" + encodeURIComponent(here) : ""), text: tr("sign_in", "Sign in")});
+                  {href: base() + "/login" + (here !== "/" ? "?next=" + encodeURIComponent(here) : ""), text: tr("sign_in", "Sign in")});
   }
   // why a call failed, in the page's language: the server's text (the UI calls answer in
   // it: a JSON detail, or a role refusal's plain text), else the status
