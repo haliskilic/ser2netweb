@@ -144,21 +144,15 @@ class RestClient:
         return [b for b in data or [] if isinstance(b, dict)]
 
     def bus(self, bus: str) -> dict[str, Any]:
-        """The bus of this id or name (the name as written first, then ignoring case)."""
-        try:
-            found = self.get(bus_path(bus))
-            if isinstance(found, dict):
-                if isinstance(found.get("bus"), dict):
-                    found = found["bus"]
-                if found.get("id"):
-                    return found
-        except ApiError as e:
-            if e.status not in (400, 404):  # (a name is no valid id: 400 or 404)
-                raise
+        """The bus of this id or name: an id first, then the name as written, then the name
+        ignoring case. One GET /buses: asking for a name as an id would cost a 404 in the
+        server's log for every command."""
         all_buses = self.buses()
+        hits = [b for b in all_buses if str(b.get("id", "")) == bus]
+        if len(hits) == 1:
+            return hits[0]
         for same in (lambda n: n == bus, lambda n: n.casefold() == bus.casefold()):
-            hits = [b for b in all_buses if same(str(b.get("name", "")))
-                    or same(str(b.get("id", "")))]
+            hits = [b for b in all_buses if same(str(b.get("name", "")))]
             if len(hits) == 1:
                 return hits[0]
             if len(hits) > 1:
