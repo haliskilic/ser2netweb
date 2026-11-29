@@ -83,7 +83,7 @@ CTRLMODE_NAMES = {CAN_CTRLMODE_LOOPBACK: "loopback", CAN_CTRLMODE_LISTENONLY: "l
 CAN_STATES = ("error-active", "error-warning", "error-passive", "bus-off", "stopped",
               "stopped")   # (the last: sleeping)
 OPERSTATES = ("unknown", "notpresent", "down", "lowerlayerdown", "testing", "dormant", "up")
-SIOCETHTOOL, ETHTOOL_GET_TS_INFO = 0x8946, 0x41
+SIOCETHTOOL, ETHTOOL_GDRVINFO, ETHTOOL_GET_TS_INFO = 0x8946, 0x03, 0x41
 
 RCVBUF_WANTED = 8 << 20     # bytes; the kernel grants net.core.rmem_max (212992 up to 6.17)
 RECV_BATCH = 256
@@ -563,6 +563,24 @@ def _hw_timestamps(sock: socket.socket, name: str) -> Optional[bool]:
     return bool(so_timestamping & SOF_TIMESTAMPING_RAW_HARDWARE)
 
 
+def _firmware(sock: socket.socket, name: str) -> str:
+    """The adapter's firmware version as its driver reports it (ETHTOOL_GDRVINFO, as
+    `ethtool -i` shows it; no privilege needed); "" when it can't be asked."""
+    if sys.platform == "win32":
+        return ""
+    import array
+    import fcntl
+    buf = array.array("B", struct.pack("=I", ETHTOOL_GDRVINFO) + bytes(192))   # ethtool_drvinfo
+    address = buf.buffer_info()[0]
+    ifreq = struct.pack("@16sP", name.encode()[:15], address).ljust(40, b"\0")
+    try:
+        fcntl.ioctl(sock.fileno(), SIOCETHTOOL, ifreq)
+    except OSError:
+        return ""
+    fw = bytes(buf[68:100]).split(b"\0", 1)[0]    # after cmd, driver[32], version[32]
+    return fw.decode("ascii", "replace").strip()
+
+
 def settings_from(can: dict[str, Any]) -> Optional[BusSettings]:
     """The BusSettings a CAN interface runs (from parse_link's `can`), None for a link
     without bit timing (vcan)."""
@@ -660,6 +678,7 @@ class SocketCanBackend:
         self._nl_lock = threading.Lock()
         self._sysinfo: dict[str, Any] = {}
         self._hw_stamps: Optional[bool] = None
+        self._firmware = ""
         self._seen_hw = False
 
     # ------------------------------------------------------------------ CanBackend
@@ -703,6 +722,7 @@ class SocketCanBackend:
         self._pending_error = None
         self._sysinfo = _sys_info(name)
         self._hw_stamps = _hw_timestamps(sock, name)
+        self._firmware = _firmware(sock, name)
         self._seen_hw = False
 
     def close(self) -> None:
@@ -796,6 +816,8 @@ class SocketCanBackend:
                                f"{e.strerror or e}.") from None
         info = link_info_from(link, self._sysinfo, self._hw_stamps or self._seen_hw)
         info.detail["rcvbuf"] = self.rcvbuf
+        if self._firmware:
+            info.detail["firmware"] = self._firmware
         return info
 
     def apply(self, settings: BusSettings) -> None:

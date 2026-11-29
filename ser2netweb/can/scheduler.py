@@ -201,6 +201,7 @@ class TxScheduler:
         self._backend: Optional[CanBackend] = None
         self._confirms = True
         self._paused: set[str] = set()
+        self._flush_dropped = 0      # in-flight frames a flush's down and up dropped
         self._stuck_since = 0.0           # time.time() it got stuck, 0: not stuck
         self._stuck_frame: Optional[dict[str, Any]] = None
         self._tick = 0
@@ -390,12 +391,13 @@ class TxScheduler:
                         out.append(p.outcome("flushed"))
                 if self._stuck_since:
                     self._stuck_since, self._stuck_frame, changed = 0.0, None, True
-            self.flushed += len(out)
+            dropped, self._flush_dropped = self._flush_dropped, 0
+            self.flushed += len(out) + dropped
             self._cv.notify_all()
         self._emit(out)
         if changed:
             self._host.tx_state_changed()
-        return len(out)
+        return len(out) + dropped
 
     # ------------------------------------------------------------------ periodic jobs
     def add_job(self, session: Session, req: TxRequest, period_ns: int, count: int = 0, *,
@@ -513,9 +515,15 @@ class TxScheduler:
     def _fail_in_flight_locked(self, error: str) -> list[TxOutcome]:
         out = []
         now = _now_ns()
+        flushing = "flush" in self._paused
         while self._in_flight:
             p = self._in_flight.popleft()
             self._done(p, now)
+            if flushing:   # (the adapter went down and up for a flush: dropped by it)
+                self._flush_dropped += 1
+                if p.job is None:
+                    out.append(p.outcome("flushed"))
+                continue
             self.failed += 1
             if p.job is not None:
                 p.job.failed += 1

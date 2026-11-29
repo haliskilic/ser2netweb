@@ -398,6 +398,10 @@ class CanHub:
         self._audit = audit
         self._factory = backend_factory or (lambda b: make_backend(b, self._backend_log))
         self._lock = threading.RLock()          # sessions, locks, state, link
+        # held while ser2netweb itself takes the interface down and up (settings, flush):
+        # the reader, seeing the interface go down, opens it again and must not set it up
+        # a second time in the middle (kvaser_usb: every such start is a down and up)
+        self._reconfig = threading.Lock()
         self._deliver_lock = threading.Lock()   # seq, ring, statistics, fan-out
         self._sessions: dict[int, Session] = {}
         self._subscribers: tuple[Session, ...] = ()
@@ -610,12 +614,13 @@ class CanHub:
         error = ""
         self.sched.pause("flush")   # nothing goes in between the adapter's flush and ours
         try:
-            if backend is not None:
-                try:
-                    backend.flush_tx()
-                except (BackendError, OSError) as e:
-                    error = str(e) or type(e).__name__
-            count = self.sched.flush(in_flight=not error)
+            with self._reconfig:
+                if backend is not None:
+                    try:
+                        backend.flush_tx()
+                    except (BackendError, OSError) as e:
+                        error = str(e) or type(e).__name__
+                count = self.sched.flush(in_flight=not error)
         finally:
             self.sched.resume("flush")
         self._audit_record(s.user, "can_flush", f"{count} frame(s) dropped"
@@ -803,7 +808,8 @@ class CanHub:
             self._wanted = dataclasses.replace(settings)
         self.sched.pause("settings")
         try:
-            warning = self._apply(backend, self._wanted)
+            with self._reconfig:
+                warning = self._apply(backend, self._wanted)
             self.sched.fail_in_flight("settings")
             link = self._safe_link(backend)
             if link is not None:
@@ -976,11 +982,12 @@ class CanHub:
 
     def _attach_backend(self, backend: CanBackend) -> bool:
         """Starts using an opened backend; False when the hub is stopping."""
-        link = self._safe_link(backend)
-        warning = ""
-        if self.bus.bus.manage and link is not None and self._needs_apply(link):
-            warning = self._apply(backend, self._wanted)
-            link = self._safe_link(backend) or link
+        with self._reconfig:   # (our own change of the settings is over first)
+            link = self._safe_link(backend)
+            warning = ""
+            if self.bus.bus.manage and link is not None and self._needs_apply(link):
+                warning = self._apply(backend, self._wanted)
+                link = self._safe_link(backend) or link
         with self._lock:
             if self._stop.is_set():
                 return False

@@ -192,6 +192,36 @@ def test_stuck_and_flush():
           "adapter's queue and the hub's (`flushed`), operator+ and the lock respected  OK")
 
 
+def test_flush_by_down_and_up():
+    """A flush that takes the interface down and up (kvaser_usb on Linux): the reader sees
+    it go and fails what is in flight before the scheduler's flush runs. Those frames were
+    dropped by the flush: `flushed`, counted in its result, not `failed`."""
+    name = "tx-flush-downup"
+    box = {}
+
+    class DownUp(SimBackend):
+        def flush_tx(self):
+            super().flush_tx()
+            hub = box["hub"]
+            hub.sched.detach("adapter-missing")   # what the reader does on ENETDOWN
+            hub.sched.attach(self)
+
+    hub = _hub(name, tx={"stuck_ms": 100}, factory=lambda bus: DownUp(bus))
+    box["hub"] = hub
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x20 + i, ref=i + 1) for i in range(2)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    result = hub.flush(s)
+    assert result == {"ok": True, "flushed": 2, "error": ""}, result
+    assert _wait(lambda: len(_results(sink)) == 2, 2), _results(sink)
+    assert sorted(_results(sink)) == [(1, "flushed", ""), (2, "flushed", "")], _results(sink)
+    snap = hub.snapshot()["tx"]
+    assert snap["failed"] == 0 and snap["flushed"] == 2 and not snap["stuck"], snap
+    hub.stop()
+    SimBus.discard(name)
+    print("flush by down and up: the frames the reader fails meanwhile count as flushed  OK")
+
+
 def test_expiry_and_gap():
     name = "tx-expiry"
     hub = _hub(name, tx={"window": 1})
@@ -547,6 +577,7 @@ def main():
     test_equal_identifiers_take_turns()
     test_window()
     test_stuck_and_flush()
+    test_flush_by_down_and_up()
     test_expiry_and_gap()
     test_periodic_without_drift()
     test_periodic_held_above_max_load()
