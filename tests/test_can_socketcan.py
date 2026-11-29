@@ -439,7 +439,56 @@ def vcan_burst_through_hub():
           f"(rcvbuf {rcvbuf} bytes)  OK")
 
 
+def test_own_down_and_up():
+    """The ENETDOWN of our own down and up (apply, flush_tx: kvaser_usb on Linux takes the
+    interface down for either) is taken once and is no lost interface; any other is."""
+    import errno as _errno
+
+    class Sock:
+        def __init__(self):
+            self.errors = []
+
+        def recvmsg(self, *_a):
+            if self.errors:
+                raise self.errors.pop(0)
+            raise BlockingIOError()
+
+    class Poll:
+        def poll(self, _ms):
+            return [(0, 1)]
+
+    bus = CanBusConfig.from_dict({"name": "own", "adapter": {"backend": "socketcan",
+                                                             "channel": "can9"}})
+    b = sc.SocketCanBackend(bus)
+    b._sock, b._poll, b.iface = Sock(), Poll(), "can9"
+    down = OSError(_errno.ENETDOWN, "Network is down")
+    b._sock.errors = [down]
+    try:
+        b.recv(0.01)
+        raise AssertionError("a down that is not ours is a lost interface")
+    except AdapterMissing:
+        pass
+    b._cycling(lambda: None)                 # our own down and up
+    b._sock.errors = [down, down]
+    assert b.recv(0.01) == [], "ours: taken once"
+    try:
+        b.recv(0.01)
+        raise AssertionError("only once")
+    except AdapterMissing:
+        pass
+    b._cycling(lambda: None)
+    b._own_cycle_until = 0.0                 # too late: not ours any more
+    b._sock.errors = [down]
+    try:
+        b.recv(0.01)
+        raise AssertionError("an old cycle")
+    except AdapterMissing:
+        pass
+    print("own down and up: its ENETDOWN is taken once, any other one is a lost interface  OK")
+
+
 def main():
+    test_own_down_and_up()
     logging.basicConfig(level=logging.WARNING)
     test_frames_pack_and_unpack()
     test_ancillary_data()

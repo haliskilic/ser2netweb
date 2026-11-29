@@ -87,6 +87,8 @@ SIOCETHTOOL, ETHTOOL_GDRVINFO, ETHTOOL_GET_TS_INFO = 0x8946, 0x03, 0x41
 
 RCVBUF_WANTED = 8 << 20     # bytes; the kernel grants net.core.rmem_max (212992 up to 6.17)
 RECV_BATCH = 256
+HELPER_WAIT_S = 5.0    # the longest a down and up through the helper takes (its TIMEOUT)
+OWN_CYCLE_S = 2.0      # an ENETDOWN this soon after our own down and up is ours
 IDENTIFY_DRIVERS = ("kvaser_usb",)   # ethtool --identify (LED blink), Linux 6.17
 ANC_SPACE = 512
 
@@ -680,6 +682,10 @@ class SocketCanBackend:
         self._hw_stamps: Optional[bool] = None
         self._firmware = ""
         self._seen_hw = False
+        # until when (monotonic) an ENETDOWN is our own down and up (apply, flush_tx): the
+        # socket reports it once; it is no reason to open the adapter again
+        self._own_cycle_until = 0.0
+        self._own_cycle_pending = False
 
     # ------------------------------------------------------------------ CanBackend
     def open(self) -> None:
@@ -745,10 +751,13 @@ class SocketCanBackend:
             raise AdapterMissing("The CAN interface is closed.")
         if self._pending_error is not None:
             e, self._pending_error = self._pending_error, None
-            raise self._error(e)
+            if not self._own_cycle(e):
+                raise self._error(e)
         try:
             ready = self._poll.poll(max(0, int(timeout * 1000)))
         except OSError as e:
+            if self._own_cycle(e):
+                return []
             raise self._error(e) from None
         if not ready:
             return []
@@ -762,6 +771,8 @@ class SocketCanBackend:
                 if out:
                     self._pending_error = e
                     break
+                if self._own_cycle(e):
+                    return []
                 raise self._error(e) from None
             if len(buf) < CAN_MTU:
                 continue
@@ -834,8 +845,8 @@ class SocketCanBackend:
             finally:
                 self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
 
-        self._privileged("Changing the settings of", own,
-                         lambda h: h.configure(self.iface, settings))
+        self._cycling(lambda: self._privileged("Changing the settings of", own,
+                                               lambda h: h.configure(self.iface, settings)))
 
     def flush_tx(self) -> None:
         link = self._link_data()
@@ -846,7 +857,8 @@ class SocketCanBackend:
             self._netlink(lambda nl: nl.set(newlink_updown(self.index, False)))
             self._netlink(lambda nl: nl.set(newlink_updown(self.index, True)))
 
-        self._privileged("Flushing the transmit queue of", own, lambda h: h.flush(self.iface))
+        self._cycling(lambda: self._privileged("Flushing the transmit queue of", own,
+                                               lambda h: h.flush(self.iface)))
 
     def restart(self) -> None:
         link = self._link_data()
@@ -884,6 +896,25 @@ class SocketCanBackend:
         helper.identify(self.iface, seconds)
 
     # ------------------------------------------------------------------ inside
+    def _cycling(self, call: Callable[[], None]) -> None:
+        """Runs a down and up of our own (directly or through the helper): the reader's
+        ENETDOWN meanwhile, or within OWN_CYCLE_S after it, is not taken for a lost
+        interface."""
+        self._own_cycle_until = time.monotonic() + HELPER_WAIT_S + OWN_CYCLE_S
+        self._own_cycle_pending = True
+        try:
+            call()
+        finally:
+            self._own_cycle_until = time.monotonic() + OWN_CYCLE_S
+
+    def _own_cycle(self, e: OSError) -> bool:
+        """Whether `e` is the ENETDOWN of our own down and up (taken once)."""
+        if e.errno != errno.ENETDOWN or not self._own_cycle_pending or \
+                time.monotonic() >= self._own_cycle_until:
+            return False
+        self._own_cycle_pending = False
+        return True
+
     def _error(self, e: OSError) -> BackendError:
         if e.errno == errno.ENETDOWN:
             return AdapterMissing(f"The network interface {self.iface} went down.")
