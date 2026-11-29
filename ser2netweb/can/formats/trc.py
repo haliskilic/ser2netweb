@@ -109,6 +109,11 @@ class TrcEncoder(Encoder):
                   ";---+-- ------+------ +- +- --+----- +- +- +--- +- -- -- -- -- -- -- --"]
         return ("\r\n".join(lines) + "\r\n").encode()
 
+    notes = True
+
+    def _note(self, text: str) -> bytes:
+        return f";   {text}\r\n".encode()
+
     def _frame(self, frame: Frame, bus: str) -> bytes:
         n = self.count + 1
         ch = self.channels.number(bus or "1")

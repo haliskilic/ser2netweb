@@ -217,7 +217,24 @@ class Encoder:
         self._tailed = True
         return self.head() + self._tail()
 
+    def note(self, text: str) -> bytes:
+        """A comment with `text` (on one line), in turn with the frames, in a format that
+        has comments (``notes``: candump "#", ASC "//", TRC ";"; pcapng puts it on the next
+        packet), else b"". Readers of this package skip them; a recorder says with one
+        how many frames are missing."""
+        if not self.notes or self._tailed:
+            return b""
+        line = " ".join(str(text).split())
+        if not line:
+            return b""
+        return self.head() + self._note(line)
+
     # for the formats
+    notes: ClassVar[bool] = False   # the format has comment lines (note())
+
+    def _note(self, text: str) -> bytes:
+        return b""
+
     def _start_for(self, ts: int) -> int:
         return ts
 
@@ -253,6 +270,11 @@ class Writer:
 
     def flush(self) -> None:
         pass
+
+    def note(self, text: str) -> bool:
+        """Put a comment into the file, in turn with the frames (Encoder.note); False when
+        the format has none."""
+        return False
 
     def close(self) -> None:
         raise NotImplementedError
@@ -296,6 +318,12 @@ class EncodedWriter(Writer):
 
     def flush(self) -> None:
         self._file.flush()
+
+    def note(self, text: str) -> bool:
+        if self.closed or not self.encoder.notes:
+            return False
+        self._put(self.encoder.note(text))
+        return True
 
     def close(self) -> None:
         if self.closed:

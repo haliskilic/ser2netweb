@@ -75,11 +75,20 @@ class PcapngEncoder(Encoder):
         self.descriptions = dict(descriptions or {})
         self.interfaces: dict[str, int] = {}
         self._dropped = 0
+        self._comments: list[str] = []
 
     def note_dropped(self, count: int) -> None:
         """Frames lost before the next one (it carries the count as epb_dropcount, which
         Wireshark shows)."""
         self._dropped += max(0, count)
+
+    notes = True
+
+    def _note(self, text: str) -> bytes:
+        # (an opt_comment of the next packet, which Wireshark shows with it)
+        if len(self._comments) < 16:
+            self._comments.append(text)
+        return b""
 
     def _interface(self, bus: str) -> bytes:
         self.interfaces[bus] = len(self.interfaces)
@@ -110,6 +119,9 @@ class PcapngEncoder(Encoder):
         if self._dropped:
             opts += _option(EPB_DROPCOUNT, struct.pack("<Q", self._dropped))
             self._dropped = 0
+        for text in self._comments:
+            opts += _option(OPT_COMMENT, text.encode("utf-8", "replace")[:1024])
+        self._comments.clear()
         body = struct.pack("<IIIII", self.interfaces[bus], ts >> 32, ts & 0xFFFFFFFF, len(data),
                            len(data)) + data + b"\x00" * (-len(data) % 4) + opts + _option(OPT_END, b"")
         return out + _block(EPB, body)
