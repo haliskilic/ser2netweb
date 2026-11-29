@@ -1234,6 +1234,10 @@ class AppState:
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"trace maintenance failed: {e}")
             try:
+                await self.can.run_trace_maintenance()
+            except Exception as e:  # never let maintenance crash the loop
+                self.log(f"CAN trace maintenance failed: {e}")
+            try:
                 await self.expire_external_accounts()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing unused LDAP/OIDC accounts failed: {e}")

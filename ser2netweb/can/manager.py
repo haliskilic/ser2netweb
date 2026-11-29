@@ -60,6 +60,8 @@ HEALTH_TTL_S = 300.0
 # the parts of a bus's settings that its hub can't take while it runs: a change to one of
 # them starts the hub afresh; a change to the others is applied live (CanHub.update)
 RESTART_KEYS = ("adapter", "bus", "record")
+# (of `record` only the ring's size: the continuous trace follows the rest live, BusExtras)
+RECORD_RESTART_KEYS = ("ring_frames",)
 # the simulated bus every computer offers (sim.py): to try ser2netweb out without an adapter
 SIM_ADAPTER: dict[str, Any] = {
     "backend": "sim", "channel": "sim0", "name": "Simulated CAN bus",
@@ -108,7 +110,21 @@ class _ToAllLog(logging.Handler):
 
 
 def _restart_needed(was: dict, now: dict) -> bool:
-    return any(was.get(key) != now.get(key) for key in RESTART_KEYS)
+    for key in RESTART_KEYS:
+        a, b = was.get(key), now.get(key)
+        if key == "record" and isinstance(a, dict) and isinstance(b, dict):
+            if any(a.get(k) != b.get(k) for k in RECORD_RESTART_KEYS):
+                return True
+        elif a != b:
+            return True
+    return False
+
+
+def _running_loop() -> Optional[asyncio.AbstractEventLoop]:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
 
 
 def _default_hub_factory() -> HubFactory:
@@ -178,6 +194,8 @@ class CanManager:
         self._services: dict[str, Any] = {}  # bus id -> its services.ServiceSet
         self._extras: dict[str, Any] = {}    # bus id -> its extras.BusExtras (running hubs)
         self._jobs: Any = None               # jobs.JobRegistry, made with the first job
+        self._records: Any = None            # record.RecordManager, made when first asked for
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._health: dict[str, tuple[float, dict]] = {}   # language -> (time, report)
         self._health_task: Optional[asyncio.Task] = None
         self._observe_task: Optional[asyncio.Task] = None
@@ -341,6 +359,7 @@ class CanManager:
 
     async def start_all(self) -> None:
         """At start-up: a hub for every enabled bus."""
+        self._loop = asyncio.get_running_loop()
         async with self._lock:
             self._closed = False
             if self.state.config.can_buses:
@@ -358,6 +377,7 @@ class CanManager:
         one whose adapter, bus or record settings changed; another change is applied live
         (CanHub.update; one it can't take starts the hub afresh too); a hub starts for an
         enabled bus that has none. Nothing after stop_all() until start_all()."""
+        self._loop = asyncio.get_running_loop()
         async with self._lock:
             if self._closed:
                 return CanApplied()
@@ -507,7 +527,7 @@ class CanManager:
         from .extras import BusExtras
         notifier = getattr(self.state, "notifier", None)
         extras = BusExtras(hub, bus, log=self.bus_logger(bus),
-                           emit=getattr(notifier, "emit", None))
+                           emit=getattr(notifier, "emit", None), traces_dir=self.traces_dir)
         try:
             await extras.start()
         except Exception as e:  # (the bus runs without them)
@@ -610,6 +630,10 @@ class CanManager:
                                            max(0.1, (deadline - time.monotonic()) / 2))
             with suppress(Exception):
                 await asyncio.wait_for(self.lend.stop(), max(0.1, deadline - time.monotonic()))
+            if self._records is not None:  # (its timelines: the jobs end with their buses)
+                with suppress(Exception):
+                    await asyncio.to_thread(self._records.stop_all,
+                                            min(0.5, max(0.1, deadline - time.monotonic()) / 4))
             hubs = list(self._hubs.items())
             self._hubs.clear()
             if hubs:
@@ -707,6 +731,24 @@ class CanManager:
             from .jobs import JobRegistry
             self._jobs = JobRegistry()
         return self._jobs
+
+    @property
+    def records(self) -> Any:
+        """The recordings of the buses (record.RecordManager: captures, exports, replays,
+        timelines, the files in traces/can; made when first asked for)."""
+        if self._records is None:
+            from .record import RecordManager  # (imported only when recordings are used)
+            self._records = RecordManager(self)
+        if self._records.loop is None:
+            self._records.loop = self._loop or _running_loop()
+        return self._records
+
+    async def run_trace_maintenance(self) -> int:
+        """The hourly retention of the CAN trace files (RecordManager.maintenance; it
+        looks for traces/can first and makes no folder). Returns how many files went."""
+        if not self.state.config.can_buses:
+            return 0
+        return await asyncio.to_thread(self.records.maintenance)
 
     def job_audit(self, bus_id: str) -> Callable[[str, str, str, str], None]:
         """The audit callback of a job of a bus (its records name the bus)."""
