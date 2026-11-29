@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.1.1**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.2.0**. CI is green across Linux + Windows × Python 3.10–3.14.
 
 ## Shipped
 
@@ -253,32 +253,33 @@
 - `ser2netweb.web` fully type-annotated and checked by mypy in CI.
 - The Chocolatey package's title and icon.
 
+### v3.2.0 — CAN buses (epic [#141](https://github.com/haliskilic/ser2netweb/issues/141), issues [#142](https://github.com/haliskilic/ser2netweb/issues/142)–[#153](https://github.com/haliskilic/ser2netweb/issues/153), PR [#154](https://github.com/haliskilic/ser2netweb/pull/154))
+- **CAN buses (#142):** USB-CAN adapters shared over the network as a second kind of object
+  next to the mappings: SocketCAN on Linux (standard library only; Kvaser Leaf v3 from Linux
+  6.9) and python-can (Kvaser CANlib on Windows, #150); classic CAN and CAN FD, error frames,
+  error state and counters, bus load; a transmit scheduler with per-client queues, a small
+  in-flight window, maximum frame age and stuck detection; a simulated bus. Off by default;
+  checked on a Kvaser Leaf v3 with Linux 7.0's `kvaser_usb` and with CANlib 5.53 on Windows.
+- **REST API, live stream and pages (#143):** `/api/v1/can`, the WebSocket stream protocol,
+  the CAN pages (trace, identifiers, transmit, settings, clients); personal access tokens,
+  transmit and settings locks, audit records (#145).
+- **Network services (#144):** socketcand, SLCAN over TCP, cannelloni, a live pcapng stream.
+- **Recording (#146):** captures with triggers, the flight recorder's export, a continuous
+  trace, replay, and a serial + CAN timeline with cross triggers.
+- **Decoding (#147):** DBC (and ARXML, KCD, SYM with cantools) signals, ISO-TP / UDS, J1939
+  and CANopen, rest-bus simulation, alerts, MQTT and Sparkplug B; **diagnosis and driver test
+  tools (#148):** the diagnosis assistant, the health report, the bit-timing calculator and
+  bit-rate scan, canfdtest-like and other test jobs.
+- **The client package `ser2netweb-can`** (MIT; #149): a command, a python-can interface,
+  vcan and Kvaser virtual channel bridges.
+- **Packaging (#151):** the optional root helper `ser2netweb-helper.service`, `AF_CAN` in the
+  units, the snap's `can-bus`, python-can and cantools in the binaries and the image;
+  **exclusive mode (#152):** lending the USB adapter to one PC over USB/IP (experimental;
+  Linux `usbip` and usbip-win2 clients); **documentation (#153):** [`docs/CAN.md`](docs/CAN.md).
+
 ---
 
 ## Planned
-
-### 3.2.0 — CAN buses (planned; epic [#141](https://github.com/haliskilic/ser2netweb/issues/141), issues [#142](https://github.com/haliskilic/ser2netweb/issues/142)–[#153](https://github.com/haliskilic/ser2netweb/issues/153))
-- **CAN buses** as a second kind of object next to the mappings (#142): USB-CAN adapters on
-  Linux (SocketCAN, standard library only; Kvaser Leaf v3 from Linux 6.9) and through
-  python-can (Kvaser CANlib on Windows, #150); classic CAN and CAN FD, error frames, error
-  state and counters, bus load; a transmit scheduler with per-client queues, a small
-  in-flight window, maximum frame age and stuck detection; a simulated bus for tests and
-  demos. Off by default.
-- **REST API, live stream and pages** (#143): `/api/v1/can`, a WebSocket stream protocol,
-  the CAN pages (trace, identifiers, transmit, settings, clients); personal access tokens,
-  transmit and settings locks, audit records (#145).
-- **Network services** (#144): socketcand, SLCAN over TCP, cannelloni, a live pcapng stream.
-- **Recording and a timeline** (#146).
-- **Decoding** (#147): DBC (and ARXML, KCD, SYM with cantools) signals, rest-bus simulation,
-  alerts, MQTT and Sparkplug B; **diagnosis and driver test tools** (#148): the diagnosis
-  assistant, the health report, the bit-timing calculator and bit-rate scan, canfdtest-like
-  and other test jobs.
-- **The client package** `ser2netweb-can` (MIT; #149): a command, a python-can interface,
-  vcan and Kvaser virtual channel bridges.
-- **Packaging** (#151): the optional root helper `ser2netweb-helper.service`, `AF_CAN` in the
-  units, the snap's `can-bus`, python-can and cantools in the binaries and the image;
-  **exclusive mode** (#152): lending the USB adapter to one PC over USB/IP (experimental);
-  **documentation** (#153): [`docs/CAN.md`](docs/CAN.md).
 
 ### Later
 - Cluster: once fleets have moved to signed peer requests, make legacy (raw-key)
