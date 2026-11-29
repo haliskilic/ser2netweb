@@ -644,6 +644,10 @@ sudo usbip detach -p <port>
    channels anew: the borrowed Leaf takes a number and the ones after it move up, so pick
    Kvaser channels by serial number (virtual ones by `0:N`, see the adapter list).
 3. Give it back: `usbip.exe port`, then `usbip.exe detach -p 1` (the port it showed).
+   usbip-win2 attaches again by itself when the connection breaks: a short cable pull
+   heals within the lease's reattach time (60 s by default). Once the lease is over (given
+   back from the server, timed out), stop those tries with `usbip.exe attach -r lab-pc
+   -b <bus id> --stop`; until then the server refuses them and logs it once a minute.
 
 ### When a lease ends
 

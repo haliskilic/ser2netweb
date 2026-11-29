@@ -307,6 +307,7 @@ class Canlib:
         "canGetChannelData": ([ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t],
                               ctypes.c_int),
         "canEnumHardware": ([], ctypes.c_int),
+        "canEnumHardwareEx": ([ctypes.POINTER(ctypes.c_int)], ctypes.c_int),
         "canOpenChannel": ([ctypes.c_int, ctypes.c_int], ctypes.c_int),
         "canClose": ([ctypes.c_int], ctypes.c_int),
         "canBusOn": ([ctypes.c_int], ctypes.c_int),
@@ -384,6 +385,11 @@ class Canlib:
     def enum_hardware(self) -> bool:
         """Has CANlib look for adapters plugged in (or out) since it started; False when
         this CANlib can't."""
+        n = ctypes.c_int(0)
+        try:   # (CANlib 5.x exports only canEnumHardwareEx; it works with handles open)
+            return self.call("canEnumHardwareEx", ctypes.byref(n)) >= 0
+        except CanlibError:
+            pass
         try:
             return self.call("canEnumHardware") >= 0
         except CanlibError:

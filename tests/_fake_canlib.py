@@ -132,6 +132,7 @@ class FakeCanlib:
     def __init__(self, *, init_access_mode="handle", ulong_bits=8 * ctypes.sizeof(ctypes.c_ulong),
                  rx_capacity=4000, clock_start_us=0):
         self.channels: list[Channel] = []
+        self.pending: list[Channel] = []   # plugged in after the start (plug_later)
         self.handles: dict[int, Handle] = {}
         self.next_handle = 0
         self.init_access_mode = init_access_mode
@@ -154,6 +155,16 @@ class FakeCanlib:
         ch = Channel(n, device="Kvaser Leaf v3", serial=serial,
                      ean=int("7330130014244", 16), caps=LEAF_CAPS, **kw)
         self.channels.append(ch)
+        return ch
+
+    def plug_later(self, at: int, serial: int = 67890, **kw):
+        """A Leaf plugged in (or attached over USB/IP) after the library started: CANlib
+        shows it only after canEnumHardwareEx, at index `at`, the channels from there on
+        moving up one (their open handles stay with their devices)."""
+        kw.setdefault("name", f"Kvaser Leaf v3 (plugged later, serial {serial})")
+        ch = Channel(at, device="Kvaser Leaf v3", serial=serial,
+                     ean=int("7330130014244", 16), caps=LEAF_CAPS, **kw)
+        self.pending.append(ch)
         return ch
 
     def add_virtual(self, **kw):
@@ -334,7 +345,7 @@ class FakeCanlib:
         with self.lock:
             handle = None
             if name not in ("canGetNumberOfChannels", "canGetChannelData", "canOpenChannel",
-                            "canEnumHardware", "canGetErrorText", "canGetVersion",
+                            "canEnumHardwareEx", "canGetErrorText", "canGetVersion",
                             "canInitializeLibrary") and args:
                 handle = value(args[0])
             self.calls.append((name, handle, threading.get_ident()))
@@ -349,7 +360,18 @@ class FakeCanlib:
     def f_canGetVersion(self):
         return 0x0532
 
-    def f_canEnumHardware(self):
+    def f_canEnumHardwareEx(self, count):
+        """(CANlib 5.x has no canEnumHardware: this is the call.)"""
+        for ch in self.pending:
+            at = ch.index
+            self.channels.insert(at, ch)
+            for h in self.handles.values():
+                if h.channel >= at:
+                    h.channel += 1
+            for n, c in enumerate(self.channels):
+                c.index = n
+        self.pending = []
+        put(count, len(self.channels))
         return kv.canOK
 
     def f_canGetErrorText(self, code, buf, size):

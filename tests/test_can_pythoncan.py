@@ -653,6 +653,44 @@ def test_kvaser_status_handle_fallback():
           "bus-off with frames coming in is not believed  OK")
 
 
+def test_kvaser_plugged_later():
+    """A Leaf plugged in (or attached over USB/IP) after the start: CANlib (5.53) shows it
+    only after canEnumHardwareEx (it has no canEnumHardware), and numbers its channels anew;
+    a bus on a channel that moved keeps its device, and its new handles open that device,
+    not what took its old number."""
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf(serial=111)
+        fake.add_virtual()
+        fake.add_virtual()
+        b = kvaser_backend(serial="0:1")          # the second virtual channel: CANlib 2
+        b.open()
+        try:
+            assert b.link_info().detail["canlib_channel"] == 2
+            fake.plug_later(1, serial=222)        # attached later, it comes first
+            found = pc.kvaser_adapters(pc.canlib_of(kvmod))
+            assert [a["serial"] for a in found] == ["111", "222", "", ""], found
+            assert [a["adapter"]["match"]["serial"] for a in found] == ["111", "222", "0:0",
+                                                                        "0:1"], found
+            other = []
+            t = threading.Thread(target=lambda: other.append(b.link_info()))
+            t.start()
+            t.join(10)
+            assert other and other[0].detail["canlib_channel"] == 3, other
+            assert not fake.handles_of(1) and not fake.handles_of(2), \
+                "no handle of ours on the Leaf or on the other virtual channel"
+            assert len(fake.handles_of(3)) >= 2, fake.handles_of(3)
+        finally:
+            b.close()
+        b = kvaser_backend(serial="222")          # and a bus can open the new Leaf
+        b.open()
+        try:
+            assert b.link_info().detail["canlib_channel"] == 1
+        finally:
+            b.close()
+    print("Kvaser adapters plugged in later: found after canEnumHardwareEx, a moved channel "
+          "keeps its device  OK")
+
+
 def test_kvaser_init_access():
     # another program (CanKing) holds init access: 250 kbit/s, normal mode
     with kvaser_fake() as (fake, kvmod):
@@ -1023,6 +1061,7 @@ def main():
         test_kvaser_init_access()
         test_kvaser_tx_paths()
         test_kvaser_open_choices()
+        test_kvaser_plugged_later()
         test_kvaser_clock_wrap()
         test_adapter_list()
         test_quiet_detection()

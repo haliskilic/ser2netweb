@@ -188,7 +188,10 @@ def commands(lease: Lease, host: str, port: int) -> dict[str, list[str]]:
                   f"sudo usbip{opt} attach -r {host} -b {lease.name}"],
         "linux_detach": ["sudo usbip port", "sudo usbip detach -p <port>"],
         "windows": [f"{USBIP_WIN}{opt} attach -r {host} -b {lease.name}"],
-        "windows_detach": [f"{USBIP_WIN} port", f"{USBIP_WIN} detach -p <port>"],
+        # (usbip-win2 attaches again by itself when the connection breaks, which carries a
+        # lease over a short cable pull; once the lease is over, --stop ends those tries)
+        "windows_detach": [f"{USBIP_WIN} port", f"{USBIP_WIN} detach -p <port>",
+                           f"{USBIP_WIN}{opt} attach -r {host} -b {lease.name} --stop"],
     }
 
 

@@ -534,6 +534,7 @@ class KvaserLink:
         self.cl = cl
         self.info = info
         self.channel = info.channel
+        self._channels_seen = -1        # CANlib's channel count at the last poll
         self.read_handle = bus._read_handle
         self.write_handle = bus._write_handle
         self.shared = shared            # another program had the channel on bus before us
@@ -574,6 +575,24 @@ class KvaserLink:
         self.listen_emulated = False     # listen-only on a virtual channel: send() refuses
 
     # ------------------------------------------------------------ status handles
+    def current_channel(self) -> int:
+        """The channel's CANlib number now. CANlib numbers its channels anew when it finds
+        an adapter plugged in (or attached over USB/IP) later, and a later one may come
+        before ours: a new handle must not open what took our old number. Open handles
+        stay with their device."""
+        me = self.info
+        mine = (me.serial, me.chan_on_card, me.virtual, me.card_number if me.virtual else 0)
+        try:
+            for n in range(self.cl.channel_count()):
+                i = self.cl.channel_info(n)
+                if (i.serial, i.chan_on_card, i.virtual,
+                        i.card_number if i.virtual else 0) == mine:
+                    self.channel = n
+                    break
+        except kv.CanlibError:
+            pass
+        return self.channel
+
     def status_handle(self) -> Any:
         """The handle the calling thread queries the channel with."""
         if self.status_target == "write-handle":
@@ -583,7 +602,7 @@ class KvaserLink:
             handle = self._status.get(tid)
         if handle is None:
             try:
-                handle = self.cl.open_channel(self.channel, self.status_flags)
+                handle = self.cl.open_channel(self.current_channel(), self.status_flags)
             except kv.CanlibError as e:
                 # no handle of its own for this thread: ask through python-can's
                 self.status_target, self.status_error = "write-handle", str(e)
@@ -800,7 +819,7 @@ class KvaserLink:
 
         def blink() -> None:
             try:
-                handle = self.cl.open_channel(self.channel, self.status_flags)
+                handle = self.cl.open_channel(self.current_channel(), self.status_flags)
             except kv.CanlibError as e:
                 first.put(e)
                 return
@@ -835,6 +854,13 @@ class KvaserLink:
              want_bitrate: int) -> tuple[LinkInfo, list[tuple[int, bytes]]]:
         """The channel's status now, and the error frames of its state changes."""
         info = self.info
+        try:   # (an adapter came or went: CANlib may have given our channel a new number)
+            count = self.cl.channel_count()
+        except kv.CanlibError:
+            count = self._channels_seen
+        if count != self._channels_seen:
+            self._channels_seen = count
+            self.current_channel()
         detail: dict[str, Any] = {
             "interface": "kvaser", "canlib_channel": self.channel, "channel_name": info.name,
             "device": info.device, "serial": info.serial, "ean": info.ean,
