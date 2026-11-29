@@ -84,7 +84,7 @@ cantools for DBC files), and the distributions' names and versions of them diffe
 | ldap | ldap3 | 2.9.1 | its last release, which every distribution ships |
 | oidc | authlib | 1.4.0 | Fedora 43; 1.3 refuses an ID token without a `kid` against the provider's key set |
 | tls | cryptography | 43.0.0 | Debian 13 |
-| can | python-can | 4.6.0 | the release cantools 45 needs |
+| can | python-can | 4.6.1 | 4.6.0 refuses an SLCAN adapter at a classic bit rate (it wants a data bit rate too) |
 | dbc | cantools | 40.0.0 | the first release of the 40 line |
 
 How the floors are kept true:

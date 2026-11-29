@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import io
+import sys
 
 from _can_server import (ADMIN_T, LAB, OFF, OP_T, PEER, QUIET, VIEW_T, Api, bus, config,
                          running, signed_in, until)
@@ -67,20 +68,26 @@ def _tools(srv: Server) -> None:
         assert {"code", "severity", "title", "explanation", "evidence", "suggestions"} <= set(f)
     ranks = [{"error": 0, "warning": 1, "info": 2}[f["severity"]] for f in out["findings"]]
     assert ranks == sorted(ranks), "worst first"
-    st, out = viewer.get(f"/buses/{OFF}/diagnosis")
-    assert st == 200 and out["findings"][0]["code"] == "not-running", out
-    assert viewer.get("/buses/nosuchbus/diagnosis")[0] == 404
     st, rep = viewer.get("/health")
     assert st == 200 and {"platform", "python", "findings"} <= set(rep), rep
+    # a stopped bus: its own finding, and the computer's (the health report's: python-can
+    # missing on a Windows computer without it is an error, so it comes first)
+    health = {f["code"] for f in rep["findings"]}
+    st, out = viewer.get(f"/buses/{OFF}/diagnosis")
+    codes = [f["code"] for f in out["findings"]]
+    assert st == 200 and "not-running" in codes and set(codes) - {"not-running"} <= health, out
+    assert viewer.get("/buses/nosuchbus/diagnosis")[0] == 404
     st, rep2 = viewer.get("/health?refresh=1")
     assert st == 200 and rep2["time"] >= rep["time"], rep2
     log = srv.output()
-    assert "CAN: " in log and ("CAN: Linux" in log or "CAN: " in log), "health lines logged"
+    head = "CAN: Linux " if sys.platform.startswith("linux") else f"CAN: {sys.platform}, "
+    assert head in log, "health lines logged"
     tr = Browser(base)
     tr.get("/lang/tr")
     tr.login("view", "can-e2e-pass-1")
     st, out = Api(base, browser=tr).get(f"/buses/{OFF}/diagnosis")
-    assert st == 200 and out["findings"][0]["title"] == "Hat çalışmıyor", out
+    assert st == 200 and [f["title"] for f in out["findings"] if f["code"] == "not-running"
+                          ] == ["Hat çalışmıyor"], out
     print("diagnosis: findings worst first (a stopped bus: not-running), the health report, "
           "in the page's language  OK")
 

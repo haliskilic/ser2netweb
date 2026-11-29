@@ -557,6 +557,8 @@ class KvaserLink:
         self.pending_lock = threading.Lock()
         self.skipped = 0                 # own frames whose echo never came (lost, flushed)
         self.last_traffic = 0.0          # when the last frame came (monotonic)
+        self.traffic = 0                 # frames that came (not error frames)
+        self.bus_off_traffic = 0         # ... when bus-off was first told
         self.state = ""                  # the last state the status handle told
         self.saw_state = False           # it told one that is not bus-off
         self.bus_off_since = 0.0
@@ -704,6 +706,7 @@ class KvaserLink:
                 frames[i] = f._replace(own=True)
         if not m.flags & kv.canMSG_ERROR_FRAME:
             self.last_traffic = time.monotonic()
+            self.traffic += 1
         return frames, 1 if m.flags & kv.canMSGERR_OVERRUN else 0
 
     def resync(self, force: bool = False) -> None:
@@ -840,8 +843,10 @@ class KvaserLink:
             if state == "bus-off":
                 if not self.bus_off_since:
                     self.bus_off_since = time.monotonic()
-                elif self.last_traffic > self.bus_off_since:
-                    # frames still come in: that is not the channel's state
+                    self.bus_off_traffic = self.traffic
+                elif self.traffic != self.bus_off_traffic:
+                    # frames still come in: that is not the channel's state (counted, not
+                    # timed: a coarse clock gives a frame right after it the same time)
                     warnings.append("CANlib reports bus-off, but frames still come in.")
                     state = "unknown"
             else:

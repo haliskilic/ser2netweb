@@ -374,6 +374,29 @@ def _report(tmp, release, **kw):
 
 
 def test_health_report():
+    if os.name == "nt":
+        # (a made-up /sys needs the names Linux gives USB interfaces, "1-2:1.0", and
+        # symbolic links: Windows allows neither colons in names nor links by default)
+        print("SKIP the health report on a made-up Linux /sys: not on Windows (checked on "
+              "the Linux legs)")
+    else:
+        _linux_health_report()
+    r = diag.health_report(plat="win32", python_can=lambda: {"available": False,
+                                                             "problem": "No module named 'can'"})
+    assert codes(r["findings"]) == ["python-can-missing"] and "kernel" not in r
+    assert diag.health_lines(r)[0] == "CAN: win32, python-can missing", diag.health_lines(r)
+    r = diag.health_report(plat="win32", python_can=lambda: {"available": True})
+    assert diag.health_lines(r) == ["CAN: win32, python-can available"], "a line all the same"
+    # this computer, as it is (no socket opened, no helper asked)
+    r = diag.health_report(af_can=lambda: (True, ""), helper=lambda: False)
+    json.dumps(r)
+    assert diag.kernel_version("6.8.0-45-generic") == (6, 8, 0) and diag.kernel_version("x") == ()
+    print("health report: Leaf v3 on Linux 6.8, kvaser_usb missing, linuxcan blacklist and "
+          "drivers, CAN sockets refused, no helper, an old kernel, Windows without "
+          "python-can, the log lines  OK")
+
+
+def _linux_health_report():
     with tempfile.TemporaryDirectory() as tmp:
         sysfs = os.path.join(tmp, "sys")
         _write(os.path.join(tmp, "modules", "6.8.0-45-generic", "modules.dep"),
@@ -422,16 +445,6 @@ def test_health_report():
                                adapters=lambda: [], af_can=lambda: (True, ""),
                                helper=lambda: True, python_can=lambda: {"available": True})
         assert codes(r["findings"]) == ["kernel-old-for-leaf-v3"], codes(r["findings"])
-    r = diag.health_report(plat="win32", python_can=lambda: {"available": False,
-                                                             "problem": "No module named 'can'"})
-    assert codes(r["findings"]) == ["python-can-missing"] and "kernel" not in r
-    # this computer, as it is (no socket opened, no helper asked)
-    r = diag.health_report(af_can=lambda: (True, ""), helper=lambda: False)
-    json.dumps(r)
-    assert diag.kernel_version("6.8.0-45-generic") == (6, 8, 0) and diag.kernel_version("x") == ()
-    print("health report: Leaf v3 on Linux 6.8, kvaser_usb missing, linuxcan blacklist and "
-          "drivers, CAN sockets refused, no helper, an old kernel, Windows without "
-          "python-can, the log lines  OK")
 
 
 def main():

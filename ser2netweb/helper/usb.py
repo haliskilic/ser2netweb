@@ -479,12 +479,17 @@ class UsbLending:
             step(s.drivers(driver, "bind"), busid, f"{driver} bind")
         return s.driver(busid)
 
-    def release(self, busid: str, reason: str, stray: bool = False) -> dict[str, Any]:
+    def release(self, busid: str, reason: str, stray: bool = False,
+                seen: Optional[Export] = None) -> dict[str, Any]:
         """End an export (or, `stray`, give back a device bound to usbip-host that no export
-        has: nothing happens when it was lent out in the meantime)."""
+        has: nothing happens when it was lent out in the meantime). `seen`: the export the
+        watcher found ended; nothing happens when it is gone by now (given back in the
+        meantime, while the watcher looked: its steps make the status look ended too)."""
         with self.helper.lock:
             if stray and busid in self.exports:
                 return {"released": False, "driver": USBIP_HOST}
+            if seen is not None and self.exports.get(busid) is not seen:
+                return {"released": False, "driver": self.sysfs.driver(busid)}
             exp = self.exports.pop(busid, None)
             driver = self.give_back(busid, exp.driver if exp is not None else "")
         self.ended.append({**(exp.view() if exp is not None else {"lease": ""}),
@@ -526,8 +531,7 @@ class UsbLending:
                       "client gone" if status == AVAILABLE else
                       "not bound to usbip-host any more" if status is None else
                       "time over" if now >= exp.until else "")
-            if reason:
-                self.release(busid, reason)
+            if reason and self.release(busid, reason, seen=exp)["released"]:
                 done.append((busid, reason))
         done += self.strays("bound to usbip-host with no lending")
         return done

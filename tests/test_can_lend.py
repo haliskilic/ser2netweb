@@ -44,6 +44,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -317,14 +318,17 @@ def test_config():
         assert "simulated bus has no USB adapter" in str(e), e
     CanBusConfig.from_dict({**d, "lend": {**d["lend"], "require_lease": False,
                                           "allowed_client_ips": ["10.0.0.5"]}}).validate_input()
-    warn = CanBusConfig.from_dict(d).input_warnings()
-    assert any("loopback" in w for w in warn), warn
-    assert not any("loopback" in w for w in CanBusConfig.from_dict(
-        {**d, "lend": {**d["lend"], "bind_ip": "0.0.0.0"}}).input_warnings())
     real_sys = can_config.sys
-    can_config.sys = types.SimpleNamespace(platform="win32")   # type: ignore[assignment]
+    # (on Linux, where lending works, the address is looked at; elsewhere "not Linux" first)
+    can_config.sys = types.SimpleNamespace(platform="linux")   # type: ignore[assignment]
     try:
-        assert any("usbipd-win" in w for w in CanBusConfig.from_dict(d).input_warnings())
+        warn = CanBusConfig.from_dict(d).input_warnings()
+        assert any("loopback" in w for w in warn), warn
+        assert not any("loopback" in w for w in CanBusConfig.from_dict(
+            {**d, "lend": {**d["lend"], "bind_ip": "0.0.0.0"}}).input_warnings())
+        can_config.sys = types.SimpleNamespace(platform="win32")   # type: ignore[assignment]
+        warn = CanBusConfig.from_dict(d).input_warnings()
+        assert any("usbipd-win" in w for w in warn) and not any("loopback" in w for w in warn)
     finally:
         can_config.sys = real_sys
     # two buses on one address and port share the listener; another address of it clashes
@@ -677,12 +681,20 @@ def test_nothing_without_lending():
 
 
 if __name__ == "__main__":
+    # (lending hands the client's connection to Linux's usbip-host through the helper; on
+    # Windows ser2netweb refuses a lease, which test_refusals checks there too)
+    linux = sys.platform.startswith("linux")
     test_config()
-    test_lease_and_attach()
-    test_ends()
+    if linux:
+        test_lease_and_attach()
+        test_ends()
     test_refusals()
-    test_takeover_and_open_lending()
-    test_real_client()
+    if linux:
+        test_takeover_and_open_lending()
+        test_real_client()
+    else:
+        print("SKIP leases attached, ended and taken over, the usbip client: lending over "
+              "USB/IP is a Linux feature (the config and the refusal are checked here)")
     test_usbip_status_in_sysfs()
     test_nothing_without_lending()
     print("\nPASS: CAN adapter lending (USB/IP)")
