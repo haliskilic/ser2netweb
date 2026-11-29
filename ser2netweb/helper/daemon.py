@@ -33,7 +33,7 @@ from typing import Any, Optional
 from .. import __version__
 from ..can.backend import BusSettings
 from . import (ALLOW_FILE, DEFAULT_RCVBUF_MAX, MAX_LINE, PROTOCOL, RCVBUF_LIMIT,
-               RESERVED_OPS, SOCKET)
+               RESERVED_OPS, SOCKET, socket_path_problem)
 
 PROGRAM_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 # a Linux interface name (IFNAMSIZ 16: at most 15 characters) of the characters udev and
@@ -403,6 +403,9 @@ class Helper:
     # --- the socket ---------------------------------------------------------------
     def bind(self) -> socket.socket:
         """Listen on socket_path (0660; group `group`), replacing a stale socket file."""
+        if why := socket_path_problem(self.socket_path):
+            raise SystemExit(f"can't listen on {self.socket_path}: {why} (--socket: a "
+                             "shorter one)")
         parent = os.path.dirname(self.socket_path)
         if not os.path.isdir(parent):
             os.makedirs(parent, mode=0o750, exist_ok=True)
@@ -810,7 +813,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         helper.bind()
     except OSError as e:
-        log(f"can't listen on {args.socket}: {e.strerror}")
+        log(f"can't listen on {args.socket}: {e.strerror or e}")
         return 1
     usb.start(helper)  # (what an earlier run lent out goes back; the watcher starts)
     helper.serve_forever()
