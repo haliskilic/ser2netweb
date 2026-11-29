@@ -1328,10 +1328,13 @@ class PythonCanBackend:
 
     def _kvaser_channel(self, cl: kv.Canlib) -> int:
         """The CANlib channel number: the one with the serial number of adapter.match
-        ("12345", or "12345:1" for the second channel of that card), else the channel."""
+        ("12345", or "12345:1" for the second channel of that card; also the USB form
+        "014244-12345", the end of the EAN and the serial, as Linux and Device Manager show
+        it), else the channel."""
         count = cl.channel_count()
         if self.serial_match:
             text, _sep, sub = self.serial_match.partition(":")
+            text = text.strip().rpartition("-")[2]
             if not text.strip().isdigit() or (sub and not sub.strip().isdigit()):
                 raise NotSupported(f"Not a Kvaser serial number: {self.serial_match!r} (digits, "
                                    "and :N for channel N of the card).")

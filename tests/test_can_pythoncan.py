@@ -735,6 +735,13 @@ def test_kvaser_open_choices():
             assert b.link_info().detail["canlib_channel"] == 2
         finally:
             b.close()
+        # the USB form of a serial (Linux, Device Manager): the end of the EAN, then the serial
+        b = kvaser_backend(serial="014244-222")
+        b.open()
+        try:
+            assert b.link_info().detail["canlib_channel"] == 2
+        finally:
+            b.close()
         b = kvaser_backend(serial="999")
         try:
             b.open()
