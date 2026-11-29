@@ -254,6 +254,9 @@ PORTABLE = [
     "test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
+    "test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
+    "test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
+    "test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
