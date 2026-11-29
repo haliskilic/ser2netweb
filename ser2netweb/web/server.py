@@ -72,10 +72,11 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 # the audit trail (the user actions that drive them ARE logged).
 QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico"}
-# ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status and
-# identifier table, its frames)
-QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log"
-                           r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic))?")
+# ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
+# header, clients, lending and identifier table, its frames)
+QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
+                           r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic|header"
+                           r"|clients|lend))?")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",

@@ -1,0 +1,48 @@
+{% from "_macros.html" import can_state_label, link_state_label, bitrate %}
+{#- The header strip of a CAN bus's page: its state, the adapter's error state and
+    counters, the traffic, who holds it; polled every 2 s (204 while unchanged). #}
+{% set state = st.state or 'stopped' %}
+{% set link = st.link or {} %}
+{% set rates = st.rates or {} %}
+{% set totals = st.totals or {} %}
+{% set tx = st.tx or {} %}
+{% set settings = st.settings or {} %}
+{% set wanted = settings.wanted or {} %}
+{% set actual = settings.actual or {} %}
+{% set now = server_now() %}
+<div class="can-stats">
+  <div class="stat"><span class="stat-k">{{ _("State") }}</span>
+    <span class="stat-v"><span class="state state-{{ state }}" data-bus-state="{{ state }}">{{ can_state_label(state) }}</span></span></div>
+  <div class="stat"><span class="stat-k">{{ _("On the bus") }}</span>
+    <span class="stat-v">{% if state == 'running' %}<span class="state state-link-{{ link.state or 'unknown' }}">{{ link_state_label(link.state) }}</span>{% else %}<span class="muted">–</span>{% endif %}</span></div>
+  <div class="stat" title="{{ _('the transmit and receive error counters of the adapter (bus-off above 255, error passive from 128)') }}"><span class="stat-k">{{ _("Error counters") }}</span>
+    <span class="stat-v mono"><span class="nowrap">TEC {{ link.tec if link.tec is not none else '–' }}</span> · <span class="nowrap">REC {{ link.rec if link.rec is not none else '–' }}</span></span></div>
+  <div class="stat"><span class="stat-k">{{ _("Frames/s in / out") }}</span>
+    <span class="stat-v mono">{{ '%g'|format(rates.rx_fps or 0) }} / {{ '%g'|format(rates.tx_fps or 0) }}{% if rates.err_fps %} <span class="tag tag-warn">{{ _("%(n)s errors/s", n='%g'|format(rates.err_fps)) }}</span>{% endif %}</span></div>
+  <div class="stat"><span class="stat-k">{{ _("Bus load") }}</span>
+    <span class="stat-v mono">{{ '%.1f'|format(rates.load_percent or 0) }} %</span></div>
+  <div class="stat"><span class="stat-k">{{ _("Frames in / out") }}</span>
+    <span class="stat-v mono">{{ totals.rx or 0 }} / {{ totals.tx or 0 }}</span></div>
+  <div class="stat" title="{{ _('frames the adapter or this computer could not keep (a full receive buffer)') }}"><span class="stat-k">{{ _("Lost") }}</span>
+    <span class="stat-v mono{% if totals.dropped %} warn-text{% endif %}">{{ totals.dropped or 0 }}</span></div>
+  <div class="stat"><span class="stat-k">{{ _("Bit rate") }}</span>
+    <span class="stat-v">{{ bitrate(wanted.bitrate or bus.bus.bitrate) }}{% if wanted.fd %} <span class="tag">FD {{ bitrate(wanted.data_bitrate) }}</span>{% endif %}
+      · {{ _("listens only") if wanted.listen_only else _("takes part") }}</span></div>
+  <div class="stat"><span class="stat-k">{{ _("Clients") }}</span>
+    <span class="stat-v mono">{{ (st.sessions or [])|rejectattr('kind', 'equalto', 'job')|list|length }}</span></div>
+</div>
+{% if st.error and state in ('error', 'adapter-missing') %}<div class="banner error" title="{{ st.error }}">{{ st.error }}</div>{% endif %}
+{% if state == 'adapter-missing' %}<p class="sub mb-sm">{{ _("Plug the adapter in: the bus opens it as soon as it is there (it looks every 2 seconds).") }}</p>{% endif %}
+{% if st.lend and st.lend.text %}<div class="banner warn">{{ _("The adapter is lent out: %(text)s. The bus is shared again once the lease ends.", text=st.lend.text) }}</div>{% endif %}
+{% if link.state == 'bus-off' and state == 'running' %}<div class="banner error">{{ _("The adapter is bus-off: it sends nothing. It restarts by itself after the restart time, or with “Restart after bus-off” (Transmit).") }}</div>
+{% elif link.state == 'error-passive' and state == 'running' %}<div class="banner warn">{{ _("The adapter is error passive: frames it sent were not acknowledged, or the bus has errors (a bit rate that differs, a missing terminator, no other node that takes part).") }}</div>{% endif %}
+{% if tx.stuck %}<div class="banner warn">{{ _("Transmission is stuck: the adapter has not confirmed a frame for a while (nobody acknowledges it?). Flush the transmit path, or make another node take part.") }}{% if tx.stuck_frame %} <span class="mono">{{ tx.stuck_frame.id or '' }}</span>{% endif %}</div>{% endif %}
+{% if settings.differs %}<div class="banner warn" data-settings-differ>{{ _("The adapter runs other settings than wanted:") }}
+  <span class="mono">{{ _("wanted") }} {{ bitrate(wanted.bitrate) }}{% if wanted.fd %} / {{ bitrate(wanted.data_bitrate) }}{% endif %}{{ ', ' ~ _('listens only') if wanted.listen_only }} · {{ _("adapter") }} {% if actual %}{{ bitrate(actual.bitrate) }}{% if actual.fd %} / {{ bitrate(actual.data_bitrate) }}{% endif %}{{ ', ' ~ _('listens only') if actual.listen_only }}{% else %}?{% endif %}</span>
+  {% if settings.warning %}<div class="sub">{{ settings.warning }}</div>{% endif %}</div>
+{% elif settings.warning %}<div class="banner warn">{{ settings.warning }}</div>{% endif %}
+{% for l in st.locks or [] %}
+{% set left = ((l.until - now) / 60)|round|int %}
+<div class="banner notice can-lock">{% if 'tx' in l.kinds and 'config' in l.kinds %}{{ _("%(user)s holds the transmit and settings lock", user=l.user) }}{% elif 'tx' in l.kinds %}{{ _("%(user)s holds the transmit lock", user=l.user) }}{% else %}{{ _("%(user)s holds the settings lock", user=l.user) }}{% endif %}
+  · {{ ngettext("%(num)s more minute", "%(num)s more minutes", left if left > 0 else 1) }}{% if l.note %} · <span class="lock-note">{{ l.note }}</span>{% endif %}</div>
+{% endfor %}

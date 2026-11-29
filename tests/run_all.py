@@ -228,6 +228,7 @@ PORTABLE = [
     "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
     "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
     "test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
     "test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
     "test_release_pipeline.py",  # release.yml gates, SHA-pinned actions

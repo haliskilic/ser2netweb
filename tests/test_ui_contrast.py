@@ -1,6 +1,7 @@
 """Text in the web UI's status colours is readable in both themes (no browser needed).
 
-The badges (running / stopped / reconnecting / device missing / error), the client chips,
+The badges (running / stopped / reconnecting / device missing / error; a CAN bus's states
+and its adapter's error states), the client chips, the CAN trace's rows and the tabs,
 the banners (open access, the one-time API token, sign-in and form errors), short error
 texts, tags, links and the primary button: each text colour, on its own tint over every
 background it is shown on (page, panel, form panel), has at least the 4.5:1 contrast
@@ -48,6 +49,24 @@ CHECKS = {
     "danger button, pointed at": ((".btn", ".btn.danger:hover"), ("--panel2",)),
     "primary button": ((".btn", ".btn.primary"), ()),
     "primary button, pointed at": ((".btn", ".btn.primary", ".btn.primary:hover"), ()),
+    # the CAN pages: a bus's state, its adapter's error state, the trace's rows, the tabs
+    "CAN bus starting badge": ((".state", ".state-starting"), PAGE),
+    "CAN adapter-missing badge": ((".state", ".state-adapter-missing"), PAGE),
+    "CAN bus lent badge": ((".state", ".state-lent"), PAGE),
+    "CAN error-active badge": ((".state", ".state-link-error-active"), PAGE),
+    "CAN error-warning badge": ((".state", ".state-link-error-warning"), PAGE),
+    "CAN error-passive badge": ((".state", ".state-link-error-passive"), PAGE),
+    "CAN bus-off badge": ((".state", ".state-link-bus-off"), PAGE),
+    "CAN unknown link badge": ((".state", ".state-link-unknown"), PAGE),
+    "warning text (a send's result)": ((".warn-text",), PAGE),
+    "ok text (a send's result)": ((".ok-text",), PAGE),
+    "on tag (a service)": ((".tag", ".tag-ok"), ("--panel2",)),
+    "trace: a frame this adapter sent": ((".trace-row.tx",), ("--bg",)),
+    "trace: an error frame": ((".trace-row.err",), ("--bg",)),
+    "trace: frames lost": ((".trace-row.lost",), ("--bg",)),
+    "trace: the heading": ((".trace-head",), ()),
+    "a tab": ((".tab",), PAGE),
+    "the tab shown": ((".tab", '.tab[aria-selected="true"]'), ()),
 }
 
 

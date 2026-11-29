@@ -1,0 +1,9 @@
+{% extends "_shell.html" %}
+{% block title %}{{ _("CAN buses") }} — ser2netweb{% endblock %}
+{% block main %}
+<section class="panel">
+  <div class="panel-head"><h2>{{ _("CAN buses") }}</h2></div>
+  <div class="banner error" role="alert">{{ _("No such CAN bus (it may have been deleted).") }}</div>
+  <a class="btn" href="{{ base }}/can">{{ _("All CAN buses") }}</a>
+</section>
+{% endblock %}

@@ -325,3 +325,96 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 /* the /licenses page: long licence texts, wrapped to the panel */
 pre.licence-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--mono);
   font-size: 12px; margin: 0; max-height: 32rem; overflow: auto; }
+
+/* ---- the CAN pages (can.html, can_bus.html, can_form.html; static/can.js, can-trace.js) */
+/* a bus's state, in the mappings' colours where it means the same */
+.state-starting { background: rgba(210,153,34,.18); color: var(--warn); }
+.state-adapter-missing { background: rgba(210,153,34,.18); color: var(--warn); }
+.state-lent { background: rgba(47,129,247,.18); color: var(--info); }
+/* the adapter's error state (error active is the normal one) */
+.state-link-error-active { background: rgba(46,160,67,.18); color: var(--ok); }
+.state-link-error-warning { background: rgba(210,153,34,.18); color: var(--warn); }
+.state-link-error-passive { background: rgba(210,153,34,.18); color: var(--warn); }
+.state-link-bus-off { background: rgba(248,81,73,.18); color: var(--err); }
+.state-link-stopped, .state-link-unknown { background: rgba(139,152,165,.18); color: var(--stopped); }
+.tag-ok { color: var(--ok); }
+.warn-text { color: var(--warn); }
+.ok-text { color: var(--ok); }
+.notes-text { white-space: pre-line; overflow-wrap: anywhere; }
+/* a bus's header: its state and counters, as many to a line as fit */
+.can-stats { display: flex; flex-wrap: wrap; gap: 10px 22px; margin-bottom: 12px; }
+.can-stats .stat { display: flex; flex-direction: column; gap: 3px; min-width: 0; max-width: 100%; }
+.stat-k { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; }
+.stat-v { overflow-wrap: anywhere; }
+.lock-note { overflow-wrap: anywhere; }
+/* the tabs of a bus's page */
+.tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border); margin: 14px 0 12px; }
+.tab { background: none; border: 1px solid transparent; border-bottom: 0; border-radius: 7px 7px 0 0;
+  padding: 7px 12px; margin-bottom: -1px; color: var(--muted); font-size: 13px; cursor: pointer; }
+.tab:hover { color: var(--text); }
+.tab[aria-selected="true"] { background: var(--panel2); border-color: var(--border); color: var(--text); font-weight: 600; }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* the trace: rows of one height, only those in view drawn (can-trace.js); the data and the
+   flags are cut with … (a row shows it all in the box under the list when clicked) */
+.trace { border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden; }
+.trace-row { display: grid; grid-template-columns: 9.6em 2.6em 5.8em 3em minmax(0, 1fr) minmax(0, 10em);
+  gap: 0 8px; height: 20px; line-height: 20px; padding: 0 8px; font-family: var(--mono); font-size: 12px;
+  white-space: nowrap; }
+.trace-row > span { overflow: hidden; text-overflow: ellipsis; }
+.trace-head { font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: .4px;
+  background: var(--panel2); border-bottom: 1px solid var(--border); }
+.trace-scroll { height: min(60vh, 520px); min-height: 240px; overflow-y: auto; overflow-x: hidden; }
+.trace-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.trace-spacer { position: relative; }
+.trace-spacer .trace-row { position: absolute; left: 0; right: 0; cursor: pointer; }
+.trace-spacer .trace-row:hover { background: rgba(127,127,127,.12); }
+.trace-row.tx { color: var(--info); }
+.trace-row.err { color: var(--err); }
+.trace-row.lost { color: var(--warn); }
+.trace-row.sel { background: rgba(47,129,247,.2); }
+.trace-status { margin: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
+.trace-detail { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel2);
+  border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; margin-top: 8px; }
+/* the identifiers: a byte that changed since the last refresh lights up, then fades */
+.ids-data .byte { padding: 0 2px; border-radius: 3px; }
+.ids-data .byte + .byte { margin-left: 2px; }
+.ids-data .byte.chg { animation: can-changed 2.5s ease-out; }
+@keyframes can-changed { from { background: rgba(210,153,34,.55); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) {
+  .ids-data .byte.chg { animation: none; background: rgba(210,153,34,.25); }
+}
+/* the small forms of a bus's page (send, periodic, lock, lend) */
+.send-grid { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.send-grid > label { flex: 1 1 7rem; min-width: 0; }
+.send-grid > label.wide { flex: 3 1 14rem; }
+.send-grid > label.narrow { flex: 0 1 9rem; }
+/* a part of a tab (send a frame, the periodic list, ...) */
+.can-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px 2px; margin: 0 0 12px; }
+.can-connect[open] { border: 1px solid var(--border); border-radius: 8px; padding: 4px 14px 8px; background: var(--panel2); }
+.send-flags { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 10px; }
+.send-flags label.chk { margin: 0; }
+.send-results { list-style: none; padding: 0; margin: 4px 0 0; font-family: var(--mono); font-size: 12px; }
+.send-results li { overflow-wrap: anywhere; padding: 1px 0; }
+/* "Connect from your PC": command lines to copy */
+.can-connect > summary, details > summary { cursor: pointer; }
+.can-connect > summary { font-weight: 600; padding: 4px 0; }
+.snippet { margin: 0 0 8px; }
+.snippet-k { color: var(--muted); font-size: 12px; margin-bottom: 2px; overflow-wrap: anywhere; }
+.snippet-row { display: flex; gap: 6px; align-items: flex-start; }
+.snippet-row .token-box { flex: 1 1 auto; min-width: 0; margin: 0; padding: 5px 8px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 6px; white-space: pre-wrap; }
+/* the bus's form: the choice between listening and taking part */
+.radio-choice { display: flex; gap: 8px; align-items: flex-start; color: var(--text); margin-bottom: 10px; }
+.radio-choice input { margin-top: 3px; flex: 0 0 auto; }
+.radio-choice strong { display: block; font-weight: 600; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.can-service > summary { font-family: var(--mono); padding: 2px 0; }
+label.inline-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0;
+  max-width: 100%; }
+label.inline-label select { width: auto; max-width: 100%; margin-top: 0; }
+@media (max-width: 720px) {
+  .trace-row { grid-template-columns: 9.2em 2.8em 5.4em minmax(0, 1fr); gap: 0 6px; padding: 0 6px;
+    font-size: 11.5px; }
+  .trace-row .c-len, .trace-row .c-info { display: none; }
+}

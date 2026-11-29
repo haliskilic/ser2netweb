@@ -211,6 +211,19 @@ ROUTES = {
     ("POST", "/api/can/buses/{bid}/busrestart"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
     ("DELETE", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
+    # ---- routes/can_lend.py: lending a bus's USB adapter, from its page ----
+    ("GET", "/api/can/buses/{bid}/lend"): (VIEWER, NONE),
+    ("POST", "/api/can/buses/{bid}/lend"): (OPERATOR, HEADER),
+    ("DELETE", "/api/can/buses/{bid}/lend"): (OPERATOR, HEADER),  # its holder, or an admin
+    # ---- routes/can_pages.py: the CAN buses' pages and the fragments they poll ----
+    ("GET", "/can"): (VIEWER, NONE),
+    ("GET", "/can/new"): (ADMIN, NONE),
+    ("GET", "/can/{bid}"): (VIEWER, NONE),
+    ("GET", "/can/{bid}/edit"): (ADMIN, NONE),
+    ("GET", "/api/can/table"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/header"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/clients"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/export"): (VIEWER, NONE),  # the ring buffer as a log file
     # ---- routes/mappings.py ----
     ("GET", "/"): (VIEWER, NONE),
     ("POST", "/api/mappings/{mid}/duplicate"): (OPERATOR, HEADER),
