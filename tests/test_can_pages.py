@@ -20,8 +20,9 @@ bus, "quiet" listens on it, "off" is switched off).
   * the download of the ring buffer: candump, ASC, CSV, TRC and pcapng read back by
     ser2netweb.can.formats with the frames sent; another format 400, a stopped bus 409,
     an unknown bus 404;
-  * the lending calls of the bus page: GET for every role (with the server's time), take
-    and give back for operators, a refusal with its reason (in Turkish for a Turkish page);
+  * the lending calls of the bus page: GET for every role (with the server's time and why
+    it can't be lent), take and give back for operators, a refusal with its reason (in
+    Turkish for a Turkish page);
   * polls are not written to the request log; a viewer's page is not offered changes.
 
 It binds 127.0.0.1: run it inside a network namespace locally.
@@ -213,7 +214,8 @@ def _pages(srv: Server, pcap_port: int) -> None:
     # ---------------------------------------------------------------- lending
     st, out = Api(base, browser=view).get(f"/buses/{LAB}/lend")
     assert st == 200 and out["enabled"] is False and isinstance(out["server_time"], float), out
-    assert out["problem"] and out["lease"] is None, out
+    assert out["problem"] == ("The adapter can’t be lent: Lending is off for this CAN bus "
+                              "(lend.enabled).") and out["lease"] is None, out
     st, out = Api(base, browser=view).post(f"/buses/{LAB}/lend", {"minutes": 5})
     assert st == 403 and out == "Forbidden: requires the operator role.", out
     st, out = peer.post(f"/buses/{LAB}/lend", {"minutes": 5})
@@ -225,6 +227,8 @@ def _pages(srv: Server, pcap_port: int) -> None:
     tr.login("op", PW)
     st, out = Api(base, browser=tr).post(f"/buses/{LAB}/lend", {})
     assert st == 409 and out["detail"].startswith("Adaptör ödünç verilemiyor: "), out
+    st, out = Api(base, browser=tr).get(f"/buses/{LAB}/lend")
+    assert out["problem"].startswith("Adaptör ödünç verilemiyor: "), out
     st, _h, page = tr.get(f"/can/{LAB}")
     assert ">Kimlikler<" in page and "data-can-i18n=" in page, "the page in Turkish"
     texts = json.loads(html.unescape(re.search(r'data-can-i18n="([^"]*)"', page).group(1)))

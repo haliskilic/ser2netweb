@@ -1007,7 +1007,8 @@ var CAN = (function () {
       if (form) {
         var mine = lease && d.commands;
         form.querySelector('button[type="submit"]').textContent = mine ? t("lend_extend", "Extend the lease") : t("lend_take", "Lend it to this PC");
-        form.querySelector('button[type="submit"]').disabled = !mine && !d.available;
+        // (d.retry: the problem is what the helper said a while ago; lending asks again)
+        form.querySelector('button[type="submit"]').disabled = !mine && !d.available && !d.retry;
         if (giveBack) giveBack.hidden = !lease || !(mine || page.getAttribute("data-is-admin") === "1");
       }
     }

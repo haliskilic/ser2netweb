@@ -24,6 +24,11 @@ the web app is called in this process, the USB/IP listener over real TCP on 127.
   * refusals of a lease: no such bus, lending off, a simulated bus, not Linux (usbipd-win),
     no helper, usbip-host not loaded, the adapter not on the helper's allow-list, an address
     not allowed, minutes out of range, a device another bus's lease has;
+  * the lending's view and the bus's status say why it can't be lent before anybody tries:
+    usbip-host not loaded, an interface with no USB device behind it (vcan), python-can's
+    virtual bus (from /sys, no helper asked), and what the helper said (no helper, the
+    adapter not on its allow-list: asked at most once a minute, again after a refused or a
+    given-back lease; the Lend button may try again); a lease is still refused with 409;
   * a restarted ser2netweb takes over what the helper still has lent out (no hub starts);
   * without require_lease an allowed address attaches the device by its own bus id (a
     lease is made for it) and another address is not even answered;
@@ -189,10 +194,33 @@ def app_config(*buses: dict) -> dict:
             "api_tokens": tokens, "can_buses": list(buses)}
 
 
-class Lab:
-    """The web app in this process, with the stand-ins for the hub and the helper."""
+def fake_sysfs(usbip_host: bool = True) -> str:
+    """A /sys with the USB drivers (usbip-host loaded or not), no network interfaces."""
+    root = tempfile.mkdtemp(prefix="s2n_lend_sys_")
+    os.makedirs(os.path.join(root, "bus", "usb", "drivers", "usb"))
+    os.makedirs(os.path.join(root, "class", "net"))
+    if usbip_host:
+        os.makedirs(os.path.join(root, "bus", "usb", "drivers", "usbip-host"))
+    return root
 
-    def __init__(self, *buses: dict, platform: str = "linux", helper: bool = True) -> None:
+
+def net_iface(sysfs: str, name: str, usb: bool) -> None:
+    """A network interface in a fake /sys: behind a USB device's interface, or virtual."""
+    net = os.path.join(sysfs, "class", "net", name)
+    os.makedirs(net)
+    if usb:
+        dev = os.path.join(sysfs, "devices", "pci0000:00", "usb1", "1-2")
+        os.makedirs(os.path.join(dev, "1-2:1.0"))
+        with open(os.path.join(dev, "idVendor"), "w") as fh:
+            fh.write("0bfd\n")
+        os.symlink(os.path.join(dev, "1-2:1.0"), os.path.join(net, "device"))
+
+
+class Lab:
+    """The web app in this process, with the stand-ins for the hub, the helper and /sys."""
+
+    def __init__(self, *buses: dict, platform: str = "linux", helper: bool = True,
+                 sysfs: str = "") -> None:
         StubHub.made = []
         self.port = free_port()
         cfg = [dict(b, lend=dict(b.get("lend", {}), port=b.get("lend", {}).get(
@@ -202,10 +230,12 @@ class Lab:
         self.clock = Clock()
         self.helper = FakeHelper(self.clock)
         self.state.can.hub_factory = StubHub
+        self.sysfs = sysfs or fake_sysfs()
         self.state.can.lend = LendService(
             self.state.can, helper=(lambda: self.helper) if helper else (lambda: None),
             clock=self.clock, platform=platform,
-            usbip_status=lambda busid: 2 if busid in self.helper.exports else None)
+            usbip_status=lambda busid: 2 if busid in self.helper.exports else None,
+            sysfs=self.sysfs)
         self.lend = self.state.can.lend
 
     def __enter__(self) -> Lab:
@@ -215,6 +245,7 @@ class Lab:
     def __exit__(self, *exc) -> None:
         self.helper.close()
         self.app.__exit__(*exc)
+        shutil.rmtree(self.sysfs, ignore_errors=True)
 
     def run(self, coro):
         return self.app.loop.run_until_complete(coro)
@@ -576,6 +607,69 @@ def test_refusals():
           "device (the allow-listed ones named), no helper, not Linux  OK")
 
 
+def test_status_says_why():
+    with Lab(bus(), dict(bus("vc"), adapter={"backend": "socketcan", "channel": "vcan0"}),
+             dict(bus("pv"), adapter={"backend": "pythoncan",
+                                      "pythoncan": {"interface": "virtual"}})) as lab:
+        net_iface(lab.sysfs, "can0", usb=True)
+        net_iface(lab.sysfs, "vcan0", usb=False)
+        start = len(lab.helper.calls)   # (the start's: what is lent out still)
+
+        def asked() -> int:
+            return len([c for c in lab.helper.calls[start:] if c[0] == "status"])
+
+        def view(bid: str = "lab") -> dict:
+            status, got = lab.api("GET", f"{bid}/lend", VIEW_TOKEN)
+            assert status == 200, got
+            return got
+
+        got = view()
+        assert got["available"] is True and got["problem"] == "" and not got["retry"], got
+        assert asked() == 1 and lab.state.can.status("lab")["lend"]["problem"] == ""
+        view()
+        assert asked() == 1, "the helper's word holds a while (its requests are logged)"
+        # from /sys, no helper asked (neither by a lease, refused as before): a virtual
+        # interface, python-can's virtual bus, usbip-host not loaded
+        for bid, want in (("vc", "vcan0 has no USB device behind it"),
+                          ("pv", "python-can's virtual bus has no USB adapter.")):
+            got = view(bid)
+            assert got["available"] is False and got["problem"].startswith(want) and \
+                not got["retry"], got
+            assert lab.state.can.status(bid)["lend"]["problem"] == got["problem"]
+            assert lab.take(bid=bid)[0] == 409, "a lease is refused as before"
+        os.rmdir(os.path.join(lab.sysfs, "bus", "usb", "drivers", "usbip-host"))
+        got = view()
+        assert got["problem"] == lend_mod.NO_USBIP_HOST and got["available"] is False, got
+        assert lab.state.can.status("lab")["lend"]["problem"] == lend_mod.NO_USBIP_HOST
+        status, err = lab.take()
+        assert status == 409 and err["detail"] == lend_mod.NO_USBIP_HOST, err
+        assert asked() == 1, asked()
+        os.makedirs(os.path.join(lab.sysfs, "bus", "usb", "drivers", "usbip-host"))
+        # what the helper says: the adapter is not on its allow-list (asked again a minute
+        # later, or after a refused lease); the button may try again
+        lab.state.config.get_can_bus("lab").adapter.channel = "can7"
+        lab.clock.t += lend_mod.CHECK_S
+        got = view()
+        assert asked() == 2 and "no USB device behind can7" in got["problem"] and \
+            got["available"] is False and got["retry"] is True, (asked(), got)
+        assert "no USB device behind can7" in lab.state.can.status("lab")["lend"]["problem"]
+        lab.state.config.get_can_bus("lab").adapter.channel = "can0"
+        assert "can7" in view()["problem"], "(held until asked again)"
+        status, got = lab.take()
+        assert status == 201, got
+        assert lab.api("DELETE", "lab/lend")[0] == 200
+        got = view()
+        assert got["available"] is True and got["problem"] == "", got
+    with Lab(bus(), helper=False) as lab:
+        got = lab.api("GET", "lab/lend", VIEW_TOKEN)[1]
+        assert got["problem"].startswith("Lending needs the ser2netweb helper") and \
+            got["retry"] is True, got
+        assert lab.take()[0] == 409
+    print("the lending's view and status say why not: no USB device (vcan), python-can's "
+          "virtual bus, usbip-host (from /sys), the helper's allow-list, no helper (asked at "
+          "most once a minute); a lease is still refused with 409  OK")
+
+
 def test_takeover_and_open_lending():
     # a restarted ser2netweb: the helper still has the adapter lent out
     lab = Lab(bus())
@@ -690,6 +784,7 @@ if __name__ == "__main__":
         test_ends()
     test_refusals()
     if linux:
+        test_status_says_why()
         test_takeover_and_open_lending()
         test_real_client()
     else:

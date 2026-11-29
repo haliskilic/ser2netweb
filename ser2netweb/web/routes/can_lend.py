@@ -81,6 +81,7 @@ def api_routes(state: AppState) -> list[Route]:
         bus = bus_of(request)
         if bus is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
+        await state.can.lend.check(bus)
         return JSONResponse(state.can.lend.view(bus, _caller(request)))
 
     async def take_lend(request: Request) -> Response:
@@ -169,6 +170,8 @@ def ui_routes(ctx: Ctx) -> list[Route]:
 
     def answer(request: Request, bus: Any, user: str, **extra: Any) -> JSONResponse:
         out = {**state.can.lend.view(bus, user), "server_time": time.time(), **extra}
+        if out.get("problem"):
+            out["problem"] = _("The adapter can’t be lent: {0}").format(out["problem"])
         lease = state.can.lend.lease(bus.id)
         if lease is not None and lease.user == user and "commands" not in out:
             out["commands"] = commands(lease, _host(request, bus.lend.bind_ip),
@@ -182,6 +185,7 @@ def ui_routes(ctx: Ctx) -> list[Route]:
         bus = bus_of(request)
         if bus is None or c is None:
             return missing()
+        await state.can.lend.check(bus)
         return answer(request, bus, c.user)
 
     async def take_lend(request: Request) -> Response:
@@ -251,7 +255,12 @@ def openapi_schemas() -> dict[str, Any]:
         "CanLend": {"type": "object", "additionalProperties": True, "properties": {
             "bus": {"type": "string"}, "enabled": {"type": "boolean"},
             "available": {"type": "boolean"},
-            "problem": {"type": "string", "description": "why it can't be lent now"},
+            "problem": {"type": "string", "description": "why it can't be lent now: the "
+                        "bus's settings, the listener, what the server shows (usbip-host "
+                        "not loaded, an interface with no USB device behind it), or what "
+                        "the helper said a minute ago at most"},
+            "retry": {"type": "boolean", "description": "the problem is what the helper "
+                      "said a while ago: taking a lease asks it again"},
             "listen": {"type": "string"}, "max_minutes": {"type": "integer"},
             "lease": {"allOf": [{"$ref": "#/components/schemas/CanLease"}],
                       "nullable": True}}},

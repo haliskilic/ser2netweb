@@ -62,6 +62,9 @@ LEASE_PART = 12        # characters of the random part of a lease's bus id: 60 b
 WINDOWS_ROUTE = ("Lending an adapter over USB/IP needs a Linux computer; on Windows share it "
                  "by hand with usbipd-win (https://github.com/dorssel/usbipd-win).")
 LENT_STATES = ("reserved", "attaching", "attached", "detached")
+CHECK_S = 60.0         # what the helper said of a bus's adapter holds this long (check())
+NO_USBIP_HOST = ("The kernel module usbip-host is not loaded on this computer (sudo modprobe "
+                 "usbip-host).")
 
 
 class LendError(Exception):
@@ -99,6 +102,31 @@ def read_usbip_status(busid: str, sysfs: str = "/sys") -> Optional[int]:
             return int(fh.read(16).strip())
     except (OSError, ValueError):
         return None
+
+
+def usb_behind(iface: str, sysfs: str = "/sys") -> Optional[bool]:
+    """Whether a USB device is behind the network interface `iface` (sysfs, readable by
+    anyone): False for one without (vcan, a controller built into the computer), None when
+    there is no such interface now (unplugged, lent out)."""
+    if not iface or "/" in iface or iface in (".", ".."):
+        return None
+    net = os.path.join(sysfs, "class", "net", iface)
+    if not os.path.exists(net):
+        return None
+    device = os.path.join(net, "device")
+    if not os.path.exists(device):
+        return False
+    p = os.path.realpath(device)
+    while p != os.path.dirname(p):
+        if os.path.exists(os.path.join(p, "idVendor")):
+            return True
+        p = os.path.dirname(p)
+    return False
+
+
+def no_helper() -> str:
+    return ("Lending needs the ser2netweb helper (a root service, ser2netweb-helper): it is "
+            f"not running or not reachable at {helperclient.socket_path()}.")
 
 
 def new_token() -> str:
@@ -222,14 +250,18 @@ class LendService:
                  helper: Optional[Callable[[], Optional[helperclient.HelperClient]]] = None,
                  clock: Callable[[], float] = time.time,
                  platform: str = sys.platform,
-                 usbip_status: Optional[Callable[[str], Optional[int]]] = None) -> None:
+                 usbip_status: Optional[Callable[[str], Optional[int]]] = None,
+                 sysfs: str = "/sys") -> None:
         self.manager = manager
         self.helper = helper or helperclient.get
         self.clock = clock
         # (read in sysfs, so an attached lease costs no helper request: those are logged)
         self.usbip_status = usbip_status or read_usbip_status
         self.linux = platform.startswith("linux")
+        self.sysfs = sysfs
         self.leases: dict[str, Lease] = {}            # bus id -> its lease
+        # bus id -> (when, why not or "") of the helper's last word on its adapter
+        self._checked: dict[str, tuple[float, str]] = {}
         self.servers: dict[tuple[str, int], UsbipServer] = {}
         self.bind_errors: dict[tuple[str, int], str] = {}
         self._buses: dict[str, CanBusConfig] = {}     # the lending buses (copies)
@@ -271,8 +303,9 @@ class LendService:
         return self.leases.get(bus_id)
 
     def problem(self, bus: CanBusConfig) -> str:
-        """Why the bus's adapter can't be lent now ("" when it can, as far as this side
-        knows: the helper is asked when a lease is taken)."""
+        """Why the bus's adapter can't be lent now by its settings and the listener (""
+        when nothing there stands in the way; the helper is asked when a lease is taken;
+        why_not() says more)."""
         if not self.linux:
             return WINDOWS_ROUTE
         if bus.lend.enabled is not True:
@@ -287,6 +320,87 @@ class LendService:
                     f"{self.bind_errors[key]}.")
         return ""
 
+    def local_problem(self, bus: CanBusConfig) -> str:
+        """What this computer shows without the helper that stands in the way (Linux):
+        python-can's virtual bus, an interface with no USB device behind it, usbip-host not
+        loaded. "" when nothing is seen."""
+        a = bus.adapter
+        if a.backend == "pythoncan" and a.pythoncan.interface == "virtual":
+            return "python-can's virtual bus has no USB adapter."
+        if a.backend in ("socketcan", "auto") and not (a.match.serial or a.match.usb_path) \
+                and usb_behind(a.channel, self.sysfs) is False:
+            return (f"{a.channel} has no USB device behind it (a virtual CAN interface such "
+                    "as vcan, or a controller built into the computer): only a USB adapter "
+                    "can be lent.")
+        drivers = os.path.join(self.sysfs, "bus", "usb", "drivers")
+        if os.path.isdir(drivers) and not os.path.isdir(os.path.join(drivers, "usbip-host")):
+            return NO_USBIP_HOST
+        return ""
+
+    def why_not(self, bus: CanBusConfig) -> str:
+        """Why the bus's adapter can't be lent now, as far as is known without asking
+        anybody: problem(), local_problem(), and what the helper said within the last
+        CHECK_S (check(), a lease refused). "" when nothing is known to stand in the way."""
+        return self.problem(bus) or self.local_problem(bus) or self._said(bus)
+
+    def _said(self, bus: CanBusConfig) -> str:
+        """What the helper said within the last CHECK_S stands in the way ("" if nothing)."""
+        seen = self._checked.get(bus.id)
+        if seen is not None and 0 <= self.clock() - seen[0] < CHECK_S:
+            return seen[1]
+        return ""
+
+    async def check(self, bus: CanBusConfig) -> None:
+        """Asks the helper (its usb.status) whether the bus's adapter can be lent, unless
+        that is known from the last CHECK_S or something else stands in the way already:
+        the lending's view and the bus's status then say why not before anybody tries
+        (take() asks again). Called where the lending is shown (GET .../lend)."""
+        if bus.id in self.leases or self.problem(bus) or self.local_problem(bus):
+            return
+        seen = self._checked.get(bus.id)
+        if seen is not None and 0 <= self.clock() - seen[0] < CHECK_S:
+            return
+        self._checked[bus.id] = (self.clock(), seen[1] if seen is not None else "")  # (asking)
+        why = await asyncio.to_thread(self._ask, bus)
+        self._checked[bus.id] = (self.clock(), why)
+
+    def _ask(self, bus: CanBusConfig) -> str:
+        """check()'s question to the helper (blocking): why not, or ""."""
+        client = self.helper()
+        if client is None:
+            return no_helper()
+        try:
+            status = client.usb_status()
+        except helperclient.HelperError as e:
+            return str(e)
+        return self._device(bus, status)[1]
+
+    def _device(self, bus: CanBusConfig, status: dict[str, Any]
+                ) -> tuple[Optional[dict[str, Any]], str]:
+        """The bus's USB device in the helper's usb.status, when it can be lent now: (the
+        device, "") or (None, why not)."""
+        if not status.get("usbip_host"):
+            return None, NO_USBIP_HOST
+        devices = [d for d in status.get("devices") or [] if isinstance(d, dict)]
+        dev, why = resolve(bus, devices)
+        if dev is None:
+            return None, _with_problem(why, status)
+        if dev.get("export"):
+            return None, f"The helper has lent {dev['busid']} out already."
+        with self._lock:
+            others = list(self.leases.values())
+        for other in others:
+            if other.busid == dev["busid"]:
+                return None, (f"The adapter at {other.busid} is {other.text()} (CAN bus "
+                              f"{other.bus}).")
+        return dev, ""
+
+    def _refusal(self, bus: CanBusConfig, why: str) -> LendError:
+        """A lease refused for what the helper said (the error to raise), which is the
+        bus's why_not() for CHECK_S."""
+        self._checked[bus.id] = (self.clock(), why)
+        return LendError("conflict", why)
+
     def snapshot_part(self, bus: CanBusConfig) -> Optional[dict[str, Any]]:
         """The `lend` part of the bus's status (None when it doesn't lend)."""
         lease = self.leases.get(bus.id)
@@ -296,15 +410,22 @@ class LendService:
                 "listen": host_port(bus.lend.bind_ip, bus.lend.port),
                 "lease": lease.view() if lease is not None else None,
                 "text": lease.text() if lease is not None else "",
-                "problem": self.problem(bus) if lease is None else ""}
+                "problem": self.why_not(bus) if lease is None else ""}
 
     def view(self, bus: CanBusConfig, caller: str) -> dict[str, Any]:
         """GET .../lend: the bus's lending and its lease (with the bus id to attach for the
-        lease's holder)."""
+        lease's holder). `retry`: the problem is what the helper said a while ago (taking a
+        lease asks it again)."""
         lease = self.leases.get(bus.id)
-        why = self.problem(bus)
+        said = ""
+        if lease is None:
+            why = self.problem(bus) or self.local_problem(bus)
+            said = "" if why else self._said(bus)
+            why = why or said
+        else:
+            why = self.problem(bus)
         return {"bus": bus.id, "enabled": bus.lend.enabled is True,
-                "available": not why and lease is None, "problem": why,
+                "available": not why and lease is None, "problem": why, "retry": bool(said),
                 "listen": host_port(bus.lend.bind_ip, bus.lend.port),
                 "max_minutes": bus.lend.max_minutes,
                 "lease": (lease.view(secret=lease.user == caller)
@@ -367,6 +488,7 @@ class LendService:
         then starts with the rest)."""
         self._loop = asyncio.get_running_loop()
         wanted = self._lending(buses)
+        self._checked.clear()
         with self._lock:
             self._buses = {bid: copy.deepcopy(b) for bid, b in wanted.items()}
             gone = [lease for bid, lease in self.leases.items() if bid not in wanted]
@@ -496,7 +618,7 @@ class LendService:
             bus = self.manager.state.config.get_can_bus(bus_id)
             if bus is None:
                 raise LendError("not_found", "No CAN bus has this id.")
-            if why := self.problem(bus):
+            if why := self.problem(bus) or self.local_problem(bus):
                 raise LendError("conflict", why)
             ip = canonical_ip(client)
             try:
@@ -522,26 +644,15 @@ class LendService:
                 return existing, False
             helper = await asyncio.to_thread(self.helper)
             if helper is None:
-                raise LendError("conflict", "Lending needs the ser2netweb helper (a root "
-                                            "service, ser2netweb-helper): it is not running "
-                                            f"or not reachable at {helperclient.socket_path()}.")
+                raise self._refusal(bus, no_helper())
             try:
                 status = await asyncio.to_thread(helper.usb_status)
             except helperclient.HelperError as e:
-                raise LendError("conflict", str(e)) from None
-            if not status.get("usbip_host"):
-                raise LendError("conflict", "The kernel module usbip-host is not loaded on "
-                                            "this computer (sudo modprobe usbip-host).")
-            devices = [d for d in status.get("devices") or [] if isinstance(d, dict)]
-            dev, why = resolve(bus, devices)
+                raise self._refusal(bus, str(e)) from None
+            dev, why = self._device(bus, status)
             if dev is None:
-                raise LendError("conflict", _with_problem(why, status))
-            if dev.get("export"):
-                raise LendError("conflict", f"The helper has lent {dev['busid']} out already.")
-            for other in self.leases.values():
-                if other.busid == dev["busid"]:
-                    raise LendError("conflict", f"The adapter at {other.busid} is "
-                                                f"{other.text()} (CAN bus {other.bus}).")
+                raise self._refusal(bus, why)
+            self._checked.pop(bus.id, None)
             lease = Lease(id=secrets.token_hex(6), bus=bus.id, user=user, client=ip,
                           name=f"{dev['busid']}.{new_token()}", busid=str(dev["busid"]),
                           vid=str(dev.get("vid", "")), pid=str(dev.get("pid", "")),
@@ -599,6 +710,7 @@ class LendService:
             if self.leases.get(lease.bus) is not lease:
                 return
             del self.leases[lease.bus]
+        self._checked.clear()
         if lease.attaches or lease.state == "attaching":
             helper = await asyncio.to_thread(self.helper)
             try:
