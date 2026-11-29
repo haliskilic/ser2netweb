@@ -15,7 +15,7 @@ import sys
 
 from ..config import (_ONLY_TRUE, _PROTECTIVE, ConfigError, FieldNote, _mapping_id_from,
                       _new_id, _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
-                      client_networks, unstorable_text, valid_mapping_id)
+                      client_networks, udp_target, unstorable_text, valid_mapping_id)
 from ..i18n import _
 from .backend import BusSettings, default_backend
 from .frame import CAN_EFF_FLAG, FD_LENGTHS, parse_id
@@ -327,6 +327,15 @@ class CanBusConfig:
                     ", ".join(ignored)))
             if not 1 <= svc.max_clients <= 64:
                 raise ConfigError(_("A service takes 1 to 64 clients."))
+            if name == "cannelloni":
+                if not (svc.udp or svc.tcp):
+                    raise ConfigError(_("The cannelloni service needs UDP, TCP or both."))
+                if svc.udp:
+                    try:
+                        udp_target(svc.peer)
+                    except ValueError:
+                        raise ConfigError(_("cannelloni over UDP needs the address of the "
+                                            "other end (IP:port, [IPv6]:port).")) from None
         lend_problem(self.lend, kind)
         if not RING_MIN <= self.record.ring_frames <= RING_MAX:
             raise ConfigError(_("record.ring_frames must be between {0} and {1}.").format(

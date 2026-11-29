@@ -1794,5 +1794,7 @@
   "The simulated bus has no USB adapter to lend.": "Benzetilmiş hattın ödünç verilecek bir USB adaptörü yok.",
   "Without a lease, name the client addresses that may attach the adapter (lend.allowed_client_ips).": "Ödünç kaydı olmadan bağlanmaya izin verilecekse adaptörü bağlayabilecek istemci adreslerini yazın (lend.allowed_client_ips).",
   "lend.max_minutes must be between 1 and {0}.": "lend.max_minutes 1 ile {0} arasında olmalı.",
-  "lend.reattach_seconds must be between 0 and {0}.": "lend.reattach_seconds 0 ile {0} arasında olmalı."
+  "lend.reattach_seconds must be between 0 and {0}.": "lend.reattach_seconds 0 ile {0} arasında olmalı.",
+  "The cannelloni service needs UDP, TCP or both.": "cannelloni servisi UDP, TCP ya da ikisini birden ister.",
+  "cannelloni over UDP needs the address of the other end (IP:port, [IPv6]:port).": "UDP üzerinden cannelloni karşı ucun adresini ister (IP:port, [IPv6]:port)."
 }

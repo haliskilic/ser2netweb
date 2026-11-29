@@ -3,7 +3,9 @@ bus, started and stopped with the application (AppState.start_engine / stop_engi
 brought in line with the configuration after every change of it — an edit, a reload of
 config.json, a backup restore, an import — by CanManager.apply: a bus whose adapter, bus or
 record settings changed starts afresh, any other change is handed to its running hub
-(CanHub.update), a bus that is gone or switched off stops.
+(CanHub.update), a bus that is gone or switched off stops. The network services of a bus
+(services.ServiceSet) follow its settings the same way, without a restart of the bus; a
+bus that starts afresh keeps their listeners.
 
 The files of a bus: <data>/can/<bus id>/ (the hub's own), logs/can/<bus id>.log (its log;
 all.log has every line too, with the bus's name in front) and traces/can/ (traces of it are
@@ -162,6 +164,7 @@ class CanManager:
         self._given: dict[str, dict] = {}    # bus id -> the settings its hub runs (to_dict)
         self._names: dict[str, str] = {}     # bus id -> its name, for the audit records
         self._errors: dict[str, str] = {}    # bus id -> why its hub could not be started
+        self._services: dict[str, Any] = {}  # bus id -> its services.ServiceSet
         self.loggers: dict[str, logging.Logger] = {}
         self._lock = asyncio.Lock()
         self._closed = False                 # stop_all() ran: no hub starts until start_all()
@@ -264,6 +267,8 @@ class CanManager:
 
     def _status(self, bus: CanBusConfig) -> dict:
         snap = self._hub_status(bus)
+        from .services import services_snapshot
+        snap["services"] = services_snapshot(bus, self._services.get(bus.id))
         lend = self.lend.snapshot_part(bus)
         if lend is not None:
             snap["lend"] = lend
@@ -316,6 +321,7 @@ class CanManager:
             why = await self._start(bus)
             if not why:
                 self.bus_logger(bus).info("restarted")
+            await self._sync_services(list(self.state.config.can_buses))
             return why
 
     async def _apply(self, buses: list[CanBusConfig]) -> CanApplied:
@@ -386,8 +392,33 @@ class CanManager:
             del self._errors[bid]
         for bid in [b for b in self._names if b not in wanted and b not in self._hubs]:
             del self._names[bid]
+        await self._sync_services(buses)
         self._watch()
         return done
+
+    async def _sync_services(self, buses: list[CanBusConfig]) -> None:
+        """The network services of every running bus as its settings say; those of a bus
+        that does not run stop."""
+        wanted = {b.id: b for b in buses if b.enabled and b.id in self._hubs}
+        for bid in [b for b in self._services if b not in wanted]:
+            try:
+                await self._services.pop(bid).stop()
+            except Exception as e:
+                self.log(f"[{self._names.get(bid, bid)}] ERROR: stopping its network services "
+                         f"failed: {e!r}")
+        for bid, bus in wanted.items():
+            sset = self._services.get(bid)
+            if sset is None:
+                from .services import ServiceSet, any_wanted
+                if not any_wanted(bus):
+                    continue
+                sset = self._services[bid] = ServiceSet(bid, self.bus_logger(bus))
+            try:
+                await sset.apply(copy.deepcopy(bus), self._hubs[bid])
+            except Exception as e:  # (one bus's services never stop the others)
+                self.bus_logger(bus).exception(f"its network services failed: {e!r}")
+            if not sset.services:
+                del self._services[bid]
 
     async def _start(self, bus: CanBusConfig) -> str:
         """Make and start the hub of `bus` ("" when it started, else why not, which its
@@ -427,7 +458,12 @@ class CanManager:
     async def _stop(self, hubs: list[tuple[str, Any]], timeout: float,
                     budget: Optional[float] = None) -> None:
         """Stop `hubs` for at most `timeout` seconds (_stop_hubs); `budget`: the time the
-        log line names (the whole of stop_all's), else `timeout`."""
+        log line names (the whole of stop_all's), else `timeout`. Their buses' services
+        let their clients go first (the listeners stay until _sync_services)."""
+        for bid, _hub in hubs:
+            sset = self._services.get(bid)
+            if sset is not None:
+                sset.detach()
         late = await asyncio.to_thread(self._stop_hubs, hubs, timeout)
         if late:
             names = ", ".join(sorted(self._names.get(bid, bid) for bid in late))
@@ -474,6 +510,11 @@ class CanManager:
             await asyncio.wait_for(self._lock.acquire(), max(0.1, deadline - time.monotonic()))
             locked = True
         try:
+            services, self._services = list(self._services.values()), {}
+            if services:  # (at most half the time: the hubs need theirs)
+                with suppress(Exception):
+                    await asyncio.wait_for(asyncio.gather(*(s.stop() for s in services)),
+                                           max(0.1, (deadline - time.monotonic()) / 2))
             with suppress(Exception):
                 await asyncio.wait_for(self.lend.stop(), max(0.1, deadline - time.monotonic()))
             hubs = list(self._hubs.items())

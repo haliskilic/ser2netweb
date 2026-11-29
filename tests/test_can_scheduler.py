@@ -246,6 +246,21 @@ def test_periodic_without_drift():
         assert abs(info["measured_period_ms"] - 10) < 1.0, info
     assert info["measured_period_ms"] >= 9, info
     assert not [x for x in sink.of_kind("tx")], "jobs report no per-frame events"
+    # other data for a job: from its next beat on, its timer kept; only its session's
+    job = hub.periodic_add(s, _req(0x126, b"\x01"), 20_000_000)
+    other, _ = _session(hub)
+    assert not hub.periodic_update(other, job, _req(0x126, b"\x09"))
+    try:
+        hub.periodic_update(s, job, _req(0x126, b"\x01", flags=F_FD))
+    except HubError as e:
+        assert e.code == "fd-on-classic-bus", e.code
+    else:
+        raise AssertionError("an FD frame on a classic bus")
+    assert hub.periodic_update(s, job, _req(0x126, b"\x02\x03"))
+    assert peer.wait(lambda p: p.frames()[-1].data == b"\x02\x03", 3)
+    assert hub.periodic_list(s)[0]["period_ms"] == 20.0
+    hub.periodic_remove(s, job)
+    hub.close_session(other)
     # count: that many frames, then the job ends by itself
     hub.periodic_add(s, _req(0x124, b"\x01"), 5_000_000, count=5)
     assert peer.wait(lambda p: len([f for f in p.frames() if f.can_id == 0x124]) == 5, 3)

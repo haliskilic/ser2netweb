@@ -131,6 +131,23 @@ def test_own_echoes():
           "the others see it with F_TX and the session as origin  OK")
 
 
+def test_send_audit_of_a_session_that_ends():
+    name = "hub-audit"
+    peer = SimNode(name, "peer", RATE)
+    audit = []
+    hub = _hub(name, audit=lambda *a: audit.append(a))
+    s = hub.open_session("slcan", "10.0.0.7", "operator", "10.0.0.7:40001", True, CollectSink())
+    hub.submit(s, [_req(0x123, b"\x01"), _req(0x7DF, b"\x02")])
+    hub.close_session(s, "gone")
+    sends = [a for a in audit if a[1] == "can_send"]
+    assert sends == [("10.0.0.7", "can_send", "2 frame(s), ids 123, 7DF", "10.0.0.7:40001")], audit
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+    print("audit: a session that ends at once still has its send record, with its user and "
+          "peer  OK")
+
+
 class _FakeLoop:
     def __init__(self):
         self.calls = []
@@ -275,6 +292,8 @@ def test_statistics_and_ids():
     assert row["timeout"], "nothing for > 3x the period"
     assert ids["18FF0000x"]["count"] == n // 5
     assert snap["totals"]["rx"] == n + n // 5 and snap["totals"]["tx"] == 0
+    assert snap["totals"]["rx_bytes"] == 8 * n + n // 5 and snap["totals"]["tx_bytes"] == 0
+    assert hub.fd_on() is False
     # while it ran, about 50 frames/s of 135 bits at 125 kbit/s: ~5 % load
     peer.send(0x10, bytes(8))
     assert _wait(lambda: hub.snapshot()["rates"]["rx_fps"] >= 0, 2)
@@ -433,6 +452,7 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     test_fan_out_filters_and_sequence()
     test_own_echoes()
+    test_send_audit_of_a_session_that_ends()
     test_loop_sink_bounds_and_order()
     test_backend_drops_and_bad_sinks_counted()
     test_ring_buffer()

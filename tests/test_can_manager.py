@@ -209,11 +209,14 @@ def test_status_and_errors():
             "C: SocketCAN adapters are a Linux feature"], done
         snap = {s["id"]: s for s in env.state.can.snapshot()}
         assert list(snap) == ["a", "b", "c"]
+        services = snap["a"].pop("services")
         assert snap["a"] == {"id": "a", "name": "A", "state": "running"}
+        assert list(services) == ["socketcand", "slcan", "cannelloni", "pcap"], services
+        assert services["slcan"]["state"] == "stopped" and not services["slcan"]["enabled"]
         assert snap["b"]["state"] == "stopped" and snap["b"]["error"] == ""
         assert snap["c"]["state"] == "error" and "Linux feature" in snap["c"]["error"]
         for key in ("adapter", "link", "settings", "rates", "totals", "tx", "sessions", "locks",
-                    "periodic", "ring", "since"):
+                    "periodic", "ring", "since", "services"):
             assert key in snap["b"], key
         assert snap["b"]["settings"]["wanted"]["bitrate"] == 500000
         assert "[C] ERROR: could not be started: SocketCAN adapters are a Linux feature" in \

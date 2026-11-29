@@ -241,6 +241,7 @@ PORTABLE = [
     "test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
     "test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
