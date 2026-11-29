@@ -19,9 +19,11 @@ read: one with fewer than 30, 7 or 1 days left, or that has ended, is logged and
 cert_expiring, once per certificate and threshold (ser2netweb/certwatch.py).
 Each enabled event is sent to the configured webhook (generic JSON, Slack, Microsoft
 Teams Workflows, Discord or Telegram) and/or by e-mail (SMTP), from a worker task so
-a slow endpoint never holds anything up. The same event for the same mapping (client
-events: and client address; failed sign-ins: per address) is sent at most once per
-``repeat_s``, and at most MAX_PER_MINUTE messages go out per minute.
+a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can/alerts.py)
+send can_alert / can_alert_cleared through emit(), the bus's name in the mapping's place.
+The same event for the same mapping (client events: and client address; failed sign-ins:
+per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
+out per minute.
 The client events send the client's IP address, a failed sign-in the account name and the
 IP address; with ``mask_personal_data`` an address goes out only as its network and no
 account name at all (mask_address, sign_in_detail).
@@ -88,6 +90,8 @@ def title(event: str) -> str:
         "cert_expiring": _("TLS certificate about to expire"),
         "clock_step": _("system clock stepped"),
         "safe_values": _("safe values written"),
+        "can_alert": _("CAN bus alert"),
+        "can_alert_cleared": _("CAN bus alert over"),
         "test": _("test notification"),
     }.get(event, event)
 

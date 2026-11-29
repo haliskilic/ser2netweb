@@ -6,6 +6,7 @@ CanBusConfig.validate_input() checks an edit (the UI, the REST API, an import) o
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
@@ -152,6 +153,144 @@ class CanLocks:
     max_minutes: int = 240          # the longest a transmit or settings lock is held
 
 
+# ---------------------------------------------------------------------------- signals
+# The checksum methods a message's E2E rule may name (signals.CHECKSUMS has the functions)
+CHECKSUM_METHODS = ("xor", "crc8_sae_j1850", "crc8_autosar", "sum")
+DATABASES_MAX = 16          # database files attached to one bus
+DB_NAME_MAX = 100
+DB_EXTENSIONS = (".dbc", ".arxml", ".xml", ".kcd", ".sym")
+START_VALUES_MAX = 4096
+E2E_MAX = 1024
+HISTORY_MAX = 10_000
+# a database file's name: letters, digits, "._ -", not starting with a dot; no folders
+_DB_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._ -]{0,99}")
+_WINDOWS_DEVICES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
+                    *(f"lpt{i}" for i in range(1, 10))}
+
+
+def valid_db_name(name: Any) -> bool:
+    """Whether `name` can be the file name of a database of a bus (<data>/can/<id>/db/):
+    no folder, not hidden, a database extension, no device name of Windows."""
+    if not isinstance(name, str) or not _DB_NAME.fullmatch(name) or name.endswith((" ", ".")):
+        return False
+    stem, ext = (name.rsplit(".", 1) + [""])[:2]
+    return ("." + ext.lower()) in DB_EXTENSIONS and stem.split(".")[0].lower() not in _WINDOWS_DEVICES
+
+
+@dataclass
+class E2eRule:
+    """How a message's rolling counter and checksum are filled in when the server sends
+    it (signals.py: an ad-hoc send, the rest-bus simulation)."""
+    message: str = ""          # the message's name in the database
+    counter: str = ""          # its rolling counter signal ("" = none)
+    counter_step: int = 1
+    counter_max: int = 0       # it wraps after this raw value (0: the signal's largest)
+    checksum: str = ""         # its checksum signal ("" = none)
+    method: str = "crc8_sae_j1850"   # CHECKSUM_METHODS (more: signals.register_checksum)
+    data_id: int = -1          # 0..65535: put in front of the data, low byte first (AUTOSAR E2E)
+
+
+@dataclass
+class CanSignalsConfig:
+    """The CAN databases of a bus and what the server does with them (signals.py,
+    restbus.py). Nothing is decoded while no database is attached."""
+    databases: list[str] = field(default_factory=list)   # file names in <data>/can/<id>/db/
+    simulate: list[str] = field(default_factory=list)    # nodes the rest-bus simulation plays
+    # "Message.Signal": the value it starts with (a number, or a value table's name);
+    # else the database's GenSigStartValue, else 0
+    start_values: dict[str, Any] = field(default_factory=dict)
+    e2e: list[E2eRule] = field(default_factory=list)
+    history: int = 300         # values kept per signal for plots
+    sample_ms: int = 100       # ... at most one per this many ms (0: every frame)
+    # the rest-bus simulation of `simulate` starts with the bus (as user "restbus") while
+    # transmission is allowed
+    autostart: bool = field(default=False, metadata=_ONLY_TRUE)
+
+
+# ---------------------------------------------------------------------------- alerts
+ALERT_KINDS = ("bus_off", "error_passive", "silent", "id_missing", "signal", "error_rate")
+SIGNAL_OPS = ("above", "below", "outside", "inside", "change", "equal")
+ALERT_RULES_MAX = 256
+
+
+@dataclass
+class AlertRule:
+    """One alert of a bus (alerts.py): raised when its condition holds (for delay_s),
+    cleared when it has been gone for clear_s; both are logged and notified."""
+    id: str = ""
+    name: str = ""             # what the notification calls it ("" = made from the rule)
+    kind: str = "bus_off"      # ALERT_KINDS
+    enabled: bool = True
+    seconds: float = 10.0      # silent: quiet this long; error_rate: averaged over this
+    can_id: str = ""           # id_missing: the identifier ("123", "18DAF110x")
+    periods: float = 3.0       # id_missing: missing for this many periods
+    period_ms: float = 0.0     # id_missing: its period (0: as measured)
+    message: str = ""          # signal: the message ...
+    signal: str = ""           # ... and its signal
+    op: str = "above"          # signal: SIGNAL_OPS
+    value: float = 0.0         # above / below / equal: the limit; change: the least change
+    low: float = 0.0           # outside / inside
+    high: float = 0.0
+    hysteresis: float = 0.0    # a value must come back this far before the alert clears
+    rate: float = 1.0          # error_rate: error frames per second
+    delay_s: float = 0.0       # the condition must hold this long before it is raised
+    clear_s: float = 0.0       # ... and be gone this long before it is cleared
+    repeat_s: float = 60.0     # at most one notification of this rule per this long
+
+
+@dataclass
+class CanAlerts:
+    enabled: bool = field(default=False, metadata=_ONLY_TRUE)
+    rules: list[AlertRule] = field(default_factory=list)
+    max_per_minute: int = 10   # notifications of this bus's alerts, beyond: counted, not sent
+
+
+# ---------------------------------------------------------------------------- MQTT
+MQTT_FRAMES = ("off", "json", "batch")
+MQTT_PAYLOADS = ("plain", "sparkplug_b")
+MQTT_VALUES = ("text", "json")
+
+
+@dataclass
+class CanMqtt:
+    """The bus on an MQTT broker (mqtt.py): its frames, its decoded signals (plain topics
+    or Sparkplug B metrics), its status, and a command topic that sends frames through the
+    transmit policy. The connection settings are those of a mapping's MQTT."""
+    enabled: bool = field(default=False, metadata=_ONLY_TRUE)
+    host: str = ""
+    port: int = 1883
+    base_topic: str = ""       # e.g. "lab/can0"
+    qos: int = 0
+    tls: bool = field(default=False, metadata=_PROTECTIVE)
+    username: str = ""
+    password: str = ""
+    client_id: str = ""
+    ca_file: str = ""
+    client_cert: str = ""
+    client_key: str = ""
+    client_key_password: str = ""
+    tls_check_hostname: bool = field(default=True, metadata=_PROTECTIVE)
+    protocol: str = "3.1.1"
+    clean_start: bool = True
+    session_expiry_s: int = 0
+    message_expiry_s: int = 0
+    frames: str = "off"        # MQTT_FRAMES: <base>/frames/<id> per frame, or <base>/frames batched
+    frame_ids: str = ""        # which frames (tx.allow_ids' syntax; "" = all)
+    batch_ms: int = 100
+    signals: bool = True       # decoded signals: <base>/signals/<message>/<signal>
+    value_format: str = "text"  # MQTT_VALUES
+    retain: bool = False       # signal values retained (a subscriber gets the latest at once)
+    signals_ms: int = 500      # a message's values at most once per this many ms (0: each frame)
+    status: bool = True        # <base>/bus: the bus's state (retained)
+    status_s: int = 10
+    payload_format: str = "plain"   # MQTT_PAYLOADS: signals as Sparkplug B metrics
+    sparkplug_group_id: str = "ser2netweb"
+    sparkplug_node_id: str = ""     # "" = the bus's name
+    sparkplug_primary_host_id: str = ""
+    # <base>/send (and Sparkplug B DCMD) send frames, through the transmit policy
+    commands: bool = field(default=False, metadata=_ONLY_TRUE)
+
+
 @dataclass
 class CanBusConfig:
     id: str = field(default_factory=_new_id)
@@ -164,6 +303,9 @@ class CanBusConfig:
     lend: CanLend = field(default_factory=CanLend)
     record: CanRecord = field(default_factory=CanRecord)
     locks: CanLocks = field(default_factory=CanLocks)
+    signals: CanSignalsConfig = field(default_factory=CanSignalsConfig)
+    alerts: CanAlerts = field(default_factory=CanAlerts)
+    mqtt: CanMqtt = field(default_factory=CanMqtt)
     notes: str = ""
     # what reading the JSON object did (FieldNote); not saved
     input_notes: list[FieldNote] = field(default_factory=list, compare=False, repr=False)
@@ -173,7 +315,8 @@ class CanBusConfig:
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
                   path: str = "") -> CanBusConfig:
         notes = [] if notes is None else notes
-        sub = ("adapter", "bus", "tx", "services", "lend", "record", "locks")
+        sub = ("adapter", "bus", "tx", "services", "lend", "record", "locks", "signals",
+               "alerts", "mqtt")
         kw = _read_fields(CanBusConfig, d, notes, path, skip=sub + ("id", "input_notes"))
         bus = CanBusConfig(**kw)
         bus.id = _mapping_id_from(d.get("id"))
@@ -210,6 +353,17 @@ class CanBusConfig:
                                               path + "record."))
         bus.locks = CanLocks(**_read_fields(CanLocks, _section(d, "locks", path), notes,
                                             path + "locks."))
+        sg = _section(d, "signals", path)
+        bus.signals = CanSignalsConfig(**_read_fields(CanSignalsConfig, sg, notes,
+                                                      path + "signals.", skip=("e2e",)))
+        bus.signals.e2e = _objects(E2eRule, sg.get("e2e"), notes, path + "signals.e2e")
+        al = _section(d, "alerts", path)
+        bus.alerts = CanAlerts(**_read_fields(CanAlerts, al, notes, path + "alerts.",
+                                              skip=("rules",)))
+        bus.alerts.rules = _objects(AlertRule, al.get("rules"), notes, path + "alerts.rules",
+                                    with_id=True)
+        bus.mqtt = CanMqtt(**_read_fields(CanMqtt, _section(d, "mqtt", path), notes,
+                                          path + "mqtt."))
         for svc in services.values():
             if isinstance(svc.bind_ip, str):
                 svc.bind_ip = canonical_ip(svc.bind_ip)
@@ -342,6 +496,9 @@ class CanBusConfig:
                 RING_MIN, RING_MAX))
         if not 1 <= self.locks.max_minutes <= 24 * 60:
             raise ConfigError(_("locks.max_minutes must be between 1 and 1440."))
+        signals_problem(self.signals)
+        alerts_problem(self.alerts)
+        mqtt_problem(self.mqtt)
 
     def input_warnings(self) -> list[str]:
         """What an edit is told but not refused for (in the language of the request)."""
@@ -417,6 +574,168 @@ def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:
             job.id = _mapping_id_from(f"{path}[{i}] {job.id}")
         out.append(job)
     return out
+
+
+def _objects(cls: Any, raw: Any, notes: list[FieldNote], path: str, *,
+             with_id: bool = False) -> list[Any]:
+    """A JSON list of objects read as `cls` (an entry that is no object is left out, with
+    a note); `with_id`: each gets an id derived from what is there (the same at every load,
+    one per entry), as the periodic list's."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        notes.append(FieldNote(path, "invalid", raw, [], "list"))
+        return []
+    out: list[Any] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        obj = cls(**_read_fields(cls, item, notes, f"{path}[{i}].",
+                                 skip=("id",) if with_id else ()))
+        if with_id:
+            obj.id = _mapping_id_from(item.get("id"))
+            if any(o.id == obj.id for o in out):
+                obj.id = _mapping_id_from(f"{path}[{i}] {obj.id}")
+        out.append(obj)
+    return out
+
+
+def _finite(*values: Any) -> bool:
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+               for v in values)
+
+
+def signals_problem(sg: CanSignalsConfig) -> None:
+    """Raises ConfigError for a `signals` section an edit can't take. Whether the files,
+    messages and signals it names exist is told by the bus's status, not refused here."""
+    if len(sg.databases) > DATABASES_MAX:
+        raise ConfigError(_("At most {0} databases per CAN bus.").format(DATABASES_MAX))
+    for name in sg.databases:
+        if not valid_db_name(name):
+            raise ConfigError(_("Not a database file name: {0} (letters, digits, . _ - and "
+                                "spaces; .dbc, .arxml, .kcd or .sym).").format(_shown(name)))
+    if len(set(sg.databases)) != len(sg.databases):
+        raise ConfigError(_("A database is attached twice."))
+    if any(not isinstance(n, str) or not n.strip() for n in sg.simulate):
+        raise ConfigError(_("Name the nodes the rest-bus simulation plays."))
+    if len(sg.start_values) > START_VALUES_MAX:
+        raise ConfigError(_("At most {0} start values.").format(START_VALUES_MAX))
+    for key, value in sg.start_values.items():
+        message, dot, signal = str(key).partition(".")
+        if not (dot and message and signal):
+            raise ConfigError(_("A start value is named Message.Signal: {0}.").format(
+                _shown(key)))
+        if not (isinstance(value, str) or _finite(value)):
+            raise ConfigError(_("The start value of {0} must be a number or a value's "
+                                "name.").format(_shown(key)))
+    if len(sg.e2e) > E2E_MAX:
+        raise ConfigError(_("At most {0} counter and checksum rules.").format(E2E_MAX))
+    seen = set()
+    for rule in sg.e2e:
+        if not rule.message.strip() or not (rule.counter.strip() or rule.checksum.strip()):
+            raise ConfigError(_("A counter and checksum rule names its message and its "
+                                "counter or checksum signal."))
+        if rule.message in seen:
+            raise ConfigError(_("Message {0} has two counter and checksum rules.").format(
+                _shown(rule.message)))
+        seen.add(rule.message)
+        if rule.checksum and rule.method not in CHECKSUM_METHODS:
+            raise ConfigError(_("The checksum method must be one of {0}.").format(
+                ", ".join(CHECKSUM_METHODS)))
+        if not 1 <= rule.counter_step <= 255 or rule.counter_max < 0:
+            raise ConfigError(_("A counter steps by 1 to 255 and wraps at 0 or more."))
+        if not -1 <= rule.data_id <= 0xFFFF:
+            raise ConfigError(_("A data id is 0 to 65535 (-1: none)."))
+    if not 10 <= sg.history <= HISTORY_MAX:
+        raise ConfigError(_("signals.history must be between {0} and {1}.").format(
+            10, HISTORY_MAX))
+    if not 0 <= sg.sample_ms <= 60_000:
+        raise ConfigError(_("signals.sample_ms must be between {0} and {1}.").format(0, 60000))
+
+
+def alerts_problem(al: CanAlerts) -> None:
+    """Raises ConfigError for an `alerts` section an edit can't take."""
+    if len(al.rules) > ALERT_RULES_MAX:
+        raise ConfigError(_("At most {0} alerts per CAN bus.").format(ALERT_RULES_MAX))
+    if not 1 <= al.max_per_minute <= 600:
+        raise ConfigError(_("alerts.max_per_minute must be between {0} and {1}.").format(
+            1, 600))
+    for rule in al.rules:
+        if rule.kind not in ALERT_KINDS:
+            raise ConfigError(_("An alert's kind must be one of {0}.").format(
+                ", ".join(ALERT_KINDS)))
+        times = (rule.seconds, rule.periods, rule.period_ms, rule.delay_s, rule.clear_s,
+                 rule.repeat_s, rule.rate, rule.hysteresis)
+        if not _finite(*times, rule.value, rule.low, rule.high) or any(t < 0 for t in times):
+            raise ConfigError(_("An alert's times, rates and hysteresis are numbers of 0 or "
+                                "more."))
+        if len(rule.name) > NAME_MAX:
+            raise ConfigError(_("An alert's name is at most {0} characters.").format(NAME_MAX))
+        if rule.kind in ("silent", "error_rate") and not 0.5 <= rule.seconds <= 86400:
+            raise ConfigError(_("An alert's time must be between 0.5 s and one day."))
+        if rule.kind == "error_rate" and rule.rate <= 0:
+            raise ConfigError(_("An error rate alert needs a rate above 0."))
+        if rule.kind == "id_missing":
+            try:
+                parse_id(rule.can_id)
+            except ValueError:
+                raise ConfigError(_("Not a CAN identifier: {0}.").format(
+                    _shown(rule.can_id))) from None
+            if rule.periods < 1:
+                raise ConfigError(_("A missing identifier is missing for 1 period or more."))
+        if rule.kind == "signal":
+            if not rule.message.strip() or not rule.signal.strip():
+                raise ConfigError(_("A signal alert names its message and its signal."))
+            if rule.op not in SIGNAL_OPS:
+                raise ConfigError(_("A signal alert's test must be one of {0}.").format(
+                    ", ".join(SIGNAL_OPS)))
+            if rule.op in ("outside", "inside") and rule.low > rule.high:
+                raise ConfigError(_("A range's low end can't be above its high end."))
+
+
+def mqtt_problem(mq: CanMqtt) -> None:
+    """Raises ConfigError for an `mqtt` section an edit can't take (when it is on)."""
+    if not mq.enabled:
+        return
+    if not mq.host.strip():
+        raise ConfigError(_("MQTT is enabled but no broker host is set."))
+    if not 1 <= mq.port <= 65535:
+        raise ConfigError(_("MQTT port must be between 1 and 65535."))
+    if mq.qos not in (0, 1, 2):
+        raise ConfigError(_("MQTT QoS must be 0, 1 or 2."))
+    if mq.protocol not in ("3.1.1", "5"):
+        raise ConfigError(_("The MQTT version must be 3.1.1 or 5."))
+    if mq.payload_format not in MQTT_PAYLOADS:
+        raise ConfigError(_("MQTT payload format must be one of {0}.").format(
+            ", ".join(MQTT_PAYLOADS)))
+    sparkplug = mq.payload_format == "sparkplug_b"
+    base = mq.base_topic.strip()
+    if not base and not sparkplug:
+        raise ConfigError(_("MQTT is enabled but no base topic is set."))
+    if any(c in base for c in "+#\0"):
+        raise ConfigError(_("The MQTT base topic can't have '+', '#' or a NUL character."))
+    if sparkplug:
+        for text in (mq.sparkplug_group_id, mq.sparkplug_node_id,
+                     mq.sparkplug_primary_host_id):
+            if any(c in text for c in "/+#"):
+                raise ConfigError(_("Sparkplug ids must not contain '/', '+' or '#'."))
+        if not mq.sparkplug_group_id.strip():
+            raise ConfigError(_("Sparkplug B needs a group ID."))
+    if mq.frames not in MQTT_FRAMES:
+        raise ConfigError(_("mqtt.frames must be one of {0}.").format(", ".join(MQTT_FRAMES)))
+    if mq.value_format not in MQTT_VALUES:
+        raise ConfigError(_("mqtt.value_format must be one of {0}.").format(
+            ", ".join(MQTT_VALUES)))
+    allow_ids_ranges(mq.frame_ids)  # raises ConfigError
+    for value, low, high, what in ((mq.batch_ms, 10, 60_000, "batch_ms"),
+                                   (mq.signals_ms, 0, 3_600_000, "signals_ms"),
+                                   (mq.status_s, 1, 86_400, "status_s"),
+                                   (mq.session_expiry_s, 0, 0xFFFFFFFF, "session_expiry_s"),
+                                   (mq.message_expiry_s, 0, 0xFFFFFFFF, "message_expiry_s")):
+        if not low <= value <= high:
+            raise ConfigError(_("mqtt.{0} must be between {1} and {2}.").format(what, low,
+                                                                                high))
 
 
 def job_problem(job: PeriodicJob, bus_fd: bool) -> None:
