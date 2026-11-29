@@ -87,6 +87,21 @@ class Cli(unittest.TestCase):
         self.assertIn("500000 bit/s, CAN FD 2000000 bit/s, takes part in the bus", out)
         code, out, _e = self.run_cli("status", "lab-can", "--json")
         self.assertEqual(json.loads(out)["link"]["state"], "error-active")
+        # counters the adapter does not tell, a frame nobody acknowledges
+        snap = self.srv.snapshot
+        self.srv.snapshot = lambda: {**snap(), "link": {"state": "error-passive", "up": True,
+                                                       "tec": None, "rec": None},
+                                     "tx": {"enabled": True, "queued": 0, "in_flight": 1,
+                                            "stuck": True, "window": 4,
+                                            "stuck_since": time.time() - 3,
+                                            "stuck_frame": {"id": "123", "data": "1122",
+                                                            "fd": False}}}
+        try:
+            code, out, _e = self.run_cli("status", "lab-can")
+        finally:
+            self.srv.snapshot = snap
+        self.assertIn("TEC -  REC -", out)
+        self.assertIn("STUCK: 123#1122 has waited for an acknowledgement for 3.", out)
 
     def test_options_after_the_command_and_config_file(self) -> None:
         with open(self.cfg, "w", encoding="utf-8") as fh:

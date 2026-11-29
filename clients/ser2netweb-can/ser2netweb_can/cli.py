@@ -220,6 +220,24 @@ def _rate(v: Any) -> str:
         f"{n / 1e6:g}M" if n % 100_000 == 0 else str(n))
 
 
+def _known(value: Any) -> str:
+    """A status number as text: "-" when the adapter does not tell it."""
+    return "-" if value is None else str(value)
+
+
+def _stuck_text(tx: Dict[str, Any]) -> str:
+    """The frame the transmit path waits for, candump-like, and for how long."""
+    f = tx.get("stuck_frame") or {}
+    frame = f"{f.get('id', '?')}#{str(f.get('data', '')).upper()}" + (
+        " (CAN FD)" if f.get("fd") else "")
+    since = tx.get("stuck_since")
+    try:
+        waited = f" for {max(0.0, time.time() - float(since)):.1f} s" if since else ""
+    except (TypeError, ValueError):
+        waited = ""
+    return f"{frame} has waited for an acknowledgement{waited}"
+
+
 def _settings_text(s: Dict[str, Any]) -> str:
     if not s:
         return "unknown"
@@ -299,8 +317,9 @@ def cmd_status(ctx: Context) -> int:
     w(f"  adapter   {a.get('name', '?')} {('(' + a['hardware'] + ')') if a.get('hardware') else ''}"
       f"  caps: {', '.join(a.get('caps') or []) or '-'}\n")
     link = part("link")
-    w(f"  link      {link.get('state', '?')}  TEC {link.get('tec', '?')}  "
-      f"REC {link.get('rec', '?')}  restarts {link.get('restarts', '-')}  bus errors {link.get('bus_errors', '-')}\n")
+    w(f"  link      {link.get('state', '?')}  TEC {_known(link.get('tec'))}  "
+      f"REC {_known(link.get('rec'))}  restarts {_known(link.get('restarts'))}  bus errors "
+      f"{_known(link.get('bus_errors'))}\n")
     s = part("settings")
     w(f"  settings  {_settings_text(_settings_of(st))}\n")
     if s.get("differs"):
@@ -312,8 +331,7 @@ def cmd_status(ctx: Context) -> int:
     w(f"  totals    rx {t.get('rx', '?')}  tx {t.get('tx', '?')}  errors {t.get('errors', '?')}"
       f"  dropped {t.get('dropped', '?')}\n")
     tx = part("tx")
-    stuck = f"  STUCK since {tx.get('stuck_since')}: {tx.get('stuck_frame')}" if tx.get(
-        "stuck") else ""
+    stuck = f"  STUCK: {_stuck_text(tx)}" if tx.get("stuck") else ""
     w(f"  transmit  {'on' if tx.get('enabled') else 'off'}; queued {tx.get('queued', 0)}, in "
       f"flight {tx.get('in_flight', 0)} of {tx.get('window', '?')}{stuck}\n")
     sessions = _items(st, "sessions")
@@ -391,6 +409,10 @@ async def _send(ctx: Context) -> int:
         r = results[i]
         if r.ok:
             line = f"{candump.format_frame(f)}  sent (#{r.seq})"
+        elif r.result == "timeout":   # (it waits on the bus: not refused, not sent yet)
+            failed += 1
+            line = (f"{candump.format_frame(f)}  NOT CONFIRMED within {args.timeout:g} s: it "
+                    "waits in the bus's transmit path (nobody acknowledges it?)")
         else:
             failed += 1
             line = f"{candump.format_frame(f)}  NOT SENT: {r.result}" + (
