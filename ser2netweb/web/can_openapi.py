@@ -18,6 +18,9 @@ CAN_CLASSES: dict[str, type] = {
     "CanService": can_config.CanService, "CanLend": can_config.CanLend,
     "CanRecord": can_config.CanRecord,
     "CanLocks": can_config.CanLocks, "BusSettings": BusSettings,
+    "CanSignals": can_config.CanSignalsConfig, "CanE2eRule": can_config.E2eRule,
+    "CanAlerts": can_config.CanAlerts, "CanAlertRule": can_config.AlertRule,
+    "CanMqtt": can_config.CanMqtt,
 }
 ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS}
 NOTES = {
