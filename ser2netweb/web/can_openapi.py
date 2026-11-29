@@ -18,8 +18,17 @@ CAN_CLASSES: dict[str, type] = {
     "CanService": can_config.CanService, "CanLend": can_config.CanLend,
     "CanRecord": can_config.CanRecord,
     "CanLocks": can_config.CanLocks, "BusSettings": BusSettings,
+    "CanSignals": can_config.CanSignalsConfig, "CanE2eRule": can_config.E2eRule,
+    "CanAlerts": can_config.CanAlerts, "CanAlertRule": can_config.AlertRule,
+    "CanMqtt": can_config.CanMqtt,
 }
-ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS}
+ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS,
+         ("E2eRule", "method"): can_config.CHECKSUM_METHODS,
+         ("AlertRule", "kind"): can_config.ALERT_KINDS,
+         ("AlertRule", "op"): can_config.SIGNAL_OPS,
+         ("CanMqtt", "frames"): can_config.MQTT_FRAMES,
+         ("CanMqtt", "payload_format"): can_config.MQTT_PAYLOADS,
+         ("CanMqtt", "value_format"): can_config.MQTT_VALUES}
 NOTES = {
     ("CanBusConfig", "enabled"): "Run the bus. Left out of a POST or PUT: true.",
     ("CanBusSection", "listen_only"): "true: the adapter never acknowledges a frame and "
@@ -37,6 +46,15 @@ NOTES = {
                                  "change it).",
     ("PeriodicJob", "can_id"): "\"123\", or \"18DAF110x\" for a 29-bit identifier.",
     ("PeriodicJob", "data"): "The payload in hex.",
+    ("CanSignalsConfig", "databases"): "The database files attached, in order (files in "
+                                       "the bus's folder).",
+    ("CanSignalsConfig", "simulate"): "The nodes the rest-bus simulation plays by default.",
+    ("CanSignalsConfig", "start_values"): "\"Message.Signal\": a number or a value's name "
+                                          "(else the database's start value, else 0).",
+    ("CanSignalsConfig", "autostart"): "The rest-bus simulation of `simulate` starts with "
+                                       "the bus while it may transmit.",
+    ("CanMqtt", "commands"): "<base>/send (and Sparkplug B DCMD) send frames through the "
+                             "transmit policy.",
 }
 
 _FRAME = {"type": "object", "properties": {
@@ -301,3 +319,4 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                               "description": "an admin token: anybody's"}]),
         },
     }
+
