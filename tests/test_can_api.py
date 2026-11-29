@@ -1,0 +1,445 @@
+"""The CAN buses' REST API (/api/v1/can, a bearer token) and its web UI twin (/api/can,
+the session cookie and the CSRF header), against a real server with simulated buses
+(tests/_can_server.py: two buses on one simulated bus acknowledge each other).
+
+  * roles: no session / no token -> 401; a viewer (session or token) reads only; an
+    operator starts, stops, sends, flushes, locks, changes the periodic list; only an admin
+    creates, changes or deletes a bus (an operator token gets 403 there); bus settings
+    for admins, and operators where the bus lets them; an expired token -> 401;
+  * personal access tokens: one acts as its account with the account's role now, capped
+    by the token's (op's admin-capped token acts as operator; view's operator-capped token
+    stays read-only); the audit log names the account and the token; a deleted account's
+    token -> 401 at once; made and revoked in Settings -> Access tokens, shown once;
+  * every call: adapters (the simulated bus, used_by), list / get / create (validation,
+    Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops, its files
+    go), start / stop / restart (enabled saved), status, ids, frames (after, limit,
+    missed), send (one frame and a list: sent with seq and the echo's time stamps, the
+    peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
+    fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
+    settings live (wanted/actual, refused for an operator where the bus doesn't allow
+    it, a bad value 400), flush, busrestart, lock / unlock (another user's frames are
+    refused while it is held; an admin breaks it);
+  * the web UI twin: the same answers with a session; a change without the CSRF header
+    is refused; texts in the page's language;
+  * /api/v1/info lists "can", /api/v1/health counts the buses, /metrics has the CAN series,
+    the fleet view and the cluster payload name the CAN buses.
+
+It binds 127.0.0.1: run it inside a network namespace locally.
+
+Run: python3 tests/test_can_api.py
+"""
+from __future__ import annotations
+
+import os
+import re
+import time
+
+from _can_server import (ADMIN_T, EXPIRED_T, LAB, OFF, OP_T, P_GONE, P_OP, P_VIEW, PEER, QUIET,
+                         VIEW_T, Api, bus, config, running, signed_in, until)
+from _server import Browser, Server, free_udp_port
+
+
+def frames_of(api: Api, bid: str, after: int = 0, limit: int = 1000) -> dict:
+    st, out = api.get(f"/buses/{bid}/frames?after={after}&limit={limit}")
+    assert st == 200, (st, out)
+    return out
+
+
+def last_seq(api: Api, bid: str) -> int:
+    return api.get(f"/buses/{bid}/status")[1]["ring"]["last_seq"]
+
+
+def test_all() -> None:
+    cfg = config(cluster={"enabled": True, "key": "can-e2e-cluster-key",
+                          "discovery_port": free_udp_port("")})
+    with Server(cfg) as srv:
+        try:
+            _all(srv)
+        except BaseException:
+            print("--- server log (tail) ---\n" + srv.output()[-4000:])
+            raise
+
+
+def _all(srv: Server) -> None:
+    base = srv.base
+    viewer, operator, admin = Api(base, VIEW_T), Api(base, OP_T), Api(base, ADMIN_T)
+    for bid in (LAB, PEER, QUIET):
+        running(admin, bid)
+
+    # ---------------------------------------------------------------- roles
+    st, out = Api(base).get("/buses")
+    assert st == 401 and out["error"] == "unauthorized", (st, out)
+    st, out = Api(base, EXPIRED_T).get("/buses")
+    assert st == 401 and out["detail"] == "API token expired", (st, out)
+    st, out = Api(base, "s2n_not-a-token").get("/buses")
+    assert st == 401, st
+    st, out = viewer.get("/buses")
+    assert st == 200 and [b["id"] for b in out["buses"]] == [LAB, PEER, QUIET, OFF], out
+    lab = next(b for b in out["buses"] if b["id"] == LAB)
+    assert lab["name"] == "lab" and lab["status"]["state"] == "running", lab
+    assert lab["adapter"]["backend"] == "sim" and "sessions" in lab["status"], lab
+    off = next(b for b in out["buses"] if b["id"] == OFF)
+    assert off["status"]["state"] == "stopped" and off["enabled"] is False, off
+    for path, body in (("/buses", {"name": "x"}), (f"/buses/{LAB}/send", {"id": "123"}),
+                       (f"/buses/{LAB}/start", {}), (f"/buses/{LAB}/lock", {})):
+        st, out = viewer.post(path, body)
+        assert st == 403 and out["error"] == "forbidden", (path, st, out)
+    st, out = operator.post("/buses", {"name": "nope", "adapter": {"backend": "sim",
+                                                                    "channel": "x"}})
+    assert st == 403 and out["detail"] == "an admin token is needed", (st, out)
+    for method in ("put", "patch"):
+        st, out = getattr(operator, method)(f"/buses/{LAB}", {"name": "nope"})
+        assert st == 403, (method, st, out)
+    assert operator.delete(f"/buses/{LAB}")[0] == 403
+    st, out = viewer.get("/buses/nosuchbus")
+    assert st == 404 and out["error"] == "not_found", (st, out)
+    print("roles: no or an expired token 401; viewer reads only; operator token: no bus "
+          "create / change / delete (admin)  OK")
+
+    # ---------------------------------------------------------------- personal tokens
+    st, out = Api(base, P_OP).post("/buses", {"name": "nope"})
+    assert st == 403 and out["error"] == "forbidden", (st, out)  # capped by op's role
+    st, out = Api(base, P_OP).post(f"/buses/{LAB}/lock", {"kinds": ["tx"], "minutes": 1,
+                                                          "note": "personal"})
+    assert st == 200 and out["lock"]["user"] == "op", out    # acts as the account
+    st, out = Api(base, P_OP).delete(f"/buses/{LAB}/lock")
+    assert st == 200 and out["released"] == ["tx"], out
+    st, out = Api(base, P_OP).post(f"/buses/{LAB}/start")
+    assert st == 200 and out["changed"] is False, out
+    st, out = Api(base, P_VIEW).post(f"/buses/{LAB}/send", {"id": "123"})
+    assert st == 403 and "read-only" in out["detail"], (st, out)   # view is a viewer
+    assert Api(base, P_VIEW).get("/buses")[0] == 200
+    assert Api(base, P_GONE).get("/buses")[0] == 200
+    b_admin = signed_in(base, "admin")
+    st, _h, _body = b_admin.post("/settings/users/delete", {"username": "dora"})
+    assert st == 200 and "dora" not in [u["username"] for u in srv.saved_config()["users"]]
+    st, out = Api(base, P_GONE).get("/buses")
+    assert st == 401 and out["error"] == "unauthorized", (st, out)
+    assert [t["name"] for t in srv.saved_config()["personal_tokens"]] == ["laptop", "script"]
+    # the calls name the account and the token, the bus's own records (a lock) the account
+    until(lambda: "op (token:laptop)" in audit_of(srv), what="the personal token audited")
+    assert re.search(r"\tcan_lock\tlab: tx for 60 s \(personal\)\top$", audit_of(srv),
+                     re.M), audit_of(srv)[-600:]
+    assert "api_auth_failed" in audit_of(srv)
+    print("personal tokens: act as their account, capped by both roles; audited by account "
+          "and name; a deleted account's tokens stop at once and are removed  OK")
+
+    personal_tokens_in_settings(srv)
+
+    # ---------------------------------------------------------------- adapters, CRUD
+    st, out = viewer.get("/adapters")
+    sim = [a for a in out["adapters"] if a["backend"] == "sim"]
+    assert st == 200 and sim and sim[0]["available"] is True, out
+    st, out = admin.post("/buses", {"name": "", "adapter": {"backend": "sim"}})
+    assert st == 400 and out["error"] == "validation" and "name" in out["detail"], out
+    st, out = admin.post("/buses", ["not an object"])
+    assert st == 400 and out["error"] == "invalid_json", out
+    st, out = admin.post("/buses", raw=b"{not json")
+    assert st == 400 and out["error"] == "invalid_json", out
+    new = bus("x", "made-by-api", channel="s2n-e2e-made", tx=False)
+    st, made = admin.post("/buses", new)
+    assert st == 201 and made["id"] != "x" and made["name"] == "made-by-api", made
+    bid = made["id"]
+    assert made["warnings"], "takes part, no transmission: the form's warning"
+    running(admin, bid)
+    assert any(b["id"] == bid for b in srv.saved_config()["can_buses"])
+    st, out = admin.patch(f"/buses/{bid}", {"notes": "patched", "tx": {"rate_limit": 5}})
+    assert st == 200 and out["notes"] == "patched" and out["tx"]["rate_limit"] == 5, out
+    assert out["bus"]["bitrate"] == 125000 and out["changed"] is True, out
+    st, out = admin.patch(f"/buses/{bid}", {"notes": "patched"})
+    assert st == 200 and out["changed"] is False, out
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"bitrate": 12}})
+    assert st == 400 and out["error"] == "validation", out
+    st, out = admin.put(f"/buses/{bid}", {**new, "name": "replaced"})
+    assert st == 200 and out["name"] == "replaced" and out["id"] == bid, out
+    assert out["notes"] == "", "PUT replaces the whole bus"
+    st, out = admin.post(f"/buses/{bid}/stop")
+    assert st == 200 and out["changed"] is True and out["status"]["state"] == "stopped", out
+    assert next(b for b in srv.saved_config()["can_buses"] if b["id"] == bid)["enabled"] is False
+    st, out = admin.post(f"/buses/{bid}/stop")
+    assert st == 200 and out["changed"] is False, out
+    st, out = admin.post(f"/buses/{bid}/restart")
+    assert st == 409 and out["reason"] == "stopped", out
+    st, out = operator.post(f"/buses/{bid}/start")
+    assert st == 200 and out["changed"] is True, out
+    running(admin, bid)
+    st, out = operator.post(f"/buses/{bid}/restart")
+    assert st == 200 and out["changed"] is True, out
+    running(admin, bid)
+    data = os.path.join(srv.data, "can", bid)
+    assert os.path.isdir(data), data
+    st, out = admin.delete(f"/buses/{bid}")
+    assert st == 200 and out == {"deleted": bid}, out
+    assert not os.path.exists(data) and admin.get(f"/buses/{bid}")[0] == 404
+    assert admin.delete(f"/buses/{bid}")[0] == 404
+    audit = audit_of(srv)
+    for action in ("api_can_bus_create", "api_can_bus_update", "api_can_bus_stop",
+                   "api_can_bus_start", "api_can_bus_restart", "api_can_bus_delete"):
+        assert action in audit, action
+    print("buses: adapters, create (validation, id given by the server, warnings, started), "
+          "PATCH / PUT, stop / start / restart (enabled saved), delete (files gone), "
+          "audited  OK")
+
+    # ---------------------------------------------------------------- send, frames, ids
+    before = last_seq(viewer, PEER)
+    st, out = operator.post(f"/buses/{LAB}/send", {"id": "123", "data": "0102", "ref": 7})
+    assert st == 200, (st, out)
+    (r,) = out["results"]
+    assert r["result"] == "sent" and r["ref"] == 7 and r["seq"] > 0 and int(r["ts"]) > 0, r
+    until(lambda: any(f["id"] == "123" and f["data"] == "0102" and not f["tx"]
+                      for f in frames_of(viewer, PEER, before)["frames"]),
+          what="the peer bus received it")
+    echo = next(f for f in frames_of(viewer, LAB, r["seq"] - 1, 1)["frames"])
+    assert echo["seq"] == r["seq"] and echo["tx"] and echo["origin"] > 0, echo
+    assert echo["ts"] == r["ts"] and echo["len"] == 2, (echo, r)
+    batch = [{"id": "18DAF110x", "data": "11" * 8},
+             {"id": "7DF", "rtr": True, "len": 3},
+             {"id": "124", "data": "00" * 9},          # bad-length
+             {"id": "125", "fd": True, "data": "00"}]  # fd-on-classic-bus
+    st, out = operator.post(f"/buses/{LAB}/send", batch)
+    assert st == 200, out
+    got = [x["result"] for x in out["results"]]
+    assert got == ["sent", "sent", "bad-length", "fd-on-classic-bus"], out
+    assert out["summary"] == {"sent": 2, "bad-length": 1, "fd-on-classic-bus": 1}, out
+    st, out = operator.post(f"/buses/{PEER}/send", {"frames": [{"id": "200"}, {"id": "150"}]})
+    assert [x["result"] for x in out["results"]] == ["id-not-allowed", "sent"], out
+    st, out = operator.post(f"/buses/{QUIET}/send", {"id": "123"})
+    assert out["results"][0]["result"] == "listen-only", out
+    for body, what in (({"data": "01"}, "identifier"), ({"id": "800"}, "7FF"),
+                       ({"id": "123", "data": "zz"}, "hex"), ({"id": "123", "xx": 1}, "xx"),
+                       ([], "1 to"), ({"id": "123", "rtr": "yes"}, "rtr")):
+        st, out = operator.post(f"/buses/{LAB}/send", body)
+        assert st == 400 and what in out["detail"], (body, st, out)
+    st, out = operator.post(f"/buses/{OFF}/send", {"id": "123"})
+    assert st == 409 and out["reason"] == "stopped", out
+    st, ids = viewer.get(f"/buses/{PEER}/ids")
+    row = next(x for x in ids["ids"] if x["id"] == "18DAF110x")
+    assert row["count"] >= 1 and row["data"] == "11" * 8, row
+    last = last_seq(viewer, PEER)
+    page = frames_of(viewer, PEER, last - 2, 2)
+    assert [f["seq"] for f in page["frames"]] == [last - 1, last] and page["next"] == last, page
+    assert page["missed"] == 0 and frames_of(viewer, PEER, last)["frames"] == []
+    for q in ("after=-1", "limit=0", "limit=10001", "after=x"):
+        st, out = viewer.get(f"/buses/{PEER}/frames?{q}")
+        assert st == 400 and out["error"] == "invalid_parameter", (q, out)
+    print("send: one frame and a list, each with its result (sent with the echo's seq and "
+          "time; refusals bad-length, fd-on-classic-bus, id-not-allowed, listen-only, "
+          "stopped), the peer bus receives it; frames after/limit; ids  OK")
+
+    # ---------------------------------------------------------------- the ring's missed count
+    small = bus("x", "small-ring", channel="s2n-e2e")
+    small["record"] = {"ring_frames": 1000}
+    st, out = admin.post("/buses", small)
+    assert st == 201, out
+    ring = out["id"]
+    running(admin, ring)
+    # 1200 frames in four calls, each on the bus before the next: where timers are coarse
+    # (Windows, Python 3.10) the simulated bus carries a few hundred frames a second, and
+    # frames sent all at once would find the session's queue (tx.session_queue) full or
+    # wait past tx.max_age_ms
+    for part in range(1, 5):
+        st, out = operator.post(f"/buses/{LAB}/send", [{"id": "321", "data": "%04x" % i}
+                                                       for i in range(part * 300 - 300,
+                                                                      part * 300)])
+        assert st == 200 and set(out["summary"]) <= {"sent", "queued"}, out["summary"]
+        until(lambda n=part * 300: last_seq(viewer, ring) >= n, 60, f"{part * 300} frames on "
+              "the bus")
+    page = frames_of(viewer, ring, 0, 10)
+    assert page["first_seq"] > 1 and page["missed"] == page["first_seq"] - 1, page
+    assert page["frames"][0]["seq"] == page["first_seq"], page
+    assert admin.delete(f"/buses/{ring}")[0] == 200
+    print("frames: what the ring no longer has after `after` is counted as missed  OK")
+
+    # ---------------------------------------------------------------- periodic list
+    st, out = operator.post(f"/buses/{LAB}/periodic", {"can_id": "1A0", "data": "AA",
+                                                       "period_ms": 20, "note": "beat"})
+    assert st == 201 and out["job"]["can_id"] == "1A0", out
+    job = out["job"]["id"]
+    stored = next(b for b in srv.saved_config()["can_buses"] if b["id"] == LAB)
+    assert [j["id"] for j in stored["tx"]["periodic"]] == [job], stored["tx"]
+
+    def sent() -> int:
+        jobs = viewer.get(f"/buses/{LAB}/periodic")[1]["periodic"]
+        return (jobs[0]["sent"] or 0) if jobs and jobs[0]["running"] else 0
+
+    until(lambda: sent() >= 5, what="the periodic frame sent")
+    mark = last_seq(viewer, PEER)
+    until(lambda: any(f["id"] == "1A0" for f in frames_of(viewer, PEER, mark)["frames"]),
+          what="the peer bus receives the periodic frame")
+    for body in ({"can_id": "1A0", "period_ms": 0.01}, {"can_id": "nope"},
+                 {"can_id": "1A0", "x": 1}, {"can_id": "1A0", "fd": True}):
+        st, out = operator.post(f"/buses/{LAB}/periodic", body)
+        assert st == 400, (body, st, out)
+    st, out = operator.post(f"/buses/{PEER}/periodic", {"can_id": "300"})
+    assert st == 400 and "allow_ids" in out["detail"], out
+    st, out = operator.delete(f"/buses/{LAB}/periodic/{job}")
+    assert st == 200 and out["deleted"] == job and out["periodic"] == [], out
+    assert operator.delete(f"/buses/{LAB}/periodic/{job}")[0] == 404
+    assert viewer.get(f"/buses/{LAB}/periodic")[1]["periodic"] == []
+    print("periodic: added to tx.periodic, sent, received by the peer, refused when bad, "
+          "removed  OK")
+
+    # ---------------------------------------------------------------- settings
+    st, out = operator.put(f"/buses/{LAB}/settings", {"restart_ms": 250})
+    assert st == 200 and out["settings"]["ok"] is True, out
+    assert out["settings"]["wanted"]["restart_ms"] == 250, out
+    assert out["settings"]["wanted"]["bitrate"] == 125000, "the rest stays as wanted"
+    st, snap = viewer.get(f"/buses/{LAB}/status")
+    assert snap["settings"]["wanted"]["restart_ms"] == 250, snap["settings"]
+    st, out = operator.put(f"/buses/{PEER}/settings", {"restart_ms": 250})
+    assert st == 403 and out["reason"] == "not-allowed", out
+    st, out = admin.put(f"/buses/{PEER}/settings", {"restart_ms": 200})
+    assert st == 200 and out["settings"]["ok"] is True, out
+    for body in ({"bitrate": 12}, {"nope": 1}, {"manage": False}, {"listen_only": "maybe"}):
+        st, out = admin.put(f"/buses/{LAB}/settings", body)
+        assert st == 400 and out["error"] == "validation", (body, out)
+    print("settings: live, merged with what is wanted; operators only where the bus allows "
+          "it; bad values refused  OK")
+
+    # ---------------------------------------------------------------- flush, busrestart, lock
+    st, out = operator.post(f"/buses/{LAB}/flush")
+    assert st == 200 and out["ok"] is True and "flushed" in out, out
+    st, out = operator.post(f"/buses/{LAB}/busrestart")   # (it reaches the adapter)
+    assert st == 409 and out["reason"] == "failed" and "bus-off" in out["detail"], out
+    assert viewer.post(f"/buses/{LAB}/busrestart")[0] == 403
+    st, out = operator.post(f"/buses/{LAB}/lock", {"kinds": ["tx"], "minutes": 5,
+                                                   "note": "measuring"})
+    assert st == 200 and out["lock"]["user"] == "api-token:robot", out
+    assert out["lock"]["until"] > time.time() + 200 and out["lock"]["note"] == "measuring"
+    st, out = Api(base, P_OP).post(f"/buses/{LAB}/send", {"id": "123"})
+    assert out["results"][0]["result"] == "locked", out
+    st, out = Api(base, P_OP).post(f"/buses/{LAB}/lock", {"kinds": "tx"})
+    assert st == 409 and out["reason"] == "locked", out
+    st, out = operator.post(f"/buses/{LAB}/send", {"id": "123"})
+    assert out["results"][0]["result"] == "sent", "the holder sends"
+    st, out = admin.delete(f"/buses/{LAB}/lock")
+    assert out["released"] == [], "not the admin's lock"
+    st, out = admin.delete(f"/buses/{LAB}/lock?kinds=tx&force=true")
+    assert out["released"] == ["tx"] and out["locks"] == [], out
+    for body in ({"kinds": ["nope"]}, {"minutes": -1}, {"kinds": 5}):
+        st, out = operator.post(f"/buses/{LAB}/lock", body)
+        assert st == 400, (body, st, out)
+    print("flush, busrestart (not in bus-off: the adapter says so); lock: the holder sends, "
+          "others are refused (locked), an admin breaks it with force  OK")
+
+    # ---------------------------------------------------------------- the web UI twin
+    web_ui(srv)
+
+    # ---------------------------------------------------------------- info, health, metrics
+    st, info = viewer.get("/api/v1/info")
+    assert "can" in info["features"] and info["api"] == "1.3.0", info
+    st, health = Api(base).get("/api/v1/health")
+    assert health == {"status": "ok", "mappings": 0, "can_buses": 4}, health
+    st, metrics = viewer.get("/api/v1/metrics")
+    assert "ser2net_can_buses 4" in metrics, metrics[-500:]
+    assert re.search(r'ser2net_can_bus_state\{bus="lab",id="lab000000001",state="running"\} 1',
+                     metrics), metrics
+    assert re.search(r'ser2net_can_frames_tx_total\{bus="lab",id="lab000000001"\} [1-9]',
+                     metrics)
+    assert re.search(r'ser2net_can_frames_rx_total\{bus="peer",id="peer00000001"\} [1-9]',
+                     metrics)
+    for name in ("can_link_state", "can_error_frames_total", "can_frames_dropped_total",
+                 "can_bus_load_percent", "can_tec", "can_rec", "can_sessions"):
+        assert f"# TYPE ser2net_{name} " in metrics, name
+    page = b_admin.get("/api/cluster/status")[2]
+    assert "CAN: 3/4 running" in page, page[:2000]
+    log = srv.output()
+    assert f"GET /api/v1/can/buses/{LAB}/status -> 200" not in log, "polls are not logged"
+    assert f"POST /api/v1/can/buses/{LAB}/send -> 200 by api-token:robot" in log
+    assert f"GET /api/can/buses/{LAB}/status" not in log and "POST /api/can/buses" in log
+    print("info lists can, health counts the buses, /metrics has the CAN series, the fleet "
+          "view names them; the polls are not logged, the changes are  OK")
+
+
+def audit_of(srv: Server) -> str:
+    try:
+        with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def personal_tokens_in_settings(srv: Server) -> None:
+    """Settings -> Access tokens: made by the account, shown once, role at most its own,
+    revoked by it (an admin: anybody's); an open-access visitor has none."""
+    b = signed_in(srv.base, "op2")
+    st, _h, page = b.post("/settings/access-tokens", {"name": "cli", "role": "admin"})
+    assert st == 400 and "your role or a lower one" in page, st
+    st, _h, page = b.post("/settings/access-tokens", {"name": "cli", "role": "operator",
+                                                      "expires_days": "30"})
+    assert st == 200 and b.redirected == "/settings#access-tokens", st
+    raw = re.search(r'token-box">(s2n_[A-Za-z0-9_\-]+)<', page).group(1)
+    assert raw not in b.get("/settings")[2], "shown only once"
+    st, out = Api(srv.base, raw).post(f"/buses/{LAB}/lock", {"kinds": "tx", "minutes": 1})
+    assert st == 200 and out["lock"]["user"] == "op2", out
+    Api(srv.base, raw).delete(f"/buses/{LAB}/lock")
+    stored = next(t for t in srv.saved_config()["personal_tokens"] if t["name"] == "cli")
+    assert stored["user"] == "op2" and stored["role"] == "operator" and stored["expires"] > 0
+    assert raw not in open(srv.config_path, encoding="utf-8").read(), "only its hash"
+    st, _h, page = b.post("/settings/access-tokens", {"name": "CLI"})
+    assert st == 400 and "already" in page
+    other = signed_in(srv.base, "view")
+    st, _h, page = other.post("/settings/access-tokens/revoke", {"id": stored["id"]})
+    assert st == 400 and "No such token" in page, "not another account's"
+    admin_page = signed_in(srv.base, "admin").get("/settings")[2]
+    assert "Other accounts’ tokens" in admin_page and ">cli<" in admin_page.replace(
+        '<td class="mono">cli', ">cli<")
+    st, _h, page = b.post("/settings/access-tokens/revoke", {"id": stored["id"]})
+    assert st == 200 and "revoked" in page, st
+    assert Api(srv.base, raw).get("/buses")[0] == 401
+    assert "access_token_create" in audit_of(srv) and "access_token_revoke" in audit_of(srv)
+    print("Settings -> Access tokens: made (role at most the account's), shown once, stored "
+          "as a hash, acts as the account, revoked by it only (or an admin)  OK")
+
+
+def web_ui(srv: Server) -> None:
+    """/api/can: the session's role, the CSRF header, translated texts."""
+    base = srv.base
+    anon = Api(base, browser=Browser(base))
+    st, out = anon.get("/buses")
+    assert st == 401 and out == {"error": "unauthorized"}, (st, out)
+    view = Api(base, browser=signed_in(base, "view"))
+    op = Api(base, browser=signed_in(base, "op"))
+    adm = Api(base, browser=signed_in(base, "admin"))
+    st, out = view.get("/buses")
+    assert st == 200 and len(out["buses"]) == 4, out
+    st, out = view.post(f"/buses/{LAB}/send", {"id": "123"})
+    assert st == 403 and out == "Forbidden: requires the operator role.", (st, out)
+    st, out = op.post(f"/buses/{LAB}/send", {"id": "123"}, csrf=False)
+    assert st == 403 and "CSRF" in out, (st, out)
+    st, out = op.post(f"/buses/{LAB}/send", {"id": "123", "data": "0A"})
+    assert st == 200 and out["results"][0]["result"] == "sent", out
+    st, out = op.post(f"/buses/{LAB}/lock", {"kinds": ["tx"], "minutes": 1})
+    assert st == 200 and out["lock"]["user"] == "op", "the account, as in the REST API"
+    st, out = Api(base, OP_T).post(f"/buses/{LAB}/lock", {"kinds": ["tx"]})
+    assert st == 409, "the browser's lock holds against a token of another name"
+    op.delete(f"/buses/{LAB}/lock")
+    st, out = op.post("/buses", {"name": "x"})
+    assert st == 403 and out == "Forbidden: requires the admin role.", out
+    st, out = adm.post("/buses", {"name": "ui-made", "adapter": {"backend": "sim",
+                                                                 "channel": "s2n-ui"}})
+    assert st == 201 and out["name"] == "ui-made", out
+    assert out["status"]["state"] in ("starting", "running"), out["status"]
+    assert adm.delete(f"/buses/{out['id']}")[0] == 200
+    assert "can_bus_create" in audit_of(srv) and "can_bus_delete" in audit_of(srv)
+    # the page's language: the texts of the UI twin are translated
+    tr = Browser(base)
+    tr.get("/lang/tr")
+    tr.login("op", "can-e2e-pass-1")
+    st, out = Api(base, browser=tr).get("/buses/nosuchbus")
+    assert st == 404 and out["detail"] == "Böyle bir CAN hattı yok (silinmiş olabilir).", out
+    st, out = Api(base, browser=tr).post(f"/buses/{OFF}/send", {"id": "123"})
+    assert st == 409 and out["detail"] == "CAN hattı çalışmıyor.", out
+    st, out = Api(base, OP_T).post(f"/buses/{OFF}/send", {"id": "123"})
+    assert out["detail"] == "the CAN bus is not running", "the REST API stays English"
+    print("web UI twin (/api/can): the session's role, the CSRF header, locks by account, "
+          "create/delete for admins, translated texts  OK")
+
+
+def main() -> None:
+    test_all()
+    print("\nPASS: the CAN REST API and its web UI twin")
+
+
+if __name__ == "__main__":
+    main()

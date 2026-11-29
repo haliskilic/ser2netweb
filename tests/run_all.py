@@ -199,6 +199,7 @@ PORTABLE = [
     "test_privacy_doc.py",     # docs/PRIVACY.md's numbers and settings match the code
     "test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
     "test_licenses_page.py",   # footer: licence + source link (SER2NETWEB_SOURCE_URL); /licenses
+    "test_can_client_package.py",  # clients/ser2netweb-can: its tests, packaging, stream.py copy
     "test_clock_ages.py",     # ages and client order by the monotonic clock (no wall clock)
     "test_time_stamps.py",    # log/audit times with their UTC offset; old lines still read
     "test_clock_check.py",    # a clock that reads earlier than it can: start-up log, Settings
@@ -225,6 +226,11 @@ PORTABLE = [
     "test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
     "test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
+    "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
+    "test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
+    "test_can_tools.py",       # CAN tools via REST and pages: diagnosis, health, bit timing, jobs
+    "test_can_signals_api.py",  # CAN databases, signals, rest-bus, alerts, MQTT secrets via REST
     "test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
     "test_release_pipeline.py",  # release.yml gates, SHA-pinned actions
@@ -237,6 +243,17 @@ PORTABLE = [
     "test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
     "test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
+    "test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
+    "test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
+    "test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
+    "test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
+    "test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
+    "test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
+    "test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

@@ -76,7 +76,8 @@ The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[can]`, `[dbc]`, `
 feature says in the UI and the log what is missing without its package. The recipes here
 offer the first four (`Recommends`, `optdepends` ...), not `can` and `dbc`: the CAN buses'
 SocketCAN adapters need neither package (python-can is for adapters without a Linux driver,
-cantools for DBC files), and the distributions' names and versions of them differ widely.
+cantools for ARXML, KCD and SYM databases: DBC files are read without it), and the
+distributions' names and versions of them differ widely.
 
 | Extra | Package | Floor | What sets it |
 |---|---|---|---|
@@ -84,7 +85,7 @@ cantools for DBC files), and the distributions' names and versions of them diffe
 | ldap | ldap3 | 2.9.1 | its last release, which every distribution ships |
 | oidc | authlib | 1.4.0 | Fedora 43; 1.3 refuses an ID token without a `kid` against the provider's key set |
 | tls | cryptography | 43.0.0 | Debian 13 |
-| can | python-can | 4.6.0 | the release cantools 45 needs |
+| can | python-can | 4.6.1 | 4.6.0 refuses an SLCAN adapter at a classic bit rate (it wants a data bit rate too) |
 | dbc | cantools | 40.0.0 | the first release of the 40 line |
 
 How the floors are kept true:
@@ -248,6 +249,34 @@ Against the floors above (for the recipes of a package: `packaging/`):
   old 0.6, which ser2netweb doesn't use).
 
 No distribution here runs Python 3.10, so none needs exceptiongroup or taskgroup.
+
+## CAN buses in a package
+
+What a package needs for the CAN buses ([CAN.md](CAN.md)), apart from the two optional
+libraries above:
+
+- **The service unit allows CAN sockets:** `AF_CAN` in `RestrictAddressFamilies=`, as in
+  every unit of `systemd/` and `packaging/` (`tests/test_systemd_units.py` and
+  `tests/test_distro_recipes.py` check them). The unit loads no kernel module
+  (`ProtectKernelModules=`); an adapter's driver loads when it is plugged in.
+- **The root helper is optional.** `ser2netweb helper` (or `python3 -E -s -m
+  ser2netweb.helper`) is a small root service that sets the bit rate of the CAN interfaces
+  `/etc/ser2netweb/helper.json` names; without it ser2netweb only reads an interface's
+  settings. The release's `.deb` / `.rpm` install it as
+  `/usr/lib/systemd/system/ser2netweb-helper.service`, not enabled
+  (`tools/build_packages.py helper-unit`); the recipes here don't ship it yet. A recipe that
+  does: take `systemd/ser2netweb-helper.service` (or the `-standalone` one) with its
+  `ExecStart=` pointing at the package's program, keep its sandbox (it runs as root with
+  `CAP_NET_ADMIN` only and answers root and the account `ser2netweb`), never enable it, and
+  restart it on upgrade. Lending a USB adapter over USB/IP also needs the drop-in
+  `packaging/can/helper-usbip.conf`.
+- **Examples** worth installing as documentation: `packaging/can/helper.json` (the helper's
+  allow-list), `packaging/can/80-can.network` (systemd-networkd's CAN settings),
+  `packaging/can/helper-usbip.conf`.
+- **The client** `clients/ser2netweb-can` is a separate distribution under the MIT licence
+  (its own `pyproject.toml`, version 0.1.0): it is not part of ser2netweb's sdist or wheel,
+  and a distribution may package it on its own (`packaging/debian/debian/copyright` already
+  names its files).
 
 ## Recipes for distributions
 

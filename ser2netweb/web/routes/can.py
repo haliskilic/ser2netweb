@@ -1,0 +1,948 @@
+"""CAN buses in the web layer: the calls of the REST API under /api/v1/can, the same calls
+for the web UI's pages under /api/can, and the native stream (can_stream.py).
+
+Each call is written once (a handler of the request and the Caller) and offered twice:
+  /api/v1/can/...  the REST API: a bearer token, which GuardMiddleware checks (a viewer
+                   token may only read); English, audited as api_can_*;
+  /api/can/...     the web UI: the session cookie (an open-access visitor too) and, for a
+                   change, the X-CSRF-Token header, as the UI's other /api routes; the
+                   texts in the page's language, audited as can_*.
+Both answer JSON, errors as {"error": code, "detail": text} (and "reason": the CAN hub's
+own code where it has one); a role a call needs is checked first (REST: 403 forbidden,
+web UI: the "Forbidden: requires the X role." text of the other UI routes).
+
+What blocks — the adapter's settings, a flush, a bus restart, a transmission waiting for
+its echo, the adapter list — runs in a worker thread, never on the event loop.
+
+Who acts on a bus (Caller.user: the transmit and settings locks are by it, the hub's audit
+records name it) is the account; an open-access visitor is "(no login) <address>"; an
+admin-issued REST token is its audit name (api-token:NAME); a personal access token is
+its account (config.PersonalToken), the token's name in the audit records of the calls."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+
+from starlette.exceptions import HTTPException
+from starlette.responses import JSONResponse, Response
+from starlette.routing import BaseRoute, Route
+
+from ...can.config import (PERIODIC_MAX, CanBusConfig, PeriodicJob, allow_ids_ranges,
+                           bus_settings, hex_bytes, id_allowed, job_problem)
+from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame,
+                          TxRequest, fmt_id, parse_id)
+from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _new_id,
+                       valid_mapping_id)
+from ...i18n import _
+from .. import proxy
+from .common import Ctx, client_ip, current_user
+
+if TYPE_CHECKING:
+    from starlette.requests import HTTPConnection, Request
+
+    from ...can.hub import CanHub, Session
+    from ...state import AppState
+
+API_BASE = "/api/v1/can"
+UI_BASE = "/api/can"
+# how long POST .../send waits for the echoes of what it sent
+SEND_WAIT_S = 1.0
+# the most frames one POST .../send takes (as one SEND message of the stream)
+SEND_MAX = 4096
+# GET .../frames: frames in one answer, by default and at most
+FRAMES_DEFAULT, FRAMES_MAX = 1000, 10000
+# what a frame of POST .../send may have
+_FRAME_KEYS = {"id", "data", "len", "rtr", "fd", "brs", "ref", "gap_us", "max_age_ms"}
+_U32 = 0xFFFFFFFF
+# the CAN hub's refusal codes (HubError.code) as answers: (status, error)
+_HUB_STATUS = {"not-allowed": (403, "forbidden"), "bad-request": (400, "validation")}
+# what a bad value in a request can make reading it raise besides ConfigError (a
+# ValueError itself): a check that trips over a value of another type
+_BAD_INPUT = (ValueError, TypeError, AttributeError, OverflowError)
+# a bus's stored secrets: never in an answer (REDACTED when set); a PUT or PATCH that
+# sends them blank or as REDACTED keeps the stored one, null removes it
+SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
+
+
+def masked(view: dict[str, Any]) -> dict[str, Any]:
+    """A bus's JSON with its secrets replaced by REDACTED (when set)."""
+    for section, key in SECRETS:
+        part = view.get(section)
+        if isinstance(part, dict) and part.get(key):
+            part[key] = REDACTED
+    return view
+
+
+def _secrets_cleared(body: dict[str, Any]) -> set[tuple[str, str]]:
+    """The secrets a request body removes: those it sets to null."""
+    out = set()
+    for section, key in SECRETS:
+        part = body.get(section)
+        if isinstance(part, dict) and key in part and part[key] is None:
+            out.add((section, key))
+    return out
+
+
+def _keep_secrets(bus: CanBusConfig, stored: Optional[CanBusConfig],
+                  cleared: set[tuple[str, str]]) -> None:
+    """A secret of the edited bus that is blank or REDACTED keeps the stored one (none for
+    a new bus); one the request set to null is removed."""
+    for section, key in SECRETS:
+        part = getattr(bus, section)
+        value = getattr(part, key)
+        if (section, key) in cleared:
+            setattr(part, key, "")
+        elif value in ("", REDACTED, None):
+            setattr(part, key, getattr(getattr(stored, section), key) if stored is not None
+                    else "")
+
+
+@dataclass(frozen=True)
+class Caller:
+    """Who calls: `user` acts on the bus (sessions, locks, the hub's audit records),
+    `label` is the audit log's name for the call, `rest` tells the REST API from the web
+    UI, `kind` is the hub session kind ("api", "web", "native")."""
+    user: str
+    role: str
+    label: str
+    ip: str
+    rest: bool
+    kind: str
+
+    @property
+    def rank(self) -> int:
+        return ROLE_RANK.get(self.role, 0)
+
+
+def caller_of_token(token: Any, ip: str, kind: str = "api") -> Caller:
+    """The Caller of a REST token (GuardMiddleware put it on the request; auth.acting_token:
+    a personal one with its account's role)."""
+    from ...config import PersonalToken
+
+    if token is None:   # (no token: the gate let nothing through; never acts)
+        return Caller("api-token", "viewer", "api-token", ip, True, kind)
+    user = token.user if isinstance(token, PersonalToken) else token.audit_label
+    return Caller(user, token.role, token.audit_label, ip, True, kind)
+
+
+def caller_of_session(conn: HTTPConnection, kind: str = "web") -> Optional[Caller]:
+    """The Caller of a web UI request or WebSocket (its session's user, an open-access
+    visitor: per address); None without one."""
+    u = current_user(conn)
+    if u is None:
+        return None
+    ip = client_ip(conn)
+    if u.source == "anonymous":
+        return Caller(f"(no login) {ip}", u.role, "(no login)", ip, False, kind)
+    return Caller(u.username, u.role, u.username, ip, False, kind)
+
+
+# ---------------------------------------------------------------- frames as JSON
+def frame_json(f: Frame) -> dict[str, Any]:
+    """A frame as the REST API and the pages show it (CAN_SPEC 7): times as text (ns do not
+    fit a JSON number), the identifier as fmt_id writes it, the data in hex; an error
+    frame also names its classes."""
+    out: dict[str, Any] = {
+        "seq": f.seq, "ts": str(f.ts), "hw": str(f.hw), "id": fmt_id(f.can_id),
+        "rtr": bool(f.can_id & CAN_RTR_FLAG), "fd": bool(f.flags & F_FD),
+        "brs": bool(f.flags & F_BRS), "esi": bool(f.flags & F_ESI),
+        "err": bool(f.can_id & CAN_ERR_FLAG), "tx": bool(f.flags & F_TX),
+        "origin": f.origin, "len": f.length, "data": bytes(f.data[:f.length]).hex()}
+    if f.can_id & CAN_ERR_FLAG:
+        from ...can.errors import class_names
+        out["classes"] = class_names(f.can_id)
+    return out
+
+
+def _bool(d: dict[str, Any], key: str) -> bool:
+    value = d.get(key, False)
+    if not isinstance(value, bool):
+        raise ValueError(_("{0} must be true or false.").format(key))
+    return value
+
+
+def _uint(d: dict[str, Any], key: str, high: int = _U32) -> int:
+    value = d.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= high:
+        raise ValueError(_("{0} must be a whole number from 0 to {1}.").format(key, high))
+    return value
+
+
+def tx_request(d: Any, ref: int) -> tuple[TxRequest, int]:
+    """A frame of POST .../send as (the TxRequest, with `ref` as its reference; the
+    client's own ref). {"id": "123" | "18DAF110x", "data": "0102..", "len": n (a remote
+    request's DLC; else the data's length), "rtr", "fd", "brs": booleans, "ref", "gap_us",
+    "max_age_ms": numbers}. Raises ValueError with what is wrong."""
+    if not isinstance(d, dict):
+        raise ValueError(_("A frame is a JSON object."))
+    if unknown := sorted(set(d) - _FRAME_KEYS):
+        raise ValueError(_("Not a part of a frame: {0}.").format(", ".join(unknown)))
+    raw_id = d.get("id")
+    if not isinstance(raw_id, str):
+        raise ValueError(_("A frame needs its identifier as text: \"123\", or \"18DAF110x\" "
+                           "for a 29-bit one."))
+    can_id = parse_id(raw_id)
+    data_text = d.get("data", "")
+    if not isinstance(data_text, str):
+        raise ValueError(_("The data of a frame is hex text."))
+    data = hex_bytes(data_text)
+    rtr, fd, brs = _bool(d, "rtr"), _bool(d, "fd"), _bool(d, "brs")
+    length = len(data)
+    if "len" in d:
+        length = _uint(d, "len", 64)
+        if not rtr and length != len(data):
+            raise ValueError(_("len is {0}, but the data has {1} bytes.").format(length,
+                                                                                len(data)))
+    if rtr:
+        if data:
+            raise ValueError(_("A remote request carries no data."))
+        can_id |= CAN_RTR_FLAG
+    flags = (F_FD if fd else 0) | (F_BRS if brs else 0)
+    gap_us, max_age_ms = _uint(d, "gap_us"), _uint(d, "max_age_ms")
+    return (TxRequest(ref, can_id, flags, length, data, gap_us * 1000, max_age_ms * 1_000_000),
+            _uint(d, "ref"))
+
+
+def _tx_result(data: dict[str, Any], client_ref: int) -> dict[str, Any]:
+    out = {"ref": client_ref, "result": data.get("result", ""),
+           "seq": data.get("seq") or 0, "ts": str(data.get("ts") or 0),
+           "hw": str(data.get("hw") or 0)}
+    if data.get("error"):
+        out["error"] = data["error"]
+    return out
+
+
+# ---------------------------------------------------------------- answers
+def _error(status: int, code: str, detail: str = "", **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": code, **({"detail": detail} if detail else {}), **extra},
+                        status_code=status)
+
+
+def _not_found(c: Caller) -> JSONResponse:
+    return _error(404, "not_found", "no CAN bus has this id" if c.rest
+                  else _("No such CAN bus (it may have been deleted)."))
+
+
+def _not_saved(e: ConfigError) -> JSONResponse:
+    if isinstance(e, ConfigWriteError):
+        return _error(500, "save_failed", str(e))
+    return _error(400, "validation", str(e))
+
+
+def _hub_text(code: str, detail: str) -> str:
+    """A CAN hub's refusal in the page's language (its own text is English)."""
+    texts = {
+        "not-allowed": _("Your role may not do that on this CAN bus."),
+        "locked": _("Somebody else holds the lock of this CAN bus (its status says who)."),
+        "stopped": _("The CAN bus is not running."),
+        "not-managed": _("This CAN bus leaves its adapter’s settings as they are."),
+        "not-permitted": _("The adapter’s settings can’t be changed from here: {0}"),
+        "not-supported": _("The adapter can’t do that: {0}"),
+        "failed": _("The adapter failed: {0}"),
+    }
+    text = texts.get(code)
+    return text.format(detail) if text is not None else detail
+
+
+def _hub_refused(c: Caller, e: Any) -> JSONResponse:
+    """The answer for a HubError: 403 for a role, 400 for a bad request, else 409."""
+    status, error = _HUB_STATUS.get(e.code, (409, "conflict"))
+    return _error(status, error, e.detail if c.rest else _hub_text(e.code, e.detail),
+                  reason=e.code)
+
+
+def _stopped(c: Caller) -> JSONResponse:
+    return _error(409, "conflict", "the CAN bus is not running" if c.rest
+                  else _("The CAN bus is not running."), reason="stopped")
+
+
+async def _json_body(request: Request) -> tuple[Any, Optional[JSONResponse]]:
+    try:
+        return await request.json(), None
+    except HTTPException:  # a body over the size limit: 413
+        raise
+    except Exception:
+        return None, _error(400, "invalid_json")
+
+
+def _object(body: Any) -> Optional[JSONResponse]:
+    if not isinstance(body, dict):
+        return _error(400, "invalid_json", "object expected")
+    return None
+
+
+# ---------------------------------------------------------------- the calls
+Handler = Callable[["Request", Caller], Awaitable[Response]]
+
+
+class CanCalls:
+    """The handlers of the CAN calls, for both route sets (api_routes, ui_routes). Built
+    without reading `state` (route builders are called with a SimpleNamespace)."""
+
+    def __init__(self, state: AppState) -> None:
+        self.state = state
+        self._lingering: set[asyncio.Task] = set()   # sessions of a send still waiting
+
+    # ------------------------------------------------------------ helpers
+    def _bus(self, request: Request) -> Optional[CanBusConfig]:
+        bid = request.path_params["bid"]
+        return self.state.config.get_can_bus(bid) if valid_mapping_id(bid) else None
+
+    def _hub(self, bus: CanBusConfig) -> Optional[CanHub]:
+        return self.state.can.hub(bus.id)
+
+    def _view(self, bus: CanBusConfig) -> dict[str, Any]:
+        """A bus's config (its secrets masked) and, as `status`, its hub's snapshot
+        (CanManager.status)."""
+        return {**masked(bus.to_dict()), "status": self.state.can.status(bus.id)}
+
+    def _audit(self, c: Caller, action: str, detail: str) -> None:
+        self.state.audit(c.ip, f"api_{action}" if c.rest else action, detail, user=c.label)
+
+    def _log(self, c: Caller, text: str) -> None:
+        self.state.log(f"{'api' if c.rest else 'web'}: {text} (by {c.label})")
+
+    def _session(self, hub: CanHub, c: Caller, sink: Any = None) -> Session:
+        """A session for one call (closed by the caller): it takes no frames, only the
+        events of what it does."""
+        return hub.open_session(c.kind, c.user, c.role, c.ip, c.rank >= ROLE_RANK["operator"],
+                                sink, want_errors=False,
+                                filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
+
+    async def _apply(self) -> list[str]:
+        """Bring the hubs in line with the configuration; what failed to start."""
+        done = await self.state.can.apply(self.state.config.can_buses)
+        return done.failed
+
+    @staticmethod
+    def _read_bus(d: dict[str, Any]) -> CanBusConfig:
+        bus = CanBusConfig.from_dict(d)
+        bus.validate_input()
+        return bus
+
+    # ------------------------------------------------------------ adapters, buses
+    async def adapters(self, request: Request, c: Caller) -> Response:
+        """The adapters a bus can use (CanManager.adapters: it asks the system), and the
+        buses that use each one."""
+        found = await asyncio.to_thread(self.state.can.adapters)
+        for a in found:
+            a["used_by"] = [b.label() for b in self.state.config.can_buses
+                            if b.adapter.channel == a.get("channel")
+                            and b.adapter.backend in (a.get("backend"), "auto")]
+        return JSONResponse({"adapters": found})
+
+    async def list_buses(self, request: Request, c: Caller) -> Response:
+        return JSONResponse({"buses": [self._view(b) for b in self.state.config.can_buses]})
+
+    async def get_bus(self, request: Request, c: Caller) -> Response:
+        bus = self._bus(request)
+        return JSONResponse(self._view(bus)) if bus is not None else _not_found(c)
+
+    def _edited(self, bus: CanBusConfig, failed: list[str], status: int = 200,
+                **extra: Any) -> JSONResponse:
+        view = self._view(bus)
+        if warnings := bus.input_warnings() + [f for f in failed if f.startswith(
+                f"{bus.label()}:")]:
+            view["warnings"] = warnings
+        view.update(extra)
+        return JSONResponse(view, status_code=status)
+
+    async def create_bus(self, request: Request, c: Caller) -> Response:
+        """POST /buses: a new bus from the body (CanBusConfig's JSON; the server gives the
+        id). Started when it is enabled."""
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        body.pop("id", None)
+        body.pop("status", None)
+        cleared = _secrets_cleared(body)
+        for section, key in cleared:   # (null: none; from_dict would note a wrong type)
+            body[section].pop(key)
+        try:
+            bus = self._read_bus(body)
+        except _BAD_INPUT as e:
+            return _error(400, "validation", str(e))
+        _keep_secrets(bus, None, cleared)
+        cfg = self.state.config
+        try:
+            async with self.state.edit_config():
+                if problem := cfg.can_bus_problem(bus):
+                    raise ConfigError(problem)
+                cfg.can_buses.append(bus)
+        except ConfigError as e:
+            return _not_saved(e)
+        failed = await self._apply()
+        self._log(c, f"CAN bus created: {bus.label()}")
+        self._audit(c, "can_bus_create", bus.label())
+        resp = self._edited(bus, failed, 201)
+        resp.headers["Location"] = proxy.url(request, f"{API_BASE if c.rest else UI_BASE}"
+                                                      f"/buses/{bus.id}")
+        return resp
+
+    async def _replace(self, request: Request, c: Caller, patch: bool) -> Response:
+        bid = request.path_params["bid"]
+        if self._bus(request) is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        body.pop("status", None)
+        cleared = _secrets_cleared(body)
+        for section, key in cleared:   # (null: removed; from_dict would note a wrong type)
+            body[section].pop(key)
+        cfg = self.state.config
+        try:
+            async with self.state.edit_config():
+                existing = cfg.get_can_bus(bid)
+                if existing is None:
+                    return _not_found(c)
+                if patch:
+                    from ..api import merge_patch  # (api.py imports this module)
+                    body = merge_patch(existing.to_dict(), body)
+                body["id"] = bid
+                try:
+                    bus = self._read_bus(body)
+                except _BAD_INPUT as e:
+                    return _error(400, "validation", str(e))
+                _keep_secrets(bus, existing, cleared)
+                same = existing.to_dict() == bus.to_dict()
+                if not same:
+                    if problem := cfg.can_bus_problem(bus):
+                        raise ConfigError(problem)
+                    cfg.can_buses[cfg.can_buses.index(existing)] = bus
+        except ConfigError as e:
+            return _not_saved(e)
+        failed = [] if same else await self._apply()
+        if not same:
+            self._log(c, f"CAN bus {'patched' if patch else 'updated'}: {bus.label()}")
+            self._audit(c, "can_bus_update", bus.label())
+        return self._edited(bus, failed, changed=not same)
+
+    async def update_bus(self, request: Request, c: Caller) -> Response:
+        """PUT /buses/{bid}: the body replaces the bus (what it leaves out: the defaults)."""
+        return await self._replace(request, c, patch=False)
+
+    async def patch_bus(self, request: Request, c: Caller) -> Response:
+        """PATCH /buses/{bid}: an RFC 7396 JSON merge patch on the stored bus."""
+        return await self._replace(request, c, patch=True)
+
+    async def delete_bus(self, request: Request, c: Caller) -> Response:
+        bid = request.path_params["bid"]
+        cfg = self.state.config
+        gone: Optional[CanBusConfig] = None
+        try:
+            async with self.state.edit_config():
+                gone = cfg.get_can_bus(bid) if valid_mapping_id(bid) else None
+                if gone is not None:
+                    cfg.can_buses.remove(gone)
+        except ConfigError as e:
+            return _not_saved(e)
+        if gone is None:
+            return _not_found(c)
+        await self._apply()
+        await asyncio.to_thread(self.state.can.delete_files, bid)
+        self._log(c, f"CAN bus deleted: {gone.label()}")
+        self._audit(c, "can_bus_delete", gone.label())
+        return JSONResponse({"deleted": bid})
+
+    async def _lifecycle(self, request: Request, c: Caller, action: str) -> Response:
+        """start / stop (saved as the bus's `enabled`, as a mapping's) and restart."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        was_running = self._hub(bus) is not None
+        warning = ""
+        if action == "restart":
+            why = await self.state.can.restart(bus.id)
+            if why:
+                return _error(409, "conflict", why if c.rest else _(
+                    "The CAN bus is not running: start it first."), reason="stopped")
+            changed = True
+        else:
+            stop = action == "stop"
+            try:
+                async with self.state.edit_config(keep_on_failure=stop, backup=False):
+                    stored = self.state.config.get_can_bus(bus.id)
+                    if stored is None:
+                        return _not_found(c)
+                    bus = stored
+                    if bus.enabled == stop:
+                        bus.enabled = not stop
+            except ConfigError as e:
+                if not stop:
+                    return _not_saved(e)
+                warning = (f"stopped, but config.json could not be saved ({e}): it starts "
+                           "again when ser2netweb restarts") if c.rest else _(
+                    "Stopped, but config.json could not be saved ({0}): it starts again "
+                    "when ser2netweb restarts.").format(e)
+            await self._apply()
+            changed = was_running == stop
+        self._log(c, f"CAN bus {action}: {bus.label()}")
+        self._audit(c, f"can_bus_{action}", bus.label())
+        out: dict[str, Any] = {"id": bus.id, "action": action,
+                               "status": self.state.can.status(bus.id), "changed": changed}
+        if warning:
+            out["warning"] = warning
+        return JSONResponse(out)
+
+    async def start_bus(self, request: Request, c: Caller) -> Response:
+        return await self._lifecycle(request, c, "start")
+
+    async def stop_bus(self, request: Request, c: Caller) -> Response:
+        return await self._lifecycle(request, c, "stop")
+
+    async def restart_bus(self, request: Request, c: Caller) -> Response:
+        return await self._lifecycle(request, c, "restart")
+
+    # ------------------------------------------------------------ what the bus carries
+    async def status(self, request: Request, c: Caller) -> Response:
+        bus = self._bus(request)
+        return JSONResponse(self.state.can.status(bus.id)) if bus is not None \
+            else _not_found(c)
+
+    async def ids(self, request: Request, c: Caller) -> Response:
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        hub = self._hub(bus)
+        rows = await asyncio.to_thread(hub.ids) if hub is not None else []
+        return JSONResponse({"id": bus.id, "ids": rows})
+
+    async def frames(self, request: Request, c: Caller) -> Response:
+        """GET .../frames?after=SEQ&limit=N: the ring buffer's frames after SEQ, oldest
+        first; `missed`: frames after SEQ the ring no longer has; `next`: the SEQ to ask
+        for next."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        try:
+            after = int(request.query_params.get("after", "0"))
+            limit = int(request.query_params.get("limit", str(FRAMES_DEFAULT)))
+        except ValueError:
+            after = limit = -1
+        if after < 0 or not 1 <= limit <= FRAMES_MAX:
+            return _error(400, "invalid_parameter", f"after: a sequence number (0 or more); "
+                          f"limit: 1 to {FRAMES_MAX}" if c.rest else _(
+                              "after must be a sequence number and limit 1 to {0}.").format(
+                              FRAMES_MAX))
+        hub = self._hub(bus)
+
+        def read() -> dict[str, Any]:
+            got = hub.recent(after, limit) if hub is not None else []
+            ring = hub.snapshot()["ring"] if hub is not None else {"first_seq": 0,
+                                                                   "last_seq": 0}
+            first = ring["first_seq"]
+            missed = max(0, first - after - 1) if first and after < first else 0
+            return {"id": bus.id, "frames": [frame_json(f) for f in got],
+                    "first_seq": first, "last_seq": ring["last_seq"], "missed": missed,
+                    "next": got[-1].seq if got else max(after, first - 1 if first else 0)}
+
+        return JSONResponse(await asyncio.to_thread(read))
+
+    # ------------------------------------------------------------ transmission
+    async def send(self, request: Request, c: Caller) -> Response:
+        """POST .../send: one frame (an object) or a list of them ({"frames": [...]} too);
+        the result of each, in their order, once its echo came (up to SEND_WAIT_S): sent
+        (seq, ts, hw), a refusal code, expired, failed, or queued (not out yet: it may still
+        go, or expire)."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None:
+            return bad
+        if isinstance(body, dict) and isinstance(body.get("frames"), list):
+            body = body["frames"]
+        items = body if isinstance(body, list) else [body]
+        if not items or len(items) > SEND_MAX:
+            return _error(400, "validation", f"1 to {SEND_MAX} frames" if c.rest else _(
+                "Send 1 to {0} frames at a time.").format(SEND_MAX))
+        reqs: list[TxRequest] = []
+        refs: list[int] = []
+        for i, item in enumerate(items):
+            try:
+                req, ref = tx_request(item, i + 1)
+            except _BAD_INPUT as e:
+                return _error(400, "validation", f"frame {i + 1}: {e}" if c.rest else _(
+                    "Frame {0}: {1}").format(i + 1, e))
+            reqs.append(req)
+            refs.append(ref)
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        from ...can.hub import CollectSink
+        sink = CollectSink()
+        session = self._session(hub, c, sink)
+
+        def done(k: CollectSink) -> bool:
+            return len(k.of_kind("tx")) >= len(reqs)
+
+        try:
+            hub.submit(session, reqs)
+            finished = await asyncio.to_thread(sink.wait, done, SEND_WAIT_S)
+        except BaseException:
+            hub.close_session(session)
+            raise
+        results: dict[int, dict[str, Any]] = {}
+        for data in sink.of_kind("tx"):
+            results.setdefault(int(data.get("ref") or 0), data)
+        out = [_tx_result(results[i + 1], refs[i]) if i + 1 in results
+               else {"ref": refs[i], "result": "queued"} for i in range(len(reqs))]
+        if finished:
+            hub.close_session(session)
+        else:  # what is still queued may go out: the session waits for it, not the answer
+            longest = max((r.max_age_ns for r in reqs), default=0) / 1e9
+            linger = (longest or bus.tx.max_age_ms / 1000) + 2.0
+            task = asyncio.get_running_loop().create_task(
+                self._linger(hub, session, sink, done, linger))
+            self._lingering.add(task)
+            task.add_done_callback(self._lingering.discard)
+        counts: dict[str, int] = {}
+        for r in out:
+            result = str(r["result"])
+            counts[result] = counts.get(result, 0) + 1
+        return JSONResponse({"id": bus.id, "results": out, "summary": counts})
+
+    @staticmethod
+    async def _linger(hub: CanHub, session: Session, sink: Any,
+                      done: Callable[[Any], bool], seconds: float) -> None:
+        try:
+            await asyncio.to_thread(sink.wait, done, seconds)
+        finally:
+            hub.close_session(session)
+
+    # ------------------------------------------------------------ periodic list
+    def _jobs_view(self, bus: CanBusConfig) -> dict[str, Any]:
+        hub = self._hub(bus)
+        running = {j["id"]: j for j in (hub.periodic_list() if hub is not None else [])}
+        jobs = []
+        for job in bus.tx.periodic:
+            row = dataclasses.asdict(job)
+            live = running.get(job.id) if running.get(job.id, {}).get("owned") else None
+            row["running"] = live is not None
+            for key in ("sent", "skipped", "failed", "measured_period_ms"):
+                row[key] = live.get(key) if live is not None else None
+            jobs.append(row)
+        streams = [j for j in running.values() if not j.get("owned")]
+        return {"id": bus.id, "periodic": jobs, "session_jobs": streams}
+
+    async def periodic_list(self, request: Request, c: Caller) -> Response:
+        """The bus's periodic list (tx.periodic, sent while transmission is allowed), and
+        the periodic frames that clients of the stream added for as long as they stay."""
+        bus = self._bus(request)
+        return JSONResponse(self._jobs_view(bus)) if bus is not None else _not_found(c)
+
+    async def periodic_add(self, request: Request, c: Caller) -> Response:
+        """POST .../periodic: a frame for the periodic list ({"can_id", "data", "fd",
+        "brs", "period_ms", "enabled", "note"}); saved in the bus's tx.periodic."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        body.pop("id", None)
+        try:
+            job = _read_job(body)
+            job_problem(job, bus.bus.fd)
+            if not id_allowed(allow_ids_ranges(bus.tx.allow_ids),
+                              parse_id(job.can_id) & ~CAN_RTR_FLAG):
+                raise ConfigError(_("The identifier {0} is not one this bus may send "
+                                    "(tx.allow_ids).").format(job.can_id))
+        except _BAD_INPUT as e:
+            return _error(400, "validation", str(e))
+        hub = self._hub(bus)
+        holder = hub.lock_holder("tx") if hub is not None else None
+        if holder is not None and holder != c.user:
+            return _error(409, "conflict", f"{holder} holds the transmit lock" if c.rest
+                          else _hub_text("locked", ""), reason="locked")
+        job.id = _new_id()
+        try:
+            async with self.state.edit_config():
+                stored = self.state.config.get_can_bus(bus.id)
+                if stored is None:
+                    return _not_found(c)
+                if len(stored.tx.periodic) >= PERIODIC_MAX:
+                    raise ConfigError(_("At most {0} periodic frames.").format(PERIODIC_MAX))
+                stored.tx.periodic.append(job)
+        except ConfigError as e:
+            return _not_saved(e)
+        failed = await self._apply()
+        detail = f"{bus.label()}: {job.can_id} every {job.period_ms:g} ms"
+        self._log(c, f"CAN periodic frame added: {detail}")
+        self._audit(c, "can_periodic_add", detail)
+        view = {**self._jobs_view(bus), "job": dataclasses.asdict(job)}
+        warnings = [w for w in failed if w.startswith(f"{bus.label()}:")]
+        if not bus.tx.enabled or bus.bus.listen_only:
+            warnings.append("it is sent once the bus takes part and transmission is on" if
+                            c.rest else _("It is sent once the adapter takes part in the bus and "
+                                          "transmission is on."))
+        if warnings:
+            view["warnings"] = warnings
+        return JSONResponse(view, status_code=201)
+
+    async def periodic_remove(self, request: Request, c: Caller) -> Response:
+        """DELETE .../periodic/{job}: a frame of the periodic list; an admin also ends a
+        periodic frame a client of the stream added."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        job_id = request.path_params["job"]
+        gone: Optional[PeriodicJob] = None
+        try:
+            async with self.state.edit_config():
+                stored = self.state.config.get_can_bus(bus.id)
+                gone = next((j for j in stored.tx.periodic if j.id == job_id),
+                            None) if stored is not None else None
+                if stored is not None and gone is not None:
+                    stored.tx.periodic.remove(gone)
+        except ConfigError as e:
+            return _not_saved(e)
+        if gone is not None:
+            await self._apply()
+            detail = f"{bus.label()}: {gone.can_id} every {gone.period_ms:g} ms"
+            self._log(c, f"CAN periodic frame removed: {detail}")
+            self._audit(c, "can_periodic_remove", detail)
+            return JSONResponse({**self._jobs_view(bus), "deleted": job_id})
+        hub = self._hub(bus)
+        if hub is None or job_id not in {j["id"] for j in hub.periodic_list()}:
+            return _error(404, "not_found", "no periodic frame has this id" if c.rest
+                          else _("No such periodic frame."))
+        if c.role != "admin":
+            return _error(403, "forbidden", "a periodic frame of a stream client: an admin "
+                          "may end it" if c.rest else _(
+                              "That periodic frame belongs to a client of the bus: only an "
+                              "admin may end it."))
+        from ...can.hub import HubError
+        session = self._session(hub, c)
+        try:
+            hub.periodic_remove(session, job_id)
+        except HubError as e:
+            return _hub_refused(c, e)
+        finally:
+            hub.close_session(session)
+        self._audit(c, "can_periodic_remove", f"{bus.label()}: {job_id} (a client's)")
+        return JSONResponse({**self._jobs_view(bus), "deleted": job_id})
+
+    # ------------------------------------------------------------ settings, flush, restart
+    async def _blocking(self, request: Request, c: Caller,
+                        call: Callable[[CanHub, Session], Any]) -> Response:
+        """`call(hub, session)` in a worker thread with a session of the caller."""
+        from ...can.hub import HubError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        session = self._session(hub, c)
+        try:
+            result = await asyncio.to_thread(call, hub, session)
+        except HubError as e:
+            return _hub_refused(c, e)
+        finally:
+            hub.close_session(session)
+        return JSONResponse({"id": bus.id, **(result or {"ok": True})})
+
+    async def settings(self, request: Request, c: Caller) -> Response:
+        """PUT .../settings: the adapter's bit timing and modes (BusSettings' fields; those
+        left out stay as wanted now), applied now and not saved: the hub keeps them while
+        it runs (its status: settings.wanted). Admins; operators where the bus allows it
+        (tx.operators_may_configure) and nobody else holds its settings lock."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        from ...can.backend import BusSettings
+        names = {f.name for f in dataclasses.fields(BusSettings)}
+        if unknown := sorted(set(body) - names):
+            return _error(400, "validation", (f"not a bus setting: {', '.join(unknown)}"
+                                              if c.rest else _("Not a bus setting: {0}.").format(
+                                                  ", ".join(unknown))))
+        status = self.state.can.status(bus.id) or {}
+        wanted = (status.get("settings") or {}).get("wanted") or dataclasses.asdict(
+            bus_settings(bus.bus))
+        merged = {k: v for k, v in wanted.items() if k in names}
+        merged.update(body)
+        try:
+            settings = _read_settings(merged)
+        except _BAD_INPUT as e:
+            return _error(400, "validation", str(e))
+        return await self._blocking(request, c,
+                                    lambda hub, s: {"settings": hub.settings_set(s, settings)})
+
+    async def flush(self, request: Request, c: Caller) -> Response:
+        """POST .../flush: drop what is not on the wire yet (the adapter's queue and every
+        client's queued frames: `flushed`)."""
+        return await self._blocking(request, c, lambda hub, s: hub.flush(s))
+
+    async def busrestart(self, request: Request, c: Caller) -> Response:
+        """POST .../busrestart: leave bus-off now."""
+        return await self._blocking(request, c, lambda hub, s: hub.bus_restart(s))
+
+    # ------------------------------------------------------------ locks
+    async def lock_take(self, request: Request, c: Caller) -> Response:
+        """POST .../lock {"kinds": ["tx", "config"] (or one; default tx), "seconds", "note",
+        "force" (an admin breaks another's)}: while it is held, only its holder's sessions
+        transmit (tx) or change the bus settings (config)."""
+        from ...can.hub import HubError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        kinds = body.get("kinds", ["tx"])
+        kinds = [kinds] if isinstance(kinds, str) else kinds
+        note, force = body.get("note", ""), body.get("force", False)
+        try:
+            from .can_stream import _lock_seconds
+            seconds = _lock_seconds(body)
+        except ValueError:
+            seconds = -1.0
+        if (not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds)
+                or seconds <= 0 or not isinstance(note, str) or not isinstance(force, bool)):
+            return _error(400, "validation", "kinds: tx and/or config; minutes or seconds: a "
+                          "number above 0; note: text; force: true or false" if c.rest else _(
+                              "A lock has kinds (tx, config), minutes, a note and force."))
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        try:
+            lock = hub.lock_take(c.user, kinds, seconds, note, role=c.role, peer=c.ip,
+                                 force=force)
+        except HubError as e:
+            return _hub_refused(c, e)
+        return JSONResponse({"id": bus.id, "lock": lock.describe(),
+                             "locks": [x.describe() for x in hub.locks()]})
+
+    async def lock_release(self, request: Request, c: Caller) -> Response:
+        """DELETE .../lock?kinds=tx,config&force=true: release the caller's locks (an admin
+        with force: anybody's)."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        kinds = [k.strip() for k in request.query_params.get("kinds", "tx,config").split(",")
+                 if k.strip()]
+        force = request.query_params.get("force", "false").strip().lower() in ("true", "1",
+                                                                                "yes")
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        released = hub.lock_release(c.user, kinds, role=c.role, peer=c.ip, force=force)
+        return JSONResponse({"id": bus.id, "released": released,
+                             "locks": [x.describe() for x in hub.locks()]})
+
+
+def _read_job(d: dict[str, Any]) -> PeriodicJob:
+    """A frame of the periodic list from a request (PeriodicJob's fields; a value that is
+    not of its type is refused)."""
+    from ...can.config import _read_fields
+    from ...config import FieldNote
+
+    notes: list[FieldNote] = []
+    names = {f.name for f in dataclasses.fields(PeriodicJob)} - {"id"}
+    if unknown := sorted(set(d) - names):
+        raise ValueError(_("Not a part of a periodic frame: {0}.").format(", ".join(unknown)))
+    job = PeriodicJob(**_read_fields(PeriodicJob, d, notes, "", skip=("id",)))
+    for note in notes:
+        if note.kind in ("invalid", "switch_text"):
+            raise ConfigError(note.error())
+    return job
+
+
+def _read_settings(d: dict[str, Any]) -> Any:
+    """BusSettings from a request, checked as a bus's settings are (CanBusConfig
+    .validate_input: bit rates, sample points, segments)."""
+    trial = CanBusConfig.from_dict({"name": "settings", "bus": d,
+                                    "adapter": {"backend": "sim", "channel": "settings"}})
+    trial.validate_input()
+    return bus_settings(trial.bus)
+
+
+# ---------------------------------------------------------------- the routes
+# (method, path under the base, the role it needs, CanCalls method): both route sets
+CALLS: tuple[tuple[str, str, str, str], ...] = (
+    ("GET", "/adapters", "viewer", "adapters"),
+    ("GET", "/buses", "viewer", "list_buses"),
+    ("POST", "/buses", "admin", "create_bus"),
+    ("GET", "/buses/{bid}", "viewer", "get_bus"),
+    ("PUT", "/buses/{bid}", "admin", "update_bus"),
+    ("PATCH", "/buses/{bid}", "admin", "patch_bus"),
+    ("DELETE", "/buses/{bid}", "admin", "delete_bus"),
+    ("POST", "/buses/{bid}/start", "operator", "start_bus"),
+    ("POST", "/buses/{bid}/stop", "operator", "stop_bus"),
+    ("POST", "/buses/{bid}/restart", "operator", "restart_bus"),
+    ("GET", "/buses/{bid}/status", "viewer", "status"),
+    ("GET", "/buses/{bid}/ids", "viewer", "ids"),
+    ("GET", "/buses/{bid}/frames", "viewer", "frames"),
+    ("POST", "/buses/{bid}/send", "operator", "send"),
+    ("GET", "/buses/{bid}/periodic", "viewer", "periodic_list"),
+    ("POST", "/buses/{bid}/periodic", "operator", "periodic_add"),
+    ("DELETE", "/buses/{bid}/periodic/{job}", "operator", "periodic_remove"),
+    ("PUT", "/buses/{bid}/settings", "operator", "settings"),
+    ("POST", "/buses/{bid}/flush", "operator", "flush"),
+    ("POST", "/buses/{bid}/busrestart", "operator", "busrestart"),
+    ("POST", "/buses/{bid}/lock", "operator", "lock_take"),
+    ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
+)
+STREAM_PATH = f"{API_BASE}/buses/{{bid}}/stream"
+
+
+def _api_endpoint(handler: Handler, role: str) -> Callable[..., Any]:
+    async def endpoint(request: Request) -> Response:
+        c = caller_of_token(getattr(request.state, "api_token", None), client_ip(request))
+        if c.rank < ROLE_RANK[role]:
+            return _error(403, "forbidden", f"an {role} token is needed" if role == "admin"
+                          else f"an {role} or admin token is needed")
+        return await handler(request, c)
+    return endpoint
+
+
+def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
+    async def endpoint(request: Request) -> Response:
+        if deny := ctx.require_role(request, role):
+            return deny
+        c = caller_of_session(request)
+        if c is None:  # (the session gate let nothing else in)
+            return _error(401, "unauthorized")
+        return await handler(request, c)
+    return endpoint
+
+
+def _tool_routes(base: str, state: AppState,
+                 wrap: Callable[[Handler, str], Callable[..., Any]]) -> list[Route]:
+    """The tools' calls (routes/can_tools.py), with their own body limits."""
+    from ..starlette_compat import Route as LimitedRoute
+    from .can_tools import TOOL_CALLS, CanToolCalls
+    tools = CanToolCalls(state)
+    return [LimitedRoute(base + path, wrap(getattr(tools, name), role), methods=[method],
+                         max_body_size=limit or None)
+            for method, path, role, name, limit in TOOL_CALLS]
+
+
+def api_routes(state: AppState) -> list[Route]:
+    """The REST API's CAN calls (build_api_routes takes them in)."""
+    calls = CanCalls(state)
+    return [*(Route(API_BASE + path, _api_endpoint(getattr(calls, name), role),
+                    methods=[method]) for method, path, role, name in CALLS),
+            *_tool_routes(API_BASE, state, _api_endpoint)]
+
+
+def ui_routes(ctx: Ctx) -> list[Route]:
+    """The web UI's CAN calls, for the pages."""
+    calls = CanCalls(ctx.state)
+    return [*(Route(UI_BASE + path, _ui_endpoint(ctx, getattr(calls, name), role),
+                    methods=[method]) for method, path, role, name in CALLS),
+            *_tool_routes(UI_BASE, ctx.state,
+                          lambda handler, role: _ui_endpoint(ctx, handler, role))]
+
+
+def routes(ctx: Ctx) -> list[BaseRoute]:
+    """The web UI's CAN calls and the stream (REST API and web UI both)."""
+    from .can_stream import stream_route
+    return [*ui_routes(ctx), stream_route(ctx)]

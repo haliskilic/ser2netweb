@@ -21,3 +21,6 @@ coverage-html/
 
 # the PyPI package build (python -m build)
 /*.egg-info/
+# a build of the CAN client package (pip install ./clients/ser2netweb-can)
+/clients/*/build/
+/clients/*/*.egg-info/

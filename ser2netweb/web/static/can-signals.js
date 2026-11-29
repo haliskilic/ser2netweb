@@ -1,0 +1,541 @@
+// ser2netweb CAN signals: a bus page's Signals tab (its databases, the decoded values, a
+// small plot of a signal's recent values, sending a frame by signal values), its
+// Simulation tab (the rest-bus simulation: nodes, start / stop, live values, what it
+// sends), and a traced frame's signals (the Trace tab's detail box). They call
+// /api/can/... (routes/can_tools.py) through can.js's CAN helpers. Vanilla JS, no inline
+// script (CSP); server texts go into the page as textContent only.
+(function () {
+  "use strict";
+  var t = CAN.t, tn = CAN.tn, api = CAN.api, el = CAN.el;
+  var PLOTS_MAX = 4;
+
+  function bus(page) { return "/buses/" + encodeURIComponent(page.getAttribute("data-bid")); }
+  function busy(b, on) { if (b) b.disabled = on; }
+  function shown(v) {
+    if (v === null || v === undefined) return "–";
+    if (typeof v === "number") return Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-3) ? v.toExponential(4) : String(+v.toFixed(6));
+    return String(v);
+  }
+  function size(n) {
+    if (n === null || n === undefined) return "–";
+    return n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
+  }
+  function cell(tr, label, text, cls) {
+    var td = el("td", cls || "", text);
+    if (label) td.setAttribute("data-label", label);
+    tr.appendChild(td);
+    return td;
+  }
+
+  // ------------------------------------------------------------ a small plot
+  function cssVar(name, fallback) {
+    var v = getComputedStyle(document.documentElement).getPropertyValue(name);
+    return v && v.trim() ? v.trim() : fallback;
+  }
+  // `canvas`: the values `vs` at the times `ts` (ms), the newest at the right edge
+  function plot(canvas, ts, vs, unit) {
+    var ratio = window.devicePixelRatio || 1, w = canvas.clientWidth || 300, h = canvas.clientHeight || 110;
+    if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
+      canvas.width = Math.round(w * ratio);
+      canvas.height = Math.round(h * ratio);
+    }
+    var g = canvas.getContext("2d");
+    if (!g) return;
+    g.setTransform(ratio, 0, 0, ratio, 0, 0);
+    g.clearRect(0, 0, w, h);
+    var text = cssVar("--muted", "#888"), line = cssVar("--accent", "#2f81f7"), grid = cssVar("--border", "#444");
+    g.font = "11px " + cssVar("--mono", "monospace");
+    var pts = [];
+    for (var i = 0; i < vs.length; i++) if (vs[i] !== null && isFinite(vs[i])) pts.push([ts[i], +vs[i]]);
+    var left = 6, right = w - 6, top = 16, bottom = h - 16;
+    g.strokeStyle = grid;
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(left, top + 0.5); g.lineTo(right, top + 0.5);
+    g.moveTo(left, bottom + 0.5); g.lineTo(right, bottom + 0.5);
+    g.stroke();
+    g.fillStyle = text;
+    if (!pts.length) {
+      g.fillText(t("plot_none", "no values yet"), left, (top + bottom) / 2);
+      return;
+    }
+    var lo = pts[0][1], hi = pts[0][1], t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+    pts.forEach(function (p) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; });
+    if (hi === lo) { hi += 1; lo -= 1; }
+    var span = Math.max(1, t1 - t0);
+    function x(tm) { return left + (right - left) * (tm - t0) / span; }
+    function y(v) { return bottom - (bottom - top) * (v - lo) / (hi - lo); }
+    g.strokeStyle = line;
+    g.lineWidth = 1.5;
+    g.beginPath();
+    pts.forEach(function (p, j) { var px = x(p[0]), py = y(p[1]); if (j) g.lineTo(px, py); else g.moveTo(px, py); });
+    g.stroke();
+    if (pts.length === 1) { g.fillStyle = line; g.fillRect(x(t1) - 2, y(pts[0][1]) - 2, 4, 4); g.fillStyle = text; }
+    var u = unit ? " " + unit : "";
+    g.fillText(shown(hi) + u, left, top - 4);
+    g.fillText(shown(lo) + u, left, bottom + 12);
+    var secs = t("plot_span", "{0} s", (span / 1000).toFixed(span < 10000 ? 1 : 0));
+    g.fillText(secs, right - g.measureText(secs).width, bottom + 12);
+  }
+
+  // ------------------------------------------------------------ the databases
+  function initDatabases(page, onChange) {
+    var panel = page.querySelector('[data-tab-panel="signals"]');
+    var body = panel.querySelector("[data-dbs-body]"), form = panel.querySelector("[data-db-upload]");
+    var admin = page.getAttribute("data-is-admin") === "1";
+    var L = {name: t("db_file", "File"), att: t("db_attached", "Attached"), msgs: t("db_messages", "Messages / signals"),
+             size: t("db_size", "Size")};
+    function render(d) {
+      var dbs = (d && d.databases) || [];
+      page.setAttribute("data-has-db", dbs.some(function (x) { return x.attached; }) ? "1" : "0");
+      body.textContent = "";
+      if (!dbs.length) {
+        var tr = el("tr", "empty"), td = el("td", "muted", t("db_none", "No database yet."));
+        td.colSpan = 5;
+        tr.appendChild(td);
+        body.appendChild(tr);
+      }
+      dbs.forEach(function (db) {
+        var tr = el("tr"), name = cell(tr, L.name, db.name, "mono");
+        if (db.error) { name.appendChild(el("div", "err-small", db.error)); }
+        if (db.warnings && db.warnings.length) name.appendChild(el("div", "sub", tn("db_warnings", "{0} warning", "{0} warnings", db.warnings.length, db.warnings.length)));
+        cell(tr, L.att, db.attached ? t("db_yes", "yes") : t("db_no", "no"));
+        cell(tr, L.msgs, db.loaded ? (db.messages + " / " + db.signals + (db.format ? " · " + db.format.toUpperCase() : "")) : "–", "mono");
+        cell(tr, L.size, size(db.size), "mono");
+        var td = el("td", "col-actions"), acts = el("div", "row-actions");
+        td.appendChild(acts);
+        if (admin) {
+          var rm = el("button", "btn sm danger", t("db_remove", "Remove"));
+          rm.type = "button";
+          rm.id = "db-" + db.name.replace(/[^A-Za-z0-9_-]/g, "_") + "-remove";
+          rm.addEventListener("click", function () {
+            if (!window.confirm(t("q_db_remove", "Remove the database {0}? The bus no longer decodes its messages.", db.name))) return;
+            busy(rm, true);
+            api("DELETE", bus(page) + "/databases/" + encodeURIComponent(db.name)).then(function (res) {
+              busy(rm, false);
+              if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return; }
+              render(res.data);
+              onChange();
+            });
+          });
+          acts.appendChild(rm);
+        }
+        tr.appendChild(td);
+        body.appendChild(tr);
+      });
+    }
+    function load() {
+      api("GET", bus(page) + "/databases").then(function (res) { if (res.ok) render(res.data); });
+    }
+    if (form) form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var input = form.querySelector('input[type="file"]'), file = input.files && input.files[0];
+      var msg = form.querySelector("[data-db-msg]"), go = form.querySelector('button[type="submit"]');
+      if (!file) return;
+      var max = 16 * 1048576;
+      if (file.size > max) { CAN.banner(msg, "error", t("db_too_large", "A database file is at most 16 MB.")); return; }
+      busy(go, true);
+      CAN.banner(msg, "notice", t("db_checking", "Checking {0}…", file.name));
+      var attach = form.querySelector('[name="attach"]').checked;
+      CAN.upload("PUT", bus(page) + "/databases/" + encodeURIComponent(file.name) + "?attach=" + (attach ? "1" : "0"), file).then(function (res) {
+        busy(go, false);
+        if (!res.ok) {
+          if (res.status === 413) CAN.banner(msg, "error", t("db_too_large", "A database file is at most 16 MB."), null, true);
+          else if (res.status !== 401) CAN.banner(msg, "error", CAN.failText(res), null, true);
+          return;
+        }
+        var d = res.data.database || {};
+        CAN.banner(msg, "ok", t("db_stored", "{0}: {1} messages, {2} signals.", d.name, d.messages, d.signals), (res.data.warnings || []), true);
+        input.value = "";
+        render(res.data);
+        onChange();
+      });
+    });
+    return load;
+  }
+
+  // ------------------------------------------------------------ the values and plots
+  function initSignals(page) {
+    var panel = page.querySelector('[data-tab-panel="signals"]');
+    if (!panel) return;
+    var body = panel.querySelector("[data-sig-body]"), count = panel.querySelector("[data-sig-count]");
+    var filterBox = panel.querySelector("[data-sig-filter]"), plotsBox = panel.querySelector("[data-sig-plots]");
+    var rows = {}, plots = {}, inFlight = false, last = null, defs = null;
+    var L = {msg: t("sig_message", "Message"), sig: t("sig_signal", "Signal"), value: t("sig_value", "Value"),
+             raw: t("sig_raw", "Raw"), range: t("sig_range", "Min / max"), plot: t("sig_plot", "Plot")};
+    function key(m, s) { return m + "\u0000" + s; }
+    function addPlot(m, s, unit) {
+      var k = key(m, s);
+      if (plots[k]) return;
+      if (Object.keys(plots).length >= PLOTS_MAX) { CAN.say("warn", t("plot_max", "At most {0} plots at a time.", PLOTS_MAX)); return false; }
+      var c = el("div", "sig-plot"), head = el("div", "sig-plot-head"), cv = el("canvas", "sig-canvas");
+      head.appendChild(el("span", "mono", m + "." + s));
+      var now = el("span", "muted sig-plot-now", "");
+      head.appendChild(now);
+      var x = el("button", "btn sm", "×");
+      x.type = "button";
+      x.setAttribute("aria-label", t("plot_close", "Close the plot of {0}", m + "." + s));
+      x.addEventListener("click", function () { dropPlot(k); });
+      head.appendChild(x);
+      c.appendChild(head);
+      cv.setAttribute("role", "img");
+      cv.setAttribute("aria-label", t("plot_of", "Recent values of {0}", m + "." + s));
+      c.appendChild(cv);
+      plotsBox.appendChild(c);
+      plots[k] = {m: m, s: s, unit: unit, box: c, canvas: cv, now: now, ts: [], vs: [], since: 0};
+      loadPlot(plots[k]);
+      return true;
+    }
+    function dropPlot(k) {
+      var p = plots[k];
+      if (!p) return;
+      if (p.box.parentNode) p.box.parentNode.removeChild(p.box);
+      delete plots[k];
+      var r = rows[k];
+      if (r) r._plot.checked = false;
+    }
+    function loadPlot(p) {
+      api("GET", bus(page) + "/signals/history?message=" + encodeURIComponent(p.m) + "&signal=" + encodeURIComponent(p.s)).then(function (res) {
+        if (!res.ok || !plots[key(p.m, p.s)]) return;
+        p.ts = res.data.t_ms || [];
+        p.vs = res.data.values || [];
+        p.unit = res.data.unit || p.unit;
+        var lastV = p.vs.length ? p.vs[p.vs.length - 1] : null;
+        p.now.textContent = lastV === null ? "" : shown(lastV) + (p.unit ? " " + p.unit : "");
+        plot(p.canvas, p.ts, p.vs, p.unit);
+      });
+    }
+    function makeRow(m, s) {
+      var tr = el("tr");
+      tr._cells = {msg: cell(tr, L.msg, "", "mono"), sig: cell(tr, L.sig, s, "mono"), value: cell(tr, L.value, "", "mono sig-value"),
+                   raw: cell(tr, L.raw, "", "mono"), range: cell(tr, L.range, "", "mono")};
+      var td = cell(tr, L.plot, ""), box = el("input");
+      box.type = "checkbox";
+      box.setAttribute("aria-label", t("plot_of", "Recent values of {0}", m + "." + s));
+      box.addEventListener("change", function () {
+        if (box.checked) { if (addPlot(m, s, tr._unit) === false) box.checked = false; }
+        else dropPlot(key(m, s));
+      });
+      td.appendChild(box);
+      tr._plot = box;
+      return tr;
+    }
+    function render() {
+      var d = last || {}, msgs = d.messages || [], f = (filterBox.value || "").trim().toLowerCase();
+      var keep = {}, n = 0, total = 0, i = 0;
+      msgs.forEach(function (m) {
+        (m.signals || []).forEach(function (s) {
+          total++;
+          if (f && (m.name + "." + s.name).toLowerCase().indexOf(f) === -1) return;
+          n++;
+          var k = key(m.name, s.name), tr = rows[k] || (rows[k] = makeRow(m.name, s.name)), c = tr._cells;
+          keep[k] = true;
+          tr._unit = s.unit;
+          var msgText = m.name + " (" + m.id + ") · " + m.count;
+          if (c.msg.textContent !== msgText) c.msg.textContent = msgText;
+          var v = s.text !== null && s.text !== undefined ? s.text + " (" + shown(s.value) + ")" : shown(s.value) + (s.unit ? " " + s.unit : "");
+          if (c.value.textContent !== v) c.value.textContent = v;
+          c.raw.textContent = shown(s.raw);
+          c.range.textContent = shown(s.min) + " / " + shown(s.max);
+          if (body.children[i] !== tr) body.insertBefore(tr, body.children[i] || null);
+          i++;
+        });
+      });
+      Object.keys(rows).forEach(function (k) {
+        if (!keep[k]) { if (rows[k].parentNode) rows[k].parentNode.removeChild(rows[k]); if (!plots[k]) delete rows[k]; }
+      });
+      var empty = body.querySelector("tr.empty");
+      if (n && empty) body.removeChild(empty);
+      if (!n) {
+        if (!empty) { empty = el("tr", "empty"); var td = el("td", "muted"); td.colSpan = 6; empty.appendChild(td); body.appendChild(empty); }
+        empty.firstChild.textContent = !d.databases || !d.databases.some(function (x) { return x.attached; })
+          ? t("sig_no_db", "No database is attached: upload one above (admins).")
+          : total ? t("sig_no_match", "No signal matches the filter.") : d.running === false
+            ? t("sig_not_running", "The bus is not running.") : t("sig_none", "No frame of the databases’ messages came yet.");
+      }
+      var said = f ? t("sig_shown", "{0} of {1} shown", n, total) : tn("sig_total", "{0} signal", "{0} signals", total, total);
+      if (d.dropped) said += " · " + tn("sig_dropped", "{0} frame not decoded (too many at once)", "{0} frames not decoded (too many at once)", d.dropped, d.dropped);
+      count.textContent = said;
+    }
+    function poll() {
+      Object.keys(plots).forEach(function (k) { loadPlot(plots[k]); });
+      if (inFlight) return;
+      inFlight = true;
+      api("GET", bus(page) + "/signals").then(function (res) {
+        inFlight = false;
+        if (!res.ok) return;
+        last = res.data;
+        render();
+      });
+    }
+    filterBox.addEventListener("input", render);
+    var dbs = initDatabases(page, function () { defs = null; loadDefs(); setTimeout(poll, 800); });
+    CAN.whileShown(panel, "signals", 1000, poll);
+    document.addEventListener("can:tab", function (e) { if (e.detail === "signals") { dbs(); loadDefs(); } });
+    if (!panel.hidden) dbs();   // (shown at once: its can:tab came before this script's)
+
+    // ---- send by signal values
+    var form = panel.querySelector("[data-sig-send]");
+    function loadDefs() {
+      if (!form || defs) return;
+      api("GET", bus(page) + "/signals/messages").then(function (res) {
+        if (!res.ok) return;
+        defs = res.data.messages || [];
+        var sel = form.querySelector("[data-sig-send-msg]"), keepV = sel.value;
+        sel.textContent = "";
+        if (!defs.length) {
+          var o = el("option", "", t("sig_send_none", "— no database attached —"));
+          o.value = "";
+          sel.appendChild(o);
+        }
+        defs.forEach(function (m) {
+          var o = el("option", "", m.name + " (" + m.id + ")");
+          o.value = m.name;
+          sel.appendChild(o);
+        });
+        if (keepV) sel.value = keepV;
+        fields();
+      });
+    }
+    function fields() {
+      var sel = form.querySelector("[data-sig-send-msg]"), box = form.querySelector("[data-sig-send-fields]");
+      var m = (defs || []).filter(function (x) { return x.name === sel.value; })[0];
+      box.textContent = "";
+      if (!m) return;
+      m.signals.forEach(function (s) {
+        var label = el("label", "sig-field"), input;
+        label.appendChild(document.createTextNode(s.name + (s.unit ? " (" + s.unit + ")" : "")));
+        var keys = Object.keys(s.choices || {});
+        if (keys.length) {
+          input = el("select");
+          keys.forEach(function (k) {
+            var o = el("option", "", s.choices[k] + " (" + k + ")");
+            o.value = s.choices[k];
+            input.appendChild(o);
+          });
+          var start = s.choices[String(s.start)];
+          if (start) input.value = start;
+        } else {
+          input = el("input");
+          input.type = "number";
+          input.step = "any";
+          if (s.minimum !== null && s.minimum !== undefined) input.min = String(s.minimum);
+          if (s.maximum !== null && s.maximum !== undefined) input.max = String(s.maximum);
+          input.value = s.start === null || s.start === undefined ? "" : String(s.start);
+        }
+        input.setAttribute("data-sig", s.name);
+        input.setAttribute("data-kind", keys.length ? "choice" : "number");
+        input.addEventListener("input", function () { input.setAttribute("data-edited", "1"); });
+        input.addEventListener("change", function () { input.setAttribute("data-edited", "1"); });
+        if (s.e2e) {
+          input.disabled = true;
+          label.appendChild(input);
+          label.appendChild(el("span", "sub", s.e2e === "counter" ? t("sig_counter", "rolling counter: filled in") : t("sig_checksum", "checksum: filled in")));
+        } else {
+          label.appendChild(input);
+          if (s.minimum !== null && s.maximum !== null && s.minimum !== undefined && !keys.length)
+            label.appendChild(el("span", "sub", shown(s.minimum) + " … " + shown(s.maximum)));
+        }
+        box.appendChild(label);
+      });
+    }
+    if (form) {
+      form.querySelector("[data-sig-send-msg]").addEventListener("change", fields);
+      form.addEventListener("submit", function (e) {
+        e.preventDefault();
+        if (form.reportValidity && !form.reportValidity()) return;
+        var message = form.querySelector("[data-sig-send-msg]").value;
+        if (!message) return;
+        var values = {}, parts = [];
+        Array.prototype.forEach.call(form.querySelectorAll("[data-sig]"), function (i) {
+          if (i.disabled || !i.getAttribute("data-edited") || i.value === "") return;
+          values[i.getAttribute("data-sig")] = i.getAttribute("data-kind") === "number" ? +i.value : i.value;
+          parts.push(i.getAttribute("data-sig") + "=" + i.value);
+        });
+        var go = form.querySelector('button[type="submit"]'), results = form.querySelector("[data-sig-send-results]");
+        busy(go, true);
+        api("POST", bus(page) + "/signals/send", {message: message, values: values,
+                                                  base: form.querySelector("[data-sig-send-base]").value}).then(function (res) {
+          busy(go, false);
+          var li = el("li");
+          if (!res.ok) { if (res.status === 401) return; li.className = "warn-text"; li.textContent = message + " — " + CAN.failText(res); }
+          else {
+            var r = res.data;
+            li.className = r.result === "sent" ? "ok-text" : "warn-text";
+            li.textContent = CAN.hhmm(Date.now() / 1000) + "  " + message + (parts.length ? " " + parts.join(" ") : "") + " → " +
+              r.can_id + "#" + String(r.data || "").toUpperCase() + " — " + CAN.resultText(r.result, r.error) + (r.seq ? " (#" + r.seq + ")" : "");
+          }
+          results.insertBefore(li, results.firstChild);
+          while (results.children.length > 10) results.removeChild(results.lastChild);
+        });
+      });
+      if (!panel.hidden) loadDefs();
+    }
+  }
+
+  // ------------------------------------------------------------ the rest-bus simulation
+  function initSimulation(page) {
+    var panel = page.querySelector('[data-tab-panel="simulation"]');
+    if (!panel) return;
+    var stateBox = panel.querySelector("[data-rb-state]"), nodesBox = panel.querySelector("[data-rb-nodes]");
+    var msgsBox = panel.querySelector("[data-rb-msgs]"), inFlight = false, lastNodes = "", cards = {};
+    var start = panel.querySelector("[data-rb-start]"), stop = panel.querySelector("[data-rb-stop]");
+    var reset = panel.querySelector("[data-rb-reset]");
+    function nodes(d) {
+      var avail = d.available || [], key = JSON.stringify(avail) + (d.running ? JSON.stringify(d.nodes) : "");
+      if (key === lastNodes) return;
+      lastNodes = key;
+      var wanted = {};
+      Array.prototype.forEach.call(nodesBox.querySelectorAll("input:checked"), function (i) { wanted[i.value] = true; });
+      (d.nodes || []).forEach(function (n) { wanted[n] = true; });
+      Array.prototype.slice.call(nodesBox.querySelectorAll("label, p")).forEach(function (x) { nodesBox.removeChild(x); });
+      if (!avail.length) { nodesBox.appendChild(el("p", "muted", t("rb_no_nodes", "The attached databases name no node that sends."))); return; }
+      avail.forEach(function (n) {
+        var label = el("label", "chk"), box = el("input");
+        box.type = "checkbox";
+        box.value = n.name;
+        box.checked = !!wanted[n.name];
+        box.disabled = !n.messages;
+        box.id = "rb-node-" + n.name.replace(/[^A-Za-z0-9_-]/g, "_");
+        label.appendChild(box);
+        label.appendChild(document.createTextNode(" " + n.name + " "));
+        label.appendChild(el("span", "muted", tn("rb_msgs", "({0} message, {1} cyclic)", "({0} messages, {1} cyclic)", n.messages, n.messages, n.cyclic)));
+        nodesBox.appendChild(label);
+      });
+    }
+    function setValue(m, s, input) {
+      var v = input.getAttribute("data-kind") === "number" ? +input.value : input.value;
+      api("PUT", bus(page) + "/restbus/values", {message: m, signal: s, value: v}).then(function (res) {
+        if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return; }
+        input.removeAttribute("data-typing");
+        render(res.data);
+      });
+    }
+    function msgCard(m) {
+      var c = el("div", "rb-msg"), head = el("div", "diag-head");
+      head.appendChild(el("strong", "mono", m.name + " (" + m.id + ")"));
+      head.appendChild(el("span", "muted", " · " + (m.cycle_ms ? t("rb_every", "every {0} ms", m.cycle_ms) : t("rb_event", "on demand"))));
+      c.appendChild(head);
+      c._stats = el("div", "sub mono");
+      c.appendChild(c._stats);
+      if (!m.cycle_ms) {
+        var send = el("button", "btn sm", t("rb_send", "Send now"));
+        send.type = "button";
+        send.id = "rb-" + m.name.replace(/[^A-Za-z0-9_-]/g, "_") + "-send";
+        send.addEventListener("click", function () {
+          api("POST", bus(page) + "/restbus/send", {message: m.name}).then(function (res) {
+            if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return; }
+            CAN.say(res.data.result === "queued" ? "ok" : "warn", m.name + " — " + CAN.resultText(res.data.result === "queued" ? "sent" : res.data.result));
+          });
+        });
+        c.appendChild(send);
+      }
+      var grid = el("div", "sig-fields");
+      c._inputs = {};
+      Object.keys(m.signals || {}).forEach(function (name) {
+        var s = m.signals[name], label = el("label", "sig-field"), input = el("input");
+        label.appendChild(document.createTextNode(name + (s.unit ? " (" + s.unit + ")" : "")));
+        input.type = typeof s.value === "number" ? "number" : "text";
+        input.step = "any";
+        input.setAttribute("data-kind", typeof s.value === "number" ? "number" : "text");
+        input.addEventListener("input", function () { input.setAttribute("data-typing", "1"); });
+        input.addEventListener("change", function () { setValue(m.name, name, input); });
+        label.appendChild(input);
+        grid.appendChild(label);
+        c._inputs[name] = input;
+      });
+      c.appendChild(grid);
+      return c;
+    }
+    function render(d) {
+      nodes(d);
+      start.disabled = !!d.running || d.bus_running === false;
+      stop.disabled = !d.running;
+      reset.disabled = !d.running;
+      stateBox.textContent = "";
+      if (d.bus_running === false) CAN.banner(stateBox, "warn", t("rb_bus_stopped", "The bus is not running."));
+      else if (d.running)
+        CAN.banner(stateBox, "ok", t("rb_running", "Runs since {0}, started by {1}: {2}.", CAN.hhmm(d.since), d.user, (d.nodes || []).join(", ")),
+                   (d.skipped || []).map(function (k) { return t("rb_skipped", "{0} ({1}) left out: {2}", k.message, k.id, CAN.resultText(k.why)); }));
+      else CAN.banner(stateBox, d.error ? "warn" : "notice", d.error ? t("rb_failed", "Not running: {0}", d.error) : t("rb_stopped", "Not running."));
+      var msgs = d.messages || [], keep = {};
+      if (!msgs.length) {
+        msgsBox.textContent = "";
+        cards = {};
+        msgsBox.appendChild(el("p", "muted", t("rb_nothing", "Nothing while it does not run.")));
+        return;
+      }
+      var p = msgsBox.querySelector("p.muted");
+      if (p) msgsBox.removeChild(p);
+      msgs.forEach(function (m, i) {
+        var c = cards[m.name] || (cards[m.name] = msgCard(m));
+        keep[m.name] = true;
+        c._stats.textContent = t("rb_stats", "sent {0} · skipped {1} · failed {2}", m.sent || 0, m.skipped || 0, m.failed || 0) +
+          (m.measured_period_ms ? " · " + t("rb_period", "period {0} ms", (+m.measured_period_ms).toFixed(1)) : "") +
+          " · " + String(m.data || "").toUpperCase();
+        Object.keys(m.signals || {}).forEach(function (name) {
+          var input = c._inputs[name], s = m.signals[name];
+          if (!input || input === document.activeElement || input.getAttribute("data-typing")) return;
+          var v = s.value === null || s.value === undefined ? "" : String(s.value);
+          if (input.value !== v) input.value = v;
+          input.classList.toggle("edited", !!s.edited);
+        });
+        if (msgsBox.children[i] !== c) msgsBox.insertBefore(c, msgsBox.children[i] || null);
+      });
+      Object.keys(cards).forEach(function (k) {
+        if (!keep[k]) { if (cards[k].parentNode) cards[k].parentNode.removeChild(cards[k]); delete cards[k]; }
+      });
+    }
+    function poll() {
+      if (inFlight) return;
+      inFlight = true;
+      api("GET", bus(page) + "/restbus").then(function (res) {
+        inFlight = false;
+        if (res.ok) render(res.data);
+      });
+    }
+    function call(b, path, body) {
+      busy(b, true);
+      api("POST", bus(page) + "/restbus/" + path, body).then(function (res) {
+        busy(b, false);
+        if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); poll(); return; }
+        render(res.data);
+        if (window.htmx) htmx.trigger(document.body, "refreshCan");
+      });
+    }
+    start.addEventListener("click", function () {
+      var picked = Array.prototype.map.call(nodesBox.querySelectorAll("input:checked"), function (i) { return i.value; });
+      if (!picked.length) { CAN.say("error", t("rb_pick", "Tick the nodes to play.")); return; }
+      call(start, "start", {nodes: picked});
+    });
+    stop.addEventListener("click", function () { call(stop, "stop", {}); });
+    reset.addEventListener("click", function () { call(reset, "reset", {}); });
+    CAN.whileShown(panel, "simulation", 1500, poll);
+  }
+
+  // ------------------------------------------------------------ a traced frame's signals
+  function initTraceDecode(page) {
+    document.addEventListener("can:frame", function (e) {
+      var f = e.detail;
+      if (page.getAttribute("data-has-db") !== "1" || !f || !f.box) return;
+      var id = CAN.idText(f.id) + (f.id & 0x80000000 ? "x" : "");
+      api("GET", bus(page) + "/signals/decode?id=" + encodeURIComponent(id) + "&data=" + CAN.hex(f.data, "")).then(function (res) {
+        if (!res.ok || !res.data.message || f.box.getAttribute("data-seq") !== String(f.seq)) return;
+        var lines = ["", t("tr_signals", "signals of {0}", res.data.message) + (res.data.database ? "  (" + res.data.database + ")" : "")];
+        (res.data.signals || []).forEach(function (s) {
+          lines.push("  " + s.name + " = " + (s.text !== null && s.text !== undefined ? s.text + " (" + shown(s.value) + ")" : shown(s.value) + (s.unit ? " " + s.unit : "")) +
+                     "   raw " + shown(s.raw));
+        });
+        f.box.textContent += lines.join("\n");
+      });
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    var page = document.querySelector('[data-can-page="bus"]');
+    if (!page) return;
+    initSignals(page);
+    initSimulation(page);
+    initTraceDecode(page);
+  });
+})();

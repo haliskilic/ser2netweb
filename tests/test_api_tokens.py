@@ -13,7 +13,13 @@
     API answers api_token_not_configured;
   * Settings refuses a bad name, a taken name, a role other than viewer/operator and a bad
     number of days; it shows when each token was last used (in memory, nothing saved);
-  * restoring a backup keeps the current tokens unless its accounts are restored too.
+  * restoring a backup keeps the current tokens unless its accounts are restored too;
+  * personal access tokens (an account's own, config.json's personal_tokens): kept as
+    written (those of accounts that no longer exist are dropped at load, with a note), a
+    token acts with the lower of its role and its account's role now, its audit name names
+    the account, it is refused while its account can't sign in (LDAP off) and for a change
+    when the account is a viewer, and it goes with its account (prune_personal_tokens).
+    The Settings form (Access tokens) is checked end to end in test_can_api.
 
 Run: python3 tests/test_api_tokens.py
 """
@@ -208,8 +214,73 @@ def test_tokens():
               "api_token_not_configured  OK")
 
 
+def test_personal_tokens():
+    import types
+
+    from ser2netweb.config import PersonalToken
+    from ser2netweb.web import auth
+
+    def token(tid, name, raw, role, user, source="local"):
+        return {"id": tid, "name": name, "sha256": hash_token(raw), "role": role,
+                "created": 1.0, "expires": 0.0, "user": user, "source": source}
+
+    users = [{"username": "op", "role": "operator", "password_hash": "x", "pwd_version": 1},
+             {"username": "view", "role": "viewer", "password_hash": "x", "pwd_version": 1},
+             {"username": "dir", "role": "admin", "source": "ldap"}]
+    cfg = AppConfig.from_dict({"users": users, "personal_tokens": [
+        token("00000000000000b1", "laptop", "s2n_p-op", "admin", "op"),
+        token("00000000000000b2", "script", "s2n_p-view", "operator", "view"),
+        token("00000000000000b3", "dirtok", "s2n_p-dir", "admin", "dir", "ldap"),
+        token("00000000000000b4", "orphan", "s2n_p-orphan", "viewer", "nobody"),
+        token("00000000000000b5", "laptop", "s2n_p-twice", "viewer", "op"),
+        {"name": "broken"}]})
+    assert [t.name for t in cfg.personal_tokens] == ["laptop", "script", "dirtok"]
+    notes = " | ".join(cfg.load_notes)
+    assert "no longer exist" in notes and "two tokens named" in notes and "#6" in notes, notes
+    out = cfg.to_dict()["personal_tokens"]
+    assert set(out[0]) == {"id", "name", "sha256", "role", "created", "expires", "user",
+                           "source"}, out[0]
+    assert AppConfig.from_dict(cfg.to_dict()).to_dict() == cfg.to_dict()
+    assert "personal_tokens" not in AppConfig.from_dict({"users": users}).to_dict()
+    laptop = auth.find_api_token(cfg, "s2n_p-op")
+    assert isinstance(laptop, PersonalToken) and laptop.audit_label == "op (token:laptop)"
+    assert auth.acting_token(cfg, laptop).role == "operator", "capped by the account"
+    assert auth.acting_token(cfg, auth.find_api_token(cfg, "s2n_p-view")).role == "viewer"
+    noted: list = []
+    state = types.SimpleNamespace(api_auth_failures=types.SimpleNamespace(
+        note=lambda *a, **k: noted.append(a)), api_token_used={})
+
+    class Conn:
+        def __init__(self, raw: str) -> None:
+            self.headers = {"authorization": f"Bearer {raw}"}
+            self.client = types.SimpleNamespace(host="127.0.0.1")
+
+    cfg.ldap.enabled = False   # its accounts can't sign in: nor act with a token
+    refusal, tok = auth.check_api_token(Conn("s2n_p-dir"), cfg, state, "GET /x", write=False)
+    assert refusal.status == 401 and "account" in refusal.body["detail"], refusal.body
+    assert tok.name == "dirtok" and "its account can't sign in" in noted[-1][3], noted
+    cfg.ldap.enabled = True
+    refusal, tok = auth.check_api_token(Conn("s2n_p-dir"), cfg, state, "POST /x", write=True)
+    assert refusal is None and tok.role == "admin" and tok.id in state.api_token_used
+    refusal, _tok = auth.check_api_token(Conn("s2n_p-view"), cfg, state, "POST /x", write=True)
+    assert refusal.status == 403 and refusal.body["error"] == "forbidden", refusal.body
+    cfg.users = [u for u in cfg.users if u.username != "op"]
+    assert [t.name for t in cfg.prune_personal_tokens()] == ["laptop"]
+    assert auth.find_api_token(cfg, "s2n_p-op") is None
+    # taking an account out of the backups takes its tokens too
+    from ser2netweb.config import _drop_backup_account
+    doc = cfg.to_dict()
+    assert _drop_backup_account(doc, "view") and [t["user"] for t in doc[
+        "personal_tokens"]] == ["dir"]
+    assert _drop_backup_account(doc, "dir") and "personal_tokens" not in doc
+    print("personal tokens: kept as written (orphans and doubles dropped at load with a "
+          "note), act with the lower role, refused while LDAP is off, read-only for a "
+          "viewer account, gone with their account  OK")
+
+
 def main():
     test_config()
+    test_personal_tokens()
     test_tokens()
     print("\nPASS: named REST API tokens")
 

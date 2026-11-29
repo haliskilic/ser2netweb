@@ -78,7 +78,8 @@ def test_cluster_protocol():
     print("cluster: signing labels, headers, auth scheme, beacon envelope, UDP 41750  OK")
 
 
-# every series /metrics answers, as 2.9 named them (the last line: added in 3.1):
+# every series /metrics answers, as 2.9 named them (tls_certificate_expiry_seconds and
+# clock_steps_total: added in 3.1; the can_* names: 3.2):
 # OLD + "_" + one of these
 METRICS = [f"{OLD}_{name}" for name in """
 up build_info start_time_seconds event_loop_lag_seconds event_loop_stalls_total
@@ -91,6 +92,9 @@ mapping_device_lost_total mapping_dropped_clients_total mapping_link_up
 mapping_connect_failures_total modbus_unit_up modbus_unit_poll_errors_total mqtt_connected
 mqtt_messages_dropped_total
 tls_certificate_expiry_seconds clock_steps_total
+can_buses can_bus_state can_link_state can_frames_rx_total can_frames_tx_total
+can_error_frames_total can_frames_dropped_total can_bus_load_percent can_tec can_rec
+can_sessions
 """.split()]
 
 

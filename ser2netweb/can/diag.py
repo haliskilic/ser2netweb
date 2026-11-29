@@ -1,0 +1,1081 @@
+"""The diagnosis assistant of a CAN bus: rules over what the hub knows (its status
+snapshot, the statistics, the per-identifier table, the recent error frames, the transmit
+scheduler's state and the adapter's link info) that say in plain words what is most likely
+wrong and what to try, and the start-up health report of the computer's CAN side (driver,
+kernel, modules, blacklists, USB adapters, the helper).
+
+    observer = BusObserver()              # keeps a short history (call sample() ~1/s)
+    findings = diagnose(hub, observer)    # [{code, severity, title, explanation,
+                                          #   evidence, suggestions, data}], worst first
+    report = health_report()              # {kernel, modules, blacklist, usb, ..., findings}
+
+The texts are translated when diagnose() / health_report() run, in the language of the
+request that runs them (English outside a request: the log). The rules themselves are in
+analyse(), which takes plain data (DiagInput), so they can be checked without a bus.
+
+Built for the bench of somebody writing a CAN driver: a DUT, this adapter, maybe an
+analyzer. The adapter cannot generate error frames, so a fault is seen, not provoked."""
+from __future__ import annotations
+
+import glob
+import os
+import platform
+import re
+import sys
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Callable, Optional
+
+from ..i18n import _, ngettext
+from .errors import (CAN_ERR_ACK, CAN_ERR_CRTL, CAN_ERR_CRTL_RX_OVERFLOW, CAN_ERR_PROT,
+                     CAN_ERR_PROT_BIT, CAN_ERR_PROT_BIT0, CAN_ERR_PROT_BIT1,
+                     CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_ACK, CAN_ERR_PROT_LOC_ACK_DEL,
+                     CAN_ERR_PROT_STUFF)
+from .frame import CAN_ERR_FLAG, Frame, fmt_id
+
+SEVERITIES = ("error", "warning", "info")
+_RANK = {s: i for i, s in enumerate(SEVERITIES)}
+RECENT_FRAMES = 5000          # the ring's last frames diagnose() looks at for error frames
+
+# Kvaser USB devices: product id -> (name, first Linux release whose kvaser_usb has it)
+KVASER_VENDOR = "0bfd"
+KVASER_PRODUCTS: dict[str, tuple[str, tuple[int, int]]] = {
+    "0117": ("Kvaser Leaf v3", (6, 9)),
+}
+# Kvaser's linuxcan (CANlib for Linux) drivers: with them loaded CANlib owns the adapter
+LINUXCAN_MODULES = ("mhydra", "leaf", "usbcanII", "kvcommon", "kvvirtualcan", "pcican",
+                    "pcicanII", "pciefd", "mhydra_usb")
+KERNEL_MODULES = ("can", "can_raw", "can_dev", "kvaser_usb")
+MODPROBE_DIRS = ("/etc/modprobe.d", "/run/modprobe.d", "/usr/lib/modprobe.d",
+                 "/lib/modprobe.d", "/usr/local/lib/modprobe.d")
+
+
+@dataclass
+class Thresholds:
+    load_warn: float = 70.0          # bus load % for a warning
+    load_error: float = 90.0
+    error_ratio: float = 0.01        # error frames per frame for "bus errors"
+    min_errors: int = 5              # error frames before a ratio counts
+    window_s: float = 60.0           # the history the trend rules look at
+    bench_ids: int = 16              # at most this many identifiers: a bench, not a vehicle
+    silent_min_count: int = 5        # frames an identifier must have had to be missed
+    silent_max_period_ms: float = 10_000.0
+
+
+def finding(code: str, severity: str, title: str, explanation: str,
+            evidence: Optional[list[str]] = None, suggestions: Optional[list[str]] = None,
+            **data: Any) -> dict[str, Any]:
+    return {"code": code, "severity": severity, "title": title, "explanation": explanation,
+            "evidence": list(evidence or []), "suggestions": list(suggestions or []),
+            "data": data}
+
+
+# ---------------------------------------------------------------------------- history
+@dataclass
+class Sample:
+    """What one snapshot of the hub says, for the rules that look at a trend."""
+    t: float
+    state: str = ""
+    link_state: str = ""
+    tec: Optional[int] = None
+    rec: Optional[int] = None
+    restarts: Optional[int] = None
+    rx: int = 0
+    tx: int = 0
+    errors: int = 0
+    dropped: int = 0
+    bus_off: int = 0
+    no_ack: int = 0
+    expired: int = 0
+    failed: int = 0
+    stuck: bool = False
+
+    @staticmethod
+    def of(snap: dict[str, Any], t: float) -> Sample:
+        link = snap.get("link") or {}
+        totals = snap.get("totals") or {}
+        classes = totals.get("error_classes") or {}
+        tx = snap.get("tx") or {}
+        return Sample(t, str(snap.get("state", "")), str(link.get("state", "")),
+                      link.get("tec"), link.get("rec"), link.get("restarts"),
+                      int(totals.get("rx") or 0), int(totals.get("tx") or 0),
+                      int(totals.get("errors") or 0), int(totals.get("dropped") or 0),
+                      int(classes.get("bus-off") or 0), int(classes.get("no-ack") or 0),
+                      int(tx.get("expired") or 0), int(tx.get("failed") or 0),
+                      bool(tx.get("stuck")))
+
+    def since_restart(self, new: Sample) -> bool:
+        """Whether `new` comes from a hub that started afresh (its counters went back)."""
+        return new.rx < self.rx or new.errors < self.errors or new.tx < self.tx
+
+
+class BusObserver:
+    """A short history of one hub (sample() about once a second, or at every diagnose()):
+    counters over time, and the identifiers that went silent and came back."""
+
+    def __init__(self, keep_s: float = 300.0, max_samples: int = 900) -> None:
+        self.keep_s = keep_s
+        self.samples: deque[Sample] = deque(maxlen=max_samples)
+        self.silent_since: dict[int, float] = {}
+        self.returns: dict[int, int] = {}      # can_id -> silences it came back from
+        self.last_return: dict[int, float] = {}
+
+    def sample(self, snap: dict[str, Any], ids: Optional[list[dict[str, Any]]] = None,
+               now: Optional[float] = None) -> Sample:
+        t = time.time() if now is None else now
+        s = Sample.of(snap, t)
+        if self.samples and self.samples[-1].since_restart(s):
+            self.samples.clear()     # the hub started afresh: counters from 0
+        self.samples.append(s)
+        while self.samples and t - self.samples[0].t > self.keep_s:
+            self.samples.popleft()
+        for row in ids or []:
+            can_id = int(row.get("can_id", 0))
+            if row.get("timeout"):
+                self.silent_since.setdefault(can_id, t)
+            elif can_id in self.silent_since:
+                del self.silent_since[can_id]
+                self.returns[can_id] = self.returns.get(can_id, 0) + 1
+                self.last_return[can_id] = t
+        return s
+
+    def window(self, seconds: float, now: Optional[float] = None) -> list[Sample]:
+        t = time.time() if now is None else now
+        return [s for s in self.samples if t - s.t <= seconds]
+
+
+# ---------------------------------------------------------------------------- inputs
+@dataclass
+class DiagInput:
+    snapshot: dict[str, Any]
+    ids: list[dict[str, Any]] = field(default_factory=list)
+    errors: list[Frame] = field(default_factory=list)       # recent error frames
+    history: list[Sample] = field(default_factory=list)     # oldest first
+    returns: dict[int, int] = field(default_factory=dict)   # BusObserver.returns
+    health: Optional[dict[str, Any]] = None
+    now: float = 0.0
+    limits: Thresholds = field(default_factory=Thresholds)
+
+
+def diagnose(hub: Any, observer: Optional[BusObserver] = None, *,
+             health: Optional[dict[str, Any]] = None,
+             limits: Optional[Thresholds] = None) -> list[dict[str, Any]]:
+    """The findings about a running hub, worst first (see analyse()). Cheap enough to
+    call on every status poll; with an observer the trend rules see the last minutes."""
+    snap = hub.snapshot()
+    ids = hub.ids()
+    ring = snap.get("ring") or {}
+    last = int(ring.get("last_seq") or 0)
+    recent = hub.recent(max(0, last - RECENT_FRAMES), RECENT_FRAMES) if last else []
+    errors = [f for f in recent if f.can_id & CAN_ERR_FLAG]
+    now = time.time()
+    history: list[Sample] = []
+    returns: dict[int, int] = {}
+    lim = limits or Thresholds()
+    if observer is not None:
+        observer.sample(snap, ids, now)
+        history = observer.window(lim.window_s, now)
+        returns = dict(observer.returns)
+    return analyse(DiagInput(snap, ids, errors, history, returns, health, now, lim))
+
+
+# ---------------------------------------------------------------------------- the rules
+class _Facts:
+    """What the rules read, worked out once."""
+
+    def __init__(self, inp: DiagInput) -> None:
+        snap = inp.snapshot
+        self.inp = inp
+        self.snap = snap
+        self.state = str(snap.get("state", ""))
+        self.link = snap.get("link") or {}
+        self.detail = self.link.get("detail") or {}
+        self.lstate = str(self.link.get("state") or "unknown")
+        self.tec = self.link.get("tec")
+        self.rec = self.link.get("rec")
+        st = snap.get("settings") or {}
+        self.settings = st
+        self.actual = st.get("actual") or {}
+        self.wanted = st.get("wanted") or {}
+        run = self.actual or self.wanted
+        self.listen_only = bool(run.get("listen_only"))
+        self.fd = bool(run.get("fd"))
+        self.berr = bool(run.get("berr_reporting", True))
+        self.restart_ms = run.get("restart_ms")
+        self.bitrate = run.get("bitrate")
+        self.rates = snap.get("rates") or {}
+        self.totals = snap.get("totals") or {}
+        self.classes = self.totals.get("error_classes") or {}
+        self.tx = snap.get("tx") or {}
+        self.caps = set((snap.get("adapter") or {}).get("caps") or [])
+        self.name = (snap.get("adapter") or {}).get("name") or self.link.get("name") or ""
+        h = inp.history
+        self.span = (h[-1].t - h[0].t) if len(h) >= 2 else 0.0
+
+        def delta(attr: str, total: int) -> int:
+            return (getattr(h[-1], attr) - getattr(h[0], attr)) if len(h) >= 2 else total
+
+        self.rx = delta("rx", int(self.totals.get("rx") or 0))
+        self.errors = delta("errors", int(self.totals.get("errors") or 0))
+        self.dropped = delta("dropped", int(self.totals.get("dropped") or 0))
+        self.bus_offs = delta("bus_off", int(self.classes.get("bus-off") or 0))
+        self.no_acks = delta("no_ack", int(self.classes.get("no-ack") or 0))
+        self.expired = delta("expired", int(self.tx.get("expired") or 0))
+        if len(h) >= 2 and h[0].restarts is not None and h[-1].restarts is not None:
+            self.restarts = h[-1].restarts - h[0].restarts
+        else:
+            self.restarts = self.bus_offs
+        self.rec_rise = (h[-1].rec - h[0].rec) if len(h) >= 2 and h[0].rec is not None \
+            and h[-1].rec is not None else 0
+        # what the recent error frames say (drivers that fill in the details)
+        self.ack_errors = self.bit_errors = self.form_errors = 0
+        self.rx_overflow = 0
+        for f in inp.errors:
+            can_id, data = f.can_id, f.data
+            if can_id & CAN_ERR_ACK or (can_id & CAN_ERR_PROT and len(data) > 3 and data[3] in (
+                    CAN_ERR_PROT_LOC_ACK, CAN_ERR_PROT_LOC_ACK_DEL)):
+                self.ack_errors += 1
+            elif can_id & CAN_ERR_PROT and len(data) > 3:
+                if data[2] & (CAN_ERR_PROT_BIT | CAN_ERR_PROT_BIT0 | CAN_ERR_PROT_BIT1):
+                    self.bit_errors += 1
+                if data[2] & (CAN_ERR_PROT_FORM | CAN_ERR_PROT_STUFF):
+                    self.form_errors += 1
+            if can_id & CAN_ERR_CRTL and len(data) > 1 and data[1] & CAN_ERR_CRTL_RX_OVERFLOW:
+                self.rx_overflow += 1
+        self.ack_seen = self.ack_errors > 0 or self.no_acks > 0
+
+    def period(self) -> str:
+        if self.span >= 1:
+            return ngettext("in the last {0} second", "in the last {0} seconds",
+                            round(self.span)).format(round(self.span))
+        return _("since the bus started")
+
+
+def _short(s: dict[str, Any]) -> str:
+    if not s:
+        return "?"
+    text = f"{s.get('bitrate')} bit/s"
+    if s.get("sample_point"):
+        text += f" @ {100 * float(s['sample_point']):.1f} %"
+    if s.get("fd"):
+        text += f", CAN FD {s.get('data_bitrate')} bit/s"
+    if s.get("listen_only"):
+        text += ", " + _("listen only")
+    return text
+
+
+def _no_valid(f: _Facts) -> str:
+    return ngettext("{0} error frame and no valid frame {1}.",
+                    "{0} error frames and no valid frame {1}.", f.errors).format(
+        f.errors, f.period())
+
+
+def _wiring() -> str:
+    return _("Check the wiring: CAN-H to CAN-H, CAN-L to CAN-L, a common ground, and "
+             "120 Ω at each of the two ends (about 60 Ω between CAN-H and CAN-L with the "
+             "power off).")
+
+
+def _scan_hint() -> str:
+    return _("Run the bit-rate scan (listen only) to find the bit rate the other nodes use.")
+
+
+def analyse(inp: DiagInput) -> list[dict[str, Any]]:
+    """The findings the data supports, worst first."""
+    f = _Facts(inp)
+    out: list[dict[str, Any]] = []
+    health = list((inp.health or {}).get("findings") or [])
+    if f.state in ("adapter-missing", "error", "lent"):
+        out.append(_adapter_missing(f, health))
+        return _sorted(out + health)
+    if f.state in ("stopped", "starting"):
+        out.append(finding("not-running", "info", _("The bus is not running"),
+                           _("Nothing can be diagnosed while the bus is stopped.")
+                           if f.state == "stopped" else
+                           _("The adapter is being opened; ask again in a moment.")))
+        return _sorted(out + health)
+    if not f.link.get("up", True) and f.name:
+        out.append(_interface_down(f))
+        return _sorted(out + health)
+    done: set[str] = set()
+    for rule in (_bus_off, _no_ack, _no_valid_frames, _bitrate_mismatch, _fd_destroyed,
+                 _tx_stuck, _bus_errors, _error_passive, _classic_on_fd, _rx_loss_adapter,
+                 _rx_loss_host, _rx_loss_client, _tx_expired, _bus_load, _ids_silent,
+                 _node_vanishes, _settings_differ, _berr_off, _acks_every_frame):
+        item = rule(f, done)
+        if item is not None:
+            out.append(item)
+            done.add(item["code"])
+    return _sorted(out + health)
+
+
+def _sorted(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(items, key=lambda x: _RANK.get(x.get("severity", "info"), 9))
+
+
+def _adapter_missing(f: _Facts, health: list[dict[str, Any]]) -> dict[str, Any]:
+    evidence = [f.snap.get("error") or ""] if f.snap.get("error") else []
+    tips = [_("Plug the adapter in (ser2netweb looks for it again every 2 seconds)."),
+            _("Bind the bus to the adapter's serial number, so a renumbered interface (can1 "
+              "instead of can0) is found again.")]
+    if health:
+        tips.append(_("See the health report's findings below: the computer's CAN side "
+                      "has problems."))
+    else:
+        tips.append(_("Run the health report: it checks the driver, the kernel and the "
+                      "USB adapters."))
+    return finding("adapter-missing", "error", _("The adapter is not there"),
+                   _("The bus's adapter can't be opened, so nothing is received or sent."),
+                   evidence, tips)
+
+
+def _interface_down(f: _Facts) -> dict[str, Any]:
+    tips = []
+    if f.settings.get("manage"):
+        tips.append(_("Let ser2netweb set the interface up: that needs the ser2netweb "
+                      "helper (or ser2netweb running with CAP_NET_ADMIN)."))
+    tips.append(_("Or set it up by hand: ip link set {0} up type can bitrate {1}").format(
+        f.name, f.bitrate or 500000))
+    return finding("interface-down", "warning", _("The interface is down"),
+                   _("The interface {0} is down: nothing is received or sent.").format(f.name),
+                   [str(f.settings["warning"])] if f.settings.get("warning") else [], tips)
+
+
+def _bus_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    loop = f.restarts >= 2 or f.bus_offs >= 2
+    if not loop and f.lstate != "bus-off":
+        return None
+    evidence = []
+    if loop:
+        evidence.append(ngettext("{0} bus-off {1}", "{0} bus-offs {1}",
+                                 max(f.restarts, f.bus_offs)).format(
+            max(f.restarts, f.bus_offs), f.period()))
+    if f.tec is not None:
+        evidence.append(_("Transmit error counter {0}, receive error counter {1}.").format(
+            f.tec, f.rec if f.rec is not None else "?"))
+    if f.rx == 0:
+        evidence.append(_("No valid frame came from another node meanwhile."))
+    tips = [_("Make sure every node runs the same bit rate and a similar sample point; "
+              "a node that sends at another bit rate goes bus-off over and over."),
+            _scan_hint(), _wiring(),
+            _("On a CAN FD bus: a node without CAN FD (or with the other ISO / non-ISO "
+              "mode) destroys every CAN FD frame.")]
+    if f.restart_ms == 0 and f.lstate == "bus-off":
+        evidence.append(_("restart_ms is 0: the adapter stays bus-off until it is "
+                          "restarted by hand."))
+        tips.insert(0, _("Restart the bus by hand (Bus restart) once the cause is fixed."))
+    elif loop:
+        tips.append(_("While debugging, set restart_ms to 0: the adapter then stays "
+                      "bus-off after the first time, and the frames before it show why."))
+    if loop:
+        return finding("bus-off-loop", "error", _("The adapter goes bus-off again and again"),
+                       _("Its frames keep being destroyed: the transmit error counter passes "
+                         "255 (bus-off), the adapter restarts after restart_ms and fails "
+                         "again."), evidence, tips, restarts=max(f.restarts, f.bus_offs))
+    return finding("bus-off", "error", _("The adapter is bus-off"),
+                   _("Its transmit error counter passed 255 because its frames were "
+                     "destroyed; a bus-off node neither sends nor acknowledges."),
+                   evidence, tips)
+
+
+def _no_ack(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    stuck = bool(f.tx.get("stuck"))
+    passive_tx = f.lstate == "error-passive" and (f.tec or 0) >= 128 and (f.rec or 0) < 128
+    if not ((stuck and (f.ack_seen or passive_tx or f.rx == 0)) or (f.ack_seen and passive_tx)):
+        return None
+    if "bus-off" in done or "bus-off-loop" in done:
+        return None
+    evidence = []
+    if stuck:
+        since = f.tx.get("stuck_since")
+        frame = f.tx.get("stuck_frame") or {}
+        if since:
+            evidence.append(_("The frame {0} has waited for an acknowledgement for {1:.1f} s; "
+                              "everything after it waits too.").format(
+                frame.get("id", "?"), max(0.0, (f.inp.now or time.time()) - float(since))))
+    if f.tec is not None:
+        evidence.append(_("Transmit error counter {0} ({1}).").format(f.tec, f.lstate))
+    if f.no_acks or f.ack_errors:
+        evidence.append(ngettext("{0} acknowledgement error", "{0} acknowledgement errors",
+                                 max(f.no_acks, f.ack_errors)).format(
+            max(f.no_acks, f.ack_errors)))
+    if f.rx == 0:
+        evidence.append(_("No frame came from another node {0}.").format(f.period()))
+    return finding(
+        "no-ack", "error", _("Nobody acknowledges this adapter's frames"),
+        _("A CAN frame counts as sent only when at least one other node acknowledges it. "
+          "Nobody does here, so the adapter repeats the frame over and over; with "
+          "acknowledgement errors only, its transmit error counter stops at 128 (error "
+          "passive), so it never goes bus-off and repeats forever."), evidence,
+        [_("Connect and power the other node. It must take part in the bus: not in "
+           "listen-only (silent) mode, not in its configuration or initialisation mode, its "
+           "CAN peripheral started."),
+         _("Make sure both run the same bit rate."), _wiring(),
+         _("Check the transceiver: powered, its standby or silent pin set to normal mode."),
+         _("Once the cause is fixed, flush the waiting frame (Flush) if it should not go "
+           "out any more.")],
+        stuck_frame=f.tx.get("stuck_frame"), tec=f.tec)
+
+
+def _no_valid_frames(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if not f.listen_only or f.rx > 0 or f.errors < 1:
+        return None
+    evidence = [_no_valid(f)]
+    if f.ack_errors:
+        evidence.append(_("The error frames report missing acknowledgements."))
+    if f.bit_errors or f.form_errors:
+        evidence.append(_("The error frames report bit, stuff or form errors."))
+    explanation = _("This adapter only listens, so it never acknowledges. A node that is "
+                    "alone on the bus apart from it gets no acknowledgement and repeats its "
+                    "frame with error frames; a bit rate that differs from the sender's "
+                    "looks the same.")
+    return finding(
+        "no-valid-frames", "error", _("Error frames but not one valid frame"), explanation,
+        evidence,
+        [_scan_hint(),
+         _("Take part in the bus for a moment: if the frames come through then, the "
+           "sending node has no other partner that acknowledges (it works only with the "
+           "analyzer attached)."), _wiring()])
+
+
+def _bitrate_mismatch(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.listen_only or f.rx > 0 or f.errors < 1:
+        return None
+    rising = f.rec_rise >= 8 or (f.rec or 0) >= 96 or float(f.rates.get("err_fps") or 0) >= 1
+    if not rising and f.errors < 10:
+        return None
+    if "no-ack" in done and not (f.bit_errors or f.form_errors or (f.rec or 0) >= 96):
+        return None
+    evidence = [_no_valid(f)]
+    if f.rec is not None:
+        evidence.append((_("Receive error counter {0}, and rising.") if f.rec_rise > 0 else
+                         _("Receive error counter {0}.")).format(f.rec))
+    if f.bit_errors or f.form_errors:
+        evidence.append(_("The error frames report bit, stuff or form errors."))
+    return finding(
+        "bitrate-mismatch", "error", _("The nodes most likely run different bit rates"),
+        _("Every frame on the bus ends in an error and none comes through. Receivers' error "
+          "counters climb to 128 (error passive) and stay there; a node that keeps sending "
+          "at the other bit rate goes bus-off."), evidence,
+        [_("Compare the bit rate of every node with this bus's {0} bit/s.").format(
+            f.bitrate or "?"),
+         _scan_hint(),
+         _("Check the clock the firmware assumes: the crystal, the PLL, the peripheral "
+           "clock's prescaler (an 8 MHz crystal taken for 16 MHz halves the bit rate)."),
+         _("Work the timing registers out with the bit-timing calculator for the "
+           "controller's real clock."),
+         _("CAN FD: the data bit rate, the bit rate switch and the ISO / non-ISO mode must "
+           "match too.")])
+
+
+def _fd_destroyed(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if not f.fd:
+        return None
+    stuck_fd = bool(f.tx.get("stuck") and (f.tx.get("stuck_frame") or {}).get("fd"))
+    jobs = f.snap.get("periodic") or []
+    fd_failing = [j for j in jobs if j.get("fd") and (j.get("failed") or 0) > 0
+                  and not j.get("sent")]
+    classic_ok = any(not r.get("fd") and r.get("count", 0) > (r.get("tx") or 0)
+                     for r in f.inp.ids)
+    if not (stuck_fd or fd_failing) or not classic_ok:
+        return None
+    return finding(
+        "fd-frames-destroyed", "error", _("CAN FD frames don't get through"),
+        _("Classic frames come through, but this adapter's CAN FD frames do not: a node "
+          "that does not take CAN FD (or runs the other ISO / non-ISO mode) destroys every "
+          "CAN FD frame with an error frame."),
+        [_("Classic frames from other nodes are received.")],
+        [_("Make sure every node on the bus takes CAN FD and the same mode: ISO CAN FD "
+           "(ISO 11898-1:2015) and non-ISO (Bosch) frames differ in their CRC."),
+         _("In the DUT's driver, check that CAN FD and the bit rate switch are enabled "
+           "(e.g. FDCAN CCCR.FDOE and BRSE)."),
+         _("Check the data bit rate and its sample point on both sides; above 1 Mbit/s "
+           "transmitter delay compensation must be on.")])
+
+
+def _tx_stuck(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if not f.tx.get("stuck") or done & {"no-ack", "bus-off", "bus-off-loop",
+                                        "fd-frames-destroyed"}:
+        return None
+    frame = f.tx.get("stuck_frame") or {}
+    since = f.tx.get("stuck_since")
+    evidence = []
+    if since:
+        evidence.append(_("The frame {0} has had no confirmation for {1:.1f} s.").format(
+            frame.get("id", "?"), max(0.0, (f.inp.now or time.time()) - float(since))))
+    if f.actual.get("listen_only"):
+        evidence.append(_("The adapter runs in listen-only mode."))
+    return finding(
+        "tx-stuck", "warning", _("Frames are stuck in the transmit path"),
+        _("The oldest frame inside the adapter has not been confirmed as sent, so nothing "
+          "more is handed to the adapter until it is (or until the queue is flushed)."),
+        evidence,
+        [_("Look at the bus state: a bus-off or listen-only adapter does not send."),
+         _("Flush the transmit queue (Flush) to drop what waits.")],
+        stuck_frame=frame)
+
+
+def _bus_errors(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    lim = f.inp.limits
+    if f.rx <= 0 or f.errors < lim.min_errors or done & {"bitrate-mismatch", "bus-off-loop"}:
+        return None
+    ratio = f.errors / (f.rx + f.errors)
+    if ratio < lim.error_ratio:
+        return None
+    return finding(
+        "bus-errors", "warning", _("Bus errors between valid frames"),
+        _("Frames get through, but {0:.1f} % of the traffic is error frames: something "
+          "is marginal.").format(100 * ratio),
+        [ngettext("{0} error frame and {1} valid frames {2}.",
+                  "{0} error frames and {1} valid frames {2}.", f.errors).format(
+            f.errors, f.rx, f.period())],
+        [_("Give every node a sample point in the same range (75 % to 87.5 % is usual) and "
+           "a synchronisation jump width (SJW) of a few quanta."),
+         _("Check the nodes' clocks: an internal RC oscillator is often too inaccurate for "
+           "CAN; a bit rate 1 to 2 % off breaks long frames first."),
+         _("Check the cable: termination at the two ends only, short stubs, twisted pair, "
+           "a common ground.")], ratio=round(ratio, 4))
+
+
+def _error_passive(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    tec, rec = f.tec or 0, f.rec or 0
+    if f.lstate != "error-passive" and tec < 128 and rec < 128:
+        return None
+    if done & {"no-ack", "bus-off", "bus-off-loop", "bitrate-mismatch", "no-valid-frames"}:
+        return None
+    if tec >= rec:
+        return finding(
+            "error-passive", "warning", _("Error passive without bus-off"),
+            _("The transmit error counter is {0}: this adapter's frames keep failing. A "
+              "transmitter that gets no acknowledgement stays at 128 (error passive) and "
+              "never goes bus-off; it repeats the frame forever.").format(tec),
+            [_("Transmit error counter {0}, receive error counter {1}.").format(tec, rec)],
+            [_("Make sure another node takes part in the bus and acknowledges."), _wiring()])
+    return finding(
+        "error-passive", "warning", _("Error passive from receive errors"),
+        _("The receive error counter is {0}: what arrives is often broken (another bit "
+          "rate, a sample point far off, or a wiring or termination fault).").format(rec),
+        [_("Transmit error counter {0}, receive error counter {1}.").format(tec, rec)],
+        [_scan_hint(), _wiring()])
+
+
+def _classic_on_fd(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.fd or f.listen_only or "fd" not in f.caps or f.rx <= 0:
+        return None
+    if "bus-errors" not in done:
+        return None
+    return finding(
+        "classic-adapter-on-fd-bus", "warning", _("This adapter may destroy CAN FD frames"),
+        _("The adapter runs classic CAN and takes part in the bus. If other nodes send CAN "
+          "FD frames, a classic controller answers every one of them with an error frame."),
+        [_("Error frames come between valid classic frames.")],
+        [_("If the bus uses CAN FD, switch CAN FD on for this bus (and the data bit rate)."),
+         _("Or let the adapter only listen: a listening adapter destroys nothing.")])
+
+
+def _rx_loss_adapter(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    over = sum(int(f.detail.get(k) or 0) for k in ("rx_over_errors", "rx_fifo_errors",
+                                                    "overruns"))
+    if not over and not f.rx_overflow:
+        return None
+    evidence = []
+    if over:
+        evidence.append(ngettext("The driver counts {0} receive overrun.",
+                                 "The driver counts {0} receive overruns.", over).format(over))
+    if f.rx_overflow:
+        evidence.append(ngettext("{0} error frame reports a controller receive overflow.",
+                                 "{0} error frames report a controller receive overflow.",
+                                 f.rx_overflow).format(f.rx_overflow))
+    return finding(
+        "rx-loss-adapter", "warning", _("The adapter lost frames (receive overrun)"),
+        _("The adapter's controller or its USB link could not pass every frame on: frames "
+          "were lost before they reached the computer."), evidence,
+        [_("Lower the bus load, or the load of the computer's USB (a hub, other devices)."),
+         _("Over USB/IP, network delays can overrun the adapter: use a short, quiet link.")],
+        overruns=over)
+
+
+def _rx_loss_host(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.dropped <= 0:
+        return None
+    evidence = [ngettext("{0} frame lost {1}.", "{0} frames lost {1}.", f.dropped).format(
+        f.dropped, f.period())]
+    if f.detail.get("rcvbuf"):
+        evidence.append(_("The socket's receive buffer is {0} bytes.").format(
+            f.detail["rcvbuf"]))
+    return finding(
+        "rx-loss-host", "warning", _("Frames were lost between the adapter and ser2netweb"),
+        _("The computer did not read the adapter fast enough: the kernel's receive buffer "
+          "overflowed (or the driver reported an overrun). These frames are missing from "
+          "every client and every recording."), evidence,
+        [_("Let the ser2netweb helper raise the receive buffer (it lifts net.core.rmem_max "
+           "for this socket)."),
+         _("Check the computer's load; fewer or narrower clients on this bus help.")],
+        dropped=f.dropped)
+
+
+def _rx_loss_client(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    slow = [s for s in f.snap.get("sessions") or [] if (s.get("rx_lost") or 0) > 0]
+    if not slow:
+        return None
+    slow.sort(key=lambda s: -(s.get("rx_lost") or 0))
+    evidence = [ngettext("{0} {1} ({2}): {3} frame dropped.",
+                         "{0} {1} ({2}): {3} frames dropped.", int(s.get("rx_lost") or 0)).format(
+        s.get("kind", "?"), s.get("user", "?"), s.get("peer") or "-", s.get("rx_lost"))
+        for s in slow[:5]]
+    return finding(
+        "rx-loss-client", "warning", _("A client could not keep up"),
+        _("ser2netweb received the frames, but a client did not take them fast enough, so "
+          "the oldest of its frames were dropped (the ring buffer still has them)."),
+        evidence,
+        [_("Give that client filters, or a faster network link."),
+         _("For a complete record, use the recording on the server.")],
+        sessions=[s.get("id") for s in slow])
+
+
+def _tx_expired(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.expired <= 0:
+        return None
+    return finding(
+        "tx-expired", "warning", _("Frames were given up before they could be sent"),
+        _("Frames waited longer than the bus's maximum age (tx.max_age_ms) in ser2netweb's "
+          "queue: the bus was too busy, stuck, or the frames came faster than it carries "
+          "them."),
+        [ngettext("{0} frame given up {1}.", "{0} frames given up {1}.", f.expired).format(
+            f.expired, f.period())],
+        [_("Send less, or with gaps; or raise tx.max_age_ms."),
+         _("If the transmit path is stuck, fix that first (see the other findings).")],
+        expired=f.expired)
+
+
+def _bus_load(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    lim = f.inp.limits
+    load = float(f.rates.get("load_percent") or 0)
+    if load < lim.load_warn:
+        return None
+    rated = []
+    for r in f.inp.ids:
+        avg = r.get("period_avg_ms")
+        if avg and not r.get("timeout"):
+            rated.append((1000.0 / avg, r.get("id", "?")))
+    rated.sort(reverse=True)
+    evidence = [_("Bus load {0:.1f} %.").format(load)]
+    if rated:
+        evidence.append(_("Most frequent: {0}.").format(", ".join(
+            f"{ident} ({rate:.0f}/s)" for rate, ident in rated[:5])))
+    return finding(
+        "bus-load-high", "error" if load >= lim.load_error else "warning",
+        _("The bus is very busy"),
+        _("At this load, frames with low priority (high identifiers) wait longer and "
+          "periodic frames jitter; near 100 % the lowest priorities may not get through "
+          "at all."), evidence,
+        [_("Look for a node that sends far more often than it should (a babbling node)."),
+         _("Hold generated traffic back with tx.max_load_percent."),
+         _("Long payloads: CAN FD with the bit rate switch takes less bus time.")],
+        load_percent=load)
+
+
+def _ids_silent(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    lim = f.inp.limits
+    silent = [r for r in f.inp.ids if r.get("timeout") and r.get("count", 0) >= lim.silent_min_count
+              and r.get("period_avg_ms") and r["period_avg_ms"] <= lim.silent_max_period_ms
+              and (r.get("tx") or 0) < r.get("count", 0)]
+    if not silent:
+        return None
+    regular = [r for r in f.inp.ids if r.get("count", 0) >= lim.silent_min_count
+               and (r.get("tx") or 0) < r.get("count", 0)]
+    silent.sort(key=lambda r: r.get("age_ms") or 0)
+    evidence = [_("{0}: every {1:.0f} ms before, nothing for {2:.1f} s.").format(
+        r.get("id"), r["period_avg_ms"], (r.get("age_ms") or 0) / 1000) for r in silent[:8]]
+    whole = len(silent) == len(regular) and float(f.rates.get("rx_fps") or 0) == 0
+    ages = [float(r.get("age_ms") or 0) for r in silent]
+    together = len(silent) > 1 and max(ages) - min(ages) <= 2 * max(
+        r["period_avg_ms"] for r in silent)
+    if whole:
+        explanation = _("Nothing comes in any more from any node that used to send. The "
+                        "whole bus went quiet, or this adapter lost it.")
+    elif together:
+        explanation = _("These identifiers stopped at about the same time: probably one "
+                        "node stopped sending (reset, bus-off, power).")
+    else:
+        explanation = _("These identifiers came regularly and stopped.")
+    return finding(
+        "ids-silent", "warning", ngettext("{0} identifier stopped arriving",
+                                          "{0} identifiers stopped arriving",
+                                          len(silent)).format(len(silent)),
+        explanation, evidence,
+        [_("Check the node that sends them: is it running, powered, not bus-off?"),
+         _("A node that resets (watchdog, brown-out) stops for a moment and comes back.")]
+        + ([_wiring()] if whole else []),
+        ids=[r.get("id") for r in silent])
+
+
+def _node_vanishes(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    back = {can_id: n for can_id, n in f.inp.returns.items() if n >= 2}
+    if not back:
+        return None
+    shown = sorted(back.items(), key=lambda kv: -kv[1])[:8]
+    return finding(
+        "node-vanishes", "warning", _("Identifiers disappear and come back"),
+        _("These identifiers stopped and came back several times: the node that sends them "
+          "may be going bus-off and restarting, resetting, or have a loose contact."),
+        [_("{0}: came back {1} times.").format(fmt_id(can_id), n) for can_id, n in shown],
+        [_("Watch that node's error counters or its reset cause."), _wiring()],
+        ids=[fmt_id(can_id) for can_id, _n in shown])
+
+
+def _settings_differ(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    warning = f.settings.get("warning") or ""
+    if not f.settings.get("manage") or not (f.settings.get("differs") or warning):
+        return None
+    evidence = [_("Wanted: {0}.").format(_short(f.wanted)),
+                _("The adapter runs: {0}.").format(_short(f.actual))]
+    if warning:
+        evidence.append(warning)
+    evidence += [str(w) for w in (f.detail.get("warnings") or [])][:3]
+    if f.detail.get("init_access") is False:
+        explanation = _("Another program opened the Kvaser channel first and holds its "
+                        "settings (CANlib's init access): CANlib silently ignores the bit "
+                        "rate and modes any other program sets.")
+        tips = [_("Close the other program (CanKing, another CANlib tool) or set the same "
+                  "bit rate there, then restart this bus."),
+                _("Or start ser2netweb first, so it gets the init access.")]
+    elif "helper" in warning or "permit" in warning.lower():
+        explanation = _("ser2netweb may not change this interface's settings: changing a "
+                        "SocketCAN link needs CAP_NET_ADMIN.")
+        tips = [_("Install and start the ser2netweb helper, which sets CAN links up on "
+                  "ser2netweb's behalf."),
+                _("Or set the link up by hand with ip link, and switch bus.manage off.")]
+    else:
+        explanation = _("The adapter runs other settings than this bus asks for.")
+        tips = [_("Apply the settings again, or check what else changes the adapter.")]
+    return finding("settings-differ", "warning", _("The adapter does not run the wanted "
+                                                   "settings"),
+                   explanation, evidence, tips, wanted=f.wanted, actual=f.actual)
+
+
+def _berr_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.berr or not ((f.tec or 0) or (f.rec or 0)) or f.errors:
+        return None
+    return finding(
+        "berr-reporting-off", "info", _("Bus errors are not reported"),
+        _("The error counters are not 0, but bus error frames are switched off "
+          "(berr-reporting): only state changes show."),
+        [_("Transmit error counter {0}, receive error counter {1}.").format(
+            f.tec or 0, f.rec or 0)],
+        [_("Switch berr-reporting on to see every bus error (Kvaser on Linux: 6.14 or "
+           "later).")])
+
+
+def _acks_every_frame(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    if f.listen_only or f.rx <= 0 or len(f.inp.ids) > f.inp.limits.bench_ids:
+        return None
+    if any(code for code in done if code not in ("bus-load-high",)):
+        return None
+    return finding(
+        "acks-every-frame", "info", _("This adapter acknowledges every frame"),
+        _("It takes part in the bus, so every frame on it is acknowledged by this adapter. "
+          "A node that works only while the adapter (or an analyzer) is connected has no "
+          "other partner that acknowledges."), [],
+        [_("To see whether another node acknowledges, let the adapter only listen for a "
+           "moment: valid frames then mean another node acknowledged them.")])
+
+
+# ---------------------------------------------------------------------------- health
+def kernel_version(release: str) -> tuple[int, ...]:
+    """(6, 8, 0) of "6.8.0-45-generic"; () when it can't be read."""
+    m = re.match(r"(\d+)\.(\d+)(?:\.(\d+))?", release or "")
+    if not m:
+        return ()
+    return tuple(int(x) for x in m.groups(default="0"))
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _module_files(modules_dir: str, release: str) -> tuple[str, str]:
+    base = os.path.join(modules_dir, release)
+    return _read(os.path.join(base, "modules.dep")), _read(os.path.join(base, "modules.builtin"))
+
+
+def blacklist_entries(dirs: tuple[str, ...] = MODPROBE_DIRS,
+                      names: tuple[str, ...] = KERNEL_MODULES) -> list[dict[str, Any]]:
+    """`blacklist <module>` and `install <module> /bin/false` lines for the CAN modules
+    in the modprobe configuration."""
+    out = []
+    for d in dirs:
+        for path in sorted(glob.glob(os.path.join(d, "*.conf"))):
+            try:
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read().splitlines()
+            except OSError:
+                continue
+            for n, line in enumerate(lines, 1):
+                words = line.split("#", 1)[0].split()
+                if len(words) >= 2 and words[1].replace("-", "_") in names and (
+                        words[0] == "blacklist" or (words[0] == "install" and any(
+                            w.endswith(("/false", "/true")) for w in words[2:]))):
+                    out.append({"file": path, "line": n, "module": words[1].replace("-", "_"),
+                                "text": line.strip()})
+    return out
+
+
+def usb_adapters(sysfs: str = "/sys") -> list[dict[str, Any]]:
+    """Kvaser USB devices: product, serial, the driver bound to them, their network
+    interfaces, whether they come over USB/IP."""
+    out = []
+    for dev in sorted(glob.glob(os.path.join(sysfs, "bus", "usb", "devices", "*"))):
+        if ":" in os.path.basename(dev) or _read(os.path.join(dev, "idVendor")) != KVASER_VENDOR:
+            continue
+        pid = _read(os.path.join(dev, "idProduct")).lower()
+        drivers, nets = set(), []
+        for intf in sorted(glob.glob(dev + ":*")):
+            drv = os.path.join(intf, "driver")
+            if os.path.exists(drv):
+                drivers.add(os.path.basename(os.path.realpath(drv)))
+            nets += sorted(os.path.basename(p) for p in glob.glob(os.path.join(intf, "net", "*")))
+        known = KVASER_PRODUCTS.get(pid)
+        out.append({"path": os.path.basename(dev), "vendor": KVASER_VENDOR, "product_id": pid,
+                    "name": known[0] if known else _read(os.path.join(dev, "product"))
+                    or "Kvaser device",
+                    "product": _read(os.path.join(dev, "product")),
+                    "serial": _read(os.path.join(dev, "serial")),
+                    "firmware": _read(os.path.join(dev, "bcdDevice")),
+                    "drivers": sorted(drivers), "interfaces": nets,
+                    "via_usbip": "vhci_hcd" in os.path.realpath(dev),
+                    "min_kernel": ".".join(map(str, known[1])) if known else ""})
+    return out
+
+
+def _af_can() -> tuple[bool, str]:
+    """Whether this process may open a CAN socket (the can_raw module, the service's
+    RestrictAddressFamilies)."""
+    if sys.platform != "linux":
+        return False, "not Linux"
+    import errno
+    import socket
+    try:
+        sock = socket.socket(socket.AF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
+    except OSError as e:
+        return False, errno.errorcode.get(e.errno or 0, str(e))
+    sock.close()
+    return True, ""
+
+
+def _net_admin() -> bool:
+    if sys.platform == "win32":
+        return False
+    if os.geteuid() == 0:
+        return True
+    for line in _read("/proc/self/status").splitlines():
+        if line.startswith("CapEff:"):
+            try:
+                return bool(int(line.split()[1], 16) & (1 << 12))
+            except (IndexError, ValueError):
+                return False
+    return False
+
+
+def _helper_available() -> bool:
+    try:
+        from . import helperclient
+    except ImportError:
+        return False
+    try:
+        return helperclient.get() is not None
+    except Exception:
+        return False
+
+
+def _python_can() -> dict[str, Any]:
+    try:
+        from . import pythoncan
+    except ImportError as e:
+        return {"available": False, "problem": str(e)}
+    problem = pythoncan.problem()
+    return {"available": not problem, "problem": problem}
+
+
+def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
+                  modprobe_dirs: tuple[str, ...] = MODPROBE_DIRS,
+                  release: Optional[str] = None, plat: Optional[str] = None,
+                  adapters: Optional[Callable[[], list[dict[str, Any]]]] = None,
+                  links: Optional[list[Any]] = None,
+                  af_can: Optional[Callable[[], tuple[bool, str]]] = None,
+                  helper: Optional[Callable[[], bool]] = None,
+                  net_admin: Optional[Callable[[], bool]] = None,
+                  python_can: Optional[Callable[[], dict[str, Any]]] = None) -> dict[str, Any]:
+    """The computer's CAN side at a glance, with findings (diagnose()'s shape). Blocking
+    (reads /sys and /lib/modules, may ask python-can): call it from a worker thread. The
+    keyword arguments are the places and probes it uses (tests give their own).
+    `links`: the LinkInfo of open adapters, for their driver and firmware."""
+    plat = plat or sys.platform
+    report: dict[str, Any] = {"platform": plat, "python": platform.python_version(),
+                              "time": time.time()}
+    findings: list[dict[str, Any]] = []
+    firmware = []
+    for link in links or []:
+        detail = getattr(link, "detail", {}) or {}
+        if detail.get("firmware") or getattr(link, "hardware", ""):
+            firmware.append({"name": getattr(link, "name", ""),
+                             "hardware": getattr(link, "hardware", ""),
+                             "driver": detail.get("driver", ""),
+                             "firmware": detail.get("firmware", "")})
+    report["adapters_open"] = firmware
+    pc = (python_can or _python_can)()
+    report["python_can"] = pc
+    if not plat.startswith("linux"):
+        if not pc.get("available"):
+            findings.append(finding(
+                "python-can-missing", "error", _("python-can is not available"),
+                _("On this computer CAN adapters are used through python-can (and Kvaser's "
+                  "CANlib for Kvaser adapters)."), [pc.get("problem") or ""],
+                [_("Install python-can (pip install python-can) and Kvaser's CANlib "
+                   "(Kvaser Drivers for Windows).")]))
+        report["findings"] = findings
+        return report
+    rel = release if release is not None else platform.release()
+    version = kernel_version(rel)
+    report["kernel"] = {"release": rel, "version": list(version)}
+    ok, why = (af_can or _af_can)()
+    report["af_can"] = {"ok": ok, "error": why}
+    dep, builtin = _module_files(modules_dir, rel)
+    modules = {}
+    for name in KERNEL_MODULES:
+        file_name = name.replace("_", "[_-]")
+        present = bool(re.search(rf"/{file_name}\.ko", dep)) or bool(
+            re.search(rf"/{file_name}\.ko", builtin))
+        modules[name] = {"loaded": os.path.isdir(os.path.join(sysfs, "module", name)),
+                         "available": present or os.path.isdir(os.path.join(sysfs, "module",
+                                                                            name)),
+                         "builtin": bool(re.search(rf"/{file_name}\.ko", builtin))}
+    report["modules"] = modules
+    linuxcan = [m for m in LINUXCAN_MODULES if os.path.isdir(os.path.join(sysfs, "module", m))]
+    report["linuxcan"] = {"loaded": linuxcan}
+    blocked = blacklist_entries(modprobe_dirs)
+    report["blacklist"] = blocked
+    usb = usb_adapters(sysfs)
+    report["usb"] = usb
+    try:
+        report["interfaces"] = (adapters or _socketcan_adapters)()
+    except Exception as e:
+        report["interfaces"] = []
+        report["interfaces_error"] = str(e)
+    helper_ok = (helper or _helper_available)()
+    admin = (net_admin or _net_admin)()
+    report["helper"] = {"available": helper_ok, "net_admin": admin}
+
+    if not ok:
+        findings.append(finding(
+            "af-can-blocked", "error", _("CAN sockets can't be opened"),
+            _("This process may not open a CAN socket ({0}): the can_raw module is missing, "
+              "or the service may not use AF_CAN.").format(why),
+            [],
+            [_("Load the CAN modules: modprobe can_raw (the service itself may not load "
+               "modules)."),
+             _("A systemd unit must list AF_CAN in RestrictAddressFamilies; ser2netweb's "
+               "own units do.")]))
+    for entry in blocked:
+        findings.append(finding(
+            "module-blacklisted", "error" if entry["module"] == "kvaser_usb" else "warning",
+            _("The {0} driver is blacklisted").format(entry["module"]),
+            _("Kvaser's linuxcan (CANlib for Linux) blacklists the kernel's kvaser_usb "
+              "driver when it is installed: Kvaser adapters then get no SocketCAN "
+              "interface (can0).") if entry["module"] == "kvaser_usb" else
+            _("A modprobe file keeps this CAN module from loading."),
+            [_("{0}, line {1}: {2}").format(entry["file"], entry["line"], entry["text"])],
+            [_("To use SocketCAN, remove that line (and Kvaser's linuxcan drivers), then "
+               "re-plug the adapter."),
+             _("Or keep linuxcan and use the python-can backend with the kvaser interface "
+               "(CANlib).")]))
+    if linuxcan:
+        findings.append(finding(
+            "linuxcan-driver", "warning", _("Kvaser's linuxcan drivers are loaded"),
+            _("Kvaser adapters are driven by CANlib here ({0}), not by SocketCAN: they have "
+              "no can0 interface.").format(", ".join(linuxcan)), [],
+            [_("Use the python-can backend with the kvaser interface for these adapters, or "
+               "uninstall linuxcan to use SocketCAN.")]))
+    for dev in usb:
+        need = KVASER_PRODUCTS.get(dev["product_id"], ("", ()))[1]
+        if dev["interfaces"]:
+            continue
+        if need and version and version < need:
+            findings.append(finding(
+                "kernel-too-old", "error",
+                _("Linux {0} does not know the {1}").format(rel, dev["name"]),
+                _("The kernel's kvaser_usb driver supports the {0} from Linux {1} on; this "
+                  "computer runs {2}.").format(dev["name"], ".".join(map(str, need)), rel),
+                [_("USB {0}:{1} at {2}, no driver bound.").format(
+                    dev["vendor"], dev["product_id"], dev["path"])],
+                [_("Use Linux {0} or later (Ubuntu 24.04: the HWE kernel).").format(
+                    ".".join(map(str, need))),
+                 _("Or install Kvaser's own SocketCAN drivers for this kernel, or Kvaser's "
+                   "linuxcan with the python-can backend.")],
+                usb=dev))
+        elif not dev["drivers"] or "kvaser_usb" not in dev["drivers"]:
+            if linuxcan or blocked:
+                continue
+            findings.append(finding(
+                "module-missing", "error", _("No driver for the {0}").format(dev["name"]),
+                _("The adapter is plugged in, but no CAN driver took it: the kvaser_usb module "
+                  "is missing or not loaded.") if not modules["kvaser_usb"]["available"] else
+                _("The adapter is plugged in, but no CAN driver took it."),
+                [_("USB {0}:{1} at {2}.").format(dev["vendor"], dev["product_id"],
+                                                  dev["path"])],
+                [_("Install the kernel's extra modules (Ubuntu: linux-modules-extra-{0}) and "
+                   "re-plug the adapter.").format(rel),
+                 _("Then check that it appears: ip -details link show")], usb=dev))
+    if version and version < (6, 9) and not any(KVASER_PRODUCTS.get(d["product_id"])
+                                                  for d in usb):
+        findings.append(finding(
+            "kernel-old-for-leaf-v3", "info", _("A Kvaser Leaf v3 needs Linux 6.9"),
+            _("This computer runs Linux {0}; the kernel's driver knows the Kvaser Leaf v3 "
+              "from 6.9 on.").format(rel), [],
+            [_("Use Linux 6.9 or later before plugging in a Leaf v3.")]))
+    if not helper_ok and not admin:
+        findings.append(finding(
+            "no-helper", "info", _("ser2netweb can't change CAN interfaces by itself"),
+            _("Setting a bit rate, restarting a bus-off adapter or flushing its queue needs "
+              "CAP_NET_ADMIN; neither ser2netweb nor the ser2netweb helper has it here."),
+            [],
+            [_("Install and start the ser2netweb helper, or set the interfaces up with ip "
+               "link (and switch bus.manage off).")]))
+    report["findings"] = _sorted(findings)
+    return report
+
+
+def _socketcan_adapters() -> list[dict[str, Any]]:
+    from .socketcan import adapters
+    return [dict(a) for a in adapters()]
+
+
+def health_lines(report: dict[str, Any]) -> list[str]:
+    """The health report as lines for the log (in the current language: English at
+    start-up)."""
+    lines = []
+    kernel = report.get("kernel") or {}
+    if kernel:
+        mods = report.get("modules") or {}
+        kv = mods.get("kvaser_usb") or {}
+        lines.append("CAN: Linux {0}, kvaser_usb {1}, helper {2}".format(
+            kernel.get("release", "?"),
+            "loaded" if kv.get("loaded") else ("available" if kv.get("available") else "missing"),
+            "yes" if (report.get("helper") or {}).get("available") else "no"))
+    else:   # (elsewhere the adapters are python-can's: a line even when all is well)
+        lines.append("CAN: {0}, python-can {1}".format(
+            report.get("platform", "?"),
+            "available" if (report.get("python_can") or {}).get("available") else "missing"))
+    for dev in report.get("usb") or []:
+        lines.append("CAN: USB {0}:{1} {2} serial {3} at {4}: {5}".format(
+            dev["vendor"], dev["product_id"], dev["name"], dev["serial"] or "-", dev["path"],
+            ", ".join(dev["interfaces"]) or "no interface"))
+    for item in report.get("findings") or []:
+        lines.append(f"CAN: {item['severity']}: {item['title']}")
+    return lines
+

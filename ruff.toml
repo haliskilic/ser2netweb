@@ -26,5 +26,7 @@ ignore = [
 # Test code legitimately opens files and sleeps inside async test helpers; it also binds
 # 0.0.0.0, runs programs, uses fixed passwords and asserts by design (bandit S).
 "tests/**" = ["ASYNC", "B", "S"]
+# the same for the tests of the client package (clients/ser2netweb-can/tests)
+"clients/*/tests/**" = ["ASYNC", "B", "S"]
 # a developer script that drives the UI like a test
 "tools/_capture_screenshots.py" = ["S101"]

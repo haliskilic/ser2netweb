@@ -58,7 +58,20 @@ in Turkish, whose texts are longer:
     and on the peer, posts what tests/_formsubmit.py says a browser posts, and saving
     it unchanged keeps every setting of the mapping;
   * the Trace panel starts and stops a timed recording, and TLS files uploaded from the
-    mapping form are checked, their paths put into the form's fields (now unsaved).
+    mapping form are checked, their paths put into the form's fields (now unsaved);
+  * the CAN pages (the buses, a bus's page with each of its tabs and "connect from your PC",
+    its form, a new bus's form) at every width / at a tablet's and a phone's, in both
+    languages, with long names, an adapter that is not plugged in and one that may be lent;
+  * the CAN bus page against two buses on one simulated bus (can_checks): the trace shows
+    the frames as they come, newest at the bottom, and follows them unless scrolled up; a
+    burst of 4000 frames keeps the page's rows bounded (only those in view are drawn) and
+    the page responsive; pause, the identifier filter, the time columns, saving what is
+    shown and downloading the ring; a frame sent from the Transmit tab says "sent" and
+    shows in the trace as sent by this adapter, a frame too long for a classic bus is not
+    sent; a byte that changed is marked in the identifiers; a lock shows in the header; the
+    form saved unchanged keeps every setting of the bus, and a new bus can't be saved
+    before listen only / take part is chosen; a stopped bus's trace waits without a
+    refused connection.
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`.
 Skipped when Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1 (the
@@ -70,6 +83,7 @@ Run: python3 tests/test_ui_layout.py
 """
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -217,6 +231,74 @@ def demo_mappings(prefix, raw_port):
         {"name": prefix + "istanbul hat 2", "enabled": False, "serial": {"port": "/dev/ttyUSB2"},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1", "port": free_port()}},
     ]
+
+
+CAN_LONG = "PRODUCTION_LINE_3_CAN_ENGINE_CONTROL_UNIT_TEST_BENCH_EAST_WING"  # (64 at most)
+CAN_IDS = ("uilayoutcan1", "uilayoutcan2", "uilayoutcan3", "uilayoutcan4")
+
+
+def demo_can_buses():
+    """CAN buses: two on one simulated bus, which take part (the second sends a periodic
+    list, so frames flow), with a long name and a network service; an adapter that is not
+    plugged in (its long error; it may be lent over USB/IP); one switched off."""
+    sim = {"backend": "sim", "channel": "ui-layout-can"}
+    bus = {"bitrate": 125000, "listen_only": False}
+    tx = {"enabled": True, "session_queue": 5000, "max_age_ms": 5000}
+    return [
+        {"id": CAN_IDS[0], "name": CAN_LONG, "adapter": sim, "bus": bus,
+         "tx": dict(tx, operators_may_configure=True),
+         "services": {"socketcand": {"enabled": True, "port": free_port()}},
+         "signals": {"e2e": [{"message": "Fast", "counter": "Counter", "checksum": "Crc",
+                              "method": "crc8_autosar", "data_id": 42}]},
+         "alerts": {"enabled": False, "rules": [
+             {"id": "uialert00001", "name": "Engine speed out of range on the test bench",
+              "kind": "signal", "message": "Fast", "signal": "Speed", "op": "outside",
+              "low": 0.0, "high": 120.0, "hysteresis": 2.0},
+             {"id": "uialert00002", "name": "", "kind": "silent", "seconds": 5.0}]},
+         "mqtt": {"host": LONG_HOST, "base_topic": "factory/line3/can/" + CAN_LONG.lower(),
+                  "password": "never-in-the-page"},
+         "notes": "Bench 2 · the ECU under test; " + LONG_WORDS},
+        {"id": CAN_IDS[1], "name": "Motor ECU — Hat 2 (gönderen)", "adapter": sim, "bus": bus,
+         "tx": dict(tx, periodic=[
+             {"can_id": "123", "data": "0102030405060708", "period_ms": 100, "note": LONG_WORDS},
+             {"can_id": "18DAF110x", "data": "0211", "period_ms": 500}])},
+        {"id": CAN_IDS[2], "name": "kvaser-" + LONG_NAME.lower(),
+         "adapter": {"backend": "socketcan", "channel": "can9", "match": {"serial": "12345678"}},
+         "lend": {"enabled": True, "bind_ip": "127.0.0.1", "port": free_port()}},
+        {"id": CAN_IDS[3], "name": "off", "enabled": False,
+         "adapter": {"backend": "sim", "channel": "ui-layout-can-off"}, "bus": bus, "tx": tx},
+    ]
+
+
+CAN_DB = "Powertrain_CAN_Engine_Control_Module_Matrix_v12.3.dbc"   # a long database name
+
+
+def can_tools_setup(page, base, problems):
+    """The CAN bus page's tabs of signals, simulation and tools get something to show: a
+    database on the two buses on one simulated bus, the second plays node SIM of it (the
+    rest-bus simulation, as the signed-in admin), a finished counter check and a running
+    responder on the first."""
+    from _can_db import DBC
+    page.goto(f"{base}/can")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+
+    def call(method, path, body=None, raw=None):
+        headers = {"X-CSRF-Token": token, "Content-Type": "application/octet-stream"
+                   if raw is not None else "application/json"}
+        r = page.request.fetch(base + "/api/can" + path, method=method, headers=headers,
+                               data=raw if raw is not None else json.dumps(body or {}))
+        if r.status >= 300:
+            problems.append(f"CAN tools set-up: {method} {path} -> {r.status} {r.text()[:200]}")
+        return r
+
+    for bid in CAN_IDS[:2]:
+        call("PUT", f"/buses/{bid}/databases/{CAN_DB}", raw=DBC.encode())
+    call("POST", f"/buses/{CAN_IDS[1]}/restbus/start", {"nodes": ["SIM"]})
+    call("POST", f"/buses/{CAN_IDS[0]}/jobs", {"kind": "sequence", "params": {
+        "id": "100", "duration_s": 1}})
+    call("POST", f"/buses/{CAN_IDS[0]}/jobs", {"kind": "responder", "params": {
+        "rules": [{"id": "7FF", "reply_id": "7FE", "reply_mode": "fixed", "reply_data": "00"}]}})
+    page.wait_for_timeout(1500)
 
 
 def kitchen_sinks():
@@ -745,6 +827,270 @@ def console_checks(browser, base, problems):
     problems.extend(f"console: browser error: {e}" for e in errors)
 
 
+def can_checks(browser, base, problems, config_path):
+    """The CAN bus page against two buses on one simulated bus (demo_can_buses: the second
+    sends a periodic list), in a browser context of its own (a send to a stopped bus is
+    refused on purpose: its failed request is expected; a script error is not)."""
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
+    page = ctx.new_page()
+    errors = []
+    page.on("console", lambda m: m.type == "error" and not m.text.startswith(
+        "Failed to load resource") and errors.append(m.text))
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("dialog", lambda d: d.accept())
+    trace = "document.querySelector('[data-can-page]')._trace"
+    shown_ids = ("() => [...document.querySelectorAll('.trace-spacer .trace-row:not([hidden])')]"
+                 ".map(r => [r.className, r.querySelector('.c-id').textContent,"
+                 " r.querySelector('.c-time').textContent])")
+
+    def bad(what):
+        problems.append(f"CAN: {what}")
+
+    def until(js, ms=20000, arg=None):
+        try:
+            page.wait_for_function(js, arg=arg, timeout=ms)
+            return True
+        except Exception:
+            return False
+
+    def kept():
+        return page.evaluate(f"() => {trace}.kept()")
+
+    def post(path, body):
+        token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+        r = page.request.post(base + "/api/can" + path, data=json.dumps(body),
+                              headers={"Content-Type": "application/json", "X-CSRF-Token": token})
+        return r.status, r.json()
+
+    def bus_config():
+        with open(config_path, encoding="utf-8") as fh:
+            return {b["id"]: b for b in json.load(fh).get("can_buses", [])}
+
+    page.goto(f"{base}/login")
+    page.fill("input[name=username]", USER)
+    page.fill("input[name=password]", PASSWORD)
+    page.click("button[type=submit]")
+    page.wait_for_url(f"{base}/")
+    lab = CAN_IDS[0]
+    page.goto(f"{base}/lang/en?next=/can/{lab}")
+    # (the rest-bus simulation of can_tools_setup sends ~80 frames/s: a frame would leave
+    # the trace's view before the checks below see it)
+    post(f"/buses/{CAN_IDS[1]}/restbus/stop", {})
+
+    # the frames of the other bus's periodic list arrive, newest at the bottom
+    if not until(f"() => {trace} && {trace}.kept() > 10"):
+        bad("no frames arrived in the trace")
+    if not until(f"() => ({shown_ids})().some(r => r[1] === '123')"):
+        bad("the trace shows no frame 123")
+    if "live" not in page.locator("[data-trace-conn]").inner_text():
+        bad(f"the trace is not live: {page.locator('[data-trace-conn]').inner_text()}")
+
+    # a frame from the Transmit tab: its result, and the trace shows it as sent here
+    page.click("#tab-transmit")
+    page.fill("#send-id", "1A0")
+    page.fill("#send-data", "DE AD BE EF")
+    page.click("#send-go")
+    if not until("() => document.querySelector('[data-send-results] li')", 10000):
+        bad("sending gave no result")
+    elif "sent" not in page.locator("[data-send-results] li").first.inner_text():
+        bad(f"the frame was not sent: {page.locator('[data-send-results] li').first.inner_text()}")
+    page.fill("#send-data", "01 02 03 04 05 06 07 08 09")
+    note = page.locator("[data-send-check]").inner_text()
+    results = page.locator("[data-send-results] li").count()
+    page.click("#send-go")
+    page.wait_for_timeout(800)
+    if "at most 8 bytes" not in note or page.locator("[data-send-results] li").count() != results:
+        bad(f"9 bytes on a classic bus: {note!r}, sent anyway")
+    page.click("#tab-trace")
+    if not until(f"() => ({shown_ids})().some(r => r[1] === '1A0' && r[0].includes('tx'))", 10000):
+        bad("the sent frame is not in the trace as sent by this adapter")
+
+    # a burst: 4000 frames at once; the page draws only the rows in view and stays usable
+    before = kept()
+    burst = [{"id": f"{0x200 + i % 300:X}", "data": f"{i % 256:02X}{i // 256:02X}"}
+             for i in range(4000)]
+    st, out = post(f"/buses/{CAN_IDS[1]}/send", burst)
+    if st != 200:
+        bad(f"the burst was refused: {st} {out}")
+    most, slowest, end = 0, 0.0, time.time() + 40
+    while time.time() < end and kept() < before + 3900:
+        t0 = time.time()
+        most = max(most, page.evaluate("() => document.querySelectorAll('.trace-row').length"))
+        slowest = max(slowest, time.time() - t0)
+        page.wait_for_timeout(100)
+    if kept() < before + 3900:
+        bad(f"the burst did not arrive: {kept() - before} of 4000 frames")
+    if most > 200:
+        bad(f"{most} rows in the page for a burst of 4000 frames (only those in view belong there)")
+    if slowest > 2:
+        bad(f"the page did not answer for {slowest:.1f} s during the burst")
+    following = ("() => { const s = document.querySelector('[data-trace-scroll]');"
+                 " return s.scrollTop + s.clientHeight >= s.scrollHeight - 40; }")
+    if not until(following, 3000):
+        bad("the trace does not follow the newest frames")
+    page.evaluate("() => { const s = document.querySelector('[data-trace-scroll]'); s.scrollTop = 0;"
+                  " s.dispatchEvent(new Event('scroll')); }")
+    page.wait_for_timeout(1500)
+    if page.evaluate("() => document.querySelector('[data-trace-scroll]').scrollTop") > 40:
+        bad("the trace jumped to the newest frames while scrolled up")
+
+    # pause, filter, time columns (back at the newest frames: it follows them again)
+    page.evaluate("() => { const s = document.querySelector('[data-trace-scroll]');"
+                  " s.scrollTop = s.scrollHeight; s.dispatchEvent(new Event('scroll')); }")
+    if not until(following, 3000):
+        bad("scrolled back down, the trace does not follow the newest frames again")
+    page.click("#trace-pause")
+    k1 = kept()
+    page.wait_for_timeout(1200)
+    if kept() != k1:
+        bad("paused, the trace still took frames")
+    page.click("#trace-pause")
+    if not until("() => [...document.querySelectorAll('.trace-row.lost')]"
+                 ".some(r => r.textContent.includes('while paused'))", 5000):
+        bad("no note of the frames that came while paused")
+    page.fill("#trace-filter", "123")
+    page.wait_for_timeout(400)
+    rows = [r for r in page.evaluate(shown_ids) if "lost" not in r[0]]
+    if not rows or any(r[1] != "123" for r in rows):
+        bad(f"the filter 123 shows {sorted({r[1] for r in rows})}")
+    page.select_option("#trace-time", "delta-id")
+    page.wait_for_timeout(400)
+    times = [r[2] for r in page.evaluate(shown_ids) if "lost" not in r[0]]
+    # (123 comes every 100 ms; the one after the pause came later)
+    if not times or not all(re.fullmatch(r"\+\d+\.\d{6}", t) for t in times[1:]) or \
+            sum(t.startswith(("+0.0", "+0.1")) for t in times) < len(times) // 2:
+        bad(f"the time since the same ID: {times[:5]}")
+    page.fill("#trace-filter", "12x3")
+    if page.evaluate("() => document.querySelector('#trace-filter').checkValidity()"):
+        bad("a filter that is no identifier is taken")
+    page.fill("#trace-filter", "123")
+    with page.expect_download() as dl:
+        page.click("#trace-save")
+    lines = open(dl.value.path(), encoding="utf-8").read().splitlines()
+    name = CAN_LONG
+    if not lines or not all(re.fullmatch(r"\(\d+\.\d{6}\) " + name + r" 123#0102030405060708 R", ln)
+                            for ln in lines):
+        bad(f"saved as candump: {lines[:3]}")
+    with page.expect_download() as dl:
+        page.click("#trace-export")
+    if "123#0102030405060708" not in open(dl.value.path(), encoding="utf-8").read():
+        bad("the download of the ring has no frame 123")
+    page.fill("#trace-filter", "")
+    page.select_option("#trace-time", "abs")
+
+    # identifiers: a byte that changed since the last refresh is marked
+    page.click("#tab-ids")
+    post(f"/buses/{CAN_IDS[1]}/send", {"id": "2A0", "data": "0011"})
+    if not until("() => [...document.querySelectorAll('[data-ids-body] tr')]"
+                 ".some(r => r.textContent.startsWith('2A0'))", 10000):
+        bad("the identifiers have no 2A0")
+    post(f"/buses/{CAN_IDS[1]}/send", {"id": "2A0", "data": "0012"})
+    if not until("() => [...document.querySelectorAll('[data-ids-body] tr')]"
+                 ".some(r => r.textContent.startsWith('2A0') && r.querySelector('.byte.chg'))", 10000):
+        bad("the changed byte of 2A0 is not marked")
+
+    # a lock shows in the header with its holder
+    page.click("#tab-transmit")
+    page.fill("#lock-note", "flashing the ECU")
+    page.click("#lock-take")
+    if not until("() => (document.querySelector('#can-header .can-lock') || {}).textContent"
+                 "?.includes('flashing the ECU')", 8000):
+        bad("the lock is not shown in the header")
+    page.click("#lock-release")
+    if not until("() => !document.querySelector('#can-header .can-lock')", 8000):
+        bad("the released lock is still shown")
+
+    # the form saved unchanged keeps every setting; a new bus needs the take-part choice
+    stored = bus_config()[lab]
+    page.goto(f"{base}/can/{lab}/edit")
+    page.wait_for_function("() => document.querySelector('#can-adapter-pick').options.length > 1")
+    with page.expect_response(lambda r: r.request.method == "PATCH") as saved:
+        page.click("#can-form-save")
+    if saved.value.status != 200:
+        bad(f"saving the form unchanged answered {saved.value.status}")
+    page.wait_for_url(f"{base}/can/{lab}")
+    if bus_config()[lab] != stored:
+        bad(f"an unchanged save changed the bus: {stored} -> {bus_config()[lab]}")
+    page.goto(f"{base}/can/new")
+    page.fill("input[name=name]", "ui-layout-new")
+    page.select_option("select[name='adapter.backend']", "sim")
+    page.fill("input[name='adapter.channel']:not([disabled])", "ui-layout-new")
+    posted = []
+    page.on("request", lambda r: r.method == "POST" and "/api/can/buses" in r.url and posted.append(r))
+    page.click("#can-form-save")
+    page.wait_for_timeout(500)
+    if posted or not page.evaluate("() => document.querySelector("
+                                   "'input[name=\"bus.listen_only\"]').matches(':invalid')"):
+        bad("a new bus was sent without listen only / take part chosen")
+
+    # the Signals tab: the database removed and uploaded again from the page; the frames
+    # of the other bus's rest-bus simulation decoded at once; a traced frame's signals
+    page.goto(f"{base}/can/{lab}#signals")
+    if not until("() => document.querySelector('[data-sig-body] td.sig-value')"):
+        bad("the Signals tab shows no decoded value")
+    page.click("#db-" + re.sub(r"[^A-Za-z0-9_-]", "_", CAN_DB) + "-remove")
+    if not until("() => document.querySelector('[data-dbs-body] tr.empty')", 10000):
+        bad("the removed database is still listed")
+    if not until("() => (document.querySelector('[data-sig-body] tr.empty') || {}).textContent"
+                 "?.includes('No database is attached')", 10000):
+        bad("without a database the Signals tab does not say so")
+    folder = tempfile.mkdtemp(prefix="ui-layout-dbc-")
+    path = os.path.join(folder, CAN_DB)
+    from _can_db import DBC
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(DBC)
+    page.set_input_files("#db-file", path)
+    page.click("#db-send")
+    if not until("() => (document.querySelector('[data-db-msg] .banner') || {}).textContent"
+                 "?.includes('6 messages')", 20000):
+        bad("the uploaded database's messages are not reported")
+    post(f"/buses/{CAN_IDS[1]}/send", {"id": "100", "data": "05F4010100000000"})
+    if not until("() => [...document.querySelectorAll('[data-sig-body] tr')].some(r =>"
+                 " r.textContent.includes('Speed') && r.querySelector('.sig-value')"
+                 ".textContent.includes('km/h'))", 20000):
+        bad("after the upload the Signals tab shows no decoded Speed in km/h")
+    shutil.rmtree(folder, ignore_errors=True)
+    page.click("#tab-trace")
+    post(f"/buses/{CAN_IDS[1]}/send", {"id": "100", "data": "05F4010100000000"})
+    page.fill("#trace-filter", "100")
+    page.wait_for_timeout(600)
+    page.click("#trace-pause")
+    rows = page.locator(".trace-spacer .trace-row:not([hidden]):not(.lost)")
+    if rows.count():
+        rows.last.click()
+        if not until("() => (document.querySelector('[data-trace-detail]') || {}).textContent"
+                     "?.includes('Speed = ')", 8000):
+            bad("a traced frame's detail does not show its signals")
+    else:
+        bad("no frame 100 in the trace")
+    page.click("#trace-pause")
+    page.fill("#trace-filter", "")
+
+    # a tool from the Tools tab: its job is listed with its state
+    page.click("#tab-tools")
+    page.select_option("#tool-pick", "sequence")
+    page.fill("#tp-sequence-id", "101")
+    page.fill("#tp-sequence-duration_s", "1")
+    page.click("#tool-sequence-start")
+    if not until("() => [...document.querySelectorAll('[data-jobs-list] .job-item')]"
+                 ".some(c => c.textContent.includes('Counter check') && c.querySelector('.tag'))",
+                 10000):
+        bad("the counter check started from the page is not listed")
+
+    # a stopped bus: the trace waits (no refused connection), a send says why
+    page.goto(f"{base}/can/{CAN_IDS[3]}#transmit")
+    page.wait_for_selector("#send-id")
+    if "not running" not in page.locator("[data-trace-conn]").inner_text():
+        bad(f"a stopped bus's trace says {page.locator('[data-trace-conn]').inner_text()!r}")
+    page.fill("#send-id", "123")
+    page.click("#send-go")
+    if not until("() => (document.querySelector('[data-send-results] li') || {})"
+                 ".textContent?.includes('not running')", 8000):
+        bad("a send to a stopped bus did not say it is not running")
+    ctx.close()
+    problems.extend(f"CAN page: {e}" for e in errors)
+
+
 def preview_import(page, base, text, mode="merge"):
     """Upload a mappings file through the Settings import form; the preview is shown."""
     page.goto(f"{base}/settings#import")
@@ -1018,7 +1364,8 @@ def main():
               "api_tokens": tokens,
               "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
                           "peers": [f"127.0.0.1:{ui_b}"]},
-              "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())]}
+              "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())],
+              "can_buses": demo_can_buses()}
     nodes = [start_node(node_a, backup=True), start_node(node_b)]
     clients, problems, browser_errors = [], [], []
     base = f"http://127.0.0.1:{ui_a}"
@@ -1055,6 +1402,7 @@ def main():
             page.fill("input[name=password]", PASSWORD)
             page.click("button[type=submit]")
             page.wait_for_url(f"{base}/")
+            can_tools_setup(page, base, problems)
 
             def shot(name):
                 if ARTIFACTS:
@@ -1088,6 +1436,53 @@ def main():
                     problems.append(f"{where}: the search box is drawn {r['searchBg']}, "
                                     f"the other fields {r['pageBg']}")
 
+            def can_list():
+                page.goto(f"{base}/can")
+                page.wait_for_selector("#can-buses table")
+                page.wait_for_selector("#can-buses .err-small")    # the missing adapter's error
+
+            def can_bus(bid, tab=""):
+                page.goto(f"{base}/can/{bid}" + (f"#{tab}" if tab else ""))
+                page.wait_for_selector("#can-header .can-stats")
+                ready = {"": "() => { const t = document.querySelector('[data-can-page]')._trace;"
+                             " return t && t.rows() > 0; }",
+                         "ids": "() => document.querySelector('[data-ids-body] td.ids-data')",
+                         "transmit": "() => !document.querySelector('[data-periodic-body]')"
+                                     ".textContent.includes('…')",
+                         "settings": "() => true",
+                         "clients": "() => document.querySelector('#can-clients table')",
+                         "lending": "() => document.querySelector('[data-lend] .banner')",
+                         "signals": "() => document.querySelector('[data-sig-body] td.sig-value')"
+                                    " && document.querySelector('[data-dbs-body] td')",
+                         "simulation": "() => document.querySelector('[data-rb-msgs] .rb-msg')",
+                         "tools": "() => document.querySelectorAll('[data-jobs-list] .job-item')"
+                                  ".length >= 2",
+                         "diagnosis": "() => document.querySelector('[data-diag-list] .diag-item,"
+                                      " [data-diag-list] .banner')",
+                         "bittiming": "() => document.querySelector('[data-bt-form]')"}[tab]
+                page.wait_for_function(ready, timeout=20000)
+                if tab == "signals":   # a plot of a signal's recent values
+                    page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
+                    page.wait_for_selector(".sig-plot canvas")
+                elif tab == "diagnosis":   # the health report
+                    page.click("#health summary")
+                    page.wait_for_selector("[data-health-body] table")
+                elif tab == "bittiming":   # the settings of 500 kbit/s
+                    page.fill("#bt-bitrate", "500000")
+                    page.click("#bt-go")
+                    page.wait_for_selector("[data-bt-rows] tr td")
+                elif tab == "tools":   # a finished job's result in detail
+                    page.locator("[data-jobs-list] .job-details summary").first.click()
+                page.wait_for_timeout(300)
+
+            def can_bittiming():
+                page.goto(f"{base}/can/bittiming")
+                page.select_option("#bt-controller", "fdcan")
+                page.fill("#bt-dbitrate", "2000000")
+                page.click("#bt-go")
+                page.wait_for_selector("[data-bt-drows] tr td")
+                page.wait_for_timeout(200)
+
             def open_view(button, name=LONG_NAME):
                 row = page.locator("#mappings tr", has_text=name).first
                 row.get_by_role("button", name=button, exact=True).click()
@@ -1102,6 +1497,17 @@ def main():
                     check(f"{lang} dashboard @{w}")
                     if w >= 1024:
                         filter_row(f"{lang} dashboard @{w}", "[data-mapping-tools]")
+                    can_list()
+                    check(f"{lang} CAN buses @{w}")
+                    can_bus(CAN_IDS[0])
+                    check(f"{lang} CAN bus @{w}")
+                    for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
+                                     ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
+                                     ("bittiming", CAN_IDS[0])):
+                        can_bus(bid, tab)
+                        check(f"{lang} CAN bus {tab} @{w}")
+                    can_bittiming()
+                    check(f"{lang} CAN bit timing @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
                     for view in ("Log", "Monitor", "Edit", "Trace"):
@@ -1172,6 +1578,19 @@ def main():
                             problems.append("points editor: invalid JSON gave no note")
                         print("points editor: fields rewrite the JSON, other keys kept; invalid "
                               "JSON stays in the box with a note")
+                    for tab in ("ids", "transmit", "settings", "clients"):
+                        can_bus(CAN_IDS[0], tab)
+                        check(f"{lang} CAN bus {tab} @{w}")
+                    can_bus(CAN_IDS[2], "lending")
+                    check(f"{lang} CAN bus lending @{w}")
+                    can_bus(CAN_IDS[1])
+                    page.click("#connect summary")
+                    check(f"{lang} CAN connect from your PC @{w}")
+                    for path in (f"/can/{CAN_IDS[0]}/edit", "/can/new"):
+                        page.goto(base + path)
+                        page.wait_for_function("() => document.querySelector("
+                                               "'#can-adapter-pick').options.length > 1")
+                        check(f"{lang} CAN form {path.split('/')[-1]} @{w}")
                     page.goto(f"{base}/settings")
                     page.wait_for_selector("section.panel")
                     if page.evaluate("() => typeof Terminal !== 'undefined'"):
@@ -1294,6 +1713,11 @@ def main():
             n = len(problems)
             import_round_trip(browser, base, problems, os.path.join(nodes[0][1], "config.json"))
             print(f"an imported close-on string through the mapping form and back: "
+                  f"{'OK' if len(problems) == n else f'{len(problems) - n} problem(s)'}")
+
+            n = len(problems)
+            can_checks(browser, base, problems, os.path.join(nodes[0][1], "config.json"))
+            print(f"CAN bus page: trace live and bounded, transmit, identifiers, locks, form: "
                   f"{'OK' if len(problems) == n else f'{len(problems) - n} problem(s)'}")
 
             n = len(problems)

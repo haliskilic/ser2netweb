@@ -4,6 +4,7 @@ how it is asked). A thread per connection; the ops that change a link run one at
 An op is one function registered with @op("name"): it gets the Helper and the Request
 and returns the reply's fields, or raises Refusal(code, English sentence). Programs run
 through a Runner with an argument list, never a shell; tests hand the Helper their own.
+The usb.* ops (lending a USB adapter over USB/IP) are in usb.py.
 """
 from __future__ import annotations
 
@@ -38,6 +39,7 @@ PROGRAM_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 # a Linux interface name (IFNAMSIZ 16: at most 15 characters) of the characters udev and
 # the drivers use; never "-x" (an option to ip) or "." / ".." (a path in /sys)
 IFNAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,14}")
+HEX4 = re.compile(r"[0-9a-f]{4}")  # a USB vendor or product id
 CAN_KINDS = ("can", "vcan", "vxcan")
 MODES = (("fd", "fd"), ("listen_only", "listen-only"), ("one_shot", "one-shot"),
          ("berr_reporting", "berr-reporting"))
@@ -137,6 +139,7 @@ def _classify(text: str) -> str:
 @dataclasses.dataclass
 class AllowList:
     can: list[tuple[str, str]] = dataclasses.field(default_factory=list)  # (interface, serial)
+    usb: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)  # (vid, pid, serial)
     max_rcvbuf: int = DEFAULT_RCVBUF_MAX
     problem: str = ""  # why nothing (or less) is allowed; "" when it read cleanly
 
@@ -180,6 +183,17 @@ def load_allow_list(path: str, owner: int) -> AllowList:
                          "\"usb_serial\" strings)")
             continue
         out.can.append((name, serial.strip()))
+    usb_entries = data.get("usb", [])
+    if not isinstance(usb_entries, list):
+        notes.append('"usb" is not a list')
+        usb_entries = []
+    for i, entry in enumerate(usb_entries):
+        parsed = parse_usb_entry(entry)
+        if parsed is None:
+            notes.append(f'usb[{i}] is left out (a string "VID:PID" or "VID:PID:serial", '
+                         'in hex as lsusb shows them)')
+            continue
+        out.usb.append(parsed)
     cap = data.get("max_rcvbuf", DEFAULT_RCVBUF_MAX)
     if isinstance(cap, int) and not isinstance(cap, bool) and 0 <= cap <= RCVBUF_LIMIT:
         out.max_rcvbuf = cap
@@ -187,6 +201,23 @@ def load_allow_list(path: str, owner: int) -> AllowList:
         notes.append(f'"max_rcvbuf" is not a number of bytes up to {RCVBUF_LIMIT}')
     out.problem = f"{path}: " + "; ".join(notes) if notes else ""
     return out
+
+
+def parse_usb_entry(entry: Any) -> Optional[tuple[str, str, str]]:
+    """An allow-list "usb" entry ("0bfd:0117" or "0bfd:0117:012345": hex as lsusb shows
+    them) as (vid, pid, serial), or None when it is not one."""
+    if not isinstance(entry, str):
+        return None
+    parts = entry.strip().split(":", 2)
+    if len(parts) < 2:
+        return None
+    vid, pid = parts[0].lower(), parts[1].lower()
+    serial = parts[2].strip() if len(parts) == 3 else ""
+    if not (HEX4.fullmatch(vid) and HEX4.fullmatch(pid)) or (len(parts) == 3 and not serial):
+        return None
+    if len(serial) > 255 or any(ord(c) < 32 or ord(c) == 127 for c in serial):
+        return None
+    return vid, pid, serial
 
 
 def usb_serial(iface: str, sysfs: str = "/sys") -> str:
@@ -364,6 +395,7 @@ class Helper:
         self.ethtool = ethtool if ethtool is not None else find_program("ethtool")
         self.lock = threading.Lock()          # one link change at a time
         self.identifying: dict[str, Any] = {}  # iface -> its running ethtool
+        self.usb: Any = None                   # usb.UsbLending, made when first needed
         self._clients = threading.BoundedSemaphore(MAX_CLIENTS)
         self._listener: Optional[socket.socket] = None
         self._stopping = threading.Event()
@@ -432,6 +464,8 @@ class Helper:
                 pass
 
     def close(self) -> None:
+        if self.usb is not None:
+            self.usb.stop()
         if self._listener is not None:
             self._listener.close()
             self._listener = None
@@ -778,5 +812,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     except OSError as e:
         log(f"can't listen on {args.socket}: {e.strerror}")
         return 1
+    usb.start(helper)  # (what an earlier run lent out goes back; the watcher starts)
     helper.serve_forever()
     return 0
+
+
+from . import usb  # (registers the usb.* ops; usb.py imports this module)

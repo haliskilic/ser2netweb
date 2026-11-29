@@ -95,6 +95,7 @@ _IFINFO = struct.Struct("=BxHiII")      # family, type, index, flags, change
 _RTATTR = struct.Struct("=HH")          # len, type
 _BITTIMING = struct.Struct("=8I")       # bitrate, sample_point (0.1 %), tq, prop_seg,
 #                                         phase_seg1, phase_seg2, sjw, brp
+_BITTIMING_CONST = struct.Struct("=8I")  # after the name[16]: tseg1_min .. brp_inc
 _CAN_FRAME = struct.Struct("=IBBBB8s")  # can_id, len, (flags), res0, len8_dlc, data
 _CANFD_FRAME = struct.Struct("=IBBBB64s")
 
@@ -203,6 +204,18 @@ def _bittiming(data: Optional[bytes]) -> Optional[dict[str, int]]:
     return dict(zip(names, _BITTIMING.unpack_from(data), strict=True))
 
 
+def _bittiming_const(data: Optional[bytes]) -> Optional[dict[str, Any]]:
+    """struct can_bittiming_const: the ranges the controller's bit timing registers have
+    (what the bit-timing calculator needs to list the valid settings)."""
+    if data is None or len(data) < 16 + _BITTIMING_CONST.size:
+        return None
+    names = ("tseg1_min", "tseg1_max", "tseg2_min", "tseg2_max", "sjw_max", "brp_min",
+             "brp_max", "brp_inc")
+    out: dict[str, Any] = {"name": data[:16].split(b"\0", 1)[0].decode("ascii", "replace")}
+    out.update(zip(names, _BITTIMING_CONST.unpack_from(data, 16), strict=True))
+    return out
+
+
 def parse_link(msg: bytes) -> LinkData:
     """An RTM_NEWLINK message (header included) as LinkData. Raises ValueError."""
     if len(msg) < _NLMSG.size + _IFINFO.size:
@@ -256,6 +269,11 @@ def _can_attrs(a: dict[int, bytes]) -> dict[str, Any]:
     const = a.get(IFLA_CAN_BITTIMING_CONST)
     if const is not None and len(const) >= 16:
         can["driver_name"] = const[:16].split(b"\0", 1)[0].decode("ascii", "replace")
+    for key, attr in (("bittiming_const", IFLA_CAN_BITTIMING_CONST),
+                      ("data_bittiming_const", IFLA_CAN_DATA_BITTIMING_CONST)):
+        limits = _bittiming_const(a.get(attr))
+        if limits is not None:
+            can[key] = limits
     clock = _u32(a.get(IFLA_CAN_CLOCK))
     if clock is not None:
         can["clock"] = clock
@@ -602,7 +620,7 @@ def link_info_from(link: LinkData, sysinfo: dict[str, Any],
         detail["ctrlmode"] = [n for b, n in CTRLMODE_NAMES.items() if can["ctrlmode"] & b]
     if supported is not None:
         detail["ctrlmode_supported"] = [n for b, n in CTRLMODE_NAMES.items() if supported & b]
-    for key in ("driver_name", "bitrate_max"):
+    for key in ("driver_name", "bitrate_max", "bittiming_const", "data_bittiming_const"):
         if key in can:
             detail[key] = can[key]
     for key in ("error_warning", "error_passive", "bus_off"):

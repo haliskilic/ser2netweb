@@ -247,7 +247,8 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     finally:
         statuses = state.supervisor.all_status().values()
         running = sum(1 for st in statuses if st.get("state") == "running")
-        sdnotify.ready(f"{running} of {len(state.config.mappings)} mapping(s) running")
+        sdnotify.ready(f"{running} of {len(state.config.mappings)} mapping(s) running"
+                       + state.can.running_text())
     if ok:
         text = f"config.json reloaded: {message}"
         state.log(f"config.json reloaded ({source}): {message}")

@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, clock, i18n, licences
-from ..config import ROLE_RANK, node_name
+from ..config import node_name
 from ..engine import netguard
 from ..explain import explain
 from ..textfold import search_key
@@ -72,12 +72,21 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 # the audit trail (the user actions that drive them ARE logged).
 QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico"}
-# ... and an open log panel's, every 5 s
-QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log")
+# ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
+# header, clients, lending and identifier table, its frames, and what its tabs of tools
+# poll: the diagnosis, the signals and a plot's history, the simulation, the jobs)
+QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
+                           r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic|header"
+                           r"|clients|lend|diagnosis|signals(?:/history)?|restbus"
+                           r"|jobs(?:/[^/]+)?|databases))?")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
                    "/api/v1/openapi.json"}
+# ... and a CAN bus's live state (they hold no secrets)
+API_QUIET_PATTERN = re.compile(r"/api/v1/can/buses(?:/[^/]+/(?:status|ids|frames|periodic"
+                               r"|diagnosis|signals(?:/history)?|restbus"
+                               r"|jobs(?:/[^/]+)?))?")
 # What monitoring polls in the web UI: not logged while it is answered (a refusal or an
 # error is), and a client that is not a browser is refused with 401, not sent to the
 # sign-in page (_monitoring_refusal)
@@ -307,7 +316,7 @@ class GuardMiddleware(BaseHTTPMiddleware):
             return early
         response = await _answer(request, call_next, state)
         if not (request.method in ("GET", "HEAD") and response.status_code < 400
-                and path in API_QUIET_PATHS):
+                and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
             by = f" by {token.audit_label}" if token is not None else ""
             state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
         return response
@@ -319,36 +328,14 @@ class GuardMiddleware(BaseHTTPMiddleware):
         the API token it presented, also an expired one, or None)."""
         if path in ("/api/v1/health", "/api/v1/openapi.json"):
             return None, None
-        if not cfg.password_set:
-            return JSONResponse({"error": "setup_incomplete"}, status_code=503), None
-        if not cfg.api_token_hash and not cfg.api_tokens:
-            return JSONResponse({"error": "api_token_not_configured"}, status_code=401), None
-        given = auth.bearer_token(request)
-        token = auth.find_api_token(cfg, given)
-        if token is None or token.expired():
-            ip = client_ip(request)
-            why = ("expired token" if token is not None else
-                   "wrong token" if given else "no token")
-            state.api_auth_failures.note(ip, token.audit_label if token is not None else "",
-                                         "api_auth_failed",
-                                         f"{request.method} {path[:200]}: {why}", key=(ip,))
-        if token is None:
-            return JSONResponse({"error": "unauthorized"}, status_code=401,
-                                headers={"WWW-Authenticate": "Bearer"}), None
-        if token.expired():
-            return JSONResponse({"error": "unauthorized", "detail": "API token expired"},
-                                status_code=401,
-                                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
+        refusal, token = auth.check_api_token(
+            request, cfg, state, f"{request.method} {path}",
+            write=request.method in ("POST", "PUT", "DELETE", "PATCH"))
+        if refusal is not None:
+            return JSONResponse(refusal.body, status_code=refusal.status,
+                                headers=refusal.headers or None), token
+        # the token it acts with (a personal one: with its account's role now)
         request.state.api_token = token
-        used = getattr(state, "api_token_used", None)
-        if used is not None:  # in memory only (AppState.api_token_used)
-            used[token.id] = time.time()
-        # a 'viewer' token is read-only: block state-changing methods
-        if request.method in ("POST", "PUT", "DELETE", "PATCH") and \
-                ROLE_RANK.get(token.role, 0) < ROLE_RANK["operator"]:
-            return JSONResponse(
-                {"error": "forbidden", "detail": "API token role 'viewer' is read-only"},
-                status_code=403), token
         return None, token
 
     @staticmethod

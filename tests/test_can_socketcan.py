@@ -113,6 +113,10 @@ def test_rtnetlink_link():
     assert can["state"] == "error-passive" and (can["tec"], can["rec"]) == (136, 3)
     assert can["bittiming"]["bitrate"] == 500000 and can["clock"] == 80000000
     assert can["driver_name"] == "kvaser_usb" and can["restart_ms"] == 100
+    assert can["bittiming_const"] == {"name": "kvaser_usb", "tseg1_min": 2, "tseg1_max": 128,
+                                      "tseg2_min": 1, "tseg2_max": 32, "sjw_max": 32,
+                                      "brp_min": 1, "brp_max": 8192, "brp_inc": 1}, can
+    assert "data_bittiming_const" not in can
     assert link.xstats == {"bus_error": 11, "error_warning": 2, "error_passive": 1,
                            "bus_off": 0, "arbitration_lost": 4, "restarts": 3}
     assert link.stats["tx_dropped"] == 2 and link.stats["rx_over_errors"] == 5
@@ -133,6 +137,7 @@ def test_rtnetlink_link():
         3, 11, 4, 80000000)
     assert info.hardware == "Kvaser AB Leaf v3 (kvaser_usb), serial 12345, usb 1-2", info.hardware
     assert info.detail["ctrlmode"] == ["berr-reporting", "fd"] and info.detail["tx_dropped"] == 2
+    assert info.detail["bittiming_const"]["tseg1_max"] == 128, info.detail
     # down: stopped; a driver without one-shot; classic
     down = sc.parse_link(_link_message(ctrlmode=0x02, supported=0x12))._replace(flags=0)
     info = sc.link_info_from(down, {})

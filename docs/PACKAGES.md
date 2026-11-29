@@ -63,6 +63,13 @@ the web UI then listens on `127.0.0.1:8080`; `sudo -u ser2netweb ser2netweb --se
 sets the first password. For the network address and the rest, see the README's *Run as a
 service*.
 
+For CAN buses the packages bring python-can and cantools (inside the binary), the optional
+root helper `ser2netweb-helper.service` (installed, not enabled: it sets the bit rate of the
+CAN interfaces `/etc/ser2netweb/helper.json` names) and examples of that file, of
+systemd-networkd's CAN settings and of the helper's USB/IP drop-in in
+`/usr/share/doc/ser2netweb/examples`. An upgrade restarts a running helper with the service;
+removing the package stops and disables both. Setting it up: [CAN.md](CAN.md#the-root-helper).
+
 ## The signing key
 `InRelease` and `Release.gpg` (APT), every `repodata/repomd.xml.asc` (DNF, zypper) and every
 `.rpm` file in the repository are signed with

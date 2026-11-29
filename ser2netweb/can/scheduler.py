@@ -27,12 +27,17 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any, NamedTuple, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional, Protocol
 
 from .backend import AdapterMissing, BackendError, CanBackend, TxQueueFull
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
                     F_FD, F_RAW_DLC_SHIFT, TxRequest, fmt_id, frame_bits, len_ok)
 from .sim import arbitration_key
+
+# The scheduler's own clock (queue times, gaps, deadlines, periodic beats). perf_counter: the
+# monotonic clock with the finest steps everywhere; time.monotonic on Windows before Python
+# 3.13 moves in 15.6 ms steps, which a 60 ms gap or a 10 ms period can't live with.
+_now_ns = time.perf_counter_ns
 
 if TYPE_CHECKING:
     from .config import CanBusConfig
@@ -109,11 +114,16 @@ class _Queue:
 class _Job:
     __slots__ = ("id", "session", "req", "period_ns", "count", "t0_ns", "beat", "next_ns",
                  "created", "sent", "skipped", "failed", "pending", "owned", "last_echo_ns",
-                 "intervals", "iv_sum", "note")
+                 "intervals", "iv_sum", "note", "source", "source_failed")
 
     def __init__(self, job_id: str, session: Session, req: TxRequest, period_ns: int,
-                 count: int, owned: bool, now: int, note: str = "") -> None:
+                 count: int, owned: bool, now: int, note: str = "",
+                 source: Optional[Callable[[], Optional[bytes]]] = None) -> None:
         self.id = job_id
+        # the data of each beat (None: skip it), asked for with the scheduler's lock held:
+        # it must return at once and never call into the hub or the scheduler
+        self.source = source
+        self.source_failed = False   # it raised (logged once)
         self.session = session
         self.req = req
         self.period_ns = period_ns
@@ -260,7 +270,7 @@ class TxScheduler:
         refused request also gets its tx outcome now."""
         host = self._host
         tx = host.bus.tx
-        now = time.monotonic_ns()
+        now = _now_ns()
         codes: list[str] = []
         refused: list[TxOutcome] = []
         with self._cv:
@@ -308,7 +318,7 @@ class TxScheduler:
         """An echo came back: the in-flight request it confirms (None: not ours), the
         outcomes of requests before it that were lost on the way (for the caller to
         emit), and whether the stuck state ended. Frees the slot."""
-        now = time.monotonic_ns()
+        now = _now_ns()
         lost: list[TxOutcome] = []
         changed = False
         with self._cv:
@@ -372,7 +382,7 @@ class TxScheduler:
             for job in self._jobs.values():
                 job.pending = None
             if in_flight:
-                now = time.monotonic_ns()
+                now = _now_ns()
                 while self._in_flight:
                     p = self._in_flight.popleft()
                     self._done(p, now)
@@ -389,15 +399,28 @@ class TxScheduler:
 
     # ------------------------------------------------------------------ periodic jobs
     def add_job(self, session: Session, req: TxRequest, period_ns: int, count: int = 0, *,
-                job_id: str = "", owned: bool = False, note: str = "") -> str:
+                job_id: str = "", owned: bool = False, note: str = "",
+                source: Optional[Callable[[], Optional[bytes]]] = None) -> str:
+        """A periodic job; `source`: gives the data of every beat instead of req.data
+        (called in the scheduler's thread with its lock held: it must return at once and
+        never call into the hub or the scheduler; None skips that beat)."""
         with self._cv:
             if not job_id:
                 self._job_seq += 1
                 job_id = f"j{self._job_seq}"
             self._jobs[job_id] = _Job(job_id, session, req, period_ns, max(0, count), owned,
-                                      time.monotonic_ns(), note)
+                                      _now_ns(), note, source)
             self._cv.notify_all()
         return job_id
+
+    def update_job(self, job_id: str, req: TxRequest) -> bool:
+        """Another frame for a job from its next beat on (its timer is kept)."""
+        with self._cv:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return False
+            job.req = req
+            return True
 
     def remove_job(self, job_id: str) -> Optional[Session]:
         """Removes a job; its session, None when there was none."""
@@ -489,7 +512,7 @@ class TxScheduler:
 
     def _fail_in_flight_locked(self, error: str) -> list[TxOutcome]:
         out = []
-        now = time.monotonic_ns()
+        now = _now_ns()
         while self._in_flight:
             p = self._in_flight.popleft()
             self._done(p, now)
@@ -514,14 +537,14 @@ class TxScheduler:
             with self._cv:
                 if self._stop:
                     return
-                now = time.monotonic_ns()
+                now = _now_ns()
                 changed = self._check_stuck(now)
                 self._expire(now, out)
                 self._fire_jobs(now)
                 self._complete_estimated(now, estimated)
                 self._feed(now, out)
                 if not out and not estimated and not changed:
-                    wait = self._wait_s(time.monotonic_ns())
+                    wait = self._wait_s(_now_ns())
                     if 0 < wait < _FINE_SLEEP_S:
                         fine = wait
                     else:
@@ -590,8 +613,32 @@ class TxScheduler:
                 job.skipped += beats
                 continue
             job.skipped += beats - 1
+            if job.source is not None:
+                data = self._beat_data(job)
+                if data is None:
+                    job.skipped += 1
+                    continue
+                req = job.req = req._replace(data=data, length=len(data))
             job.pending = Pending(job.session.id, req, job.next_ns, job, now)
             job.created += 1
+
+    def _beat_data(self, job: _Job) -> Optional[bytes]:
+        """The data of a job's beat from its source (None: skip the beat)."""
+        try:
+            data = job.source() if job.source is not None else None
+        except Exception:
+            if not job.source_failed:   # once per job: it would say the same every beat
+                job.source_failed = True
+                self._host.log.exception("CAN transmit: periodic frame %s: its data could "
+                                         "not be made; those beats are skipped", job.id)
+            return None
+        if data is None:
+            return None
+        data = bytes(data)
+        req = job.req
+        if frame_problem(req.can_id, req.flags, len(data), data):
+            return None
+        return data
 
     def _complete_estimated(self, now: int, out: list[Pending]) -> None:
         if self._confirms:

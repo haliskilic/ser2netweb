@@ -51,10 +51,12 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 - Network access to device consoles (switches, routers, embedded boards)
 - RFC2217 for devices that need remote baud/parity changes
 - Bridge two serial ports together (serial↔serial)
+- Share a lab's CAN bus (a USB-CAN adapter such as a Kvaser Leaf v3) with developers' PCs
 
 **Guides** (in `docs/`): [Docker](docs/DOCKER.md) · [Windows](docs/WINDOWS.md) ·
 [Linux package repositories](docs/PACKAGES.md) ·
-[Linux serial ports](docs/LINUX-SERIAL.md) · [reverse proxy](docs/REVERSE-PROXY.md) ·
+[Linux serial ports](docs/LINUX-SERIAL.md) · [CAN buses](docs/CAN.md) ·
+[reverse proxy](docs/REVERSE-PROXY.md) ·
 [MQTT, Modbus points and Sparkplug B](docs/MODBUS-MQTT.md) ·
 [LDAP / AD and OIDC sign-in](docs/SSO.md) ·
 [moving from the classic ser2net](docs/MIGRATING-FROM-SER2NET.md) ·
@@ -658,6 +660,12 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   notifications use as well. Logs, the audit log and the REST API stay English.
 - **Fully offline:** the required dependencies are bundled as wheels, so no internet is
   needed (the optional ones: see *Offline install*; the standalone binary has them all).
+- **CAN buses:** USB-CAN adapters (SocketCAN on Linux, Kvaser CANlib on Windows) shared over
+  the network: a live trace, the identifiers, sending under a transmit policy and locks, a
+  diagnosis, bit timing, driver tests, DBC signals, a rest-bus simulation, alerts, MQTT; the
+  `ser2netweb-can` client (MIT) with a python-can interface and vcan / Kvaser bridges;
+  socketcand, SLCAN, cannelloni and pcapng services; lending the adapter over USB/IP. See
+  *CAN buses* below and [`docs/CAN.md`](docs/CAN.md).
 
 ---
 
@@ -897,9 +905,9 @@ pip installs the dependencies from PyPI (ranges around the pins of `requirements
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
 (cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
-a Linux driver), `dbc` (cantools: DBC files) and `all` add the optional packages (later:
-`pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
-user's data folder, never next to the package:
+a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing)
+and `all` add the optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
+pipx install keeps its data in the user's data folder, never next to the package:
 
 | OS | Data folder |
 |---|---|
@@ -1241,6 +1249,40 @@ device names, finding who holds a port, brltty and the Raspberry Pi UARTs (the P
 UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 [`docs/LINUX-SERIAL.md`](docs/LINUX-SERIAL.md).
 
+## 🚌 CAN buses
+
+A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
+other SocketCAN adapter; on Windows a Kvaser through CANlib, or another adapter python-can
+knows) can be shared over the network as a **CAN bus**: **CAN** in the top bar. Each bus has
+a page with a live trace, its identifiers with their periods, sending (single and periodic
+frames, transmit and settings locks), live bit-timing changes, its clients, a diagnosis in
+plain words with this computer's CAN health report, a bit-timing calculator, driver test
+tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B. Nothing runs
+until an admin adds a bus; sending and the network services are off until switched on. The
+form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
+**takes part in the bus**: on a bench with one target, that decides whether the target's
+frames are acknowledged at all.
+
+From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
+log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
+cansend-like `send`, `pcap` for `| wireshark -k -i -`, the bit rate, locks), a python-can
+interface (`can.Bus(interface="ser2netweb", ...)`: Zephyr's twister and
+`west flash --runner canopen`, pytest, canopen, udsoncan) and bridges to a local `vcan`
+(Linux: can-utils, Wireshark, ISO-TP) or a Kvaser virtual channel (Windows: CanKing); and
+socketcand, SLCAN, cannelloni and pcapng services for existing tools. In **exclusive mode**
+(experimental, Linux server) an operator lends the USB adapter itself to one PC for a while
+over USB/IP (Linux `usbip`, Windows usbip-win2), and the vendor's tools there use it as if it
+were plugged in.
+
+The client is a separate package under the **MIT licence**,
+[`clients/ser2netweb-can`](clients/ser2netweb-can/README.md) (Python 3.9+, needs only
+`websockets`; from a checkout: `pip install "./clients/ser2netweb-can[python-can]"`), so
+that any test software may import it. A Leaf v3 needs Linux 6.9 or later; changing a
+SocketCAN interface's bit rate needs the optional root helper `ser2netweb-helper.service`
+(or systemd-networkd). The requirements, the set-up, the two modes with what each can and
+can't do, the client recipes, lending step by step and troubleshooting:
+**[`docs/CAN.md`](docs/CAN.md)**.
+
 ---
 
 ## 🔌 REST API
@@ -1248,6 +1290,11 @@ UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate with
 `Authorization: Bearer <token>`; generate the token under **Settings → REST API token**
 (shown only once). Full description: `GET /api/v1/openapi.json`.
+**Your own tokens:** under **Settings → Access tokens** every signed-in account makes tokens
+for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
+as it is now and at most the role you give it, and the audit log names you and the token
+(`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings
@@ -1276,7 +1323,36 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET/PUT /pools` (the port pools with their state; `PUT` replaces them all:
 `{"pools": [{"name": "lab", "port": 3000}]}`, also `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb's version, the API's version and its `features`),
-`GET /health` and `GET /openapi.json` (both unauthenticated). The web UI's own endpoints
+`GET /health` and `GET /openapi.json` (both unauthenticated).
+**CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
+changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
+`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`, `.../ids`,
+`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second),
+`GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
+modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
+live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
+`ser2netweb.can.v1`) with the same token, or the web UI's sign-in. Lending a bus's USB
+adapter (exclusive mode): `GET/POST/DELETE /can/buses/{id}/lend` (`can-lend` in `features`);
+the CAN guide: [`docs/CAN.md`](docs/CAN.md).
+A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
+worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,
+modules, USB adapters, the helper; also logged at start-up); the bit-timing calculator, which
+needs no bus, `GET /can/bittiming?controller=mcp2515&clock=8000000&bitrate=125000` (every
+valid setting, the registers, what Linux picks; Kvaser, STM32 bxCAN/FDCAN, FlexCAN, MCP2515,
+SJA1000, ESP32 TWAI) and `GET /can/bittiming/registers?controller=bxcan&BTR=0x001E0003`;
+jobs, run as the token's user through the bus's transmit policy: `POST .../jobs
+{"kind": "canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
+`timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs` lists their
+parameters), `GET .../jobs/{job}`, `DELETE` cancels it, `.../result?format=json|csv`;
+databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to
+16 MB, admin token), `GET .../signals` (the decoded values), `.../signals/history`,
+`.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
+{"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
+`GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT
+.../restbus/values {"message", "signal", "value"}`. A bus's `alerts` and `mqtt` sections are
+settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
+and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 

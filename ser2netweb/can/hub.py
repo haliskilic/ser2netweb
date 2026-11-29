@@ -22,7 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Collection, Optional, Protocol
 
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
@@ -306,6 +306,8 @@ class _Stats:
     def __init__(self) -> None:
         self.rx = 0
         self.tx = 0
+        self.rx_bytes = 0   # payload bytes of those frames (socketcand's statistics)
+        self.tx_bytes = 0
         self.errors = 0
         self.dropped = 0
         self.error_classes: dict[str, int] = {}
@@ -514,7 +516,7 @@ class CanHub:
             if self._job_session is s:
                 self._job_session = None
         self.sched.close_session(s.id)
-        self._flush_tx_audit(only=s.id)
+        self._flush_tx_audit(only=s)
         if reason and s.sink is not None:
             self._call_event(s, "closed", {"reason": reason})
 
@@ -551,13 +553,17 @@ class CanHub:
             start = len(ring) - count
             return list(islice(ring, start, start + limit))
 
-    def ids(self) -> list[dict[str, Any]]:
-        """The per-identifier table, by identifier. Times: last_ts in ns since the epoch
-        (as text, like the JSON frames), periods in ms; `timeout` when nothing came for
-        more than 3 times the average period."""
+    def ids(self, only: Optional[Collection[int]] = None) -> list[dict[str, Any]]:
+        """The per-identifier table, by identifier (`only`: just these identifiers, with
+        their flags, as far as they were seen). Times: last_ts in ns since the epoch (as
+        text, like the JSON frames), periods in ms; `timeout` when nothing came for more
+        than 3 times the average period."""
         now = time.time_ns()
         with self._deliver_lock:
-            items = sorted(self._ids.items())
+            if only is None:
+                items = sorted(self._ids.items())
+            else:
+                items = sorted((i, self._ids[i]) for i in set(only) if i in self._ids)
             out = []
             for can_id, st in items:
                 n = len(st.intervals)
@@ -632,20 +638,39 @@ class CanHub:
         self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
 
     def periodic_add(self, s: Session, request: TxRequest, period_ns: int,
-                     count: int = 0) -> str:
+                     count: int = 0, *, source: Optional[Callable[[], Optional[bytes]]] = None,
+                     note: str = "", audit: bool = True) -> str:
         """Sends `request` every period_ns (count times, 0: until removed) from the
         scheduler thread, at absolute deadlines. The job belongs to the session and ends
-        with it. Raises HubError with a refusal code."""
+        with it. Raises HubError with a refusal code.
+
+        `source`: makes the data of every beat instead (counters, checksums, values edited
+        live): called in the scheduler's thread with its lock held, so it must return at
+        once and never call into the hub; None skips that beat, data that is no frame of
+        the request's identifier and flags too. `audit` False: the caller writes one record
+        for its jobs (the rest-bus simulation)."""
         if not PERIOD_MIN_NS <= period_ns <= PERIOD_MAX_NS:
             raise HubError("bad-request", "The period must be between 0.1 ms and one hour.")
         code = (self.tx_refusal(s, request.can_id, request.flags, False)
                 or frame_problem(request.can_id, request.flags, request.length, request.data))
         if code:
             raise HubError(code, f"This frame can't be sent periodically: {code}.")
-        job_id = self.sched.add_job(s, request, period_ns, count)
-        self._audit_record(s.user, "can_periodic_add",
-                           f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
+        job_id = self.sched.add_job(s, request, period_ns, count, note=note, source=source)
+        if audit:
+            self._audit_record(s.user, "can_periodic_add",
+                               f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
         return job_id
+
+    def periodic_update(self, s: Session, job_id: str, request: TxRequest) -> bool:
+        """Gives a periodic job of the session other data (its timer goes on as it was);
+        False when the session has no such job. Raises HubError with a refusal code."""
+        if self.sched.job_session(job_id) is not s:
+            return False
+        code = (self.tx_refusal(s, request.can_id, request.flags, False)
+                or frame_problem(request.can_id, request.flags, request.length, request.data))
+        if code:
+            raise HubError(code, f"This frame can't be sent periodically: {code}.")
+        return self.sched.update_job(job_id, request)
 
     def periodic_remove(self, s: Session, job_id: str) -> bool:
         """Ends a periodic job of the session (an admin's session: any job)."""
@@ -794,7 +819,8 @@ class CanHub:
                           "err_fps": round(st.err_fps, 1),
                           "load_percent": round(st.load_percent, 2)},
                 "totals": {"rx": st.rx, "tx": st.tx, "errors": st.errors,
-                           "dropped": st.dropped, "error_classes": dict(st.error_classes),
+                           "dropped": st.dropped, "rx_bytes": st.rx_bytes,
+                           "tx_bytes": st.tx_bytes, "error_classes": dict(st.error_classes),
                            "ids_overflow": st.ids_overflow},
                 "tx": {"enabled": bool(self.bus.tx.enabled), **sched},
                 "sessions": sessions, "locks": locks,
@@ -809,6 +835,11 @@ class CanHub:
 
     def load_percent(self) -> float:
         return self._stats.load_percent
+
+    def fd_on(self) -> bool:
+        """Whether the bus carries CAN FD frames (what the adapter runs, else what is
+        wanted)."""
+        return self._fd_on()
 
     # ------------------------------------------------------------------ the scheduler's host
     def tx_refusal(self, s: Session, can_id: int, flags: int,
@@ -1021,8 +1052,10 @@ class CanHub:
                 stats.bits_data += data_bits
                 if flags & F_TX:
                     stats.tx += 1
+                    stats.tx_bytes += raw.length
                 else:
                     stats.rx += 1
+                    stats.rx_bytes += raw.length
                 st = ids.get(can_id)
                 if st is None:
                     if len(ids) >= IDS_MAX:
@@ -1312,6 +1345,12 @@ class CanHub:
             self.log.exception("CAN bus %s: session %d (%s) failed to take %s",
                                self.bus.label(), s.id, s.kind, what)
 
+    def record_audit(self, user: str, action: str, detail: str, peer: str = "") -> None:
+        """An audit record through the manager's callback, for the parts that act on the
+        bus for a user (the rest-bus simulation, MQTT commands); the detail does not name
+        the bus."""
+        self._audit_record(user, action, detail, peer)
+
     def _audit_record(self, user: str, action: str, detail: str, peer: str) -> None:
         if self._audit is None:
             return
@@ -1321,14 +1360,17 @@ class CanHub:
             self.log.exception("CAN bus %s: writing the audit record failed",
                                self.bus.label())
 
-    def _flush_tx_audit(self, only: Optional[int] = None) -> None:
-        """One record per session and second: "N frames, ids ...". """
+    def _flush_tx_audit(self, only: Optional[Session] = None) -> None:
+        """One record per session and second: "N frames, ids ...". `only`: the record of
+        a session that ends (it is no longer listed)."""
         with self._lock:
             if only is not None:
-                pending = {only: self._tx_audit.pop(only)} if only in self._tx_audit else {}
+                pending = ({only.id: self._tx_audit.pop(only.id)}
+                           if only.id in self._tx_audit else {})
+                who: dict[int, Optional[Session]] = {only.id: only}
             else:
                 pending, self._tx_audit = self._tx_audit, {}
-            who = {sid: self._sessions.get(sid) for sid in pending}
+                who = {sid: self._sessions.get(sid) for sid in pending}
         for sid, (count, ids) in pending.items():
             s = who.get(sid)
             user = s.user if s is not None else ""

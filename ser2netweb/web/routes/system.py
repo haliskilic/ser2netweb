@@ -189,7 +189,49 @@ async def metrics_text(state: AppState) -> str:
     for m, mq in brokers:
         lines.append(f"ser2net_mqtt_messages_dropped_total{{{_label(m)}}} "
                      f"{mq.get('dropped', 0)}")
+    lines += can_metrics(state)
     return exposition(lines)
+
+
+# The states of a CAN bus's engine (CanHub.state) and of its link (LinkInfo.state):
+# ser2net_can_bus_state and ser2net_can_link_state have one series for each
+CAN_BUS_STATES = ("running", "starting", "adapter-missing", "lent", "error", "stopped")
+CAN_LINK_STATES = ("error-active", "error-warning", "error-passive", "bus-off", "stopped",
+                   "unknown")
+
+
+def can_metrics(state: AppState) -> list[str]:
+    """The CAN buses' series (none while no CAN bus is set up). Their counters start at 0
+    when a bus's engine starts (a restart is a counter reset)."""
+    buses = getattr(getattr(state, "config", None), "can_buses", None)
+    if not buses:
+        return []
+    lines = [f"ser2net_can_buses {len(buses)}"]
+    for snap in state.can.snapshot():
+        name, bid = _metric_label(str(snap.get("name", ""))), _metric_label(str(snap.get("id", "")))
+        lbl = f'bus="{name}",id="{bid}"'
+        now = snap.get("state", "stopped")
+        lines += [f'ser2net_can_bus_state{{{lbl},state="{s}"}} {1 if s == now else 0}'
+                  for s in CAN_BUS_STATES]
+        link = snap.get("link") or {}
+        lines += [f'ser2net_can_link_state{{{lbl},state="{s}"}} '
+                  f'{1 if s == link.get("state", "unknown") else 0}' for s in CAN_LINK_STATES]
+        totals, rates = snap.get("totals") or {}, snap.get("rates") or {}
+        lines += [
+            f"ser2net_can_frames_rx_total{{{lbl}}} {totals.get('rx', 0)}",
+            f"ser2net_can_frames_tx_total{{{lbl}}} {totals.get('tx', 0)}",
+            f"ser2net_can_error_frames_total{{{lbl}}} {totals.get('errors', 0)}",
+            # lost below the engine: the kernel's socket buffer, the adapter's overruns
+            f"ser2net_can_frames_dropped_total{{{lbl}}} {totals.get('dropped', 0)}",
+            f"ser2net_can_bus_load_percent{{{lbl}}} {rates.get('load_percent', 0.0)}",
+            f"ser2net_can_sessions{{{lbl}}} {len(snap.get('sessions') or [])}",
+        ]
+        # the error counters, when the adapter tells them
+        if isinstance(link.get("tec"), int):
+            lines.append(f"ser2net_can_tec{{{lbl}}} {link['tec']}")
+        if isinstance(link.get("rec"), int):
+            lines.append(f"ser2net_can_rec{{{lbl}}} {link['rec']}")
+    return lines
 
 
 # The # HELP and # TYPE of each series /metrics answers (text exposition format 0.0.4).
@@ -247,6 +289,21 @@ METRIC_INFO = {
     "ser2net_mqtt_connected": ("gauge", "1 while the mapping is connected to its MQTT broker"),
     "ser2net_mqtt_messages_dropped_total": ("counter", "MQTT messages not handed to the "
                                                        "broker"),
+    "ser2net_can_buses": ("gauge", "CAN buses configured (only while there are any)"),
+    "ser2net_can_bus_state": ("gauge", "1 for the CAN bus engine's state now (label state), "
+                                       "0 for the others"),
+    "ser2net_can_link_state": ("gauge", "1 for the CAN link's state now (label state: "
+                                        "error-active ... bus-off), 0 for the others"),
+    "ser2net_can_frames_rx_total": ("counter", "Frames received on the CAN bus"),
+    "ser2net_can_frames_tx_total": ("counter", "Frames sent through the bus's adapter (its "
+                                               "echoes)"),
+    "ser2net_can_error_frames_total": ("counter", "Error frames on the CAN bus"),
+    "ser2net_can_frames_dropped_total": ("counter", "CAN frames lost below the engine "
+                                                    "(socket buffer, adapter overrun)"),
+    "ser2net_can_bus_load_percent": ("gauge", "The CAN bus's load over the last second (%)"),
+    "ser2net_can_tec": ("gauge", "The adapter's transmit error counter"),
+    "ser2net_can_rec": ("gauge", "The adapter's receive error counter"),
+    "ser2net_can_sessions": ("gauge", "Clients of the CAN bus (pages, streams, services)"),
 }
 
 # The states a mapping's runner has (RunnerStatus.state): ser2net_mapping_state has one
