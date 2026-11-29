@@ -217,7 +217,7 @@
       'socketcand': _('python-can (interface="socketcand", host, port, channel = the bus’s name), SavvyCAN and Kayak connect to it.'),
       'slcan': _('python-can (interface="slcan", channel="socket://HOST:PORT") and other programs that speak the Lawicel protocol over TCP.'),
       'cannelloni': _('cannelloni on a Linux PC bridges the bus to a SocketCAN interface there (vcan0), over UDP with the PC’s IP:port below, or over TCP.'),
-      'pcap': _('Wireshark reads the frames live: wireshark -k -i TCP@HOST:PORT. Read only.'),
+      'pcap': _('Wireshark reads the frames live: nc HOST PORT | wireshark -k -i -. Read only. Port 0: no listener; the same stream comes with an access token from /api/v1/can/buses/ID/pcap.'),
     } %}
     {% for name in service_names %}
     {% set s = bus.services[name] %}

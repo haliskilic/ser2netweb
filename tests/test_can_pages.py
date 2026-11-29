@@ -12,7 +12,7 @@ bus, "quiet" listens on it, "off" is switched off).
     stream's address under the page's base path, the
     "connect from your PC" lines with the bus's name (vcan0 made with the CAN FD MTU;
     Wireshark live on Windows through cmd with its full path, and on Linux; the pcapng
-    service's line for both), a link to the access tokens;
+    service's lines for both, through Wireshark's stdin), a link to the access tokens;
   * the polled fragments (the table, the header, the clients) answer 204 while the
     browser has them; the header shows a lock with its holder and note;
   * /can/new and /can/{id}/edit: admins only; a new bus has the listen-only / take-part
@@ -114,8 +114,9 @@ def _pages(srv: Server, pcap_port: int) -> None:
                  "cmd /c 'ser2netweb-can pcap lab | \"C:\\Program Files\\Wireshark\\"
                  "Wireshark.exe\" -k -i -'",
                  "ser2netweb-can pcap lab | wireshark -k -i -",
-                 f'& "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i TCP@127.0.0.1:{pcap_port}',
-                 f"wireshark -k -i TCP@127.0.0.1:{pcap_port}"):
+                 f"cmd /c 'ncat 127.0.0.1 {pcap_port} | \"C:\\Program Files\\Wireshark\\"
+                 "Wireshark.exe\" -k -i -'",
+                 f"nc 127.0.0.1 {pcap_port} | wireshark -k -i -"):
         assert f">{line}</code>" in shown, line
     assert "Bench 2 &lt;b&gt;not bold&lt;/b&gt;" in page, "notes are text"
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page

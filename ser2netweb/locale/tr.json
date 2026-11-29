@@ -2305,7 +2305,6 @@
   "Windows (PowerShell): the server and your token": "Windows (PowerShell): sunucu ve token’ın",
   "Windows (usbip-win2)": "Windows (usbip-win2)",
   "Windows: the bus as Kvaser virtual channel 1 (CanKing, CANlib tools)": "Windows: hat Kvaser sanal kanalı 1 olarak (CanKing, CANlib araçları)",
-  "Wireshark reads the frames live: wireshark -k -i TCP@HOST:PORT. Read only.": "Wireshark çerçeveleri canlı okur: wireshark -k -i TCP@HOST:PORT. Salt okunur.",
   "You held no lock.": "Sende kilit yoktu.",
   "You hold the lock until {0}.": "Kilit {0} saatine kadar sende.",
   "a UDP beacon on port 42000 that SavvyCAN and Kayak list": "SavvyCAN ve Kayak’ın listelediği, 42000 numaralı UDP portunda bir işaret",
@@ -2820,7 +2819,8 @@
   "Linux, once per boot: make vcan0 (mtu 72, so CAN FD frames fit too)": "Linux, her açılışta bir kez: vcan0’ı oluştur (mtu 72: CAN FD çerçeveleri de sığsın)",
   "Wireshark, live, on Windows (in PowerShell; cmd carries the pipe, as PowerShell 5.1 garbles binary pipes)": "Wireshark, canlı, Windows’ta (PowerShell’de; PowerShell 5.1 ikili veriyi bozduğu için boruyu cmd taşır)",
   "Wireshark, live, on Linux": "Wireshark, canlı, Linux’ta",
-  "Wireshark straight from the pcapng service, on Windows (PowerShell)": "Doğrudan pcapng servisinden Wireshark, Windows’ta (PowerShell)",
   "Wireshark straight from the pcapng service, on Linux": "Doğrudan pcapng servisinden Wireshark, Linux’ta",
+  "Wireshark straight from the pcapng service, on Windows (in PowerShell; ncat comes with Nmap)": "Doğrudan pcapng servisinden Wireshark, Windows’ta (PowerShell’de; ncat, Nmap ile gelir)",
+  "Wireshark reads the frames live: nc HOST PORT | wireshark -k -i -. Read only. Port 0: no listener; the same stream comes with an access token from /api/v1/can/buses/ID/pcap.": "Wireshark çerçeveleri canlı okur: nc HOST PORT | wireshark -k -i -. Salt okunur. Port 0: dinleyici yok; aynı akış bir erişim token’ıyla /api/v1/can/buses/ID/pcap adresinden alınır.",
   "Too many pcapng streams of this CAN bus are open.": "Bu CAN hattının açık pcapng akışı çok fazla."
 }

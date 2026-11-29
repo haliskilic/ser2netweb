@@ -73,8 +73,8 @@
     {% elif name == 'cannelloni' %}
     {{ snippet("sn-cannelloni", _("cannelloni on a Linux PC (to its vcan0)"), 'cannelloni -I vcan0 -R ' ~ host ~ ' -r ' ~ s.port ~ ((' -l ' ~ s.peer.rpartition(':')[2]) if s.peer else '')) }}
     {% elif name == 'pcap' and s.port %}
-    {{ snippet("sn-pcap-win", _("Wireshark straight from the pcapng service, on Windows (PowerShell)"), '& "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i TCP@' ~ host ~ ':' ~ s.port) }}
-    {{ snippet("sn-pcap", _("Wireshark straight from the pcapng service, on Linux"), 'wireshark -k -i TCP@' ~ host ~ ':' ~ s.port) }}
+    {{ snippet("sn-pcap-win", _("Wireshark straight from the pcapng service, on Windows (in PowerShell; ncat comes with Nmap)"), 'cmd /c \'ncat ' ~ host ~ ' ' ~ s.port ~ ' | "C:\\Program Files\\Wireshark\\Wireshark.exe" -k -i -\'') }}
+    {{ snippet("sn-pcap", _("Wireshark straight from the pcapng service, on Linux"), 'nc ' ~ host ~ ' ' ~ s.port ~ ' | wireshark -k -i -') }}
     {% endif %}
     {% endfor %}
     <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>
