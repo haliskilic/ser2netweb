@@ -385,7 +385,7 @@ def _all(srv: Server) -> None:
     st, out = operator.post(f"/buses/{LAB}/flush")
     assert st == 200 and out["ok"] is True and "flushed" in out, out
     st, out = operator.post(f"/buses/{LAB}/busrestart")   # (it reaches the adapter)
-    assert st == 409 and out["reason"] == "failed" and "bus-off" in out["detail"], out
+    assert st == 409 and out["reason"] == "not-bus-off" and "bus-off" in out["detail"], out
     assert viewer.post(f"/buses/{LAB}/busrestart")[0] == 403
     st, out = operator.post(f"/buses/{LAB}/identify")   # (a simulated adapter has no LED)
     assert st == 409 and out["reason"] == "not-supported" and "no LED" in out["detail"], out

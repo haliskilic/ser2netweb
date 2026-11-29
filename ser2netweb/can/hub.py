@@ -635,6 +635,10 @@ class CanHub:
         backend = self._backend
         if backend is None:
             raise HubError("stopped", "The adapter is not open.")
+        state = self._link.state
+        if state in ("error-active", "error-warning", "error-passive"):
+            raise HubError("not-bus-off", f"{self._link.name or 'The adapter'} is not in "
+                           f"bus-off ({state}): there is nothing to restart.")
         try:
             backend.restart()
         except NotPermitted as e:

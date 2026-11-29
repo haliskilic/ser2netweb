@@ -281,7 +281,7 @@ def _all(srv: Server) -> None:
     assert r["ok"] is False and r["error"] == "bad-request", r
     assert op.control("flush")["ok"]
     r = op.control("busrestart")
-    assert r["ok"] is False and r["error"] == "failed", r   # (not in bus-off)
+    assert r["ok"] is False and r["error"] == "not-bus-off", r
     r = op.control("status")
     assert r["ok"] and r["bus"]["id"] == LAB, r
     v = Stream(srv, cookie=viewer_cookie)

@@ -244,6 +244,7 @@ def _hub_text(code: str, detail: str) -> str:
         "not-permitted": _("The adapter’s settings can’t be changed from here: {0}"),
         "not-supported": _("The adapter can’t do that: {0}"),
         "failed": _("The adapter failed: {0}"),
+        "not-bus-off": _("The adapter is not in bus-off: there is nothing to restart."),
     }
     text = texts.get(code)
     return text.format(detail) if text is not None else detail
