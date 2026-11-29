@@ -22,7 +22,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Collection, Optional, Protocol
 
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
@@ -551,13 +551,17 @@ class CanHub:
             start = len(ring) - count
             return list(islice(ring, start, start + limit))
 
-    def ids(self) -> list[dict[str, Any]]:
-        """The per-identifier table, by identifier. Times: last_ts in ns since the epoch
-        (as text, like the JSON frames), periods in ms; `timeout` when nothing came for
-        more than 3 times the average period."""
+    def ids(self, only: Optional[Collection[int]] = None) -> list[dict[str, Any]]:
+        """The per-identifier table, by identifier (`only`: just these identifiers, with
+        their flags, as far as they were seen). Times: last_ts in ns since the epoch (as
+        text, like the JSON frames), periods in ms; `timeout` when nothing came for more
+        than 3 times the average period."""
         now = time.time_ns()
         with self._deliver_lock:
-            items = sorted(self._ids.items())
+            if only is None:
+                items = sorted(self._ids.items())
+            else:
+                items = sorted((i, self._ids[i]) for i in set(only) if i in self._ids)
             out = []
             for can_id, st in items:
                 n = len(st.intervals)
@@ -632,19 +636,27 @@ class CanHub:
         self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
 
     def periodic_add(self, s: Session, request: TxRequest, period_ns: int,
-                     count: int = 0) -> str:
+                     count: int = 0, *, source: Optional[Callable[[], Optional[bytes]]] = None,
+                     note: str = "", audit: bool = True) -> str:
         """Sends `request` every period_ns (count times, 0: until removed) from the
         scheduler thread, at absolute deadlines. The job belongs to the session and ends
-        with it. Raises HubError with a refusal code."""
+        with it. Raises HubError with a refusal code.
+
+        `source`: makes the data of every beat instead (counters, checksums, values edited
+        live): called in the scheduler's thread with its lock held, so it must return at
+        once and never call into the hub; None skips that beat, data that is no frame of
+        the request's identifier and flags too. `audit` False: the caller writes one record
+        for its jobs (the rest-bus simulation)."""
         if not PERIOD_MIN_NS <= period_ns <= PERIOD_MAX_NS:
             raise HubError("bad-request", "The period must be between 0.1 ms and one hour.")
         code = (self.tx_refusal(s, request.can_id, request.flags, False)
                 or frame_problem(request.can_id, request.flags, request.length, request.data))
         if code:
             raise HubError(code, f"This frame can't be sent periodically: {code}.")
-        job_id = self.sched.add_job(s, request, period_ns, count)
-        self._audit_record(s.user, "can_periodic_add",
-                           f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
+        job_id = self.sched.add_job(s, request, period_ns, count, note=note, source=source)
+        if audit:
+            self._audit_record(s.user, "can_periodic_add",
+                               f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
         return job_id
 
     def periodic_remove(self, s: Session, job_id: str) -> bool:
@@ -1311,6 +1323,12 @@ class CanHub:
         if s.sink_errors == 1:   # once: the next ones only count
             self.log.exception("CAN bus %s: session %d (%s) failed to take %s",
                                self.bus.label(), s.id, s.kind, what)
+
+    def record_audit(self, user: str, action: str, detail: str, peer: str = "") -> None:
+        """An audit record through the manager's callback, for the parts that act on the
+        bus for a user (the rest-bus simulation, MQTT commands); the detail does not name
+        the bus."""
+        self._audit_record(user, action, detail, peer)
 
     def _audit_record(self, user: str, action: str, detail: str, peer: str) -> None:
         if self._audit is None:
