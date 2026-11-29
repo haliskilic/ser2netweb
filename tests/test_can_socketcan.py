@@ -443,6 +443,9 @@ def test_own_down_and_up():
     """The ENETDOWN of our own down and up (apply, flush_tx: kvaser_usb on Linux takes the
     interface down for either) is taken once and is no lost interface; any other is."""
     import errno as _errno
+    if sys.platform == "win32":
+        print("SKIP our own down and up: SocketCAN is Linux only")
+        return
 
     class Sock:
         def __init__(self):

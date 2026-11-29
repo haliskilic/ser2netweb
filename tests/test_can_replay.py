@@ -105,7 +105,10 @@ def test_timing_speed_loops():
         got = env.got()
         assert len(got) == 20, len(got)
         gaps = [(b.ts - a.ts) / MS for a, b in zip(got, got[1:])]
-        assert all(25 <= g <= 75 for g in gaps), gaps
+        # (on Windows before Python 3.13 the simulated frames' clock moves in ~15.6 ms
+        # steps: a gap is measured up to a step short or long; the total below holds)
+        low, high = (25, 75) if os.name != "nt" else (10, 95)
+        assert all(low <= g <= high for g in gaps), gaps
         total = (got[-1].ts - got[0].ts) / MS
         assert abs(total - 950) <= 50, total          # no drift over the run
         st = json.loads(json.dumps(job.status()))
