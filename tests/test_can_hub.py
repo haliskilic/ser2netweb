@@ -292,6 +292,8 @@ def test_statistics_and_ids():
     assert row["timeout"], "nothing for > 3x the period"
     assert ids["18FF0000x"]["count"] == n // 5
     assert snap["totals"]["rx"] == n + n // 5 and snap["totals"]["tx"] == 0
+    assert snap["totals"]["rx_bytes"] == 8 * n + n // 5 and snap["totals"]["tx_bytes"] == 0
+    assert hub.fd_on() is False
     # while it ran, about 50 frames/s of 135 bits at 125 kbit/s: ~5 % load
     peer.send(0x10, bytes(8))
     assert _wait(lambda: hub.snapshot()["rates"]["rx_fps"] >= 0, 2)

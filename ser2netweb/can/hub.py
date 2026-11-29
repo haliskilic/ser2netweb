@@ -306,6 +306,8 @@ class _Stats:
     def __init__(self) -> None:
         self.rx = 0
         self.tx = 0
+        self.rx_bytes = 0   # payload bytes of those frames (socketcand's statistics)
+        self.tx_bytes = 0
         self.errors = 0
         self.dropped = 0
         self.error_classes: dict[str, int] = {}
@@ -647,6 +649,17 @@ class CanHub:
                            f"{fmt_id(request.can_id)} every {period_ns / 1e6:g} ms", s.peer)
         return job_id
 
+    def periodic_update(self, s: Session, job_id: str, request: TxRequest) -> bool:
+        """Gives a periodic job of the session other data (its timer goes on as it was);
+        False when the session has no such job. Raises HubError with a refusal code."""
+        if self.sched.job_session(job_id) is not s:
+            return False
+        code = (self.tx_refusal(s, request.can_id, request.flags, False)
+                or frame_problem(request.can_id, request.flags, request.length, request.data))
+        if code:
+            raise HubError(code, f"This frame can't be sent periodically: {code}.")
+        return self.sched.update_job(job_id, request)
+
     def periodic_remove(self, s: Session, job_id: str) -> bool:
         """Ends a periodic job of the session (an admin's session: any job)."""
         owner = self.sched.job_session(job_id)
@@ -794,7 +807,8 @@ class CanHub:
                           "err_fps": round(st.err_fps, 1),
                           "load_percent": round(st.load_percent, 2)},
                 "totals": {"rx": st.rx, "tx": st.tx, "errors": st.errors,
-                           "dropped": st.dropped, "error_classes": dict(st.error_classes),
+                           "dropped": st.dropped, "rx_bytes": st.rx_bytes,
+                           "tx_bytes": st.tx_bytes, "error_classes": dict(st.error_classes),
                            "ids_overflow": st.ids_overflow},
                 "tx": {"enabled": bool(self.bus.tx.enabled), **sched},
                 "sessions": sessions, "locks": locks,
@@ -809,6 +823,11 @@ class CanHub:
 
     def load_percent(self) -> float:
         return self._stats.load_percent
+
+    def fd_on(self) -> bool:
+        """Whether the bus carries CAN FD frames (what the adapter runs, else what is
+        wanted)."""
+        return self._fd_on()
 
     # ------------------------------------------------------------------ the scheduler's host
     def tx_refusal(self, s: Session, can_id: int, flags: int,
@@ -1021,8 +1040,10 @@ class CanHub:
                 stats.bits_data += data_bits
                 if flags & F_TX:
                     stats.tx += 1
+                    stats.tx_bytes += raw.length
                 else:
                     stats.rx += 1
+                    stats.rx_bytes += raw.length
                 st = ids.get(can_id)
                 if st is None:
                     if len(ids) >= IDS_MAX:

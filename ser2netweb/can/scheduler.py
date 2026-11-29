@@ -399,6 +399,15 @@ class TxScheduler:
             self._cv.notify_all()
         return job_id
 
+    def update_job(self, job_id: str, req: TxRequest) -> bool:
+        """Another frame for a job from its next beat on (its timer is kept)."""
+        with self._cv:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return False
+            job.req = req
+            return True
+
     def remove_job(self, job_id: str) -> Optional[Session]:
         """Removes a job; its session, None when there was none."""
         with self._cv:
