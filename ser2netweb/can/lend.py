@@ -8,7 +8,7 @@ How a lending goes:
      /api/v1/can/buses/{id}/lend), for some minutes (at most lend.max_minutes), for the
      address of their PC (the request's, or one the request names). The answer has the
      command lines that attach it (Linux `usbip attach`, Windows usbip-win2) with a bus id
-     of its own: the device's bus id and a random part ("1-2.k3f9a2x7q1m4"). The bus's hub
+     of its own: the device's bus id and a random part ("1-2.k3f9a2x7q8m4"). The bus's hub
      stops: the bus shows "lent" ("lent to <user> from <ip> until HH:MM").
   2. The client connects to the USB/IP listener (usbip.py): only the lease's address gets
      the device in a device list, and an import must name the lease's bus id, come from
