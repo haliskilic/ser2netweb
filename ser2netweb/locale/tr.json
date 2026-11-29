@@ -1808,5 +1808,6 @@
   "You have {0} tokens already, the most there can be: revoke one first.": "Zaten {0} token'ın var, olabilecek en fazla sayı bu: önce birini iptal et.",
   "Your own tokens for the REST API at <span class=\"mono\">/api/v1</span> and the CAN stream (scripts, the ser2netweb-can client, python-can). A token acts as you, with your role as it is now — at most the role you give it — and the audit log names you. Send it as <span class=\"mono\">Authorization: Bearer &lt;token&gt;</span>. Signing out does not revoke a token: revoke it here. Deleting your account deletes its tokens.": "<span class=\"mono\">/api/v1</span> adresindeki REST API ve CAN akışı için kendi token'ların (betikler, ser2netweb-can istemcisi, python-can). Bir token senin adına, şu anki rolünle çalışır — en fazla ona verdiğin rolle — ve denetim kaydı seni gösterir. <span class=\"mono\">Authorization: Bearer &lt;token&gt;</span> olarak gönder. Oturumu kapatmak bir token'ı iptal etmez: iptali buradan yap. Hesabını silmek token'larını da siler.",
   "acts as %(role)s": "%(role)s olarak çalışır",
-  "at most yours": "en fazla seninki"
+  "at most yours": "en fazla seninki",
+  "CAN: %(running)s/%(total)s running": "CAN: %(running)s/%(total)s çalışıyor"
 }

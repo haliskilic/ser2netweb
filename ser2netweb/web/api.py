@@ -569,7 +569,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         return JSONResponse({"ports": await state.ports.current()})
 
     async def health(request: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "mappings": len(state.config.mappings)})
+        out: dict[str, Any] = {"status": "ok", "mappings": len(state.config.mappings)}
+        if state.config.can_buses:  # (only with some: the answer of 3.1 otherwise)
+            out["can_buses"] = len(state.config.can_buses)
+        return JSONResponse(out)
 
     async def info(request: Request) -> JSONResponse:
         return JSONResponse({"version": __version__, "api": API_VERSION,
