@@ -257,6 +257,29 @@
 
 ## Planned
 
+### 3.2.0 — CAN buses (planned; epic [#141](https://github.com/haliskilic/ser2netweb/issues/141), issues [#142](https://github.com/haliskilic/ser2netweb/issues/142)–[#153](https://github.com/haliskilic/ser2netweb/issues/153))
+- **CAN buses** as a second kind of object next to the mappings (#142): USB-CAN adapters on
+  Linux (SocketCAN, standard library only; Kvaser Leaf v3 from Linux 6.9) and through
+  python-can (Kvaser CANlib on Windows, #150); classic CAN and CAN FD, error frames, error
+  state and counters, bus load; a transmit scheduler with per-client queues, a small
+  in-flight window, maximum frame age and stuck detection; a simulated bus for tests and
+  demos. Off by default.
+- **REST API, live stream and pages** (#143): `/api/v1/can`, a WebSocket stream protocol,
+  the CAN pages (trace, identifiers, transmit, settings, clients); personal access tokens,
+  transmit and settings locks, audit records (#145).
+- **Network services** (#144): socketcand, SLCAN over TCP, cannelloni, a live pcapng stream.
+- **Recording and a timeline** (#146).
+- **Decoding** (#147): DBC (and ARXML, KCD, SYM with cantools) signals, rest-bus simulation,
+  alerts, MQTT and Sparkplug B; **diagnosis and driver test tools** (#148): the diagnosis
+  assistant, the health report, the bit-timing calculator and bit-rate scan, canfdtest-like
+  and other test jobs.
+- **The client package** `ser2netweb-can` (MIT; #149): a command, a python-can interface,
+  vcan and Kvaser virtual channel bridges.
+- **Packaging** (#151): the optional root helper `ser2netweb-helper.service`, `AF_CAN` in the
+  units, the snap's `can-bus`, python-can and cantools in the binaries and the image;
+  **exclusive mode** (#152): lending the USB adapter to one PC over USB/IP (experimental);
+  **documentation** (#153): [`docs/CAN.md`](docs/CAN.md).
+
 ### Later
 - Cluster: once fleets have moved to signed peer requests, make legacy (raw-key)
   authentication off by default and later drop it; optional TLS certificate pinning for
