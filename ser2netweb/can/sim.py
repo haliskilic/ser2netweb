@@ -148,7 +148,9 @@ class _Node:
         self.tx_frames = 0
         self.rx_frames = 0
         self.tx_dropped = 0          # dropped without an echo: listen-only, CAN FD off, flushed
-        self.hw_epoch = time.monotonic_ns()  # the adapter's own clock counts from here
+        # the adapter's own clock counts from here; perf_counter: the monotonic clock of
+        # Python 3.12 and older on Windows ticks in 15.6 ms steps, an adapter's in µs
+        self.hw_epoch = time.perf_counter_ns()
 
     def can_send(self) -> bool:
         return (self.online and self.state != "bus-off" and bool(self.queue)
@@ -158,8 +160,9 @@ class _Node:
         return self.online and self.state != "bus-off"
 
     def raw(self, can_id: int, flags: int, length: int, data: bytes, own: bool) -> RawRx:
-        return RawRx(time.time_ns(), time.monotonic_ns() - self.hw_epoch, can_id, flags,
-                     length, data, own, 0)
+        # (never 0: that means "no hardware time stamp")
+        return RawRx(time.time_ns(), max(1, time.perf_counter_ns() - self.hw_epoch), can_id,
+                     flags, length, data, own, 0)
 
     def error(self, classes: int, **kw: int) -> RawRx:
         can_id, data = error_frame(classes, tec=self.tec, rec=self.rec, **kw)
