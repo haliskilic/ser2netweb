@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, clock, i18n, licences
-from ..config import ROLE_RANK, node_name
+from ..config import node_name
 from ..engine import netguard
 from ..explain import explain
 from ..textfold import search_key
@@ -319,36 +319,14 @@ class GuardMiddleware(BaseHTTPMiddleware):
         the API token it presented, also an expired one, or None)."""
         if path in ("/api/v1/health", "/api/v1/openapi.json"):
             return None, None
-        if not cfg.password_set:
-            return JSONResponse({"error": "setup_incomplete"}, status_code=503), None
-        if not cfg.api_token_hash and not cfg.api_tokens:
-            return JSONResponse({"error": "api_token_not_configured"}, status_code=401), None
-        given = auth.bearer_token(request)
-        token = auth.find_api_token(cfg, given)
-        if token is None or token.expired():
-            ip = client_ip(request)
-            why = ("expired token" if token is not None else
-                   "wrong token" if given else "no token")
-            state.api_auth_failures.note(ip, token.audit_label if token is not None else "",
-                                         "api_auth_failed",
-                                         f"{request.method} {path[:200]}: {why}", key=(ip,))
-        if token is None:
-            return JSONResponse({"error": "unauthorized"}, status_code=401,
-                                headers={"WWW-Authenticate": "Bearer"}), None
-        if token.expired():
-            return JSONResponse({"error": "unauthorized", "detail": "API token expired"},
-                                status_code=401,
-                                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
+        refusal, token = auth.check_api_token(
+            request, cfg, state, f"{request.method} {path}",
+            write=request.method in ("POST", "PUT", "DELETE", "PATCH"))
+        if refusal is not None:
+            return JSONResponse(refusal.body, status_code=refusal.status,
+                                headers=refusal.headers or None), token
+        # the token it acts with (a personal one: with its account's role now)
         request.state.api_token = token
-        used = getattr(state, "api_token_used", None)
-        if used is not None:  # in memory only (AppState.api_token_used)
-            used[token.id] = time.time()
-        # a 'viewer' token is read-only: block state-changing methods
-        if request.method in ("POST", "PUT", "DELETE", "PATCH") and \
-                ROLE_RANK.get(token.role, 0) < ROLE_RANK["operator"]:
-            return JSONResponse(
-                {"error": "forbidden", "detail": "API token role 'viewer' is read-only"},
-                status_code=403), token
         return None, token
 
     @staticmethod

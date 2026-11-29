@@ -99,6 +99,9 @@ ROUTES = {
     ("POST", "/settings/api-token/revoke"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens/revoke"): (ADMIN, FORM),
+    # an account's own access tokens (an admin also revokes the others')
+    ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
+    ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
     ("POST", "/settings/users"): (ADMIN, FORM),
     ("POST", "/settings/users/password"): (ADMIN, FORM),
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field
@@ -207,6 +210,8 @@ ACCOUNT_REFUSALS = {
     "/settings/totp": "Sign in to set up two-factor sign-in.",
     "/settings/totp/enable": "Sign in to set up two-factor sign-in.",
     "/settings/totp/disable": "Sign in to set up two-factor sign-in.",
+    "/settings/access-tokens": "Sign in to manage your access tokens.",
+    "/settings/access-tokens/revoke": "Sign in to manage your access tokens.",
 }
 
 # the session gate's public paths, pinned: widening them opens routes without a session

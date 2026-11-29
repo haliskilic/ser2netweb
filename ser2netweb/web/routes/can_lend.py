@@ -7,9 +7,9 @@ USB/IP (ser2netweb/can/lend.py). Under /api/v1, bearer token as the rest of the 
                                         -> the lease and the command lines that attach it
   DELETE /api/v1/can/buses/{bid}/lend   give it back (its holder, or an admin token)
 
-The holder is the token (its audit label); the lease is for the address the request
-came from, unless the body names another. The routes and their OpenAPI part are built
-here and included by ser2netweb/web/api.py.
+The holder is the token (its audit label; a personal access token: its account); the
+lease is for the address the request came from, unless the body names another. The
+routes and their OpenAPI part are built here and included by ser2netweb/web/api.py.
 """
 from __future__ import annotations
 
@@ -33,6 +33,18 @@ _STATUS = {"not_found": 404, "conflict": 409, "forbidden": 403, "invalid_paramet
 
 
 def _caller(request: Request) -> str:
+    """Who holds a lease: the token's audit label, a personal access token's account
+    (as the CAN locks: routes/can.Caller.user)."""
+    from ...config import PersonalToken
+
+    token = getattr(request.state, "api_token", None)
+    if isinstance(token, PersonalToken):
+        return token.user
+    return token.audit_label if token is not None else "api-token"
+
+
+def _label(request: Request) -> str:
+    """Who calls, for the audit log (a personal token: its account and its name)."""
     token = getattr(request.state, "api_token", None)
     return token.audit_label if token is not None else "api-token"
 
@@ -97,7 +109,7 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(e)
         if new:
             state.audit(ip, "api_can_lend_take", f"{bus.label()}: {lease.text()}",
-                        user=_caller(request))
+                        user=_label(request))
         port = bus.lend.port
         return JSONResponse({"lease": lease.view(secret=True), "created": new,
                              "commands": commands(lease, _host(request, bus.lend.bind_ip),
@@ -115,7 +127,7 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(e)
         if lease is not None:
             state.audit(client_ip(request), "api_can_lend_return",
-                        f"{bus.label()}: {lease.text()}", user=_caller(request))
+                        f"{bus.label()}: {lease.text()}", user=_label(request))
         return JSONResponse({"changed": lease is not None,
                              "ended": lease.view() if lease is not None else None})
 

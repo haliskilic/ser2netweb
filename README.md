@@ -1290,6 +1290,12 @@ gerekir).
 Tarayıcı arayüzünün yanında, otomasyon için JSON bir API (`/api/v1`). Kimlik doğrulama
 `Authorization: Bearer <token>` ile yapılır; token'ı **Ayarlar → REST API token'ı** bölümünden
 üretin (yalnızca bir kez gösterilir). Tam tanım: `GET /api/v1/openapi.json`.
+**Kendi token'larınız:** **Ayarlar → Erişim token'ları** bölümünde giriş yapmış her hesap
+kendine token üretir (bir betik, `ser2netweb-can` istemcisi için): böyle bir token sizin
+adınıza, şu anki rolünüzle ve en fazla ona verdiğiniz rolle çalışır; denetim kaydı sizi ve
+token'ı gösterir (`alice (token:laptop)`). İptali oradan yapılır; hesabı silmek token'larını
+da siler, bu token'ları tanımayan bir sürüm (3.1 ve öncesi) onları atar. Bir admin
+herkesinkini görür ve iptal edebilir.
 
 ```bash
 TOKEN="s2n_..."   # Ayarlar'dan üretilen token

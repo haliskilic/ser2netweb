@@ -1257,12 +1257,13 @@ class AppState:
             gone = self.signins.expired(self.config.users, days)
             if not gone:
                 return []
-            before = self.config.users
+            before, tokens = self.config.users, self.config.personal_tokens
             self.config.users = [u for u in before if not any(u is g for g in gone)]
+            self.config.prune_personal_tokens()  # (their access tokens go with them)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await asyncio.to_thread(self.store.save, self.config, validate=False)
             except OSError as e:
-                self.config.users = before
+                self.config.users, self.config.personal_tokens = before, tokens
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
         for u in gone:
@@ -1434,6 +1435,9 @@ class AppState:
             edit = ConfigEdit()
             try:
                 yield edit
+                # an account deleted (or given another sign-in method): its access tokens go
+                # with it, in the same save
+                self.config.prune_personal_tokens()
             except BaseException:
                 _restore(snapshot)
                 raise

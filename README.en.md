@@ -1248,6 +1248,11 @@ UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate with
 `Authorization: Bearer <token>`; generate the token under **Settings → REST API token**
 (shown only once). Full description: `GET /api/v1/openapi.json`.
+**Your own tokens:** under **Settings → Access tokens** every signed-in account makes tokens
+for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
+as it is now and at most the role you give it, and the audit log names you and the token
+(`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings

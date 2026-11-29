@@ -1794,5 +1794,19 @@
   "The simulated bus has no USB adapter to lend.": "Benzetilmiş hattın ödünç verilecek bir USB adaptörü yok.",
   "Without a lease, name the client addresses that may attach the adapter (lend.allowed_client_ips).": "Ödünç kaydı olmadan bağlanmaya izin verilecekse adaptörü bağlayabilecek istemci adreslerini yazın (lend.allowed_client_ips).",
   "lend.max_minutes must be between 1 and {0}.": "lend.max_minutes 1 ile {0} arasında olmalı.",
-  "lend.reattach_seconds must be between 0 and {0}.": "lend.reattach_seconds 0 ile {0} arasında olmalı."
+  "lend.reattach_seconds must be between 0 and {0}.": "lend.reattach_seconds 0 ile {0} arasında olmalı.",
+  "A token can have your role or a lower one.": "Bir token senin rolünü ya da daha düşük bir rolü alabilir.",
+  "Access token '{0}' revoked.": "Erişim token'ı '{0}' iptal edildi.",
+  "Access tokens": "Erişim token'ları",
+  "New access token '{0}' (role: at most {1}). Copy it now — it is not shown again.": "Yeni erişim token'ı '{0}' (rol: en fazla {1}). Şimdi kopyala — bir daha gösterilmez.",
+  "Other accounts’ tokens": "Diğer hesapların token'ları",
+  "Revoke the token “%(name)s”? Everything that uses it gets 401.": "“%(name)s” token'ı iptal edilsin mi? Onu kullanan her şey 401 alır.",
+  "Sign in to manage your access tokens.": "Erişim token'larını yönetmek için giriş yap.",
+  "The accounts’ access tokens as they were then": "Hesapların erişim token'ları o zamanki hâline döner",
+  "There are {0} access tokens already, the most there can be.": "Zaten {0} erişim token'ı var, olabilecek en fazla sayı bu.",
+  "You have a token named '{0}' already.": "'{0}' adında bir token'ın zaten var.",
+  "You have {0} tokens already, the most there can be: revoke one first.": "Zaten {0} token'ın var, olabilecek en fazla sayı bu: önce birini iptal et.",
+  "Your own tokens for the REST API at <span class=\"mono\">/api/v1</span> and the CAN stream (scripts, the ser2netweb-can client, python-can). A token acts as you, with your role as it is now — at most the role you give it — and the audit log names you. Send it as <span class=\"mono\">Authorization: Bearer &lt;token&gt;</span>. Signing out does not revoke a token: revoke it here. Deleting your account deletes its tokens.": "<span class=\"mono\">/api/v1</span> adresindeki REST API ve CAN akışı için kendi token'ların (betikler, ser2netweb-can istemcisi, python-can). Bir token senin adına, şu anki rolünle çalışır — en fazla ona verdiğin rolle — ve denetim kaydı seni gösterir. <span class=\"mono\">Authorization: Bearer &lt;token&gt;</span> olarak gönder. Oturumu kapatmak bir token'ı iptal etmez: iptali buradan yap. Hesabını silmek token'larını da siler.",
+  "acts as %(role)s": "%(role)s olarak çalışır",
+  "at most yours": "en fazla seninki"
 }
