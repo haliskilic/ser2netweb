@@ -18,7 +18,8 @@ drivers/base/bus.c), through a helper serving on a Unix socket and the real clie
     del, rebind -> the device's own driver and its CAN interface are back; it happens when
     ser2netweb asks (a wrong lease refused), when the time is over, when the client went
     away (usbip_status back to 1), on a stub error (3), on unplugging (no rebind; plugged in
-    again it goes to its own driver and can be lent again); usb.renew moves the end;
+    again it goes to its own driver and can be lent again); usb.renew moves the end; what
+    usb.release gives back while the watcher looks is not given back (or ended) once more;
   * at the start: an allow-listed device left bound to usbip-host is given back, one of
     another kind is left alone; rebind is never written for a device usbip-host did not
     take since it was plugged in (the stand-in kernel fails the test then).
@@ -660,10 +661,40 @@ def test_watcher():
         k.write(k.p("bus/usb/drivers/usbip-host/bind"), "1-2")
         assert wait_for(lambda: len(lent.ended) == 6), k.driver("1-2")
         assert back_to_its_driver(k) and ended()[-1] == "bound to usbip-host with no lending"
+        # ser2netweb gives it back while the watcher looks: its first step (-1) makes the
+        # status read "client gone", but once the watcher may act the export is gone: it
+        # is given back once, and ended once
+        conn = lend(lease="L6")
+        lock, waiting, done = r.helper.lock, threading.Event(), threading.Event()
+
+        class Watched:
+            """The helper's lock, telling when the watcher waits for it and lets go."""
+
+            def __enter__(self) -> None:
+                waiting.set()
+                lock.acquire()
+
+            def __exit__(self, *exc) -> None:
+                lock.release()
+                done.set()
+
+        try:
+            with lock:
+                r.helper.lock = Watched()
+                k.write(k.p("bus/usb/devices/1-2/usbip_sockfd"), "-1")
+                assert waiting.wait(5), "the watcher acts on the status it read"
+                lent.give_back("1-2", lent.exports.pop("1-2").driver)   # (as usb.release)
+            assert done.wait(5)
+        finally:
+            r.helper.lock = lock
+        assert k.writes == [("bus/usb/devices/1-2/usbip_sockfd", "-1"), *GIVE_BACK], k.writes
+        assert back_to_its_driver(k) and len(lent.ended) == 6, list(lent.ended)[6:]
+        conn.close()
         lent.stop()
     print("watcher: gives back when the client goes away (1), on a stub error (3), at the "
           "end of the time (-1 first), on unplugging (no rebind; plugged in again it is its "
-          "driver's and can be lent again), and an allow-listed device bound by hand  OK")
+          "driver's and can be lent again), and an allow-listed device bound by hand; not "
+          "once more what ser2netweb gave back while it looked  OK")
 
 
 def test_recovery():
