@@ -1788,5 +1788,7 @@
   "Take part in the bus": "Hatta katıl",
   "Transmission": "Gönderme",
   "Network services": "Ağ servisleri",
-  "CAN bus": "CAN hattı"
+  "CAN bus": "CAN hattı",
+  "The cannelloni service needs UDP, TCP or both.": "cannelloni servisi UDP, TCP ya da ikisini birden ister.",
+  "cannelloni over UDP needs the address of the other end (IP:port, [IPv6]:port).": "UDP üzerinden cannelloni karşı ucun adresini ister (IP:port, [IPv6]:port)."
 }
