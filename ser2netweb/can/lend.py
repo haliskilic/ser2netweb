@@ -175,6 +175,11 @@ class Lease:
         return out
 
 
+# usbip-win2's client where its installer puts it: a prompt opened before the install has
+# no usbip.exe on its PATH (PowerShell; usbip-win2 0.9.8 attaches without administrator)
+USBIP_WIN = r'& "C:\Program Files\USBip\usbip.exe"'
+
+
 def commands(lease: Lease, host: str, port: int) -> dict[str, list[str]]:
     """The command lines that attach and detach the lent adapter on the developer PC."""
     opt = "" if port == LEND_PORT else f" --tcp-port {port}"
@@ -182,8 +187,8 @@ def commands(lease: Lease, host: str, port: int) -> dict[str, list[str]]:
         "linux": ["sudo modprobe vhci-hcd",
                   f"sudo usbip{opt} attach -r {host} -b {lease.name}"],
         "linux_detach": ["sudo usbip port", "sudo usbip detach -p <port>"],
-        "windows": [f"usbip.exe{opt} attach -r {host} -b {lease.name}"],
-        "windows_detach": ["usbip.exe port", "usbip.exe detach -p <port>"],
+        "windows": [f"{USBIP_WIN}{opt} attach -r {host} -b {lease.name}"],
+        "windows_detach": [f"{USBIP_WIN} port", f"{USBIP_WIN} detach -p <port>"],
     }
 
 

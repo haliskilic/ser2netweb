@@ -1519,6 +1519,8 @@ def kvaser_adapters(cl: kv.Canlib) -> list[dict[str, Any]]:
         match = ""
         if i.serial:
             match = f"{i.serial}:{i.chan_on_card}" if per_card[i.serial] > 1 else str(i.serial)
+        elif i.virtual:   # (serial 0: by its channel on the virtual device, a number that
+            match = f"0:{i.chan_on_card}"   # stays when a Leaf comes or goes, unlike CANlib's)
         out.append({
             "backend": "pythoncan", "interface": "kvaser", "channel": str(i.channel),
             "label": f"{i.name or 'Kvaser'} · CANlib channel {i.channel}",

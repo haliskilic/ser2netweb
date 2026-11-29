@@ -159,6 +159,7 @@ class FakeCanlib:
     def add_virtual(self, **kw):
         n = len(self.channels)
         kw.setdefault("name", f"Kvaser Virtual CAN Driver (channel {n})")
+        kw.setdefault("chan_on_card", sum(1 for c in self.channels if c.serial == 0))
         ch = Channel(n, device="Kvaser Virtual CAN Driver", serial=0, ean=int("0", 16),
                      caps=VIRTUAL_CAPS, driver="kcanv", **kw)
         self.channels.append(ch)

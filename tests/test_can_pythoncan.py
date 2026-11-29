@@ -760,6 +760,13 @@ def test_kvaser_open_choices():
             assert b.link_info().detail["canlib_channel"] == 2
         finally:
             b.close()
+        # a virtual channel by its number on the virtual device: CANlib channel 0 here
+        b = kvaser_backend(serial="0:0")
+        b.open()
+        try:
+            assert b.link_info().detail["canlib_channel"] == 0
+        finally:
+            b.close()
         # the USB form of a serial (Linux, Device Manager): the end of the EAN, then the serial
         b = kvaser_backend(serial="014244-222")
         b.open()
@@ -912,6 +919,9 @@ def test_adapter_list():
         assert leaf["adapter"] == {"backend": "pythoncan", "match": {"serial": "111"},
                                    "pythoncan": {"interface": "kvaser", "channel": "0"}}, leaf
         assert "silent-mode" in leaf["detail"]["canlib_caps"], leaf
+        # virtual channels (serial 0) by their channel on the virtual device: CANlib's
+        # numbers move when a Leaf comes or goes (a Leaf borrowed over USB/IP, for one)
+        assert [a["adapter"]["match"]["serial"] for a in found[1:]] == ["0:0", "0:1"], found
         fake.external_open(0)
         assert pc.kvaser_adapters(pc.canlib_of(kvmod))[0]["in_use"] is True
     adapters = pc.list_adapters(timeout=2.0, max_age=0)

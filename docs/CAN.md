@@ -634,12 +634,15 @@ sudo usbip detach -p <port>
 
 1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2) from its releases (Windows
    10 1903 or later, signed drivers), and the Kvaser driver.
-2. In an administrator prompt:
-   ```bat
-   usbip.exe attach -r lab-pc -b 1-2.k3f9a2x7q8m4
+2. In PowerShell (usbip-win2 0.9.8 attaches without administrator rights; a prompt opened
+   before the install has no `usbip.exe` on its PATH, hence the full path):
+   ```powershell
+   & "C:\Program Files\USBip\usbip.exe" attach -r lab-pc -b 1-2.k3f9a2x7q8m4
    ```
-   (`usbip.exe --tcp-port N attach …` for another port). The Leaf appears in the Device
-   Manager with the Kvaser driver; CanKing opens it as a local adapter.
+   (`… usbip.exe" --tcp-port N attach …` for another port). The Leaf appears in the Device
+   Manager with the Kvaser driver; CanKing opens it as a local adapter. CANlib numbers its
+   channels anew: the borrowed Leaf takes a number and the ones after it move up, so pick
+   Kvaser channels by serial number (virtual ones by `0:N`, see the adapter list).
 3. Give it back: `usbip.exe port`, then `usbip.exe detach -p 1` (the port it showed).
 
 ### When a lease ends

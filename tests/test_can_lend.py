@@ -389,14 +389,14 @@ def test_lease_and_attach():
         assert status == 201 and got["created"] is True, (status, got)
         lease = got["lease"]
         name = lease["attach_busid"]
-        assert re.fullmatch(r"1-2\.[a-km-np-z2-9]{12}", name), name
+        assert re.fullmatch(r"1-2\.[a-hjkmnp-z2-9]{12}", name), name   # (no 0 o 1 l i)
         assert lease["user"] == "api-token:ops" and lease["client"] == "127.0.0.1" and \
             lease["state"] == "reserved" and lease["until"] == lab.clock.t + 1800, lease
         cmds = got["commands"]
         assert cmds["linux"] == ["sudo modprobe vhci-hcd",
                                  f"sudo usbip --tcp-port {lab.port} attach -r 127.0.0.1 -b {name}"]
-        assert cmds["windows"] == [f"usbip.exe --tcp-port {lab.port} attach -r 127.0.0.1 -b "
-                                   f"{name}"], cmds
+        assert cmds["windows"] == [f'& "C:\\Program Files\\USBip\\usbip.exe" --tcp-port '
+                                   f"{lab.port} attach -r 127.0.0.1 -b {name}"], cmds
         assert lend_mod.commands(lend_mod.Lease(**{k: lease[k] for k in ("id", "user",
                                                                           "client")},
                                                 bus="lab", name=name, busid="1-2", vid="",
