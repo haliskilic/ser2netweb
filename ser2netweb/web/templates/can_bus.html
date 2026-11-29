@@ -1,0 +1,291 @@
+{% extends "_shell.html" %}
+{% from "_macros.html" import bitrate %}
+{#- One CAN bus: its header (polled), how to reach it from a PC, and the tabs. The trace
+    talks the native stream (static/can-trace.js, /api/v1/can/buses/{id}/stream with the
+    session cookie); the other tabs call /api/can/... (static/can.js). #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ bus.label() }} — {{ _("CAN buses") }} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-trace.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+{% include "_can_texts.html" %}
+{% set may_send = can_operate and bus.tx.enabled and not bus.bus.listen_only %}
+<section class="panel can-bus" data-can-page="bus" data-bid="{{ bus.id }}" data-bus-name="{{ bus.label() }}"
+         data-stream="{{ base }}/api/v1/can/buses/{{ bus.id }}/stream" data-can-operate="{{ '1' if can_operate else '0' }}"
+         data-is-admin="{{ '1' if is_admin else '0' }}"
+         data-bus-fd="{{ '1' if live.fd else '0' }}">
+  <div class="panel-head">
+    <h2 id="bus-title">{{ bus.label()|softbreak }}{% if not bus.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}</h2>
+    <div class="actions">
+      {% if can_operate %}
+      {% set n = (st.sessions or [])|rejectattr('kind', 'equalto', 'job')|list|length %}
+      {% if bus.enabled %}
+      <button class="btn sm" type="button" id="bus-stop" data-can-action="stop" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-clients="{{ n }}" data-after="reload">{{ _("Stop") }}</button>
+      <button class="btn sm" type="button" id="bus-restart" data-can-action="restart" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-clients="{{ n }}">{{ _("Restart") }}</button>
+      {% else %}
+      <button class="btn sm" type="button" id="bus-start" data-can-action="start" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-after="reload">{{ _("Start") }}</button>
+      {% endif %}
+      {% endif %}
+      {% if is_admin %}<a class="btn sm" id="bus-edit" href="{{ base }}/can/{{ bus.id }}/edit">{{ _("Edit") }}</a>{% endif %}
+      <a class="btn sm" id="bus-all" href="{{ base }}/can">{{ _("All CAN buses") }}</a>
+    </div>
+  </div>
+  {% if bus.notes %}<p class="muted mb-sm notes-text">{{ bus.notes }}</p>{% endif %}
+
+  <div id="can-header" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/header" hx-trigger="every 2s, refreshCan from:body" hx-swap="innerHTML">
+    {% include "_can_header.html" %}
+  </div>
+
+  <details class="can-connect mb-sm" id="connect" data-server-url="{{ server_url }}">
+    <summary>{{ _("Connect from your PC") }}</summary>
+    <p class="muted mb-sm">{{ _("The ser2netweb-can client and python-can’s ser2netweb interface reach this bus at this server’s address with an access token of yours. Make one under Settings → Access tokens (a viewer token watches; sending needs an operator token), then on your PC:") }}
+      <a href="{{ base }}/settings#access-tokens" id="connect-tokens">{{ _("Access tokens") }}</a></p>
+    {% macro snippet(id, label, code) -%}
+    <div class="snippet"><div class="snippet-k">{{ label }}</div>
+      <div class="snippet-row"><code class="mono token-box" id="{{ id }}">{{ code }}</code><button type="button" class="btn sm" data-copy aria-describedby="{{ id }}">{{ _("Copy") }}</button></div></div>
+    {%- endmacro %}
+    {% set url = server_url %}
+    {{ snippet("sn-install", _("Install the client (Python 3.9 or later)"), 'pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"') }}
+    {{ snippet("sn-env-win", _("Windows (PowerShell): the server and your token"), '$env:SER2NETWEB_URL = "' ~ url ~ '"; $env:SER2NETWEB_TOKEN = "s2n_…"') }}
+    {{ snippet("sn-env-linux", _("Linux, macOS: the server and your token"), 'export SER2NETWEB_URL=' ~ url ~ ' SER2NETWEB_TOKEN=s2n_…') }}
+    {{ snippet("sn-dump", _("Watch the frames (candump’s format)"), 'ser2netweb-can dump ' ~ shell_name) }}
+    {% if may_send %}{{ snippet("sn-send", _("Send a frame (cansend’s format)"), 'ser2netweb-can send ' ~ shell_name ~ ' 123#DEADBEEF') }}{% endif %}
+    {{ snippet("sn-kvaser", _("Windows: the bus as Kvaser virtual channel 1 (CanKing, CANlib tools)"), 'ser2netweb-can attach ' ~ shell_name ~ ' --kvaser-virtual 1') }}
+    {{ snippet("sn-vcan", _("Linux: the bus as vcan0 (can-utils, Wireshark, every SocketCAN program)"), 'sudo ip link add vcan0 type vcan; sudo ip link set vcan0 up; ser2netweb-can attach ' ~ shell_name ~ ' --vcan vcan0') }}
+    {{ snippet("sn-wireshark", _("Wireshark, live"), 'ser2netweb-can pcap ' ~ shell_name ~ ' | wireshark -k -i -') }}
+    {{ snippet("sn-pythoncan", "python-can", 'bus = can.Bus(interface="ser2netweb", channel="' ~ shell_name ~ '")') }}
+    {% for name, s in services if s.enabled %}
+    {% set host = service_host(s.bind_ip) %}
+    {% if name == 'socketcand' %}
+    {{ snippet("sn-socketcand", _("socketcand (python-can, SavvyCAN, Kayak)"), 'bus = can.Bus(interface="socketcand", host="' ~ host ~ '", port=' ~ s.port ~ ', channel="' ~ bus.label() ~ '")') }}
+    {% elif name == 'slcan' %}
+    {{ snippet("sn-slcan", _("SLCAN over TCP (python-can)"), 'bus = can.Bus(interface="slcan", channel="socket://' ~ host ~ ':' ~ s.port ~ '", bitrate=' ~ live.bitrate ~ ')') }}
+    {% elif name == 'cannelloni' %}
+    {{ snippet("sn-cannelloni", _("cannelloni on a Linux PC (to its vcan0)"), 'cannelloni -I vcan0 -R ' ~ host ~ ' -r ' ~ s.port ~ ((' -l ' ~ s.peer.rpartition(':')[2]) if s.peer else '')) }}
+    {% elif name == 'pcap' and s.port %}
+    {{ snippet("sn-pcap", _("Wireshark straight from the pcapng service"), 'wireshark -k -i TCP@' ~ host ~ ':' ~ s.port) }}
+    {% endif %}
+    {% endfor %}
+    <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>
+  </details>
+
+  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers'))]
+       + ([('transmit', _('Transmit'))] if can_operate else [])
+       + ([('settings', _('Settings'))] if may_configure else [])
+       + [('clients', _('Clients'))]
+       + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
+  <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}">
+    {% for key, label in tabs %}
+    <button type="button" role="tab" class="tab" id="tab-{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-tab="{{ key }}">{{ label }}</button>
+    {% endfor %}
+  </div>
+
+  {# ------------------------------------------------------------ Trace #}
+  <div class="tab-panel" role="tabpanel" id="panel-trace" aria-labelledby="tab-trace" data-tab-panel="trace">
+    <div class="toolbar trace-tools">
+      <button class="btn sm" type="button" id="trace-pause" data-trace-pause aria-pressed="false">{{ _("Pause") }}</button>
+      <button class="btn sm" type="button" id="trace-clear" data-trace-clear>{{ _("Clear") }}</button>
+      <input type="search" id="trace-filter" data-trace-filter placeholder="{{ _('IDs: 123, 7E0-7EF, 18DA00F1x, 100/700') }}" aria-label="{{ _('Show only these identifiers (an ID, a range, or ID/mask)') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <label class="chk"><input type="checkbox" id="trace-errors" data-trace-errors checked> {{ _("error frames") }}</label>
+      <label class="chk"><input type="checkbox" id="trace-own" data-trace-own checked> {{ _("frames this adapter sent") }}</label>
+      <select id="trace-time" data-trace-time aria-label="{{ _('Time column') }}" title="{{ _('Times of day are in this browser’s time zone.') }}">
+        <option value="abs">{{ _("time of day") }}</option>
+        <option value="rel">{{ _("since the first frame") }}</option>
+        <option value="delta">{{ _("since the frame before") }}</option>
+        <option value="delta-id">{{ _("since the same ID before") }}</option>
+      </select>
+    </div>
+    <div class="trace-status" data-trace-status role="status" aria-live="polite"><span data-trace-conn>{{ _("connecting…") }}</span> <span class="muted" data-trace-count></span></div>
+    <div class="trace" data-trace>
+      <div class="trace-row trace-head" aria-hidden="true"><span class="c-time">{{ _("Time") }}</span><span class="c-dir">{{ _("Dir") }}</span><span class="c-id">ID</span><span class="c-len">{{ _("Len") }}</span><span class="c-data">{{ _("Data") }}</span><span class="c-info">{{ _("Flags") }}</span></div>
+      <div class="trace-scroll" data-trace-scroll tabindex="0" role="region" aria-label="{{ _('Frames, newest at the bottom') }}"><div class="trace-spacer" data-trace-spacer></div></div>
+    </div>
+    <div class="trace-detail mono" data-trace-detail hidden></div>
+    <div class="toolbar trace-tools mt-sm">
+      <label class="inline-label">{{ _("Save what is shown as") }}
+        <select id="trace-save-format" data-trace-save-format>
+          <option value="candump">candump (.log)</option>
+          <option value="csv">CSV (.csv)</option>
+        </select></label>
+      <button class="btn sm" type="button" id="trace-save" data-trace-save>{{ _("Save") }}</button>
+      <label class="inline-label">{{ _("Download the bus’s recent frames as") }}
+        <select id="trace-export-format" data-trace-export-format>
+          {% for f in export_formats %}<option value="{{ f }}">{{ {'candump': 'candump (.log)', 'asc': 'Vector ASC (.asc)', 'csv': 'CSV (.csv)', 'trc': 'PEAK TRC (.trc)', 'pcapng': 'Wireshark pcapng'}[f] }}</option>{% endfor %}
+        </select></label>
+      <a class="btn sm" id="trace-export" data-trace-export href="{{ base }}/api/can/buses/{{ bus.id }}/export?format=candump" download>{{ _("Download") }}</a>
+    </div>
+    <p class="sub">{{ _("The page keeps the newest %(n)s frames; the download has what the server keeps (the bus’s recent frames setting). Times of day are in this browser’s time zone; click a frame to see all of it.", n='20000') }}</p>
+  </div>
+
+  {# ------------------------------------------------------------ Identifiers #}
+  <div class="tab-panel" role="tabpanel" id="panel-ids" aria-labelledby="tab-ids" data-tab-panel="ids" hidden>
+    <div class="toolbar">
+      <input type="search" id="ids-filter" data-ids-filter placeholder="{{ _('IDs: 123, 7E0-7EF, 18DA00F1x, 100/700') }}" aria-label="{{ _('Show only these identifiers (an ID, a range, or ID/mask)') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
+      <select id="ids-sort" data-ids-sort aria-label="{{ _('Sort by') }}">
+        <option value="id">{{ _("Identifier") }}</option>
+        <option value="count">{{ _("Count") }}</option>
+        <option value="rate">{{ _("Rate") }}</option>
+        <option value="period">{{ _("Period") }}</option>
+        <option value="age">{{ _("Last seen") }}</option>
+      </select>
+      <span class="muted" data-ids-count role="status"></span>
+    </div>
+    <div class="table-scroll">
+      <table class="grid stackable th-wrap can-ids">
+        <thead><tr><th>ID</th><th>{{ _("Count") }}</th><th>{{ _("Rate") }}</th><th>{{ _("Period min / avg / max (ms)") }}</th><th>{{ _("Last data") }}</th><th>{{ _("Last seen") }}</th></tr></thead>
+        <tbody data-ids-body><tr class="empty"><td colspan="6" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+      </table>
+    </div>
+    <p class="sub">{{ _("Bytes that changed since the last refresh are marked. “silent”: nothing came for more than three times its usual period.") }}</p>
+  </div>
+
+  {# ------------------------------------------------------------ Transmit #}
+  {% if can_operate %}
+  <div class="tab-panel" role="tabpanel" id="panel-transmit" aria-labelledby="tab-transmit" data-tab-panel="transmit" hidden>
+    {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: it can’t send. An admin changes that in the bus’s form (Take part in the bus).") }}</div>
+    {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus. An admin switches it on in the bus’s form.") }}</div>{% endif %}
+    <form class="mform can-send can-box" id="can-send" data-can-send>
+      <h3 class="mb-sm">{{ _("Send a frame") }}</h3>
+      <div class="send-grid">
+        <label class="narrow">ID <span class="muted">(hex)</span> <input type="text" name="id" id="send-id" required pattern="[0-9A-Fa-f]{1,8}" maxlength="8" placeholder="123" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label class="wide">{{ _("Data") }} <span class="muted">(hex)</span> <input type="text" name="data" id="send-data" placeholder="DE AD BE EF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label data-send-dlc hidden>{{ _("Length (DLC)") }} <input type="number" name="len" id="send-len" min="0" max="8" value="0"></label>
+      </div>
+      <div class="send-flags">
+        <label class="chk"><input type="checkbox" name="ext" id="send-ext"> {{ _("29-bit ID") }}</label>
+        <label class="chk"><input type="checkbox" name="rtr" id="send-rtr"> {{ _("remote request (RTR)") }}</label>
+        <label class="chk"{% if not live.fd %} hidden{% endif %} data-fd-only><input type="checkbox" name="fd" id="send-fd"> CAN FD</label>
+        <label class="chk"{% if not live.fd %} hidden{% endif %} data-fd-only><input type="checkbox" name="brs" id="send-brs"> {{ _("bit rate switch (BRS)") }}</label>
+        <button type="submit" class="btn primary" id="send-go">{{ _("Send") }}</button>
+      </div>
+      <p class="sub" data-send-check role="status" aria-live="polite"></p>
+      <ol class="send-results" data-send-results aria-live="polite"></ol>
+    </form>
+
+    <div class="can-box">
+    <h3 class="mb-sm">{{ _("Periodic frames") }}</h3>
+    <p class="sub mb-sm">{{ _("Kept with the bus and sent while it runs and transmission is allowed, each at its own period (also when nobody has this page open).") }}</p>
+    <div class="table-scroll">
+      <table class="grid stackable th-wrap can-periodic">
+        <thead><tr><th>ID</th><th>{{ _("Data") }}</th><th>{{ _("Period (ms)") }}</th><th>{{ _("Sent") }}</th><th>{{ _("Note") }}</th><th class="col-actions"></th></tr></thead>
+        <tbody data-periodic-body><tr class="empty"><td colspan="6" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+      </table>
+    </div>
+    <form class="mform can-periodic-form" id="can-periodic" data-can-periodic>
+      <div class="send-grid">
+        <label class="narrow">ID <span class="muted">(hex)</span> <input type="text" name="id" id="per-id" required pattern="[0-9A-Fa-f]{1,8}x?" maxlength="9" placeholder="123 / 18DAF110x" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label class="wide">{{ _("Data") }} <span class="muted">(hex)</span> <input type="text" name="data" id="per-data" placeholder="00 11 22" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label class="narrow">{{ _("Period (ms)") }} <input type="number" name="period_ms" id="per-period" required min="0.1" max="3600000" step="any" value="100"></label>
+        <label class="wide">{{ _("Note") }} <input type="text" name="note" id="per-note" maxlength="200"></label>
+      </div>
+      <div class="send-flags">
+        <label class="chk"><input type="checkbox" name="enabled" id="per-enabled" checked> {{ _("sending") }}</label>
+        <label class="chk"{% if not live.fd %} hidden{% endif %} data-fd-only><input type="checkbox" name="fd" id="per-fd"> CAN FD</label>
+        <label class="chk"{% if not live.fd %} hidden{% endif %} data-fd-only><input type="checkbox" name="brs" id="per-brs"> {{ _("bit rate switch (BRS)") }}</label>
+        <button type="submit" class="btn" id="per-save" data-per-save>{{ _("Add") }}</button>
+        <button type="button" class="btn" id="per-cancel" data-per-cancel hidden>{{ _("Cancel") }}</button>
+      </div>
+    </form>
+    </div>
+
+    <div class="can-box">
+    <h3 class="mb-sm">{{ _("Transmit path") }}</h3>
+    <div class="row-actions start mb-sm">
+      <button type="button" class="btn" id="bus-flush" data-can-call="flush">{{ _("Flush") }}</button>
+      <button type="button" class="btn" id="bus-busrestart" data-can-call="busrestart">{{ _("Restart after bus-off") }}</button>
+    </div>
+    <p class="sub mb-sm">{{ _("Flush drops what is not on the bus yet: the adapter’s queue and every client’s waiting frames (a frame nobody acknowledges is tried again and again and holds up the rest). “Restart after bus-off” brings an adapter in bus-off back now.") }}</p>
+    </div>
+
+    <form class="mform can-lock-form can-box" id="can-lock" data-can-lock>
+      <h3 class="mb-sm">{{ _("Locks") }}</h3>
+      <p class="sub mb-sm">{{ _("While you hold the transmit lock only you can send on this bus (your other pages and scripts too); the settings lock keeps others from changing its bit timing. An admin can break a lock.") }}</p>
+      <div class="send-flags">
+        <label class="chk"><input type="checkbox" name="tx" id="lock-tx" checked> {{ _("transmit") }}</label>
+        <label class="chk"><input type="checkbox" name="config" id="lock-config"> {{ _("settings") }}</label>
+      </div>
+      <div class="send-grid">
+        <label class="narrow">{{ _("Minutes") }} <input type="number" name="minutes" id="lock-minutes" required min="1" max="{{ bus.locks.max_minutes }}" value="{{ [30, bus.locks.max_minutes]|min }}"></label>
+        <label class="wide">{{ _("Note") }} <span class="muted">({{ _("what you are doing, for the others") }})</span> <input type="text" name="note" id="lock-note" maxlength="200" placeholder="{{ _('e.g. %(example)s', example='flashing the ECU') }}"></label>
+      </div>
+      <div class="send-flags">
+        <button type="submit" class="btn" id="lock-take">{{ _("Take the lock") }}</button>
+        <button type="button" class="btn" id="lock-release" data-lock-release>{{ _("Release my lock") }}</button>
+        {% if is_admin %}<button type="button" class="btn danger" id="lock-break" data-lock-break>{{ _("Break every lock") }}</button>{% endif %}
+      </div>
+    </form>
+  </div>
+  {% endif %}
+
+  {# ------------------------------------------------------------ Settings #}
+  {% if may_configure %}
+  <div class="tab-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" data-tab-panel="settings" hidden>
+    <p class="muted mb-sm">{{ _("Changes the adapter’s bit timing and modes now, while the bus runs. They are not saved: the bus’s form keeps the stored settings, which come back when the bus restarts.") }}
+      {% if not is_admin %}{{ _("Operators may do this because the bus allows it; not while somebody else holds its settings lock.") }}{% else %}{{ _("Operators may do this only where the bus allows it, and nobody may while somebody else holds the settings lock.") }}{% endif %}</p>
+    <form class="mform can-settings" id="can-settings" data-can-settings>
+      <div class="grid3">
+        <label>{{ _("Bit rate") }}
+          <select name="bitrate" data-custom="set_bitrate_custom" data-s="bitrate">
+            {% for r in bitrates %}<option value="{{ r }}"{% if r == live.bitrate %} selected{% endif %}>{{ bitrate(r) }}</option>{% endfor %}
+            <option value="custom"{% if live.bitrate not in bitrates %} selected{% endif %}>{{ _("Custom…") }}</option>
+          </select>
+          <input type="number" required name="set_bitrate_custom" class="custom-input" min="5000" max="1000000" value="{{ live.bitrate if live.bitrate not in bitrates else '' }}"{% if live.bitrate in bitrates %} hidden disabled{% endif %}></label>
+        <label>{{ _("Frames") }}
+          <select name="fd" data-s="fd">
+            <option value="false"{% if not live.fd %} selected{% endif %}>{{ _("Classic CAN") }}</option>
+            <option value="true"{% if live.fd %} selected{% endif %}>CAN FD</option>
+          </select></label>
+        <label data-show-when="fd=true">{{ _("Data bit rate") }}
+          <select name="data_bitrate" data-custom="set_data_bitrate_custom" data-s="data_bitrate">
+            {% for r in data_bitrates %}<option value="{{ r }}"{% if r == live.data_bitrate %} selected{% endif %}>{{ bitrate(r) }}</option>{% endfor %}
+            <option value="custom"{% if live.data_bitrate not in data_bitrates %} selected{% endif %}>{{ _("Custom…") }}</option>
+          </select>
+          <input type="number" required name="set_data_bitrate_custom" class="custom-input" min="5000" max="15000000" value="{{ live.data_bitrate if live.data_bitrate not in data_bitrates else '' }}"{% if live.data_bitrate in data_bitrates %} hidden disabled{% endif %}></label>
+      </div>
+      <div class="grid3">
+        <label>{{ _("Sample point") }} <span class="muted">({{ _("0 = the adapter’s choice") }})</span> <input type="number" name="sample_point" data-s="sample_point" min="0" max="0.95" step="any" value="{{ live.sample_point }}"></label>
+        <label data-show-when="fd=true">{{ _("Data sample point") }} <input type="number" name="data_sample_point" data-s="data_sample_point" min="0" max="0.95" step="any" value="{{ live.data_sample_point }}"></label>
+        <label>{{ _("Restart after bus-off (ms)") }} <input type="number" name="restart_ms" data-s="restart_ms" min="0" max="60000" value="{{ live.restart_ms }}"></label>
+      </div>
+      <label>{{ _("On the bus") }}
+        <select name="listen_only" data-s="listen_only">
+          <option value="true"{% if live.listen_only %} selected{% endif %}>{{ _("Listen only — the adapter never acknowledges and never sends") }}</option>
+          <option value="false"{% if not live.listen_only %} selected{% endif %}>{{ _("Take part in the bus — acknowledges every frame and may send") }}</option>
+        </select></label>
+      <label class="chk"><input type="checkbox" name="one_shot" data-s="one_shot"{% if live.one_shot %} checked{% endif %}> {{ _("One shot") }} <span class="muted">({{ _("a frame nobody acknowledges is not tried again") }})</span></label>
+      <div class="send-flags">
+        <button type="submit" class="btn primary" id="settings-apply">{{ _("Apply now") }}</button>
+      </div>
+      <div data-settings-result role="status" aria-live="polite"></div>
+    </form>
+  </div>
+  {% endif %}
+
+  {# ------------------------------------------------------------ Clients #}
+  <div class="tab-panel" role="tabpanel" id="panel-clients" aria-labelledby="tab-clients" data-tab-panel="clients" hidden>
+    <div id="can-clients" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/clients" hx-trigger="every 3s, refreshTab" hx-swap="innerHTML">
+      <p class="muted">{{ _("Loading…") }}</p>
+    </div>
+  </div>
+
+  {# ------------------------------------------------------------ Lending #}
+  {% if bus.lend.enabled is sameas true %}
+  <div class="tab-panel" role="tabpanel" id="panel-lending" aria-labelledby="tab-lending" data-tab-panel="lending" hidden>
+    <p class="muted mb-sm">{{ _("Lend the USB adapter itself to your PC for a while: it then shows up there as if it were plugged in (vendor tools, firmware flashers, drivers), and this bus is not shared meanwhile. The lease is for the address this browser comes from.") }}</p>
+    <div data-lend role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+    {% if can_operate %}
+    <form class="mform can-lend-form" id="can-lend" data-can-lend>
+      <div class="send-grid">
+        <label class="narrow">{{ _("Minutes") }} <input type="number" name="minutes" id="lend-minutes" required min="1" max="{{ bus.lend.max_minutes }}" value="{{ [60, bus.lend.max_minutes]|min }}"></label>
+      </div>
+      <div class="send-flags">
+        <button type="submit" class="btn primary" id="lend-take">{{ _("Lend it to this PC") }}</button>
+        <button type="button" class="btn" id="lend-return" data-lend-return hidden>{{ _("Give it back") }}</button>
+      </div>
+    </form>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

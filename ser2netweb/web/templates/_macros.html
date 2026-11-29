@@ -19,3 +19,31 @@
   {%- endfor -%}
 </span>
 {%- endmacro %}
+
+{#- a CAN bus's state (the hub's: CAN_SPEC 4.6) and its adapter's link state, in the
+    words of the mappings' states where they mean the same #}
+{% macro can_state_label(s) -%}
+  {%- if s == 'running' -%}{{ _("running") }}
+  {%- elif s == 'stopped' -%}{{ _("stopped") }}
+  {%- elif s == 'starting' -%}{{ _("starting") }}
+  {%- elif s == 'adapter-missing' -%}{{ _("adapter missing") }}
+  {%- elif s == 'lent' -%}{{ _("lent out") }}
+  {%- elif s == 'error' -%}{{ _("error") }}
+  {%- else -%}{{ s }}{%- endif -%}
+{%- endmacro %}
+
+{% macro link_state_label(s) -%}
+  {%- if s == 'error-active' -%}{{ _("error active") }}
+  {%- elif s == 'error-warning' -%}{{ _("error warning") }}
+  {%- elif s == 'error-passive' -%}{{ _("error passive") }}
+  {%- elif s == 'bus-off' -%}{{ _("bus-off") }}
+  {%- elif s == 'stopped' -%}{{ _("stopped") }}
+  {%- else -%}{{ _("unknown") }}{%- endif -%}
+{%- endmacro %}
+
+{#- a bit rate: 500 kbit/s, 1 Mbit/s, 83.333 kbit/s #}
+{% macro bitrate(n) -%}
+  {%- if n is number and n >= 1000000 -%}{{ '%g'|format(n / 1000000) }} Mbit/s
+  {%- elif n is number and n >= 1000 -%}{{ '%g'|format(n / 1000) }} kbit/s
+  {%- else -%}{{ n }} bit/s{%- endif -%}
+{%- endmacro %}

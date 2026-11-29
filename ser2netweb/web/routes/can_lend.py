@@ -10,9 +10,11 @@ USB/IP (ser2netweb/can/lend.py). Under /api/v1, bearer token as the rest of the 
 The holder is the token (its audit label; a personal access token: its account); the
 lease is for the address the request came from, unless the body names another. The
 routes and their OpenAPI part are built here and included by ser2netweb/web/api.py.
+The web UI's bus page has the same three at /api/can/buses/{bid}/lend (ui_routes).
 """
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from starlette.exceptions import HTTPException
@@ -22,7 +24,7 @@ from starlette.responses import JSONResponse, Response
 from ...can.lend import LendError, commands
 from ...config import WILDCARDS, valid_mapping_id
 from ..starlette_compat import Route
-from .common import client_ip
+from .common import Ctx, client_ip
 
 if TYPE_CHECKING:
     from ...state import AppState
@@ -135,6 +137,95 @@ def api_routes(state: AppState) -> list[Route]:
     return [Route(path, get_lend, methods=["GET"]),
             Route(path, take_lend, methods=["POST"]),
             Route(path, give_lend, methods=["DELETE"])]
+
+
+UI_PATH = "/api/can/buses/{bid}/lend"
+
+
+def ui_routes(ctx: Ctx) -> list[Route]:
+    """The same for the web UI's bus page (the session cookie, X-CSRF-Token on a change):
+    the holder is the signed-in account (an open-access visitor: per address, as the
+    CAN locks), the lease is for the address the browser came from; texts in the page's
+    language around the lending's own English sentence. The holder also gets the command
+    lines with GET (the page shows them again after a reload); `server_time` lets the
+    page count the lease down by the server's clock."""
+    from ...i18n import _
+    from .can import caller_of_session
+
+    state = ctx.state
+
+    def bus_of(request: Request) -> Any:
+        bid = request.path_params["bid"]
+        return state.config.get_can_bus(bid) if valid_mapping_id(bid) else None
+
+    def refused(e: LendError, lead: str) -> JSONResponse:
+        return JSONResponse({"error": e.code, "detail": lead.format(e.detail)},
+                            status_code=_STATUS.get(e.code, 409))
+
+    def missing() -> JSONResponse:
+        return JSONResponse({"error": "not_found",
+                             "detail": _("No such CAN bus (it may have been deleted).")},
+                            status_code=404)
+
+    def answer(request: Request, bus: Any, user: str, **extra: Any) -> JSONResponse:
+        out = {**state.can.lend.view(bus, user), "server_time": time.time(), **extra}
+        lease = state.can.lend.lease(bus.id)
+        if lease is not None and lease.user == user and "commands" not in out:
+            out["commands"] = commands(lease, _host(request, bus.lend.bind_ip),
+                                       bus.lend.port)
+        return JSONResponse(out, status_code=201 if extra.get("created") else 200)
+
+    async def get_lend(request: Request) -> Response:
+        if deny := ctx.require_role(request, "viewer"):
+            return deny
+        c = caller_of_session(request)
+        bus = bus_of(request)
+        if bus is None or c is None:
+            return missing()
+        return answer(request, bus, c.user)
+
+    async def take_lend(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        c = caller_of_session(request)
+        bus = bus_of(request)
+        if bus is None or c is None:
+            return missing()
+        try:
+            body = await request.json()
+        except HTTPException:
+            raise
+        except Exception:
+            body = {}
+        minutes = body.get("minutes") if isinstance(body, dict) else None
+        try:
+            lease, new = await state.can.lend.take(bus.id, user=c.user, client=c.ip,
+                                                   minutes=minutes)
+        except LendError as e:
+            return refused(e, _("The adapter can’t be lent: {0}"))
+        if new:
+            ctx.audit(request, "can_lend_take", f"{bus.label()}: {lease.text()}")
+        return answer(request, bus, c.user, created=new)
+
+    async def give_lend(request: Request) -> Response:
+        if deny := ctx.require_role(request, "operator"):
+            return deny
+        c = caller_of_session(request)
+        bus = bus_of(request)
+        if bus is None or c is None:
+            return missing()
+        try:
+            lease = await state.can.lend.give_back(bus.id, user=c.user,
+                                                   admin=c.role == "admin")
+        except LendError as e:
+            return refused(e, _("The lease can’t be given back: {0}"))
+        if lease is not None:
+            ctx.audit(request, "can_lend_return", f"{bus.label()}: {lease.text()}")
+        return answer(request, bus, c.user, changed=lease is not None)
+
+    return [Route(UI_PATH, get_lend, methods=["GET"]),
+            Route(UI_PATH, take_lend, methods=["POST"]),
+            Route(UI_PATH, give_lend, methods=["DELETE"])]
 
 
 def openapi_schemas() -> dict[str, Any]:

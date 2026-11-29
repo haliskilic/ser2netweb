@@ -1,0 +1,55 @@
+{#- The Clients tab of a CAN bus's page: who is on the bus through ser2netweb (the hub's
+    sessions) and the network services; polled every 3 s while the tab is shown. #}
+{%- set t = {
+  'kind': _('Kind'), 'user': _('User'), 'peer': _('From'), 'may_send': _('May send'),
+  'received': _('Received'), 'lost': _('Lost'), 'sent': _('Sent'), 'refused': _('Refused'),
+  'service': _('Service'), 'state': _('State'), 'listen': _('Listens on'),
+  'conns': _('Clients'), 'in_out': _('Frames in / out'), 'yes': _('yes'), 'no': _('no'),
+} %}
+{% set kinds = {'web': _('web page'), 'api': _('REST API'), 'native': _('stream client'),
+                'job': _('periodic list'), 'mqtt': 'MQTT'} %}
+{% set sessions = st.sessions or [] %}
+<h3 class="mb-sm">{{ _("Clients on the bus") }}</h3>
+<div class="table-scroll">
+<table class="grid stackable th-wrap can-sessions">
+  <thead><tr><th>{{ t.kind }}</th><th>{{ t.user }}</th><th>{{ t.peer }}</th><th>{{ t.may_send }}</th><th>{{ t.received }}</th><th>{{ t.lost }}</th><th>{{ t.sent }}</th><th>{{ t.refused }}</th></tr></thead>
+  <tbody>
+  {% for s in sessions %}
+    <tr>
+      <td data-label="{{ t.kind }}">{{ kinds.get(s.kind, s.kind) }}</td>
+      <td data-label="{{ t.user }}" class="mono">{{ s.user|softbreak }}</td>
+      <td data-label="{{ t.peer }}" class="mono">{{ (s.peer or '–')|softbreak }}</td>
+      <td data-label="{{ t.may_send }}">{{ t.yes if s.may_tx else t.no }}</td>
+      <td data-label="{{ t.received }}" class="mono">{{ s.rx_frames }}</td>
+      <td data-label="{{ t.lost }}" class="mono{% if s.rx_lost %} warn-text{% endif %}">{{ s.rx_lost }}</td>
+      <td data-label="{{ t.sent }}" class="mono">{{ s.tx_ok }}</td>
+      <td data-label="{{ t.refused }}" class="mono" title="{{ _('refused %(refused)s · expired %(expired)s · failed %(failed)s', refused=s.tx_refused, expired=s.tx_expired, failed=s.tx_failed) }}">{{ s.tx_refused + s.tx_expired + s.tx_failed }}</td>
+    </tr>
+  {% else %}
+    <tr class="empty"><td colspan="8" class="muted">{{ _("Nobody is on the bus through ser2netweb now.") if st.state == 'running' else _("The bus is not running.") }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h3 class="mb-sm mt-sm">{{ _("Network services") }}</h3>
+{% set services = st.services or {} %}
+<div class="table-scroll">
+<table class="grid stackable th-wrap can-services">
+  <thead><tr><th>{{ t.service }}</th><th>{{ t.state }}</th><th>{{ t.listen }}</th><th>{{ t.conns }}</th><th>{{ t.in_out }}</th><th>{{ t.refused }}</th></tr></thead>
+  <tbody>
+  {% for name, s in services.items() %}
+    <tr>
+      <td data-label="{{ t.service }}">{{ name }}{% if s.tx %} <span class="tag">{{ _("may send") }}</span>{% endif %}</td>
+      <td data-label="{{ t.state }}">{% if not s.enabled %}<span class="muted">{{ _("off") }}</span>{% elif s.state == 'listening' %}<span class="state state-running">{{ _("listening") }}</span>{% elif s.state == 'error' %}<span class="state state-error">{{ _("error") }}</span>{% else %}<span class="state state-stopped">{{ _("stopped") }}</span>{% endif %}
+        {% if s.error %}<div class="err-small" title="{{ s.error }}">{{ s.error|softbreak }}</div>{% endif %}</td>
+      <td data-label="{{ t.listen }}" class="mono">{{ (s.listen or '–')|softbreak }}</td>
+      <td data-label="{{ t.conns }}">{{ s.connections or 0 }}{% if s.enabled %}/{{ s.max_clients }}{% endif %}
+        {% if s.clients %}<div class="clients">{% for c in s.clients %}<span class="peer mono">{{ c.peer }}</span>{% endfor %}</div>{% endif %}</td>
+      <td data-label="{{ t.in_out }}" class="mono">{{ s.frames_in or 0 }} / {{ s.frames_out or 0 }}</td>
+      <td data-label="{{ t.refused }}" class="mono">{{ s.refused or 0 }}{% if s.lost %} <span class="tag tag-warn">{{ _("%(n)s lost", n=s.lost) }}</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
