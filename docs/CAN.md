@@ -940,9 +940,11 @@ with the interface `kvaser`.
 adapter runs; *Diagnosis:* "The adapter does not run the wanted settings" saying that another
 program holds the channel's init access. CANlib gives the bit rate and the modes to the
 program that opened the channel first and silently ignores the others. Close that program
-(CanKing, another CANlib tool) or set the same bit rate there, then restart the bus; or start
-ser2netweb first. A bus that should only listen on a channel that would acknowledge (and no
-other program has it) is closed again instead of joining the bus.
+(CanKing, another CANlib tool) or set the same bit rate there; within about 5 s of the other
+program letting go, the bus sets the channel up with its own settings by itself. Or start
+ser2netweb first. A settings change made meanwhile is refused with that reason. A bus that
+should only listen on a channel that would acknowledge (and no other program has it) is
+closed again instead of joining the bus.
 
 ### The settings did not take on Linux
 
@@ -966,13 +968,51 @@ Kvaser virtual channel, python-can); inside WSL2, `dump`, `send`, `pcap` and the
 interface need only the network, and `attach --vcan` needs `vcan` in the WSL kernel. None of
 this has been tried on WSL2 yet.
 
+## The Kvaser Leaf v3 in practice
+
+What two Leaf v3 (firmware 3.38) showed on Ubuntu 24.04 with Linux 7.0 (`kvaser_usb`) and on
+Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
+
+- **Error counters.** The Leaf reports its transmit and receive error counters as 0 / 0 even
+  while it is error passive, through `kvaser_usb` and through CANlib alike (`ip -details`
+  shows no `berr-counter` line). ser2netweb shows them as unknown ("TEC – · REC –"), not as 0,
+  and the diagnosis does without them. The state (error active, passive, bus-off) is right.
+- **Error frames.** Linux sends them with the bus error class and no protocol detail (no
+  "no acknowledgement" flag): a frame nobody acknowledges shows as 16 bus errors, then error
+  passive. With bus error reporting off there are no error frames at all, not even for the
+  change to error passive; the state is in the status. There is no error-warning step: the
+  counters it does not report go from active straight to passive.
+- **Modes.** Classic CAN 10 kbit/s – 1 Mbit/s, CAN FD up to 1 Mbit/s / 8 Mbit/s, listen-only
+  and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
+  mode (refused with that reason); python-can has no one-shot mode either. Linux reports no
+  transmitter delay compensation values for it.
+- **The transmit path.** The interface takes about 138 frames (its queue of 10 plus the
+  adapter's) before "No buffer space available"; Flush takes the interface down and up, which
+  drops what waits. The driver counts every start of the interface in its restart counter,
+  so the status's "restarts" also counts set-ups and flushes; bus-offs are counted apart.
+- **Time stamps.** Linux 7.0 stamps received and transmitted frames with the adapter's clock.
+- **The LED.** "Blink its LED" works on Linux (`ethtool --identify`) and on Windows, where it
+  switches the LEDs on and off in turn (one long "on" shows nothing while the channel is on
+  bus).
+- **Plugged in later, numbered anew.** CANlib finds an adapter plugged in (or attached over
+  USB/IP) after ser2netweb started, and then numbers its channels anew: a Leaf that comes in
+  may take the number a virtual channel had. Buses keep their device (Kvaser adapters by serial
+  number; virtual channels as `0:0`, `0:1`, their channel on the virtual device).
+- **Its serial number** is `014244-27449` on Linux and in Device Manager (the end of the EAN,
+  then the serial) and `27449` in CANlib; ser2netweb takes either.
+- **Lending.** usbip-win2 0.9.8.1 (signed, no reboot, no administrator for attaching) runs
+  CanKing on a lent Leaf as on a local one; "Blink its LED" from Windows blinks the Leaf at the
+  server. A short break in the network (tens of seconds) heals by itself within the lease's
+  reattach time, a long one ends the lease; after that usbip-win2 keeps trying the old bus id
+  until `usbip.exe attach … --stop`.
+
 ## What has not been checked on hardware yet
 
-The CAN code is tested on a simulated bus that follows the CAN rules, on Linux `vcan`
-interfaces, against python-can's own interfaces and a stand-in for Kvaser's CANlib; real
-adapters were not part of those tests. To be checked with Kvaser Leaf v3 adapters before
-relying on it: the SocketCAN behaviour of `kvaser_usb` (transmit queue and echoes, one-shot,
-error counters, bus-off and restart, hardware time stamps), the Windows CANlib backend (init
-access, silent mode, error frames, the time stamps), the Kvaser virtual-channel bridge with
-CanKing, exclusive mode with the Linux client and with usbip-win2, and the throughput at
-20 000 frames per second end to end. Exclusive mode stays experimental until then.
+Checked with one Leaf v3 per computer and no bus (see above): the Linux and Windows backends,
+the diagnosis of a lone adapter, settings, CAN FD set-up, the LED, re-plugging, CanKing on the
+same channel, the Kvaser virtual-channel bridge with CanKing, the developer clients over the
+network, and exclusive mode (lending) to Linux and to Windows. Still to be checked with two
+adapters on a terminated bus: traffic both ways at full load (20 000 frames per second end to
+end), CAN FD data rates up to 8 Mbit/s, bus-off and restart by a bit rate mismatch, the bit
+rate scan finding a sender, latency on the adapter's clock, and the rest-bus simulation's
+cycle times. Exclusive mode stays experimental until then.
