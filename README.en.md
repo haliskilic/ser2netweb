@@ -1290,7 +1290,25 @@ changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/bu
 `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
 modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
 live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
-`ser2netweb.can.v1`) with the same token, or the web UI's sign-in. The web UI's own endpoints
+`ser2netweb.can.v1`) with the same token, or the web UI's sign-in.
+A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
+worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,
+modules, USB adapters, the helper; also logged at start-up); the bit-timing calculator, which
+needs no bus, `GET /can/bittiming?controller=mcp2515&clock=8000000&bitrate=125000` (every
+valid setting, the registers, what Linux picks; Kvaser, STM32 bxCAN/FDCAN, FlexCAN, MCP2515,
+SJA1000, ESP32 TWAI) and `GET /can/bittiming/registers?controller=bxcan&BTR=0x001E0003`;
+jobs, run as the token's user through the bus's transmit policy: `POST .../jobs
+{"kind": "canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
+`timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs` lists their
+parameters), `GET .../jobs/{job}`, `DELETE` cancels it, `.../result?format=json|csv`;
+databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to
+16 MB, admin token), `GET .../signals` (the decoded values), `.../signals/history`,
+`.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
+{"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
+`GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT
+.../restbus/values {"message", "signal", "value"}`. A bus's `alerts` and `mqtt` sections are
+settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
+and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 

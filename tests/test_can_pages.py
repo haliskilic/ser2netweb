@@ -6,9 +6,10 @@ bus, "quiet" listens on it, "off" is switched off).
     the buttons a role gets (a viewer none, an operator start / stop / restart, an admin
     also edit and delete, and "+ Add CAN bus"); a server without buses says what a CAN
     bus is and that the adapter must be plugged in;
-  * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, clients; an operator
-    also transmit; settings for admins, and for operators where the bus allows it; lending
-    only on a bus that lends), the stream's address under the page's base path, the
+  * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, diagnosis, bit
+    timing, clients; an operator also transmit, simulation and tools; settings for admins,
+    and for operators where the bus allows it; lending only on a bus that lends), the
+    stream's address under the page's base path, the
     "connect from your PC" lines with the bus's name, a link to the access tokens;
   * the polled fragments (the table, the header, the clients) answer 204 while the
     browser has them; the header shows a lock with its holder and note;
@@ -98,19 +99,23 @@ def _pages(srv: Server) -> None:
 
     # ---------------------------------------------------------------- one bus
     st, _h, page = view.get(f"/can/{LAB}")
-    assert st == 200 and tabs(page) == ["trace", "ids", "clients"], tabs(page)
+    assert st == 200 and tabs(page) == ["trace", "ids", "signals", "diagnosis", "bittiming",
+                                        "clients"], tabs(page)
     assert f'data-stream="/api/v1/can/buses/{LAB}/stream"' in page
     assert "/static/can-trace.js?v=" in page and "<script>" not in page
     assert "ser2netweb-can dump lab" in page and 'href="/settings#access-tokens"' in page
     assert "Bench 2 &lt;b&gt;not bold&lt;/b&gt;" in page, "notes are text"
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
-    assert tabs(page) == ["trace", "ids", "transmit", "settings", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
+                          "diagnosis", "bittiming", "settings", "clients"], tabs(page)
     assert "ser2netweb-can send lab 123#DEADBEEF" in page
     st, _h, page = op.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "transmit", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
+                          "diagnosis", "bittiming", "clients"], tabs(page)
     st, _h, page = admin.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "transmit", "settings", "clients"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "transmit", "simulation", "tools",
+                          "diagnosis", "bittiming", "settings", "clients"], tabs(page)
     assert f'href="/can/{PEER}/edit"' in page
     st, _h, page = op.get(f"/can/{QUIET}")
     assert "The adapter only listens: it can’t send." in page, "transmit tab says why"
@@ -162,7 +167,10 @@ def _pages(srv: Server) -> None:
                  "bus.sjw", "bus.tq", "tx.enabled", "tx.allow_ids", "tx.rate_limit",
                  "tx.operators_may_configure", "services.socketcand.enabled",
                  "services.slcan.port", "services.cannelloni.peer", "services.pcap.port",
-                 "lend.enabled", "lend.max_minutes", "record.ring_frames"):
+                 "lend.enabled", "lend.max_minutes", "record.ring_frames",
+                 "signals.history", "signals.simulate", "signals.autostart", "alerts.enabled",
+                 "alerts.max_per_minute", "mqtt.enabled", "mqtt.host", "mqtt.password",
+                 "mqtt.client_key_password", "mqtt.payload_format", "mqtt.commands"):
         assert must in keys, f"the form has no {must}"
     print("form: admins only; the take-part choice is open for a new bus; every field is a "
           "bus setting of its type  OK")

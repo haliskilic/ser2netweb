@@ -1,0 +1,43 @@
+{#- A job's form (routes/can_toolspec.py: its fields from the job's parameters), sent by
+    static/can-tools.js as {kind, params}: every [data-p] field by its data-t type, and the
+    "Other parameters" JSON on top. #}
+{% macro tool_form(t, hide) -%}
+<form class="mform tool-form" id="tool-{{ t.kind }}" data-tool-form="{{ t.kind }}"{% if hide %} hidden{% endif %}>
+  <p class="sub mb-sm">{{ t.text }}</p>
+  <div class="tool-grid">
+    {% for f in t.fields if f.type not in ('bool', 'lines', 'json') %}
+    {% set fid = 'tp-' ~ t.kind ~ '-' ~ f.name %}
+    <label title="{{ f.name }}">{{ f.label }}
+      {% if f.type == 'choice' %}
+      <select id="{{ fid }}" data-p="{{ f.name }}" data-t="text">{% for c in f.choices %}<option value="{{ c }}"{% if c == f.default %} selected{% endif %}>{{ choice_labels.get(c, c) }}</option>{% endfor %}</select>
+      {% elif f.type in ('int', 'float') %}
+      <input type="number" id="{{ fid }}" data-p="{{ f.name }}" data-t="{{ f.type }}" value="{{ f.default }}" step="{{ '1' if f.type == 'int' else 'any' }}" required>
+      {% else %}
+      <input type="text" id="{{ fid }}" data-p="{{ f.name }}" data-t="{{ f.type }}" value="{{ f.default|join(', ') if f.type in ('ints', 'floats', 'strs') else f.default }}" autocapitalize="none" autocorrect="off" spellcheck="false">
+      {% endif %}
+    </label>
+    {% endfor %}
+  </div>
+  {% for f in t.fields if f.type in ('lines', 'json') %}
+  <label title="{{ f.name }}">{{ f.label }}
+    <textarea id="tp-{{ t.kind }}-{{ f.name }}" data-p="{{ f.name }}" data-t="{{ f.type }}" rows="4" spellcheck="false" autocapitalize="none"{% if f.type == 'json' %} placeholder='[{"id": "7E0", "reply_id": "7E8", "reply_mode": "fixed", "reply_data": "0102", "delay_ms": 0, "max_count": 0}]'{% else %} placeholder="123#0102030405060708"{% endif %}>{{ f.default|tojson if f.type == 'json' else '' }}</textarea></label>
+  {% if f.name == 'expected' %}
+  <div class="send-grid">
+    <label class="wide">{{ _("…or take them from a CAN log file (candump, ASC, CSV, TRC, pcapng, BLF)") }} <input type="file" id="tp-expect-file" data-expect-file></label>
+  </div>
+  {% endif %}
+  {% endfor %}
+  <div class="send-flags">
+    {% for f in t.fields if f.type == 'bool' %}
+    <label class="chk" title="{{ f.name }}"><input type="checkbox" id="tp-{{ t.kind }}-{{ f.name }}" data-p="{{ f.name }}" data-t="bool"{% if f.default %} checked{% endif %}> {{ f.label }}</label>
+    {% endfor %}
+  </div>
+  <details class="mb-sm">
+    <summary>{{ _("Other parameters (JSON)") }}</summary>
+    <textarea id="tp-{{ t.kind }}-extra" data-tool-extra rows="2" spellcheck="false" aria-label="{{ _('Other parameters (JSON)') }}" placeholder='{"seed": 1}'></textarea>
+  </details>
+  <div class="send-flags">
+    <button type="submit" class="btn primary" id="tool-{{ t.kind }}-start">{{ _("Start") }}</button>
+  </div>
+</form>
+{%- endmacro %}

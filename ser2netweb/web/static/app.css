@@ -413,8 +413,60 @@ pre.licence-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: 
 label.inline-label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 0;
   max-width: 100%; }
 label.inline-label select { width: auto; max-width: 100%; margin-top: 0; }
+/* the diagnosis's findings, the jobs (their cards, progress, results) */
+.diag-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.diag-item, .job-item { border: 1px solid var(--border); border-left-width: 4px; border-radius: 7px;
+  padding: 8px 12px; background: var(--panel); overflow-wrap: anywhere; min-width: 0; }
+.diag-error { border-left-color: var(--red); }
+.diag-warning { border-left-color: var(--amber); }
+.diag-info { border-left-color: var(--accent); }
+.diag-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; }
+.diag-text { margin: 6px 0 2px; }
+.diag-k { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: .4px; margin-top: 8px; }
+.job-item { margin-bottom: 8px; }
+.job-running { border-left-color: var(--green); }
+.job-error { border-left-color: var(--red); }
+.job-progress { width: min(20rem, 100%); vertical-align: middle; margin-top: 6px; }
+.job-details > summary { margin-top: 6px; }
+.job-json { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto;
+  background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px;
+  font-size: 12px; }
+.job-item .row-actions { margin-top: 6px; }
+.health-table th { text-align: left; white-space: nowrap; color: var(--muted); font-weight: 600;
+  vertical-align: top; padding-right: 12px; }
+.health-table td { overflow-wrap: anywhere; }
+/* the tools' forms: as many fields to a line as fit */
+.tool-grid { display: flex; flex-wrap: wrap; gap: 0 12px; }
+.tool-grid > label { flex: 1 1 12rem; min-width: 0; }
+.tool-form textarea { font-family: var(--mono); font-size: 12px; }
+/* signals: the plots (a canvas each), the fields of a message */
+.sig-plots { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 8px; margin-bottom: 8px; }
+.sig-plot { border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; background: var(--bg);
+  min-width: 0; }
+.sig-plot-head { display: flex; align-items: center; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.sig-plot-head .mono { flex: 1 1 auto; min-width: 0; }
+.sig-canvas { display: block; width: 100%; height: 110px; }
+.sig-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 0 12px; }
+.sig-field { min-width: 0; overflow-wrap: anywhere; }
+.sig-field .sub { display: block; }
+input.edited { border-color: var(--amber); }
+.rb-msg { border-top: 1px solid var(--border); padding: 8px 0 4px; overflow-wrap: anywhere; }
+.rb-msg:first-child { border-top: 0; padding-top: 0; }
+.rb-nodes { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.rb-nodes legend { padding: 0 4px; }
+/* the bus form's lists (alerts, counter and checksum rules): a box per row */
+.list-row { border: 1px solid var(--border); border-radius: 7px; padding: 8px 12px 2px; margin-bottom: 8px; }
+.list-editor { margin-bottom: 10px; }
+.bt-best { font-weight: 600; overflow-wrap: anywhere; }
+.bt-regs { margin: 4px 0; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
   .trace-row { grid-template-columns: 9.2em 2.8em 5.4em minmax(0, 1fr); gap: 0 6px; padding: 0 6px;
     font-size: 11.5px; }
   .trace-row .c-len, .trace-row .c-info { display: none; }
 }
+/* the CAN tools' tables: long file, message and register names break anywhere */
+.can-dbs td, .can-signals td, .can-bt-table td, .job-table td, .health-table td {
+  overflow-wrap: anywhere; }

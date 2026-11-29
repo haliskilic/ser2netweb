@@ -914,18 +914,32 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
     return endpoint
 
 
+def _tool_routes(base: str, state: AppState,
+                 wrap: Callable[[Handler, str], Callable[..., Any]]) -> list[Route]:
+    """The tools' calls (routes/can_tools.py), with their own body limits."""
+    from ..starlette_compat import Route as LimitedRoute
+    from .can_tools import TOOL_CALLS, CanToolCalls
+    tools = CanToolCalls(state)
+    return [LimitedRoute(base + path, wrap(getattr(tools, name), role), methods=[method],
+                         max_body_size=limit or None)
+            for method, path, role, name, limit in TOOL_CALLS]
+
+
 def api_routes(state: AppState) -> list[Route]:
     """The REST API's CAN calls (build_api_routes takes them in)."""
     calls = CanCalls(state)
-    return [Route(API_BASE + path, _api_endpoint(getattr(calls, name), role),
-                  methods=[method]) for method, path, role, name in CALLS]
+    return [*(Route(API_BASE + path, _api_endpoint(getattr(calls, name), role),
+                    methods=[method]) for method, path, role, name in CALLS),
+            *_tool_routes(API_BASE, state, _api_endpoint)]
 
 
 def ui_routes(ctx: Ctx) -> list[Route]:
     """The web UI's CAN calls, for the pages."""
     calls = CanCalls(ctx.state)
-    return [Route(UI_BASE + path, _ui_endpoint(ctx, getattr(calls, name), role),
-                  methods=[method]) for method, path, role, name in CALLS]
+    return [*(Route(UI_BASE + path, _ui_endpoint(ctx, getattr(calls, name), role),
+                    methods=[method]) for method, path, role, name in CALLS),
+            *_tool_routes(UI_BASE, ctx.state,
+                          lambda handler, role: _ui_endpoint(ctx, handler, role))]
 
 
 def routes(ctx: Ctx) -> list[BaseRoute]:
