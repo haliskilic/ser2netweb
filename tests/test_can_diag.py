@@ -425,7 +425,7 @@ def _write(path, text=""):
         fh.write(text)
 
 
-def _leaf(sysfs, path="1-2", netdev="", driver=""):
+def _leaf(sysfs, path="1-2", netdev="", driver="", device_driver=""):
     dev = os.path.join(sysfs, "bus", "usb", "devices", path)
     for name, value in (("idVendor", "0bfd"), ("idProduct", "0117"), ("product", "Leaf v3"),
                         ("serial", "12345"), ("bcdDevice", "0102")):
@@ -438,6 +438,10 @@ def _leaf(sysfs, path="1-2", netdev="", driver=""):
         target = os.path.join(sysfs, "bus", "usb", "drivers", driver)
         os.makedirs(target, exist_ok=True)
         os.symlink(target, os.path.join(intf, "driver"))
+    if device_driver:
+        target = os.path.join(sysfs, "bus", "usb", "drivers", device_driver)
+        os.makedirs(target, exist_ok=True)
+        os.symlink(target, os.path.join(dev, "driver"))
 
 
 def _report(tmp, release, **kw):
@@ -492,6 +496,15 @@ def _linux_health_report():
         # a newer kernel without kvaser_usb: the module is missing
         r = _report(tmp, "7.0.0-38-generic")
         assert codes(r["findings"]) == ["module-missing"], codes(r["findings"])
+        # lent out: usbip-host has the device (no interface, on purpose), no finding
+        with tempfile.TemporaryDirectory() as lent:
+            _write(os.path.join(lent, "modules", "7.0.0-38-generic", "modules.dep"),
+                   "kernel/drivers/net/can/usb/kvaser_usb/kvaser_usb.ko.zst: x\n")
+            _leaf(os.path.join(lent, "sys"), device_driver="usbip-host")
+            rl = _report(lent, "7.0.0-38-generic")
+            assert rl["usb"][0]["lent"] and codes(rl["findings"]) == [], codes(rl["findings"])
+            assert any("1-2: lent out over USB/IP" in ln for ln in diag.health_lines(rl)), \
+                diag.health_lines(rl)
         assert "linux-modules-extra-7.0.0-38-generic" in r["findings"][0]["suggestions"][0]
         # linuxcan: its blacklist line and its drivers
         _write(os.path.join(tmp, "modprobe.d", "kvaser.conf"),

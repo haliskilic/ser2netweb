@@ -874,6 +874,8 @@ def usb_adapters(sysfs: str = "/sys") -> list[dict[str, Any]]:
                 drivers.add(os.path.basename(os.path.realpath(drv)))
             nets += sorted(os.path.basename(p) for p in glob.glob(os.path.join(intf, "net", "*")))
         known = KVASER_PRODUCTS.get(pid)
+        bound = os.path.join(dev, "driver")   # the device's own driver: usbip-host = lent out
+        dev_driver = os.path.basename(os.path.realpath(bound)) if os.path.exists(bound) else ""
         out.append({"path": os.path.basename(dev), "vendor": KVASER_VENDOR, "product_id": pid,
                     "name": known[0] if known else _read(os.path.join(dev, "product"))
                     or "Kvaser device",
@@ -882,6 +884,7 @@ def usb_adapters(sysfs: str = "/sys") -> list[dict[str, Any]]:
                     "firmware": _read(os.path.join(dev, "bcdDevice")),
                     "drivers": sorted(drivers), "interfaces": nets,
                     "via_usbip": "vhci_hcd" in os.path.realpath(dev),
+                    "lent": dev_driver == "usbip-host",
                     "min_kernel": ".".join(map(str, known[1])) if known else ""})
     return out
 
@@ -1036,7 +1039,7 @@ def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
                "uninstall linuxcan to use SocketCAN.")]))
     for dev in usb:
         need = KVASER_PRODUCTS.get(dev["product_id"], ("", ()))[1]
-        if dev["interfaces"]:
+        if dev["interfaces"] or dev.get("lent"):   # (lent: usbip-host has it, on purpose)
             continue
         if need and version and version < need:
             findings.append(finding(
@@ -1105,9 +1108,11 @@ def health_lines(report: dict[str, Any]) -> list[str]:
             report.get("platform", "?"),
             "available" if (report.get("python_can") or {}).get("available") else "missing"))
     for dev in report.get("usb") or []:
-        lines.append("CAN: USB {0}:{1} {2} serial {3} at {4}: {5}".format(
+        where = ", ".join(dev["interfaces"]) or (
+            "lent out over USB/IP" if dev.get("lent") else "no interface")
+        lines.append("CAN: USB {0}:{1} {2} serial {3} at {4}: {5}{6}".format(
             dev["vendor"], dev["product_id"], dev["name"], dev["serial"] or "-", dev["path"],
-            ", ".join(dev["interfaces"]) or "no interface"))
+            where, " (a lent adapter, through USB/IP)" if dev.get("via_usbip") else ""))
     for item in report.get("findings") or []:
         lines.append(f"CAN: {item['severity']}: {item['title']}")
     return lines
