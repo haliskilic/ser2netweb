@@ -104,6 +104,11 @@ class AscEncoder(Encoder):
     def _time(self, ts: int) -> str:
         return f"{ns_text(max(0, ts - self.t0), 6):>11}"
 
+    notes = True
+
+    def _note(self, text: str) -> bytes:
+        return f"// {text}\n".encode()
+
     def _frame(self, frame: Frame, bus: str) -> bytes:
         ch = self.channels.number(bus or "1")
         note = ""

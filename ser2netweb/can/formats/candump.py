@@ -58,6 +58,11 @@ class CandumpEncoder(Encoder):
         self.raw_dlc = raw_dlc
         self.default_bus = default_bus
 
+    notes = True
+
+    def _note(self, text: str) -> bytes:
+        return f"# {text}\n".encode()
+
     def _frame(self, frame: Frame, bus: str) -> bytes:
         name = "".join(c for c in (bus or self.default_bus) if not c.isspace()) or self.default_bus
         line = f"({ns_text(frame.ts, 6)}) {name} {frame_text(frame, self.raw_dlc)}"

@@ -2818,5 +2818,18 @@
   "{0}: {1} messages, {2} signals.": "{0}: {1} mesaj, {2} sinyal.",
   "— no database attached —": "— bağlı veritabanı yok —",
   "… at least every (s)": "… en az şu aralıkla (sn)",
-  "…or take them from a CAN log file (candump, ASC, CSV, TRC, pcapng, BLF)": "…ya da bir CAN kayıt dosyasından al (candump, ASC, CSV, TRC, pcapng, BLF)"
+  "…or take them from a CAN log file (candump, ASC, CSV, TRC, pcapng, BLF)": "…ya da bir CAN kayıt dosyasından al (candump, ASC, CSV, TRC, pcapng, BLF)",
+  "The trace format must be one of {0}.": "İz kaydının biçimi şunlardan biri olmalı: {0}.",
+  "A BLF trace is compressed already: switch gzip off.": "BLF iz kaydı zaten sıkıştırılmış: gzip'i kapatın.",
+  "record.{0} must be between {1} and {2}.": "record.{0} {1} ile {2} arasında olmalı.",
+  "A BLF trace needs python-can, which is not installed: the trace is written as a candump log instead.": "BLF iz kaydı için python-can gerekiyor, ama kurulu değil: iz kaydı bunun yerine candump günlüğü olarak yazılır.",
+  "record.keep_mb holds fewer than two trace files: each new file deletes the one before it.": "record.keep_mb iki iz dosyasından azını alıyor: her yeni dosya bir öncekini siler.",
+  "Waiting for its trigger.": "Tetikleyicisini bekliyor.",
+  "It was not triggered.": "Tetiklenmedi.",
+  "{0} frame recorded.": "{0} çerçeve kaydedildi.",
+  "{0} frames recorded.": "{0} çerçeve kaydedildi.",
+  "{0} frame exported.": "{0} çerçeve dışa aktarıldı.",
+  "{0} frames exported.": "{0} çerçeve dışa aktarıldı.",
+  "{0} frame sent.": "{0} çerçeve gönderildi.",
+  "{0} frames sent.": "{0} çerçeve gönderildi."
 }

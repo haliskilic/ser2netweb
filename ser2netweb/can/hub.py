@@ -460,10 +460,12 @@ class CanHub:
             self._set_state_locked("stopped", "")
 
     def update(self, bus: CanBusConfig) -> bool:
-        """Takes over live changes (transmit policy, services, locks, notes, the name);
-        False when the change needs a restart of the hub (adapter, bus or record)."""
+        """Takes over live changes (transmit policy, services, locks, notes, the name, the
+        continuous trace's settings: the bus's extras follow those); False when the change
+        needs a restart of the hub (adapter, bus, the ring's size)."""
         old = self.bus
-        if old.adapter != bus.adapter or old.bus != bus.bus or old.record != bus.record:
+        if old.adapter != bus.adapter or old.bus != bus.bus or \
+                old.record.ring_frames != bus.record.ring_frames:
             return False
         tx_off = old.tx.enabled and not bus.tx.enabled
         with self._lock:

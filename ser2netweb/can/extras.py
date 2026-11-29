@@ -6,12 +6,15 @@ hub, made after the hub started and stopped before it):
   restbus   the rest-bus simulation of nodes of those databases (restbus.RestBus),
   alerts    its alert rules (alerts.AlertEngine), while bus.alerts is on,
   mqtt      its MQTT / Sparkplug B bridge (mqtt.CanMqttBridge), while bus.mqtt is on,
+  trace     its continuous trace into traces/can (record.ContinuousTrace), while
+            bus.record.trace is on,
   observer  a short history of its status for the trend rules of the diagnosis
             (diag.BusObserver), sampled about once a second by the manager.
 
 A change of the bus's settings that the hub takes live reaches them through update(): the
 signals and the simulation take it at once, the alerts keep the state of the rules that
-did not change, and a changed MQTT section starts the bridge afresh. One part that fails
+did not change, a changed MQTT section starts the bridge afresh, and changed trace
+settings end the trace's file and go on in a new one. One part that fails
 to start is logged in the bus's log and leaves the others (and the bus) running."""
 from __future__ import annotations
 
@@ -27,6 +30,7 @@ if TYPE_CHECKING:
     from .alerts import AlertEngine
     from .diag import BusObserver
     from .mqtt import CanMqttBridge
+    from .record import ContinuousTrace
     from .restbus import RestBus
     from .signals import BusSignals
 
@@ -38,11 +42,13 @@ class BusExtras:
     update() and stop() on the event loop; sample() blocks briefly (a worker thread)."""
 
     def __init__(self, hub: Any, bus: CanBusConfig, *, log: logging.Logger,
-                 emit: Optional[Emit] = None) -> None:
+                 emit: Optional[Emit] = None, traces_dir: str = "") -> None:
         self.hub = hub
         self.bus = copy.deepcopy(bus)
         self.log = log
         self.emit = emit
+        self.traces_dir = traces_dir   # traces/can ("": no continuous trace)
+        self.trace: Optional[ContinuousTrace] = None
         self.signals: Optional[BusSignals] = None
         self.restbus: Optional[RestBus] = None
         self.alerts: Optional[AlertEngine] = None
@@ -63,6 +69,7 @@ class BusExtras:
             self.log.exception(f"its signals could not be started: {e!r}")
         await self._sync_alerts()
         await self._sync_mqtt(None)
+        await self._sync_trace(None)
 
     async def update(self, bus: CanBusConfig) -> None:
         """New settings that the hub took live."""
@@ -79,9 +86,15 @@ class BusExtras:
         if old.mqtt != self.bus.mqtt or (self.bus.mqtt.enabled is True
                                          and old.name != self.bus.name):
             await self._sync_mqtt(old)
+        if old.record != self.bus.record:
+            await self._sync_trace(old)
 
     async def stop(self) -> None:
         """Ends every part (before the hub stops: they hold sessions of it)."""
+        trace, self.trace = self.trace, None
+        if trace is not None:   # (it writes what is queued and closes its file)
+            with suppress(Exception):
+                await asyncio.to_thread(trace.stop, 1.5)
         restbus, self.restbus = self.restbus, None
         if restbus is not None:
             with suppress(Exception):
@@ -98,6 +111,28 @@ class BusExtras:
         if signals is not None:
             with suppress(Exception):
                 await asyncio.to_thread(signals.stop, 1.0)
+
+    async def _sync_trace(self, old: Optional[CanBusConfig]) -> None:
+        """The continuous trace follows bus.record (on, off, other settings: a new file)."""
+        wanted = self.bus.record.trace is True and bool(self.traces_dir)
+        if old is not None and self.trace is not None and wanted and \
+                old.record == self.bus.record:
+            return
+        trace, self.trace = self.trace, None
+        if trace is not None:
+            try:
+                await asyncio.to_thread(trace.stop, 1.5)
+            except Exception as e:
+                self.log.warning(f"stopping its trace failed: {e!r}")
+        if not wanted:
+            return
+        try:
+            from .record import ContinuousTrace
+            self.trace = ContinuousTrace(self.hub, self.bus, self.traces_dir, log=self.log)
+            self.trace.start()
+        except Exception as e:
+            self.trace = None
+            self.log.exception(f"its continuous trace could not be started: {e!r}")
 
     async def _sync_alerts(self) -> None:
         cfg = self.bus.alerts
@@ -169,4 +204,6 @@ class BusExtras:
                              "held": snap["held"]}
         if self.mqtt is not None:
             out["mqtt"] = self.mqtt.status()
+        if self.trace is not None:
+            out["trace"] = self.trace.describe()
         return out
