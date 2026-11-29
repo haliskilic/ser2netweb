@@ -64,8 +64,11 @@ class Bridge:
         self.errors = errors
         self.pacing = pacing
         self.max_gap_us = int(max_gap * 1e6)
-        self.stats: Dict[str, int] = {"to_local": 0, "to_server": 0, "refused": 0,
-                                      "local_dropped": 0, "lost": 0, "missed": 0}
+        # from_local: frames read from the local port and handed to the server; to_server:
+        # those it confirmed as sent; refused: those it did not send (or did not confirm)
+        self.stats: Dict[str, int] = {"to_local": 0, "from_local": 0, "to_server": 0,
+                                      "refused": 0, "local_dropped": 0, "local_errors": 0,
+                                      "lost": 0, "missed": 0}
         self.refusals: Dict[str, int] = {}
         self.error: Optional[str] = None     # why the bridge stopped by itself
         self._stop = threading.Event()
@@ -102,8 +105,13 @@ class Bridge:
 
     def summary(self) -> str:
         s = self.stats
-        text = (f"to {self.port.name}: {s['to_local']}, from {self.port.name}: {s['to_server']}"
-                f" (not sent: {s['refused']}), lost: {s['lost'] + s['missed']}")
+        waiting = max(0, s["from_local"] - s["to_server"] - s["refused"])
+        text = (f"to {self.port.name}: {s['to_local']}, from {self.port.name}: "
+                f"{s['from_local']} (sent {s['to_server']}, not sent {s['refused']}"
+                f"{f', waiting {waiting}' if waiting else ''}), lost: "
+                f"{s['lost'] + s['missed']}")
+        if s["local_errors"]:
+            text += f", its error frames left out: {s['local_errors']}"
         if s["local_dropped"]:
             text += f", {self.port.name} did not take {s['local_dropped']}"
         if self.refusals:
@@ -177,8 +185,12 @@ class Bridge:
             frames = self.port.read(0.5)
             out = []
             for lf in frames:
-                if lf.can_id & CAN_ERR_FLAG:
-                    continue          # (a local program's error frame: nothing to send)
+                if lf.can_id & CAN_ERR_FLAG:   # (a CAN adapter can't send error frames)
+                    with self._lock:
+                        self.stats["local_errors"] += 1
+                    self._note("local-error", "bridge: error frames from %s are left out: a "
+                               "CAN adapter can't send them", self.port.name)
+                    continue
                 gap = 0
                 if self.pacing and prev_ts is not None:
                     delta = (lf.ts_ns - prev_ts) // 1000
@@ -191,6 +203,8 @@ class Bridge:
                 except ValueError as e:
                     self._result(TxResult(0, "bad-frame", detail=str(e)))
             if out:
+                with self._lock:
+                    self.stats["from_local"] += len(out)
                 self.client.submit(out, self._result)
 
     def _result(self, r: TxResult) -> None:
@@ -200,6 +214,11 @@ class Bridge:
                 return
             self.stats["refused"] += 1
             self.refusals[r.result] = self.refusals.get(r.result, 0) + 1
+        if r.result == "timeout":   # (no answer yet: it may still wait on the bus)
+            self._note("refused:timeout", "bridge: frames from %s are not confirmed: %s; "
+                       "they may wait on the bus, nobody acknowledging them (%d so far)",
+                       self.port.name, r.detail or "no answer", self.refusals[r.result])
+            return
         self._note("refused:" + r.result, "bridge: frames from %s are not sent: %s%s (%d so "
                    "far)", self.port.name, r.result, f" ({r.detail})" if r.detail else "",
                    self.refusals[r.result])

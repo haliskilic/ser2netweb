@@ -118,6 +118,8 @@ class VcanBridge(unittest.TestCase):
         self.assertEqual((c.can_id, c.length), (0x7DF | CAN_RTR_FLAG, 8))
         self.assertEqual({u for _s, u, _r in self.srv.sent}, {"alice"})
         until(lambda: self.bridge.stats["to_server"] == 3, what="the results")
+        self.assertEqual(self.bridge.stats["from_local"], 3, self.bridge.stats)
+        self.assertIn("from vcan0: 3 (sent 3, not sent 0)", self.bridge.summary())
         self.assertEqual(self.drain(), [], "a frame came back to vcan0")
         # even a server that sends this session's echoes back does not make a loop
         for s in self.srv.sessions.values():
