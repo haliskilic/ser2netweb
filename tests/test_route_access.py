@@ -11,13 +11,16 @@ made from another site:
            peer         a signed-in operator or admin: acts on other cluster nodes
            admin        admin only
            cluster-key  other cluster nodes, with the shared cluster key; never a session
-           token-public, token-read, token-write, token-operator
+           token-public, token-read, token-write, token-operator, token-admin
                         the REST API: no token / any token / an operator or admin token
                         (token-operator: a GET only they may make, refused by its
-                        handler); never a session cookie
+                        handler) / an admin token (a change an operator token is refused
+                        by its handler); never a session cookie
   csrf     form    the _csrf form field, checked by the handler
            header  the X-CSRF-Token header, checked by GuardMiddleware for /api/
            origin  a WebSocket: a browser's Origin must be this server
+           origin-or-token  a WebSocket that also takes a REST API token (Authorization:
+                   Bearer, which no browser sends): with a session, the Origin rule
            none    nothing to forge (GET, or authenticated by a key or token)
          Besides, GuardMiddleware refuses every state-changing request that the browser
          says a page of another site made (Sec-Fetch-Site / Origin), before the token is
@@ -62,9 +65,10 @@ PUBLIC, SETUP, VIEWER, ACCOUNT = "public", "setup", "viewer", "account"
 OPERATOR, PEER, ADMIN = "operator", "peer", "admin"
 CLUSTER_KEY = "cluster-key"
 TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-write"
-TOKEN_OPERATOR = "token-operator"
-TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR)
+TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
+TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
+ORIGIN_OR_TOKEN = "origin-or-token"
 
 ROUTES = {
     # ---- routes/login.py ----
@@ -154,10 +158,59 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/can.py: the CAN buses in the REST API ----
+    ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/can/buses/{bid}"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/can/buses/{bid}"): (TOKEN_ADMIN, NONE),
+    ("PATCH", "/api/v1/can/buses/{bid}"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/can/buses/{bid}"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/start"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/stop"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/restart"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/status"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/ids"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/frames"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/send"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/periodic"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/periodic"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/can/buses/{bid}/periodic/{job}"): (TOKEN_WRITE, NONE),
+    # (operators where the bus lets them: its handler decides)
+    ("PUT", "/api/v1/can/buses/{bid}/settings"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/flush"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/busrestart"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/lock"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/can/buses/{bid}/lock"): (TOKEN_WRITE, NONE),
     # ---- routes/can_lend.py: lending a CAN bus's USB adapter (REST API) ----
     ("GET", "/api/v1/can/buses/{bid}/lend"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/lend"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/can/buses/{bid}/lend"): (TOKEN_WRITE, NONE),
+    # the stream: a session (the Origin rule) or a token
+    ("WS", "/api/v1/can/buses/{bid}/stream"): (VIEWER, ORIGIN_OR_TOKEN),
+    # ---- routes/can.py: the same calls for the web UI's pages ----
+    ("GET", "/api/can/adapters"): (VIEWER, NONE),
+    ("GET", "/api/can/buses"): (VIEWER, NONE),
+    ("POST", "/api/can/buses"): (ADMIN, HEADER),
+    ("GET", "/api/can/buses/{bid}"): (VIEWER, NONE),
+    ("PUT", "/api/can/buses/{bid}"): (ADMIN, HEADER),
+    ("PATCH", "/api/can/buses/{bid}"): (ADMIN, HEADER),
+    ("DELETE", "/api/can/buses/{bid}"): (ADMIN, HEADER),
+    ("POST", "/api/can/buses/{bid}/start"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/stop"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/restart"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/status"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/ids"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/frames"): (VIEWER, NONE),
+    ("POST", "/api/can/buses/{bid}/send"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/periodic"): (VIEWER, NONE),
+    ("POST", "/api/can/buses/{bid}/periodic"): (OPERATOR, HEADER),
+    ("DELETE", "/api/can/buses/{bid}/periodic/{job}"): (OPERATOR, HEADER),
+    ("PUT", "/api/can/buses/{bid}/settings"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/flush"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/busrestart"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
+    ("DELETE", "/api/can/buses/{bid}/lock"): (OPERATOR, HEADER),
     # ---- routes/mappings.py ----
     ("GET", "/"): (VIEWER, NONE),
     ("POST", "/api/mappings/{mid}/duplicate"): (OPERATOR, HEADER),
@@ -281,11 +334,12 @@ def test_inventory():
     for (method, path), (access, csrf) in ROUTES.items():
         where = f"{method} {path} ({access}, {csrf})"
         if method == "WS":  # the middleware doesn't run for WebSockets: the handler checks
-            assert access in SESSION_CLASSES and csrf == ORIGIN, where
+            assert access in SESSION_CLASSES and csrf in (ORIGIN, ORIGIN_OR_TOKEN), where
+            assert (csrf == ORIGIN_OR_TOKEN) == path.startswith("/api/v1"), where
             continue
         if path.startswith("/api/v1"):  # token auth in the middleware, no cookies, no CSRF
             assert access in TOKEN_CLASSES and csrf == NONE, where
-            assert (access == TOKEN_WRITE) == (method in WRITE_METHODS), where
+            assert (access in (TOKEN_WRITE, TOKEN_ADMIN)) == (method in WRITE_METHODS), where
             continue
         assert access not in TOKEN_CLASSES, where
         assert gate_public(path) == (access in (PUBLIC, SETUP, CLUSTER_KEY)), \
@@ -340,10 +394,11 @@ def test_traffic_feed():
 # ---------------------------------------------------------------- the live matrix
 PW = "route-pass-1"
 MID = "aaaaaaaaaaa1"   # an existing mapping: the WebSockets need one
+BID = "bbbbbbbbbbb1"   # an existing CAN bus (simulated): its stream needs one
 VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
-          "action": "start", "code": "en", "bid": "nosuchbus"}
+          "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob"}
 
 
 def probe_path(method: str, path: str) -> str:
@@ -465,13 +520,16 @@ def check_session_route(who: Client, method: str, path: str, access: str, csrf: 
                 f"{h.get('Location') or ''} {body[:160]!r}")
 
 
-def ws_status(base: str, path: str, cookie: str | None = None, origin: str | None = None) -> int:
+def ws_status(base: str, path: str, cookie: str | None = None, origin: str | None = None,
+              token: str | None = None) -> int:
     """101 when the WebSocket is accepted, else the HTTP status of the refused handshake."""
     from websockets.exceptions import InvalidStatus
     from websockets.sync.client import connect
 
     name = ui_cookie("ser2net_session", urllib.parse.urlsplit(base).port)
     headers = {"Cookie": f"{name}={cookie}"} if cookie else {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     try:
         with connect("ws" + base[len("http"):] + path, additional_headers=headers,
                      origin=origin, open_timeout=10):
@@ -484,8 +542,10 @@ def session_routes():
     return [(m, p, a, c) for (m, p), (a, c) in ROUTES.items() if a in SESSION_CLASSES and m != "WS"]
 
 
-def websocket_paths():
-    return [p.replace("{mid}", MID) for (m, p) in ROUTES if m == "WS"]
+def websocket_paths(tokens: bool = False):
+    """The WebSockets (tokens: those that take a REST API token too)."""
+    return [p.replace("{mid}", MID).replace("{bid}", BID) for (m, p), (_a, c) in ROUTES.items()
+            if m == "WS" and (not tokens or c == ORIGIN_OR_TOKEN)]
 
 
 def check_websockets(srv, who: Client, accepted: bool) -> None:
@@ -506,6 +566,8 @@ def test_live():
                       "serial": {"port": "/dev/ser2net-route-access"},
                       "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                                   "port": free_port()}}],
+        "can_buses": [{"id": BID, "name": "route-access-can",
+                       "adapter": {"backend": "sim", "channel": "route-access"}}],
     }
     with Server(config) as srv:
         try:
@@ -588,7 +650,7 @@ def _live(srv) -> None:
         st, h, text = (cookie_client or anon).send(method, path, csrf=False, headers=headers, body=body)
         return st, text
 
-    def check_token(token, may_write):
+    def check_token(token, may_write, admin_token=False):
         for (method, path), (access, _c) in ROUTES.items():
             if access not in TOKEN_CLASSES:
                 continue
@@ -601,18 +663,22 @@ def _live(srv) -> None:
                 assert st == 401 and json.loads(text)["error"] == "unauthorized", \
                     f"{method} {probe} token={bad} cookie={who and who.name} -> {st}"
             st, text = api(method, probe, token)
-            if access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write:
+            if (access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write) or (
+                    access == TOKEN_ADMIN and not admin_token):
                 assert st == 403 and json.loads(text)["error"] == "forbidden", f"{method} {probe} -> {st}"
             else:  # past the token check: the handler answers (404, 400 for the bad body)
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"
 
     check_token(VIEWER_TOKEN, may_write=False)
-    st, h, _ = admin.send("POST", "/settings/api-token", fields={"api_token_role": "operator"})
-    assert st == 303 and h.get("Location") == "/settings#api-token", st   # the page shows it
-    page = admin.get("/settings")[2]
-    check_token(re.search(r"s2n_[A-Za-z0-9_\-]+", page).group(0), may_write=True)
+    tokens = {}
+    for role in ("operator", "admin"):
+        st, h, _ = admin.send("POST", "/settings/api-token", fields={"api_token_role": role})
+        assert st == 303 and h.get("Location") == "/settings#api-token", st   # the page shows it
+        page = admin.get("/settings")[2]
+        tokens[role] = re.search(r"s2n_[A-Za-z0-9_\-]+", page).group(0)
+        check_token(tokens[role], may_write=True, admin_token=role == "admin")
     print("REST API: no / a wrong token or a session cookie -> 401, a viewer token can't write, "
-          "an operator token can  OK")
+          "an operator token can, but not what is an admin token's  OK")
 
     # ---- WebSockets: a session (or open access), same origin ----
     check_websockets(srv, anon, accepted=False)
@@ -622,7 +688,16 @@ def _live(srv) -> None:
         cookie = admin.cookie("ser2net_session").value
         assert ws_status(base, path, cookie, origin="http://attacker.example") == 403, path
         assert ws_status(base, path, cookie, origin=base) == 101, path
-    print("WebSockets: need a session; a page of another site is refused  OK")
+    for path in websocket_paths(tokens=True):  # a REST API token instead of a session
+        token = tokens["admin"]   # (a viewer token's stream: test_can_ws)
+        assert ws_status(base, path, token=token) == 101, path
+        # (not a browser's: another site's page can't send the header)
+        assert ws_status(base, path, token=token, origin="http://attacker.example") == 101
+        assert ws_status(base, path, token="s2n_wrong") == 401, path
+        assert ws_status(base, path, token="s2n_wrong", cookie=cookie) == 401, \
+            "a token that is sent is the one that counts"
+    print("WebSockets: need a session (or, the CAN stream, a REST API token); a page of "
+          "another site is refused  OK")
 
     # ---- open access: visitors without a session get a role ----
     for role, rank in (("viewer", 1), ("operator", 2)):

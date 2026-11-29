@@ -72,12 +72,16 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 # the audit trail (the user actions that drive them ARE logged).
 QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico"}
-# ... and an open log panel's, every 5 s
-QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log")
+# ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status and
+# identifier table, its frames)
+QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log"
+                           r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic))?")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
                    "/api/v1/openapi.json"}
+# ... and a CAN bus's live state (they hold no secrets)
+API_QUIET_PATTERN = re.compile(r"/api/v1/can/buses(?:/[^/]+/(?:status|ids|frames|periodic))?")
 # What monitoring polls in the web UI: not logged while it is answered (a refusal or an
 # error is), and a client that is not a browser is refused with 401, not sent to the
 # sign-in page (_monitoring_refusal)
@@ -307,7 +311,7 @@ class GuardMiddleware(BaseHTTPMiddleware):
             return early
         response = await _answer(request, call_next, state)
         if not (request.method in ("GET", "HEAD") and response.status_code < 400
-                and path in API_QUIET_PATHS):
+                and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
             by = f" by {token.audit_label}" if token is not None else ""
             state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
         return response

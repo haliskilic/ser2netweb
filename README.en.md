@@ -1281,7 +1281,16 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET/PUT /pools` (the port pools with their state; `PUT` replaces them all:
 `{"pools": [{"name": "lab", "port": 3000}]}`, also `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb's version, the API's version and its `features`),
-`GET /health` and `GET /openapi.json` (both unauthenticated). The web UI's own endpoints
+`GET /health` and `GET /openapi.json` (both unauthenticated).
+**CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
+changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
+`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`, `.../ids`,
+`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second),
+`GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
+modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
+live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
+`ser2netweb.can.v1`) with the same token, or the web UI's sign-in. The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 
