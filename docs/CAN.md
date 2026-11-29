@@ -222,12 +222,27 @@ things for ser2netweb, for the interfaces an admin lists, and nothing else.
   ```
 - **What it may do**, for an allow-listed interface: set the bit timing and modes (down,
   `ip link set … type can …`, up), restart it after bus-off, drop its transmit queue (down +
-  up), blink its LED (`ethtool --identify`; nothing in the UI asks for it yet), and raise the
-  receive buffer of ser2netweb's own CAN socket (up to `max_rcvbuf`, 8 MiB). With the
+  up), and raise the receive buffer of ser2netweb's own CAN socket (up to `max_rcvbuf`,
+  8 MiB). It can also blink an adapter's LED (`ethtool --identify`), but only as an
+  operation of the helper itself: no page or REST route of this release asks for it. With the
   drop-in of [Lending](#lending-the-adapter-over-usbip) it also lends allow-listed USB
   devices. It listens on `/run/ser2netweb/helper.sock` (0660, group `ser2netweb`) and
   answers root and the account `ser2netweb` only. It runs with `CAP_NET_ADMIN` and nothing
   else, in a tight sandbox (`systemd-analyze security ser2netweb-helper`).
+
+**Without systemd** (a pip or virtual-environment install, a quick try): run the helper by
+hand as root, from the same install, for the account ser2netweb runs as. Its defaults are the
+account and group `ser2netweb` of the packages; name yours with `--user` and `--group`:
+
+```bash
+sudo ~/venv/bin/ser2netweb helper --user "$USER" --group "$(id -gn)"
+```
+
+It stays in the foreground (Ctrl+C stops it) and listens on the same socket
+(`/run/ser2netweb/helper.sock`, made when missing); `--allow FILE` names another allow-list,
+which must still be root's and writable by nobody else. Keep this to a computer of your own:
+root then runs code from a folder your account can change, which the systemd units avoid
+(their program is root's).
 
 With the helper running, the bus page's settings, `ser2netweb-can set` and the python-can
 interface change the bit rate live, and a re-plugged adapter gets the bus's settings again.
@@ -418,6 +433,16 @@ The bit rate set on vcan0 means nothing; the bus's own is changed with
 ```bash
 ser2netweb-can pcap lab-can | wireshark -k -i -
 ```
+
+On Windows, run the pipe in `cmd.exe`: Windows PowerShell 5.1 changes binary data that goes
+through a pipe, and Wireshark is usually not on `PATH`:
+
+```bat
+ser2netweb-can pcap lab-can | "C:\Program Files\Wireshark\Wireshark.exe" -k -i -
+```
+
+(in a PowerShell window, type `cmd` first), or write a file with `-o trace.pcapng` and open
+it in Wireshark.
 
 pcapng with `LINKTYPE_CAN_SOCKETCAN` and nanosecond time stamps; Wireshark's CAN, CAN FD,
 CANopen, J1939, ISO-TP/UDS dissectors apply. The pcapng service of a bus (port > 0) works

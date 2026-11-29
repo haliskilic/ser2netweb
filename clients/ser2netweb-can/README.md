@@ -175,6 +175,14 @@ ser2netweb-can pcap lab-can | wireshark -k -i -
 ser2netweb-can pcap lab-can --filter 700:700 -o flash.pcapng
 ```
 
+On Windows, run the pipe in `cmd.exe` (Windows PowerShell 5.1 changes binary data that goes
+through a pipe: in a PowerShell window, type `cmd` first), and give Wireshark's full path,
+which is usually not on `PATH`:
+
+```bat
+ser2netweb-can pcap lab-can | "C:\Program Files\Wireshark\Wireshark.exe" -k -i -
+```
+
 pcapng with link type `LINKTYPE_CAN_SOCKETCAN` (227) and nanosecond time stamps: Wireshark
 decodes CAN, CAN FD and error frames and its CANopen, J1939, ISO-TP/UDS, XCP dissectors
 apply. The packet direction tells received frames from sent ones; frames lost on the way
