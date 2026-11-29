@@ -330,10 +330,14 @@ class CanCalls:
         """The adapters a bus can use (CanManager.adapters: it asks the system), and the
         buses that use each one."""
         found = await asyncio.to_thread(self.state.can.adapters)
+        lend = self.state.can.lend
         for a in found:
+            # (a lent adapter's copy through USB/IP on this computer may take its name: it is
+            # no adapter of the bus that lent it)
             a["used_by"] = [b.label() for b in self.state.config.can_buses
                             if b.adapter.channel == a.get("channel")
-                            and b.adapter.backend in (a.get("backend"), "auto")]
+                            and b.adapter.backend in (a.get("backend"), "auto")
+                            and not (a.get("via_usbip") and lend.is_lent(b.id))]
         return JSONResponse({"adapters": found})
 
     async def list_buses(self, request: Request, c: Caller) -> Response:

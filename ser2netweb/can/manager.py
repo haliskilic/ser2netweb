@@ -664,8 +664,8 @@ class CanManager:
                     self.lend.is_lent(bus_id):
                 return
             why = await self._start(bus)
-            if not why:
-                self.bus_logger(bus).info("started again: its adapter is back")
+            if not why:   # (the hub says "adapter … open" once the adapter is there)
+                self.bus_logger(bus).info("started again: the lease is over")
             self._watch()
 
     # ---------------------------------------------------------------- a missing adapter

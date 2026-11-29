@@ -57,12 +57,14 @@ TICK_S = 1.0           # how often leases are looked at
 POLL_S = 2.0           # how often an attached lease's usbip_status is read
 RETRY_BIND_S = 10.0    # a listener that could not bind tries again this often
 DEFAULT_MINUTES = 60   # a lease asked for without a time (at most lend.max_minutes)
-LEASE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"   # (no 0/o, 1/l: read out loud, typed)
-LEASE_PART = 12        # characters of the random part of a lease's bus id: 60 bits
+# (no 0/o, 1/l: read out loud, typed; no i: in a Turkish locale i/I fold to İ/ı)
+LEASE_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"
+LEASE_PART = 12        # characters of the random part of a lease's bus id: 59 bits
 WINDOWS_ROUTE = ("Lending an adapter over USB/IP needs a Linux computer; on Windows share it "
                  "by hand with usbipd-win (https://github.com/dorssel/usbipd-win).")
 LENT_STATES = ("reserved", "attaching", "attached", "detached")
 CHECK_S = 60.0         # what the helper said of a bus's adapter holds this long (check())
+CHECK_FAILED_S = 5.0   # ... when it stood in the way (an adapter unplugged a moment ago)
 NO_USBIP_HOST = ("The kernel module usbip-host is not loaded on this computer (sudo modprobe "
                  "usbip-host).")
 
@@ -346,9 +348,14 @@ class LendService:
     def _said(self, bus: CanBusConfig) -> str:
         """What the helper said within the last CHECK_S stands in the way ("" if nothing)."""
         seen = self._checked.get(bus.id)
-        if seen is not None and 0 <= self.clock() - seen[0] < CHECK_S:
+        if seen is not None and self._fresh(seen):
             return seen[1]
         return ""
+
+    def _fresh(self, seen: tuple[float, str]) -> bool:
+        """Whether what the helper said still holds: a refusal briefly (it may be a moment's,
+        as an adapter unplugged and plugged in again), a clear answer CHECK_S."""
+        return 0 <= self.clock() - seen[0] < (CHECK_FAILED_S if seen[1] else CHECK_S)
 
     async def check(self, bus: CanBusConfig) -> None:
         """Asks the helper (its usb.status) whether the bus's adapter can be lent, unless
@@ -358,7 +365,7 @@ class LendService:
         if bus.id in self.leases or self.problem(bus) or self.local_problem(bus):
             return
         seen = self._checked.get(bus.id)
-        if seen is not None and 0 <= self.clock() - seen[0] < CHECK_S:
+        if seen is not None and self._fresh(seen):
             return
         self._checked[bus.id] = (self.clock(), seen[1] if seen is not None else "")  # (asking)
         why = await asyncio.to_thread(self._ask, bus)
