@@ -1,7 +1,7 @@
 """The client of a ser2netweb CAN bus: CanClient (asyncio) and SyncCanClient (the same,
 usable from any thread).
 
-    async with CanClient("https://lab-pc:8000", "lab-can", token) as bus:
+    async with CanClient("https://lab-pc:8080", "lab-can", token) as bus:
         await bus.subscribe(filters=[(0x123, 0x7FF)])
         results = await bus.send([outgoing(0x123, b"\\x01\\x02")])
         async for frame in bus.frames():

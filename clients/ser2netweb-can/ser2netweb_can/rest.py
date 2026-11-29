@@ -2,7 +2,7 @@
 server's URLs.
 
 The server URL is what the browser shows for the admin UI, with a path prefix when it sits
-behind a reverse proxy: http://lab-pc:8000, https://lab.example.com/ser2netweb."""
+behind a reverse proxy: http://lab-pc:8080, https://lab.example.com/ser2netweb."""
 from __future__ import annotations
 
 import http.client
@@ -42,7 +42,7 @@ def parse_url(url: str) -> ServerUrl:
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https", "ws", "wss") or not parts.hostname:
         raise ValueError(f"{url!r} is not a server URL: write it with http:// or https://, "
-                         "as the browser shows it (for example https://lab-pc:8000)")
+                         "as the browser shows it (for example https://lab-pc:8080)")
     secure = scheme in ("https", "wss")
     try:
         port = parts.port or (443 if secure else 80)
