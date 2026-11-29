@@ -244,6 +244,9 @@ PORTABLE = [
     "test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
     "test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

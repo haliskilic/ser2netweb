@@ -1,0 +1,450 @@
+"""The CAN diagnosis assistant and the health report (ser2netweb/can/diag.py).
+
+  * the rules on plain data (analyse()): nobody acknowledges (stuck frame, error passive
+    at TEC 128, no ACK errors needed), different bit rates (errors, no valid frame, REC
+    climbing), listen-only with error frames only, bus-off loops and a bus-off that
+    waits for a manual restart, a stuck transmit path, bus errors between valid frames,
+    error passive from receive errors, a classic adapter on a CAN FD bus and CAN FD frames
+    destroyed by a classic node, loss in the adapter / on the computer / for one client,
+    expired frames, bus load, identifiers that stop (one node, the whole bus) or come and
+    go, settings that differ (CANlib's init access, the missing helper), berr-reporting
+    off, "works only with the analyzer attached", a missing adapter, a down interface;
+    no duplicate findings for one cause, worst first, Turkish texts;
+  * the same on the simulated bus: a lone transmitter, a node at another bit rate, this
+    adapter at another bit rate than an active node (bus-off loop);
+  * the health report on a made-up /sys, /lib/modules and /etc/modprobe.d: a Leaf v3 on
+    a kernel older than 6.9, linuxcan's blacklist and drivers, a missing kvaser_usb, CAN
+    sockets refused, no helper; Windows without python-can; the log lines.
+
+Pure Python (the simulated bus; no sockets). Run: python3 tests/test_can_diag.py
+"""
+import copy
+import json
+import logging
+import os
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from ser2netweb import i18n
+from ser2netweb.can import diag
+from ser2netweb.can.config import CanBusConfig
+from ser2netweb.can.errors import CAN_ERR_ACK, CAN_ERR_PROT, CAN_ERR_PROT_BIT, error_frame
+from ser2netweb.can.frame import Frame, TxRequest
+from ser2netweb.can.hub import CanHub, CollectSink
+from ser2netweb.can.sim import SimBus, SimNode
+
+LOG = logging.getLogger("test_can_diag")
+SETTINGS = {"bitrate": 500000, "sample_point": 0.875, "sjw": 1, "fd": False,
+            "data_bitrate": 2000000, "data_sample_point": 0.0, "data_sjw": 0,
+            "listen_only": False, "one_shot": False, "restart_ms": 100, "berr_reporting": True,
+            "tq": 0, "prop_seg": 0, "phase_seg1": 0, "phase_seg2": 0, "data_tq": 0,
+            "data_prop_seg": 0, "data_phase_seg1": 0, "data_phase_seg2": 0}
+
+
+def _merge(base, over):
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            _merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def snap(**over):
+    s = {"id": "b1", "name": "bench", "state": "running", "error": "",
+         "adapter": {"name": "can0", "hardware": "", "caps": ["fd", "listen-only"]},
+         "link": {"state": "error-active", "up": True, "tec": 0, "rec": 0, "restarts": 0,
+                  "bus_errors": 0, "detail": {}},
+         "settings": {"wanted": dict(SETTINGS), "actual": dict(SETTINGS), "differs": False,
+                      "manage": True, "warning": ""},
+         "rates": {"rx_fps": 10.0, "tx_fps": 0.0, "err_fps": 0.0, "load_percent": 5.0},
+         "totals": {"rx": 100, "tx": 0, "errors": 0, "dropped": 0, "error_classes": {}},
+         "tx": {"enabled": True, "queued": 0, "in_flight": 0, "stuck": False,
+                "stuck_since": None, "stuck_frame": None, "window": 4, "expired": 0,
+                "failed": 0},
+         "sessions": [], "locks": [], "periodic": [],
+         "ring": {"frames": 0, "first_seq": 0, "last_seq": 0}}
+    return _merge(s, copy.deepcopy(over))
+
+
+def ids_row(ident, count=100, period=10.0, timeout=False, age_ms=5.0, fd=False, tx=0):
+    return {"id": ident, "can_id": int(ident.rstrip("x"), 16), "count": count, "tx": tx,
+            "fd": fd, "period_avg_ms": period, "timeout": timeout, "age_ms": age_ms}
+
+
+def run(s, ids=None, history=None, errors=None, returns=None, health=None, now=1000.0):
+    hist = [diag.Sample.of(h, t) for t, h in history] if history else []
+    return diag.analyse(diag.DiagInput(s, ids or [ids_row("100")], errors or [], hist,
+                                       returns or {}, health, now))
+
+
+def codes(findings):
+    return [f["code"] for f in findings]
+
+
+def test_ack_and_bit_rate():
+    # nobody acknowledges: stuck, error passive at 128, nothing received
+    s = snap(link={"state": "error-passive", "tec": 128},
+             totals={"rx": 0, "errors": 40, "error_classes": {"no-ack": 40}},
+             tx={"stuck": True, "stuck_since": 990.0, "stuck_frame": {"id": "123", "fd": False}},
+             rates={"rx_fps": 0.0})
+    f = run(s)
+    assert codes(f) == ["no-ack"], codes(f)
+    assert f[0]["severity"] == "error" and "128" in f[0]["explanation"]
+    assert any("123" in e and "10.0" in e for e in f[0]["evidence"]), f[0]["evidence"]
+    json.dumps(f)
+    # (without ACK error frames: the stuck frame and error passive are enough)
+    s2 = snap(link={"state": "error-passive", "tec": 128}, totals={"rx": 0},
+              tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "1"}})
+    assert codes(run(s2))[0] == "no-ack"
+    # another bit rate: errors on every frame, none valid, REC climbing (history)
+    h0 = snap(totals={"rx": 0, "errors": 0}, link={"rec": 0})
+    h1 = snap(totals={"rx": 0, "errors": 60}, link={"rec": 128, "state": "error-passive"},
+              rates={"err_fps": 30.0, "rx_fps": 0.0})
+    f = run(h1, history=[(990.0, h0), (1000.0, h1)],
+            errors=[Frame(1, 0, 0, *error_frame(CAN_ERR_PROT, prot=CAN_ERR_PROT_BIT)[:1], 0, 8,
+                          error_frame(CAN_ERR_PROT, prot=CAN_ERR_PROT_BIT)[1], 0)])
+    assert codes(f) == ["bitrate-mismatch"], codes(f)
+    assert any("rising" in e for e in f[0]["evidence"]), f[0]["evidence"]
+    assert any("bit, stuff or form" in e for e in f[0]["evidence"])
+    assert "10 seconds" in f[0]["evidence"][0], f[0]["evidence"]
+    # listening only, error frames and nothing valid: alone, or another bit rate
+    ack_frame = Frame(1, 0, 0, *error_frame(CAN_ERR_ACK)[:1], 0, 8, error_frame(CAN_ERR_ACK)[1], 0)
+    lo = snap(settings={"actual": {"listen_only": True}}, totals={"rx": 0, "errors": 12})
+    f = run(lo, errors=[ack_frame])
+    assert codes(f) == ["no-valid-frames"], codes(f)
+    assert any("acknowledgements" in e for e in f[0]["evidence"])
+    print("rules: no ACK (with and without ACK error frames), another bit rate (REC rising, "
+          "bit errors), listen-only with error frames only  OK")
+
+
+def test_bus_off_and_stuck():
+    h0 = snap(link={"restarts": 0}, totals={"rx": 0})
+    h1 = snap(link={"restarts": 3, "tec": 200}, totals={"rx": 0, "errors": 90,
+                                                         "error_classes": {"bus-off": 3}})
+    f = run(h1, history=[(970.0, h0), (1000.0, h1)])
+    assert codes(f)[0] == "bus-off-loop" and f[0]["data"]["restarts"] == 3, f
+    assert "bus-off" not in codes(f)
+    # bus-off now, restart by hand
+    s = snap(link={"state": "bus-off", "tec": 256},
+             settings={"actual": {"restart_ms": 0}, "wanted": {"restart_ms": 0}})
+    f = run(s)
+    assert codes(f)[0] == "bus-off" and any("restart_ms is 0" in e for e in f[0]["evidence"])
+    assert f[0]["suggestions"][0].startswith("Restart the bus by hand"), f[0]["suggestions"]
+    # stuck, but frames come from others and no sign of ACK trouble: the transmit path
+    s = snap(tx={"stuck": True, "stuck_since": 999.5, "stuck_frame": {"id": "7FF"}},
+             settings={"actual": {"listen_only": True}})
+    f = run(s)
+    assert codes(f) == ["tx-stuck"] and f[0]["severity"] == "warning", codes(f)
+    assert any("listen-only" in e for e in f[0]["evidence"])
+    # expired frames
+    h0 = snap(tx={"expired": 0})
+    h1 = snap(tx={"expired": 7})
+    assert "tx-expired" in codes(run(h1, history=[(990.0, h0), (1000.0, h1)]))
+    print("rules: bus-off loop, bus-off waiting for a manual restart, a stuck transmit "
+          "path, expired frames  OK")
+
+
+def test_errors_passive_and_fd():
+    s = snap(totals={"rx": 1000, "errors": 50})
+    f = run(s)
+    assert codes(f)[0] == "bus-errors" and abs(f[0]["data"]["ratio"] - 50 / 1050) < 1e-3, f
+    s = snap(link={"state": "error-passive", "rec": 130})
+    f = run(s)
+    assert codes(f) == ["error-passive"] and "receive" in f[0]["title"].lower(), f
+    s = snap(link={"state": "error-passive", "tec": 140})
+    assert "never goes bus-off" in run(s)[0]["explanation"]
+    # a classic adapter that takes part, error frames between valid classic frames
+    s = snap(totals={"rx": 1000, "errors": 30})
+    f = run(s)
+    assert "classic-adapter-on-fd-bus" in codes(f), codes(f)
+    s["settings"]["actual"]["listen_only"] = True
+    assert "classic-adapter-on-fd-bus" not in codes(run(s))
+    # CAN FD on, the stuck frame is CAN FD, classic frames from others arrive
+    s = snap(settings={"actual": {"fd": True}, "wanted": {"fd": True}},
+             tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "123", "fd": True}})
+    f = run(s, ids=[ids_row("100", count=50)])
+    assert codes(f)[0] == "fd-frames-destroyed" and "tx-stuck" not in codes(f), codes(f)
+    print("rules: bus errors, error passive (receive / lone transmitter), a classic adapter "
+          "on a CAN FD bus, CAN FD frames destroyed  OK")
+
+
+def test_loss_load_ids_settings():
+    h0 = snap(totals={"dropped": 0})
+    h1 = snap(totals={"dropped": 50}, link={"detail": {"rx_over_errors": 3, "rcvbuf": 425984}},
+              sessions=[{"id": 4, "kind": "web", "user": "ann", "peer": "10.0.0.2:5000",
+                         "rx_lost": 120}])
+    f = run(h1, history=[(990.0, h0), (1000.0, h1)])
+    assert {"rx-loss-host", "rx-loss-adapter", "rx-loss-client"} <= set(codes(f)), codes(f)
+    host = next(x for x in f if x["code"] == "rx-loss-host")
+    assert host["data"]["dropped"] == 50 and any("425984" in e for e in host["evidence"])
+    client = next(x for x in f if x["code"] == "rx-loss-client")
+    assert "ann" in client["evidence"][0] and "120" in client["evidence"][0]
+    # bus load
+    ids = [ids_row("100", period=1.0), ids_row("200", period=10.0)]
+    f = run(snap(rates={"load_percent": 75.0}), ids=ids)
+    load = next(x for x in f if x["code"] == "bus-load-high")
+    assert load["severity"] == "warning" and "100 (1000/s)" in load["evidence"][1], load
+    assert next(x for x in run(snap(rates={"load_percent": 95.0}), ids=ids)
+                if x["code"] == "bus-load-high")["severity"] == "error"
+    # identifiers that stopped: one node (together), the whole bus
+    ids = [ids_row("100", timeout=True, age_ms=2000), ids_row("101", timeout=True, age_ms=2010),
+           ids_row("300")]
+    f = run(snap(), ids=ids)
+    silent = next(x for x in f if x["code"] == "ids-silent")
+    assert silent["data"]["ids"] == ["100", "101"] and "same time" in silent["explanation"]
+    ids = [ids_row("100", timeout=True, age_ms=2000), ids_row("300", timeout=True, age_ms=9000)]
+    f = run(snap(rates={"rx_fps": 0.0}), ids=ids)
+    assert "whole bus" in next(x for x in f if x["code"] == "ids-silent")["explanation"]
+    # identifiers that come and go (an observer saw them)
+    obs = diag.BusObserver()
+    for i, flag in enumerate([False, True, False, True, False, True, False]):
+        obs.sample(snap(), [ids_row("120", timeout=flag)], now=900.0 + i)
+    assert obs.returns == {0x120: 3}
+    assert "node-vanishes" in codes(run(snap(), returns=obs.returns))
+    # settings that differ: CANlib's init access, the missing helper
+    s = snap(settings={"differs": True, "actual": {"bitrate": 250000}},
+             link={"detail": {"init_access": False, "warnings": ["The channel runs at 250000"]}})
+    f = next(x for x in run(s) if x["code"] == "settings-differ")
+    assert "init access" in f["explanation"] and "The channel runs at 250000" in f["evidence"]
+    assert "Wanted: 500000 bit/s @ 87.5 %." in f["evidence"], f["evidence"]
+    s = snap(settings={"differs": True, "warning": "wanted 500000 / adapter has 250000: needs "
+                                                   "the ser2netweb helper"})
+    f = next(x for x in run(s) if x["code"] == "settings-differ")
+    assert "CAP_NET_ADMIN" in f["explanation"], f
+    s["settings"]["manage"] = False
+    assert "settings-differ" not in codes(run(s))
+    # berr-reporting off with counters up
+    s = snap(settings={"actual": {"berr_reporting": False}}, link={"tec": 40},
+             totals={"errors": 0})
+    assert "berr-reporting-off" in codes(run(s))
+    print("rules: loss (computer, adapter, a client), bus load, identifiers that stop or "
+          "come and go, settings that differ (init access, helper), berr-reporting  OK")
+
+
+def test_states_info_and_language():
+    f = run(snap())
+    assert codes(f) == ["acks-every-frame"] and f[0]["severity"] == "info", codes(f)
+    lo = snap(settings={"actual": {"listen_only": True}})
+    assert run(lo) == []
+    many = [ids_row(f"{i:03X}") for i in range(40)]
+    assert run(snap(), ids=many) == []        # not a bench: no "works only with" hint
+    health = {"findings": [diag.finding("kernel-too-old", "error", "t", "e")]}
+    f = run(snap(state="adapter-missing", error="There is no network interface can0."),
+            health=health)
+    assert codes(f) == ["adapter-missing", "kernel-too-old"], codes(f)
+    assert f[0]["evidence"] == ["There is no network interface can0."]
+    f = run(snap(link={"up": False}))
+    assert codes(f) == ["interface-down"] and "ip link set can0 up" in f[0]["suggestions"][-1]
+    assert codes(run(snap(state="stopped"))) == ["not-running"]
+    # worst first
+    s = snap(rates={"load_percent": 75.0}, totals={"dropped": 5},
+             link={"state": "bus-off", "tec": 256})
+    sev = [x["severity"] for x in run(s)]
+    assert sev == sorted(sev, key=lambda x: diag.SEVERITIES.index(x)), sev
+    # Turkish, in the language of the request
+    tok = i18n.set_language("tr")
+    try:
+        tr = run(snap(link={"state": "error-passive", "tec": 128}, totals={"rx": 0},
+                      tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "1"}}))
+    finally:
+        i18n.reset(tok)
+    en = run(snap(link={"state": "error-passive", "tec": 128}, totals={"rx": 0},
+                  tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "1"}}))
+    assert tr[0]["code"] == en[0]["code"] == "no-ack"
+    catalog = json.load(open(os.path.join(os.path.dirname(__file__), "..", "ser2netweb",
+                                          "locale", "tr.json"), encoding="utf-8"))
+    assert tr[0]["title"] == catalog[en[0]["title"]] != en[0]["title"], tr[0]["title"]
+    assert all(s in catalog.values() for s in tr[0]["suggestions"][:2])
+    print("rules: a healthy bench (the ACK hint only on a bench), adapter missing with the "
+          "health findings, interface down, stopped; worst first; Turkish texts  OK")
+
+
+# ---------------------------------------------------------------------------- on the sim
+RATE = 125000
+
+
+def _hub(name, rate=RATE, **bus):
+    d = {"name": name, "adapter": {"backend": "sim", "channel": name},
+         "bus": {"bitrate": rate, "listen_only": False, "berr_reporting": True,
+                 "restart_ms": 50, **bus},
+         "tx": {"enabled": True, "stuck_ms": 100}}
+    hub = CanHub(CanBusConfig.from_dict(d), log=LOG)
+    hub.reopen_s = 0.1
+    hub.start()
+    deadline = time.monotonic() + 5
+    while hub.state != "running":
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    return hub
+
+
+def _wait(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+def test_on_the_simulated_bus():
+    # a lone transmitter: nobody acknowledges
+    name = "diag-lone"
+    hub = _hub(name)
+    s = hub.open_session("api", "ann", "operator", "", True, CollectSink())
+    hub.submit(s, [TxRequest(1, 0x123, 0, 1, b"\x01", 0, 0)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 5)
+    obs = diag.BusObserver()
+    f = diag.diagnose(hub, obs)
+    assert codes(f)[0] == "no-ack", f
+    hub.stop()
+    SimBus.discard(name)
+    # a node at another bit rate sends: errors, REC at 128, nothing valid
+    name = "diag-rate"
+    hub = _hub(name)
+    other = SimNode(name, "dut", 2 * RATE, restart_ms=20)
+    obs = diag.BusObserver()
+    diag.diagnose(hub, obs)
+    for _i in range(30):
+        try:
+            other.send(0x100, b"\x01\x02")
+        except Exception:
+            pass
+        time.sleep(0.01)
+    assert _wait(lambda: (hub.link().rec or 0) >= 96, 5), hub.link()
+    time.sleep(1.1)
+    f = diag.diagnose(hub, obs)
+    assert codes(f)[0] == "bitrate-mismatch", (codes(f), hub.snapshot()["totals"])
+    hub.stop()
+    other.close()
+    SimBus.discard(name)
+    # this adapter at another bit rate than an active node: bus-off again and again
+    name = "diag-busoff"
+    hub = _hub(name, rate=2 * RATE)
+    acker = SimNode(name, "peer", RATE)
+    s = hub.open_session("api", "ann", "operator", "", True, CollectSink())
+    obs = diag.BusObserver()
+    diag.diagnose(hub, obs)
+    hub.submit(s, [TxRequest(i, 0x200, 0, 1, b"\x02", 0, 5_000_000_000) for i in range(50)])
+    assert _wait(lambda: (hub.snapshot()["link"]["restarts"] or 0) >= 3, 5), hub.snapshot()["link"]
+    f = diag.diagnose(hub, obs)
+    assert codes(f)[0] == "bus-off-loop", codes(f)
+    hub.stop()
+    acker.close()
+    SimBus.discard(name)
+    print("on the simulated bus: a lone transmitter (no ACK), a node at another bit rate, "
+          "this adapter bus-off over and over  OK")
+
+
+# ---------------------------------------------------------------------------- health
+def _write(path, text=""):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _leaf(sysfs, path="1-2", netdev="", driver=""):
+    dev = os.path.join(sysfs, "bus", "usb", "devices", path)
+    for name, value in (("idVendor", "0bfd"), ("idProduct", "0117"), ("product", "Leaf v3"),
+                        ("serial", "12345"), ("bcdDevice", "0102")):
+        _write(os.path.join(dev, name), value + "\n")
+    intf = dev + ":1.0"
+    os.makedirs(intf, exist_ok=True)
+    if netdev:
+        os.makedirs(os.path.join(intf, "net", netdev))
+    if driver:
+        target = os.path.join(sysfs, "bus", "usb", "drivers", driver)
+        os.makedirs(target, exist_ok=True)
+        os.symlink(target, os.path.join(intf, "driver"))
+
+
+def _report(tmp, release, **kw):
+    kw.setdefault("af_can", lambda: (True, ""))
+    kw.setdefault("helper", lambda: True)
+    kw.setdefault("net_admin", lambda: False)
+    kw.setdefault("python_can", lambda: {"available": False, "problem": "not installed"})
+    return diag.health_report(sysfs=os.path.join(tmp, "sys"),
+                              modules_dir=os.path.join(tmp, "modules"),
+                              modprobe_dirs=(os.path.join(tmp, "modprobe.d"),),
+                              release=release, plat="linux", adapters=lambda: [], **kw)
+
+
+def test_health_report():
+    with tempfile.TemporaryDirectory() as tmp:
+        sysfs = os.path.join(tmp, "sys")
+        _write(os.path.join(tmp, "modules", "6.8.0-45-generic", "modules.dep"),
+               "kernel/drivers/net/can/usb/kvaser_usb/kvaser_usb.ko.zst: kernel/drivers/net/can/dev/can-dev.ko.zst\n"
+               "kernel/net/can/can-raw.ko.zst: kernel/net/can/can.ko.zst\n")
+        _write(os.path.join(tmp, "modules", "7.0.0-38-generic", "modules.dep"),
+               "kernel/net/can/can-raw.ko.zst: kernel/net/can/can.ko.zst\n")
+        _leaf(sysfs)
+        r = _report(tmp, "6.8.0-45-generic")
+        json.dumps(r)
+        assert r["kernel"]["version"] == [6, 8, 0] and r["usb"][0]["name"] == "Kvaser Leaf v3"
+        assert r["modules"]["kvaser_usb"]["available"] and r["modules"]["can_dev"]["available"]
+        assert codes(r["findings"]) == ["kernel-too-old"], codes(r["findings"])
+        assert "6.9" in r["findings"][0]["explanation"]
+        # a newer kernel without kvaser_usb: the module is missing
+        r = _report(tmp, "7.0.0-38-generic")
+        assert codes(r["findings"]) == ["module-missing"], codes(r["findings"])
+        assert "linux-modules-extra-7.0.0-38-generic" in r["findings"][0]["suggestions"][0]
+        # linuxcan: its blacklist line and its drivers
+        _write(os.path.join(tmp, "modprobe.d", "kvaser.conf"),
+               "# Kvaser\nblacklist kvaser_usb  # CANlib owns it\n")
+        os.makedirs(os.path.join(sysfs, "module", "mhydra"))
+        r = _report(tmp, "7.0.0-38-generic")
+        assert codes(r["findings"]) == ["module-blacklisted", "linuxcan-driver"], codes(
+            r["findings"])
+        assert r["blacklist"][0]["line"] == 2 and r["linuxcan"]["loaded"] == ["mhydra"]
+        assert "kvaser.conf, line 2" in r["findings"][0]["evidence"][0]
+        # all well: the adapter has its interface; no helper, no privilege; sockets refused
+        os.remove(os.path.join(tmp, "modprobe.d", "kvaser.conf"))
+        os.rmdir(os.path.join(sysfs, "module", "mhydra"))
+        _leaf(sysfs, "1-3", netdev="can0", driver="kvaser_usb")
+        os.makedirs(os.path.join(sysfs, "module", "kvaser_usb"))
+        r = _report(tmp, "7.0.0-38-generic", helper=lambda: False,
+                    af_can=lambda: (False, "EAFNOSUPPORT"))
+        dev = next(d for d in r["usb"] if d["path"] == "1-3")
+        assert dev["interfaces"] == ["can0"] and dev["drivers"] == ["kvaser_usb"], dev
+        assert r["modules"]["kvaser_usb"]["loaded"]
+        assert set(codes(r["findings"])) == {"af-can-blocked", "module-missing", "no-helper"}, \
+            codes(r["findings"])      # (module-missing: the other Leaf, 1-2, has no driver)
+        lines = diag.health_lines(r)
+        assert lines[0].startswith("CAN: Linux 7.0.0-38-generic, kvaser_usb loaded, helper no")
+        assert any("1-3: can0" in ln for ln in lines), lines
+        # an old kernel with no Leaf plugged in: a hint only
+        r = diag.health_report(sysfs=os.path.join(tmp, "empty"), modules_dir=tmp,
+                               modprobe_dirs=(), release="6.1.0", plat="linux",
+                               adapters=lambda: [], af_can=lambda: (True, ""),
+                               helper=lambda: True, python_can=lambda: {"available": True})
+        assert codes(r["findings"]) == ["kernel-old-for-leaf-v3"], codes(r["findings"])
+    r = diag.health_report(plat="win32", python_can=lambda: {"available": False,
+                                                             "problem": "No module named 'can'"})
+    assert codes(r["findings"]) == ["python-can-missing"] and "kernel" not in r
+    # this computer, as it is (no socket opened, no helper asked)
+    r = diag.health_report(af_can=lambda: (True, ""), helper=lambda: False)
+    json.dumps(r)
+    assert diag.kernel_version("6.8.0-45-generic") == (6, 8, 0) and diag.kernel_version("x") == ()
+    print("health report: Leaf v3 on Linux 6.8, kvaser_usb missing, linuxcan blacklist and "
+          "drivers, CAN sockets refused, no helper, an old kernel, Windows without "
+          "python-can, the log lines  OK")
+
+
+def main():
+    logging.basicConfig(level=logging.ERROR)
+    test_ack_and_bit_rate()
+    test_bus_off_and_stuck()
+    test_errors_passive_and_fd()
+    test_loss_load_ids_settings()
+    test_states_info_and_language()
+    test_on_the_simulated_bus()
+    test_health_report()
+    print("\nPASS: CAN diagnosis")
+
+
+if __name__ == "__main__":
+    main()
