@@ -273,14 +273,16 @@ def test_statistics_and_ids():
     name = "hub-stats"
     peer = SimNode(name, "peer", RATE)
     hub = _hub(name)
-    t0 = time.monotonic()
+    # (paced on perf_counter: Windows' monotonic clock of Python 3.12 and older moves in
+    # 15.6 ms steps, too coarse to sleep to the next 20 ms beat by)
+    t0 = time.perf_counter()
     n = 0
-    while time.monotonic() - t0 < 1.6:
+    while time.perf_counter() - t0 < 1.6:
         peer.send(0x10, bytes([n & 0xFF]) * 8)
         n += 1
         if n % 5 == 0:
             peer.send(0x18FF0000 | CAN_EFF_FLAG, b"\xAA")
-        time.sleep(0.02 - (time.monotonic() - t0) % 0.02)
+        time.sleep(0.02 - (time.perf_counter() - t0) % 0.02)
     assert _wait(lambda: hub.snapshot()["totals"]["rx"] == n + n // 5, 5)
     time.sleep(1.1)   # (rates are taken once a second)
     snap = hub.snapshot()
