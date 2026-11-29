@@ -289,6 +289,7 @@ def _all(srv: Server) -> None:
     assert [x["result"] for x in out["results"]] == ["id-not-allowed", "sent"], out
     st, out = operator.post(f"/buses/{QUIET}/send", {"id": "123"})
     assert out["results"][0]["result"] == "listen-only", out
+    assert "only listens" in out["results"][0]["error"], out   # (a sentence with the code)
     for body, what in (({"data": "01"}, "identifier"), ({"id": "800"}, "7FF"),
                        ({"id": "123", "data": "zz"}, "hex"), ({"id": "123", "xx": 1}, "xx"),
                        ([], "1 to"), ({"id": "123", "rtr": "yes"}, "rtr")):

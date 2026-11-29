@@ -468,6 +468,23 @@ def test_settings_set():
     assert peer.wait(lambda p: len(p.frames()) == 1, 3)
     hub.stop()
     SimBus.discard(name)
+    # what the adapter can't do at all is refused and stays out of the wanted settings
+    # (kvaser_usb has no one-shot mode)
+    from ser2netweb.can.backend import NotSupported
+
+    class NoOneShot(SimBackend):
+        def apply(self, settings):
+            if settings.one_shot:
+                raise NotSupported("The adapter can't do one-shot mode.")
+            super().apply(settings)
+
+    hub = _hub("tx-no-one-shot", factory=lambda bus: NoOneShot(bus))
+    admin, _ = _session(hub, "root", "admin")
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, one_shot=True))
+    assert not result["ok"] and "one-shot" in result["warning"], result
+    assert result["wanted"]["one_shot"] is False and not result["differs"], result
+    hub.stop()
+    SimBus.discard("tx-no-one-shot")
     hub = _hub("tx-unmanaged", bus={"manage": False})
     admin, _ = _session(hub, "root", "admin")
     try:

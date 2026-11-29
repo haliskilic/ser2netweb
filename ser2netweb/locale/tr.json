@@ -2008,6 +2008,7 @@
   "{0} acknowledgement error": "{0} onay (ACK) hatası",
   "{0} acknowledgement errors": "{0} onay (ACK) hatası",
   "No frame came from another node {0}.": "{0} başka bir düğümden hiç çerçeve gelmedi.",
+  "No frame came from another node {0} (the diagnosis looks back no further).": "{0} başka bir düğümden hiç çerçeve gelmedi (teşhis daha geriye bakmıyor).",
   "Compare the bit rate of every node with this bus's {0} bit/s.": "Her düğümün bit hızını bu hattın {0} bit/s hızıyla karşılaştır.",
   "The frame {0} has had no confirmation for {1:.1f} s.": "{0} çerçevesi {1:.1f} s'dir doğrulanmadı.",
   "{0} error frame and {1} valid frames {2}.": "{2} {0} hata çerçevesi ve {1} geçerli çerçeve.",

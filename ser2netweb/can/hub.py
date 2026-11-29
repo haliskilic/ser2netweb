@@ -402,6 +402,7 @@ class CanHub:
         # the reader, seeing the interface go down, opens it again and must not set it up
         # a second time in the middle (kvaser_usb: every such start is a down and up)
         self._reconfig = threading.Lock()
+        self._unsupported = False   # the last _apply(): the adapter can't do that at all
         self._deliver_lock = threading.Lock()   # seq, ring, statistics, fan-out
         self._sessions: dict[int, Session] = {}
         self._subscribers: tuple[Session, ...] = ()
@@ -809,11 +810,16 @@ class CanHub:
         if backend is None:
             raise HubError("stopped", "The adapter is not open.")
         with self._lock:
-            self._wanted = dataclasses.replace(settings)
+            previous, self._wanted = self._wanted, dataclasses.replace(settings)
         self.sched.pause("settings")
         try:
             with self._reconfig:
                 warning = self._apply(backend, self._wanted)
+                if warning and self._unsupported:
+                    # what the adapter can't do at all stays out of the wanted settings
+                    # (another program holding them, NotPermitted, may let go later)
+                    with self._lock:
+                        self._wanted = previous
             self.sched.fail_in_flight("settings")
             link = self._safe_link(backend)
             if link is not None:
@@ -1226,9 +1232,11 @@ class CanHub:
 
     def _apply(self, backend: CanBackend, settings: BusSettings) -> str:
         """Applies settings; the warning text when the adapter could not take them."""
+        self._unsupported = False
         try:
             backend.apply(settings)
         except (NotPermitted, NotSupported) as e:
+            self._unsupported = isinstance(e, NotSupported)
             actual = (self._safe_link(backend) or LinkInfo()).settings
             warning = f"wanted {_short(settings)} / adapter has {_short(actual)}: {e}"
             self.log.warning("CAN bus %s: %s", self.bus.label(), warning)

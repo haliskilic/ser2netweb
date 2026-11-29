@@ -208,12 +208,30 @@ def tx_request(d: Any, ref: int) -> tuple[TxRequest, int]:
             _uint(d, "ref"))
 
 
+# what a refused frame's result code means (the REST answer gives it next to the code)
+TX_REFUSALS = {
+    "stopped": "The bus is not running.",
+    "listen-only": "The adapter only listens on this bus: it can't send.",
+    "tx-disabled": "Transmission is switched off for this bus.",
+    "not-allowed": "This account may not transmit on this bus.",
+    "locked": "Somebody else holds the transmit lock of this bus.",
+    "id-not-allowed": "The identifier is not in the bus's list of allowed ones.",
+    "fd-on-classic-bus": "A CAN FD frame, but the bus runs classic CAN.",
+    "bad-frame": "Not a valid CAN frame.",
+    "bad-length": "A length CAN does not have.",
+    "rate-limit": "The bus's rate limit refused the frame.",
+    "queue-full": "The transmit queue is full.",
+}
+
+
 def _tx_result(data: dict[str, Any], client_ref: int) -> dict[str, Any]:
     out = {"ref": client_ref, "result": data.get("result", ""),
            "seq": data.get("seq") or 0, "ts": str(data.get("ts") or 0),
            "hw": str(data.get("hw") or 0)}
     if data.get("error"):
         out["error"] = data["error"]
+    elif out["result"] in TX_REFUSALS:
+        out["error"] = TX_REFUSALS[str(out["result"])]
     return out
 
 

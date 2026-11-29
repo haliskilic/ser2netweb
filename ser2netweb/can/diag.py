@@ -411,7 +411,11 @@ def _no_ack(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
                                  max(f.no_acks, f.ack_errors)).format(
             max(f.no_acks, f.ack_errors)))
     if f.rx == 0:
-        evidence.append(_("No frame came from another node {0}.").format(f.period()))
+        since = f.tx.get("stuck_since") or 0
+        longer = bool(since) and (f.inp.now or time.time()) - float(since) > f.span + 1
+        evidence.append((_("No frame came from another node {0} (the diagnosis looks back no "
+                           "further).") if longer else
+                         _("No frame came from another node {0}.")).format(f.period()))
     return finding(
         "no-ack", "error", _("Nobody acknowledges this adapter's frames"),
         _("A CAN frame counts as sent only when at least one other node acknowledges it. "
