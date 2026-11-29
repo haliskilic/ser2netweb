@@ -2295,6 +2295,8 @@
   "Traffic": "Trafik",
   "Transmission is off for this bus. An admin switches it on in the bus’s form.": "Bu hatta gönderme kapalı. Bir yönetici onu hattın formunda açar.",
   "Transmission is stuck: the adapter has not confirmed a frame for a while (nobody acknowledges it?). Flush the transmit path, or make another node take part.": "Gönderme takıldı: adaptör bir süredir hiçbir çerçeveyi onaylamadı (kimse onaylamıyor mu?). Gönderme yolunu boşalt ya da başka bir düğümü hatta katılır yap.",
+  "Waiting frame:": "Bekleyen çerçeve:",
+  "this adapter’s driver does not offer it": "bu adaptörün sürücüsü bunu sunmuyor",
   "Transmit": "Gönder",
   "Transmit path": "Gönderme yolu",
   "USB port": "USB portu",

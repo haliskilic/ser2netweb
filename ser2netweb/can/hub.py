@@ -1013,6 +1013,9 @@ class CanHub:
         with self._lock:
             if self._backend is backend:
                 self._backend = None
+                # what the adapter said no longer holds; its name and caps still help
+                old = self._link
+                self._link = LinkInfo(name=old.name, hardware=old.hardware, caps=old.caps)
         self.sched.detach("adapter-missing")
         try:
             backend.close()

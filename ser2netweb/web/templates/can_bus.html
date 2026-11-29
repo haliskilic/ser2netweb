@@ -399,7 +399,9 @@
           <option value="true"{% if live.listen_only %} selected{% endif %}>{{ _("Listen only — the adapter never acknowledges and never sends") }}</option>
           <option value="false"{% if not live.listen_only %} selected{% endif %}>{{ _("Take part in the bus — acknowledges every frame and may send") }}</option>
         </select></label>
-      <label class="chk"><input type="checkbox" name="one_shot" data-s="one_shot"{% if live.one_shot %} checked{% endif %}> {{ _("One shot") }} <span class="muted">({{ _("a frame nobody acknowledges is not tried again") }})</span></label>
+      {% set modes = ((st.link or {}).detail or {}).ctrlmode_supported %}
+      {% set no_one_shot = modes is not none and 'one-shot' not in modes %}
+      <label class="chk"><input type="checkbox" name="one_shot" data-s="one_shot"{% if live.one_shot %} checked{% endif %}{% if no_one_shot and not live.one_shot %} disabled{% endif %}> {{ _("One shot") }} <span class="muted">({{ _("a frame nobody acknowledges is not tried again") }}{% if no_one_shot %}; {{ _("this adapter’s driver does not offer it") }}{% endif %})</span></label>
       <div class="send-flags">
         <button type="submit" class="btn primary" id="settings-apply">{{ _("Apply now") }}</button>
       </div>

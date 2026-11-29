@@ -341,6 +341,8 @@ def test_adapter_missing_and_back():
     SimBus.get(name).set_present(False)
     assert _wait(lambda: hub.state == "adapter-missing", 3), hub.state
     assert sink.wait(lambda k: any(d["state"] == "adapter-missing" for d in k.of_kind("state")))
+    link = hub.snapshot()["link"]   # what the gone adapter said no longer shows
+    assert link["state"] == "unknown" and not link["up"] and link["tec"] is None, link
     SimBus.get(name).set_present(True)
     assert _wait(lambda: hub.state == "running", 3)
     peer.send(0x3, b"\x03")
