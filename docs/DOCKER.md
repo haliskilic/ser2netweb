@@ -272,7 +272,12 @@ helper (`ser2netweb-helper.service`) is not used in Docker, and the server runs 
 unprivileged account: set the interface's bit rate and modes on the host, with
 systemd-networkd ([`packaging/can/80-can.network`](../packaging/can/80-can.network)) or
 `sudo ip link set can0 type can bitrate 500000 restart-ms 100 && sudo ip link set can0 up`;
-ser2netweb in the container reads and shows them.
+ser2netweb in the container reads and shows them. Give the bus the same settings in its form,
+or untick *Set the adapter's bit timing and modes*, so that it doesn't try to change them.
+With the host's network a bus's network services (socketcand, SLCAN, cannelloni, pcapng)
+listen on the host's addresses directly. Lending the USB adapter over USB/IP needs the
+helper and is not available from a container. Everything else about CAN buses:
+[`CAN.md`](CAN.md).
 
 ## Notes
 
