@@ -6,14 +6,14 @@ small INI file (Python 3.9 has no TOML reader):
     %APPDATA%\\ser2netweb-can.ini        (Windows)
 
     [default]
-    url = https://lab-pc:8000
+    url = https://lab-pc:8080
     token = s2n_...
     # fingerprint = sha256:AB:CD:...   (a self-signed certificate)
     # ca_file = C:\\certs\\lab-ca.pem
     # bus = lab-can                    (the bus when none is named)
 
     [rig2]
-    url = https://rig2:8000
+    url = https://rig2:8080
     token = ...
 
 A section other than [default] is chosen with --profile (python-can: profile=...); its

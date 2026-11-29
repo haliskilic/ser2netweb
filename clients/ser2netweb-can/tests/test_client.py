@@ -80,6 +80,23 @@ class Connecting(unittest.TestCase):
         with self.assertRaises(NotFound) as e:
             SyncCanClient(self.srv.url, "other", OPERATOR)
         self.assertIn("lab-can", str(e.exception))
+        # found in the list of buses: a name is never asked for as an id (a 404 each time)
+        asked = [path for method, path, _h, _b in self.srv.requests if method == "GET"
+                 and not path.endswith("/stream")]
+        self.assertEqual(asked, ["/api/v1/can/buses"] * 4)
+
+    def test_bus_ids_before_names(self) -> None:
+        from ser2netweb_can.rest import RestClient
+        rest = RestClient("http://127.0.0.1:1")
+        listed = [{"id": "abc", "name": "x"}, {"id": "b2", "name": "abc"},
+                  {"id": "c3", "name": "Twin"}, {"id": "d4", "name": "twin"}]
+        rest.buses = lambda: listed  # type: ignore[method-assign]
+        self.assertEqual(rest.bus("abc")["id"], "abc", "an id before another bus's name")
+        self.assertEqual(rest.bus("ABC")["id"], "b2", "ids are not matched ignoring case")
+        self.assertEqual(rest.bus("twin")["id"], "d4", "the name as written first")
+        with self.assertRaises(NotFound) as e:
+            rest.bus("TWIN")
+        self.assertIn("more than one CAN bus", str(e.exception))
 
     def test_bad_token(self) -> None:
         with self.assertRaises(AuthError):

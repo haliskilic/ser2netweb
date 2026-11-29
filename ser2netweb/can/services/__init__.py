@@ -34,8 +34,9 @@ _CLASSES = {"socketcand": ("socketcand", "SocketcandService"),
 
 
 def wanted(name: str, svc: CanService) -> bool:
-    """Whether a service of a bus is to run: switched on, with a port (pcap's 0: served
-    over HTTP only), cannelloni with UDP or TCP."""
+    """Whether a service of a bus is to run: switched on, with a port (pcap's 0: off; the
+    web API's GET .../pcap serves the same stream to a token), cannelloni with UDP or
+    TCP."""
     if svc.enabled is not True or not isinstance(svc.port, int) or svc.port <= 0:
         return False
     return not (name == "cannelloni" and not (svc.udp or svc.tcp))

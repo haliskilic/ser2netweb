@@ -56,8 +56,8 @@ Docker image. Used unmodified, through their public APIs.
 | python-can | CAN buses (adapters without a Linux driver) | **LGPL-3.0-only** — see below |
 | wrapt (python-can dependency) | CAN buses | BSD-2-Clause |
 | packaging (python-can dependency) | CAN buses | Apache-2.0 OR BSD-2-Clause |
-| cantools | CAN buses: DBC files | MIT |
-| bitstruct, textparser, crccheck, argparse-addons (cantools dependencies) | CAN buses: DBC files | MIT |
+| cantools | CAN buses: ARXML, KCD and SYM databases | MIT |
+| bitstruct, textparser, crccheck, argparse-addons (cantools dependencies) | CAN buses: ARXML, KCD and SYM databases | MIT |
 
 ## Inside the standalone executables
 

@@ -22,11 +22,12 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optional
 
 from starlette.exceptions import HTTPException
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
 from ...can.config import (PERIODIC_MAX, CanBusConfig, PeriodicJob, allow_ids_ranges,
@@ -56,6 +57,8 @@ FRAMES_DEFAULT, FRAMES_MAX = 1000, 10000
 # what a frame of POST .../send may have
 _FRAME_KEYS = {"id", "data", "len", "rtr", "fd", "brs", "ref", "gap_us", "max_age_ms"}
 _U32 = 0xFFFFFFFF
+# what of a bus's name may be in a file name (the rest becomes "_")
+_FILE_STEM = re.compile(r"[^A-Za-z0-9._-]+")
 # the CAN hub's refusal codes (HubError.code) as answers: (status, error)
 _HUB_STATUS = {"not-allowed": (403, "forbidden"), "bad-request": (400, "validation")}
 # what a bad value in a request can make reading it raise besides ConfigError (a
@@ -541,6 +544,48 @@ class CanCalls:
 
         return JSONResponse(await asyncio.to_thread(read))
 
+    async def pcap(self, request: Request, c: Caller) -> Response:
+        """GET .../pcap: the bus's frames from now on as a live pcapng stream (both
+        directions, error frames too), read only, until the bus stops or the client goes:
+        `curl -sN -H "Authorization: Bearer TOKEN" URL | wireshark -k -i -`. A session of
+        the bus for as long as it runs (kind pcap); as many at a time as native streams
+        (can_stream.PCAP_STREAMS, counted apart from them)."""
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        from ...can.services.pcap import MEDIA_TYPE, pcapng_stream
+        from .. import auth
+        from .can_stream import ACCESS_RECHECK_S, PCAP_STREAMS, access_holds
+        if why := PCAP_STREAMS.admit(c.user, bus.id):
+            return _error(409, "conflict", why if c.rest else _(
+                "Too many pcapng streams of this CAN bus are open."), reason="busy")
+        self._audit(c, "can_pcap", f"{bus.label()}: live pcapng stream")
+        # (as the native stream: it ends once the token or the session no longer lets in)
+        check = (("token", auth.bearer_token(request)) if c.rest else
+                 ("session", auth.cookie(request, auth.SESSION_COOKIE)))
+        headers = request.headers
+
+        async def body() -> AsyncIterator[bytes]:
+            frames = pcapng_stream(hub, user=c.user, role=c.role, peer=c.ip, kind="pcap",
+                                   bus_name=bus.label(), recheck_s=ACCESS_RECHECK_S,
+                                   still=lambda: access_holds(self.state, c, check, headers))
+            try:
+                async for chunk in frames:
+                    yield chunk
+            finally:
+                try:
+                    await frames.aclose()
+                finally:
+                    PCAP_STREAMS.leave(c.user, bus.id)
+
+        stem = _FILE_STEM.sub("_", bus.label()).strip("._") or bus.id
+        return StreamingResponse(body(), media_type=MEDIA_TYPE, headers={
+            "Content-Disposition": f'inline; filename="{stem}.pcapng"',
+            "Cache-Control": "no-store"})
+
     # ------------------------------------------------------------ transmission
     async def send(self, request: Request, c: Caller) -> Response:
         """POST .../send: one frame (an object) or a list of them ({"frames": [...]} too);
@@ -784,6 +829,40 @@ class CanCalls:
         """POST .../busrestart: leave bus-off now."""
         return await self._blocking(request, c, lambda hub, s: hub.bus_restart(s))
 
+    async def identify(self, request: Request, c: Caller) -> Response:
+        """POST .../identify {"seconds": 1..60 (default 5)} (the body is optional): blink
+        the adapter's LED, to find it among others (its status' adapter.caps has
+        "identify"; on Linux through the ser2netweb helper)."""
+        from ...can.hub import IDENTIFY_MAX_S, IDENTIFY_S
+        seconds: Any = IDENTIFY_S
+        if (await request.body()).strip():
+            body, bad = await _json_body(request)
+            if bad is not None or (bad := _object(body)) is not None:
+                return bad
+            seconds = body.get("seconds", IDENTIFY_S)
+        if isinstance(seconds, bool) or not isinstance(seconds, int) or \
+                not 1 <= seconds <= IDENTIFY_MAX_S:
+            return _error(400, "validation", f"seconds: 1 to {IDENTIFY_MAX_S}" if c.rest else _(
+                "The LED blinks for 1 to {0} seconds.").format(IDENTIFY_MAX_S))
+        from ...can.hub import HubError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        hub = self._hub(bus)
+        if hub is None:
+            return _stopped(c)
+        session = self._session(hub, c)
+        try:
+            result = await asyncio.to_thread(hub.identify, session, seconds)
+        except HubError as e:
+            if e.code == "not-permitted" and not c.rest:  # (not about the bus's settings)
+                return _error(409, "conflict", _("The adapter’s LED can’t be blinked from "
+                                                 "here: {0}").format(e.detail), reason=e.code)
+            return _hub_refused(c, e)
+        finally:
+            hub.close_session(session)
+        return JSONResponse({"id": bus.id, **result})
+
     # ------------------------------------------------------------ locks
     async def lock_take(self, request: Request, c: Caller) -> Response:
         """POST .../lock {"kinds": ["tx", "config"] (or one; default tx), "seconds", "note",
@@ -880,6 +959,7 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("GET", "/buses/{bid}/status", "viewer", "status"),
     ("GET", "/buses/{bid}/ids", "viewer", "ids"),
     ("GET", "/buses/{bid}/frames", "viewer", "frames"),
+    ("GET", "/buses/{bid}/pcap", "viewer", "pcap"),
     ("POST", "/buses/{bid}/send", "operator", "send"),
     ("GET", "/buses/{bid}/periodic", "viewer", "periodic_list"),
     ("POST", "/buses/{bid}/periodic", "operator", "periodic_add"),
@@ -887,6 +967,7 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("PUT", "/buses/{bid}/settings", "operator", "settings"),
     ("POST", "/buses/{bid}/flush", "operator", "flush"),
     ("POST", "/buses/{bid}/busrestart", "operator", "busrestart"),
+    ("POST", "/buses/{bid}/identify", "operator", "identify"),
     ("POST", "/buses/{bid}/lock", "operator", "lock_take"),
     ("DELETE", "/buses/{bid}/lock", "operator", "lock_release"),
 )

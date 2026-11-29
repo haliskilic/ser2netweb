@@ -204,6 +204,7 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "warning": {"type": "string"},
             "ok": {"type": "boolean"},
             "flushed": {"type": "integer"},
+            "seconds": {"type": "integer"},
             "settings": _OPEN}},
         "CanDeleted": {"type": "object", "properties": {"deleted": {"type": "string"}}},
     })
@@ -266,6 +267,14 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                 {"name": "limit", "in": "query", "schema": {"type": "integer",
                                                             "default": 1000,
                                                             "maximum": 10000}}])},
+        "/can/buses/{bid}/pcap": {"parameters": [bid], "get": _pcap(op(
+            "A live pcapng stream of a CAN bus", ("200", "CanAction", "pcapng"),
+            "NotFound", "Conflict",
+            description="The bus's frames from now on (both directions, error frames too) "
+                        "as pcapng with LINKTYPE_CAN_SOCKETCAN, until the bus stops or the "
+                        "client goes: `curl -sN -H \"Authorization: Bearer TOKEN\" URL | "
+                        "wireshark -k -i -`. Read only; any token. 409 when the bus is not "
+                        "running, or too many streams are open (reason busy)."))},
         "/can/buses/{bid}/send": {"parameters": [bid], "post": op(
             "Send frames", ("200", "CanSendResult", "the result of each frame"),
             "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
@@ -309,6 +318,17 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
         "/can/buses/{bid}/busrestart": {"parameters": [bid], "post": op(
             "Leave bus-off now", ("200", "CanAction", "restarted"), "NotFound", "Conflict",
             write=True)},
+        "/can/buses/{bid}/identify": {"parameters": [bid], "post": op(
+            "Blink the adapter's LED", ("200", "CanAction", "blinking (seconds)"),
+            "BadRequest", "NotFound", "Conflict", write=True,
+            body={"required": False, "content": {"application/json": {"schema": {
+                "type": "object", "properties": {"seconds": {
+                    "type": "integer", "minimum": 1, "maximum": 60, "default": 5}}}}}},
+            description="To find the adapter among others: adapters whose status has "
+                        "\"identify\" in adapter.caps (a Kvaser: on Linux through the "
+                        "ser2netweb helper, ethtool --identify; with python-can through "
+                        "CANlib). Operator and admin tokens; audited. 409 with reason "
+                        "not-supported, not-permitted (no helper) or failed.")},
         **tool_paths(op, body, bid),
         "/can/buses/{bid}/lock": {
             "parameters": [bid],
@@ -325,6 +345,15 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                               "description": "an admin token: anybody's"}]),
         },
     }
+
+
+def _pcap(operation: dict[str, Any]) -> dict[str, Any]:
+    """`operation` with a pcapng body as its 200 answer."""
+    operation["responses"]["200"] = {
+        "description": "a pcapng stream that goes on while the bus runs",
+        "content": {"application/x-pcapng": {"schema": {"type": "string",
+                                                        "format": "binary"}}}}
+    return operation
 
 
 def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],

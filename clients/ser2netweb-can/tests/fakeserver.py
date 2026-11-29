@@ -301,7 +301,9 @@ class FakeServer:
         if action == "lock" and method == "POST":
             if RANK[role] < 1:
                 return self._reply(writer, 403, {"error": "forbidden", "detail": "operator"})
-            return self._reply(writer, 200, self._lock(user, body or {}))
+            lock = self._lock(user, body or {})   # (the server's answer: id, lock, locks)
+            return self._reply(writer, 200, {"id": self.bus_id, "lock": lock,
+                                             "locks": self.locks})
         if action == "lock" and method == "DELETE":
             kinds = query.get("kinds", "").split(",") if query.get("kinds") else None
             self._unlock(user, kinds)

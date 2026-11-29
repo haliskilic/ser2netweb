@@ -291,7 +291,7 @@ var CAN = (function () {
 
   // ------------------------------------------------------------ start / stop / delete
   // a bus's buttons ([data-can-action]: start, stop, restart, delete) in the buses' table,
-  // on its page and in its form; [data-can-call]: flush, busrestart on its page
+  // on its page and in its form; [data-can-call]: flush, busrestart, identify on its page
   function question(action, name, clients) {
     if (action === "stop")
       return clients ? tn("q_stop_clients", "Stop “{1}”? {0} client is disconnected, and it stays stopped until it is started again.",
@@ -330,6 +330,7 @@ var CAN = (function () {
       if (action === "flush")
         CAN.say("ok", tn("done_flush", "{0} waiting frame dropped.", "{0} waiting frames dropped.", d.flushed || 0));
       else if (action === "busrestart") CAN.say("ok", t("done_busrestart", "The adapter was told to leave bus-off."));
+      else if (action === "identify") CAN.say("ok", t("done_identify", "The adapter’s LED blinks for {0} s.", d.seconds || 5));
       else CAN.say("ok", t(DONE[action][0], DONE[action][1], name));
       if (d.warning) CAN.say("warn", d.warning);
       var st = d.status || {};
@@ -1007,7 +1008,8 @@ var CAN = (function () {
       if (form) {
         var mine = lease && d.commands;
         form.querySelector('button[type="submit"]').textContent = mine ? t("lend_extend", "Extend the lease") : t("lend_take", "Lend it to this PC");
-        form.querySelector('button[type="submit"]').disabled = !mine && !d.available;
+        // (d.retry: the problem is what the helper said a while ago; lending asks again)
+        form.querySelector('button[type="submit"]').disabled = !mine && !d.available && !d.retry;
         if (giveBack) giveBack.hidden = !lease || !(mine || page.getAttribute("data-is-admin") === "1");
       }
     }

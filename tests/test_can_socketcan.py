@@ -4,7 +4,8 @@ Everywhere (pure functions): frames packed and unpacked as struct can_frame / ca
 (CAN FD flags, remote requests, a raw DLC above 8, error frames), the time stamps and the
 drop counter from recvmsg()'s ancillary data, an RTM_NEWLINK message read into the link's
 state, counters, bit timing, modes (and the modes the driver has), restart time and
-statistics, LinkInfo with its caps, and the RTM_NEWLINK messages that set a link up.
+statistics, LinkInfo with its caps, and the RTM_NEWLINK messages that set a link up; the
+LED blink (identify) through the helper, NotPermitted without one.
 
 With vcan0 and vcan1 (Linux; tools/in_netns.sh and CI create them with the CAN FD MTU):
 CAN FD frames, error frames, the own echo (MSG_CONFIRM) and frames of other programs, the
@@ -32,7 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ser2netweb import envvars
 from ser2netweb.can import socketcan as sc
-from ser2netweb.can.backend import AdapterMissing, BusSettings, NotSupported
+from ser2netweb.can.backend import AdapterMissing, BusSettings, NotPermitted, NotSupported
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.errors import CAN_ERR_CNT, CAN_ERR_CRTL, error_frame
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD,
@@ -198,6 +199,33 @@ def test_rtnetlink_requests():
 
 
 # ------------------------------------------------------------------------- with vcan
+def test_identify_through_the_helper():
+    class Helper:
+        calls = []
+
+        def identify(self, iface, seconds):
+            self.calls.append((iface, seconds))
+
+    b = sc.SocketCanBackend(_cfg("can0"))
+    b.iface, b.index = "can0", 7
+    b._link_data = lambda: sc.LinkData(*[None] * len(sc.LinkData._fields))._replace(kind="can")
+    saved, helper = sc._helper, Helper()
+    try:
+        sc._helper = lambda: helper
+        b.identify(9)
+        assert helper.calls == [("can0", 9)], helper.calls
+        sc._helper = lambda: None
+        try:
+            b.identify(5)
+            raise AssertionError("blinked without the helper")
+        except NotPermitted as e:
+            assert "needs the ser2netweb helper" in str(e), e
+    finally:
+        sc._helper = saved
+    print("identify: the helper blinks the adapter's LED (ethtool --identify); without it "
+          "NotPermitted  OK")
+
+
 def _cfg(channel="vcan0", fd=True, **tx):
     return CanBusConfig.from_dict({"name": channel, "adapter": {"backend": "socketcan",
                                                                 "channel": channel},
@@ -313,10 +341,10 @@ def vcan_link_and_discovery():
             raise AssertionError(what)
         except AdapterMissing as e:
             assert what in str(e), e
-    for call in (lambda: b.apply(BusSettings()), b.restart):
+    for call in (lambda: b.apply(BusSettings()), b.restart, lambda: b.identify(5)):
         try:
             call()
-            raise AssertionError("vcan has no bit timing")
+            raise AssertionError("vcan has no bit timing (nor an LED)")
         except NotSupported as e:
             assert "virtual CAN interface" in str(e), e
     b.flush_tx()   # nothing waits on vcan: a no-op
@@ -417,6 +445,7 @@ def main():
     test_ancillary_data()
     test_rtnetlink_link()
     test_rtnetlink_requests()
+    test_identify_through_the_helper()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0") \
         and os.path.exists("/sys/class/net/vcan1")
     if not have:

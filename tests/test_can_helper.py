@@ -24,7 +24,8 @@ ip / ethtool (nothing on this machine's network changes):
   * the client: get() (None without a helper, cached, forget()), the errors it raises
     (HelperNotPermitted is also NotPermitted, ...), a helper that does not answer in time;
   * `python -m ser2netweb.helper` / `ser2netweb helper`: starts, answers, leaves on SIGTERM
-    and removes its socket; a second one on the same socket refuses to start.
+    and removes its socket; a second one on the same socket refuses to start; a socket
+    path longer than a Unix socket's can be is named as such, by the helper and the client.
 
 Run: python3 tests/test_can_helper.py   (Linux; binds only Unix sockets)
 """
@@ -674,13 +675,31 @@ def test_command_line():
     h = daemon.Helper(path, allow, allowed_uids=(UID,), owner=UID, log=lambda _l: None, ip=IP)
     h.bind()
     h.close()
+    # a socket path longer than AF_UNIX takes (bind() and connect() say only "AF_UNIX path
+    # too long", with no errno): both sides say what is wrong
+    long_path = os.path.join(TMP, "d" * (helper_pkg.UNIX_PATH_MAX - len(TMP)), "helper.sock")
+    assert helper_pkg.socket_path_problem(long_path), long_path
+    fits = os.path.join(TMP, "f" * (helper_pkg.UNIX_PATH_MAX - len(TMP) - 1))
+    assert len(os.fsencode(fits)) == helper_pkg.UNIX_PATH_MAX and \
+        not helper_pkg.socket_path_problem(fits)
+    refused = subprocess.run([sys.executable, "-E", "-s", "-m", "ser2netweb.helper", "--socket",
+                              long_path, "--allow", allow, "--user", me, "--group", group],
+                             cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+    want = f"can't listen on {long_path}: the path is {len(long_path)} bytes long, and a " \
+           f"Unix (AF_UNIX) socket's path has at most {helper_pkg.UNIX_PATH_MAX}"
+    assert refused.returncode != 0 and want in refused.stderr and "None" not in \
+        refused.stdout + refused.stderr, refused
+    e = raises(hc.HelperError, hc.HelperClient(long_path).ping,
+               contains=f"can't be reached at {long_path}: the path is {len(long_path)} bytes")
+    assert hc.SOCKET_ENV in str(e), e
     help_text = subprocess.run([sys.executable, os.path.join(ROOT, "ser2netweb.py"), "helper",
                                 "--help"], cwd=ROOT, env=env, capture_output=True, text=True,
                                timeout=60)
     assert help_text.returncode == 0 and "usage: ser2netweb helper" in help_text.stdout, \
         help_text
     print("python -E -s -m ser2netweb.helper and ser2netweb.py helper: start, answer, stop on "
-          "SIGTERM, remove the socket; a second one refuses; a stale socket is replaced  OK")
+          "SIGTERM, remove the socket; a second one refuses; a stale socket is replaced; a "
+          "socket path too long for AF_UNIX is named so by the helper and the client  OK")
 
 
 if __name__ == "__main__":

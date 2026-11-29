@@ -201,7 +201,7 @@ def test_edit_refusals():
     ]
     for over, text in cases:
         refused(bus(**over), text)
-    # what is fine: an FD frame on an FD bus, pcap over HTTP only, explicit segments
+    # what is fine: an FD frame on an FD bus, pcap without a port (off), explicit segments
     for over in ({"bus": {"fd": True}, "tx": {"periodic": [{"can_id": "18DAF110x", "fd": True,
                                                             "brs": True, "data": "00" * 12}]}},
                  {"services": service("pcap", 0)},

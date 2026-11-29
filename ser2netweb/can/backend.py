@@ -121,6 +121,10 @@ class CanBackend(Protocol):
         """Leaves bus-off now."""
         ...
 
+    # A backend whose adapter can blink its LED (caps "identify") also has
+    #     def identify(self, seconds: int) -> None
+    # (raises NotPermitted / NotSupported / BackendError); CanHub.identify() looks for it.
+
 
 def default_backend() -> str:
     """The backend "auto" stands for on this computer."""

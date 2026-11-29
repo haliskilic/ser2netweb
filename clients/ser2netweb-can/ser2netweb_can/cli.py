@@ -47,7 +47,7 @@ def _common(p: argparse.ArgumentParser, top: bool) -> None:
     """The server options; accepted before and after the command (after it they win)."""
     d: Dict[str, Any] = {} if top else {"default": argparse.SUPPRESS}
     g = p.add_argument_group("server")
-    g.add_argument("--url", help="the server, as the browser shows it (https://lab-pc:8000); "
+    g.add_argument("--url", help="the server, as the browser shows it (https://lab-pc:8080); "
                    "else SER2NETWEB_URL or the config file", **d)
     g.add_argument("--token", help="an API token of the server; else SER2NETWEB_TOKEN or the "
                    "config file", **d)
@@ -477,7 +477,8 @@ def cmd_lock(ctx: Context) -> int:
     bus = rest.bus(ctx.bus)
     kinds = _kinds(ctx.args.kind)
     answer = rest.lock(str(bus["id"]), ctx.args.minutes, ctx.args.note, kinds)
-    until = answer.get("until") if isinstance(answer, dict) else None
+    lock = answer.get("lock") if isinstance(answer, dict) else None   # {id, lock, locks}
+    until = lock.get("until") if isinstance(lock, dict) else None
     when = (time.strftime("%H:%M", time.localtime(float(until)))
             if isinstance(until, (int, float)) else f"in {ctx.args.minutes:g} min")
     ctx.out.write(f"{bus.get('name') or bus['id']}: locked ({', '.join(kinds)}) until {when}\n")

@@ -22,7 +22,7 @@ import time
 from typing import Any, Optional
 
 from .. import envvars
-from ..helper import MAX_LINE, SOCKET
+from ..helper import MAX_LINE, SOCKET, socket_path_problem
 from .backend import AdapterMissing, BackendError, BusSettings, NotPermitted, NotSupported
 
 SOCKET_ENV = "SER2NETWEB_HELPER_SOCKET"  # another socket (tests, a second helper)
@@ -72,6 +72,9 @@ class HelperClient:
         """One request; its reply's fields. Raises HelperError."""
         if not sys.platform.startswith("linux"):
             raise HelperNotSupported("The ser2netweb helper is a Linux service.")
+        if why := socket_path_problem(self.path):
+            raise HelperError(f"The ser2netweb helper can't be reached at {self.path}: {why} "
+                              f"(set {SOCKET_ENV} to a shorter one).")
         self._ids += 1
         line = json.dumps({"id": self._ids, "op": op, **args}).encode() + b"\n"
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -38,6 +38,7 @@ import contextlib
 import ctypes
 import dataclasses
 import importlib
+import logging
 import sys
 import threading
 import time
@@ -1409,6 +1410,46 @@ def _rx_error(e: BaseException) -> BackendError:
 # ---------------------------------------------------------------------------- adapter list
 _list_cache: list[Any] = []     # [monotonic time, adapters]
 _list_lock = threading.Lock()
+# python-can's logger that reports on the search itself (an interface that timed out):
+# its warnings stay warnings
+DETECT_LOGGER = "can.interface.detect_available_configs"
+
+
+class _QuietDetection(logging.Handler):
+    """On python-can's "can" logger while list_adapters() looks for adapters: python-can's
+    interfaces say at their import, and while they look, what optional part of theirs is
+    not installed (the vendor's library, a module, a platform), as WARNINGs, which the
+    ser2netweb log would show (logsetup.LibraryLogHandler) for every interface nobody
+    uses. Those records of the searching threads (this one and python-can's
+    ThreadPoolExecutor workers) go on as DEBUG; errors, the search's own warnings and every
+    other thread's records go on unchanged, to the handlers they would have reached."""
+
+    def __init__(self, thread: int) -> None:
+        super().__init__(logging.NOTSET)
+        self.thread = thread
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno < logging.ERROR and record.name != DETECT_LOGGER and (
+                record.thread == self.thread
+                or (record.threadName or "").startswith("ThreadPoolExecutor-")):
+            record.levelno, record.levelname = logging.DEBUG, "DEBUG"
+        logging.getLogger().callHandlers(record)
+
+
+@contextlib.contextmanager
+def quiet_detection() -> Iterator[None]:
+    """While python-can imports its interfaces and they look for adapters (one search at a
+    time: _list_lock): their notes about missing optional parts as DEBUG (_QuietDetection)."""
+    lg = logging.getLogger("can")
+    handler = _QuietDetection(threading.get_ident())
+    propagate = lg.propagate
+    lg.addHandler(handler)
+    lg.propagate = False
+    try:
+        yield
+    finally:
+        lg.propagate = propagate
+        lg.removeHandler(handler)
 
 
 def kvaser_adapters(cl: kv.Canlib) -> list[dict[str, Any]]:
@@ -1455,19 +1496,20 @@ def list_adapters(*, timeout: float = 3.0, max_age: float = 5.0) -> list[dict[st
         except NotSupported:
             return []
         out: list[dict[str, Any]] = []
-        if sys.platform == "win32" or _has_linux_canlib():
+        with quiet_detection():
+            if sys.platform == "win32" or _has_linux_canlib():
+                try:
+                    out.extend(kvaser_adapters(canlib_of(kvaser_module(can))))
+                except (BackendError, OSError):
+                    pass
             try:
-                out.extend(kvaser_adapters(canlib_of(kvaser_module(can))))
-            except (BackendError, OSError):
-                pass
-        try:
-            try:
-                found = can.detect_available_configs(interfaces=DETECT_INTERFACES,
-                                                     timeout=timeout)
-            except TypeError:    # python-can before 4.6 has no timeout
-                found = can.detect_available_configs(interfaces=DETECT_INTERFACES)
-        except Exception:
-            found = []
+                try:
+                    found = can.detect_available_configs(interfaces=DETECT_INTERFACES,
+                                                         timeout=timeout)
+                except TypeError:    # python-can before 4.6 has no timeout
+                    found = can.detect_available_configs(interfaces=DETECT_INTERFACES)
+            except Exception:
+                found = []
         for cfg in found:
             iface = str(cfg.get("interface", ""))
             channel = str(cfg.get("channel", ""))

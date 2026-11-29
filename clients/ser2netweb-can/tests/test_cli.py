@@ -9,6 +9,7 @@ import shutil
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from typing import Any, List, Tuple
 
@@ -219,7 +220,8 @@ class Cli(unittest.TestCase):
         code, out, err = self.run_cli("lock", "lab-can", "--minutes", "30", "--note", "flash",
                                       "--kind", "tx")
         self.assertEqual(code, 0, err)
-        self.assertIn("locked (tx) until", out)
+        until = time.strftime("%H:%M", time.localtime(self.srv.locks[0]["until"]))
+        self.assertIn(f"locked (tx) until {until}\n", out)
         self.assertEqual(self.srv.locks[0]["note"], "flash")
         self.assertEqual(self.srv.locks[0]["kinds"], ["tx"])
         code, out, _e = self.run_cli("unlock", "lab-can")

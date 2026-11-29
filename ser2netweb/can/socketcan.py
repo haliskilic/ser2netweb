@@ -848,6 +848,19 @@ class SocketCanBackend:
 
         self._privileged("Restarting", own, lambda h: h.restart(self.iface))
 
+    def identify(self, seconds: int) -> None:
+        """Blinks the adapter's LED for `seconds` (1..60) through the helper's
+        can.identify (ethtool --identify; drivers that have it: caps "identify")."""
+        link = self._link_data()
+        if link.kind != "can":
+            raise NotSupported(f"{self.iface} is a virtual CAN interface: it has no LED.")
+        helper = _helper()
+        if helper is None:
+            raise NotPermitted(f"Blinking the LED of {self.iface} needs the ser2netweb helper "
+                               "(ethtool --identify needs CAP_NET_ADMIN); the helper is not "
+                               "installed or not running.")
+        helper.identify(self.iface, seconds)
+
     # ------------------------------------------------------------------ inside
     def _error(self, e: OSError) -> BackendError:
         if e.errno == errno.ENETDOWN:

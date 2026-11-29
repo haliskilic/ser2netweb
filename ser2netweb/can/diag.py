@@ -31,7 +31,7 @@ from ..i18n import _, ngettext
 from .errors import (CAN_ERR_ACK, CAN_ERR_CRTL, CAN_ERR_CRTL_RX_OVERFLOW, CAN_ERR_PROT,
                      CAN_ERR_PROT_BIT, CAN_ERR_PROT_BIT0, CAN_ERR_PROT_BIT1,
                      CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_ACK, CAN_ERR_PROT_LOC_ACK_DEL,
-                     CAN_ERR_PROT_STUFF)
+                     CAN_ERR_PROT_LOC_RES0, CAN_ERR_PROT_LOC_RES1, CAN_ERR_PROT_STUFF)
 from .frame import CAN_ERR_FLAG, Frame, fmt_id
 
 SEVERITIES = ("error", "warning", "info")
@@ -230,7 +230,7 @@ class _Facts:
             and h[-1].rec is not None else 0
         # what the recent error frames say (drivers that fill in the details)
         self.ack_errors = self.bit_errors = self.form_errors = 0
-        self.rx_overflow = 0
+        self.rx_overflow = self.fdf_errors = 0
         for f in inp.errors:
             can_id, data = f.can_id, f.data
             if can_id & CAN_ERR_ACK or (can_id & CAN_ERR_PROT and len(data) > 3 and data[3] in (
@@ -241,6 +241,9 @@ class _Facts:
                     self.bit_errors += 1
                 if data[2] & (CAN_ERR_PROT_FORM | CAN_ERR_PROT_STUFF):
                     self.form_errors += 1
+                if data[2] & CAN_ERR_PROT_FORM and data[3] in (CAN_ERR_PROT_LOC_RES0,
+                                                               CAN_ERR_PROT_LOC_RES1):
+                    self.fdf_errors += 1   # where a CAN FD frame has its FDF bit
             if can_id & CAN_ERR_CRTL and len(data) > 1 and data[1] & CAN_ERR_CRTL_RX_OVERFLOW:
                 self.rx_overflow += 1
         self.ack_seen = self.ack_errors > 0 or self.no_acks > 0
@@ -560,16 +563,39 @@ def _error_passive(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         [_scan_hint(), _wiring()])
 
 
+def _fd_signs(f: _Facts) -> list[str]:
+    """What says that the bus carries CAN FD while this adapter runs classic CAN: CAN FD
+    wanted for it, CAN FD frames in the identifier table, error frames at the FDF bit.
+    Error frames alone say nothing of CAN FD (a node at another bit rate makes them too)."""
+    out = []
+    if f.wanted.get("fd") and f.actual and not f.actual.get("fd"):
+        out.append(_("CAN FD is wanted for this bus, but the adapter runs classic CAN."))
+    fd_ids = [str(r.get("id", "?")) for r in f.inp.ids if r.get("fd")]
+    if fd_ids:
+        out.append(ngettext("A CAN FD frame was seen on this bus: {0}.",
+                            "CAN FD frames were seen on this bus: {0}.", len(fd_ids)).format(
+            ", ".join(fd_ids[:5]) + (" …" if len(fd_ids) > 5 else "")))
+    if f.fdf_errors:
+        out.append(ngettext("{0} error frame reports a form error at a reserved bit, where a "
+                            "CAN FD frame has its FDF bit.",
+                            "{0} error frames report a form error at a reserved bit, where a "
+                            "CAN FD frame has its FDF bit.", f.fdf_errors).format(f.fdf_errors))
+    return out
+
+
 def _classic_on_fd(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     if f.fd or f.listen_only or "fd" not in f.caps or f.rx <= 0:
         return None
     if "bus-errors" not in done:
         return None
+    signs = _fd_signs(f)
+    if not signs:
+        return None
     return finding(
         "classic-adapter-on-fd-bus", "warning", _("This adapter may destroy CAN FD frames"),
         _("The adapter runs classic CAN and takes part in the bus. If other nodes send CAN "
           "FD frames, a classic controller answers every one of them with an error frame."),
-        [_("Error frames come between valid classic frames.")],
+        [_("Error frames come between valid classic frames."), *signs],
         [_("If the bus uses CAN FD, switch CAN FD on for this bus (and the data bit rate)."),
          _("Or let the adapter only listen: a listening adapter destroys nothing.")])
 

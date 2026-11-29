@@ -2,14 +2,14 @@
 bus, so every tool that takes its bus from python-can works with it.
 
     bus = can.Bus(interface="ser2netweb", channel="lab-can",
-                  url="https://lab-pc:8000", token="s2n_...")
+                  url="https://lab-pc:8080", token="s2n_...")
 
 or through python-can's configuration (~/can.conf, can.ini, CAN_CONFIG), a context:
 
     [lab]
     interface = ser2netweb
     channel = lab-can
-    url = https://lab-pc:8000
+    url = https://lab-pc:8080
     token = s2n_...
 
 URL and token may also come from SER2NETWEB_URL / SER2NETWEB_TOKEN or the

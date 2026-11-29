@@ -93,7 +93,8 @@ ldap = ["ldap3>=2.9.1"]                      # LDAP / Active Directory sign-in (
 oidc = ["authlib>=1.4.0"]                    # OpenID Connect single sign-on (Fedora 43)
 tls = ["cryptography>=43.0.0"]               # self-signed certificates in-process (Debian 13)
 # CAN buses: SocketCAN adapters on Linux need neither; python-can opens the adapters that
-# have no Linux driver (Windows: Kvaser CANlib), cantools reads DBC files
+# have no Linux driver (Windows: Kvaser CANlib), cantools reads ARXML, KCD and SYM
+# databases (DBC files need neither: ser2netweb reads them itself)
 can = ["python-can>=4.6.1"]                  # 4.6.0: slcan refuses a classic bit rate
 dbc = ["cantools>=40.0.0"]
 all = ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc]"]

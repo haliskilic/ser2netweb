@@ -68,7 +68,11 @@ for every request: a change applies without a restart. Every request is logged (
 the journal) with the peer's pid and uid.
 """
 
+import os
+
 SOCKET = "/run/ser2netweb/helper.sock"
+# the longest path a Unix socket can have, in bytes (Linux: sun_path's 108 with its NUL)
+UNIX_PATH_MAX = 107
 ALLOW_FILE = "/etc/ser2netweb/helper.json"
 PROTOCOL = 1
 MAX_LINE = 65536
@@ -77,3 +81,13 @@ RCVBUF_LIMIT = 256 * 1024 * 1024  # what an allow-list may raise max_rcvbuf to
 ERRORS = ("invalid", "not_permitted", "not_found", "not_supported", "busy", "failed",
           "unknown_op")
 RESERVED_OPS: tuple[str, ...] = ()  # ops a later release will have (refused as not supported)
+
+
+def socket_path_problem(path: str) -> str:
+    """Why `path` can't be a Unix socket's ("" when it can): longer than UNIX_PATH_MAX
+    bytes, which bind() and connect() refuse with an OSError that has no errno."""
+    size = len(os.fsencode(path))
+    if size <= UNIX_PATH_MAX:
+        return ""
+    return (f"the path is {size} bytes long, and a Unix (AF_UNIX) socket's path has at most "
+            f"{UNIX_PATH_MAX}")

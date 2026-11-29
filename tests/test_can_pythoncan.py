@@ -16,15 +16,22 @@ Without python-can: the backend says how to install it (always checked). With it
     again; silent mode set on the handle that has init access; bus-off restarted after
     restart_ms; the 32-bit time stamp wrap; flush, a full queue, serial number matching,
     the adapter list;
+  * the adapter list's search keeps python-can's notes about its optional interfaces
+    (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
+    as DEBUG, while errors, the search's own timeout warning and other threads' records
+    stay as they are (a fresh interpreter's real search, and a scripted one);
   * the pure parts: bit timing arguments, error frames of state changes, EAN and version
     decoding, time stamps; and the undocumented parts of python-can's kvaser interface the
     backend relies on, read from its source.
 The real CANlib is not on the test machines: what only the hardware can show is listed in
 the report of this backend. Run: python3 tests/test_can_pythoncan.py
 """
+import concurrent.futures
 import contextlib
+import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -880,6 +887,84 @@ def test_adapter_list():
     print("adapter list: CANlib channels (serial, EAN, virtual, caps), python-can detect  OK")
 
 
+class Records(logging.Handler):
+    def __init__(self, level):
+        super().__init__(level)
+        self.got = []
+
+    def emit(self, record):
+        if record.name.startswith("can"):
+            self.got.append((record.levelname, record.name, record.getMessage()))
+
+
+def test_quiet_detection():
+    can = __import__("can")
+    lg = logging.getLogger("can")
+    level, real = lg.level, can.detect_available_configs
+    warn, debug = Records(logging.WARNING), Records(logging.DEBUG)
+    root = logging.getLogger()
+    root_level = root.level
+    other = threading.Event()
+
+    def elsewhere():   # (a running bus's thread logs meanwhile)
+        logging.getLogger("can.kvaser").warning("a running bus's own warning")
+        other.set()
+
+    def fake(interfaces=None, timeout=5.0):
+        logging.getLogger("can.pcan").warning("uptime library not available")
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            pool.submit(lambda: (
+                logging.getLogger("can.systec").warning("not initialized"),
+                logging.getLogger("can.interfaces.vector.canlib").error("a real error"))
+            ).result()
+        t = threading.Thread(target=elsewhere, name="can-reader-lab")
+        t.start()
+        t.join()
+        logging.getLogger(pc.DETECT_LOGGER).warning("Timeout (2.00s) reached for interfaces: x")
+        return [{"interface": "pcan", "channel": "PCAN_USBBUS1"}]
+
+    lg.setLevel(logging.NOTSET)
+    root.setLevel(logging.DEBUG)
+    root.addHandler(warn)
+    root.addHandler(debug)
+    can.detect_available_configs = fake
+    try:
+        found = pc.list_adapters(timeout=2.0, max_age=0)
+    finally:
+        can.detect_available_configs = real
+        root.removeHandler(warn)
+        root.removeHandler(debug)
+        root.setLevel(root_level)
+        lg.setLevel(level)
+    assert other.is_set()
+    assert [a["channel"] for a in found if a["interface"] == "pcan"] == ["PCAN_USBBUS1"], found
+    assert sorted(warn.got) == [
+        ("ERROR", "can.interfaces.vector.canlib", "a real error"),
+        ("WARNING", "can.interface.detect_available_configs",
+         "Timeout (2.00s) reached for interfaces: x"),
+        ("WARNING", "can.kvaser", "a running bus's own warning")], warn.got
+    assert ("DEBUG", "can.pcan", "uptime library not available") in debug.got and \
+        ("DEBUG", "can.systec", "not initialized") in debug.got, debug.got
+    assert lg.propagate and not [h for h in lg.handlers if isinstance(h, pc._QuietDetection)]
+    # the real search, in an interpreter that has imported none of python-can's interfaces
+    code = ("import json, logging, sys\n"
+            "got = []\n"
+            "class H(logging.Handler):\n"
+            "    def emit(self, r):\n"
+            "        got.append([r.levelname, r.name, r.getMessage()])\n"
+            "logging.getLogger().addHandler(H(logging.WARNING))\n"
+            "from ser2netweb.can import pythoncan\n"
+            "pythoncan.list_adapters(timeout=10.0, max_age=0)\n"
+            "print(json.dumps(got))\n")
+    root_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    out = subprocess.run([sys.executable, "-c", code], cwd=root_dir, capture_output=True,
+                         text=True, timeout=120, check=True)
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert not [g for g in got if g[0] == "WARNING" and g[1] != pc.DETECT_LOGGER], got
+    print("adapter list: python-can's notes about optional interfaces as DEBUG; errors, "
+          "its timeout and other threads' warnings kept  OK")
+
+
 def main():
     test_error_frames()
     test_decoding()
@@ -898,6 +983,7 @@ def main():
         test_kvaser_open_choices()
         test_kvaser_clock_wrap()
         test_adapter_list()
+        test_quiet_detection()
     print("\nPASS: python-can CAN backend")
 
 
