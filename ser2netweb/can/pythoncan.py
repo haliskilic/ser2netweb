@@ -61,6 +61,7 @@ MAX_BATCH = 256        # frames one recv() returns at most
 WAIT_SLICE = 0.1       # recv() waits in slices this long: apply() and close() never wait longer
 RESYNC_S = 10.0        # how often the Kvaser clock offset is measured again
 BLINK_MS = 300         # identify: the LEDs on, then off, this long each
+INIT_PROBE_S = 5.0     # how often a channel another program set up is asked whether it let go
 MAX_PENDING = 1024     # Kvaser: own frames waiting for their echo, at most
 MATCH_DEPTH = 16       # Kvaser: how deep an echo is looked for among them
 
@@ -535,6 +536,7 @@ class KvaserLink:
         self.info = info
         self.channel = info.channel
         self._channels_seen = -1        # CANlib's channel count at the last poll
+        self._next_init_probe = 0.0     # when to look again whether init access is free
         self.read_handle = bus._read_handle
         self.write_handle = bus._write_handle
         self.shared = shared            # another program had the channel on bus before us
@@ -930,7 +932,25 @@ class KvaserLink:
         detail["warnings"] = warnings
         if self.unavailable:
             detail["unavailable"] = sorted(self.unavailable)
+        if manage and self.init_access is False and self._init_free():
+            detail["init_access_free"] = True   # (the backend sets the channel up anew)
         return link, frames
+
+    def _init_free(self) -> bool:
+        """Whether the program that held the channel's settings has let go (every
+        INIT_PROBE_S at most): a handle that requires init access opens now."""
+        now = time.monotonic()
+        if now < self._next_init_probe:
+            return False
+        self._next_init_probe = now + INIT_PROBE_S
+        flags = (self.status_flags & ~kv.canOPEN_NO_INIT_ACCESS) | kv.canOPEN_REQUIRE_INIT_ACCESS
+        try:
+            handle = self.cl.open_channel(self.current_channel(), flags)
+        except kv.CanlibError:
+            return False
+        with contextlib.suppress(kv.CanlibError, OSError):
+            self.cl.close(handle)
+        return True
 
     def wants_restart(self, restart_ms: int) -> bool:
         """Bus-off for restart_ms (and no frame since): time to restart, as Linux does with
@@ -1202,6 +1222,14 @@ class PythonCanBackend:
                     self.restart()
                 except BackendError as e:
                     self._log(f"Restart after bus-off failed: {e}")
+            elif info.detail.get("init_access_free"):
+                self._log("The other program let go of the Kvaser channel: it is set up with "
+                          "this bus's settings now.")
+                try:
+                    with self._lock:
+                        self._reopen()
+                except BackendError as e:
+                    self._log(f"Setting the channel up again failed: {e}")
             return info
         virtual = self.interface == "virtual"
         caps = {"berr-reporting"}

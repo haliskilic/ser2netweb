@@ -1205,6 +1205,9 @@ class CanHub:
                     if self._backend is backend:
                         self._link = link
                         self._update_modes_locked()
+                        if self._warning and link.settings is not None and \
+                                not settings_differ(self._wanted, link.settings):
+                            self._warning = ""   # (the adapter runs them now after all)
                 if link.state == "bus-off":
                     self.sched.pause("bus-off")
                 else:

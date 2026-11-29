@@ -714,6 +714,19 @@ def test_kvaser_init_access():
             except NotPermitted as e:
                 assert "250000 bit/s, not 500000" in str(e), e
             assert leaf.params[0] == 250_000
+            # the other program lets go: the bus notices by itself and sets the channel up
+            # with its settings (no restart by hand)
+            with fake.lock:
+                other = [h for h in fake.handles_of(0) if h.external]
+                for h in other:
+                    fake._close(h)
+            b._kv._next_init_probe = 0.0
+            b.link_info()
+            info = b.link_info()
+            assert leaf.params[0] == 500_000 and info.detail["init_access"] is True, (
+                leaf.params, info.detail)
+            assert not info.detail["warnings"], info.detail["warnings"]
+            fake.external_open(0, bitrate=250_000)   # (as before, for the count below)
         finally:
             b.close()
         assert len(fake.handles_of(0)) == 1      # the other program's

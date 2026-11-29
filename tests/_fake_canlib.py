@@ -243,6 +243,10 @@ class FakeCanlib:
             return kv.canERR_NOT_SUPPORTED
         if ch.handles and ch.fd is not None and ch.fd != fd:
             return kv.canERR_NOT_SUPPORTED
+        if flags & kv.canOPEN_REQUIRE_INIT_ACCESS and (
+                ch.init_thread not in (None, thread) if self.init_access_mode == "thread"
+                else ch.init_handle is not None):
+            return kv.canERR_NO_ACCESS
         h = Handle(self.next_handle, index, flags, thread, external)
         self.next_handle += 1
         self.handles[h.id] = h
