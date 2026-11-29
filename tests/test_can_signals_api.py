@@ -19,7 +19,8 @@ and "peer" take part on one simulated bus; peer may send 100-1FF, 7DF and 18DAxx
     identifier that never comes raises it, the status and the header say so;
   * MQTT: the password and the client key password are never in an answer (********);
     a PATCH or PUT that sends them blank or masked keeps them, null removes them; the
-    bridge starts with the setting (its connection state in the status) and stops with it;
+    bridge starts with the setting (its connection state in the status; without paho-mqtt
+    "off" and why) and stops with it;
     the bus form never shows them.
 
 It binds 127.0.0.1: run it inside a network namespace locally.
@@ -29,6 +30,7 @@ Run: python3 tests/test_can_signals_api.py
 from __future__ import annotations
 
 from _can_db import DBC
+from _optional import need
 from _can_server import (ADMIN_T, LAB, OP_T, PEER, VIEW_T, Api, config, running, signed_in,
                          until)
 from _server import Server, free_port
@@ -224,8 +226,16 @@ def _signals(srv: Server) -> None:
         assert got["mqtt"]["password"] == "********" and "s3cret" not in str(got), api.prefix
         st, lst = api.get("/buses")
         assert "s3cret" not in str(lst) and "k3y-pw" not in str(lst)
-    until(lambda: (viewer.get(f"/buses/{LAB}/status")[1].get("mqtt") or {}).get(
-        "connection", {}).get("state") in ("connecting", "down"), 15, "the MQTT bridge")
+    def connection() -> dict:
+        return (viewer.get(f"/buses/{LAB}/status")[1].get("mqtt") or {}).get("connection", {})
+
+    if need("paho.mqtt.client", what="the CAN MQTT bridge connecting (the secrets are "
+                                     "checked all the same)"):
+        until(lambda: connection().get("state") in ("connecting", "down"), 15,
+              "the MQTT bridge")
+    else:   # (the bridge is there and says why it is off)
+        until(lambda: connection().get("state") == "off" and "paho-mqtt is not installed" in
+              str(connection().get("error")), 15, "the MQTT bridge saying paho-mqtt is missing")
     st, out = admin.patch(f"/buses/{LAB}", {"mqtt": {"password": "", "base_topic": "lab/x"}})
     assert st == 200 and stored()["password"] == "s3cret-pw", "blank keeps it"
     st, whole = admin.get(f"/buses/{LAB}")
