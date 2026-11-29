@@ -18,7 +18,9 @@ the session cookie and the CSRF header), against a real server with simulated bu
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
     settings live (wanted/actual, refused for an operator where the bus doesn't allow
     it, a bad value 400), flush, busrestart, lock / unlock (another user's frames are
-    refused while it is held; an admin breaks it);
+    refused while it is held; an admin breaks it); the live pcapng stream (any token or
+    session: the frames from then on as pcapng; its session ends with the connection; a
+    fifth one of a user 409 busy; a revoked token ends it; a stopped bus 409);
   * the web UI twin: the same answers with a session; a change without the CSRF header
     is refused; texts in the page's language;
   * /api/v1/info lists "can", /api/v1/health counts the buses, /metrics has the CAN series,
@@ -30,12 +32,15 @@ Run: python3 tests/test_can_api.py
 """
 from __future__ import annotations
 
+import http.client
+import io
 import os
 import re
 import time
+import urllib.parse
 
 from _can_server import (ADMIN_T, EXPIRED_T, LAB, OFF, OP_T, P_GONE, P_OP, P_VIEW, PEER, QUIET,
-                         VIEW_T, Api, bus, config, running, signed_in, until)
+                         VIEW_T, Api, bus, config, running, session_cookie, signed_in, until)
 from _server import Browser, Server, free_udp_port
 
 
@@ -47,6 +52,84 @@ def frames_of(api: Api, bid: str, after: int = 0, limit: int = 1000) -> dict:
 
 def last_seq(api: Api, bid: str) -> int:
     return api.get(f"/buses/{bid}/status")[1]["ring"]["last_seq"]
+
+
+def pcap_open(base: str, path: str, **headers: str) -> tuple[http.client.HTTPConnection,
+                                                              http.client.HTTPResponse]:
+    """A GET of a live stream, its answer's head read (the body goes on)."""
+    u = urllib.parse.urlsplit(base)
+    conn = http.client.HTTPConnection(u.hostname or "127.0.0.1", u.port, timeout=20)
+    conn.request("GET", path, headers=headers)
+    return conn, conn.getresponse()
+
+
+def pcap_sessions(api: Api, bid: str) -> int:
+    return sum(1 for s in api.get(f"/buses/{bid}/status")[1]["sessions"] if s["kind"] == "pcap")
+
+
+def pcap_part(srv: Server, viewer: Api, operator: Api) -> None:
+    from ser2netweb.can import formats
+
+    bearer = {"Authorization": f"Bearer {VIEW_T}"}
+    conn, resp = pcap_open(srv.base, f"/api/v1/can/buses/{PEER}/pcap", **bearer)
+    try:
+        assert resp.status == 200, (resp.status, resp.read())
+        assert resp.getheader("Content-Type") == "application/x-pcapng", resp.getheaders()
+        assert 'filename="peer.pcapng"' in resp.getheader("Content-Disposition", "")
+        until(lambda: pcap_sessions(viewer, PEER) == 1, 10, "the stream's session")
+        assert operator.post(f"/buses/{LAB}/send", {"id": "321", "data": "CAFE"})[0] == 200
+        data, end = b"", time.monotonic() + 20
+        while time.monotonic() < end:
+            data += resp.read1(65536)
+            got = [r.frame for r in formats.read_frames(io.BytesIO(data), "pcapng")]
+            if any(f.can_id == 0x321 and f.data == b"\xca\xfe" for f in got):
+                break
+        else:
+            raise AssertionError(f"no frame 321 in the stream ({len(data)} bytes)")
+        assert data[:4] == b"\x0a\x0d\x0d\x0a", data[:16]
+    finally:
+        conn.close()
+    until(lambda: pcap_sessions(viewer, PEER) == 0, 15, "the stream's session to end")
+    # the web UI twin with a session; at most four of one user; a stopped bus; no token
+    cookie = {"Cookie": session_cookie(signed_in(srv.base, "view"), srv.port)}
+    opened = [pcap_open(srv.base, f"/api/can/buses/{PEER}/pcap", **cookie) for _ in range(4)]
+    try:
+        assert [r.status for _c, r in opened] == [200] * 4, [r.status for _c, r in opened]
+        conn, resp = pcap_open(srv.base, f"/api/can/buses/{PEER}/pcap", **cookie)
+        body = resp.read()
+        conn.close()
+        assert resp.status == 409 and b'"reason":"busy"' in body, (resp.status, body)
+        conn, resp = pcap_open(srv.base, f"/api/v1/can/buses/{PEER}/pcap", **bearer)
+        assert resp.status == 200, "another user's limit"
+        conn.close()
+    finally:
+        for c, _r in opened:
+            c.close()
+    until(lambda: pcap_sessions(viewer, PEER) == 0, 15, "the four streams' sessions to end")
+    conn, resp = pcap_open(srv.base, f"/api/can/buses/{PEER}/pcap", **cookie)
+    assert resp.status == 200, "the closed ones no longer count"
+    conn.close()
+    # a revoked token ends its stream (checked as the native stream checks it)
+    conn, resp = pcap_open(srv.base, f"/api/v1/can/buses/{PEER}/pcap",
+                           Authorization=f"Bearer {P_VIEW}")
+    try:
+        assert resp.status == 200 and resp.read1(65536)[:4] == b"\x0a\x0d\x0d\x0a"
+        st, _h, page = signed_in(srv.base, "admin").post("/settings/access-tokens/revoke",
+                                                         {"id": "00000000000000b2"})
+        assert st == 200 and "revoked" in page, st
+        end = time.monotonic() + 15
+        while resp.read1(65536):
+            assert time.monotonic() < end, "the stream of a revoked token goes on"
+    finally:
+        conn.close()
+    st, out = viewer.get(f"/buses/{OFF}/pcap")
+    assert st == 409 and out["reason"] == "stopped", (st, out)
+    assert viewer.get("/buses/nosuchbus/pcap")[0] == 404
+    assert Api(srv.base).get(f"/buses/{PEER}/pcap")[0] == 401
+    until(lambda: pcap_sessions(viewer, PEER) == 0, 15, "every stream's session to end")
+    print("pcapng stream: a token's or a session's, the frames from then on, its session "
+          "ends with the connection, four per user, a revoked token ends it, a stopped bus "
+          "409  OK")
 
 
 def test_all() -> None:
@@ -225,6 +308,7 @@ def _all(srv: Server) -> None:
     print("send: one frame and a list, each with its result (sent with the echo's seq and "
           "time; refusals bad-length, fd-on-classic-bus, id-not-allowed, listen-only, "
           "stopped), the peer bus receives it; frames after/limit; ids  OK")
+    pcap_part(srv, viewer, operator)
 
     # ---------------------------------------------------------------- the ring's missed count
     small = bus("x", "small-ring", channel="s2n-e2e")

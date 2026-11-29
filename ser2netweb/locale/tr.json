@@ -2821,5 +2821,6 @@
   "Wireshark, live, on Windows (in PowerShell; cmd carries the pipe, as PowerShell 5.1 garbles binary pipes)": "Wireshark, canlı, Windows’ta (PowerShell’de; PowerShell 5.1 ikili veriyi bozduğu için boruyu cmd taşır)",
   "Wireshark, live, on Linux": "Wireshark, canlı, Linux’ta",
   "Wireshark straight from the pcapng service, on Windows (PowerShell)": "Doğrudan pcapng servisinden Wireshark, Windows’ta (PowerShell)",
-  "Wireshark straight from the pcapng service, on Linux": "Doğrudan pcapng servisinden Wireshark, Linux’ta"
+  "Wireshark straight from the pcapng service, on Linux": "Doğrudan pcapng servisinden Wireshark, Linux’ta",
+  "Too many pcapng streams of this CAN bus are open.": "Bu CAN hattının açık pcapng akışı çok fazla."
 }

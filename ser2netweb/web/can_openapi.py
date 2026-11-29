@@ -266,6 +266,14 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                 {"name": "limit", "in": "query", "schema": {"type": "integer",
                                                             "default": 1000,
                                                             "maximum": 10000}}])},
+        "/can/buses/{bid}/pcap": {"parameters": [bid], "get": _pcap(op(
+            "A live pcapng stream of a CAN bus", ("200", "CanAction", "pcapng"),
+            "NotFound", "Conflict",
+            description="The bus's frames from now on (both directions, error frames too) "
+                        "as pcapng with LINKTYPE_CAN_SOCKETCAN, until the bus stops or the "
+                        "client goes: `curl -sN -H \"Authorization: Bearer TOKEN\" URL | "
+                        "wireshark -k -i -`. Read only; any token. 409 when the bus is not "
+                        "running, or too many streams are open (reason busy)."))},
         "/can/buses/{bid}/send": {"parameters": [bid], "post": op(
             "Send frames", ("200", "CanSendResult", "the result of each frame"),
             "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
@@ -325,6 +333,15 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                               "description": "an admin token: anybody's"}]),
         },
     }
+
+
+def _pcap(operation: dict[str, Any]) -> dict[str, Any]:
+    """`operation` with a pcapng body as its 200 answer."""
+    operation["responses"]["200"] = {
+        "description": "a pcapng stream that goes on while the bus runs",
+        "content": {"application/x-pcapng": {"schema": {"type": "string",
+                                                        "format": "binary"}}}}
+    return operation
 
 
 def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],

@@ -381,8 +381,8 @@ class CanBusConfig:
     def listeners(self) -> list[tuple[str, str, int, str]]:
         """Where the bus's network services that are on listen: ("tcp" | "udp", bind IP,
         port, service name), for the checks against every other listener of ser2netweb
-        (AppConfig._clashes). cannelloni listens on UDP and / or TCP; pcap on port 0 is
-        served over HTTP only."""
+        (AppConfig._clashes). cannelloni listens on UDP and / or TCP; pcap on port 0 does
+        not listen (the web API's GET .../pcap serves the same stream to a token)."""
         out = []
         for name in SERVICE_PORTS:
             svc: CanService = getattr(self.services, name)

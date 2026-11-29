@@ -4,12 +4,14 @@ per frame from then on (both directions, error frames too; formats.PcapngEncoder
 a slow reader could not take are dropped and named in the next packet (epb_dropcount).
 
 On TCP (services.pcap.port > 0), read only: `nc host port | wireshark -k -i -`. What a
-client sends is ignored. The web API serves the same stream over authenticated HTTP:
+client sends is ignored. The web API serves the same stream over authenticated HTTP, to
+any token or session (GET /api/v1/can/buses/{id}/pcap, routes/can.CanCalls.pcap):
 pcapng_stream() is the generator for it."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any, AsyncIterator
+import time
+from typing import Any, AsyncGenerator, Callable, Optional
 
 from ..formats.pcapng import PcapngEncoder
 from ..frame import Frame
@@ -39,21 +41,40 @@ def encoder_for(hub: Any, name: str = "") -> tuple[PcapngEncoder, str]:
     return PcapngEncoder(buses=[name], descriptions={name: describe(hub)}), name
 
 
+async def _within(sink: LoopSink, seconds: float) -> Optional[tuple[Any, ...]]:
+    """The sink's next item, None when none came within `seconds` (get() loses nothing
+    when it is cancelled)."""
+    try:
+        return await asyncio.wait_for(sink.get(), seconds)
+    except TimeoutError:
+        return None
+
+
 async def pcapng_stream(hub: Any, *, user: str, role: str = "viewer", peer: str = "",
                         kind: str = "pcap", bus_name: str = "",
-                        maxlen: int = SINK_FRAMES) -> AsyncIterator[bytes]:
+                        maxlen: int = SINK_FRAMES,
+                        still: Optional[Callable[[], bool]] = None,
+                        recheck_s: float = 2.0) -> AsyncGenerator[bytes, None]:
     """The bus's frames from now on as pcapng bytes: the header first, then the packets
-    of each batch of frames, until the hub stops (its session gets a `closed` event) or
+    of each batch of frames, until the hub stops (its session gets a `closed` event),
+    `still()` (asked every `recheck_s`: is the reader's access still good?) says no, or
     the caller stops iterating (close the generator: aclose()). A session of the hub
     (`kind`, `user`, `role`, `peer`: who reads; it never sends) for as long as it runs.
     `bus_name`: the interface's name in the file (the bus's name)."""
     sink = LoopSink(asyncio.get_running_loop(), maxlen=maxlen)
     encoder, name = encoder_for(hub, bus_name)
     session = hub.open_session(kind, user, role, peer, False, sink, want_errors=True)
+    checked = time.monotonic()
     try:
         yield encoder.head()
         while True:
-            item = await sink.get()
+            item = await (sink.get() if still is None else _within(sink, recheck_s))
+            if still is not None and time.monotonic() - checked >= recheck_s:
+                checked = time.monotonic()
+                if not still():
+                    return
+            if item is None:
+                continue
             if item[0] == "frames":
                 data = encoder.encode(item[1], name)
                 if data:

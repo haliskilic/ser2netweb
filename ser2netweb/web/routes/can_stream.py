@@ -59,6 +59,8 @@ from .common import Ctx, client_ip
 if TYPE_CHECKING:
     from starlette.websockets import WebSocket
 
+    from ...state import AppState
+
     from ...can.hub import CanHub, LoopSink, Session
 
 FLUSH_S = 0.016           # what comes this soon after a frame goes in its message
@@ -109,6 +111,24 @@ class _Streams:
             self._open[k] -= 1
             if self._open[k] <= 0:
                 del self._open[k]
+
+
+# the live pcapng streams over HTTP (routes/can.CanCalls.pcap), with the same limits
+PCAP_STREAMS = _Streams()
+
+
+def access_holds(state: AppState, c: Caller, check: tuple[str, Any], headers: Any) -> bool:
+    """Whether what let a stream in still does (checked every ACCESS_RECHECK_S): `check`
+    ("token", the raw token) or ("session", the session cookie); the role the same."""
+    cfg = state.config
+    if check[0] == "token":
+        token = auth.find_api_token(cfg, check[1])
+        if token is None or token.expired():
+            return False
+        acting = auth.acting_token(cfg, token)
+        return acting is not None and acting.role == c.role
+    now = auth.request_user(cfg, check[1], headers, state.revoked_sessions)
+    return now is not None and now.role == c.role
 
 
 def _wants(s: Session, f: Frame) -> bool:
@@ -233,15 +253,7 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
         return c, ("session", cookie)
 
     def still_allowed(c: Caller, check: tuple[str, Any], ws: WebSocket) -> bool:
-        cfg = state.config
-        if check[0] == "token":
-            token = auth.find_api_token(cfg, check[1])
-            if token is None or token.expired():
-                return False
-            acting = auth.acting_token(cfg, token)
-            return acting is not None and acting.role == c.role
-        now = auth.request_user(cfg, check[1], ws.headers, state.revoked_sessions)
-        return now is not None and now.role == c.role
+        return access_holds(state, c, check, ws.headers)
 
     async def endpoint(ws: WebSocket) -> None:
         who = await authorize(ws)
