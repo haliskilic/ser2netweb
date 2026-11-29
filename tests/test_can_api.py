@@ -233,10 +233,17 @@ def _all(srv: Server) -> None:
     assert st == 201, out
     ring = out["id"]
     running(admin, ring)
-    for part in range(2):   # (a call's queue takes tx.session_queue, 1000, frames)
-        operator.post(f"/buses/{LAB}/send", [{"id": "321", "data": "%04x" % i}
-                                             for i in range(part * 600, part * 600 + 600)])
-    until(lambda: last_seq(viewer, ring) >= 1100, 60, "1100 frames on the bus")
+    # 1200 frames in four calls, each on the bus before the next: where timers are coarse
+    # (Windows, Python 3.10) the simulated bus carries a few hundred frames a second, and
+    # frames sent all at once would find the session's queue (tx.session_queue) full or
+    # wait past tx.max_age_ms
+    for part in range(1, 5):
+        st, out = operator.post(f"/buses/{LAB}/send", [{"id": "321", "data": "%04x" % i}
+                                                       for i in range(part * 300 - 300,
+                                                                      part * 300)])
+        assert st == 200 and set(out["summary"]) <= {"sent", "queued"}, out["summary"]
+        until(lambda n=part * 300: last_seq(viewer, ring) >= n, 60, f"{part * 300} frames on "
+              "the bus")
     page = frames_of(viewer, ring, 0, 10)
     assert page["first_seq"] > 1 and page["missed"] == page["first_seq"] - 1, page
     assert page["frames"][0]["seq"] == page["first_seq"], page
