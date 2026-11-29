@@ -11,6 +11,10 @@ named <bus id>-<name>, or are in a folder <bus id>). The start-up removes those 
 no longer exist (prune_files), as it does for the mappings; the pruning of the mappings'
 logs and traces never looks into these folders.
 
+A bus whose adapter is lent out over USB/IP (exclusive mode, lend.py: CanManager.lend) has
+no hub while it is lent: its status says "lent" (and to whom, until when); when the lease
+ends the hub starts again and sets the adapter up with the bus's settings.
+
 Nothing runs while no CAN bus is set up: no thread, no task, no file and no log line."""
 from __future__ import annotations
 
@@ -30,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from ..config import lock_down_dir, mapping_file, valid_mapping_id
 from .backend import BackendError, CanBackend, make_backend
 from .config import CanBusConfig, bus_settings
+from .lend import LendService
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -162,6 +167,8 @@ class CanManager:
         self._closed = False                 # stop_all() ran: no hub starts until start_all()
         self._watch_task: Optional[asyncio.Task] = None
         self._dir_ready = False
+        # the leases of the buses' adapters over USB/IP (exclusive mode)
+        self.lend = LendService(self)
 
     # ---------------------------------------------------------------- where its files are
     @property
@@ -256,12 +263,22 @@ class CanManager:
         return [self._status(bus) for bus in self.state.config.can_buses]
 
     def _status(self, bus: CanBusConfig) -> dict:
+        snap = self._hub_status(bus)
+        lend = self.lend.snapshot_part(bus)
+        if lend is not None:
+            snap["lend"] = lend
+        return snap
+
+    def _hub_status(self, bus: CanBusConfig) -> dict:
         hub = self._hubs.get(bus.id)
         if hub is not None:
             try:
                 return hub.snapshot()
             except Exception as e:
                 return placeholder_snapshot(bus, "error", f"no status: {e}")
+        lease = self.lend.lease(bus.id)
+        if lease is not None:
+            return placeholder_snapshot(bus, "lent", "")
         error = self._errors.get(bus.id, "") if bus.enabled else ""
         return placeholder_snapshot(bus, "error" if error else "stopped", error)
 
@@ -270,6 +287,8 @@ class CanManager:
         async with self._lock:
             self._closed = False
             if self.state.config.can_buses:
+                # (first what the helper still has lent out: those buses get no hub yet)
+                await self.lend.recover(list(self.state.config.can_buses))
                 await self._apply(list(self.state.config.can_buses))
 
     async def apply(self, buses: list[CanBusConfig]) -> CanApplied:
@@ -289,6 +308,8 @@ class CanManager:
             bus = self.state.config.get_can_bus(bus_id)
             if self._closed or bus is None or not bus.enabled:
                 return "the CAN bus is not running"
+            if self.lend.is_lent(bus_id):
+                return "the CAN bus's adapter is lent out"
             hub = self._hubs.pop(bus_id, None)
             if hub is not None:
                 await self._stop([(bus_id, hub)], STOP_TIMEOUT_S)
@@ -300,11 +321,16 @@ class CanManager:
     async def _apply(self, buses: list[CanBusConfig]) -> CanApplied:
         done = CanApplied()
         wanted = {b.id: b for b in buses}
+        # the USB/IP listeners; a bus that no longer lends ends its lease (and so starts)
+        try:
+            await self.lend.apply(buses)
+        except Exception as e:
+            self.log(f"CAN lending: applying the settings failed: {e!r}")
         stop: list[tuple[str, Any]] = []
         restart: list[CanBusConfig] = []
         for bid, hub in list(self._hubs.items()):
             bus = wanted.get(bid)
-            if bus is None or not bus.enabled:
+            if bus is None or not bus.enabled or self.lend.is_lent(bid):
                 stop.append((bid, hub))
             elif _restart_needed(self._given[bid], bus.to_dict()):
                 stop.append((bid, hub))
@@ -341,7 +367,7 @@ class CanManager:
             restart.append(bus)
         restarting = {b.id for b in restart}
         for bus in buses:
-            if not bus.enabled or bus.id in self._hubs:
+            if not bus.enabled or bus.id in self._hubs or self.lend.is_lent(bus.id):
                 if not bus.enabled:
                     self._errors.pop(bus.id, None)
                 continue
@@ -448,6 +474,8 @@ class CanManager:
             await asyncio.wait_for(self._lock.acquire(), max(0.1, deadline - time.monotonic()))
             locked = True
         try:
+            with suppress(Exception):
+                await asyncio.wait_for(self.lend.stop(), max(0.1, deadline - time.monotonic()))
             hubs = list(self._hubs.items())
             self._hubs.clear()
             if hubs:
@@ -455,6 +483,32 @@ class CanManager:
         finally:
             if locked:
                 self._lock.release()
+
+    # ---------------------------------------------------------------- a lent adapter
+    async def begin_lend(self, bus_id: str) -> None:
+        """The bus's adapter is lent out (lend.py): its hub stops and none starts until
+        end_lend()."""
+        async with self._lock:
+            hub = self._hubs.pop(bus_id, None)
+            if hub is not None:
+                await self._stop([(bus_id, hub)], STOP_TIMEOUT_S)
+                bus = self.state.config.get_can_bus(bus_id)
+                if bus is not None:
+                    self.bus_logger(bus).info("stopped: its adapter is lent out")
+            self._watch()
+
+    async def end_lend(self, bus_id: str) -> None:
+        """The lease is over: the hub of an enabled bus starts again (it opens the adapter
+        when the device is back and sets it up with the bus's settings)."""
+        async with self._lock:
+            bus = self.state.config.get_can_bus(bus_id)
+            if self._closed or bus is None or not bus.enabled or bus_id in self._hubs or \
+                    self.lend.is_lent(bus_id):
+                return
+            why = await self._start(bus)
+            if not why:
+                self.bus_logger(bus).info("started again: its adapter is back")
+            self._watch()
 
     # ---------------------------------------------------------------- a missing adapter
     def _watch(self) -> None:

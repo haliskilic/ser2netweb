@@ -4367,7 +4367,8 @@ class AppConfig:
         """Every listening port of a CAN bus's network services (CanBusConfig.listeners)
         that another service of it or of another bus, a listening mapping, a port pool, the
         admin UI or the LAN cluster's discovery uses: (key, error, the ids of the buses in
-        it). Disabled buses count, as disabled mappings do."""
+        it). Disabled buses count, as disabled mappings do. Buses that lend their adapters
+        over USB/IP on the same address and port share that listener: no clash."""
         found: list[tuple[str, ConfigError, tuple[str, ...]]] = []
         admin = self.admin_ui
         admin_ips = {"": ["0.0.0.0", "::"], "localhost": ["127.0.0.1", "::1"]}.get(
@@ -4384,6 +4385,9 @@ class AppConfig:
                 for oproto, oip, oport, oservice, other in seen:
                     if oproto != proto or oport != port or not _ip_overlaps(oip, ip):
                         continue
+                    if (other is not bus and service == oservice == "usbip"
+                            and canonical_ip(oip) == canonical_ip(ip)):
+                        continue  # buses that lend on one address and port share a listener
                     if other is bus:
                         found.append((f"can {proto} {port} {bus.id} {oservice} {service}",
                                       ConfigError(_(

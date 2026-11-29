@@ -151,6 +151,10 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/can_lend.py: lending a CAN bus's USB adapter (REST API) ----
+    ("GET", "/api/v1/can/buses/{bid}/lend"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/lend"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/can/buses/{bid}/lend"): (TOKEN_WRITE, NONE),
     # ---- routes/mappings.py ----
     ("GET", "/"): (VIEWER, NONE),
     ("POST", "/api/mappings/{mid}/duplicate"): (OPERATOR, HEADER),
@@ -334,7 +338,7 @@ MID = "aaaaaaaaaaa1"   # an existing mapping: the WebSockets need one
 VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
-          "action": "start", "code": "en"}
+          "action": "start", "code": "en", "bid": "nosuchbus"}
 
 
 def probe_path(method: str, path: str) -> str:

@@ -27,6 +27,7 @@ from .backend import AdapterMissing, BackendError, BusSettings, NotPermitted, No
 
 SOCKET_ENV = "SER2NETWEB_HELPER_SOCKET"  # another socket (tests, a second helper)
 TIMEOUT = 5.0          # one request: a USB adapter's down + up takes well under a second
+USB_TIMEOUT = 20.0     # usb.export / usb.release: unbind, bind, waits for the kernel
 CACHE_SECONDS = 5.0    # how long get()'s answer holds
 
 
@@ -141,6 +142,31 @@ class HelperClient:
         if not isinstance(got, int):
             raise HelperError("The ser2netweb helper's answer has no size.")
         return got
+
+    # --- lending a USB adapter over USB/IP (ser2netweb/helper/usb.py) -------------------
+    def _usb(self) -> HelperClient:
+        return HelperClient(self.path, max(self.timeout, USB_TIMEOUT))
+
+    def usb_status(self) -> dict[str, Any]:
+        """{"usbip_host", "devices", "ended", "now"}: the allow-listed USB devices."""
+        return self.call("usb.status")
+
+    def usb_export(self, sock: socket.socket, *, busid: str, vid: str, pid: str, serial: str,
+                   peer: str, seconds: int, lease: str = "", bus: str = "", user: str = "",
+                   name: str = "") -> dict[str, Any]:
+        """The device to usbip-host and the client's connection `sock` to the kernel's stub;
+        {"device": its USB/IP device record, "driver": the driver it had}."""
+        return self._usb().call("usb.export", fds=(sock.fileno(),), busid=busid, vid=vid,
+                                pid=pid, serial=serial, peer=peer, seconds=int(seconds),
+                                lease=lease, bus=bus, user=user, name=name)
+
+    def usb_release(self, busid: str, lease: str = "") -> dict[str, Any]:
+        """The device back to its own driver: {"released": bool, "driver"}."""
+        return self._usb().call("usb.release", busid=busid, lease=lease)
+
+    def usb_renew(self, busid: str, lease: str, seconds: int) -> dict[str, Any]:
+        """A new end for an export, `seconds` from now: {"until"}."""
+        return self.call("usb.renew", busid=busid, lease=lease, seconds=int(seconds))
 
 
 _lock = threading.Lock()

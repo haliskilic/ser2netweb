@@ -1,0 +1,761 @@
+"""Exclusive mode: a CAN bus's USB adapter lent to one developer PC at a time over USB/IP, so
+the vendor's own tools there (for a Kvaser Leaf: its driver, CanKing, CANlib) use it as if
+it were plugged in. Linux only, with the root helper; a bus's `lend` section switches it on
+(off by default). On Windows the adapter can be shared by hand with usbipd-win.
+
+How a lending goes:
+  1. A user with the operator role takes a lease of the bus's adapter (REST: POST
+     /api/v1/can/buses/{id}/lend), for some minutes (at most lend.max_minutes), for the
+     address of their PC (the request's, or one the request names). The answer has the
+     command lines that attach it (Linux `usbip attach`, Windows usbip-win2) with a bus id
+     of its own: the device's bus id and a random part ("1-2.k3f9a2x7q1m4"). The bus's hub
+     stops: the bus shows "lent" ("lent to <user> from <ip> until HH:MM").
+  2. The client connects to the USB/IP listener (usbip.py): only the lease's address gets
+     the device in a device list, and an import must name the lease's bus id, come from
+     its address and be in its time. Then the helper binds the device to usbip-host and
+     hands the connection to the kernel (usb.export) and the client has the adapter.
+  3. It ends when the user gives it back (DELETE), when its time is over, or when the
+     client went away (usbip_status) and did not attach again within lend.reattach_seconds
+     (usbip-win2 attaches again by itself after a network glitch); a device unplugged ends
+     it at once. The helper gives the device back to its driver, the CAN interface comes
+     back and the bus's hub starts again with the bus's settings.
+
+The helper keeps an export going on its own (and ends it at its time) while ser2netweb
+restarts; a restarted ser2netweb takes such leases over from the helper's usb.status. A
+lease nobody attached yet lives in ser2netweb only.
+
+After the import the client talks to kernel code without authentication or encryption
+(USB/IP has neither): lend to trusted machines on the LAN, or through an SSH tunnel
+(lend.bind_ip 127.0.0.1, the lease for 127.0.0.1).
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import dataclasses
+import hmac
+import ipaddress
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, Optional
+
+from ..config import canonical_ip, client_networks, host_port
+from ..engine.netguard import RefusalLog
+from . import helperclient
+from .config import LEND_PORT, CanBusConfig
+from .usbip import ST_DEV_BUSY, ST_NA, ST_NODEV, ST_OK, UsbipServer
+
+if TYPE_CHECKING:
+    from .manager import CanManager
+
+TICK_S = 1.0           # how often leases are looked at
+POLL_S = 2.0           # how often an attached lease's usbip_status is read
+RETRY_BIND_S = 10.0    # a listener that could not bind tries again this often
+DEFAULT_MINUTES = 60   # a lease asked for without a time (at most lend.max_minutes)
+LEASE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"   # (no 0/o, 1/l: read out loud, typed)
+LEASE_PART = 12        # characters of the random part of a lease's bus id: 60 bits
+WINDOWS_ROUTE = ("Lending an adapter over USB/IP needs a Linux computer; on Windows share it "
+                 "by hand with usbipd-win (https://github.com/dorssel/usbipd-win).")
+LENT_STATES = ("reserved", "attaching", "attached", "detached")
+
+
+class LendError(Exception):
+    """A lease that can't be taken or given back: `code` (an API error code: not_found,
+    conflict, forbidden, invalid_parameter) and an English sentence."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        super().__init__(detail)
+        self.code = code
+        self.detail = detail
+
+
+def clock_text(t: float) -> str:
+    return time.strftime("%H:%M", time.localtime(t))
+
+
+def ip_allowed(entries: list[str], ip: str) -> bool:
+    """Whether `ip` is in an allowed_client_ips list ([] = everyone)."""
+    if not entries:
+        return True
+    nets, _ignored = client_networks(entries)
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr.version == n.version and addr in n for n in nets)
+
+
+def read_usbip_status(busid: str, sysfs: str = "/sys") -> Optional[int]:
+    """The device's usbip_status (sysfs, readable by anyone): 2 while a client has it; 1, 3
+    or None (not bound to usbip-host) else."""
+    try:
+        with open(os.path.join(sysfs, "bus", "usb", "devices", busid, "usbip_status"),
+                  encoding="ascii") as fh:
+            return int(fh.read(16).strip())
+    except (OSError, ValueError):
+        return None
+
+
+def new_token() -> str:
+    return "".join(secrets.choice(LEASE_ALPHABET) for _ in range(LEASE_PART))
+
+
+@dataclasses.dataclass
+class Lease:
+    id: str
+    bus: str              # the bus id
+    user: str             # who took it (an API token's audit label, an account)
+    client: str           # the address the developer PC attaches from
+    name: str             # the bus id string the client asks for (has the secret part)
+    busid: str            # the device's bus id
+    vid: str
+    pid: str
+    serial: str
+    product: str = ""
+    since: float = 0.0
+    until: float = 0.0
+    state: str = "reserved"           # reserved | attaching | attached | detached
+    attached_since: Optional[float] = None
+    detached_at: Optional[float] = None
+    peer: str = ""                    # ip:port of the attached client
+    attaches: int = 0
+    record: dict[str, Any] = dataclasses.field(default_factory=dict)  # the USB/IP record
+    implicit: bool = False            # made by an attach without a lease (require_lease off)
+
+    def text(self) -> str:
+        return f"lent to {self.user} from {self.client} until {clock_text(self.until)}"
+
+    def view(self, secret: bool = False) -> dict[str, Any]:
+        """JSON; `secret`: with the bus id to attach (for the lease's holder only)."""
+        out: dict[str, Any] = {
+            "id": self.id, "user": self.user, "client": self.client, "since": self.since,
+            "until": self.until, "until_text": clock_text(self.until), "state": self.state,
+            "attached_since": self.attached_since, "detached_at": self.detached_at,
+            "peer": self.peer, "attaches": self.attaches, "text": self.text(),
+            "device": {"busid": self.busid, "vid": self.vid, "pid": self.pid,
+                       "serial": self.serial, "product": self.product},
+            "implicit": self.implicit}
+        if secret:
+            out["attach_busid"] = self.name
+        return out
+
+
+def commands(lease: Lease, host: str, port: int) -> dict[str, list[str]]:
+    """The command lines that attach and detach the lent adapter on the developer PC."""
+    opt = "" if port == LEND_PORT else f" --tcp-port {port}"
+    return {
+        "linux": ["sudo modprobe vhci-hcd",
+                  f"sudo usbip{opt} attach -r {host} -b {lease.name}"],
+        "linux_detach": ["sudo usbip port", "sudo usbip detach -p <port>"],
+        "windows": [f"usbip.exe{opt} attach -r {host} -b {lease.name}"],
+        "windows_detach": ["usbip.exe port", "usbip.exe detach -p <port>"],
+    }
+
+
+def _device_text(d: dict[str, Any]) -> str:
+    return (f"{d.get('product') or 'USB device'} ({d.get('vid')}:{d.get('pid')}, serial "
+            f"{d.get('serial') or 'none'}, bus id {d.get('busid')})")
+
+
+def resolve(bus: CanBusConfig, devices: list[dict[str, Any]]
+            ) -> tuple[Optional[dict[str, Any]], str]:
+    """The USB device of the bus's adapter among the helper's allow-listed devices (its
+    usb.status): by adapter.match.usb_path, else match.serial, else the network interface
+    (adapter.channel) one of its interfaces made. (device, "") or (None, why not)."""
+    present = [d for d in devices if d.get("present", True) and isinstance(d.get("busid"), str)]
+    a = bus.adapter
+    if a.match.usb_path:
+        found = [d for d in present if d["busid"] == a.match.usb_path]
+        how = f"at USB path {a.match.usb_path}"
+    elif a.match.serial:
+        found = [d for d in present if d.get("serial") == a.match.serial]
+        how = f"with serial {a.match.serial}"
+    elif a.channel:
+        found = [d for d in present if any(
+            a.channel in (i.get("net") or []) for i in d.get("interfaces") or []
+            if isinstance(i, dict))]
+        how = f"behind {a.channel}"
+    else:
+        found, how = [], "of this bus"
+    if len(found) == 1:
+        return found[0], ""
+    if found:
+        return None, f"More than one USB device {how}: set adapter.match.serial."
+    shown = "; ".join(_device_text(d) for d in present) or "none"
+    return None, (f"The helper has no USB device {how} on its allow-list (/etc/ser2netweb/"
+                  f"helper.json, \"usb\"); the allow-listed ones here: {shown}.")
+
+
+def _with_problem(why: str, status: dict[str, Any]) -> str:
+    problem = status.get("allow_problem")
+    return f"{why} The helper says: {problem}" if isinstance(problem, str) and problem else why
+
+
+class _Endpoint:
+    """The registry one listener asks (usbip.Registry): the buses lending on its address."""
+
+    def __init__(self, service: LendService, key: tuple[str, int]) -> None:
+        self.service, self.key = service, key
+
+    def admits(self, ip: str) -> bool:
+        return self.service.admits(self.key, ip)
+
+    def devlist(self, ip: str) -> list[tuple[str, dict[str, Any]]]:
+        return self.service.devlist(self.key, ip)
+
+    def attach(self, ip: str, port: int, busid: str,
+               conn: socket.socket) -> tuple[int, Optional[dict[str, Any]]]:
+        return self.service.attach(self.key, ip, port, busid, conn)
+
+
+class LendService:
+    """The leases of the CAN buses' adapters and the USB/IP listeners (CanManager.lend).
+    Coroutines run on the event loop; the listeners' threads call admits / devlist /
+    attach. Nothing runs while no bus lends."""
+
+    def __init__(self, manager: CanManager, *,
+                 helper: Optional[Callable[[], Optional[helperclient.HelperClient]]] = None,
+                 clock: Callable[[], float] = time.time,
+                 platform: str = sys.platform,
+                 usbip_status: Optional[Callable[[str], Optional[int]]] = None) -> None:
+        self.manager = manager
+        self.helper = helper or helperclient.get
+        self.clock = clock
+        # (read in sysfs, so an attached lease costs no helper request: those are logged)
+        self.usbip_status = usbip_status or read_usbip_status
+        self.linux = platform.startswith("linux")
+        self.leases: dict[str, Lease] = {}            # bus id -> its lease
+        self.servers: dict[tuple[str, int], UsbipServer] = {}
+        self.bind_errors: dict[tuple[str, int], str] = {}
+        self._buses: dict[str, CanBusConfig] = {}     # the lending buses (copies)
+        self._lock = threading.Lock()                 # the two above, for the threads
+        self._ops: Optional[asyncio.Lock] = None      # take / give back / end: one at a time
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._task: Optional[asyncio.Task] = None
+        self._last_poll = 0.0
+        self._last_bind = 0.0
+        self._refused = RefusalLog(self.log)
+
+    # ---------------------------------------------------------------- small things
+    def log(self, msg: str) -> None:
+        self.manager.log(f"CAN lending: {msg}")
+
+    def _bus_log(self, bus_id: str, msg: str, warning: bool = False) -> None:
+        bus = self.manager.state.config.get_can_bus(bus_id)
+        if bus is None:
+            self.log(msg)
+            return
+        lg = self.manager.bus_logger(bus)
+        (lg.warning if warning else lg.info)(f"lending: {msg}")
+
+    def _audit(self, lease: Lease, action: str, detail: str, peer: str = "") -> None:
+        bus = self.manager.state.config.get_can_bus(lease.bus)
+        name = bus.label() if bus is not None else lease.bus
+        self.manager.state.audit(peer or lease.client, action, f"{name}: {detail}",
+                                 user=lease.user)
+
+    def _ops_lock(self) -> asyncio.Lock:
+        if self._ops is None:
+            self._ops = asyncio.Lock()
+        return self._ops
+
+    def is_lent(self, bus_id: str) -> bool:
+        return bus_id in self.leases
+
+    def lease(self, bus_id: str) -> Optional[Lease]:
+        return self.leases.get(bus_id)
+
+    def problem(self, bus: CanBusConfig) -> str:
+        """Why the bus's adapter can't be lent now ("" when it can, as far as this side
+        knows: the helper is asked when a lease is taken)."""
+        if not self.linux:
+            return WINDOWS_ROUTE
+        if bus.lend.enabled is not True:
+            return "Lending is off for this CAN bus (lend.enabled)."
+        if not bus.enabled:
+            return "The CAN bus is switched off."
+        if bus.adapter.backend == "sim":
+            return "The simulated bus has no USB adapter."
+        key = (bus.lend.bind_ip, bus.lend.port)
+        if key in self.bind_errors:
+            return (f"The USB/IP listener on {host_port(*key)} could not start: "
+                    f"{self.bind_errors[key]}.")
+        return ""
+
+    def snapshot_part(self, bus: CanBusConfig) -> Optional[dict[str, Any]]:
+        """The `lend` part of the bus's status (None when it doesn't lend)."""
+        lease = self.leases.get(bus.id)
+        if lease is None and bus.lend.enabled is not True:
+            return None
+        return {"enabled": bus.lend.enabled is True, "lent": lease is not None,
+                "listen": host_port(bus.lend.bind_ip, bus.lend.port),
+                "lease": lease.view() if lease is not None else None,
+                "text": lease.text() if lease is not None else "",
+                "problem": self.problem(bus) if lease is None else ""}
+
+    def view(self, bus: CanBusConfig, caller: str) -> dict[str, Any]:
+        """GET .../lend: the bus's lending and its lease (with the bus id to attach for the
+        lease's holder)."""
+        lease = self.leases.get(bus.id)
+        why = self.problem(bus)
+        return {"bus": bus.id, "enabled": bus.lend.enabled is True,
+                "available": not why and lease is None, "problem": why,
+                "listen": host_port(bus.lend.bind_ip, bus.lend.port),
+                "max_minutes": bus.lend.max_minutes,
+                "lease": (lease.view(secret=lease.user == caller)
+                          if lease is not None else None)}
+
+    def _helper_status(self) -> Optional[dict[str, Any]]:
+        """The helper's usb.status, None without a helper (blocking)."""
+        client = self.helper()
+        if client is None:
+            return None
+        try:
+            status = client.usb_status()
+        except helperclient.HelperError as e:
+            self.log(f"the helper's usb.status failed: {e}")
+            return None
+        devices = status.get("devices")
+        if not isinstance(devices, list):
+            return None
+        status["devices"] = [d for d in devices if isinstance(d, dict)]
+        return status
+
+    # ---------------------------------------------------------------- lifecycle
+    def _lending(self, buses: list[CanBusConfig]) -> dict[str, CanBusConfig]:
+        if not self.linux:
+            return {}
+        return {b.id: b for b in buses if b.enabled and b.lend.enabled is True
+                and b.adapter.backend != "sim"}
+
+    async def recover(self, buses: list[CanBusConfig]) -> None:
+        """At start-up, before the hubs start: what the helper still has lent out (by an
+        earlier run of ser2netweb) becomes a lease again."""
+        self._loop = asyncio.get_running_loop()
+        wanted = self._lending(buses)
+        if not wanted:
+            return
+        status = await asyncio.to_thread(self._helper_status)
+        if status is None:
+            return
+        for d in status["devices"]:
+            e = d.get("export")
+            if not isinstance(e, dict) or e.get("bus") not in wanted or e.get("bus") in \
+                    self.leases:
+                continue
+            lease = Lease(id=str(e.get("lease", "")), bus=str(e["bus"]),
+                          user=str(e.get("user", "")), client=str(e.get("peer", "")),
+                          name=str(e.get("name", "")), busid=str(d.get("busid", "")),
+                          vid=str(d.get("vid", "")), pid=str(d.get("pid", "")),
+                          serial=str(d.get("serial", "")), product=str(d.get("product", "")),
+                          since=float(e.get("since") or 0), until=float(e.get("until") or 0),
+                          state="attached", attached_since=float(e.get("since") or 0),
+                          attaches=1, record=d.get("record") or {})
+            with self._lock:
+                self.leases[lease.bus] = lease
+            self._bus_log(lease.bus, f"still {lease.text()} (taken over from the helper)")
+        self._ensure_task()
+
+    async def apply(self, buses: list[CanBusConfig]) -> None:
+        """After a change of the configuration (CanManager._apply, its lock held): the
+        listeners the lending buses need; a bus that no longer lends ends its lease (its hub
+        then starts with the rest)."""
+        self._loop = asyncio.get_running_loop()
+        wanted = self._lending(buses)
+        with self._lock:
+            self._buses = {bid: copy.deepcopy(b) for bid, b in wanted.items()}
+            gone = [lease for bid, lease in self.leases.items() if bid not in wanted]
+        for lease in gone:
+            await self._end(lease, "lending was switched off for the bus", resume=False)
+        await self._listen()
+        self._ensure_task()
+
+    async def _listen(self) -> None:
+        with self._lock:
+            want: dict[tuple[str, int], list[str]] = {}
+            for b in self._buses.values():
+                want.setdefault((b.lend.bind_ip, b.lend.port), []).append(b.id)
+        for key in [k for k in self.servers if k not in want]:
+            server = self.servers.pop(key)
+            await asyncio.to_thread(server.stop)
+            self.log(f"stopped listening on {host_port(*key)}")
+        for key in [k for k in self.bind_errors if k not in want]:
+            del self.bind_errors[key]
+        self._last_bind = self.clock()
+        for key in want:
+            if key in self.servers:
+                continue
+            server = UsbipServer(key[0], key[1], _Endpoint(self, key), self._refused)
+            try:
+                server.start()
+            except OSError as e:
+                why = e.strerror or str(e)
+                if self.bind_errors.get(key) != why:
+                    self.log(f"can't listen on {host_port(*key)}: {why} (tried again every "
+                             f"{RETRY_BIND_S:g} s)")
+                self.bind_errors[key] = why
+                continue
+            self.bind_errors.pop(key, None)
+            self.servers[key] = server
+            self.log(f"USB/IP listening on {host_port(*key)} (CAN buses "
+                     f"{', '.join(sorted(want[key]))})")
+
+    async def stop(self) -> None:
+        """At shutdown: the listeners stop. What is attached stays with its client (the
+        helper ends it at its time); a lease nobody attached is forgotten."""
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        servers = list(self.servers.values())
+        self.servers.clear()
+        for server in servers:
+            await asyncio.to_thread(server.stop)
+        with self._lock:
+            self.leases.clear()
+            self._buses = {}
+        self.bind_errors.clear()
+
+    def _ensure_task(self) -> None:
+        running = self._task is not None and not self._task.done()
+        if (self.leases or self.bind_errors) and not running:
+            self._task = asyncio.get_running_loop().create_task(self._tick(), name="can-lend")
+
+    async def _tick(self) -> None:
+        while self.leases or self.bind_errors:
+            await asyncio.sleep(TICK_S)
+            try:
+                await self.tick()
+            except Exception as e:  # never ends the watch
+                self.log(f"looking at the leases failed: {e!r}")
+        self._task = None
+
+    async def tick(self) -> None:
+        """One look at the leases: their time, what the helper says of attached ones, a
+        detached one past lend.reattach_seconds; a listener that could not bind."""
+        now = self.clock()
+        for lease in list(self.leases.values()):
+            if now >= lease.until:
+                await self._end(lease, "its time is over")
+        attached = [x for x in self.leases.values() if x.state == "attached"]
+        if attached and now - self._last_poll >= POLL_S:
+            self._last_poll = now
+            used = await asyncio.to_thread(
+                lambda: {x.id: self.usbip_status(x.busid) == 2 for x in attached})
+            if not all(used.values()):  # (only then the helper: why, and is it over)
+                status = await asyncio.to_thread(self._helper_status)
+                if status is not None:
+                    await self._seen(status, now, {i for i, u in used.items() if not u})
+        for lease in list(self.leases.values()):
+            if lease.state != "detached" or lease.detached_at is None:
+                continue
+            bus = self._buses.get(lease.bus)
+            grace = bus.lend.reattach_seconds if bus is not None else 0
+            if now - lease.detached_at >= grace:
+                await self._end(lease, f"its client did not attach it again within {grace} s")
+        if self.bind_errors and now - self._last_bind >= RETRY_BIND_S:
+            await self._listen()
+
+    async def _seen(self, status: dict[str, Any], now: float, ids: set[str]) -> None:
+        """What the helper says of the attached leases `ids` whose device is not in use:
+        one it gave back is detached (or over), one it still has is looked at again."""
+        exported = {e.get("lease") for d in status["devices"]
+                    if isinstance(e := d.get("export"), dict)}
+        ended = {e.get("lease"): e for e in status.get("ended") or [] if isinstance(e, dict)}
+        for lease in list(self.leases.values()):
+            if lease.id not in ids or lease.state != "attached" or lease.id in exported:
+                continue
+            reason = str(ended.get(lease.id, {}).get("reason") or "the helper gave it back")
+            bus = self._buses.get(lease.bus)
+            if reason in ("unplugged", "time over") or bus is None or \
+                    not bus.lend.reattach_seconds:
+                await self._end(lease, f"the helper gave it back: {reason}")
+                continue
+            with self._lock:
+                lease.state, lease.detached_at = "detached", now
+            self._bus_log(lease.bus, f"{lease.client} let go of the adapter ({reason}); the "
+                                     f"lease waits {bus.lend.reattach_seconds} s for it to "
+                                     "attach again")
+            self._audit(lease, "can_lend_detach", reason)
+
+    # ---------------------------------------------------------------- take, give back, end
+    async def take(self, bus_id: str, *, user: str, client: str = "",
+                   minutes: Optional[int] = None) -> tuple[Lease, bool]:
+        """A lease of the bus's adapter for `user` at the address `client` (the lease, and
+        whether it is new: the holder asking again extends it). Raises LendError."""
+        async with self._ops_lock():
+            self._loop = asyncio.get_running_loop()
+            bus = self.manager.state.config.get_can_bus(bus_id)
+            if bus is None:
+                raise LendError("not_found", "No CAN bus has this id.")
+            if why := self.problem(bus):
+                raise LendError("conflict", why)
+            ip = canonical_ip(client)
+            try:
+                ipaddress.ip_address(ip)
+            except ValueError:
+                raise LendError("invalid_parameter", "client must be an IP address.") from None
+            if not ip_allowed(bus.lend.allowed_client_ips, ip):
+                raise LendError("forbidden", f"{ip} is not an address this bus lends its "
+                                             "adapter to (lend.allowed_client_ips).")
+            top = bus.lend.max_minutes
+            if minutes is None:
+                minutes = min(DEFAULT_MINUTES, top)
+            if isinstance(minutes, bool) or not isinstance(minutes, int) or \
+                    not 1 <= minutes <= top:
+                raise LendError("invalid_parameter", f"minutes must be 1 to {top} "
+                                                     "(lend.max_minutes).")
+            now = self.clock()
+            existing = self.leases.get(bus_id)
+            if existing is not None:
+                if existing.user != user or existing.client != ip:
+                    raise LendError("conflict", f"The adapter is {existing.text()}.")
+                await self._renew(existing, now + minutes * 60)
+                return existing, False
+            helper = await asyncio.to_thread(self.helper)
+            if helper is None:
+                raise LendError("conflict", "Lending needs the ser2netweb helper (a root "
+                                            "service, ser2netweb-helper): it is not running "
+                                            f"or not reachable at {helperclient.socket_path()}.")
+            try:
+                status = await asyncio.to_thread(helper.usb_status)
+            except helperclient.HelperError as e:
+                raise LendError("conflict", str(e)) from None
+            if not status.get("usbip_host"):
+                raise LendError("conflict", "The kernel module usbip-host is not loaded on "
+                                            "this computer (sudo modprobe usbip-host).")
+            devices = [d for d in status.get("devices") or [] if isinstance(d, dict)]
+            dev, why = resolve(bus, devices)
+            if dev is None:
+                raise LendError("conflict", _with_problem(why, status))
+            if dev.get("export"):
+                raise LendError("conflict", f"The helper has lent {dev['busid']} out already.")
+            for other in self.leases.values():
+                if other.busid == dev["busid"]:
+                    raise LendError("conflict", f"The adapter at {other.busid} is "
+                                                f"{other.text()} (CAN bus {other.bus}).")
+            lease = Lease(id=secrets.token_hex(6), bus=bus.id, user=user, client=ip,
+                          name=f"{dev['busid']}.{new_token()}", busid=str(dev["busid"]),
+                          vid=str(dev.get("vid", "")), pid=str(dev.get("pid", "")),
+                          serial=str(dev.get("serial", "")),
+                          product=str(dev.get("product", "")), since=now,
+                          until=now + minutes * 60, record=dev.get("record") or {})
+            await self._begin(lease)
+            return lease, True
+
+    async def _begin(self, lease: Lease) -> None:
+        with self._lock:
+            self.leases[lease.bus] = lease
+        try:
+            await self.manager.begin_lend(lease.bus)
+        except BaseException:
+            with self._lock:
+                self.leases.pop(lease.bus, None)
+            raise
+        self._bus_log(lease.bus, f"{lease.text()} ({lease.product or 'the adapter'}, bus id "
+                                 f"{lease.busid}); its hub is stopped")
+        self._ensure_task()
+
+    async def _renew(self, lease: Lease, until: float) -> None:
+        if lease.state in ("attaching", "attached"):
+            helper = await asyncio.to_thread(self.helper)
+            if helper is None:
+                raise LendError("conflict", "The ser2netweb helper is not reachable: the "
+                                            "lease can't be extended.")
+            try:
+                await asyncio.to_thread(helper.usb_renew, lease.busid, lease.id,
+                                        max(1, int(until - self.clock())))
+            except helperclient.HelperError as e:
+                raise LendError("conflict", str(e)) from None
+        lease.until = until
+        self._bus_log(lease.bus, f"extended: {lease.text()}")
+
+    async def give_back(self, bus_id: str, *, user: str, admin: bool = False
+                        ) -> Optional[Lease]:
+        """End the bus's lease (the holder, or an admin); the lease that ended, None when
+        there was none. Raises LendError."""
+        async with self._ops_lock():
+            lease = self.leases.get(bus_id)
+            if lease is None:
+                return None
+            if lease.user != user and not admin:
+                raise LendError("forbidden", f"The adapter is {lease.text()}: only they or "
+                                             "an admin can end the lease.")
+            await self._end(lease, f"given back by {user}")
+            return lease
+
+    async def _end(self, lease: Lease, reason: str, resume: bool = True) -> None:
+        """The lease is over: the helper gives the device back (if it was attached), the
+        bus's hub starts again (`resume`; CanManager.end_lend)."""
+        with self._lock:
+            if self.leases.get(lease.bus) is not lease:
+                return
+            del self.leases[lease.bus]
+        if lease.attaches or lease.state == "attaching":
+            helper = await asyncio.to_thread(self.helper)
+            try:
+                if helper is None:
+                    raise helperclient.HelperError("the helper is not reachable")
+                await asyncio.to_thread(helper.usb_release, lease.busid, lease.id)
+            except helperclient.HelperError as e:
+                self._bus_log(lease.bus, f"giving {lease.busid} back failed ({e}); the helper "
+                                         "gives it back at the lease's end or when it starts "
+                                         "again", warning=True)
+        self._bus_log(lease.bus, f"ended ({reason}); it was {lease.text()}")
+        self._audit(lease, "can_lend_end", reason)
+        if resume:
+            await self.manager.end_lend(lease.bus)
+
+    # ---------------------------------------------------------------- the listeners' side
+    def _at(self, key: tuple[str, int]) -> list[CanBusConfig]:
+        return [b for b in self._buses.values() if (b.lend.bind_ip, b.lend.port) == key]
+
+    def admits(self, key: tuple[str, int], ip: str) -> bool:
+        with self._lock:
+            buses = self._at(key)
+            if any(lease.client == ip for lease in self.leases.values()
+                   if lease.bus in {b.id for b in buses}):
+                return True
+            return any(ip_allowed(b.lend.allowed_client_ips, ip) for b in buses)
+
+    def devlist(self, key: tuple[str, int], ip: str) -> list[tuple[str, dict[str, Any]]]:
+        """What the client at `ip` may attach: its leases (under their bus id strings), and
+        the adapters of buses that lend without a lease and that nobody has."""
+        now = self.clock()
+        with self._lock:
+            buses = self._at(key)
+            ids = {b.id for b in buses}
+            mine = [lease for lease in self.leases.values() if lease.bus in ids and
+                    lease.client == ip and now < lease.until and
+                    lease.state in ("reserved", "detached")]
+            free = [b for b in buses if not b.lend.require_lease and b.id not in self.leases
+                    and ip_allowed(b.lend.allowed_client_ips, ip)]
+        if not mine and not free:
+            return []
+        status = self._helper_status()
+        devices = status["devices"] if status is not None else []
+        by_busid = {d.get("busid"): d for d in devices}
+        out: list[tuple[str, dict[str, Any]]] = []
+        for lease in mine:
+            d = by_busid.get(lease.busid)
+            if d is not None and not d.get("export") and isinstance(d.get("record"), dict):
+                out.append((lease.name, d["record"]))
+        for b in free:
+            d, _why = resolve(b, devices)
+            if d is not None and not d.get("export") and isinstance(d.get("record"), dict):
+                out.append((str(d["busid"]), d["record"]))
+        return out
+
+    def _named(self, ids: set[str], name: str) -> Optional[Lease]:
+        found = None
+        for lease in self.leases.values():  # (compare_digest: no early exit on a prefix)
+            if lease.bus in ids and hmac.compare_digest(lease.name.encode("utf-8", "replace"),
+                                                        name.encode("utf-8", "replace")):
+                found = lease
+        return found
+
+    def attach(self, key: tuple[str, int], ip: str, port: int, name: str,
+               conn: socket.socket) -> tuple[int, Optional[dict[str, Any]]]:
+        """An import of `name` by the client at ip:port (a listener's thread): checked
+        against the leases, then the helper exports the device with this connection."""
+        now = self.clock()
+        before = "reserved"
+        with self._lock:
+            ids = {b.id for b in self._at(key)}
+            lease = self._named(ids, name)
+            if lease is not None:
+                why = ("the lease is for another address" if lease.client != ip else
+                       "the lease's time is over" if now >= lease.until else "")
+                if why:
+                    self._refused(f"rejected {ip}: USB/IP import of a lent adapter: {why}")
+                    return ST_NODEV, None
+                if lease.state in ("attaching", "attached"):
+                    return ST_DEV_BUSY, None
+                before, lease.state = lease.state, "attaching"
+        if lease is None:
+            lease = self._implicit(key, ip, name)
+            if lease is None:
+                self._refused(f"rejected {ip}: USB/IP import of a bus id no lease of it names")
+                return ST_NODEV, None
+        helper = self.helper()
+        if helper is None:
+            with self._lock:
+                lease.state = before
+            self._bus_log(lease.bus, f"{ip} could not attach the adapter: the helper is not "
+                                     "reachable", warning=True)
+            return ST_NA, None
+        conn.setblocking(True)  # (as usbipd hands it over)
+        try:
+            reply = helper.usb_export(
+                conn, busid=lease.busid, vid=lease.vid, pid=lease.pid, serial=lease.serial,
+                peer=ip, seconds=max(1, int(lease.until - now)), lease=lease.id,
+                bus=lease.bus, user=lease.user, name=lease.name)
+        except helperclient.HelperError as e:
+            with self._lock:
+                lease.state = before
+            self._bus_log(lease.bus, f"{ip} could not attach the adapter: {e}", warning=True)
+            return (ST_NODEV if isinstance(e, helperclient.HelperAdapterMissing) else ST_NA), None
+        record = reply.get("device")
+        if not isinstance(record, dict):
+            record = lease.record
+        with self._lock:
+            current = self.leases.get(lease.bus) is lease
+            if current:
+                lease.state, lease.attached_since, lease.detached_at = "attached", now, None
+                lease.peer, lease.record = f"{ip}:{port}", record
+                lease.attaches += 1
+        if not current:  # (it ended while the helper exported it)
+            try:
+                helper.usb_release(lease.busid, lease.id)
+            except helperclient.HelperError:
+                pass
+            return ST_NA, None
+        self._bus_log(lease.bus, f"attached by {ip}:{port} ({lease.text()})")
+        self._audit(lease, "can_lend_attach", f"attached by {ip}:{port}", peer=ip)
+        return ST_OK, record
+
+    def _implicit(self, key: tuple[str, int], ip: str, name: str) -> Optional[Lease]:
+        """A bus that lends without a lease (require_lease false): the client at an allowed
+        address attaches its adapter by the device's own bus id; that makes a lease of
+        lend.max_minutes for it."""
+        with self._lock:
+            free = [b for b in self._at(key) if not b.lend.require_lease and
+                    b.id not in self.leases and ip_allowed(b.lend.allowed_client_ips, ip)]
+        if not free or self._loop is None:
+            return None
+        status = self._helper_status()
+        if status is None:
+            return None
+        for bus in free:
+            dev, _why = resolve(bus, status["devices"])
+            if dev is None or dev.get("busid") != name or dev.get("export"):
+                continue
+            now = self.clock()
+            lease = Lease(id=secrets.token_hex(6), bus=bus.id, user=f"usbip client {ip}",
+                          client=ip, name=name, busid=name, vid=str(dev.get("vid", "")),
+                          pid=str(dev.get("pid", "")), serial=str(dev.get("serial", "")),
+                          product=str(dev.get("product", "")), since=now,
+                          until=now + bus.lend.max_minutes * 60, state="attaching",
+                          record=dev.get("record") or {}, implicit=True)
+            future = asyncio.run_coroutine_threadsafe(self._begin_implicit(lease), self._loop)
+            try:
+                return lease if future.result(timeout=15) else None
+            except Exception as e:
+                self.log(f"an attach without a lease failed: {e!r}")
+                return None
+        return None
+
+    async def _begin_implicit(self, lease: Lease) -> bool:
+        async with self._ops_lock():
+            if lease.bus in self.leases:
+                return False
+            await self._begin(lease)
+            return True

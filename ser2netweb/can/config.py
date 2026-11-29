@@ -10,8 +10,11 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
-from ..config import (_ONLY_TRUE, ConfigError, FieldNote, _mapping_id_from, _new_id,
-                      _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
+import ipaddress
+import sys
+
+from ..config import (_ONLY_TRUE, _PROTECTIVE, ConfigError, FieldNote, _mapping_id_from,
+                      _new_id, _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
                       client_networks, unstorable_text, valid_mapping_id)
 from ..i18n import _
 from .backend import BusSettings, default_backend
@@ -117,6 +120,28 @@ class CanServices:
     pcap: CanService = _service(SERVICE_PORTS["pcap"])
 
 
+LEND_PORT = 3240                  # the USB/IP port (usbipd's, the clients' default)
+LEND_MINUTES_MAX = 24 * 60
+REATTACH_MAX = 3600
+
+
+@dataclass
+class CanLend:
+    """Exclusive mode: the bus's USB adapter lent to one developer PC at a time over USB/IP
+    (ser2netweb/can/lend.py), so the vendor's own tools there use it as if it were plugged
+    in. Linux, with the helper (ser2netweb/helper/usb.py); off by default. Buses that lend
+    on the same address and port share one listener."""
+    enabled: bool = field(default=False, metadata=_ONLY_TRUE)
+    bind_ip: str = "127.0.0.1"
+    port: int = LEND_PORT
+    allowed_client_ips: list[str] = field(default_factory=list)  # [] = any address
+    max_minutes: int = 240          # the longest lease
+    # only a client that took a lease through ser2netweb (the REST API) may attach it; off:
+    # any of allowed_client_ips may attach the adapter while nobody has it
+    require_lease: bool = field(default=True, metadata=_PROTECTIVE)
+    reattach_seconds: int = 60      # a lease outlives its client's going away this long
+
+
 @dataclass
 class CanRecord:
     ring_frames: int = 100_000      # the frames kept in memory (the trace view, the flight recorder)
@@ -136,6 +161,7 @@ class CanBusConfig:
     bus: CanBusSection = field(default_factory=CanBusSection)
     tx: CanTxPolicy = field(default_factory=CanTxPolicy)
     services: CanServices = field(default_factory=CanServices)
+    lend: CanLend = field(default_factory=CanLend)
     record: CanRecord = field(default_factory=CanRecord)
     locks: CanLocks = field(default_factory=CanLocks)
     notes: str = ""
@@ -147,7 +173,7 @@ class CanBusConfig:
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
                   path: str = "") -> CanBusConfig:
         notes = [] if notes is None else notes
-        sub = ("adapter", "bus", "tx", "services", "record", "locks")
+        sub = ("adapter", "bus", "tx", "services", "lend", "record", "locks")
         kw = _read_fields(CanBusConfig, d, notes, path, skip=sub + ("id", "input_notes"))
         bus = CanBusConfig(**kw)
         bus.id = _mapping_id_from(d.get("id"))
@@ -176,6 +202,10 @@ class CanBusConfig:
             if key not in SERVICE_PORTS:
                 notes.append(FieldNote(f"{path}services.{key}", "unknown", s[key]))
         bus.services = CanServices(**services)
+        bus.lend = CanLend(**_read_fields(CanLend, _section(d, "lend", path), notes,
+                                          path + "lend."))
+        if isinstance(bus.lend.bind_ip, str):
+            bus.lend.bind_ip = canonical_ip(bus.lend.bind_ip)
         bus.record = CanRecord(**_read_fields(CanRecord, _section(d, "record", path), notes,
                                               path + "record."))
         bus.locks = CanLocks(**_read_fields(CanLocks, _section(d, "locks", path), notes,
@@ -207,6 +237,9 @@ class CanBusConfig:
             protos = ((["udp"] if svc.udp else []) + (["tcp"] if svc.tcp else [])
                       if name == "cannelloni" else ["tcp"])
             out += [(proto, svc.bind_ip, svc.port, name) for proto in protos]
+        lend = self.lend
+        if lend.enabled is True and isinstance(lend.port, int) and lend.port > 0:
+            out.append(("tcp", lend.bind_ip, lend.port, "usbip"))
         return out
 
     # ---------------------------------------------------------------- checks
@@ -294,6 +327,7 @@ class CanBusConfig:
                     ", ".join(ignored)))
             if not 1 <= svc.max_clients <= 64:
                 raise ConfigError(_("A service takes 1 to 64 clients."))
+        lend_problem(self.lend, kind)
         if not RING_MIN <= self.record.ring_frames <= RING_MAX:
             raise ConfigError(_("record.ring_frames must be between {0} and {1}.").format(
                 RING_MIN, RING_MAX))
@@ -313,7 +347,46 @@ class CanBusConfig:
         if not self.bus.listen_only and not self.tx.enabled:
             out.append(_("The adapter takes part in the bus: it acknowledges every frame, "
                          "so a node that has no other partner sees its frames acknowledged."))
+        if self.lend.enabled is True:
+            if not sys.platform.startswith("linux"):
+                out.append(_("Lending the adapter over USB/IP needs a Linux computer; on "
+                             "Windows share it by hand with usbipd-win."))
+            elif _loopback(self.lend.bind_ip):
+                out.append(_("Lending listens on a loopback address: a developer PC can "
+                             "reach it only through an SSH tunnel. Set its address to "
+                             "0.0.0.0 or to this computer's LAN address."))
         return out
+
+
+def _loopback(ip: Any) -> bool:
+    try:
+        return ipaddress.ip_address(str(ip)).is_loopback
+    except ValueError:
+        return False
+
+
+def lend_problem(lend: CanLend, kind: str) -> None:
+    """Raises ConfigError for a `lend` section an edit can't store (`kind`: the backend)."""
+    if lend.enabled is not True:
+        return
+    if kind == "sim":
+        raise ConfigError(_("The simulated bus has no USB adapter to lend."))
+    if problem := bind_ip_problem(lend.bind_ip):
+        raise ConfigError(problem)
+    if not 1 <= lend.port <= 65535:
+        raise ConfigError(_("TCP/UDP port must be between 1 and 65535."))
+    _nets, ignored = client_networks(lend.allowed_client_ips)
+    if ignored:
+        raise ConfigError(_("Not an IP address or network: {0}.").format(", ".join(ignored)))
+    if not 1 <= lend.max_minutes <= LEND_MINUTES_MAX:
+        raise ConfigError(_("lend.max_minutes must be between 1 and {0}.").format(
+            LEND_MINUTES_MAX))
+    if not 0 <= lend.reattach_seconds <= REATTACH_MAX:
+        raise ConfigError(_("lend.reattach_seconds must be between 0 and {0}.").format(
+            REATTACH_MAX))
+    if not lend.require_lease and not lend.allowed_client_ips:
+        raise ConfigError(_("Without a lease, name the client addresses that may attach the "
+                            "adapter (lend.allowed_client_ips)."))
 
 
 def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:

@@ -23,7 +23,7 @@ from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, Mappin
                       mapping_revision, valid_mapping_id)
 from . import proxy
 from .starlette_compat import Route
-from .routes import ops
+from .routes import can_lend, ops
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
 from .routes.system import METRICS_TYPE, metrics_text
@@ -39,7 +39,7 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
 API_VERSION = "1.2.0"
-API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools")
+API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can-lend")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -604,6 +604,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", start_capture, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", stop_capture, methods=["DELETE"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
+        # lending a CAN bus's USB adapter over USB/IP (exclusive mode)
+        *can_lend.api_routes(state),
     ]
 
 
@@ -798,6 +800,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     build_api_routes is in it (tests/test_rest_patch.py checks). `base`: the path prefix
     the request came under (ser2netweb/web/proxy.py)."""
     schemas = mapping_schemas()
+    schemas.update(can_lend.openapi_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
             "state": {"type": "string",
@@ -1001,8 +1004,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                     "are for operator and admin tokens only."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
-                                   "can't be deleted now."),
-        "NotFound": _json("Error", "No mapping has this id (not_found)."),
+                                   "can't be deleted now; a CAN bus's adapter that is lent "
+                                   "to someone else or can't be lent now."),
+        "NotFound": _json("Error", "No mapping (or CAN bus) has this id (not_found)."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1088,7 +1092,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "create / update / action answers, `if-match` on "
                                             "PUT / DELETE, `traces`: the trace file calls, "
                                             "`capture`: timed capture, `pools`: the port "
-                                            "pool calls).")},
+                                            "pool calls, `can-lend`: lending a CAN bus's "
+                                            "USB adapter over USB/IP).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1245,5 +1250,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                        "`warning` says it starts again at the next start of "
                                        "ser2netweb."),
             },
+            **can_lend.openapi_paths(op),
         },
     }
