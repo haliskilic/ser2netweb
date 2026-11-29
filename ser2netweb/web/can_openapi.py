@@ -53,6 +53,10 @@ NOTES = {
                                           "(else the database's start value, else 0).",
     ("CanSignalsConfig", "autostart"): "The rest-bus simulation of `simulate` starts with "
                                        "the bus while it may transmit.",
+    ("CanMqtt", "password"): "Never shown: ******** when set. In a PUT or PATCH, blank or "
+                             "******** keeps the stored password; null removes it.",
+    ("CanMqtt", "client_key_password"): "As password: never shown; blank or ******** keeps "
+                                        "it, null removes it.",
     ("CanMqtt", "commands"): "<base>/send (and Sparkplug B DCMD) send frames through the "
                              "transmit policy.",
 }

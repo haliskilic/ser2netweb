@@ -33,7 +33,8 @@ from ...can.config import (PERIODIC_MAX, CanBusConfig, PeriodicJob, allow_ids_ra
                            bus_settings, hex_bytes, id_allowed, job_problem)
 from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame,
                           TxRequest, fmt_id, parse_id)
-from ...config import ROLE_RANK, ConfigError, ConfigWriteError, _new_id, valid_mapping_id
+from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _new_id,
+                       valid_mapping_id)
 from ...i18n import _
 from .. import proxy
 from .common import Ctx, client_ip, current_user
@@ -60,6 +61,42 @@ _HUB_STATUS = {"not-allowed": (403, "forbidden"), "bad-request": (400, "validati
 # what a bad value in a request can make reading it raise besides ConfigError (a
 # ValueError itself): a check that trips over a value of another type
 _BAD_INPUT = (ValueError, TypeError, AttributeError, OverflowError)
+# a bus's stored secrets: never in an answer (REDACTED when set); a PUT or PATCH that
+# sends them blank or as REDACTED keeps the stored one, null removes it
+SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
+
+
+def masked(view: dict[str, Any]) -> dict[str, Any]:
+    """A bus's JSON with its secrets replaced by REDACTED (when set)."""
+    for section, key in SECRETS:
+        part = view.get(section)
+        if isinstance(part, dict) and part.get(key):
+            part[key] = REDACTED
+    return view
+
+
+def _secrets_cleared(body: dict[str, Any]) -> set[tuple[str, str]]:
+    """The secrets a request body removes: those it sets to null."""
+    out = set()
+    for section, key in SECRETS:
+        part = body.get(section)
+        if isinstance(part, dict) and key in part and part[key] is None:
+            out.add((section, key))
+    return out
+
+
+def _keep_secrets(bus: CanBusConfig, stored: Optional[CanBusConfig],
+                  cleared: set[tuple[str, str]]) -> None:
+    """A secret of the edited bus that is blank or REDACTED keeps the stored one (none for
+    a new bus); one the request set to null is removed."""
+    for section, key in SECRETS:
+        part = getattr(bus, section)
+        value = getattr(part, key)
+        if (section, key) in cleared:
+            setattr(part, key, "")
+        elif value in ("", REDACTED, None):
+            setattr(part, key, getattr(getattr(stored, section), key) if stored is not None
+                    else "")
 
 
 @dataclass(frozen=True)
@@ -257,8 +294,9 @@ class CanCalls:
         return self.state.can.hub(bus.id)
 
     def _view(self, bus: CanBusConfig) -> dict[str, Any]:
-        """A bus's config and, as `status`, its hub's snapshot (CanManager.status)."""
-        return {**bus.to_dict(), "status": self.state.can.status(bus.id)}
+        """A bus's config (its secrets masked) and, as `status`, its hub's snapshot
+        (CanManager.status)."""
+        return {**masked(bus.to_dict()), "status": self.state.can.status(bus.id)}
 
     def _audit(self, c: Caller, action: str, detail: str) -> None:
         self.state.audit(c.ip, f"api_{action}" if c.rest else action, detail, user=c.label)
@@ -319,10 +357,14 @@ class CanCalls:
             return bad
         body.pop("id", None)
         body.pop("status", None)
+        cleared = _secrets_cleared(body)
+        for section, key in cleared:   # (null: none; from_dict would note a wrong type)
+            body[section].pop(key)
         try:
             bus = self._read_bus(body)
         except _BAD_INPUT as e:
             return _error(400, "validation", str(e))
+        _keep_secrets(bus, None, cleared)
         cfg = self.state.config
         try:
             async with self.state.edit_config():
@@ -347,6 +389,9 @@ class CanCalls:
         if bad is not None or (bad := _object(body)) is not None:
             return bad
         body.pop("status", None)
+        cleared = _secrets_cleared(body)
+        for section, key in cleared:   # (null: removed; from_dict would note a wrong type)
+            body[section].pop(key)
         cfg = self.state.config
         try:
             async with self.state.edit_config():
@@ -361,6 +406,7 @@ class CanCalls:
                     bus = self._read_bus(body)
                 except _BAD_INPUT as e:
                     return _error(400, "validation", str(e))
+                _keep_secrets(bus, existing, cleared)
                 same = existing.to_dict() == bus.to_dict()
                 if not same:
                     if problem := cfg.can_bus_problem(bus):
