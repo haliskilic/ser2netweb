@@ -609,6 +609,41 @@ jobs:
         timeout-minutes: 15
         run: python tests/pypi_smoke.py pypi-dist
 
+  # The CAN client package (clients/ser2netweb-can, its own MIT-licensed distribution
+  # ser2netweb-can) the same way: the sdist, then the wheel from it, with the same
+  # hash-locked build and setuptools; twine check; their files
+  # (tests/test_can_client_package.py --dist: the package byte for byte as this tree has it,
+  # so its stream.py is the server's ser2netweb/can/stream.py, the MIT LICENSE, METADATA,
+  # the command and the python-can entry point; nothing else of the tree). Its own tests
+  # run in the test legs (tests/test_can_client_package.py). Called from release.yml, its
+  # artifact pypi-client-dist is what goes to PyPI as ser2netweb-can.
+  pypi-client-build:
+    name: pypi package ser2netweb-can (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: build and setuptools, hash-locked
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+      - name: python -m build (the sdist, then the wheel from it)
+        run: python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can
+      - name: twine check, as PyPI's upload checks them
+        run: |
+          pip install twine==7.0.0
+          twine check --strict pypi-client-dist/*
+      - name: The files in the sdist and the wheel (stream.py is the server's)
+        run: python tests/test_can_client_package.py --dist pypi-client-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pypi-client-dist
+          path: pypi-client-dist/
+          if-no-files-found: error
+
   # The one check for branch protection to require (with license/cla): it passes only when
   # every job above passed, so jobs added to or renamed in this workflow need no settings
   # change. A needed job that failed, was cancelled or was skipped fails it (GitHub would
@@ -617,7 +652,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install]
+    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

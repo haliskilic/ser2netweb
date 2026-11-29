@@ -20,6 +20,7 @@ keywords = ["can", "can-bus", "canfd", "python-can", "socketcan", "vcan", "kvase
             "wireshark", "pcapng", "ser2netweb"]
 classifiers = [
     "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
     "Intended Audience :: Developers",
     "Intended Audience :: Manufacturing",
     "Operating System :: MacOS",
@@ -36,6 +37,7 @@ classifiers = [
     "Topic :: Software Development :: Embedded Systems",
     "Topic :: System :: Hardware",
     "Topic :: System :: Networking",
+    "Typing :: Typed",
 ]
 # the asyncio client this package uses is websockets 13's; 14.2 is the oldest release tested
 # (the server's floor: its "minimum dependencies" CI job runs these tests with it)
@@ -56,6 +58,7 @@ ser2netweb = "ser2netweb_can.plugin:Ser2netwebBus"
 [project.urls]
 Homepage = "https://github.com/haliskilic/ser2netweb"
 Documentation = "https://github.com/haliskilic/ser2netweb/blob/main/clients/ser2netweb-can/README.md"
+Changelog = "https://github.com/haliskilic/ser2netweb/blob/main/CHANGELOG.md"
 Issues = "https://github.com/haliskilic/ser2netweb/issues"
 Source = "https://github.com/haliskilic/ser2netweb/tree/main/clients/ser2netweb-can"
 

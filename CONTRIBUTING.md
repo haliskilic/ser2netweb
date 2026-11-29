@@ -67,7 +67,11 @@ latter a throwaway VM only). The PyPI package:
 `pip install --require-hashes --only-binary=:all: -r requirements-build.txt`,
 `python -m build --no-isolation --outdir pypi-dist`, then
 `python tests/pypi_smoke.py pypi-dist` (CI jobs `pypi package …`), which installs the wheel
-in a temporary venv and starts a server on a free port.
+in a temporary venv and starts a server on a free port. The CAN client package
+(`clients/ser2netweb-can`, PyPI's `ser2netweb-can`) with the same tools:
+`python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can`, then
+`python tests/test_can_client_package.py --dist pypi-client-dist` (CI job
+`pypi package ser2netweb-can (build)`), which checks the files in its sdist and wheel.
 The APT / DNF repositories on GitHub Pages (`tools/package_repo.py`, `docs/PACKAGES.md`)
 are checked by `tests/test_package_repo.py`; a pull request that changes them runs
 `package-repo.yml`, which builds them from the latest releases, signs them with a throwaway
@@ -332,7 +336,11 @@ konteynerlerine, `tests/package_smoke.sh --host` da runner'ın systemd'sine kura
 `pip install --require-hashes --only-binary=:all: -r requirements-build.txt`,
 `python -m build --no-isolation --outdir pypi-dist`, ardından
 `python tests/pypi_smoke.py pypi-dist` (CI'daki `pypi package …` işleri); wheel'i geçici bir
-venv'e kurar ve boş bir portta bir sunucu başlatır.
+venv'e kurar ve boş bir portta bir sunucu başlatır. CAN istemci paketi
+(`clients/ser2netweb-can`, PyPI'de `ser2netweb-can`) aynı araçlarla:
+`python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can`, ardından
+`python tests/test_can_client_package.py --dist pypi-client-dist` (CI'daki
+`pypi package ser2netweb-can (build)` işi); sdist'indeki ve wheel'indeki dosyaları denetler.
 GitHub Pages'teki APT / DNF depolarını (`tools/package_repo.py`, `docs/PACKAGES.md`)
 `tests/test_package_repo.py` denetler; onları değiştiren bir pull request `package-repo.yml`'yi
 çalıştırır: depoları son sürümlerden derler, iş içinde üretilen geçici bir anahtarla imzalar
