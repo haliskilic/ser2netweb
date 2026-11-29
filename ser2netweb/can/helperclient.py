@@ -86,9 +86,13 @@ class HelperClient:
                 raise HelperError(f"The ser2netweb helper is not reachable at {self.path}: "
                                   f"{e.strerror or e}.") from None
             try:
-                sent = socket.send_fds(s, [line], list(fds)) if fds else 0
-                if sent < len(line):  # (nothing more to send: the helper may have answered
-                    s.sendall(line[sent:])  # and closed already, and b"" would be EPIPE)
+                try:
+                    sent = socket.send_fds(s, [line], list(fds)) if fds else 0
+                    if sent < len(line):  # (nothing more to send: the helper may have
+                        s.sendall(line[sent:])  # answered and closed, b"" would be EPIPE)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass   # (a helper that refuses this peer answers and closes at once:
+                    #        its answer is still there to read)
                 buf = b""
                 while b"\n" not in buf:
                     if len(buf) > MAX_LINE:
