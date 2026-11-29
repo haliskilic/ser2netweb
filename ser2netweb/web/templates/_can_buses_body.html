@@ -25,7 +25,7 @@
     {% set rates = st.rates or {} %}
     {% set wanted = (st.settings or {}).wanted or {} %}
     {% set rid = 'cb-' ~ b.id %}
-    {% set n = (st.sessions or [])|rejectattr('kind', 'equalto', 'job')|list|length %}
+    {% set n = (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length %}
     <tr data-bid="{{ b.id }}" data-name="{{ b.name }}" data-state="{{ state }}">
       <td class="col-name"><a href="{{ base }}/can/{{ b.id }}" id="{{ rid }}-name">{{ b.label()|softbreak }}</a>{% if not b.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}</td>
       <td data-label="{{ t.state }}">

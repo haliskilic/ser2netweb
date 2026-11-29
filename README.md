@@ -1333,7 +1333,27 @@ bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı g
 bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings`
 (bit zamanlaması ve modlar hemen, kaydedilmeden), `POST .../flush`, `POST .../busrestart`,
 `POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
-(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Web arayüzünün kendi uç
+(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır.
+Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
+olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
+bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da
+yazılır); hat gerektirmeyen bit zamanlaması hesaplayıcı
+`GET /can/bittiming?controller=mcp2515&clock=8000000&bitrate=125000` (geçerli her ayar,
+yazmaçlar, Linux'un seçeceği; Kvaser, STM32 bxCAN/FDCAN, FlexCAN, MCP2515, SJA1000, ESP32
+TWAI) ve `GET /can/bittiming/registers?controller=bxcan&BTR=0x001E0003`; token'ın kullanıcısı
+adına, hattın gönderme kurallarından geçerek çalışan işler: `POST .../jobs {"kind":
+"canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
+`timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs`
+parametrelerini listeler), `GET .../jobs/{job}`, `DELETE` iptal eder,
+`.../result?format=json|csv`; veritabanları: `PUT .../databases/{ad}` (gövde olarak bir DBC,
+ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı), `GET .../signals` (çözülen
+değerler), `.../signals/history`, `.../signals/decode?id=123&data=0102`, `POST
+.../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki
+sayaçlar ve sağlama toplamları doldurulur); rest-bus simülasyonu: `GET .../restbus`, `POST
+.../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT .../restbus/values {"message",
+"signal", "value"}`. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
+/can/buses/{id}`); MQTT parolaları hiçbir yanıtta yer almaz (`********`), boş ya da maskeli
+geri gönderilen parola kayıtlı olanı korur (`null` siler). Web arayüzünün kendi uç
 noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen sayfaya `204`
 ya da yalnızca değişen sayaçlarla yanıt verir) tarayıcı içindir: script'ler `/api/v1`
 kullanır.

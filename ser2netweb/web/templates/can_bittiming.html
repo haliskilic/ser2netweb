@@ -1,0 +1,18 @@
+{% extends "_shell.html" %}
+{#- The bit-timing calculator without a bus (static/can-tools.js): for any viewer. #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("CAN bit timing") }} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+{% include "_can_texts.html" %}
+<section class="panel can-bt-page" data-can-page="bittiming">
+  <div class="panel-head">
+    <h2>{{ _("CAN bit timing") }}</h2>
+    <div class="actions"><a class="btn sm" id="bt-all" href="{{ base }}/can">{{ _("All CAN buses") }}</a></div>
+  </div>
+  {% set bt_bus = none %}
+  {% include "_can_bittiming.html" %}
+</section>
+{% endblock %}

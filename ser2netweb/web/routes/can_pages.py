@@ -2,9 +2,12 @@
 
   /can                  the buses (a table the page polls: /api/can/table)
   /can/new              the form of a new bus (admins)
-  /can/{bid}            one bus: its header (polled: .../header), the live trace (the
-                        stream of can_stream.py), identifiers, transmission, live settings,
-                        clients (polled: .../clients), lending
+  /can/bittiming        the bit-timing calculator, without a bus
+  /can/{bid}            one bus: its header (polled: .../header, with the diagnosis's worst
+                        finding), the live trace (the stream of can_stream.py), identifiers,
+                        signals, transmission, the rest-bus simulation, the tools (jobs),
+                        the diagnosis and health report, bit timing, live settings, clients
+                        (polled: .../clients), lending
   /can/{bid}/edit       the form of a bus (admins)
 
 The pages call the bus's JSON calls (routes/can.py, /api/can/...) from static/can.js and
@@ -66,6 +69,23 @@ def service_host(request: Request, bind_ip: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def form_choices() -> dict[str, Any]:
+    """The choices of the bus form's alert and checksum rules, in the page's language."""
+    from ...can.config import CHECKSUM_METHODS
+    return {
+        "checksum_methods": CHECKSUM_METHODS,
+        "alert_kinds": [("bus_off", _("the adapter goes bus-off")),
+                        ("error_passive", _("the adapter goes error passive")),
+                        ("silent", _("nothing comes for a while")),
+                        ("id_missing", _("an identifier stops coming")),
+                        ("signal", _("a signal’s value")),
+                        ("error_rate", _("error frames come often"))],
+        "signal_ops": [("above", _("is above")), ("below", _("is below")),
+                       ("outside", _("is outside")), ("inside", _("is inside")),
+                       ("change", _("changes")), ("equal", _("equals"))],
+    }
+
+
 def _status(state: AppState, bus: CanBusConfig) -> dict[str, Any]:
     return state.can.status(bus.id) or {}
 
@@ -102,7 +122,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return ctx.render(request, "can_form.html", bus=bus, is_new=is_new,
                           auto_is=default_backend(),
                           bitrates=BITRATES, data_bitrates=DATA_BITRATES,
-                          service_names=tuple(SERVICE_PORTS), **roles(request))
+                          service_names=tuple(SERVICE_PORTS), **form_choices(),
+                          **roles(request))
+
+    async def bittiming_page(request: Request) -> Response:
+        from ...can.bittiming import CONTROLLERS
+        return ctx.render(request, "can_bittiming.html", controllers=list(CONTROLLERS.values()),
+                          may_configure=False, **roles(request))
 
     async def new_page(request: Request) -> Response:
         if deny := ctx.require_role(request, "admin"):
@@ -129,20 +155,34 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # what the command lines name the bus by: its name when a shell takes it as it
         # is, else its id (the client finds a bus by either)
         shell_name = bus.name if _SHELL_WORD.fullmatch(bus.name or "") else bus.id
+        from ...can.bittiming import CONTROLLERS
+        from .can import caller_of_session
+        from .can_toolspec import choice_labels, tool_forms
+        caller = caller_of_session(request)
         return ctx.render(
             request, "can_bus.html", bus=bus, st=st, live=live, shell_name=shell_name,
             server_url=str(request.base_url).rstrip("/"),
             may_configure=may_configure(request, bus), services=services,
             service_host=lambda ip: service_host(request, ip),
             bitrates=BITRATES, data_bitrates=DATA_BITRATES, export_formats=EXPORT_FORMATS,
-            **roles(request))
+            controllers=list(CONTROLLERS.values()), tools=tool_forms(),
+            scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(),
+            me=caller.user if caller is not None else "", **roles(request))
 
     async def header(request: Request) -> Response:
         bus = bus_of(request)
         if bus is None:
             return gone_fragment()
-        resp = await ctx.arender(request, "_can_header.html", bus=bus,
-                                 st=_status(state, bus), **roles(request))
+        st = _status(state, bus)
+        findings: list[dict[str, Any]] = []
+        if st.get("state") == "running":   # (the others' banners say it already)
+            try:
+                findings = [f for f in await asyncio.to_thread(state.can.diagnosis, bus.id)
+                            if f.get("severity") in ("error", "warning")]
+            except Exception as e:  # (the header shows the state without it)
+                state.log(f"[{bus.label()}] ERROR: the diagnosis failed: {e!r}")
+        resp = await ctx.arender(request, "_can_header.html", bus=bus, st=st,
+                                 findings=findings, **roles(request))
         return unchanged_or(request, resp)
 
     async def clients(request: Request) -> Response:
@@ -197,6 +237,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     return [
         Route("/can", can_page),
         Route("/can/new", new_page),
+        Route("/can/bittiming", bittiming_page),
         Route("/can/{bid}", bus_page),
         Route("/can/{bid}/edit", edit_page),
         Route("/api/can/table", can_table),

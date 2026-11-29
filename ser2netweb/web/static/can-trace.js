@@ -310,8 +310,11 @@
     lines.push(CAN.t("tr_d_len", "length") + "  " + f.len);
     if (f.data.length) lines.push(CAN.t("tr_d_data", "data") + "  " + CAN.hex(f.data, " "));
     detail.textContent = lines.join("\n");
+    detail.setAttribute("data-seq", String(f.seq));
     detail.hidden = false;
     mark();
+    // (can-signals.js adds the frame's signals when the bus has a database)
+    if (!(f.id & ERR)) document.dispatchEvent(new CustomEvent("can:frame", {detail: {id: f.id, data: f.data, seq: f.seq, box: detail}}));
   }
 
   // ------------------------------------------------------------ the connection
