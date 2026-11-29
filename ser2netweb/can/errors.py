@@ -98,6 +98,27 @@ def counters(can_id: int, data: bytes) -> tuple[int, int] | None:
     return data[6], data[7]
 
 
+def trusted_counters(can_id: int, data: bytes) -> tuple[int, int] | None:
+    """The counters an error frame carries, or None when it carries none or they contradict
+    the frame itself. Some drivers set CAN_ERR_CNT and leave both counters at 0:
+    kvaser_usb with a Leaf v3 does on Linux 7.0. A bus error always raises one of the
+    counters; error passive needs 128, error warning 96, bus-off a transmit counter past
+    255 (a byte holds 255, so anything from 128 is taken)."""
+    got = counters(can_id, data)
+    if got is None:
+        return None
+    tec, rec = got
+    high = max(tec, rec)
+    if can_id & CAN_ERR_BUSOFF:
+        return got if tec >= 128 else None
+    if not high and can_id & (CAN_ERR_BUSERROR | CAN_ERR_PROT | CAN_ERR_ACK):
+        return None
+    state = reported_state(can_id, data)
+    if (state == "error-passive" and high < 128) or (state == "error-warning" and high < 96):
+        return None
+    return got
+
+
 def reported_state(can_id: int, data: bytes) -> str | None:
     """The bus state an error frame reports the adapter is in now, None when it tells
     none (a bus error alone)."""

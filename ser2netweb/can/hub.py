@@ -27,8 +27,8 @@ from typing import Any, Callable, Collection, Optional, Protocol
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
 from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
-from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters,
-                     reported_state)
+from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, reported_state,
+                     trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
                     ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id)
 from .scheduler import (PERIOD_MAX_NS, PERIOD_MIN_NS, Pending, TxOutcome, TxScheduler,
@@ -1045,7 +1045,8 @@ class CanHub:
                             stats.error_classes[name] = stats.error_classes.get(name, 0) + 1
                     bus_off = bus_off or bool(can_id & CAN_ERR_BUSOFF)
                     restarted = restarted or bool(can_id & CAN_ERR_RESTARTED)
-                    new_link = (reported_state(can_id, raw.data), counters(can_id, raw.data))
+                    new_link = (reported_state(can_id, raw.data),
+                                trusted_counters(can_id, raw.data))
                     prev_error = True
                     frames.append(f)
                     continue

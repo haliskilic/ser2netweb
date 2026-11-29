@@ -90,6 +90,7 @@ class Sample:
     expired: int = 0
     failed: int = 0
     stuck: bool = False
+    driver_bus_offs: Optional[int] = None   # the driver's own count (Linux: can_device_stats)
 
     @staticmethod
     def of(snap: dict[str, Any], t: float) -> Sample:
@@ -103,7 +104,7 @@ class Sample:
                       int(totals.get("errors") or 0), int(totals.get("dropped") or 0),
                       int(classes.get("bus-off") or 0), int(classes.get("no-ack") or 0),
                       int(tx.get("expired") or 0), int(tx.get("failed") or 0),
-                      bool(tx.get("stuck")))
+                      bool(tx.get("stuck")), (link.get("detail") or {}).get("bus_off"))
 
     def since_restart(self, new: Sample) -> bool:
         """Whether `new` comes from a hub that started afresh (its counters went back)."""
@@ -222,7 +223,13 @@ class _Facts:
         self.bus_offs = delta("bus_off", int(self.classes.get("bus-off") or 0))
         self.no_acks = delta("no_ack", int(self.classes.get("no-ack") or 0))
         self.expired = delta("expired", int(self.tx.get("expired") or 0))
-        if len(h) >= 2 and h[0].restarts is not None and h[-1].restarts is not None:
+        # bus-offs: the driver's bus-off count where it has one. Its restart count is no
+        # measure: kvaser_usb counts every start of the interface as a restart, so a bus
+        # set up anew (a scan, a flush by down and up) would look like a bus-off loop.
+        if len(h) >= 2 and h[0].driver_bus_offs is not None \
+                and h[-1].driver_bus_offs is not None:
+            self.restarts = h[-1].driver_bus_offs - h[0].driver_bus_offs
+        elif len(h) >= 2 and h[0].restarts is not None and h[-1].restarts is not None:
             self.restarts = h[-1].restarts - h[0].restarts
         else:
             self.restarts = self.bus_offs

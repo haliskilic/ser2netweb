@@ -230,8 +230,23 @@ var CAN = (function () {
     if ((id & 0x080) && !(id & 0x008)) parts.push(t("err_buserror", "bus error"));
     if (!parts.length && !(id & 0x200)) parts.push(t("err_other", "error frame"));
     var out = parts.join(", ");
-    if ((id & 0x200) && d.length >= 8) out += (out ? " · " : "") + "TEC " + d[6] + " · REC " + d[7];
+    var cnt = trustedCounters(id, d);
+    if (cnt) out += (out ? " · " : "") + "TEC " + cnt[0] + " · REC " + cnt[1];
     return out;
+  }
+
+  // the counters an error frame carries, or null when it carries none or they cannot be
+  // true (errors.trusted_counters: kvaser_usb on Linux 7.0 sends 0 / 0, even when passive)
+  function trustedCounters(id, d) {
+    if (!(id & 0x200) || d.length < 8) return null;
+    var tec = d[6], rec = d[7], high = Math.max(tec, rec);
+    if (id & 0x040) return tec >= 128 ? [tec, rec] : null;            // bus-off
+    if (!high && (id & (0x080 | 0x008 | 0x020))) return null;         // a bus error raises one
+    if (id & 0x100) return [tec, rec];                                // restarted: active
+    var st = (id & 0x004) && d.length > 1 ? d[1] : 0;
+    if ((st & 0x30) && high < 128) return null;                       // error passive
+    if (!(st & 0x30) && (st & 0x0C) && high < 96) return null;        // error warning
+    return [tec, rec];
   }
 
   // a frame's data typed as hex ("DE AD be:ef", "01-02"): the bytes, or null

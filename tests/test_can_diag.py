@@ -34,9 +34,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ser2netweb import i18n
 from ser2netweb.can import diag
 from ser2netweb.can.config import CanBusConfig
-from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
-                                   CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_RES0, error_frame)
-from ser2netweb.can.frame import F_BRS, F_FD, Frame, TxRequest
+from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF,
+                                   CAN_ERR_CRTL, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
+                                   CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_RES0, CAN_ERR_RESTARTED,
+                                   error_frame, reported_state, trusted_counters)
+from ser2netweb.can.frame import CAN_ERR_FLAG, F_BRS, F_FD, Frame, TxRequest
 from ser2netweb.can.hub import CanHub, CollectSink
 from ser2netweb.can.sim import SimBus, SimNode
 
@@ -132,6 +134,14 @@ def test_bus_off_and_stuck():
     f = run(h1, history=[(970.0, h0), (1000.0, h1)])
     assert codes(f)[0] == "bus-off-loop" and f[0]["data"]["restarts"] == 3, f
     assert "bus-off" not in codes(f)
+    # kvaser_usb counts every start of the interface as a restart: its bus-off count tells
+    k0 = snap(link={"restarts": 0, "detail": {"bus_off": 0}}, totals={"rx": 0})
+    k1 = snap(link={"restarts": 3, "detail": {"bus_off": 0}}, totals={"rx": 0})
+    f = run(k1, history=[(970.0, k0), (1000.0, k1)])
+    assert not {"bus-off-loop", "bus-off"} & set(codes(f)), codes(f)
+    k2 = snap(link={"restarts": 5, "detail": {"bus_off": 2}}, totals={"rx": 0})
+    f = run(k2, history=[(970.0, k0), (1000.0, k2)])
+    assert codes(f)[0] == "bus-off-loop" and f[0]["data"]["restarts"] == 2, f
     # bus-off now, restart by hand
     s = snap(link={"state": "bus-off", "tec": 256},
              settings={"actual": {"restart_ms": 0}, "wanted": {"restart_ms": 0}})
@@ -150,6 +160,28 @@ def test_bus_off_and_stuck():
     assert "tx-expired" in codes(run(h1, history=[(990.0, h0), (1000.0, h1)]))
     print("rules: bus-off loop, bus-off waiting for a manual restart, a stuck transmit "
           "path, expired frames  OK")
+
+
+def test_trusted_counters():
+    """Counters an error frame carries but cannot be true are not taken (kvaser_usb with a
+    Leaf v3 on Linux 7.0 sets CAN_ERR_CNT and sends 0 / 0, also with error passive)."""
+    cnt, berr, crtl = 0x200, CAN_ERR_BUSERROR, CAN_ERR_CRTL
+    kv_berr = (CAN_ERR_FLAG | cnt | berr, bytes(8))
+    kv_passive = (CAN_ERR_FLAG | cnt | berr | crtl, bytes([0, 0x30, 0, 0, 0, 0, 0, 0]))
+    assert trusted_counters(*kv_berr) is None and trusted_counters(*kv_passive) is None
+    assert reported_state(*kv_passive) == "error-passive"
+    assert trusted_counters(CAN_ERR_FLAG | cnt | crtl, bytes([0, 0x08, 0, 0, 0, 0, 90, 0])) \
+        is None                                               # warning below 96
+    assert trusted_counters(CAN_ERR_FLAG | cnt | CAN_ERR_BUSOFF, bytes(8)) is None
+    assert trusted_counters(CAN_ERR_FLAG | cnt | berr, bytes([0] * 6 + [8, 0])) == (8, 0)
+    assert trusted_counters(CAN_ERR_FLAG | cnt | crtl, bytes([0, 0x20, 0, 0, 0, 0, 128, 0])) \
+        == (128, 0)
+    assert trusted_counters(CAN_ERR_FLAG | cnt | CAN_ERR_RESTARTED | crtl,
+                            bytes([0, 0x40, 0, 0, 0, 0, 0, 0])) == (0, 0)   # back to active
+    assert trusted_counters(CAN_ERR_FLAG | cnt | CAN_ERR_BUSOFF, bytes([0] * 6 + [255, 3])) \
+        == (255, 3)
+    print("error counters: 0 / 0 with a bus error, error passive or bus-off are not taken "
+          "(kvaser_usb on Linux 7.0); plausible ones are  OK")
 
 
 def test_errors_passive_and_fd():
@@ -497,6 +529,7 @@ def main():
     logging.basicConfig(level=logging.ERROR)
     test_ack_and_bit_rate()
     test_bus_off_and_stuck()
+    test_trusted_counters()
     test_errors_passive_and_fd()
     test_loss_load_ids_settings()
     test_states_info_and_language()

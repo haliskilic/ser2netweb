@@ -25,7 +25,8 @@ from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF, CAN_ERR_CNT,
                                    CAN_ERR_CRTL, CAN_ERR_CRTL_TX_PASSIVE,
                                    CAN_ERR_CRTL_TX_WARNING, CAN_ERR_PROT, CAN_ERR_PROT_LOC_ACK,
-                                   CAN_ERR_RESTARTED, class_names, counters, reported_state)
+                                   CAN_ERR_RESTARTED, class_names, counters, reported_state,
+                                   trusted_counters)
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD,
                                   frame_bits)
 from ser2netweb.can.sim import SimBackend, SimBus, SimNode, arbitration_key
@@ -115,6 +116,8 @@ def test_lone_node_retries_forever_error_passive():
     assert not [r for r in got if r.own], "no acknowledgement, no echo"
     states = [reported_state(r.can_id, r.data) for r in got if r.can_id & CAN_ERR_FLAG]
     assert states == ["error-warning", "error-passive"], states   # (berr off: state only)
+    assert all(trusted_counters(r.can_id, r.data) is not None for r in got
+               if r.can_id & CAN_ERR_FLAG and r.can_id & CAN_ERR_CNT), got   # true counters
     # a listen-only node does not acknowledge either
     lo = SimNode(name, "lo", RATE, listen_only=True)
     time.sleep(0.1)
