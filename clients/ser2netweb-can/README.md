@@ -44,10 +44,19 @@ Leave out `[python-can]` when you only need the command and the library.
 
 The client talks to a ser2netweb server (3.2 or later) that has a CAN bus set up: its
 REST API under `/api/v1/can` and its live stream (a WebSocket, protocol
-`ser2netweb.can.v1`). It signs in with an **API token** of the server (*Settings → API
-tokens*): a *viewer* token watches; an *operator* token may also send, lock the bus and
-flush it, and change its settings where the bus allows operators to. Sending must also be
-switched on for the bus.
+`ser2netweb.can.v1`). It signs in with a token of the server, sent as
+`Authorization: Bearer <token>`:
+
+- best, your own **access token** (*Settings → Access tokens* on the server, shown once): it
+  acts as your account, with your role as it is now and at most the role you give it, and
+  the server's locks and audit log name you (the same holder as your browser);
+- or a token an admin issued (*Settings → REST API token*, *More tokens*), which acts as
+  `api-token:NAME`.
+
+A *viewer* token watches; an *operator* token may also send, lock the bus, flush it and
+restart it after bus-off, and change its settings where the bus allows operators to (else
+that needs an admin). Sending also needs transmission switched on for the bus and the
+server's adapter taking part in the bus (not listening only).
 
 Each setting is taken from the first place that has it:
 
@@ -60,7 +69,7 @@ Each setting is taken from the first place that has it:
 
 ```ini
 [default]
-url = https://lab-pc:8000
+url = https://lab-pc:8080
 token = s2n_...
 # the bus when a command names none
 bus = lab-can
@@ -70,7 +79,7 @@ bus = lab-can
 # ca_file = /etc/ssl/lab-ca.pem
 
 [rig2]
-url = https://rig2:8000
+url = https://rig2:8080
 token = s2n_...
 ```
 
@@ -89,7 +98,7 @@ A lab computer usually has a self-signed certificate; give either the CA file
 checked right after the TLS handshake, before the token is sent:
 
 ```sh
-openssl s_client -connect lab-pc:8000 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
+openssl s_client -connect lab-pc:8080 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256
 ```
 
 With `http://` the token travels unencrypted; the command warns when the server is not on
@@ -108,7 +117,7 @@ b0c4a9e1f2d3  lab-can  running  error-active  500k/2M FD   active  812   4.7%  3
 
 $ ser2netweb-can status lab-can
 lab-can (b0c4a9e1f2d3): running
-  adapter   can0 (Kvaser Leaf v3, serial 12345, usb 1-2)  caps: fd, listen-only, one-shot
+  adapter   can0 (Kvaser Leaf v3 (kvaser_usb), serial 12345, usb 1-2)  caps: fd, listen-only, one-shot
   link      error-active  TEC 0  REC 0  restarts 0  bus errors 0
   settings  500000 bit/s, CAN FD 2000000 bit/s, takes part in the bus
   ...
@@ -135,13 +144,15 @@ log reader and `cantools decode` read:
 ```
 
 `R` marks a frame received from the bus, `T` one the server's adapter sent (for a client
-of the server). Time stamps are the server's, taken at the adapter; `--clock local` moves
-them onto this computer's clock (by the measured offset between the two). Filters are
-candump's `ID:MASK` (hex; an identifier of 8 digits, or with a trailing `x`, is a 29-bit
-one) and are applied by the server, so only matching frames travel. Error frames are shown
-unless `--no-errors`. Frames lost on the way (a slow network, a slow reader) and frames the
-server no longer had after a reconnect are never left out silently: a `# lost N frame(s)`
-line goes to standard error (with `--format json`: an `{"event": "lost", ...}` line).
+of the server). Time stamps are the server's, taken when the frame came in from the
+adapter (the kernel's or CANlib's receive time; the adapter's own clock is in `hw` of
+`--format json`); `--clock local` moves them onto this computer's clock (by the measured
+offset between the two). Filters are candump's `ID:MASK` (hex; an identifier of 8 digits,
+or with a trailing `x`, is a 29-bit one) and are applied by the server, so only matching
+frames travel. Error frames are shown unless `--no-errors`. Frames lost on the way (a slow
+network, a slow reader) and frames the server no longer had after a reconnect are never
+left out silently: a `# lost N frame(s)` line goes to standard error (with `--format
+json`: an `{"event": "lost", ...}` line).
 
 ### send
 
@@ -162,6 +173,14 @@ after `##` is the flags nibble (1: bit rate switch). Each frame's result is prin
 ```sh
 ser2netweb-can pcap lab-can | wireshark -k -i -
 ser2netweb-can pcap lab-can --filter 700:700 -o flash.pcapng
+```
+
+On Windows, run the pipe in `cmd.exe` (Windows PowerShell 5.1 changes binary data that goes
+through a pipe: in a PowerShell window, type `cmd` first), and give Wireshark's full path,
+which is usually not on `PATH`:
+
+```bat
+ser2netweb-can pcap lab-can | "C:\Program Files\Wireshark\Wireshark.exe" -k -i -
 ```
 
 pcapng with link type `LINKTYPE_CAN_SOCKETCAN` (227) and nanosecond time stamps: Wireshark
@@ -191,8 +210,10 @@ ser2netweb-can unlock lab-can
 ```
 
 While you hold it, only your user's sessions may send (`--kind tx`) and change the bus's
-settings (`--kind config`); `all`, the default, is both. Everybody sees who holds it, until
-when, and why. A lock ends by itself at its time.
+settings (`--kind config`); `all`, the default, is both. Your user is your account with
+your own access token (your browser shares the lock), `api-token:NAME` with a token an
+admin issued. Everybody sees who holds it, until when, and why. A lock ends by itself at
+its time.
 
 ### attach (a local CAN interface)
 
@@ -239,7 +260,7 @@ plain error frames.
 
 0 done; 1 not done (a frame not sent, a request refused, the bridge stopped); 2 wrong
 arguments or settings; 3 the server could not be used (address, token, certificate, no
-such bus).
+such bus); 130 interrupted with Ctrl+C (`attach` ends with 0 then).
 
 ## python-can
 
@@ -247,7 +268,7 @@ such bus).
 import can
 
 bus = can.Bus(interface="ser2netweb", channel="lab-can",
-              url="https://lab-pc:8000", token="s2n_...")
+              url="https://lab-pc:8080", token="s2n_...")
 bus.send(can.Message(arbitration_id=0x7DF, data=[2, 1, 0x0C], is_extended_id=False))
 print(bus.recv(1.0))
 bus.shutdown()
@@ -260,7 +281,7 @@ or through python-can's configuration (`~/can.conf`, `~/.canrc`; Windows: `can.i
 [lab]
 interface = ser2netweb
 channel = lab-can
-url = https://lab-pc:8000
+url = https://lab-pc:8080
 token = s2n_...
 receive_own_messages = False
 ```
@@ -283,9 +304,9 @@ How python-can's model maps onto a bus that others share:
   somebody else, sending is off, ...) is logged and raised as `CanOperationError` at the
   next `send()`. `tx_confirm=True` (or `send(msg, timeout=...)`) waits for each frame's
   result and raises at once.
-- `send_periodic()` becomes a periodic job of the server, sent next to the adapter at exact
-  intervals whatever the network does; with a `modifier_callback` (or several messages)
-  python-can's own thread sends instead.
+- `send_periodic()` becomes a periodic job of the server, sent next to the adapter on the
+  server's own timer (absolute deadlines, no drift) whatever the network does; with a
+  `modifier_callback` (or several messages) python-can's own thread sends instead.
 - `state` is read from the bus and cannot be set (the bus is shared): `PASSIVE` when the
   adapter only listens, `ERROR` when it is bus-off, stopped or missing, else `ACTIVE`.
   It never means the controller is *error passive*: `bus.link_state` has its real state
@@ -296,7 +317,7 @@ How python-can's model maps onto a bus that others share:
   different from what it runs, and only when your user may; otherwise opening the bus fails
   with the reason. `apply_settings=False` never changes the bus (a difference is logged).
 - `msg.timestamp` is in epoch seconds on this computer's clock: the server's stamp (taken
-  at the adapter) moved by the measured clock offset.
+  when the frame came in from the adapter) moved by the measured clock offset.
 - `flush_tx_buffer()` drops what waits in the server's adapter (operator).
 
 ### Zephyr: `west flash --runner canopen`
@@ -309,7 +330,7 @@ a python-can configuration context:
 [lab]
 interface = ser2netweb
 channel = lab-can
-url = https://lab-pc:8000
+url = https://lab-pc:8080
 token = s2n_...
 ```
 
@@ -329,7 +350,7 @@ import asyncio
 from ser2netweb_can import CanClient, outgoing
 
 async def main():
-    async with CanClient("https://lab-pc:8000", "lab-can", "s2n_...",
+    async with CanClient("https://lab-pc:8080", "lab-can", "s2n_...",
                          filters=[(0x7E8, 0x7F8)]) as bus:
         results = await bus.send([outgoing(0x7DF, b"\x02\x01\x0C")])
         print(results[0].result)                       # "sent", or why not
@@ -359,8 +380,9 @@ after the last one it got; periodic jobs are added again. It measures the server
 
 ## Limits
 
-- Error frames and classic frames with a raw DLC above 8 cannot be sent (the adapters do
-  not generate them).
+- Error frames cannot be sent (the adapters do not generate them), nor classic frames with
+  a raw DLC above 8 (this client sends the CAN FD and bit rate switch flags only; the
+  server's load generator in its Tools tab can send them); both are received and shown.
 - The vcan bridge needs Linux, root for creating vcan0 once, and `mtu 72` for CAN FD.
 - The Kvaser bridge has been tested with python-can's virtual interface standing in for
   CANlib; the assumptions about CANlib it relies on are listed at the top of

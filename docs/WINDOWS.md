@@ -251,6 +251,27 @@ LAN; the mapping ports still need the rule to be reachable from other hosts. Beh
 reverse proxy (IIS ARR, nginx), set **Settings → Reverse proxy** — the service needs no
 environment variables for it ([REVERSE-PROXY.md](REVERSE-PROXY.md)).
 
+## CAN buses
+
+A CAN bus on Windows uses its adapter through python-can, which the exe has inside (also
+from winget, Scoop and Chocolatey; a pip install needs `ser2netweb[can]`). For a Kvaser
+adapter (a Leaf v3), install **Kvaser Drivers for Windows** (CANlib); the bus's form then
+lists the CANlib channels with their serial numbers. Pick the adapter by its serial number:
+channel numbers can change when it is plugged in again.
+
+CANlib gives a channel's bit rate and modes to the program that opened it first: with
+CanKing or another CANlib tool already on the channel, the bus says that its settings did
+not take (close the other program or set the same bit rate there, then restart the bus, or
+start ser2netweb first).
+
+A bus's network services listen like the mapping ports and need the same firewall rule
+([Windows Firewall](#windows-firewall)). Lending the adapter over USB/IP needs a Linux
+server; on Windows share it by hand with
+[usbipd-win](https://github.com/dorssel/usbipd-win). A Windows developer PC reaches a bus
+with the `ser2netweb-can` client (the bus as a Kvaser virtual channel for CanKing, the
+python-can interface) and borrows a lent adapter with usbip-win2. Everything else:
+[`CAN.md`](CAN.md).
+
 ## Changing the admin UI address
 
 From an elevated prompt (same `--service-name` if you gave one):
