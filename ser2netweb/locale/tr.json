@@ -2297,6 +2297,7 @@
   "Transmission is off for this bus. An admin switches it on in the bus’s form.": "Bu hatta gönderme kapalı. Bir yönetici onu hattın formunda açar.",
   "Transmission is stuck: the adapter has not confirmed a frame for a while (nobody acknowledges it?). Flush the transmit path, or make another node take part.": "Gönderme takıldı: adaptör bir süredir hiçbir çerçeveyi onaylamadı (kimse onaylamıyor mu?). Gönderme yolunu boşalt ya da başka bir düğümü hatta katılır yap.",
   "Waiting frame:": "Bekleyen çerçeve:",
+  "These tokens belong to no account and are viewer or operator at most. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href=\"#access-tokens\">Access tokens</a>.": "Bu token'lar hiçbir hesaba ait değildir; en fazla viewer ya da operator olurlar. Senin yerine çalışan bir token (admin dahil; betikler, ser2netweb-can istemcisi) <a href=\"#access-tokens\">Erişim token'ları</a> bölümünde oluşturulur.",
   "The adapter is not in bus-off: there is nothing to restart.": "Adaptör bus-off durumunda değil: yeniden başlatılacak bir şey yok.",
   "this adapter’s driver does not offer it": "bu adaptörün sürücüsü bunu sunmuyor",
   "Transmit": "Gönder",

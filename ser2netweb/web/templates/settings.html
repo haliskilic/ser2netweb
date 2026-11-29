@@ -674,6 +674,7 @@
   <div class="panel-head"><h2>{{ _("REST API token") }}</h2></div>
   {{ feedback('api-token') }}
   <p class="muted mb-sm">{{ _('A bearer token for the JSON API at <span class="mono">/api/v1</span> (automation, Ansible, fleet tools). Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>. Spec: <a href="%(url)s">openapi.json</a>.', url=base ~ '/api/v1/openapi.json') }}</p>
+  <p class="muted mb-sm">{{ _('These tokens belong to no account and are viewer or operator at most. A token that acts as you, admin included (scripts, the ser2netweb-can client), is made under <a href="#access-tokens">Access tokens</a>.') }}</p>
   {% if new_api_token %}
   <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
     <div class="mono token-box">{{ new_api_token }}</div>
