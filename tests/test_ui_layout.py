@@ -298,7 +298,29 @@ def can_tools_setup(page, base, problems):
         "id": "100", "duration_s": 1}})
     call("POST", f"/buses/{CAN_IDS[0]}/jobs", {"kind": "responder", "params": {
         "rules": [{"id": "7FF", "reply_id": "7FE", "reply_mode": "fixed", "reply_data": "00"}]}})
+    # the Recording and Replay tabs and the timeline's page: a finished capture (its file),
+    # an armed one, the continuous trace writing, a replay waiting in step mode, a timeline
+    # of both buses and a mapping with a trigger
+    first = call("POST", f"/buses/{CAN_IDS[0]}/captures", {
+        "label": "engine-start-" + LONG_NAME.lower()[:20], "pre_s": 2, "post_s": 0.5}).json()
+    call("POST", f"/buses/{CAN_IDS[0]}/captures", {
+        "label": "hardfault", "pre_s": 10, "post_s": 5,
+        "start": {"kind": "frame", "can_id": "7DF", "data": "0201"},
+        "stop": {"kind": "error", "classes": ["bus-off"]}})
+    call("PATCH", f"/buses/{CAN_IDS[0]}", {"record": {"trace": True}})
     page.wait_for_timeout(1500)
+    r = call("GET", f"/buses/{CAN_IDS[0]}/captures/{first.get('id')}").json()
+    for name in (r.get("result") or {}).get("files") or []:
+        call("POST", f"/buses/{CAN_IDS[0]}/replays", {"file": name, "step": True, "loops": 0,
+                                                      "remap": {"123": "124"}})
+        break
+    else:
+        problems.append(f"CAN recording set-up: the capture wrote no file: {r}")
+    call("POST", "/timelines", {"label": "bench-" + LONG_NAME.lower()[:24],
+                                "buses": [CAN_IDS[0], CAN_IDS[1]], "mappings": [TRACE_ID],
+                                "rules": [{"kind": "can", "bus": CAN_IDS[0], "label": "7DF",
+                                           "trigger": {"kind": "frame", "can_id": "7DF"}}]})
+    page.wait_for_timeout(1000)
 
 
 def kitchen_sinks():
@@ -1077,6 +1099,48 @@ def can_checks(browser, base, problems, config_path):
                  10000):
         bad("the counter check started from the page is not listed")
 
+    # a capture armed in the Recording tab with an identifier trigger; the trigger frame
+    # sent from the Transmit tab; the capture finishes by itself and its file is listed
+    # (the set-up's armed capture and step-mode replay end first: a bus runs 4 jobs at most)
+    page.goto(f"{base}/can/{lab}#recording")
+    page.wait_for_selector("#cap-go")
+    for kind, verb in (("captures", "stop"), ("replays", "stop")):
+        r = page.request.get(base + f"/api/can/buses/{lab}/{kind}").json()
+        for j in r.get(kind) or []:
+            if j["state"] == "running":
+                post(f"/buses/{lab}/{kind}/{j['id']}/{verb}", {})
+    page.fill("#cap-label", "ui-capture")
+    page.fill("#cap-pre", "2")
+    page.fill("#cap-post", "1")
+    page.select_option("#cap-start-kind", "frame")
+    page.fill("#cap-start-id", "7A5")
+    page.click("#cap-go")
+    card = ("() => [...document.querySelectorAll('[data-rec-captures] .job-item')]"
+            ".find(c => c.textContent.includes('ui-capture'))")
+    if not until(f"() => ({card})()?.textContent.includes('armed')", 10000):
+        bad(f"the armed capture is not listed: {page.locator('[data-cap-msg]').inner_text()!r}")
+    page.click("#tab-transmit")
+    page.fill("#send-id", "7A5")
+    page.fill("#send-data", "C0 FF EE")
+    page.click("#send-go")
+    page.click("#tab-recording")
+    if not until(f"() => ({card})()?.textContent.includes('done')"
+                 f" && ({card})().querySelector('.rec-files a')", 20000):
+        bad("the capture did not finish with a file after its trigger frame")
+    else:
+        name = page.evaluate(f"() => ({card})().querySelector('.rec-files a').textContent")
+        if not until("(n) => [...document.querySelectorAll('[data-rec-files] tr')]"
+                     ".some(r => r.textContent.includes(n))", 10000, name):
+            bad(f"the capture's file {name} is not in the files table")
+        with page.expect_download() as dl:
+            page.locator("[data-rec-files] tr", has_text=name).locator("a.btn").first.click()
+        if "7A5#C0FFEE" not in open(dl.value.path(), encoding="utf-8").read():
+            bad("the capture's file has no trigger frame 7A5#C0FFEE")
+    with page.expect_download() as dl:
+        page.click("#rec-x-download")
+    if "7A5#C0FFEE" not in open(dl.value.path(), encoding="utf-8").read():
+        bad("the flight recorder's download has no frame 7A5")
+
     # a stopped bus: the trace waits (no refused connection), a send says why
     page.goto(f"{base}/can/{CAN_IDS[3]}#transmit")
     page.wait_for_selector("#send-id")
@@ -1459,7 +1523,12 @@ def main():
                                   ".length >= 2",
                          "diagnosis": "() => document.querySelector('[data-diag-list] .diag-item,"
                                       " [data-diag-list] .banner')",
-                         "bittiming": "() => document.querySelector('[data-bt-form]')"}[tab]
+                         "bittiming": "() => document.querySelector('[data-bt-form]')",
+                         "recording": "() => document.querySelector('[data-rec-files] a')"
+                                      " && document.querySelector('[data-rec-captures] .job-item')",
+                         "replay": "() => document.querySelector('[data-rp-list] .job-item')"
+                                   " && document.querySelector('[data-rp-files]"
+                                   " option:not([value=\"\"])')"}[tab]
                 page.wait_for_function(ready, timeout=20000)
                 if tab == "signals":   # a plot of a signal's recent values
                     page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
@@ -1473,6 +1542,14 @@ def main():
                     page.wait_for_selector("[data-bt-rows] tr td")
                 elif tab == "tools":   # a finished job's result in detail
                     page.locator("[data-jobs-list] .job-details summary").first.click()
+                page.wait_for_timeout(300)
+
+            def can_timeline():
+                page.goto(f"{base}/can/timeline")
+                page.wait_for_selector("[data-tl-list] .job-item")
+                page.locator("[data-tl-list] .job-item button").first.click()
+                page.wait_for_selector("[data-tl-rows] tr")
+                page.click("#tl-add-rule")
                 page.wait_for_timeout(300)
 
             def can_bittiming():
@@ -1503,11 +1580,14 @@ def main():
                     check(f"{lang} CAN bus @{w}")
                     for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
                                      ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
-                                     ("bittiming", CAN_IDS[0])):
+                                     ("bittiming", CAN_IDS[0]), ("recording", CAN_IDS[0]),
+                                     ("replay", CAN_IDS[0])):
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
                     can_bittiming()
                     check(f"{lang} CAN bit timing @{w}")
+                    can_timeline()
+                    check(f"{lang} CAN timeline @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
                     for view in ("Log", "Monitor", "Edit", "Trace"):
