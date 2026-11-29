@@ -1,6 +1,8 @@
 {% from "_macros.html" import can_state_label, link_state_label, bitrate %}
 {#- The header strip of a CAN bus's page: its state, the adapter's error state and
-    counters, the traffic, who holds it; polled every 2 s (204 while unchanged). #}
+    counters, the traffic, who holds it, the diagnosis's worst finding (`findings`: the
+    errors and warnings), what runs on it (alerts, the rest-bus simulation, jobs, MQTT);
+    polled every 2 s (204 while unchanged). #}
 {% set state = st.state or 'stopped' %}
 {% set link = st.link or {} %}
 {% set rates = st.rates or {} %}
@@ -29,8 +31,18 @@
     <span class="stat-v">{{ bitrate(wanted.bitrate or bus.bus.bitrate) }}{% if wanted.fd %} <span class="tag">FD {{ bitrate(wanted.data_bitrate) }}</span>{% endif %}
       · {{ _("listens only") if wanted.listen_only else _("takes part") }}</span></div>
   <div class="stat"><span class="stat-k">{{ _("Clients") }}</span>
-    <span class="stat-v mono">{{ (st.sessions or [])|rejectattr('kind', 'equalto', 'job')|list|length }}</span></div>
+    <span class="stat-v mono">{{ (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length }}</span></div>
+  {% if st.mqtt %}{% set mq = st.mqtt.connection or {} %}
+  <div class="stat"><span class="stat-k">MQTT</span>
+    <span class="stat-v">{% if mq.state == 'connected' %}<span class="tag tag-ok">{{ _("connected") }}</span>{% elif mq.state == 'connecting' %}<span class="tag tag-warn">{{ _("connecting…") }}</span>{% else %}<span class="tag tag-warn">{{ _("no connection") }}</span>{% endif %}</span></div>
+  {% endif %}
 </div>
+{% set findings = findings|default([]) %}
+{% if findings %}<div class="banner {{ 'error' if findings[0].severity == 'error' else 'warn' }} can-diag-head" data-diag-head>{{ _("Diagnosis:") }} <strong>{{ findings[0].title }}</strong>{% if findings|length > 1 %} · {{ ngettext("%(num)s more finding", "%(num)s more findings", findings|length - 1) }}{% endif %} · <a href="#diagnosis">{{ _("What to try") }}</a></div>{% endif %}
+{% if st.mqtt %}{% set mq = st.mqtt.connection or {} %}{% if mq.state == 'down' %}<div class="banner warn">{{ _("MQTT: no connection to %(broker)s (%(error)s)", broker=mq.broker, error=mq.error) }}</div>{% elif mq.state == 'off' %}<div class="banner warn">{{ _("MQTT off: %(error)s", error=mq.error) }}</div>{% endif %}{% endif %}
+{% for a in (st.alerts or {}).active or [] %}<div class="banner error can-alert">{{ _("Alert: %(name)s", name=a.name) }}</div>{% endfor %}
+{% if st.restbus and st.restbus.running %}<div class="banner notice">{{ _("The rest-bus simulation plays %(nodes)s (started by %(user)s).", nodes=st.restbus.nodes|join(', '), user=st.restbus.user) }}{% if can_operate %} <a href="#simulation">{{ _("Simulation") }}</a>{% endif %}</div>{% endif %}
+{% if st.jobs %}<div class="banner notice">{{ ngettext("%(num)s job runs on this bus:", "%(num)s jobs run on this bus:", st.jobs|length) }} {% for j in st.jobs %}<span class="mono">{{ j.kind }}</span> ({{ j.user }}){{ ', ' if not loop.last }}{% endfor %}{% if can_operate %} · <a href="#tools">{{ _("Tools") }}</a>{% endif %}</div>{% endif %}
 {% if st.error and state in ('error', 'adapter-missing') %}<div class="banner error" title="{{ st.error }}">{{ st.error }}</div>{% endif %}
 {% if state == 'adapter-missing' %}<p class="sub mb-sm">{{ _("Plug the adapter in: the bus opens it as soon as it is there (it looks every 2 seconds).") }}</p>{% endif %}
 {% if st.lend and st.lend.text %}<div class="banner warn">{{ _("The adapter is lent out: %(text)s. The bus is shared again once the lease ends.", text=st.lend.text) }}</div>{% endif %}

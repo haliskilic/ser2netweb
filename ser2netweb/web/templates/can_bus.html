@@ -1,25 +1,32 @@
 {% extends "_shell.html" %}
 {% from "_macros.html" import bitrate %}
+{% from "_can_toolform.html" import tool_form with context %}
 {#- One CAN bus: its header (polled), how to reach it from a PC, and the tabs. The trace
     talks the native stream (static/can-trace.js, /api/v1/can/buses/{id}/stream with the
-    session cookie); the other tabs call /api/can/... (static/can.js). #}
+    session cookie); the other tabs call /api/can/...: static/can.js (identifiers,
+    transmit, settings, lending), static/can-signals.js (signals, the rest-bus simulation,
+    a traced frame's signals), static/can-tools.js (tools, diagnosis, bit timing). #}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ bus.label() }} — {{ _("CAN buses") }} — ser2netweb{% endblock %}
 {% block head %}
   <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-trace.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-signals.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% include "_can_texts.html" %}
+
 {% set may_send = can_operate and bus.tx.enabled and not bus.bus.listen_only %}
 <section class="panel can-bus" data-can-page="bus" data-bid="{{ bus.id }}" data-bus-name="{{ bus.label() }}"
          data-stream="{{ base }}/api/v1/can/buses/{{ bus.id }}/stream" data-can-operate="{{ '1' if can_operate else '0' }}"
-         data-is-admin="{{ '1' if is_admin else '0' }}"
+         data-is-admin="{{ '1' if is_admin else '0' }}" data-may-configure="{{ '1' if may_configure else '0' }}"
+         data-has-db="{{ '1' if bus.signals.databases else '0' }}" data-user="{{ me }}"
          data-bus-fd="{{ '1' if live.fd else '0' }}">
   <div class="panel-head">
     <h2 id="bus-title">{{ bus.label()|softbreak }}{% if not bus.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}</h2>
     <div class="actions">
       {% if can_operate %}
-      {% set n = (st.sessions or [])|rejectattr('kind', 'equalto', 'job')|list|length %}
+      {% set n = (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length %}
       {% if bus.enabled %}
       <button class="btn sm" type="button" id="bus-stop" data-can-action="stop" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-clients="{{ n }}" data-after="reload">{{ _("Stop") }}</button>
       <button class="btn sm" type="button" id="bus-restart" data-can-action="restart" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-clients="{{ n }}">{{ _("Restart") }}</button>
@@ -70,8 +77,10 @@
     <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>
   </details>
 
-  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers'))]
-       + ([('transmit', _('Transmit'))] if can_operate else [])
+  {#- (a recording tab goes after the signals: ('recording', _('Recording'))) #}
+  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers')), ('signals', _('Signals'))]
+       + ([('transmit', _('Transmit')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
+       + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
        + ([('settings', _('Settings'))] if may_configure else [])
        + [('clients', _('Clients'))]
        + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
@@ -138,6 +147,70 @@
       </table>
     </div>
     <p class="sub">{{ _("Bytes that changed since the last refresh are marked. “silent”: nothing came for more than three times its usual period.") }}</p>
+  </div>
+
+
+  {# ------------------------------------------------------------ Signals #}
+  <div class="tab-panel" role="tabpanel" id="panel-signals" aria-labelledby="tab-signals" data-tab-panel="signals" hidden>
+    <div class="can-box" data-dbs>
+      <h3 class="mb-sm">{{ _("Databases") }}</h3>
+      <p class="sub mb-sm">{{ _("DBC files (and ARXML, KCD, SYM with cantools) whose messages decode the bus’s frames into signals. A file is checked in a separate, limited process before it is kept; at most %(n)s files of %(mb)s MB each.", n='16', mb='16') }}</p>
+      <div class="table-scroll">
+        <table class="grid stackable th-wrap can-dbs">
+          <thead><tr><th>{{ _("File") }}</th><th>{{ _("Attached") }}</th><th>{{ _("Messages / signals") }}</th><th>{{ _("Size") }}</th><th class="col-actions"></th></tr></thead>
+          <tbody data-dbs-body><tr class="empty"><td colspan="5" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+        </table>
+      </div>
+      {% if is_admin %}
+      <form class="mform can-db-form" id="db-upload" data-db-upload>
+        <div class="send-grid">
+          <label class="wide">{{ _("Database file") }} <input type="file" name="file" id="db-file" accept=".dbc,.arxml,.xml,.kcd,.sym" required></label>
+        </div>
+        <div class="send-flags">
+          <label class="chk"><input type="checkbox" name="attach" id="db-attach" checked> {{ _("decode the bus’s frames with it") }}</label>
+          <button type="submit" class="btn" id="db-send">{{ _("Upload") }}</button>
+        </div>
+        <div data-db-msg role="status" aria-live="polite"></div>
+      </form>
+      {% endif %}
+    </div>
+
+    <div class="can-box">
+      <h3 class="mb-sm">{{ _("Signal values") }}</h3>
+      <div class="toolbar">
+        <input type="search" id="sig-filter" data-sig-filter placeholder="{{ _('Message or signal name') }}" aria-label="{{ _('Show only messages and signals with this name') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
+        <span class="muted" data-sig-count role="status"></span>
+      </div>
+      <div class="sig-plots" data-sig-plots></div>
+      <div class="table-scroll">
+        <table class="grid stackable th-wrap can-signals">
+          <thead><tr><th>{{ _("Message") }}</th><th>{{ _("Signal") }}</th><th>{{ _("Value") }}</th><th>{{ _("Raw") }}</th><th>{{ _("Min / max") }}</th><th>{{ _("Plot") }}</th></tr></thead>
+          <tbody data-sig-body><tr class="empty"><td colspan="6" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+        </table>
+      </div>
+      <p class="sub">{{ _("The latest value of each signal of the messages seen, with the smallest and largest since the bus started; tick Plot to follow a signal’s recent values.") }}</p>
+    </div>
+
+    {% if can_operate %}
+    <form class="mform can-box can-sig-send" id="sig-send" data-sig-send>
+      <h3 class="mb-sm">{{ _("Send by signal values") }}</h3>
+      {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: it can’t send. An admin changes that in the bus’s form (Take part in the bus).") }}</div>
+      {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus. An admin switches it on in the bus’s form.") }}</div>{% endif %}
+      <div class="send-grid">
+        <label class="wide">{{ _("Message") }} <select id="sig-send-msg" name="message" data-sig-send-msg><option value="">{{ _("— no database attached —") }}</option></select></label>
+        <label>{{ _("The other signals") }}
+          <select id="sig-send-base" name="base" data-sig-send-base>
+            <option value="start">{{ _("at their start values") }}</option>
+            <option value="last">{{ _("as the bus last carried them") }}</option>
+          </select></label>
+      </div>
+      <div class="sig-fields" data-sig-send-fields></div>
+      <div class="send-flags">
+        <button type="submit" class="btn primary" id="sig-send-go">{{ _("Send") }}</button>
+      </div>
+      <ol class="send-results" data-sig-send-results aria-live="polite"></ol>
+    </form>
+    {% endif %}
   </div>
 
   {# ------------------------------------------------------------ Transmit #}
@@ -217,6 +290,70 @@
     </form>
   </div>
   {% endif %}
+
+
+  {# ------------------------------------------------------------ Simulation #}
+  {% if can_operate %}
+  <div class="tab-panel" role="tabpanel" id="panel-simulation" aria-labelledby="tab-simulation" data-tab-panel="simulation" hidden>
+    <p class="muted mb-sm">{{ _("The server plays nodes of the attached databases, so the device under test sees the rest of its bus: each message they send goes out at its cycle time, with the values below (changed live) and its counter and checksum filled in. It runs as your job, through the bus’s transmit policy, until it is stopped.") }}</p>
+    {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: it can’t send. An admin changes that in the bus’s form (Take part in the bus).") }}</div>
+    {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus. An admin switches it on in the bus’s form.") }}</div>{% endif %}
+    <div class="can-box">
+      <div data-rb-state role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+      <fieldset class="rb-nodes" data-rb-nodes>
+        <legend>{{ _("Nodes to play") }}</legend>
+        <p class="muted" data-rb-nodes-list>{{ _("Loading…") }}</p>
+      </fieldset>
+      <div class="send-flags">
+        <button type="button" class="btn primary" id="rb-start" data-rb-start>{{ _("Start") }}</button>
+        <button type="button" class="btn" id="rb-stop" data-rb-stop>{{ _("Stop") }}</button>
+        <button type="button" class="btn" id="rb-reset" data-rb-reset>{{ _("Back to the start values") }}</button>
+      </div>
+    </div>
+    <div class="can-box">
+      <h3 class="mb-sm">{{ _("What it sends") }}</h3>
+      <div data-rb-msgs><p class="muted">{{ _("Nothing while it does not run.") }}</p></div>
+    </div>
+  </div>
+
+  {# ------------------------------------------------------------ Tools #}
+  <div class="tab-panel" role="tabpanel" id="panel-tools" aria-labelledby="tab-tools" data-tab-panel="tools" hidden>
+    <p class="muted mb-sm">{{ _("Test tools for a device on this bus, each a job that runs on the server as you: its frames go through the bus’s transmit policy and locks. Results stay for an hour; download them as JSON or CSV.") }}</p>
+    {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: only the tools that send nothing (the counter check, expected frames without a stimulus) can run.") }}</div>
+    {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus: only the tools that send nothing (the counter check, expected frames without a stimulus) can run.") }}</div>{% endif %}
+    <div class="can-box">
+      <h3 class="mb-sm">{{ _("Run a tool") }}</h3>
+      <label class="inline-label mb-sm">{{ _("Tool") }}
+        <select id="tool-pick" data-tool-pick>
+          {% for t in tools %}<option value="{{ t.kind }}">{{ t.title }}</option>{% endfor %}
+        </select></label>
+      {% for t in tools %}
+      {{ tool_form(t, not loop.first) }}
+      {% endfor %}
+    </div>
+    <div class="can-box">
+      <h3 class="mb-sm">{{ _("Jobs") }}</h3>
+      <div data-jobs-list role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+    </div>
+  </div>
+  {% endif %}
+
+  {# ------------------------------------------------------------ Diagnosis #}
+  <div class="tab-panel" role="tabpanel" id="panel-diagnosis" aria-labelledby="tab-diagnosis" data-tab-panel="diagnosis" hidden>
+    <p class="muted mb-sm">{{ _("What is most likely wrong on this bus, worst first, and what to try. It reads the adapter’s state and error counters, the error frames, the transmit path, the losses and the identifiers, and is refreshed every few seconds.") }}</p>
+    <div class="diag-list" data-diag-list role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+    <details class="can-box diag-health" id="health" data-health>
+      <summary>{{ _("This computer’s CAN side (health report)") }}</summary>
+      <div class="send-flags mt-sm"><button type="button" class="btn sm" id="health-refresh" data-health-refresh>{{ _("Check again") }}</button></div>
+      <div data-health-body><p class="muted">{{ _("Loading…") }}</p></div>
+    </details>
+  </div>
+
+  {# ------------------------------------------------------------ Bit timing #}
+  <div class="tab-panel" role="tabpanel" id="panel-bittiming" aria-labelledby="tab-bittiming" data-tab-panel="bittiming" hidden>
+    {% set bt_bus = bus %}
+    {% include "_can_bittiming.html" %}
+  </div>
 
   {# ------------------------------------------------------------ Settings #}
   {% if may_configure %}

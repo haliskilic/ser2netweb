@@ -8,7 +8,10 @@
 <section class="panel" data-can-page="list">
   <div class="panel-head">
     <h2>{{ _("CAN buses") }}</h2>
-    {% if is_admin and room %}<a class="btn primary" id="add-can-bus" href="{{ base }}/can/new">{{ _("+ Add CAN bus") }}</a>{% endif %}
+    <div class="actions">
+      <a class="btn sm" id="can-bittiming" href="{{ base }}/can/bittiming">{{ _("Bit-timing calculator") }}</a>
+      {% if is_admin and room %}<a class="btn primary" id="add-can-bus" href="{{ base }}/can/new">{{ _("+ Add CAN bus") }}</a>{% endif %}
+    </div>
   </div>
   {#- the table polls every 2 s (204 while unchanged); an action asks for it at once #}
   <div id="can-buses" hx-get="{{ base }}/api/can/table" hx-trigger="load, every 2s, refreshCan from:body" hx-swap="innerHTML">

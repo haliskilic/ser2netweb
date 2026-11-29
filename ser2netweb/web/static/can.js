@@ -67,6 +67,45 @@ var CAN = (function () {
       return {ok: false, status: 0, data: null, text: ""};
     });
   }
+  // a file as the body of a call under /api/can (a database, a log file): the same answer
+  function upload(method, path, file) {
+    return fetch(base() + "/api/can" + path, {
+      method: method, credentials: "same-origin", cache: "no-store", body: file,
+      headers: {"Accept": "application/json", "X-CSRF-Token": csrf(),
+                "Content-Type": "application/octet-stream"}
+    }).then(function (r) {
+      return r.text().then(function (text) {
+        var data = null;
+        try { data = JSON.parse(text); } catch (e) {}
+        if (r.status === 401) sessionEnded();
+        return {ok: r.ok, status: r.status, data: data, text: text};
+      });
+    }, function () {
+      feedback.show("offline", "error", tr("offline", "The server can’t be reached: this page is not up to date. It updates again as soon as the server answers."));
+      return {ok: false, status: 0, data: null, text: ""};
+    });
+  }
+  // an element (with a class and a text)
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = text;
+    return e;
+  }
+  // `fn` every `ms` while `panel` (a tab's) is shown, and once at once when it is shown
+  function whileShown(panel, key, ms, fn) {
+    if (!panel) return;
+    var timer = 0;
+    function shown() { return !panel.hidden && !document.hidden; }
+    function tick() { clearTimeout(timer); if (shown()) { fn(); timer = setTimeout(tick, ms); } }
+    document.addEventListener("can:tab", function (e) { if (e.detail === key) tick(); });
+    document.addEventListener("visibilitychange", tick);
+    tick();
+  }
+  function hhmm(epoch) {
+    var d = new Date(epoch * 1000);
+    return (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" + (d.getMinutes() < 10 ? "0" : "") + d.getMinutes();
+  }
   function sessionEnded() {
     var b = base(), path = location.pathname;
     if (b && path.indexOf(b + "/") === 0) path = path.slice(b.length) || "/";
@@ -225,7 +264,8 @@ var CAN = (function () {
     return text;
   }
 
-  return {t: t, tn: tn, base: base, api: api, failText: failText, say: say, banner: banner,
+  return {t: t, tn: tn, base: base, api: api, upload: upload, failText: failText, say: say,
+          banner: banner, el: el, whileShown: whileShown, hhmm: hhmm,
           hex: hex, idText: idText, parseIds: parseIds, idMatches: idMatches,
           errorText: errorText, hexBytes: hexBytes, FD_LENGTHS: FD_LENGTHS,
           resultText: resultText, texts: load};
@@ -308,11 +348,32 @@ var CAN = (function () {
     for (var i = 0; i < keys.length - 1; i++) { if (!o[keys[i]] || typeof o[keys[i]] !== "object") o[keys[i]] = {}; o = o[keys[i]]; }
     o[keys[keys.length - 1]] = value;
   }
-  // the fields shown ([data-k], not disabled) as the bus's JSON
+  // a field's value by its data-t type
+  function typed(f) {
+    var type = f.getAttribute("data-t"), v = f.type === "checkbox" ? f.checked : f.value;
+    if (type === "int" || type === "float") return v === "" ? 0 : Number(v);
+    if (type === "bool" && typeof v === "string") return v === "true";
+    if (type === "list") return String(v).split(/[\s,;]+/).filter(function (x) { return x; });
+    return v;
+  }
+  // a list editor's rows ([data-list] > [data-row]: their [data-rk] fields) as a list
+  function listJson(box) {
+    return Array.prototype.map.call(box.querySelectorAll("[data-row]"), function (row) {
+      var item = {};
+      Array.prototype.forEach.call(row.querySelectorAll("[data-rk]"), function (f) {
+        item[f.getAttribute("data-rk")] = typed(f);
+      });
+      return item;
+    });
+  }
+  // the fields shown ([data-k], not disabled) as the bus's JSON; a write-only secret
+  // ([data-secret]) only when something is typed in it, null when its remove box is ticked;
+  // the list editors ([data-list]) as lists
   function formJson(form) {
     var out = {};
     Array.prototype.forEach.call(form.querySelectorAll("[data-k]"), function (f) {
       if (f.disabled) return;
+      if (f.hasAttribute("data-secret") && !f.value) return;
       var type = f.getAttribute("data-t"), v;
       if (f.type === "radio") { if (!f.checked) return; v = f.value; }
       else if (f.type === "checkbox") v = f.checked;
@@ -325,7 +386,49 @@ var CAN = (function () {
       else if (type === "list") v = String(v).split(/[\s,;]+/).filter(function (x) { return x; });
       setPath(out, f.getAttribute("data-k"), v);
     });
+    Array.prototype.forEach.call(form.querySelectorAll("[data-secret-clear]"), function (c) {
+      if (c.checked && !c.disabled) setPath(out, c.getAttribute("data-secret-clear"), null);
+    });
+    Array.prototype.forEach.call(form.querySelectorAll("[data-list]"), function (box) {
+      if (box.closest("[hidden]")) return;
+      setPath(out, box.getAttribute("data-list"), listJson(box));
+    });
     return out;
+  }
+  // a row of a list editor: the fields of its kind (data-kinds) and test (data-ops) shown,
+  // the others hidden and disabled (still sent: they keep their values)
+  function rowShow(row) {
+    var kind = row.querySelector("[data-row-kind]"), op = row.querySelector("[data-row-op]");
+    Array.prototype.forEach.call(row.querySelectorAll("[data-kinds], [data-ops]"), function (x) {
+      var kinds = x.getAttribute("data-kinds"), ops = x.getAttribute("data-ops");
+      var on = (!kinds || !kind || kinds.split(",").indexOf(kind.value) !== -1) &&
+               (!ops || !op || ops.split(",").indexOf(op.value) !== -1);
+      x.hidden = !on;
+      Array.prototype.forEach.call(x.querySelectorAll("input, select"), function (i) { i.disabled = !on; });
+    });
+  }
+  function initLists(form, changed) {
+    Array.prototype.forEach.call(form.querySelectorAll("[data-list]"), function (box) {
+      Array.prototype.forEach.call(box.querySelectorAll("[data-row]"), rowShow);
+      var tpl = box.querySelector("template[data-row-template]"), add = box.querySelector("[data-row-add]");
+      if (add && tpl) add.addEventListener("click", function () {
+        var row = tpl.content.firstElementChild.cloneNode(true);
+        box.insertBefore(row, add);
+        rowShow(row);
+        changed();
+        var first = row.querySelector("input:not([type=hidden]), select");
+        if (first) first.focus();
+      });
+      box.addEventListener("click", function (e) {
+        var rm = e.target.closest ? e.target.closest("[data-row-remove]") : null;
+        if (!rm) return;
+        var row = rm.closest("[data-row]");
+        if (row) { row.parentNode.removeChild(row); changed(); }
+      });
+      box.addEventListener("change", function (e) {
+        if (e.target.matches && e.target.matches("[data-row-kind], [data-row-op]")) rowShow(e.target.closest("[data-row]"));
+      });
+    });
   }
   function adapterLabel(a) {
     var what = a.backend === "sim" ? t("ad_sim", "simulated bus") + " " + (a.channel || "")
@@ -346,6 +449,7 @@ var CAN = (function () {
     form.addEventListener("input", function () { dirty = true; });
     form.addEventListener("change", function () { dirty = true; });
     window.addEventListener("beforeunload", function (e) { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+    initLists(form, function () { dirty = true; });
 
     function field(key) { return form.querySelector('[data-k="' + key + '"]:not([disabled])') || form.querySelector('[data-k="' + key + '"]'); }
     function put(key, value) {

@@ -1316,12 +1316,19 @@ def test_can_header():
     print("CAN bus header: locks, a stuck transmit path, error states, differing settings  OK")
 
 
+CAN_SCRIPTS = ("can.js", "can-trace.js", "can-signals.js", "can-tools.js")
+
+
 def bus_page_ctx(bus, can_operate, is_admin, may_configure):
     import dataclasses
 
     from ser2netweb.can.config import SERVICE_PORTS, bus_settings
     from ser2netweb.web.routes.can_pages import BITRATES, DATA_BITRATES, EXPORT_FORMATS
+    from ser2netweb.can.bittiming import CONTROLLERS
+    from ser2netweb.web.routes.can_toolspec import choice_labels, tool_forms
     return dict(bus=bus, st=can_statuses(can_buses())["b1"], shell_name=bus.id,
+                controllers=list(CONTROLLERS.values()), tools=tool_forms(),
+                scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(), me="me",
                 live=dataclasses.asdict(bus_settings(bus.bus)), server_url="http://h:8000",
                 may_configure=may_configure, services=[(n, getattr(bus.services, n))
                                                        for n in SERVICE_PORTS],
@@ -1337,11 +1344,14 @@ def test_can_bus_page():
     from ser2netweb.can.config import CanBusConfig
     lends = CanBusConfig.from_dict({"id": "b3", "name": "lab", "lend": {"enabled": True},
                                     "adapter": {"backend": "socketcan", "channel": "can0"}})
+    viewer = ["trace", "ids", "signals", "diagnosis", "bittiming"]
+    operator = ["trace", "ids", "signals", "transmit", "simulation", "tools", "diagnosis",
+                "bittiming"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), ["trace", "ids", "clients"]),
-            (can_buses()[0], (True, False, False), ["trace", "ids", "transmit", "clients"]),
-            (can_buses()[0], (True, True, True), ["trace", "ids", "transmit", "settings", "clients"]),
-            (lends, (True, True, True), ["trace", "ids", "transmit", "settings", "clients", "lending"])):
+            (can_buses()[0], (False, False, False), viewer + ["clients"]),
+            (can_buses()[0], (True, False, False), operator + ["clients"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
         tabs = [n for n in root.walk() if n.attrs.get("role") == "tab"]
         assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
@@ -1356,13 +1366,14 @@ def test_can_bus_page():
         assert all(n.attrs.get("src") for n in scripts), "no inline script (CSP)"
         srcs = [n.attrs["src"] for n in scripts]
         version = asset_version()
-        assert f"/static/can.js?v={version}" in srcs and f"/static/can-trace.js?v={version}" in srcs
+        for name in ("can.js", "can-trace.js", "can-signals.js", "can-tools.js"):
+            assert f"/static/{name}?v={version}" in srcs, name
         ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
         assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
     texts = json.loads(next(n for n in root.walk() if n.attrs.get("id") == "can-i18n")
                        .attrs["data-can-i18n"])
     used = set()
-    for name in ("can.js", "can-trace.js"):
+    for name in CAN_SCRIPTS:
         src = open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8").read()
         used |= set(re.findall(r'\b(?:CAN\.)?tn?\(\s*"([a-z0-9_-]+)"', src))
         if "var RESULTS" in src:   # (the plain words of a send's results: "res_" + code)
@@ -1380,11 +1391,20 @@ def test_can_form():
     label; each data-show-when names a select of the form; the listen-only / take-part choice
     is a required radio pair, open for a new bus and ticked for an existing one."""
     from ser2netweb.can.config import SERVICE_PORTS, CanBusConfig
-    from ser2netweb.web.routes.can_pages import BITRATES, DATA_BITRATES
-    for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0])):
+    from ser2netweb.web.routes.can_pages import BITRATES, DATA_BITRATES, form_choices
+    rules = CanBusConfig.from_dict({
+        "id": "b5", "name": "rules", "adapter": {"backend": "sim", "channel": "x"},
+        "bus": {"listen_only": False},
+        "signals": {"e2e": [{"message": EVIL, "counter": "C", "checksum": "S"}]},
+        "alerts": {"enabled": True, "rules": [{"kind": "signal", "message": EVIL,
+                                               "signal": "S", "op": "inside"},
+                                              {"kind": "silent"}]},
+        "mqtt": {"password": "pw-never-shown", "client_key_password": "key-never-shown"}})
+    for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0]), (False, rules)):
         out = can_page("can_form.html", bus=bus, is_new=is_new, auto_is="socketcan",
                        bitrates=BITRATES, data_bitrates=DATA_BITRATES,
-                       service_names=tuple(SERVICE_PORTS), can_operate=True, is_admin=True)
+                       service_names=tuple(SERVICE_PORTS), can_operate=True, is_admin=True,
+                       **form_choices())
         root = parse(out)
         form = next(n for n in root.walk() if n.tag == "form" and "data-can-form" in n.attrs)
         assert not ({"action", "hx-post", "hx-put", "method"} & set(form.attrs)), form.attrs
@@ -1400,13 +1420,28 @@ def test_can_form():
         ticked = [r.attrs.get("value") for r in radios if "checked" in r.attrs]
         assert ticked == ([] if is_new else ["false"]), ticked
         assert "<img" not in out
-    print("CAN bus form: sent by can.js, labelled fields, the take-part choice required  OK")
+        # the list editors: each row's fields labelled, a template row for new ones
+        for n in form.walk():
+            if "data-rk" in n.attrs and n.attrs.get("type") != "hidden":
+                assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+        lists = [n.attrs["data-list"] for n in form.walk() if "data-list" in n.attrs]
+        assert lists == ["signals.e2e", "alerts.rules"], lists
+        # write-only secrets: never in the page; blank keeps them
+        assert "pw-never-shown" not in out and "key-never-shown" not in out
+        secrets = [n.attrs["data-k"] for n in form.walk() if "data-secret" in n.attrs]
+        assert secrets == ["mqtt.password", "mqtt.client_key_password"], secrets
+        clear = [n.attrs["data-secret-clear"] for n in form.walk() if "data-secret-clear" in n.attrs]
+        assert clear == (["mqtt.password", "mqtt.client_key_password"] if bus is rules else []), clear
+    rows = [n for n in parse(out).walk() if "data-row" in n.attrs]
+    assert len(rows) == 2 + 3, "two e2e / alert template rows and three stored rules"
+    print("CAN bus form: sent by can.js, labelled fields, the take-part choice required, list "
+          "editors, write-only MQTT secrets  OK")
 
 
 def test_can_js_inserts_no_server_html():
     """The CAN scripts put server texts into the page with textContent only: no innerHTML
     (but emptying), no other HTML sinks, no eval."""
-    for name in ("can.js", "can-trace.js"):
+    for name in CAN_SCRIPTS:
         src = open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8").read()
         writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
         assert all(w.strip() == '""' for w in writes), (name, writes)

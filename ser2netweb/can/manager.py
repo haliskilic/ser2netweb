@@ -17,6 +17,13 @@ A bus whose adapter is lent out over USB/IP (exclusive mode, lend.py: CanManager
 no hub while it is lent: its status says "lent" (and to whom, until when); when the lease
 ends the hub starts again and sets the adapter up with the bus's settings.
 
+Beside each running hub run its signals, rest-bus simulation, alerts and MQTT bridge
+(extras.BusExtras: made after the hub, stopped before it, a live change handed on); a
+BusObserver of each is sampled about once a second for the diagnosis (diagnosis()). The
+jobs of the buses (the driver test tools and the bit-rate scan, jobs.JobRegistry: jobs)
+are cancelled when their bus stops or starts afresh. At start-up the CAN side of the
+computer is checked once (diag.health_report) and what it found is logged.
+
 Nothing runs while no CAN bus is set up: no thread, no task, no file and no log line."""
 from __future__ import annotations
 
@@ -46,6 +53,10 @@ if TYPE_CHECKING:
 STOP_TIMEOUT_S = 3.0
 # how often a hub whose adapter is missing is asked to open it again (CanHub.reopen)
 WATCH_S = 2.0
+# how often the diagnosis's history of every running bus is sampled (BusObserver)
+OBSERVE_S = 1.0
+# how long a health report (diag.health_report) is reused before it is made again
+HEALTH_TTL_S = 300.0
 # the parts of a bus's settings that its hub can't take while it runs: a change to one of
 # them starts the hub afresh; a change to the others is applied live (CanHub.update)
 RESTART_KEYS = ("adapter", "bus", "record")
@@ -165,6 +176,11 @@ class CanManager:
         self._names: dict[str, str] = {}     # bus id -> its name, for the audit records
         self._errors: dict[str, str] = {}    # bus id -> why its hub could not be started
         self._services: dict[str, Any] = {}  # bus id -> its services.ServiceSet
+        self._extras: dict[str, Any] = {}    # bus id -> its extras.BusExtras (running hubs)
+        self._jobs: Any = None               # jobs.JobRegistry, made with the first job
+        self._health: dict[str, tuple[float, dict]] = {}   # language -> (time, report)
+        self._health_task: Optional[asyncio.Task] = None
+        self._observe_task: Optional[asyncio.Task] = None
         self.loggers: dict[str, logging.Logger] = {}
         self._lock = asyncio.Lock()
         self._closed = False                 # stop_all() ran: no hub starts until start_all()
@@ -297,6 +313,17 @@ class CanManager:
         lend = self.lend.snapshot_part(bus)
         if lend is not None:
             snap["lend"] = lend
+        extras = self._extras.get(bus.id)
+        if extras is not None:
+            try:
+                snap.update(extras.status_parts())
+            except Exception as e:  # (a part's status never takes the bus's with it)
+                snap["extras_error"] = str(e) or type(e).__name__
+        if self._jobs is not None:
+            running = [j for j in self._jobs.jobs(bus.id) if not j.finished]
+            if running:
+                snap["jobs"] = [{"id": j.id, "kind": j.kind, "user": j.user, "state": j.state}
+                                for j in running]
         return snap
 
     def _hub_status(self, bus: CanBusConfig) -> dict:
@@ -320,6 +347,10 @@ class CanManager:
                 # (first what the helper still has lent out: those buses get no hub yet)
                 await self.lend.recover(list(self.state.config.can_buses))
                 await self._apply(list(self.state.config.can_buses))
+                task = self._health_task
+                if task is None or task.done():
+                    self._health_task = asyncio.get_running_loop().create_task(
+                        self._log_health(), name="can-health")
 
     async def apply(self, buses: list[CanBusConfig]) -> CanApplied:
         """Bring the hubs in line with `buses` (the configuration's can_buses after a
@@ -392,6 +423,13 @@ class CanManager:
                 self._given[bid], self._names[bid] = now, bus.label()
                 self.bus_logger(bus)  # (its name in all.log)
                 done.updated.append(bus.label())
+                extras = self._extras.get(bid)
+                if extras is not None:
+                    try:
+                        await extras.update(bus)
+                    except Exception as e:
+                        self.bus_logger(bus).exception(f"the new settings did not reach its "
+                                                       f"signals, alerts or MQTT: {e!r}")
                 continue
             del self._hubs[bid]
             await self._stop([(bid, hub)], STOP_TIMEOUT_S)
@@ -458,7 +496,24 @@ class CanManager:
         self._hubs[bus.id] = hub
         self._given[bus.id], self._names[bus.id] = bus.to_dict(), bus.label()
         self._errors.pop(bus.id, None)
+        await self._start_extras(bus, hub)
         return ""
+
+    async def _start_extras(self, bus: CanBusConfig, hub: Any) -> None:
+        """The signals, simulation, alerts and MQTT of a hub that started (none for a
+        stand-in without sessions)."""
+        if not hasattr(hub, "open_session"):
+            return
+        from .extras import BusExtras
+        notifier = getattr(self.state, "notifier", None)
+        extras = BusExtras(hub, bus, log=self.bus_logger(bus),
+                           emit=getattr(notifier, "emit", None))
+        try:
+            await extras.start()
+        except Exception as e:  # (the bus runs without them)
+            self.bus_logger(bus).exception(f"its signals, alerts or MQTT could not be "
+                                           f"started: {e!r}")
+        self._extras[bus.id] = extras
 
     def _make_hub(self, bus: CanBusConfig) -> Any:
         """A started hub for `bus`. Blocking (a worker thread)."""
@@ -485,10 +540,21 @@ class CanManager:
         """Stop `hubs` for at most `timeout` seconds (_stop_hubs); `budget`: the time the
         log line names (the whole of stop_all's), else `timeout`. Their buses' services
         let their clients go first (the listeners stay until _sync_services)."""
+        deadline = time.monotonic() + timeout
         for bid, _hub in hubs:
             sset = self._services.get(bid)
             if sset is not None:
                 sset.detach()
+            if self._jobs is not None:
+                self._jobs.cancel_bus(bid)
+        extras = [x for x in (self._extras.pop(bid, None) for bid, _hub in hubs)
+                  if x is not None]
+        if extras:  # (they hold sessions of the hubs: first; at most a third of the time)
+            with suppress(Exception):
+                await asyncio.wait_for(asyncio.gather(*(x.stop() for x in extras),
+                                                      return_exceptions=True),
+                                       max(0.1, timeout / 3))
+            timeout = max(0.1, deadline - time.monotonic())
         late = await asyncio.to_thread(self._stop_hubs, hubs, timeout)
         if late:
             names = ", ".join(sorted(self._names.get(bid, bid) for bid in late))
@@ -525,11 +591,13 @@ class CanManager:
         afterwards until start_all()."""
         self._closed = True
         deadline = time.monotonic() + timeout
-        task, self._watch_task = self._watch_task, None
-        if task is not None:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+        for name in ("_watch_task", "_observe_task", "_health_task"):
+            task = getattr(self, name)
+            setattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
         locked = False
         with suppress(asyncio.TimeoutError):  # an apply() under way ends within its bounds
             await asyncio.wait_for(self._lock.acquire(), max(0.1, deadline - time.monotonic()))
@@ -588,6 +656,14 @@ class CanManager:
         elif not self._hubs and task is not None:
             task.cancel()
             self._watch_task = None
+        task = self._observe_task
+        running = task is not None and not task.done()
+        if self._extras and not running:
+            self._observe_task = asyncio.get_running_loop().create_task(
+                self._observe_loop(), name="can-observe")
+        elif not self._extras and task is not None:
+            task.cancel()
+            self._observe_task = None
 
     async def _watch_loop(self) -> None:
         while True:
@@ -602,6 +678,99 @@ class CanManager:
                 except Exception as e:  # never ends the watch
                     self.log(f"[{self._names.get(bid, bid)}] ERROR: opening its adapter "
                              f"again failed: {e!r}")
+
+    async def _observe_loop(self) -> None:
+        while True:
+            await asyncio.sleep(OBSERVE_S)
+            extras = list(self._extras.items())
+            if extras:
+                await asyncio.to_thread(self._sample, extras)
+
+    def _sample(self, extras: list[tuple[str, Any]]) -> None:
+        for bid, x in extras:
+            try:
+                x.sample()
+            except Exception as e:  # never ends the sampling
+                self.log(f"[{self._names.get(bid, bid)}] ERROR: sampling its status for the "
+                         f"diagnosis failed: {e!r}")
+
+    # ---------------------------------------------------------------- what runs beside a hub
+    def extras(self, bus_id: str) -> Any:
+        """The signals, simulation, alerts and MQTT of a running bus (extras.BusExtras),
+        None when it has no running hub."""
+        return self._extras.get(bus_id)
+
+    @property
+    def jobs(self) -> Any:
+        """The jobs of the buses (jobs.JobRegistry; made when first asked for)."""
+        if self._jobs is None:
+            from .jobs import JobRegistry
+            self._jobs = JobRegistry()
+        return self._jobs
+
+    def job_audit(self, bus_id: str) -> Callable[[str, str, str, str], None]:
+        """The audit callback of a job of a bus (its records name the bus)."""
+        return self._audit(bus_id)
+
+    def db_folder(self, bus_id: str) -> str:
+        """<data>/can/<bus id>/db, the bus's database files (made when missing). Raises
+        ValueError for anything but a valid id. Blocking."""
+        path = os.path.join(self.data_path(bus_id), "db")
+        os.makedirs(path, exist_ok=True)
+        if not self._dir_ready:
+            lock_down_dir(self.can_dir)
+            self._dir_ready = True
+        return path
+
+    # ---------------------------------------------------------------- diagnosis
+    def health(self, refresh: bool = False) -> dict:
+        """The health report of this computer's CAN side (diag.health_report) in the
+        language of the caller, made again after HEALTH_TTL_S or with `refresh`.
+        Blocking (a worker thread)."""
+        from .. import i18n
+        from .diag import health_report
+        lang = i18n.current()
+        cached = self._health.get(lang)
+        if cached is not None and not refresh and time.monotonic() - cached[0] < HEALTH_TTL_S:
+            return cached[1]
+        links = []
+        try:
+            hubs = list(self._hubs.values())
+        except RuntimeError:  # (changed meanwhile on the event loop: the next one has them)
+            hubs = []
+        for hub in hubs:
+            with suppress(Exception):
+                links.append(hub.link())
+        report = health_report(links=links)
+        self._health[lang] = (time.monotonic(), report)
+        return report
+
+    def diagnosis(self, bus_id: str) -> list[dict]:
+        """The diagnosis of a bus (diag.diagnose: findings worst first, in the caller's
+        language), with the health report's findings. Blocking (a worker thread)."""
+        from .diag import DiagInput, analyse, diagnose
+        try:
+            health: Optional[dict] = self.health()
+        except Exception as e:
+            self.log(f"CAN: the health report failed: {e!r}")
+            health = None
+        hub = self._hubs.get(bus_id)
+        extras = self._extras.get(bus_id)
+        if hub is None or not hasattr(hub, "recent"):
+            snap = self.status(bus_id) or {}
+            return analyse(DiagInput(snap, health=health, now=time.time()))
+        return diagnose(hub, extras.observer if extras is not None else None, health=health)
+
+    async def _log_health(self) -> None:
+        """At start-up (with CAN buses): the health report's lines in the log."""
+        from .diag import health_lines
+        try:
+            report = await asyncio.to_thread(self.health, True)
+        except Exception as e:
+            self.log(f"CAN: the health report failed: {e!r}")
+            return
+        for line in health_lines(report):
+            self.log(line)
 
     # ---------------------------------------------------------------- adapters
     def adapters(self) -> list[dict]:
