@@ -1820,5 +1820,8 @@
   "Sparkplug ids must not contain '/', '+' or '#'.": "Sparkplug kimlikleri '/', '+' ya da '#' içeremez.",
   "mqtt.frames must be one of {0}.": "mqtt.frames şunlardan biri olmalı: {0}.",
   "mqtt.value_format must be one of {0}.": "mqtt.value_format şunlardan biri olmalı: {0}.",
-  "mqtt.{0} must be between {1} and {2}.": "mqtt.{0}, {1} ile {2} arasında olmalı."
+  "mqtt.{0} must be between {1} and {2}.": "mqtt.{0}, {1} ile {2} arasında olmalı.",
+  "CAN bus alert": "CAN hattı alarmı",
+  "CAN bus alert over": "CAN hattı alarmı geçti",
+  "CAN bus alert raised (a CAN bus’s alert rules: bus-off, error passive, a silent bus, a missing identifier, a signal’s value, the error frame rate)": "CAN hattı alarmı (bir CAN hattının alarm kuralları: bus-off, error passive, sessiz hat, gelmeyen bir kimlik, bir sinyalin değeri, hata çerçevesi oranı)"
 }
