@@ -224,9 +224,22 @@ def test_status_and_errors():
         assert env.state.can.status("c")["state"] == "error"
         assert env.state.can.status("zz") is None
         json.dumps(env.state.can.snapshot())
+        # the health report: what the system says is kept a while, the open adapters are
+        # always the ones now (a report made before the buses ran named none)
+        from ser2netweb.can.backend import LinkInfo
+        first = env.state.can.health()
+        StubHub.link = lambda self: LinkInfo(name="can0", hardware="Kvaser Leaf v3",
+                                             detail={"firmware": "3.38.774"})
+        try:
+            later = env.state.can.health()
+        finally:
+            del StubHub.link
+        assert later["time"] == first["time"], "the system part is cached"
+        assert [a["firmware"] for a in later["adapters_open"]] == ["3.38.774"], later
     finally:
         env.close()
-    print("status: a hub's snapshot, else one of the same shape (stopped, or error and why)  OK")
+    print("status: a hub's snapshot, else one of the same shape (stopped, or error and why); "
+          "the health report's open adapters are the ones now  OK")
 
 
 def test_start_stop_order():

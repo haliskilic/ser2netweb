@@ -938,6 +938,20 @@ def _python_can() -> dict[str, Any]:
     return {"available": not problem, "problem": problem}
 
 
+def open_adapters(links: Optional[list[Any]]) -> list[dict[str, Any]]:
+    """The health report's `adapters_open`: name, hardware, driver and firmware of the
+    adapters the running buses have open (their LinkInfo)."""
+    out = []
+    for link in links or []:
+        detail = getattr(link, "detail", {}) or {}
+        if detail.get("firmware") or getattr(link, "hardware", ""):
+            out.append({"name": getattr(link, "name", ""),
+                        "hardware": getattr(link, "hardware", ""),
+                        "driver": detail.get("driver", ""),
+                        "firmware": detail.get("firmware", "")})
+    return out
+
+
 def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
                   modprobe_dirs: tuple[str, ...] = MODPROBE_DIRS,
                   release: Optional[str] = None, plat: Optional[str] = None,
@@ -955,15 +969,7 @@ def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
     report: dict[str, Any] = {"platform": plat, "python": platform.python_version(),
                               "time": time.time()}
     findings: list[dict[str, Any]] = []
-    firmware = []
-    for link in links or []:
-        detail = getattr(link, "detail", {}) or {}
-        if detail.get("firmware") or getattr(link, "hardware", ""):
-            firmware.append({"name": getattr(link, "name", ""),
-                             "hardware": getattr(link, "hardware", ""),
-                             "driver": detail.get("driver", ""),
-                             "firmware": detail.get("firmware", "")})
-    report["adapters_open"] = firmware
+    report["adapters_open"] = open_adapters(links)
     pc = (python_can or _python_can)()
     report["python_can"] = pc
     if not plat.startswith("linux"):

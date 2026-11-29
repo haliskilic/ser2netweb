@@ -196,8 +196,7 @@ class CanManager:
         self._jobs: Any = None               # jobs.JobRegistry, made with the first job
         self._records: Any = None            # record.RecordManager, made when first asked for
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        # language -> (time, report, the hubs that ran then)
-        self._health: dict[str, tuple[float, dict, frozenset[int]]] = {}
+        self._health: dict[str, tuple[float, dict]] = {}   # language -> (time, report)
         self._health_task: Optional[asyncio.Task] = None
         self._observe_task: Optional[asyncio.Task] = None
         self.loggers: dict[str, logging.Logger] = {}
@@ -771,23 +770,22 @@ class CanManager:
         language of the caller, made again after HEALTH_TTL_S or with `refresh`.
         Blocking (a worker thread)."""
         from .. import i18n
-        from .diag import health_report
+        from .diag import health_report, open_adapters
         lang = i18n.current()
         try:
             hubs = list(self._hubs.values())
         except RuntimeError:  # (changed meanwhile on the event loop: the next one has them)
             hubs = []
-        running = frozenset(id(h) for h in hubs)   # (a bus started or stopped: made again)
-        cached = self._health.get(lang)
-        if cached is not None and not refresh and cached[2] == running and \
-                time.monotonic() - cached[0] < HEALTH_TTL_S:
-            return cached[1]
         links = []
         for hub in hubs:
             with suppress(Exception):
                 links.append(hub.link())
+        cached = self._health.get(lang)
+        if cached is not None and not refresh and time.monotonic() - cached[0] < HEALTH_TTL_S:
+            # (what the system says is kept; the open adapters are always the ones now)
+            return {**cached[1], "adapters_open": open_adapters(links)}
         report = health_report(links=links)
-        self._health[lang] = (time.monotonic(), report, running)
+        self._health[lang] = (time.monotonic(), report)
         return report
 
     def diagnosis(self, bus_id: str) -> list[dict]:
