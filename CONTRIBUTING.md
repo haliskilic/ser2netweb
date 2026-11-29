@@ -239,7 +239,12 @@ pre-release) on the merge commit starts `.github/workflows/release.yml`:
    trusted publishing: no token). A pre-release goes up as one too (`X.Y.ZrcN`, which pip
    installs only with `--pre`). Nothing waits for this job: when it fails the release and
    the image are out all the same, and *Re-run failed jobs* publishes once the cause is
-   fixed.
+   fixed. Beside it, the job `publish ser2netweb-can to PyPI` uploads the CAN client's sdist
+   and wheel (`clients/ser2netweb-can`, CI job `pypi package ser2netweb-can (build)`;
+   environment `pypi` as well), not for a pre-release. The client has a version of its own
+   (`clients/ser2netweb-can/ser2netweb_can/_version.py`): a release that leaves it as it was
+   skips the files PyPI has already, so a changed client reaches PyPI only with a new
+   version there.
 6. not for a pre-release, the job `start the release channels` starts
    `package-repo.yml` on `main`: it adds the release's packages to the signed APT / DNF
    repositories on GitHub Pages (the newest three releases, `docs/PACKAGES.md`) once they
@@ -253,7 +258,11 @@ account → Publishing → Add a new pending publisher*, GitHub, with PyPI proje
 the repository's *Settings → Environments*, `pypi` (created by the first run otherwise) can
 get the same protection as `release` (deployment branches and tags: `v*`; required
 reviewers if wanted). Until the publisher exists the job fails with an `invalid-publisher`
-error from PyPI, after everything else is out.
+error from PyPI, after everything else is out. **The same once more for the CAN client,
+before the first release that has it:** a second pending publisher, PyPI project name
+`ser2netweb-can`, owner `haliskilic`, repository name `ser2netweb`, workflow name
+`release.yml`, environment name `pypi` (the same environment: its protection covers both
+uploads). Until then the job `publish ser2netweb-can to PyPI` fails the same way.
 
 One release runs at a time. A job that failed for a passing reason is re-run (*Re-run
 failed jobs* keeps the built files and the pushed image digest); a release that needs a
@@ -509,7 +518,13 @@ yazılır; bu birleştirilince merge commit'ine atılan açıklamalı bir `vX.Y.
 5. en son `publish to PyPI` işi CI'ın derlediği sdist ve wheel'i yükler (`pypi` ortamı,
    trusted publishing: token yok). Ön sürüm de ön sürüm olarak gider (`X.Y.ZrcN`; pip onu
    yalnızca `--pre` ile kurar). Bu işi bekleyen bir şey yoktur: başarısız olursa da release
-   ve imaj yayımlanmış olur; neden giderilince *Re-run failed jobs* yayımlar.
+   ve imaj yayımlanmış olur; neden giderilince *Re-run failed jobs* yayımlar. Yanında
+   `publish ser2netweb-can to PyPI` işi CAN istemcisinin sdist'ini ve wheel'ini yükler
+   (`clients/ser2netweb-can`, CI'daki `pypi package ser2netweb-can (build)` işi; ortam yine
+   `pypi`); ön sürümde çalışmaz. İstemcinin kendi sürümü vardır
+   (`clients/ser2netweb-can/ser2netweb_can/_version.py`): onu değiştirmeyen bir release,
+   PyPI'de zaten olan dosyaları atlar; yani değişen bir istemci PyPI'ye ancak yeni bir
+   sürümle gider.
 6. ön sürüm değilse `start the release channels` işi `package-repo.yml`'yi `main` üzerinde
    başlatır: sürümün paketleri konteyner testlerinden geçince GitHub Pages'teki imzalı
    APT / DNF depolarına eklenir (en yeni üç sürüm, `docs/PACKAGES.md`). `github-pages`
@@ -522,7 +537,12 @@ Publishing → Add a new pending publisher*, GitHub; PyPI project name `ser2netw
 `pypi`. İlk yükleme projeyi oluşturur. Depodaki *Settings → Environments* altında `pypi`
 (yoksa ilk çalıştırma oluşturur) `release` ile aynı korumayı alabilir (deployment branches
 and tags: `v*`; istenirse required reviewers). Publisher tanımlanana kadar iş, her şey
-yayımlandıktan sonra PyPI'nin `invalid-publisher` hatasıyla başarısız olur.
+yayımlandıktan sonra PyPI'nin `invalid-publisher` hatasıyla başarısız olur. **CAN istemcisi
+için, onu içeren ilk sürümden önce bir kez daha aynısı:** ikinci bir pending publisher;
+PyPI project name `ser2netweb-can`, owner `haliskilic`, repository name `ser2netweb`,
+workflow name `release.yml`, environment name `pypi` (aynı ortam: koruması iki yüklemeyi
+de kapsar). O zamana kadar `publish ser2netweb-can to PyPI` işi aynı şekilde başarısız
+olur.
 
 Aynı anda tek release çalışır. Geçici bir nedenle başarısız olan iş yeniden çalıştırılır
 (*Re-run failed jobs* derlenmiş dosyaları ve gönderilmiş imaj digest'ini korur); kod

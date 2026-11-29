@@ -1,8 +1,15 @@
 # The client side of ser2netweb's CAN buses, as its own small distribution: a team installs
-# it into its own tools and test benches without the server (pip install ./clients/ser2netweb-can).
+# it into its own tools and test benches without the server (pip install ser2netweb-can, or
+# pip install ./clients/ser2netweb-can from a checkout).
 # MIT licensed (the server is AGPL-3.0 or commercial), so it can be imported by any test
 # software. Its one dependency is websockets; python-can is needed for the python-can
 # interface and the Kvaser virtual channel bridge (the extra "python-can").
+#
+# Built like the server's PyPI package, by CI's job "pypi package ser2netweb-can (build)"
+# (python -m build --no-isolation, with the hash-locked build and setuptools of
+# requirements-build.txt); release.yml publishes what it built and checked (not for a
+# pre-release), once per version of ser2netweb_can/_version.py: a release that leaves the
+# version as it was uploads nothing.
 [build-system]
 requires = ["setuptools>=77"]  # (license expressions, PEP 639)
 build-backend = "setuptools.build_meta"

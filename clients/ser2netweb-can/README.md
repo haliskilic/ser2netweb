@@ -27,13 +27,19 @@ the Kvaser bridge need `python-can` too (the extra `python-can`).
 
 ## Install
 
-From a checkout of the ser2netweb repository:
+From PyPI:
+
+```sh
+pip install "ser2netweb-can[python-can]"
+```
+
+from a checkout of the ser2netweb repository:
 
 ```sh
 pip install "./clients/ser2netweb-can[python-can]"
 ```
 
-or straight from GitHub:
+or straight from GitHub (what its `main` branch has):
 
 ```sh
 pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"
