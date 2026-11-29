@@ -990,6 +990,11 @@ class PythonCanBackend:
                 except BackendError as e:
                     self._log(f"The adapter did not open again with its previous settings: {e}")
                 raise
+        kvl = self._kv   # (CANlib ignores the settings without init access: say so)
+        if kvl is not None and kvl.init_access is False:
+            raise NotPermitted(kvl.warnings[0] if kvl.warnings else
+                               "Another program holds the Kvaser channel's settings (CANlib's "
+                               "init access), so the ones of this bus were ignored.")
 
     def restart(self) -> None:
         kvl = self._kv   # (as on Linux: a restart takes a channel out of bus-off)

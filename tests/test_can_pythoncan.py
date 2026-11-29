@@ -669,6 +669,13 @@ def test_kvaser_init_access():
             assert "250000 bit/s, not 500000" in text and "init access" in text, text
             assert "acknowledges every frame" in text, text
             assert leaf.params[0] == 250_000 and leaf.mode == kv.canDRIVER_NORMAL
+            # a settings change is not taken either: said, not answered as done
+            try:
+                b.apply(BusSettings(bitrate=500_000, listen_only=False))
+                raise AssertionError("settings CANlib ignored were taken for applied")
+            except NotPermitted as e:
+                assert "250000 bit/s, not 500000" in str(e), e
+            assert leaf.params[0] == 250_000
         finally:
             b.close()
         assert len(fake.handles_of(0)) == 1      # the other program's

@@ -331,13 +331,25 @@ class CanCalls:
         buses that use each one."""
         found = await asyncio.to_thread(self.state.can.adapters)
         lend = self.state.can.lend
-        for a in found:
+
+        def uses(b: CanBusConfig, a: dict[str, Any]) -> bool:
+            if b.adapter.backend not in (a.get("backend"), "auto"):
+                return False
+            if a.get("backend") == "pythoncan":   # (its interface and channel, or a serial)
+                pa = b.adapter.pythoncan
+                if pa.interface != a.get("interface"):
+                    return False
+                serial = ((a.get("adapter") or {}).get("match") or {}).get("serial") or ""
+                if b.adapter.match.serial and serial:
+                    return b.adapter.match.serial.strip().rpartition("-")[2] == serial
+                return str(pa.channel or "0") == str(a.get("channel"))
             # (a lent adapter's copy through USB/IP on this computer may take its name: it is
             # no adapter of the bus that lent it)
-            a["used_by"] = [b.label() for b in self.state.config.can_buses
-                            if b.adapter.channel == a.get("channel")
-                            and b.adapter.backend in (a.get("backend"), "auto")
-                            and not (a.get("via_usbip") and lend.is_lent(b.id))]
+            return b.adapter.channel == a.get("channel") and not (
+                a.get("via_usbip") and lend.is_lent(b.id))
+
+        for a in found:
+            a["used_by"] = [b.label() for b in self.state.config.can_buses if uses(b, a)]
         return JSONResponse({"adapters": found})
 
     async def list_buses(self, request: Request, c: Caller) -> Response:
