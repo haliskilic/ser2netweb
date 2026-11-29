@@ -1,0 +1,841 @@
+# CAN buses
+
+A **CAN bus** in ser2netweb is a USB-CAN adapter (a Kvaser Leaf v3, any SocketCAN adapter, or
+an adapter python-can knows) plugged into the computer that runs ser2netweb, opened by
+ser2netweb and shared over the network: a page in the web UI with a live trace, the
+identifiers, sending and the bus settings; a REST API and a live stream for scripts; the
+developer-PC client `ser2netweb-can` (a python-can interface, a local `vcan` or Kvaser
+virtual channel bridge, Wireshark); standard network protocols (socketcand, SLCAN,
+cannelloni, pcapng) for existing tools; or, one PC at a time, the adapter itself over USB/IP.
+
+CAN buses are a separate kind of object, next to the serial mappings: their own list
+(`can_buses` in `config.json`), their own pages (**CAN** in the top bar) and their own API
+(`/api/v1/can`). Everything is off until an admin sets it up: no bus exists by default, a
+bus's network services are off until switched on, and sending is off until switched on.
+
+![A CAN bus's page: the header and the Signals tab](screenshots/can-signals.png)
+
+- [What a bus does](#what-a-bus-does)
+- [Requirements](#requirements)
+- [Setting up a bus](#setting-up-a-bus)
+- [The bit rate on Linux](#the-bit-rate-on-linux)
+- [The pages](#the-pages)
+- [From developer PCs: shared and exclusive mode](#from-developer-pcs-shared-and-exclusive-mode)
+- [Access tokens](#access-tokens)
+- [Client recipes](#client-recipes)
+- [Network services](#network-services)
+- [Lending the adapter over USB/IP](#lending-the-adapter-over-usbip)
+- [Diagnosis, bit timing and driver tests](#diagnosis-bit-timing-and-driver-tests)
+- [Signals, rest-bus simulation, alerts, MQTT](#signals-rest-bus-simulation-alerts-mqtt)
+- [Recording](#recording)
+- [REST API, stream protocol, metrics](#rest-api-stream-protocol-metrics)
+- [Troubleshooting](#troubleshooting)
+- [What has not been checked on hardware yet](#what-has-not-been-checked-on-hardware-yet)
+
+## What a bus does
+
+ser2netweb opens the adapter once and hands its frames to everybody who watches: the
+pages, stream clients, the services. Each frame gets one sequence number per bus and its
+time stamps when it comes in (`ts`: the kernel's or CANlib's receive time, nanoseconds since
+the epoch; `hw`: the adapter's own clock when it gives one); both stay with the frame in
+the trace, the stream, the downloads and the pcapng output. Classic CAN and CAN FD, 11-bit
+and 29-bit identifiers, remote requests, error frames, the error state and counters, the
+bus load and the frames per second are shown live.
+
+Frames sent through ser2netweb go through one transmit queue per client and a small window
+of frames inside the adapter (4 by default), picked lowest identifier first as the bus's
+arbitration would: a client whose frame nobody acknowledges can't fill the adapter for
+everybody else. A frame that is not on the bus within its maximum age (2 s by default) is
+given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
+as **stuck** to everybody, with the frame. Every place that can drop frames counts them and
+says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
+
+The hub reopens a missing adapter by itself (it looks every 2 seconds): a USB adapter that
+was unplugged and plugged in again comes back with the bus's settings.
+
+## Requirements
+
+### Linux (SocketCAN)
+
+- **A SocketCAN adapter**: `ip -details link show` lists it as `can0`, `can1` … . The kernel's
+  driver is enough; no Kvaser software is needed.
+- **Kvaser Leaf v3** (USB `0bfd:0117`): the kernel's `kvaser_usb` knows it from **Linux 6.9**
+  on. Ubuntu 24.04's original kernel (6.8) is too old: use its HWE kernel. Older kernels:
+  Kvaser's own SocketCAN driver package for that kernel, or Kvaser's linuxcan (CANlib for
+  Linux) with the python-can backend (below). linuxcan blacklists `kvaser_usb`: with it the
+  adapter has no `can0`.
+- The kernel's CAN modules (`can`, `can_raw`, `can_dev`; on Ubuntu `kvaser_usb` is in
+  `linux-modules-extra-$(uname -r)`). The service units of ser2netweb allow CAN sockets
+  (`RestrictAddressFamilies=… AF_CAN`) and load no module themselves
+  (`ProtectKernelModules=`): an adapter's driver loads when it is plugged in; `can_raw` with
+  `sudo modprobe can_raw` (at boot: `echo can_raw | sudo tee /etc/modules-load.d/can.conf`)
+  if the health report says CAN sockets can't be opened. A unit copied by hand before 3.2
+  lacks `AF_CAN`: copy the new one.
+- **Changing the bit rate** needs root rights (`CAP_NET_ADMIN`), which ser2netweb doesn't
+  have: the optional root helper, or systemd-networkd, see
+  [The bit rate on Linux](#the-bit-rate-on-linux). Without either, ser2netweb uses the
+  adapter as it is set up and shows its settings.
+- The snap needs `sudo snap connect ser2netweb:can-bus`; it can't change the bit rate (no
+  helper in the snap). Docker: see [Docker](#docker).
+
+### Windows (Kvaser CANlib through python-can)
+
+- **Kvaser Drivers for Windows** (CANlib), from Kvaser. ser2netweb opens the adapter with
+  python-can's `kvaser` interface (the backend `pythoncan`, which `auto` means on Windows).
+- **python-can**: inside the Windows executable (and so in winget, Scoop and Chocolatey);
+  a pip install needs `ser2netweb[can]`.
+- The form lists the CANlib channels with their serial numbers and marks virtual ones and
+  channels another program has open. A Leaf is best picked by its serial number: CANlib's
+  channel numbers can move when an adapter is plugged in again.
+- **Another program on the same channel** (CanKing, a CANlib tool): CANlib lets several
+  programs open one channel and gives the bit rate and the modes to the first one only
+  (*init access*); what a later one sets is silently ignored. ser2netweb then says that its
+  bit rate or listen-only mode did not take (see
+  [Troubleshooting](#windows-another-program-has-the-kvaser-channel)). Frames another program
+  sends on the channel show in the trace as sent by *another program*.
+- Lending the adapter over USB/IP needs a Linux host; on a Windows host share it by hand
+  with [usbipd-win](https://github.com/dorssel/usbipd-win).
+
+Other adapters through python-can (PCAN, Vector, IXXAT, gs_usb, SLCAN serial adapters …)
+work on any system python-can supports them on; listen-only works only for interfaces with
+a silent mode of their own (for the others the bus must take part). Among python-can's
+interfaces, only Kvaser's CANlib tells the error state, the error counters and the settings
+it runs. The **simulated bus**
+(backend `sim`) needs no hardware and follows the CAN rules (arbitration, acknowledgement,
+error counters, bus-off): good for trying the pages and clients.
+
+### The optional packages
+
+| Package | What for | In it already |
+|---|---|---|
+| python-can | adapters without a Linux driver: Kvaser on Windows (CANlib), PCAN, Vector, …; Vector BLF files | the standalone executables (Windows, Linux), the `.deb` / `.rpm` and the APT / DNF repositories, winget, Scoop, Chocolatey, the AUR's `ser2netweb-bin`, the snap, the Docker image |
+| cantools | ARXML, KCD and SYM databases (DBC files need nothing: ser2netweb reads them itself) | the same |
+
+pip / pipx: the extras `ser2netweb[can]`, `ser2netweb[dbc]`, or `ser2netweb[all]`. A source
+checkout: `requirements-optional.txt`. The Homebrew formula and the distribution recipes of
+`packaging/` don't bring them (SocketCAN adapters need neither). `ser2netweb --about` lists
+both and says how to add a missing one to your install.
+
+## Setting up a bus
+
+**CAN → + Add CAN bus** (admins). The form:
+
+![The form of a new CAN bus](screenshots/can-bus-form.png)
+
+- **Adapter.** *Adapters on this computer* lists what is plugged in now (Linux: the CAN
+  interfaces with make, driver and USB serial number; Windows: the CANlib channels; always
+  the simulated bus); picking one fills the fields. A Linux interface name (`can0`) can
+  change when adapters are plugged in another order: the **USB serial number** (or the
+  **USB port**, `1-2.3`) finds the same adapter whatever it is called; with two adapters of
+  the same kind, one of these tells them apart.
+- **Bit timing.** The bit rate (5 kbit/s to 1 Mbit/s), **Classic CAN** or **CAN FD** with the
+  data bit rate (up to 15 Mbit/s; the Leaf v3 goes to 8), and the restart time after
+  bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW, the time
+  quantum and segments of both phases, one shot (a frame nobody acknowledges is not tried
+  again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
+  modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
+  (`bus.manage`).
+- **On the bus** — the choice that matters most, and the form makes you pick one:
+  - **Listen only** — the adapter never acknowledges and never sends. Safe on any bus: the
+    other nodes don't notice it. Nothing can be sent.
+  - **Take part in the bus** — it acknowledges every frame it receives, sends error frames,
+    and may send when transmission is on.
+
+  **On a bench with one target**, this decides whether the target works. A CAN frame counts
+  as sent only when at least one other node acknowledges it. With the adapter listening
+  only, a target that is alone on the bus gets no acknowledgement, sends each frame again
+  and again and goes error passive (its transmit counter stops at 128, so it never goes
+  bus-off): the trace then shows error frames and not one valid frame. With the adapter
+  taking part, the same target works — but only because the adapter acknowledges it: a node
+  that "works only with the analyzer attached" has no other partner on its real bus. The
+  Diagnosis tab says which case it sees. A bus stored without a choice (an API call, an
+  old file) listens only.
+- **Transmission.**
+  - **Frames may be sent** (off by default): by operators on the bus page, by REST and stream
+    clients with an operator token, and by the network services that may send. With the
+    adapter listening only, nothing can be sent whatever this says.
+  - **Identifiers that may be sent**: blank = all; hex identifiers and ranges, a 29-bit one
+    with a trailing `x`: `100-1FF, 7DF, 18DA0000x-18DAFFFFx`. Anything else is refused
+    (`id-not-allowed`).
+  - **Rate limit**: frames per second per client (0: none).
+  - **Operators may change the bit timing** (else admins only).
+  - *More transmission settings*: how long a frame may wait before it is given up
+    (`max_age_ms`, 2000), the frames inside the adapter at a time (`window`, 1 to 8, 4), how
+    long without a confirmation before the path counts as stuck (`stuck_ms`, 300), the frames
+    one client may have waiting (`session_queue`, 1000), the bus load above which generated
+    traffic (periodic frames, the load generator, the rest-bus simulation) waits
+    (`max_load_percent`, 0: never), the longest lock (`locks.max_minutes`, 240).
+- **Network services** (socketcand, SLCAN, cannelloni, pcapng), each off, see
+  [Network services](#network-services). **Lending the adapter (USB/IP)**: see
+  [Lending](#lending-the-adapter-over-usbip). **Signals**, **Alerts**, **MQTT**: see
+  [Signals …](#signals-rest-bus-simulation-alerts-mqtt). **Recording**: how many recent frames
+  the server keeps for the trace and its download (100 000).
+
+The form warns (it doesn't refuse) when transmission is on while the adapter only listens,
+and when the adapter takes part without transmission: it still acknowledges every frame.
+
+**Sending is refused with a reason**, each frame on its own: `stopped`, `listen-only`,
+`tx-disabled`, `not-allowed` (a viewer), `locked`, `id-not-allowed`, `fd-on-classic-bus`,
+`bad-frame`, `bad-length`, `rate-limit`, `queue-full`; afterwards `expired`, `flushed` or
+`failed`. The result of a sent frame is `sent` with its sequence number and time stamps.
+
+**Locks.** An operator takes the **transmit lock** (only their sessions may send; others'
+waiting frames are refused with `locked`) and/or the **settings lock** (only they may
+change the bit timing), for some minutes and with a note everybody sees (Transmit tab,
+`ser2netweb-can lock`, the REST API). A lock ends by itself at its time; admins may break
+one. The holder is a person: the account of a browser or of a personal access token (they
+share a lock), or `api-token:NAME` for an admin-issued token.
+
+## The bit rate on Linux
+
+Changing a SocketCAN interface's bit timing or modes, restarting it after bus-off and
+dropping its transmit queue need `CAP_NET_ADMIN`. ser2netweb runs unprivileged, so it
+asks the **helper**; without one it can only use the interface as it is.
+
+### The root helper
+
+`ser2netweb-helper.service` is a small root service (off by default) that does those few
+things for ser2netweb, for the interfaces an admin lists, and nothing else.
+
+- **Installed** by the `.deb` / `.rpm` (and the APT / DNF repositories) as
+  `/usr/lib/systemd/system/ser2netweb-helper.service`, not enabled. A source checkout in
+  `/opt/ser2netweb`: `systemd/ser2netweb-helper.service`; the standalone binary in
+  `/usr/local/bin`: `systemd/ser2netweb-helper-standalone.service` (copy it as
+  `/etc/systemd/system/ser2netweb-helper.service`). The helper is the same program
+  (`ser2netweb helper`, or `python3 -E -s -m ser2netweb.helper` from a checkout).
+- **The allow-list** `/etc/ser2netweb/helper.json` (root's, writable by nobody else; missing
+  or broken: nothing is allowed; read again for every request). An entry names an interface,
+  a USB serial number, or both:
+
+  ```json
+  {"can": [{"interface": "can0"}, {"usb_serial": "012345"}],
+   "max_rcvbuf": 8388608}
+  ```
+  Example: [`packaging/can/helper.json`](../packaging/can/helper.json) (packages:
+  `/usr/share/doc/ser2netweb/examples/helper.json`).
+- **Enable it:**
+  ```bash
+  sudo install -d -m 0755 /etc/ser2netweb
+  sudoedit /etc/ser2netweb/helper.json          # the interfaces it may set up
+  sudo systemctl enable --now ser2netweb-helper
+  journalctl -u ser2netweb-helper               # every request, with the pid and uid that asked
+  ```
+- **What it may do**, for an allow-listed interface: set the bit timing and modes (down,
+  `ip link set … type can …`, up), restart it after bus-off, drop its transmit queue (down +
+  up), blink its LED (`ethtool --identify`; nothing in the UI asks for it yet), and raise the
+  receive buffer of ser2netweb's own CAN socket (up to `max_rcvbuf`, 8 MiB). With the
+  drop-in of [Lending](#lending-the-adapter-over-usbip) it also lends allow-listed USB
+  devices. It listens on `/run/ser2netweb/helper.sock` (0660, group `ser2netweb`) and
+  answers root and the account `ser2netweb` only. It runs with `CAP_NET_ADMIN` and nothing
+  else, in a tight sandbox (`systemd-analyze security ser2netweb-helper`).
+
+With the helper running, the bus page's settings, `ser2netweb-can set` and the python-can
+interface change the bit rate live, and a re-plugged adapter gets the bus's settings again.
+On a busy bus the larger receive buffer matters: through Linux 6.17 the kernel's default
+limit (`net.core.rmem_max`) holds only a few hundred frames, roughly 25 ms at 20 000
+frames/s; without the helper, raising that sysctl does the same.
+
+### systemd-networkd
+
+Without the helper, let systemd-networkd set the interface up whenever it appears:
+[`packaging/can/80-can.network`](../packaging/can/80-can.network) (packages:
+`/usr/share/doc/ser2netweb/examples/80-can.network`) has the bit rate, sample point,
+restart time and bus-error reporting, and CAN FD and listen-only as comments.
+
+```bash
+sudo cp 80-can.network /etc/systemd/network/80-can.network   # edit [Match] and the rates
+sudo systemctl enable --now systemd-networkd
+sudo networkctl reload && sudo networkctl reconfigure can0
+ip -details link show can0                                    # what the adapter runs
+```
+
+Then give the bus the same settings in its form (bit rate, FD, listen only or take part,
+restart time, bus-error reporting), or untick **Set the adapter's bit timing and modes**:
+otherwise the bus page says that the adapter runs other settings than wanted. Don't use
+networkd and the helper for the same interface. By hand, once:
+`sudo ip link set can0 type can bitrate 500000 restart-ms 100 && sudo ip link set can0 up`.
+
+### Docker
+
+A SocketCAN interface belongs to the host's network: the container sees it only with
+`network_mode: host` (`--network host`). The image has python-can and cantools. The helper
+is not used with Docker: set the bit rate on the host (systemd-networkd or `ip link`), and
+ser2netweb in the container reads it. Lending needs the helper and is not available from a
+container. More in [DOCKER.md](DOCKER.md#can-buses).
+
+## The pages
+
+**CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
+second and load, error state with the counters, and clients; Start / Stop / Restart
+(operators), Edit / Delete (admins). `/can/bittiming` is the bit-timing calculator.
+
+A bus's page has a header that follows the bus every 2 seconds (state, *On the bus*: the
+error state, error counters, frames per second in and out, bus load, frames in and out,
+**Lost**, bit rate and mode, clients) with banners for what needs attention (adapter
+missing, lent out, bus-off, error passive, a stuck transmit path, settings that differ
+from the wanted ones, locks, the diagnosis's worst finding, active alerts, a running
+simulation or job). **Connect from your PC** has the lines to copy for this bus and this
+server: the client's install line, the server and token variables, `dump`, `send`, the Kvaser
+and vcan bridges, Wireshark, python-can, and the recipes of the enabled services. Its tabs:
+
+| Tab | Who | What |
+|---|---|---|
+| **Trace** | everybody | the frames live, newest at the bottom (the page keeps the newest 20 000): pause, clear, an identifier filter (`123, 7E0-7EF, 18DA00F1x, 100/700`), error frames and own frames on or off, the time as time of day, since the first frame, since the frame before or since the same identifier before; error frames in words; a click shows everything of a frame (and its signals). *Save what is shown* (candump, CSV) and *Download the bus's recent frames* (candump, Vector ASC, CSV, PEAK TRC, pcapng) |
+| **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when it is overdue |
+| **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots, sending a message by its signal values |
+| **Transmit** | operators | one frame with its result in plain words; the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
+| **Simulation** | operators | the rest-bus simulation of a database's nodes |
+| **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
+| **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
+| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply or save the result (by role); the bit-rate scan |
+| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, live (not saved) |
+| **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
+| **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
+
+## From developer PCs: shared and exclusive mode
+
+There are two ways to use the lab's adapter from a developer PC, and neither alone gives
+everything a locally plugged adapter does.
+
+- **Shared mode** (the default): ser2netweb keeps the adapter and fans the bus out. Many
+  people at once, with roles, locks and the audit log; the PC reaches the bus through the
+  browser, `ser2netweb-can`, python-can, a local vcan or Kvaser virtual channel, or a
+  network service.
+- **Exclusive mode** (lending): the adapter's USB connection is moved to one PC with
+  USB/IP for a while; there it looks plugged in, with the vendor's own driver and tools.
+  Meanwhile the bus is stopped on the server and nobody else sees it.
+
+| | Shared mode | Exclusive mode (lending) |
+|---|---|---|
+| Who | many PCs and people at once | one PC, for a lease of some minutes |
+| What the PC has | the bus through ser2netweb | the USB adapter itself |
+| Kvaser driver, CanKing, CANlib programs | through a Kvaser virtual channel (Windows), if the program can open virtual channels | as with a local adapter |
+| CANlib programs that open no virtual channel (many vendor flash tools), J2534 / RP1210, Kvaser's device tools | no | as with a local adapter (not tested yet) |
+| Bit rate, bus on/off, restart after bus-off | through ser2netweb (the Settings tab, `ser2netweb-can set`, the python-can interface), the same for everybody, under the settings lock; not through `ip link` on the vcan or a tool's bus-parameter dialog | the tool's own way |
+| Time stamps | the server's and the adapter's in the stream, the python-can interface, pcapng and the trace; programs on a local vcan or virtual channel see the arrival time there | as local |
+| A frame's result, error counters, bus state | through the python-can interface, `ser2netweb-can` and the pages; the local vcan always looks healthy (the bus's error frames are written into it), Kvaser virtual channels get error frames without details | as local |
+| Per-frame single shot with its result, device bus statistics, CANlib object buffers | no (one shot is a setting of the whole bus) | as local |
+| Tight transmit timing | a tool's own timers get the network's jitter; steady periods come from periodic jobs on the server (python-can's `send_periodic`, the periodic list: absolute deadlines, no drift), and the bridges carry small gaps along | as local, plus USB/IP over the network |
+| The server's monitor and other users meanwhile | yes | no: the bus is stopped while lent |
+| Firmware update of the adapter | no | not supported: plug it in locally |
+| Server | Linux or Windows | Linux with the helper; a Windows host: usbipd-win by hand |
+| Developer PC | anything with a browser; the client on Windows, Linux, macOS | Linux (root, `vhci-hcd`, a kernel that knows the adapter: 6.9 for a Leaf v3) or Windows (usbip-win2); no macOS client |
+| On the network | HTTPS and a token for the stream; the plain services have no password | USB/IP has no encryption and no authentication: the LAN, or an SSH tunnel |
+
+Neither mode can do the physical part (wiring, termination, a scope, re-plugging the
+adapter), take the network's round trip out of a reaction (measurements stay exact: the
+time stamps are taken next to the adapter), or give one person the vendor stack while
+others and the server's monitor keep watching. A bus-off can't be provoked from the
+adapter either: the Leaf v3 does not generate error frames (a fixture that shorts CAN-H to
+CAN-L does).
+
+## Access tokens
+
+The client, the python-can interface and scripts sign in with a token. Make your own under
+**Settings → Access tokens** (shown once): it acts as you, with your role as it is now and
+at most the role you give it, and the audit log and the locks name you. A *viewer* token
+watches; starting and stopping a bus, sending, locks, flushing, adding periodic frames, the
+tools and a lease need *operator*; changing the bus settings needs admin, or operator where
+the bus allows it; creating, editing and deleting buses and storing databases need admin.
+Admins can also issue named tokens (**Settings → REST API token → More tokens**), which act
+as `api-token:NAME`. Send a token as `Authorization: Bearer <token>`; over plain `http://`
+it travels readable, so use HTTPS on a network you don't trust.
+
+## Client recipes
+
+The client package **`ser2netweb-can`** is in this repository,
+[`clients/ser2netweb-can`](../clients/ser2netweb-can/README.md), under the **MIT licence**
+(the server is AGPL-3.0 or commercial), so that it can go into any test software. Python
+3.9 or later; it needs only `websockets` (python-can for the python-can interface and the
+Kvaser bridge):
+
+```bash
+pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"
+# or from a checkout: pip install "./clients/ser2netweb-can[python-can]"
+export SER2NETWEB_URL=https://lab-pc:8080 SER2NETWEB_TOKEN=s2n_...
+```
+
+The URL is the admin UI's, as the browser shows it. Its README has every command, option
+and setting; the recipes below are the common ones. `lab-can` stands for the bus's name.
+
+### ser2netweb-can
+
+```bash
+ser2netweb-can buses                                  # the server's buses
+ser2netweb-can status lab-can
+ser2netweb-can dump lab-can --filter 7E8:7F8          # candump -L lines; --format json
+ser2netweb-can send lab-can 123#DEADBEEF 18DAF110#0201050000000000
+ser2netweb-can set lab-can --bitrate 250000           # needs the right to change it
+ser2netweb-can lock lab-can --minutes 30 --note "flashing the ECU"
+```
+
+It reconnects by itself and asks for the frames it missed; what it could not get is
+reported, never left out.
+
+### python-can
+
+The python-can interface `ser2netweb` (installed with the client):
+
+```python
+import can
+bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: the variables above
+```
+
+Filters are applied on the server, `send_periodic()` becomes a periodic job of the server,
+`bitrate=` / `fd=` / `timing=` change the bus only when you may and when they differ from
+what it runs (otherwise opening fails with the reason). `state` reads the bus: `PASSIVE`
+means listen only, never *error passive* (`bus.link_state` has the controller's state).
+
+Without the client, python-can's own interfaces reach the bus through its
+[network services](#network-services):
+
+```python
+bus = can.Bus(interface="socketcand", host="lab-pc", port=29536, channel="lab-can")
+bus = can.Bus(interface="slcan", channel="socket://lab-pc:3333", bitrate=500000)  # the bus's rate
+```
+
+python-can's socketcand interface is classic CAN only; its slcan interface does CAN FD with
+`timing=can.BitTimingFd(...)` at a data rate of 2 or 5 Mbit/s (the rate the bus runs: the
+service never changes the adapter).
+
+### can-utils, ISO-TP, J1939 and every SocketCAN program (Linux)
+
+Mirror the bus onto a local vcan, both ways:
+
+```bash
+sudo modprobe vcan
+sudo ip link add vcan0 type vcan && sudo ip link set vcan0 mtu 72 up    # mtu 72: CAN FD
+ser2netweb-can attach lab-can --vcan vcan0
+candump -e vcan0            # the bus, error frames included
+cansend vcan0 123#01        # sent through your session (your rights and locks apply)
+```
+
+The bit rate set on vcan0 means nothing; the bus's own is changed with
+`ser2netweb-can set`.
+
+### Wireshark
+
+```bash
+ser2netweb-can pcap lab-can | wireshark -k -i -
+```
+
+pcapng with `LINKTYPE_CAN_SOCKETCAN` and nanosecond time stamps; Wireshark's CAN, CAN FD,
+CANopen, J1939, ISO-TP/UDS dissectors apply. The pcapng service of a bus (port > 0) works
+without the client: `nc lab-pc PORT | wireshark -k -i -`. Wireshark 5 drops
+`-i TCP@host:port` (still in 4.6); stdin works with both.
+
+### SavvyCAN
+
+SavvyCAN's socketcand connection (classic CAN) to the bus's socketcand service: host
+`lab-pc`, port 29536, the bus's name. Or run SavvyCAN on Linux on a vcan from
+`ser2netweb-can attach`.
+
+### cannelloni
+
+The bus's cannelloni service (see [Network services](#network-services)) with
+[cannelloni](https://github.com/mguentner/cannelloni) on a Linux PC, into its vcan0:
+
+```bash
+# UDP: the service sends to the peer set in the bus's form (the PC's IP and port 20001 here)
+cannelloni -I vcan0 -R lab-pc -r 20000 -l 20001
+# TCP: the service is the server
+cannelloni -I vcan0 -C c -R lab-pc -r 20000
+```
+
+### slcand (Linux, stock tools)
+
+```bash
+sudo modprobe slcan
+sudo socat pty,link=/dev/netcan0,raw tcp:lab-pc:3333 &
+sudo slcand -o -c -s6 /dev/netcan0 slcan0 && sudo ip link set slcan0 up   # -s6: 500 kbit/s, the bus's rate
+```
+
+The pseudo-terminal's link must be under `/dev/`: slcand puts `/dev/` in front of any other
+path. The kernel's slcan is classic CAN only.
+
+### Kvaser CanKing (Windows)
+
+The bus as a Kvaser virtual channel, so CanKing and other CANlib programs see it as a
+Kvaser adapter:
+
+1. Install the Kvaser driver with its virtual channels and the client with python-can.
+2. `python -c "import can; print(can.detect_available_configs('kvaser'))"` lists the
+   channels; pick two channels of the same virtual device (all channels of one virtual
+   device are one virtual bus).
+3. `ser2netweb-can attach lab-can --kvaser-virtual 0` (one channel of the virtual device).
+4. In CanKing, open the **other** channel of that device with the bus's bit rate (and data
+   rate), and go on bus.
+
+The bridge refuses a channel that is not virtual. The bit rate chosen in CanKing sets only
+the virtual channel; the bus's own is changed with `ser2netweb-can set`.
+
+### MATLAB and other CANlib programs
+
+Programs that can open Kvaser virtual channels (MATLAB's Vehicle Network Toolbox with a
+Kvaser virtual channel, BUSMASTER, own CANlib code with `canOPEN_ACCEPT_VIRTUAL`) work the
+same way, with the limits of the table above: their bit-rate setting does nothing to the
+bus, their time stamps are the virtual channel's, error frames come without details, and a
+program that opens only physical channels needs exclusive mode.
+
+### Zephyr
+
+Zephyr's CAN driver tests (`tests/drivers/can/host`) and its CANopen flash runner take the
+bus from a python-can configuration context. Put one in `~/can.conf` (also `~/.canrc`;
+Windows: `can.ini` or `%APPDATA%\can.ini`):
+
+```ini
+[lab]
+interface = ser2netweb
+channel = lab-can
+url = https://lab-pc:8080
+token = s2n_...
+```
+
+```bash
+west twister -p <board> --device-testing --device-serial /dev/ttyACM0 -X can:lab -T tests/drivers/can/host/
+west flash --runner canopen --node-id 10 --can-context lab
+```
+
+The board's console can be one of ser2netweb's serial mappings (a virtual COM port on the
+PC: [VIRTUAL-COM.md](VIRTUAL-COM.md)). A program download is many SDO round trips: over a
+slow network raise `--sdo-timeout`, and take the transmit lock first
+(`ser2netweb-can lock lab-can --minutes 15 --note "west flash"`).
+
+### pytest and other python-can programs
+
+Anything that takes its bus from python-can's configuration (`can.Bus(config_context=...)`,
+`CAN_INTERFACE` / `CAN_CHANNEL` / `CAN_CONFIG`, canopen, cantools, udsoncan with python-can,
+a pytest fixture) uses the context above. A test that sets the bit rate with
+`ip link set can0 …` itself can't do that on a vcan mirror: give the bit rate in the
+context (`bitrate = 500000`), which the interface applies when you may, or use
+`ser2netweb-can set`.
+
+### labgrid
+
+labgrid has no CAN resource of its own: tests reach the bus through the python-can
+interface, and the target's serial console can be a ser2netweb mapping with RFC 2217, as
+labgrid uses ser2net for.
+
+## Network services
+
+Each bus can serve four protocols, each off until switched on in its form, each with its
+address (127.0.0.1 by default), port, the client addresses that may connect (empty: any),
+at most 8 clients (1 to 64), and **Clients may send** (off: read only; on, sending also
+needs transmission on for the bus). They have no password: keep them on 127.0.0.1 (an SSH
+tunnel) or name the client addresses. A client counts as a person called by its address in
+the audit log and the Clients tab; what it sends goes through the bus's transmit policy and
+locks like anything else.
+
+| Service | Default port | For | Notes |
+|---|---|---|---|
+| socketcand | TCP 29536 | python-can's `socketcand`, SavvyCAN, Kayak | raw, BCM, control and ISO-TP modes; `< open NAME >` takes the bus's name, id or adapter; CAN FD frames as socketcand's newer `fdframe` / `fdsend` (no released client reads them yet); optional discovery beacon (UDP 42000, every 3 s) |
+| SLCAN | TCP 3333 | python-can's `slcan` with `socket://host:port`, `socat` + `slcand` | Lawicel with the CAN FD extension; `S`, `Y` and one-shot commands never change the shared adapter: they are answered with OK only when they match what the bus runs; `O` / `L` / `C`, filters and time stamps are per connection; no error frames |
+| cannelloni | UDP and/or TCP 20000 | cannelloni | UDP sends to one configured peer (`IP:port`) and drops datagrams from anybody else; TCP takes one client; no error frames either way |
+| pcapng | TCP, none until set | `nc host port \| wireshark -k -i -` | read only; a port must be given |
+
+A Windows host needs a firewall rule for them ([WINDOWS.md](WINDOWS.md#windows-firewall)).
+`ser2netweb-can` and the python-can interface need none of these: they use the server's
+own address with a token.
+
+## Lending the adapter over USB/IP
+
+**Exclusive mode, experimental, Linux server.** An operator takes a time-boxed lease of the
+bus's USB adapter for their PC; the PC attaches it with a stock USB/IP client and uses it as
+if it were plugged in (the Kvaser driver, CanKing, CANlib). ser2netweb does the USB/IP
+handshake and the checks; the kernel's `usbip-host` carries the USB traffic, and the helper
+binds the adapter to it. While lent, the bus is stopped and shows
+"lent to *user* from *address* until *HH:MM*"; when the lease ends the adapter goes back to
+its driver and the bus starts again with its settings.
+
+### On the server
+
+1. The [helper](#the-root-helper), with the USB/IP drop-in and the kernel module:
+   ```bash
+   sudo install -d -m 0755 /etc/systemd/system/ser2netweb-helper.service.d
+   sudo install -m 0644 helper-usbip.conf /etc/systemd/system/ser2netweb-helper.service.d/usbip.conf
+   echo usbip-host | sudo tee /etc/modules-load.d/usbip-host.conf
+   sudo modprobe usbip-host
+   sudo systemctl daemon-reload && sudo systemctl restart ser2netweb-helper
+   ```
+   [`packaging/can/helper-usbip.conf`](../packaging/can/helper-usbip.conf) (packages:
+   `/usr/share/doc/ser2netweb/examples/helper-usbip.conf`) lets the helper write the few
+   sysfs files of the USB/IP stub; without it lending fails with "Read-only file system".
+2. Allow the adapter in `/etc/ser2netweb/helper.json`, as `VID:PID:serial` (hex, as `lsusb`
+   shows; `VID:PID` alone allows every one of that kind):
+   ```json
+   {"can": [{"interface": "can0"}], "usb": ["0bfd:0117:012345"]}
+   ```
+   The helper takes back an allow-listed device it finds bound to `usbip-host` without a
+   lease (at its start and while it runs): don't share such a device with another
+   `usbipd`. Nothing
+   else may listen on the lending port (`ss -ltnp | grep 3240`).
+3. In the bus's form, **Lending the adapter (USB/IP)**: **May be lent**, the address to
+   listen on (`0.0.0.0` or the LAN address; 127.0.0.1 works only through an SSH tunnel),
+   port 3240, the longest lease (240 minutes), the client addresses that may attach.
+   *More lending settings*: how long a lease waits for its client to come back after a
+   disconnect (60 s), and whether an attach needs a lease taken through ser2netweb (on; off:
+   any allowed address may attach while nobody has it). The adapter to lend is the
+   allow-listed USB device at the bus's USB port, else with its USB serial number, else
+   the one behind its interface.
+4. Take a lease: the bus's **Lending** tab (for the browser's address), or
+   `POST /api/v1/can/buses/{id}/lend` with `{"minutes": 30}` (and `"client": "IP"` for
+   another address). The answer and the tab have the commands with the lease's own bus id
+   (the device's bus id and a random part, `1-2.k3f9a2x7q8m4`). Taking a lease stops the
+   bus at once: its users are disconnected.
+
+### Linux client
+
+Root, the `usbip` tool (Ubuntu: `linux-tools-$(uname -r)`; Debian, Fedora, Arch: the
+package `usbip`) and a kernel that knows the adapter (6.9 or later for a Leaf v3: the
+driver runs on the PC now):
+
+```bash
+sudo modprobe vhci-hcd
+sudo usbip list -r lab-pc                        # the lease's device, for your address only
+sudo usbip attach -r lab-pc -b 1-2.k3f9a2x7q8m4  # add --tcp-port N before attach for another port
+ip -details link show                            # the adapter is a local can0 now
+sudo ip link set can0 type can bitrate 500000 && sudo ip link set can0 up   # yours to set up
+sudo usbip port                                  # the port it is on, then to give it back:
+sudo usbip detach -p <port>
+```
+
+### Windows client (usbip-win2)
+
+1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2) from its releases (Windows
+   10 1903 or later, signed drivers), and the Kvaser driver.
+2. In an administrator prompt:
+   ```bat
+   usbip.exe attach -r lab-pc -b 1-2.k3f9a2x7q8m4
+   ```
+   (`usbip.exe --tcp-port N attach …` for another port). The Leaf appears in the Device
+   Manager with the Kvaser driver; CanKing opens it as a local adapter.
+3. Give it back: `usbip.exe port`, then `usbip.exe detach -p 1` (the port it showed).
+
+### When a lease ends
+
+It ends when its holder or an admin gives it back (the Lending tab, `DELETE
+/api/v1/can/buses/{id}/lend`), at its time, when the PC detached and did not attach again
+within the re-attach time (usbip-win2 attaches again by itself after a short network
+glitch), at once when the adapter is unplugged, and when lending is switched off or the bus
+deleted. A PC that vanished without detaching is noticed by the connection's keepalive
+within about 30 seconds, and the re-attach time runs from then. The helper keeps an attached
+lease while ser2netweb restarts, and ser2netweb takes it over again; a lease that was never
+attached is lost on a restart.
+
+### Security
+
+USB/IP has **no encryption and no authentication**: after the attach, the PC talks to
+kernel code on the server. The lease binds an attach to its address and time and its bus id
+keeps other addresses out, but that id is visible on the network. Lend only to trusted
+machines on the LAN, or through an SSH tunnel: `lend` on 127.0.0.1, the lease for
+127.0.0.1 (`"client": "127.0.0.1"` in the REST request), then on the PC
+`ssh -L 3240:127.0.0.1:3240 lab-pc` and `usbip attach -r 127.0.0.1 -b …`.
+
+**Firmware updates are not supported over a lease**: an adapter that re-enumerates during
+the update may land on the server's own driver halfway through. Plug it into the PC for
+that.
+
+## Diagnosis, bit timing and driver tests
+
+![The Diagnosis tab with the health report](screenshots/can-diagnosis.png)
+
+- **Diagnosis** (tab, `GET .../diagnosis`): rules over the state, the counters, the error
+  frames, the transmit path, the losses and the identifiers, with what to try: nobody
+  acknowledges, the lone node, a listen-only partner, different bit rates, a classic node on
+  a CAN FD bus, frames stuck in the transmit path, bus-off and bus-off loops, error passive,
+  bus errors, frames lost in the adapter, on the computer or by one client, a busy bus,
+  identifiers that stop or come and go, settings that did not take.
+- **Health report** (in the Diagnosis tab, `GET /api/v1/can/health`, and the start-up
+  log): the kernel against the Leaf v3's 6.9, the CAN modules, modprobe blacklists (Kvaser's
+  linuxcan), the USB adapters and their drivers, whether CAN sockets may be opened, the
+  helper; on Windows, python-can.
+- **Bit timing** (tab, `/can/bittiming`, `GET /api/v1/can/bittiming`): for the Kvaser
+  adapters (or the limits the adapter itself reports) and STM32 bxCAN and FDCAN, NXP
+  FlexCAN, MCP2515, SJA1000, ESP32 TWAI: every valid setting for a bit rate with its sample
+  point and error, the best one, the CAN FD data phase, the register values both ways, and
+  what Linux itself would pick. The **bit-rate scan** listens at each common rate and finds
+  the one the other nodes use (it needs the right to change the settings and, on Linux, the
+  helper).
+- **Driver test tools** (Tools tab, `POST .../jobs`), each a job of the person who starts
+  it, through the bus's transmit policy: `canfdtest` (a host compatible with can-utils'
+  `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),
+  `generator` (cangen-like load, a target bus load, DLC 9..15), `timing-matrix` (bit
+  timings in turn, restored after), `latency` (request to response on the adapter's
+  clock), `expect` (byte-exact expected frames, also from a log file), `responder`
+  (triggered and remote-request replies), `bitrate-scan`.
+
+## Signals, rest-bus simulation, alerts, MQTT
+
+- **Databases and signals.** Admins attach DBC files (ARXML, KCD and SYM with cantools) to a
+  bus, up to 16 of 16 MB each (Signals tab, `PUT .../databases/{name}`). A file is parsed in a
+  separate process with time and memory limits before it is kept. The bus's frames are then
+  decoded live (values, units, value names, minimum and maximum, a short history for the
+  plots), a traced frame shows its signals, and operators send a message by its signal
+  values, with rolling counters and checksums (XOR, CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled
+  in from the bus's E2E rules.
+- **Rest-bus simulation** (Simulation tab, `.../restbus`): plays chosen nodes of the
+  databases: their messages at their cycle times, values changeable live, counters and
+  checksums filled in; one job of the operator who starts it, held back above the bus's
+  load ceiling, refused while the bus can't send. `signals.autostart` starts it with the bus.
+- **Alerts** (the form's *Alerts*): bus-off, error passive, a silent bus, a missing
+  identifier, a signal above, below, outside, inside, equal to or changing, the error frame
+  rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
+  notifications *CAN bus alert* and *CAN bus alert over* (Settings → Notifications; off until
+  ticked).
+- **MQTT and Sparkplug B** (the form's *MQTT*, needs paho-mqtt): the frames
+  (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
+  (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
+  *commands* frames to send on `<base>/send` (answered on `<base>/send/result`, through the
+  transmit policy); or the bus as a Sparkplug B edge node with one device per message. The
+  MQTT passwords are never in an answer of the API. The connection settings are those of a
+  mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
+
+## Recording
+
+Recording a bus into files and playing a recording back are still being finished, and will
+be described here when they are. Until then: the Trace tab's *Save* and *Download*,
+`ser2netweb-can dump` (a candump log) and `ser2netweb-can pcap -o FILE`.
+
+## REST API, stream protocol, metrics
+
+- **REST:** `/api/v1/can/...` with a bearer token; the whole list with the bodies and
+  answers is in `GET /api/v1/openapi.json` (no token needed), and an overview in the
+  README's *REST API*. `GET /api/v1/info` lists the features `can` and `can-lend`. Frames
+  in JSON: `{"id": "123" | "18DAF110x", "data": "0102", "fd": false, "brs": false, "rtr":
+  false, "len": n, ...}` (a 29-bit identifier ends in `x`).
+- **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
+  `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
+  both time stamps, events (results, losses, state, settings, locks), control requests
+  (filters, periodic frames, locks, settings, flush, restart), resuming after a reconnect
+  from a sequence number. The messages are defined in `ser2netweb/can/stream.py` (the client
+  package has a byte-identical copy). At most 4 streams per user and bus, 16 per bus, 64 in
+  all.
+- **Metrics** (`/metrics`, only while CAN buses exist): `ser2net_can_buses`,
+  `ser2net_can_bus_state` and `ser2net_can_link_state` (one series per state),
+  `ser2net_can_frames_rx_total`, `ser2net_can_frames_tx_total`,
+  `ser2net_can_error_frames_total`, `ser2net_can_frames_dropped_total` (lost below
+  ser2netweb: the socket buffer, the adapter), `ser2net_can_bus_load_percent`,
+  `ser2net_can_tec`, `ser2net_can_rec`, `ser2net_can_sessions`; labels `bus` and `id`. The
+  counters start again when a bus starts. `/api/v1/health`, the systemd status line and the
+  LAN cluster's fleet view count the running buses.
+- **Files:** `can/<bus id>/` (its databases), `logs/can/<bus id>.log`, `traces/can/` in the
+  data directory; backups and the mappings export carry the buses (`can_buses`). A 3.1
+  release drops `can_buses` from `config.json` at its first save (the newest backup keeps
+  them).
+
+## Troubleshooting
+
+### A lone target gets no acknowledgement
+
+*Seen as:* the target sends the same frame over and over, error frames and no valid frame;
+with sending, your frame stays **stuck** in the transmit path and the adapter's transmit
+counter stops at 128 (error passive, never bus-off). *Diagnosis:* "Error frames but not one
+valid frame" (the adapter listens only) or "Nobody acknowledges this adapter's frames".
+*Fix:* a second node that takes part (the adapter itself with **Take part in the bus**), the
+same bit rate, and a powered transceiver in normal mode. "Works only with the analyzer
+attached" is the same thing seen from the target's side: the Diagnosis tab notes it
+("This adapter acknowledges every frame"). **Flush** drops a frame that should not go out
+any more.
+
+### Termination and wiring
+
+*Seen as:* bus errors between valid frames, error frames, error passive, a node that comes
+and goes. CAN needs 120 Ω at each of the two ends: about 60 Ω between CAN-H and CAN-L with
+the power off. The Leaf v3 has no terminator of its own. Check CAN-H to CAN-H, CAN-L to
+CAN-L and a common ground.
+
+### Wrong bit rate
+
+*Seen as:* every frame ends in an error, the receive counter climbs to 128, a node that keeps
+sending goes bus-off. *Diagnosis:* "The nodes most likely run different bit rates" (or, while
+listening only, "Error frames but not one valid frame"). *Fix:* the **bit-rate scan** (Bit
+timing tab) finds the rate the others use; the calculator works out the registers for the
+target's real clock (an 8 MHz crystal taken for 16 MHz halves the bit rate). CAN FD: the
+data rate, bit rate switch and ISO mode must match too; "CAN FD frames don't get through"
+and "This adapter may destroy CAN FD frames" point at a classic node on an FD bus.
+
+### Bus-off
+
+*Seen as:* the header's *On the bus* says **bus-off**, a banner, the finding "The adapter is
+bus-off" ("goes bus-off again and again" for a loop), the alert rule *bus_off*,
+`ser2net_can_link_state{state="bus-off"}`. The adapter sends nothing until it restarts: by
+itself after the restart time (100 ms by default; 0 means only by hand), or with **Restart
+after bus-off** (Transmit tab, `POST .../busrestart`, `busrestart()` of the client
+library). On Linux the restart needs the helper. Bus-off over and over
+means a real fault (bit rate, wiring) that the restart only repeats.
+
+### "No buffer space available"
+
+A SocketCAN program gets this when the interface's transmit queue is full, nearly always
+because nobody acknowledges and the first frame is retried forever. ser2netweb never fills
+the adapter's queue (a window of 4 frames): frames wait in each client's own queue, the
+path is shown as **stuck**, a frame that waited longer than its maximum age is `expired`,
+and a client whose queue is full gets `queue-full`. Fix the acknowledgement (above); on a
+local vcan from `attach`, the bridge's refusals are counted and logged.
+
+### Frames lost
+
+**Lost** in the header and `ser2net_can_frames_dropped_total` count frames lost below
+ser2netweb (the socket's receive buffer, the adapter's overrun); the Clients tab counts what
+a client could not take, and clients get `lost` events. *Diagnosis:* "The adapter lost
+frames", "Frames were lost between the adapter and ser2netweb" (start the helper: it raises
+the receive buffer), "A client could not keep up".
+
+### A Leaf v3 is not recognised
+
+*Seen as:* the bus says the adapter is not there ("Plug the adapter in …"), `ip link` has no
+`can0`, `lsusb` shows `0bfd:0117`. *Health report:* "Linux X does not know the Kvaser Leaf
+v3" with the kernel's version, or "No driver for the …" when `kvaser_usb` is missing (Ubuntu:
+`linux-modules-extra-$(uname -r)`). *Fix:* Linux 6.9 or later (Ubuntu 24.04: the HWE kernel),
+or Kvaser's own drivers for the kernel you have.
+
+### Kvaser's linuxcan is installed
+
+*Health report:* "The kvaser_usb driver is blacklisted" (the modprobe file and line) and
+"Kvaser's linuxcan drivers are loaded". linuxcan (CANlib for Linux) blacklists the kernel's
+driver, so Kvaser adapters have no `can0`. Either remove the blacklist line and linuxcan and
+re-plug the adapter (SocketCAN), or keep linuxcan and give the bus the backend `pythoncan`
+with the interface `kvaser`.
+
+### Windows: another program has the Kvaser channel
+
+*Seen as:* "The adapter runs other settings than wanted" with what was wanted and what the
+adapter runs; *Diagnosis:* "The adapter does not run the wanted settings" saying that another
+program holds the channel's init access. CANlib gives the bit rate and the modes to the
+program that opened the channel first and silently ignores the others. Close that program
+(CanKing, another CANlib tool) or set the same bit rate there, then restart the bus; or start
+ser2netweb first. A bus that should only listen on a channel that would acknowledge (and no
+other program has it) is closed again instead of joining the bus.
+
+### The settings did not take on Linux
+
+*Seen as:* the same banner, with "needs the ser2netweb helper (or ser2netweb running with
+CAP_NET_ADMIN)"; *health report:* "ser2netweb can't change CAN interfaces by itself". Start
+the helper and allow the interface in `/etc/ser2netweb/helper.json`, or set the interface up
+with systemd-networkd / `ip link` and untick **Set the adapter's bit timing and modes**. With
+networkd, the bus's form must ask for what networkd sets.
+
+### CAN sockets can't be opened
+
+*Health report:* "CAN sockets can't be opened". Load `can_raw` (`sudo modprobe can_raw`),
+and check that a unit you copied by hand lists `AF_CAN` in `RestrictAddressFamilies=`.
+
+### WSL2
+
+WSL2 sees a USB adapter of the Windows computer only once it is attached with usbipd-win,
+and the WSL kernel may lack the CAN modules and drivers (`sudo modprobe vcan` and the health
+report say). On a Windows developer PC the simplest is the client on Windows itself (the
+Kvaser virtual channel, python-can); inside WSL2, `dump`, `send`, `pcap` and the python-can
+interface need only the network, and `attach --vcan` needs `vcan` in the WSL kernel. None of
+this has been tried on WSL2 yet.
+
+## What has not been checked on hardware yet
+
+The CAN code is tested on a simulated bus that follows the CAN rules, on Linux `vcan`
+interfaces, against python-can's own interfaces and a stand-in for Kvaser's CANlib; real
+adapters were not part of those tests. To be checked with Kvaser Leaf v3 adapters before
+relying on it: the SocketCAN behaviour of `kvaser_usb` (transmit queue and echoes, one-shot,
+error counters, bus-off and restart, hardware time stamps), the Windows CANlib backend (init
+access, silent mode, error frames, the time stamps), the Kvaser virtual-channel bridge with
+CanKing, exclusive mode with the Linux client and with usbip-win2, and the throughput at
+20 000 frames per second end to end. Exclusive mode stays experimental until then.

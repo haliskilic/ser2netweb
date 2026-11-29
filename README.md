@@ -54,10 +54,13 @@ düzenlemeye gerek yok.
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
 - Uzak baud/parity değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
+- Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
+  geliştiricilerin bilgisayarlarına açmak
 
 **Rehberler** (`docs/` altında, İngilizce): [Docker](docs/DOCKER.md) ·
 [Linux paket depoları](docs/PACKAGES.md) ·
 [Windows](docs/WINDOWS.md) · [Linux seri portları](docs/LINUX-SERIAL.md) ·
+[CAN hatları](docs/CAN.md) ·
 [reverse proxy](docs/REVERSE-PROXY.md) ·
 [MQTT, Modbus noktaları ve Sparkplug B](docs/MODBUS-MQTT.md) ·
 [LDAP / AD ve OIDC ile giriş](docs/SSO.md) ·
@@ -670,6 +673,12 @@ düzenlemeye gerek yok.
   Bildirimler varsayılan dille gider; log'lar, audit log ve REST API İngilizce kalır.
 - **Tamamen offline:** gerekli bağımlılıklar wheel olarak birlikte gelir, internet gerekmez
   (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
+- **CAN hatları:** ağa açılan USB-CAN adaptörleri (Linux'ta SocketCAN, Windows'ta Kvaser
+  CANlib): canlı trace, kimlikler, gönderme politikası ve kilitlerle gönderme, teşhis, bit
+  zamanlaması, sürücü testleri, DBC sinyalleri, rest-bus simülasyonu, alarmlar, MQTT;
+  python-can arayüzü ve vcan / Kvaser köprüleriyle `ser2netweb-can` istemcisi (MIT);
+  socketcand, SLCAN, cannelloni ve pcapng servisleri; adaptörü USB/IP ile ödünç verme.
+  Aşağıda *CAN hatları* ve [`docs/CAN.md`](docs/CAN.md).
 
 ---
 
@@ -918,8 +927,9 @@ pip bağımlılıkları PyPI'den kurar (`requirements.txt`'teki sürümlerin çe
 bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındaki wheel'ler kaynak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
 süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
-adaptörleri), `dbc` (cantools: DBC dosyaları) ve `all` ekleri isteğe bağlı paketleri ekler
-(sonradan: `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
+adaptörleri), `dbc` (cantools: ARXML, KCD ve SYM veritabanları; DBC dosyaları için
+gerekmez) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
+`pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
 | İşletim sistemi | Veri klasörü |
@@ -1283,6 +1293,42 @@ kimliği), portu kimin tuttuğu (`fuser`, `lsof`, `LCK..` dosyaları), ModemMana
 mini UART'ı parity desteklemez, Modbus RTU 8E1 için `dtoverlay=disable-bt` ile PL011
 gerekir).
 
+## 🚌 CAN hatları
+
+ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
+ya da başka bir SocketCAN adaptörü; Windows'ta CANlib üzerinden bir Kvaser ya da python-can'in
+tanıdığı başka bir adaptör) ağa bir **CAN hattı** olarak açılabilir: üst çubukta **CAN**. Her
+hattın bir sayfası var: canlı trace, kimlikler ve periyotları, gönderme (tek ve periyodik
+çerçeveler, gönderme ve ayar kilitleri), bit zamanlamasını canlı değiştirme, istemciler, bu
+bilgisayarın CAN sağlık raporuyla birlikte sade bir dille teşhis, bit zamanlaması
+hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar ve
+MQTT / Sparkplug B. Bir admin hat eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
+açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
+onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
+tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler.
+
+Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
+kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
+araçlar için socketcand, SLCAN, cannelloni ve pcapng servisleriyle ulaşır. İstemcide bir
+komut (candump gibi `dump`, cansend gibi `send`, `| wireshark -k -i -` için `pcap`, bit
+hızı, kilitler), bir python-can arayüzü (`can.Bus(interface="ser2netweb", ...)`: Zephyr'in
+twister'ı ve `west flash --runner canopen`, pytest, canopen, udsoncan) ve yerel bir `vcan`'e
+(Linux: can-utils, Wireshark, ISO-TP) ya da bir Kvaser sanal kanalına (Windows: CanKing)
+köprüler var.
+**Özel modda** (deneysel, Linux sunucu) bir operatör USB adaptörün kendisini USB/IP
+üzerinden bir süreliğine tek bir bilgisayara ödünç verir (Linux'ta `usbip`, Windows'ta
+usbip-win2); oradaki üretici araçları adaptörü o bilgisayara takılıymış gibi kullanır.
+
+İstemci **MIT lisanslı** ayrı bir pakettir:
+[`clients/ser2netweb-can`](clients/ser2netweb-can/README.md) (Python 3.9+, yalnızca
+`websockets` gerekir; README'si İngilizce; bir checkout'tan:
+`pip install "./clients/ser2netweb-can[python-can]"`). Böylece her test yazılımı onu içe
+aktarabilir. Leaf v3 için Linux 6.9 ya da sonrası gerekir; bir SocketCAN arayüzünün bit
+hızını değiştirmek için isteğe bağlı root yardımcısı `ser2netweb-helper.service` (ya da
+systemd-networkd) gerekir. Gereklilikler, kurulum, iki mod ve her birinin neyi yapıp neyi
+yapamadığı, istemci tarifleri, adım adım ödünç verme ve sorun giderme:
+**[`docs/CAN.md`](docs/CAN.md)** (İngilizce).
+
 ---
 
 ## 🔌 REST API
@@ -1333,7 +1379,9 @@ bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı g
 bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings`
 (bit zamanlaması ve modlar hemen, kaydedilmeden), `POST .../flush`, `POST .../busrestart`,
 `POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
-(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır.
+(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
+hattın USB adaptörünü ödünç verme (özel mod): `GET/POST/DELETE /can/buses/{id}/lend`
+(`features` içinde `can-lend`); CAN rehberi: [`docs/CAN.md`](docs/CAN.md).
 Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
 olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
 bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da
