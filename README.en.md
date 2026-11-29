@@ -662,7 +662,9 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   needed (the optional ones: see *Offline install*; the standalone binary has them all).
 - **CAN buses:** USB-CAN adapters (SocketCAN on Linux, Kvaser CANlib on Windows) shared over
   the network: a live trace, the identifiers, sending under a transmit policy and locks, a
-  diagnosis, bit timing, driver tests, DBC signals, a rest-bus simulation, alerts, MQTT; the
+  diagnosis, bit timing, driver tests, DBC signals, a rest-bus simulation, alerts, MQTT,
+  recordings (captures on triggers, a flight recorder, a continuous trace), replay of log
+  files and a serial + CAN timeline; the
   `ser2netweb-can` client (MIT) with a python-can interface and vcan / Kvaser bridges;
   socketcand, SLCAN, cannelloni and pcapng services; lending the adapter over USB/IP. See
   *CAN buses* below and [`docs/CAN.md`](docs/CAN.md).
@@ -1257,7 +1259,11 @@ knows) can be shared over the network as a **CAN bus**: **CAN** in the top bar. 
 a page with a live trace, its identifiers with their periods, sending (single and periodic
 frames, transmit and settings locks), live bit-timing changes, its clients, a diagnosis in
 plain words with this computer's CAN health report, a bit-timing calculator, driver test
-tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B. Nothing runs
+tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B, recordings
+(captures started by a frame, an error, a bus state, a signal or a serial console's text,
+with the seconds before it; the recent frames as a log file; a continuous trace), replaying
+a log file into the bus, and a timeline of CAN buses and serial consoles together with
+cross triggers. Nothing runs
 until an admin adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
@@ -1350,7 +1356,12 @@ databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body
 `.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
 {"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
 `GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT
-.../restbus/values {"message", "signal", "value"}`. A bus's `alerts` and `mqtt` sections are
+.../restbus/values {"message", "signal", "value"}`; recordings (`can-record` in
+`features`): `GET .../recordings`, `GET/DELETE .../recordings/{name}`, `GET .../ring?format=
+pcapng&last_s=60` (the recent frames as a file), `POST .../captures {"start": {"kind":
+"frame", "can_id": "1A5"}, "pre_s": 5, "post_s": 10}`, `POST .../replays` (`{"file": ...}`
+or the log file as the body), `/can/timelines` (operator tokens); a live pcapng stream:
+`GET .../pcap`; `POST .../identify` blinks the adapter's LED. A bus's `alerts` and `mqtt` sections are
 settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
 and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a

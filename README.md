@@ -675,7 +675,9 @@ düzenlemeye gerek yok.
   (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
 - **CAN hatları:** ağa açılan USB-CAN adaptörleri (Linux'ta SocketCAN, Windows'ta Kvaser
   CANlib): canlı trace, kimlikler, gönderme politikası ve kilitlerle gönderme, teşhis, bit
-  zamanlaması, sürücü testleri, DBC sinyalleri, rest-bus simülasyonu, alarmlar, MQTT;
+  zamanlaması, sürücü testleri, DBC sinyalleri, rest-bus simülasyonu, alarmlar, MQTT,
+  kayıtlar (tetikleyiciyle yakalama, kara kutu, sürekli iz kaydı), kayıt dosyalarını
+  yeniden oynatma ve seri + CAN zaman çizelgesi;
   python-can arayüzü ve vcan / Kvaser köprüleriyle `ser2netweb-can` istemcisi (MIT);
   socketcand, SLCAN, cannelloni ve pcapng servisleri; adaptörü USB/IP ile ödünç verme.
   Aşağıda *CAN hatları* ve [`docs/CAN.md`](docs/CAN.md).
@@ -1301,8 +1303,12 @@ tanıdığı başka bir adaptör) ağa bir **CAN hattı** olarak açılabilir: �
 hattın bir sayfası var: canlı trace, kimlikler ve periyotları, gönderme (tek ve periyodik
 çerçeveler, gönderme ve ayar kilitleri), bit zamanlamasını canlı değiştirme, istemciler, bu
 bilgisayarın CAN sağlık raporuyla birlikte sade bir dille teşhis, bit zamanlaması
-hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar ve
-MQTT / Sparkplug B. Bir admin hat eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
+hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar,
+MQTT / Sparkplug B, kayıtlar (bir çerçeve, hata, hat durumu, sinyal ya da seri konsoldaki
+bir metinle, öncesindeki saniyelerle başlayan yakalamalar; son çerçeveler bir kayıt dosyası
+olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma ve CAN hatlarıyla seri
+konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi. Bir admin hat
+eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
 tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler.
@@ -1399,7 +1405,12 @@ değerler), `.../signals/history`, `.../signals/decode?id=123&data=0102`, `POST
 .../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki
 sayaçlar ve sağlama toplamları doldurulur); rest-bus simülasyonu: `GET .../restbus`, `POST
 .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT .../restbus/values {"message",
-"signal", "value"}`. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
+"signal", "value"}`; kayıtlar (`features` içinde `can-record`): `GET .../recordings`,
+`GET/DELETE .../recordings/{ad}`, `GET .../ring?format=pcapng&last_s=60` (son çerçeveler
+dosya olarak), `POST .../captures {"start": {"kind": "frame", "can_id": "1A5"}, "pre_s": 5,
+"post_s": 10}`, `POST .../replays` (`{"file": ...}` ya da gövde olarak kayıt dosyası),
+`/can/timelines` (operatör token'ları); canlı pcapng akışı: `GET .../pcap`; `POST
+.../identify` adaptörün LED'ini yakıp söndürür. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
 /can/buses/{id}`); MQTT parolaları hiçbir yanıtta yer almaz (`********`), boş ya da maskeli
 geri gönderilen parola kayıtlı olanı korur (`null` siler). Web arayüzünün kendi uç
 noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen sayfaya `204`
