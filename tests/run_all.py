@@ -240,6 +240,7 @@ PORTABLE = [
     "test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
     "test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
+    "test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
