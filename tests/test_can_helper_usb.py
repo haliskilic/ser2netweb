@@ -151,14 +151,21 @@ class FakeKernel:
         except OSError:
             return None
 
+    @staticmethod
+    def _put(path: str, text: str) -> None:
+        """A sysfs attribute changes at once for its readers (the helper's watcher reads
+        it at any time): never an empty file between the truncation and the write."""
+        with open(path + ".new", "w") as fh:
+            fh.write(text)
+        os.replace(path + ".new", path)
+
     def _set_status(self, busid: str, value: int) -> None:
-        with open(os.path.join(self.dev(busid), "usbip_status"), "w") as fh:
-            fh.write(f"{value}\n")
+        self._put(os.path.join(self.dev(busid), "usbip_status"), f"{value}\n")
 
     def _match_file(self) -> None:
         names = " ".join(n for n in self.table)
-        with open(self.p("bus/usb/drivers/usbip-host/match_busid"), "w") as fh:
-            fh.write(names + " \n" if names else "\n")
+        self._put(self.p("bus/usb/drivers/usbip-host/match_busid"),
+                  names + " \n" if names else "\n")
 
     def _bind(self, busid: str, drv: str) -> None:
         d = self.dev(busid)
