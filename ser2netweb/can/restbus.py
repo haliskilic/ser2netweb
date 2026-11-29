@@ -68,6 +68,7 @@ class RestBus:
         self.error = ""                 # why the last start (an automatic one) failed
         self._user_stopped = False      # autostart waits for the next config change
         self._starting = threading.Lock()
+        self._closed = False
         signals.add_index_listener(self._index_changed)
         signals.add_state_listener(self._state_changed)
 
@@ -102,7 +103,6 @@ class RestBus:
             out = self._start(user, role, peer, list(nodes if nodes is not None
                                                      else self.signals.cfg.simulate))
             self._user_stopped = False
-            self.error = ""
             return out
 
     def _start(self, user: str, role: str, peer: str, nodes: list[str]) -> dict[str, Any]:
@@ -145,7 +145,8 @@ class RestBus:
         except BaseException:
             self.hub.close_session(s)
             raise
-        with self._lock:
+        with self._lock:   # (the error of an earlier attempt goes as it starts running)
+            self.error = ""
             self._session, self._user, self._role, self._peer = s, user, role, peer
             self._nodes, self._since = list(nodes), time.time()
             self._msgs, self._skipped = playing, skipped
@@ -299,20 +300,20 @@ class RestBus:
                          daemon=True).start()
 
     def _autostart(self) -> None:
-        if not self._starting.acquire(blocking=False):
-            return
-        try:
-            if self.running:
+        # (waits for a start in progress, then looks again: a change that came while an
+        # earlier attempt was failing is tried too)
+        with self._starting:
+            cfg = self.signals.cfg
+            if (self._closed or self.running or self._user_stopped or not cfg.autostart
+                    or not cfg.simulate):
                 return
-            self._start(AUTOSTART_USER, "admin", "", list(self.signals.cfg.simulate))
-            self.error = ""
-        except HubError as e:
-            if e.detail != self.error:
-                self.hub.log.info("CAN bus %s: rest-bus simulation not started: %s",
-                                  self.hub.bus.label(), e.detail)
-            self.error = e.detail
-        finally:
-            self._starting.release()
+            try:
+                self._start(AUTOSTART_USER, "admin", "", list(cfg.simulate))
+            except HubError as e:
+                if e.detail != self.error:
+                    self.hub.log.info("CAN bus %s: rest-bus simulation not started: %s",
+                                      self.hub.bus.label(), e.detail)
+                self.error = e.detail
 
     def _index_changed(self, index: SignalIndex) -> None:
         """The databases were read again: a running simulation starts afresh with them."""
@@ -339,4 +340,6 @@ class RestBus:
         """Stops it and lets go of the signals (the bus stops)."""
         self.signals.remove_index_listener(self._index_changed)
         self.signals.remove_state_listener(self._state_changed)
+        with self._starting:   # (an automatic start under way ends first; none after)
+            self._closed = True
         self.stop(reason="the bus stopped")

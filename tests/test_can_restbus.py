@@ -16,7 +16,9 @@ Checked:
   * the database replaced while it runs: it starts again with the new definitions, for
     the same user, the values set live kept;
   * signals.autostart plays signals.simulate once the bus can transmit (user "restbus"),
-    and not again after a user stopped it until the settings change;
+    and not again after a user stopped it until the settings change; a change that comes
+    while a start is under way is tried after it; once it runs, the status no longer
+    shows why an earlier attempt failed (even while the start is not over yet);
   * the hub's periodic jobs with a source: the data of each beat from it (None, an error
     or data that is no frame skip the beat; an error is logged once).
 
@@ -240,17 +242,22 @@ def test_database_replaced_while_running():
 
 def test_autostart():
     name = "rb-auto"
+    # (audit records that take their time, as on a slow computer: the start is seen while
+    # it is not over yet, and the status must not show it running with the earlier refusal)
     peer, hub, sig, rb = _setup(name, tx={"enabled": False},
-                                signals={"simulate": ["SIM"], "autostart": True})
+                                signals={"simulate": ["SIM"], "autostart": True},
+                                audit=lambda *record: time.sleep(0.2))
     rb.maybe_autostart()
     assert wait(lambda: "tx-disabled" in rb.error, 3), rb.error
     assert not rb.running
     on = CanBusConfig.from_dict(dict(hub.bus.to_dict(), tx={"enabled": True}))
-    hub.update(on)
-    sig.configure(on)
-    rb.configure()
+    with rb._starting:      # (a start under way when the change comes: it is tried after it)
+        hub.update(on)
+        sig.configure(on)
+        rb.configure()
     assert wait(lambda: rb.running, 3), rb.snapshot()
-    assert rb.snapshot()["user"] == AUTOSTART_USER and not rb.error
+    snap = rb.snapshot()
+    assert snap["user"] == AUTOSTART_USER and not snap["error"], snap
     assert peer.wait(lambda p: len(_of(p, 0x100)) >= 2, 2)
     rb.stop("alice")
     rb.maybe_autostart()
@@ -260,7 +267,8 @@ def test_autostart():
     assert wait(lambda: rb.running, 3)
     rb.stop("alice")
     _done(hub, sig, name, rb)
-    print("autostart: plays signals.simulate once the bus may transmit; a user's stop "
+    print("autostart: plays signals.simulate once the bus may transmit (a change during a "
+          "start tried after it; no earlier refusal shown once it runs); a user's stop "
           "holds until the settings change  OK")
 
 
