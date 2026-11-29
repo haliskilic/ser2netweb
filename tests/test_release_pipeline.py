@@ -20,6 +20,11 @@
   "pypi package (build)" made and checked (artifact pypi-dist), by trusted publishing
   (id-token only, the environment pypi, PyPI's own action pinned by SHA, no checkout); a
   failure there (no trusted publisher yet) leaves the release and the image as they are;
+  the CAN client package ser2netweb-can (clients/ser2netweb-can) the same way, from ci.yml's
+  job "pypi package ser2netweb-can (build)" (artifact pypi-client-dist: hash-locked build
+  tools, twine check, its files checked), with the same gates, environment and pinned
+  actions, skipping files PyPI has already (the client's version changes on its own, a
+  release of the server alone must not fail there), and not for a pre-release;
 * once the GHCR tags are there, the same digest gets the same tags on Docker Hub
   (docker-hub.yml, also image-refresh.yml's and a manual run's): imagetools create from
   GHCR by digest, no rebuild, each tag checked to be that digest, only the two Docker Hub
@@ -188,7 +193,7 @@ def test_privileged_jobs_run_only_github_actions():
     privileged = {job: block for job, block in release.items()
                   if {"contents", "id-token", "attestations"}
                   & {s for s, level in permissions(block).items() if level == "write"}
-                  and job != "pypi"}  # (test_pypi_published_last)
+                  and job not in ("pypi", "pypi-client")}  # (test_pypi_published_last)
     assert set(privileged) == {"attest", "publish", "image"}, sorted(privileged)
     for job, block in privileged.items():
         for _line, ref, _rest in uses(block):
@@ -216,6 +221,9 @@ def test_dry_run_publishes_nothing():
     push_only = "github.event_name == 'push'"
     for job in ("publish", "image", "pypi", "docker-hub"):
         assert key(release[job], "if") == push_only, f"{job} must not run in a dry run"
+    for job in ("pypi-client", "channels"):  # (and not for a pre-release)
+        assert key(release[job], "if") == (f"{push_only} && "
+                                           "needs.verify.outputs.prerelease != 'true'"), job
     attestations = [s for s in steps(release["attest"]) if "uses: actions/attest-" in s]
     assert len(attestations) == 4, attestations
     for step in attestations:
@@ -283,8 +291,51 @@ def test_pypi_published_last():
     assert "pip install --require-hashes --only-binary=:all: -r requirements-build.txt" in build
     assert "python -m build --no-isolation --outdir pypi-dist" in build
     assert "pypi-build" in needs(ci["pypi-install"])
+    # a release fails loudly on a file PyPI has already (a version is published once)
+    assert not re.search(r"(?m)^\s+skip-existing:", pypi), pypi
     print("PyPI: after the release, the sdist and wheel CI built and tested, trusted "
           "publishing (id-token only, environment pypi), nothing waits for it  OK")
+
+
+def test_pypi_client_published_like_the_server():
+    release = jobs(read("release.yml"))
+    client, server = release["pypi-client"], release["pypi"]
+    assert permissions(client) == {"id-token": "write"}, permissions(client)
+    assert needs(client) == needs(server) == ["verify", "publish"], needs(client)
+    assert "pypi-client" not in {n for job in release for n in needs(release[job])}, \
+        "nothing waits for the client's upload"
+    assert ("\n    environment:\n      name: pypi\n"
+            "      url: https://pypi.org/project/ser2netweb-can/\n") in client, client
+    assert "actions/checkout" not in client, "no repository code runs with the id-token"
+    assert [ref for _l, ref, _r in uses(client)] == [ref for _l, ref, _r in uses(server)], \
+        "the same download-artifact and PyPI action, at the same commits"
+    download, upload = steps(client)
+    assert "name: pypi-client-dist\n" in download and "path: dist\n" in download, download
+    # the client's version is its own: a release that leaves it as it was skips its files
+    # (a release of the server alone must not fail here; a re-run sends what is missing)
+    assert re.search(r"\n        with:\n          skip-existing: true\n(?:\n|  #.*\n)*$",
+                     upload), upload
+    assert len(steps(client)) == 2 and not re.search(r"(?m)^\s+(?:- )?run:", client), \
+        "nothing else runs there"
+
+    ci = jobs(read("ci.yml"))
+    build = ci["pypi-client-build"]
+    assert key(build, "name") == "pypi package ser2netweb-can (build)", key(build, "name")
+    assert permissions(build) == {}, "read-only: the workflow's contents: read"
+    # the server's steps: checkout, setup-python, the locked tools, build, twine, the files,
+    # the upload, with the same actions at the same commits
+    assert len(steps(build)) == len(steps(ci["pypi-build"])) == 7, steps(build)
+    assert [ref for _l, ref, _r in uses(build)] == [ref for _l, ref, _r in uses(ci["pypi-build"])]
+    assert "pip install --require-hashes --only-binary=:all: -r requirements-build.txt" in build
+    assert ("python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can"
+            in build), build
+    assert "pip install twine==7.0.0" in build and "twine check --strict pypi-client-dist/*" in build
+    assert "run: python tests/test_can_client_package.py --dist pypi-client-dist\n" in build
+    assert ("name: pypi-client-dist\n          path: pypi-client-dist/\n"
+            "          if-no-files-found: error\n") in build, build
+    print("PyPI, the CAN client: built like the server's package (hash-locked tools, twine "
+          "check, its files), published with the same gates, environment and actions, "
+          "files PyPI has already skipped, not for a pre-release  OK")
 
 
 def test_docker_hub_copy():
@@ -337,5 +388,6 @@ if __name__ == "__main__":
     test_release_files_named()
     test_image_names()
     test_pypi_published_last()
+    test_pypi_client_published_like_the_server()
     test_docker_hub_copy()
     print("\nPASS: release pipeline")

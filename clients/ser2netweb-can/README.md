@@ -16,23 +16,30 @@ were plugged in there.
 - **A client library**, `CanClient` (asyncio) and `SyncCanClient` (threads), for your own
   tools.
 
-**Licence: MIT** (see [LICENSE](LICENSE)). The server, ser2netweb, is AGPL-3.0 or
-commercial; this client is a separate package under the MIT licence so that it can be
-imported by any test software, open or closed, without the server's licence reaching into
-it. It contains no code of the server.
+**Licence: MIT** (see
+[LICENSE](https://github.com/haliskilic/ser2netweb/blob/main/clients/ser2netweb-can/LICENSE)).
+The server, ser2netweb, is AGPL-3.0 or commercial; this client is a separate package under
+the MIT licence so that it can be imported by any test software, open or closed, without
+the server's licence reaching into it. It contains no code of the server.
 
 It needs Python 3.9 or later and one package, `websockets`. The python-can interface and
 the Kvaser bridge need `python-can` too (the extra `python-can`).
 
 ## Install
 
-From a checkout of the ser2netweb repository:
+From PyPI:
+
+```sh
+pip install "ser2netweb-can[python-can]"
+```
+
+from a checkout of the ser2netweb repository:
 
 ```sh
 pip install "./clients/ser2netweb-can[python-can]"
 ```
 
-or straight from GitHub:
+or straight from GitHub (what its `main` branch has):
 
 ```sh
 pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"
