@@ -6,6 +6,7 @@ CanBusConfig.validate_input() checks an edit (the UI, the REST API, an import) o
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
@@ -117,9 +118,30 @@ class CanServices:
     pcap: CanService = _service(SERVICE_PORTS["pcap"])
 
 
+# the formats a trace of a bus can be written in (formats.FORMATS: the writable ones)
+RECORD_FORMATS = ("candump", "asc", "csv", "trc", "pcapng", "blf")
+ROTATE_MB_MAX = 4096.0
+ROTATE_MINUTES_MAX = 7 * 24 * 60.0
+KEEP_DAYS_MAX = 3650.0
+KEEP_MB_MAX = 1024.0 * 1024
+
+
 @dataclass
 class CanRecord:
     ring_frames: int = 100_000      # the frames kept in memory (the trace view, the flight recorder)
+    # the continuous trace of the bus: traces/can/<bus id>-trace-<UTC time>.<ext>, a new file
+    # after rotate_mb (before compression) or rotate_minutes (0: by size only)
+    trace: bool = field(default=False, metadata=_ONLY_TRUE)
+    format: str = "candump"         # RECORD_FORMATS
+    gzip: bool = False              # <name>.<ext>.gz (not BLF, which is compressed already)
+    rotate_mb: float = 64.0
+    rotate_minutes: float = 60.0
+    # retention of every trace file of the bus (the continuous trace, captures, exports):
+    # older than keep_days go (0: Settings' trace age, trace_max_age_days), and the oldest
+    # go while all of them take more than keep_mb (0: no limit); hourly, and the continuous
+    # trace also at each new file
+    keep_days: float = 0.0
+    keep_mb: float = 1024.0
 
 
 @dataclass
@@ -294,9 +316,23 @@ class CanBusConfig:
                     ", ".join(ignored)))
             if not 1 <= svc.max_clients <= 64:
                 raise ConfigError(_("A service takes 1 to 64 clients."))
-        if not RING_MIN <= self.record.ring_frames <= RING_MAX:
+        r = self.record
+        if not RING_MIN <= r.ring_frames <= RING_MAX:
             raise ConfigError(_("record.ring_frames must be between {0} and {1}.").format(
                 RING_MIN, RING_MAX))
+        if r.format not in RECORD_FORMATS:
+            raise ConfigError(_("The trace format must be one of {0}.").format(
+                ", ".join(RECORD_FORMATS)))
+        if r.format == "blf" and r.gzip:
+            raise ConfigError(_("A BLF trace is compressed already: switch gzip off."))
+        for amount, least, most, what in ((r.rotate_mb, 0.01, ROTATE_MB_MAX, "rotate_mb"),
+                                          (r.rotate_minutes, 0.0, ROTATE_MINUTES_MAX,
+                                           "rotate_minutes"),
+                                          (r.keep_days, 0.0, KEEP_DAYS_MAX, "keep_days"),
+                                          (r.keep_mb, 0.0, KEEP_MB_MAX, "keep_mb")):
+            if not least <= amount <= most:
+                raise ConfigError(_("record.{0} must be between {1} and {2}.").format(
+                    what, f"{least:g}", f"{most:g}"))
         if not 1 <= self.locks.max_minutes <= 24 * 60:
             raise ConfigError(_("locks.max_minutes must be between 1 and 1440."))
 
@@ -313,6 +349,14 @@ class CanBusConfig:
         if not self.bus.listen_only and not self.tx.enabled:
             out.append(_("The adapter takes part in the bus: it acknowledges every frame, "
                          "so a node that has no other partner sees its frames acknowledged."))
+        r = self.record
+        if r.trace is True and r.format == "blf":
+            if importlib.util.find_spec("can") is None:
+                out.append(_("A BLF trace needs python-can, which is not installed: the "
+                             "trace is written as a candump log instead."))
+        if r.trace is True and r.keep_mb and r.keep_mb < 2 * r.rotate_mb:
+            out.append(_("record.keep_mb holds fewer than two trace files: each new file "
+                         "deletes the one before it."))
         return out
 
 

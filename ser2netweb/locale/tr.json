@@ -1788,5 +1788,10 @@
   "Take part in the bus": "Hatta katıl",
   "Transmission": "Gönderme",
   "Network services": "Ağ servisleri",
-  "CAN bus": "CAN hattı"
+  "CAN bus": "CAN hattı",
+  "The trace format must be one of {0}.": "İz kaydının biçimi şunlardan biri olmalı: {0}.",
+  "A BLF trace is compressed already: switch gzip off.": "BLF iz kaydı zaten sıkıştırılmış: gzip'i kapatın.",
+  "record.{0} must be between {1} and {2}.": "record.{0} {1} ile {2} arasında olmalı.",
+  "A BLF trace needs python-can, which is not installed: the trace is written as a candump log instead.": "BLF iz kaydı için python-can gerekiyor, ama kurulu değil: iz kaydı bunun yerine candump günlüğü olarak yazılır.",
+  "record.keep_mb holds fewer than two trace files: each new file deletes the one before it.": "record.keep_mb iki iz dosyasından azını alıyor: her yeni dosya bir öncekini siler."
 }
