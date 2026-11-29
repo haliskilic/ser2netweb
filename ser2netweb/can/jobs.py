@@ -584,9 +584,9 @@ def _copy(value: Any) -> Any:
 # ---------------------------------------------------------------------------- the registry
 def job_kinds() -> dict[str, type[Job]]:
     """The jobs make_job() knows, by kind."""
-    from . import bittiming
+    from . import bittiming, drivertest
     kinds: dict[str, type[Job]] = {}
-    classes: list[type[Job]] = [bittiming.BitrateScan]
+    classes: list[type[Job]] = [*drivertest.JOBS, bittiming.BitrateScan]
     for cls in classes:
         kinds[cls.kind] = cls
     return kinds
