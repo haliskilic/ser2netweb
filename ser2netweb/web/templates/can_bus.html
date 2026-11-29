@@ -207,7 +207,7 @@
       </div>
       <div class="send-grid">
         <label class="narrow">{{ _("Minutes") }} <input type="number" name="minutes" id="lock-minutes" required min="1" max="{{ bus.locks.max_minutes }}" value="{{ [30, bus.locks.max_minutes]|min }}"></label>
-        <label class="wide">{{ _("Note") }} <span class="muted">({{ _("what you are doing, for the others") }})</span> <input type="text" name="note" id="lock-note" maxlength="200" placeholder="{{ _('e.g. %(example)s', example='flashing the ECU') }}"></label>
+        <label class="wide">{{ _("Note") }} <span class="muted">({{ _("what you are doing, for the others") }})</span> <input type="text" name="note" id="lock-note" maxlength="200" placeholder="{{ _('e.g. %(example)s', example=_('flashing the ECU')) }}"></label>
       </div>
       <div class="send-flags">
         <button type="submit" class="btn" id="lock-take">{{ _("Take the lock") }}</button>

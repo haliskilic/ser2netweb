@@ -2211,5 +2211,6 @@
   "{0} waiting frame dropped.": "Bekleyen {0} çerçeve atıldı.",
   "{0} waiting frames dropped.": "Bekleyen {0} çerçeve atıldı.",
   "— no adapter found: plug it in, then ↻ —": "— adaptör bulunamadı: tak, sonra ↻ —",
-  "— pick one to fill in the fields below —": "— aşağıdaki alanları doldurmak için birini seç —"
+  "— pick one to fill in the fields below —": "— aşağıdaki alanları doldurmak için birini seç —",
+  "flashing the ECU": "ECU’ya yazılım yükleme"
 }
