@@ -21,8 +21,9 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, importer
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
-from . import proxy
+from . import can_openapi, proxy
 from .starlette_compat import Route
+from .routes import can as can_routes
 from .routes import can_lend, ops
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
@@ -38,8 +39,9 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.2.0"
-API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can-lend")
+API_VERSION = "1.3.0"
+API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
+                "can-lend")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -569,7 +571,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         return JSONResponse({"ports": await state.ports.current()})
 
     async def health(request: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "mappings": len(state.config.mappings)})
+        out: dict[str, Any] = {"status": "ok", "mappings": len(state.config.mappings)}
+        if state.config.can_buses:  # (only with some: the answer of 3.1 otherwise)
+            out["can_buses"] = len(state.config.can_buses)
+        return JSONResponse(out)
 
     async def info(request: Request) -> JSONResponse:
         return JSONResponse({"version": __version__, "api": API_VERSION,
@@ -604,6 +609,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", start_capture, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", stop_capture, methods=["DELETE"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
+        # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
+        *can_routes.api_routes(state),
         # lending a CAN bus's USB adapter over USB/IP (exclusive mode)
         *can_lend.api_routes(state),
     ]
@@ -706,6 +713,8 @@ _NOTES = {
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
 }
+_ENUMS.update(can_openapi.ENUMS)
+_NOTES.update(can_openapi.NOTES)
 # fields the server sets: what a request body has for them is ignored
 _READ_ONLY = {("MappingOptions", "trace_until")}
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
@@ -749,7 +758,8 @@ def _field_schema(cls: type, f: dataclasses.Field, hint: Any) -> dict:
 
 
 def _schema_name(cls: object) -> str:
-    return next(name for name, c in _MAPPING_CLASSES.items() if c is cls)
+    return next(name for name, c in {**_MAPPING_CLASSES, **can_openapi.CAN_CLASSES}.items()
+                if c is cls)
 
 
 def mapping_schemas() -> dict:
@@ -800,6 +810,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     build_api_routes is in it (tests/test_rest_patch.py checks). `base`: the path prefix
     the request came under (ser2netweb/web/proxy.py)."""
     schemas = mapping_schemas()
+    schemas.update(can_openapi.schemas(_field_schema))
     schemas.update(can_lend.openapi_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1004,9 +1015,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                     "are for operator and admin tokens only."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
-                                   "can't be deleted now; a CAN bus's adapter that is lent "
-                                   "to someone else or can't be lent now."),
-        "NotFound": _json("Error", "No mapping (or CAN bus) has this id (not_found)."),
+                                   "can't be deleted now; a CAN bus that is not running, "
+                                   "a lock somebody else holds, an adapter that can't do "
+                                   "it (`reason`: the CAN code); a CAN bus's adapter that "
+                                   "is lent to someone else or can't be lent now."),
+        "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
+                                   "(not_found)."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1061,7 +1075,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "info": {
             "title": "ser2netweb REST API",
             "version": API_VERSION,
-            "description": "Manage serial<->network mappings, status and ports. "
+            "description": "Manage serial<->network mappings, CAN buses, status and ports. "
                            "Authenticate with `Authorization: Bearer <token>` "
                            "(generate the token in Settings). A token with the viewer role "
                            "may only read; operator and admin tokens may also change. "
@@ -1250,6 +1264,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                        "`warning` says it starts again at the next start of "
                                        "ser2netweb."),
             },
+            **can_openapi.paths(op, mapping_body),
             **can_lend.openapi_paths(op),
         },
     }

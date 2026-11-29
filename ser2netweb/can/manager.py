@@ -265,6 +265,31 @@ class CanManager:
         (its hub could not be started: `error` says why)."""
         return [self._status(bus) for bus in self.state.config.can_buses]
 
+    def summary(self) -> list[dict]:
+        """A short row per bus (the LAN cluster's node payload): id, name, enabled, state,
+        link state, bit rate, frames per second, load, clients."""
+        rows = []
+        for bus, snap in zip(self.state.config.can_buses, self.snapshot(), strict=True):
+            rates = snap.get("rates") or {}
+            rows.append({"id": bus.id, "name": bus.name, "enabled": bus.enabled is True,
+                         "state": snap.get("state", "stopped"),
+                         "link": (snap.get("link") or {}).get("state", "unknown"),
+                         "bitrate": ((snap.get("settings") or {}).get("wanted") or {}).get(
+                             "bitrate", 0),
+                         "rx_fps": rates.get("rx_fps", 0.0),
+                         "load_percent": rates.get("load_percent", 0.0),
+                         "sessions": len(snap.get("sessions") or [])})
+        return rows
+
+    def running_text(self) -> str:
+        """", N of M CAN bus(es) running" for a status line (sd_notify), "" while no CAN
+        bus is set up."""
+        buses = self.state.config.can_buses
+        if not buses:
+            return ""
+        running = sum(1 for s in self.snapshot() if s.get("state") == "running")
+        return f", {running} of {len(buses)} CAN bus(es) running"
+
     def _status(self, bus: CanBusConfig) -> dict:
         snap = self._hub_status(bus)
         from .services import services_snapshot

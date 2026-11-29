@@ -14,6 +14,7 @@ One module per area; each exposes ``routes(ctx)``:
   console    the console and hex-view WebSockets, the console's serial BREAK
   cluster    LAN cluster view, remote control and remote edit
   system     /healthz, /metrics, serial port list
+  can        the CAN buses' calls for the pages (/api/can/...) and their stream (can_stream)
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
 """
 from __future__ import annotations
@@ -24,7 +25,7 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import cluster, console, login, mappings, settings, system, totp
+from . import can, cluster, console, login, mappings, settings, system, totp
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -72,6 +73,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break
         *console.routes(ctx),
         *mappings.routes(ctx),
+        # the CAN buses' calls for the pages (/api/can) and their stream
+        *can.routes(ctx),
         *cluster.routes(ctx),
         *system.routes(ctx),
         Mount("/static", app=StaticAssets(static_dir, str(templates.env.globals["asset_version"])),

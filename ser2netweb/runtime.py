@@ -760,7 +760,8 @@ def _announce_ready(state: AppState, ui_error: str = "") -> None:
     admin = state.config.admin_ui
     ui = (f"admin UI not listening yet ({ui_error}), trying again" if ui_error
           else f"admin UI on {host_port(admin.bind_ip, admin.port)}")
-    sdnotify.ready(f"{running} of {len(state.config.mappings)} mapping(s) running, {ui}")
+    sdnotify.ready(f"{running} of {len(state.config.mappings)} mapping(s) running"
+                   f"{state.can.running_text()}, {ui}")
     hooks, _ready_hooks[:] = list(_ready_hooks), []
     for hook in hooks:
         try:

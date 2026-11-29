@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import functools
 import hashlib
 import hmac
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from starlette.responses import Response
 
     from ..config import ApiToken, AppConfig, User
+    from ..state import AppState
 
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
@@ -528,11 +530,89 @@ def find_api_token(cfg: AppConfig, token: str) -> ApiToken | None:
     digest = hash_token(token).encode("ascii")
     found = None
     stored = [ApiToken(sha256=cfg.api_token_hash, role=cfg.api_token_role)] if cfg.api_token_hash else []
-    for candidate in stored + list(cfg.api_tokens):
+    for candidate in stored + list(cfg.api_tokens) + list(cfg.personal_tokens):
         # bytes: a hand-edited non-ASCII hash is a mismatch, not an error
         if hmac.compare_digest(digest, str(candidate.sha256).encode("utf-8")) and found is None:
             found = candidate
     return found
+
+
+def lower_role(a: str, b: str) -> str:
+    """The lower of two roles (an unknown one counts as viewer)."""
+    from ..config import ROLE_RANK
+
+    return a if ROLE_RANK.get(a, 0) <= ROLE_RANK.get(b, 0) else b
+
+
+def acting_token(cfg: AppConfig, token: ApiToken) -> ApiToken | None:
+    """The token as a request acts with it: an admin-issued one as it is; a personal one
+    (config.PersonalToken) with its account's role now, at most the token's own role, or
+    None when its account can't act any more (gone, or LDAP/OIDC switched off)."""
+    from ..config import PersonalToken
+
+    if not isinstance(token, PersonalToken):
+        return token
+    owner = cfg.token_owner(token)
+    if owner is None:
+        return None
+    return dataclasses.replace(token, role=lower_role(owner.role, token.role))
+
+
+class TokenRefusal:
+    """Why a request with a bearer token may not go on (check_api_token): the status, the
+    JSON error body and the headers of the REST API's answer."""
+
+    __slots__ = ("status", "body", "headers")
+
+    def __init__(self, status: int, body: dict, headers: dict | None = None) -> None:
+        self.status, self.body, self.headers = status, body, headers or {}
+
+
+def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what: str,
+                    write: bool) -> tuple[TokenRefusal | None, ApiToken | None]:
+    """The REST API's token check (GuardMiddleware._gate_api, and the CAN stream's
+    WebSocket, which no middleware sees): (the refusal, or None; the token presented —
+    an expired one too — or None). Past it, the token is the one the request acts with
+    (acting_token: a personal token with its account's role). `what`: the request, for
+    the audit record of a refusal ("GET /api/v1/..."); `write`: it changes something,
+    which a viewer token may not. Notes a refused token (state.api_auth_failures) and when
+    a token was used (state.api_token_used)."""
+    if not cfg.password_set:
+        return TokenRefusal(503, {"error": "setup_incomplete"}), None
+    if not cfg.api_token_hash and not cfg.api_tokens and not cfg.personal_tokens:
+        return TokenRefusal(401, {"error": "api_token_not_configured"}), None
+    given = bearer_token(conn)
+    token = find_api_token(cfg, given)
+    acting = acting_token(cfg, token) if token is not None else None
+    if token is None or token.expired() or acting is None:
+        from .routes.common import client_ip
+
+        ip = client_ip(conn)
+        why = ("expired token" if token is not None and token.expired() else
+               "its account can't sign in" if token is not None else
+               "wrong token" if given else "no token")
+        state.api_auth_failures.note(ip, token.audit_label if token is not None else "",
+                                     "api_auth_failed", f"{what[:200]}: {why}", key=(ip,))
+    if token is None:
+        return TokenRefusal(401, {"error": "unauthorized"}, {"WWW-Authenticate": "Bearer"}), None
+    if token.expired():
+        return TokenRefusal(401, {"error": "unauthorized", "detail": "API token expired"},
+                            {"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
+    if acting is None:
+        return TokenRefusal(401, {"error": "unauthorized",
+                                  "detail": "the token's account no longer exists or can't "
+                                            "sign in"},
+                            {"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
+    used = getattr(state, "api_token_used", None)
+    if used is not None:  # in memory only (AppState.api_token_used)
+        used[acting.id] = time.time()
+    from ..config import ROLE_RANK
+
+    # a 'viewer' token is read-only: block state-changing methods
+    if write and ROLE_RANK.get(acting.role, 0) < ROLE_RANK["operator"]:
+        return TokenRefusal(403, {"error": "forbidden",
+                                  "detail": "API token role 'viewer' is read-only"}), acting
+    return None, acting
 
 
 def bearer_token(request: HTTPConnection) -> str:

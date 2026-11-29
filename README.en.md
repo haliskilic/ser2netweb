@@ -1248,6 +1248,11 @@ UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate with
 `Authorization: Bearer <token>`; generate the token under **Settings → REST API token**
 (shown only once). Full description: `GET /api/v1/openapi.json`.
+**Your own tokens:** under **Settings → Access tokens** every signed-in account makes tokens
+for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
+as it is now and at most the role you give it, and the audit log names you and the token
+(`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings
@@ -1276,7 +1281,16 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET/PUT /pools` (the port pools with their state; `PUT` replaces them all:
 `{"pools": [{"name": "lab", "port": 3000}]}`, also `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb's version, the API's version and its `features`),
-`GET /health` and `GET /openapi.json` (both unauthenticated). The web UI's own endpoints
+`GET /health` and `GET /openapi.json` (both unauthenticated).
+**CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
+changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
+`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`, `.../ids`,
+`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second),
+`GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
+modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
+live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
+`ser2netweb.can.v1`) with the same token, or the web UI's sign-in. The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 

@@ -3591,6 +3591,72 @@ class ApiToken:
         return bool(self.expires) and (time.time() if now is None else now) >= self.expires
 
 
+# personal access tokens (Settings → Access tokens): per account, and in all
+PERSONAL_TOKENS_PER_USER = 20
+PERSONAL_TOKENS_MAX = 500
+
+
+@dataclass
+class PersonalToken(ApiToken):
+    """A REST API token a signed-in account made for itself (Settings → Access tokens): it
+    acts as that account, with the account's role as it is now, at most `role` (the token's
+    own cap). Only its SHA-256 is stored, as for ApiToken. A token whose account is gone,
+    or signs in through LDAP/OIDC while that is switched off, works no more
+    (AppConfig.token_owner); deleting the account deletes its tokens
+    (AppConfig.prune_personal_tokens). Kept in config.json's personal_tokens, which an older
+    release drops: its tokens then stop working (never act without their account's role)."""
+    user: str = ""
+    source: str = "local"   # the account's sign-in method when the token was made
+
+    @property
+    def audit_label(self) -> str:
+        return f"{self.user} (token:{self.name})"
+
+
+def _personal_tokens(raw: Any) -> tuple[list[PersonalToken], list[str]]:
+    """personal_tokens from a config file, and notes on what was left out: an entry
+    without a valid SHA-256 or account, a role that is not one, a name the account uses
+    twice (the later one), entries past PERSONAL_TOKENS_MAX. Never more than it was."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["Access tokens: personal_tokens is not a list, so it was ignored: those "
+                    "tokens no longer work"]
+    tokens: list[PersonalToken] = []
+    notes: list[str] = []
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            notes.append(f"Access tokens: personal_tokens entry #{i} is not an object, so it "
+                         "was ignored")
+            continue
+        digest, user, name = item.get("sha256"), item.get("user"), item.get("name")
+        role, source, tid = item.get("role"), item.get("source", "local"), item.get("id")
+        if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
+                and isinstance(user, str) and user and isinstance(name, str)
+                and API_TOKEN_NAME.fullmatch(name.strip()) and role in ROLES
+                and source in ("local", "ldap", "oidc")):
+            notes.append(f"Access tokens: personal_tokens entry #{i} is not a token of an "
+                         "account (sha256, user, name, role, source), so it was ignored: "
+                         "it no longer works")
+            continue
+        if any(t.user == user and t.name.casefold() == name.strip().casefold() for t in tokens):
+            notes.append(f"Access tokens: {user!r} has two tokens named {name.strip()!r}: the "
+                         "second was ignored and no longer works")
+            continue
+        if len(tokens) >= PERSONAL_TOKENS_MAX:
+            notes.append(f"Access tokens: more than {PERSONAL_TOKENS_MAX} personal tokens: "
+                         "the rest were ignored and no longer work")
+            break
+        if not (isinstance(tid, str) and _API_TOKEN_ID.fullmatch(tid)) or any(
+                t.id == tid for t in tokens):
+            tid = new_api_token_id()
+        tokens.append(PersonalToken(id=tid, name=name.strip(), sha256=digest.strip().lower(),
+                                    role=role, created=_epoch(item.get("created")),
+                                    expires=_epoch(item.get("expires")), user=user,
+                                    source=source))
+    return tokens, notes
+
+
 POOLS_MAX = 64
 
 
@@ -3770,6 +3836,9 @@ class AppConfig:
     api_token_role: str = "admin"  # noqa: S105 - role granted by the API token (viewer = read-only)
     # named API tokens besides that one (optional; written only when there are any)
     api_tokens: list[ApiToken] = field(default_factory=list)
+    # the tokens accounts made for themselves (Settings -> Access tokens; optional, written
+    # only when there are any)
+    personal_tokens: list[PersonalToken] = field(default_factory=list)
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -3822,7 +3891,8 @@ class AppConfig:
         d = dict(d or {})
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
-        own = ("admin_ui", "api_token_role", "api_tokens", "pools", "session_timeout_s",
+        own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
+               "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "mappings", "can_buses", "load_notes", "ids_created",
                "tolerated", "unknown_keys", "newer_writer")
@@ -3842,11 +3912,13 @@ class AppConfig:
                           role="admin", pwd_version=int(d.get("pwd_version", 0)))]
         token_role, token_note = _api_token_role(d)
         api_tokens, token_notes = _api_tokens(d.get("api_tokens"))
+        personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"))
         pools, pool_notes = _pools(d.get("pools"))
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
             api_tokens=api_tokens,
+            personal_tokens=personal_tokens,
             pools=pools,
             session_timeout_s=_session_timeout(d.get("session_timeout_s")),
             external_users_expire_days=_expire_days(d.get("external_users_expire_days")),
@@ -3919,6 +3991,11 @@ class AppConfig:
         if token_note:
             cfg.load_notes.append(token_note)
         cfg.load_notes += token_notes
+        cfg.load_notes += personal_notes
+        if gone := cfg.prune_personal_tokens():
+            cfg.load_notes.append(
+                f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
+                "removed: " + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
@@ -4058,6 +4135,10 @@ class AppConfig:
             "api_token_role": self.api_token_role,
             # only when there are any: a config.json without named tokens stays as it was
             **({"api_tokens": [asdict(t) for t in self.api_tokens]} if self.api_tokens else {}),
+            # the same for the accounts' own tokens (a release without them drops the key,
+            # and the tokens stop working there)
+            **({"personal_tokens": [asdict(t) for t in self.personal_tokens]}
+               if self.personal_tokens else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -4083,6 +4164,27 @@ class AppConfig:
 
     def get_user(self, username: str) -> Optional[User]:
         return next((u for u in self.users if u.username == username), None)
+
+    def token_owner(self, token: PersonalToken) -> Optional[User]:
+        """The account a personal token acts as: None when it is gone, has another sign-in
+        method now, or can't sign in (LDAP/OIDC switched off)."""
+        user = self.get_user(token.user)
+        if user is None or user.source != token.source or not self.source_enabled(user):
+            return None
+        return user
+
+    def prune_personal_tokens(self) -> list[PersonalToken]:
+        """Drop the personal tokens whose account no longer exists (or has another sign-in
+        method now), so an account made again under the same name never gets them; returns
+        them. state.edit_config() calls it with every change."""
+        kept: list[PersonalToken] = []
+        gone: list[PersonalToken] = []
+        for t in self.personal_tokens:
+            user = self.get_user(t.user)
+            (kept if user is not None and user.source == t.source else gone).append(t)
+        if gone:
+            self.personal_tokens = kept
+        return gone
 
     def named(self, name: str, source: Optional[str] = None) -> list[User]:
         """The accounts (of `source`, if given) whose name is `name` apart from letter
@@ -5179,6 +5281,12 @@ def _drop_backup_account(doc: dict, username: str) -> bool:
         if len(kept) == len(users):
             return False
         doc["users"] = kept
+        tokens = doc.get("personal_tokens")
+        if isinstance(tokens, list):  # (the account's own access tokens go with it)
+            doc["personal_tokens"] = [t for t in tokens if not (
+                isinstance(t, dict) and t.get("user") == username)]
+            if not doc["personal_tokens"]:
+                del doc["personal_tokens"]
         return True
     if username == "admin" and doc.get("password_hash"):
         doc.pop("password_hash", None)
