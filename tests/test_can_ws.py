@@ -519,8 +519,15 @@ def test_slow_reader() -> None:
             # ---- a reader that takes nothing while its frames are dropped: closed
             can_stream.STALL_S, can_stream.CLOSE_WAIT_S = 1.0, 0.5
             sock.open.clear()
-            backend.feed(5000)
-            await asyncio.wait_for(task, 20)
+            stuck = time.monotonic()
+            # the bus goes on carrying frames (one burst could be dropped whole before the
+            # send that blocks even starts, on a computer slower than the feed)
+            while not task.done():
+                assert time.monotonic() - stuck < 20, "the stuck reader is still served"
+                backend.feed(200)
+                await asyncio.wait({task}, timeout=0.05)
+            await task
+            assert time.monotonic() - stuck >= can_stream.STALL_S, "closed before STALL_S"
             assert any("took nothing for 1 s" in line for line in logs), logs[-3:]
             assert session.closed, "its session ends with it"
             print("stuck reader: closed after STALL_S without taking anything while its "
