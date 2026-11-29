@@ -937,6 +937,9 @@ class PythonCanBackend:
                                "off), so it does not change them.")
         new = _settings_of(settings)
         self._check_supported(new)
+        if new.one_shot:   # (python-can retries until acknowledged; say so, as Linux does)
+            raise NotSupported("The adapter can't do one-shot mode through python-can: its "
+                               "frames are retried until they are acknowledged.")
         with self._lock:
             old, self.settings = self.settings, new
             try:
@@ -950,6 +953,10 @@ class PythonCanBackend:
                 raise
 
     def restart(self) -> None:
+        kvl = self._kv   # (as on Linux: a restart takes a channel out of bus-off)
+        if kvl is not None and kvl.reported not in ("bus-off", "unknown"):
+            raise BackendError(f"{self._name()} is not in bus-off: there is nothing to "
+                               "restart.")
         with self._lock:
             if self._bus is None:
                 raise AdapterMissing(self._error or "The adapter is not open.")
@@ -1470,7 +1477,8 @@ def kvaser_adapters(cl: kv.Canlib) -> list[dict[str, Any]]:
             match = f"{i.serial}:{i.chan_on_card}" if per_card[i.serial] > 1 else str(i.serial)
         out.append({
             "backend": "pythoncan", "interface": "kvaser", "channel": str(i.channel),
-            "label": i.name or f"Kvaser channel {i.channel}", "hardware": i.describe(),
+            "label": f"{i.name or 'Kvaser'} · CANlib channel {i.channel}",
+            "hardware": i.describe(),
             "serial": str(i.serial) if i.serial else "", "ean": i.ean, "virtual": i.virtual,
             "in_use": bool(i.flags & kv.canCHANNEL_IS_OPEN), "caps": sorted(kvaser_caps(i)),
             "detail": {"canlib_caps": i.cap_names, "firmware": i.firmware, "driver": i.driver,

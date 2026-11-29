@@ -585,6 +585,17 @@ def test_kvaser_status():
             f = recv_all(b, 1)[0]
             assert f.can_id == CAN_ERR_FLAG | errframe.CAN_ERR_CRTL | errframe.CAN_ERR_CNT, f
             assert f.data == bytes([0, errframe.CAN_ERR_CRTL_TX_WARNING, 0, 0, 0, 0, 100, 2])
+            # as on Linux: no restart outside bus-off, no one-shot (refused, not ignored)
+            try:
+                b.restart()
+                raise AssertionError("restarted outside bus-off")
+            except BackendError as e:
+                assert "not in bus-off" in str(e), e
+            try:
+                b.apply(BusSettings(bitrate=500_000, one_shot=True))
+                raise AssertionError("one-shot taken without a word")
+            except NotSupported as e:
+                assert "one-shot" in str(e), e
             # bus-off: restarted after restart_ms (python-can's handles off and on bus)
             fake.set_state(0, status=kv.canSTAT_BUS_OFF, tec=255)
             assert b.link_info().state == "bus-off"

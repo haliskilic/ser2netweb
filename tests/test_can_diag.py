@@ -37,7 +37,8 @@ from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF,
                                    CAN_ERR_CRTL, CAN_ERR_PROT, CAN_ERR_PROT_BIT,
                                    CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_RES0, CAN_ERR_RESTARTED,
-                                   error_frame, reported_state, trusted_counters)
+                                   counters_fit, error_frame, reported_state,
+                                   trusted_counters)
 from ser2netweb.can.frame import CAN_ERR_FLAG, F_BRS, F_FD, Frame, TxRequest
 from ser2netweb.can.hub import CanHub, CollectSink
 from ser2netweb.can.sim import SimBus, SimNode
@@ -180,6 +181,13 @@ def test_trusted_counters():
                             bytes([0, 0x40, 0, 0, 0, 0, 0, 0])) == (0, 0)   # back to active
     assert trusted_counters(CAN_ERR_FLAG | cnt | CAN_ERR_BUSOFF, bytes([0] * 6 + [255, 3])) \
         == (255, 3)
+    # the link's counters likewise (CANlib reads 0 / 0 for a Leaf v3 that is error passive)
+    assert not counters_fit("error-passive", 0, 0) and counters_fit("error-passive", 128, 0)
+    assert not counters_fit("error-warning", 10, 0) and counters_fit("error-active", 0, 0)
+    assert counters_fit("error-passive", None, None) and not counters_fit("bus-off", 0, 0)
+    from ser2netweb.can import errframe
+    can_id, data = errframe.state_frame("error-active", "error-passive", 0, 0)
+    assert not can_id & cnt and data[1] == 0x30, (hex(can_id), data)   # (no 0 / 0 counters)
     print("error counters: 0 / 0 with a bus error, error passive or bus-off are not taken "
           "(kvaser_usb on Linux 7.0); plausible ones are  OK")
 

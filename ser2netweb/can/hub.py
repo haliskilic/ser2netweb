@@ -27,8 +27,8 @@ from typing import Any, Callable, Collection, Optional, Protocol
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
 from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
-from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, reported_state,
-                     trusted_counters)
+from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fit,
+                     reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
                     ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id)
 from .scheduler import (PERIOD_MAX_NS, PERIOD_MIN_NS, Pending, TxOutcome, TxScheduler,
@@ -1208,10 +1208,13 @@ class CanHub:
 
     def _safe_link(self, backend: CanBackend) -> Optional[LinkInfo]:
         try:
-            return backend.link_info()
+            link = backend.link_info()
         except Exception as e:
             self.log.debug("CAN bus %s: link info failed: %s", self.bus.label(), e)
             return None
+        if not counters_fit(link.state, link.tec, link.rec):
+            link = dataclasses.replace(link, tec=None, rec=None)   # (not known, not 0 / 0)
+        return link
 
     # ------------------------------------------------------------------ inside
     def _backend_log(self, text: str) -> None:

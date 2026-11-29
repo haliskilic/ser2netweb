@@ -119,6 +119,18 @@ def trusted_counters(can_id: int, data: bytes) -> tuple[int, int] | None:
     return got
 
 
+def counters_fit(state: str, tec: int | None, rec: int | None) -> bool:
+    """Whether counters can be true in this bus state: error passive needs 128, error
+    warning 96, bus-off a transmit counter of 128 at least. A Kvaser Leaf v3 (firmware
+    3.38) reports 0 / 0 while error passive, through kvaser_usb and through CANlib alike."""
+    if tec is None or rec is None:
+        return True
+    high = max(tec, rec)
+    return not ((state == "error-passive" and high < 128)
+                or (state == "error-warning" and high < 96)
+                or (state == "bus-off" and tec < 128))
+
+
 def reported_state(can_id: int, data: bytes) -> str | None:
     """The bus state an error frame reports the adapter is in now, None when it tells
     none (a bus error alone)."""

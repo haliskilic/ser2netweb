@@ -196,7 +196,8 @@ class CanManager:
         self._jobs: Any = None               # jobs.JobRegistry, made with the first job
         self._records: Any = None            # record.RecordManager, made when first asked for
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._health: dict[str, tuple[float, dict]] = {}   # language -> (time, report)
+        # language -> (time, report, the hubs that ran then)
+        self._health: dict[str, tuple[float, dict, frozenset[int]]] = {}
         self._health_task: Optional[asyncio.Task] = None
         self._observe_task: Optional[asyncio.Task] = None
         self.loggers: dict[str, logging.Logger] = {}
@@ -772,19 +773,21 @@ class CanManager:
         from .. import i18n
         from .diag import health_report
         lang = i18n.current()
-        cached = self._health.get(lang)
-        if cached is not None and not refresh and time.monotonic() - cached[0] < HEALTH_TTL_S:
-            return cached[1]
-        links = []
         try:
             hubs = list(self._hubs.values())
         except RuntimeError:  # (changed meanwhile on the event loop: the next one has them)
             hubs = []
+        running = frozenset(id(h) for h in hubs)   # (a bus started or stopped: made again)
+        cached = self._health.get(lang)
+        if cached is not None and not refresh and cached[2] == running and \
+                time.monotonic() - cached[0] < HEALTH_TTL_S:
+            return cached[1]
+        links = []
         for hub in hubs:
             with suppress(Exception):
                 links.append(hub.link())
         report = health_report(links=links)
-        self._health[lang] = (time.monotonic(), report)
+        self._health[lang] = (time.monotonic(), report, running)
         return report
 
     def diagnosis(self, bus_id: str) -> list[dict]:

@@ -6,6 +6,7 @@ the transmit and receive error counters in data[6] and data[7] with CAN_ERR_CNT)
 A backend that is not Linux builds them here from what its driver says."""
 from __future__ import annotations
 
+from .errors import counters_fit
 from .frame import CAN_ERR_FLAG
 
 # the error class: bits of the identifier
@@ -78,6 +79,8 @@ def state_frame(old: str, new: str, tec: int | None = None,
     unknown)."""
     if new == old or new not in ("error-active", "error-warning", "error-passive", "bus-off"):
         return None
+    if not counters_fit(new, tec, rec):   # (a Leaf v3 says 0 / 0 while error passive)
+        tec = rec = None
     data = bytearray(CAN_ERR_DLC)
     if new == "bus-off":
         classes = CAN_ERR_BUSOFF
