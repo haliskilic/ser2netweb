@@ -391,6 +391,7 @@ after the last one it got; periodic jobs are added again. It measures the server
   a raw DLC above 8 (this client sends the CAN FD and bit rate switch flags only; the
   server's load generator in its Tools tab can send them); both are received and shown.
 - The vcan bridge needs Linux, root for creating vcan0 once, and `mtu 72` for CAN FD.
-- The Kvaser bridge has been tested with python-can's virtual interface standing in for
-  CANlib; the assumptions about CANlib it relies on are listed at the top of
+- The Kvaser bridge has been tested with Kvaser CanKing 7.6 on the virtual channels of
+  Kvaser's Windows drivers 5.53, and in the tests with python-can's virtual interface
+  standing in for CANlib; the assumptions about CANlib it relies on are listed at the top of
   `ser2netweb_can/bridge_kvaser.py`.
