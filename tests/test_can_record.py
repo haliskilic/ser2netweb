@@ -17,6 +17,7 @@ Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_recor
 """
 import asyncio
 import gzip
+import io
 import json
 import logging
 import os
@@ -213,6 +214,64 @@ def test_ring_export_every_format():
         env.close()
     print("ring export: every format reads back equal; gzip, seq range, time window, id "
           "filter; as a job of the bus (operators save, viewers download)  OK")
+
+
+class RingStub:
+    """What export_ring reads of a hub: its ring (seq 1, 2, ...)."""
+
+    def __init__(self, frames):
+        self.frames = frames
+
+    def recent(self, after, count):
+        return [f for f in self.frames if f.seq > after][:count]
+
+
+def test_file_times_count_from_the_first_frame():
+    from ser2netweb.can.frame import Frame
+    old = time.time_ns() - 5 * 10**9            # frames of 5 s ago, 100 ms apart
+    frames = [Frame(i + 1, old + i * 100_000_000 + 123_456, 0, 0x100 + i, 0, 1, bytes([i]), 0)
+              for i in range(5)]
+    hub = RingStub(frames)
+    d = tempfile.mkdtemp(prefix="s2n_can_times_")
+
+    def same_times(path, what):
+        back = [r.frame.ts for r in read_frames(path)]
+        assert len(back) == len(frames), (what, back)
+        off = [b - f.ts for b, f in zip(back, frames)]
+        assert all(abs(x) < 1000 for x in off), (what, off)   # (the formats keep µs)
+
+    try:
+        for fmt in ("asc", "trc", "candump", "csv", "pcapng"):
+            path = os.path.join(d, f"ring.{fmt}")
+            assert export_ring(hub, path, fmt)["frames"] == 5
+            same_times(path, fmt)
+            # a window from before the ring's first frame: a note comes before that frame
+            path = os.path.join(d, f"window.{fmt}")
+            assert export_ring(hub, path, fmt, start_ns=old - 10**9)["frames"] == 5
+            same_times(path, f"{fmt} with a note first")
+            if fmt in ("asc", "trc", "candump"):
+                with open(path, "rb") as f:
+                    data = f.read()
+                before = data[:data.index(b"the ring held frames from seq 1")]
+                assert read_frames(io.BytesIO(before), fmt) == [], data   # (no frame yet)
+        # nothing to export: a file with its header only
+        path = os.path.join(d, "empty.asc")
+        assert export_ring(RingStub([]), path, "asc")["frames"] == 0
+        assert read_frames(path) == []
+        # a recording's file that begins with a note (frames lost before its first frame)
+        for fmt in ("asc", "trc"):
+            files = TraceFiles(d, "tbus", fmt, fmt)
+            files.lost(3, "a test")
+            files.write(frames)
+            files.close()
+            path = os.path.join(d, files.files[0])
+            with open(path, encoding="utf-8") as f:
+                assert "3 frame(s) of the bus not recorded here (a test)" in f.read()
+            same_times(path, f"{fmt} recording with a note first")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("file times: ASC and TRC count from the first frame, also when a note comes "
+          "before it (an export of the ring, a recording)  OK")
 
 
 def test_trigger_pre_and_post():
@@ -711,6 +770,7 @@ def test_spec_and_trigger_parsing():
 if __name__ == "__main__":
     test_spec_and_trigger_parsing()
     test_retention()
+    test_file_times_count_from_the_first_frame()
     test_ring_export_every_format()
     test_trigger_pre_and_post()
     test_stop_trigger_manual_external()

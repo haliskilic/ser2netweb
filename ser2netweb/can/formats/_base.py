@@ -174,7 +174,8 @@ class Encoder:
     ``head()`` gives the start of the file (once; ``encode`` calls it when nobody did,
     with the first frame's time as the start), ``encode(frames, bus)`` the frames,
     ``tail()`` the end. `start_ns`: the time the file's relative times count from (None:
-    the first frame's); `buses`: buses to announce in the header, in this order."""
+    the first frame's; a head() before any frame takes the time of the call); `buses`:
+    buses to announce in the header, in this order."""
 
     name: ClassVar[str] = ""
     extension: ClassVar[str] = ""
@@ -186,6 +187,7 @@ class Encoder:
         self.count = 0           # frames encoded
         self._headed = False
         self._tailed = False
+        self._early: list[str] = []   # notes before the start time is known (note())
 
     @property
     def t0(self) -> int:
@@ -198,7 +200,8 @@ class Encoder:
         self._headed = True
         if self.start_ns is None:
             self.start_ns = time.time_ns()
-        return self._head()
+        early, self._early = self._early, []
+        return self._head() + b"".join(self._note(text) for text in early)
 
     def encode(self, frames: Iterable[Frame], bus: str = "") -> bytes:
         out: list[bytes] = []
@@ -221,11 +224,18 @@ class Encoder:
         """A comment with `text` (on one line), in turn with the frames, in a format that
         has comments (``notes``: candump "#", ASC "//", TRC ";"; pcapng puts it on the next
         packet), else b"". Readers of this package skip them; a recorder says with one
-        how many frames are missing."""
+        how many frames are missing.
+
+        A note before the first frame (and with no start_ns) waits for that frame: its
+        time is the file's start, so the header can't be written yet. It comes right after
+        the header (at close() when no frame comes)."""
         if not self.notes or self._tailed:
             return b""
         line = " ".join(str(text).split())
         if not line:
+            return b""
+        if not self._headed and self.start_ns is None:
+            self._early.append(line)
             return b""
         return self.head() + self._note(line)
 

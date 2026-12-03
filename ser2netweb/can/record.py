@@ -798,9 +798,10 @@ def export_ring(hub: Any, out: Any, fmt: str, *, start_ns: int = 0, end_ns: int 
     if fmt == "pcapng" and description:
         opts["descriptions"] = {tag: description}
     target: Any = gzf if gzf is not None else out
+    # (the header comes with the first frame, whose time the file's relative times count
+    # from; a note before it waits for it; with no frame at all, close() writes it)
     writer = open_writer(fmt, target, buses=[tag], **opts)
     try:
-        writer.head()
         oldest = hub.recent(0, 1)
         if notes and not python_can and oldest and (
                 (asked_seq and after_seq + 1 < oldest[0].seq)
