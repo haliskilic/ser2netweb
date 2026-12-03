@@ -1474,6 +1474,10 @@ class Latency(_Base):
 
 
 # ---------------------------------------------------------------------------- expectation
+# records of a log file read_expected reads per frame it may take, at most
+SCAN_FACTOR = 10
+
+
 class Expected:
     """A frame expected (or sent as a stimulus): identifier with its flags, CAN FD
     flags, payload, the time after the start it is expected at (ms, or None)."""
@@ -1539,25 +1543,38 @@ def _ms(value: Any, name: str) -> Optional[float]:
     return float(value)
 
 
-def expected_from_file(path: str, *, timing: bool = True, limit: int = 10_000) -> list[dict[str, Any]]:
-    """The frames of a log file (any format formats.open_reader knows) as `expected`
-    items, with their times after the file's first frame when `timing`."""
-    from .formats import read_frames
-    records = read_frames(path)
-    out = []
-    t0 = None
-    for rec in records:
-        f = rec.frame
-        if f.can_id & CAN_ERR_FLAG:
-            continue
-        if t0 is None:
-            t0 = f.ts
-        e = Expected(f.can_id, f.flags & (F_FD | F_BRS), f.length, f.data,
-                     (f.ts - t0) / 1e6 if timing else None)
-        out.append(e.to_dict())
-        if len(out) >= limit:
-            break
-    return out
+def read_expected(source: Any, *, timing: bool = True, limit: int = 10_000,
+                  fmt: Optional[str] = None) -> tuple[list[dict[str, Any]], bool]:
+    """The frames of a log file (a path or a binary file object, of any format
+    formats.open_reader knows) as `expected` items, error frames left out, with their times
+    after the file's first frame when `timing`; and whether it stopped before the end. It
+    reads only as far as it needs: `limit` frames, or SCAN_FACTOR x `limit` records (error
+    frames count too), never the whole file first. FormatError for a file it got no frame
+    from because something in it could not be read (the reason)."""
+    from .formats import FormatError, open_reader
+    out: list[dict[str, Any]] = []
+    t0: Optional[int] = None
+    truncated = False
+    with open_reader(source, fmt) as reader:
+        for n, rec in enumerate(reader, 1):
+            f = rec.frame
+            if not f.can_id & CAN_ERR_FLAG:
+                if t0 is None:
+                    t0 = f.ts
+                out.append(Expected(f.can_id, f.flags & (F_FD | F_BRS), f.length, f.data,
+                                    (f.ts - t0) / 1e6 if timing else None).to_dict())
+            if len(out) >= limit or n >= limit * SCAN_FACTOR:
+                truncated = True
+                break
+    if not out and reader.problems:
+        raise FormatError(f"no CAN frame in it ({reader.problems[0]})")
+    return out, truncated
+
+
+def expected_from_file(path: Any, *, timing: bool = True, limit: int = 10_000) -> list[dict[str, Any]]:
+    """The frames of a log file (a path or a binary file object) as `expected` items:
+    read_expected without the flag."""
+    return read_expected(path, timing=timing, limit=limit)[0]
 
 
 def compare(expected: list[Expected], received: list[Frame], *, t0_ns: int = 0,

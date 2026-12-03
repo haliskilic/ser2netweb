@@ -700,8 +700,8 @@ that.
   `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),
   `generator` (cangen-like load, a target bus load, DLC 9..15), `timing-matrix` (bit
   timings in turn, restored after), `latency` (request to response on the adapter's
-  clock), `expect` (byte-exact expected frames, also from a log file), `responder`
-  (triggered and remote-request replies), `bitrate-scan`.
+  clock), `expect` (byte-exact expected frames, also the first 10 000 of a log file),
+  `responder` (triggered and remote-request replies), `bitrate-scan`.
 
 ## Signals, rest-bus simulation, alerts, MQTT
 

@@ -14,6 +14,8 @@ listens on it, "off" is switched off):
     (peer may not send 77: id-not-allowed, 409), only its owner or an admin cancels it,
     a bus that stops cancels its jobs; the bit-rate scan finds the peer's bit rate;
   * the header names the diagnosis's worst finding and the jobs that run;
+  * frames from a log file: the first 10000 (the rest of the file not read), a TRC error
+    row without direction skipped, a BLF decompression bomb refused (400) with the reason;
   * every new route is classified by test_route_access and described in openapi.json
     (test_rest_patch).
 
@@ -25,7 +27,9 @@ from __future__ import annotations
 
 import csv
 import io
+import struct
 import sys
+import zlib
 
 from _can_server import (ADMIN_T, LAB, OFF, OP_T, PEER, QUIET, VIEW_T, Api, bus, config,
                          running, signed_in, until)
@@ -221,6 +225,32 @@ def _tools(srv: Server) -> None:
     assert admin.delete(f"/buses/{acker['id']}")[0] == 200
     print("bit-rate scan: listen-only steps find 125 kbit/s among 500k/125k, settings put "
           "back  OK")
+
+    # ---------------------------------------------------------------- frames from a log file
+    log = b"".join(b"(1700000000.%06d) can0 123#%02X\n" % (i, i % 256) for i in range(12_000))
+    st, out = operator.call("POST", "/frames-from-log?name=long.log", raw=log)
+    assert st == 200 and out["count"] == 10_000 and out["truncated"] is True, (st, out)
+    assert out["frames"][1] == {"id": "123", "rtr": False, "fd": False, "brs": False, "len": 1,
+                                "data": "01", "t_ms": 0.001}, out["frames"][1]
+    st, out = operator.call("POST", "/frames-from-log?name=short.log", raw=log[:200])
+    assert st == 200 and out["truncated"] is False and 0 < out["count"] < 10, out
+    # a TRC error row without its direction: skipped, not an internal error
+    trc = (b";$FILEVERSION=2.1\r\n;$STARTTIME=46355.5\r\n1 0.000 ER 1 x\r\n"
+           b"2 1.500 DT 1 0123 Rx - 1 05\r\n")
+    st, out = operator.call("POST", "/frames-from-log?name=x.trc", raw=trc)
+    assert st == 200 and out["count"] == 1 and out["frames"][0]["data"] == "05", (st, out)
+    # a BLF decompression bomb (64 MiB of zeros in 64 KB) is refused, with the reason
+    head = struct.pack("<4sLBBBBBBBBQQLL8H8H", b"LOGG", 144, 5, 0, 0, 0, 2, 6, 8, 1, 0, 0, 0,
+                       0, *([0] * 16)).ljust(144, b"\0")
+    body = struct.pack("<H6xL4x", 2, 128 << 10) + zlib.compress(bytes(64 << 20), 9)
+    size = 16 + len(body)
+    blf = head + struct.pack("<4sHHLL", b"LOBJ", 16, 1, size, 10) + body + bytes(size % 4)
+    st, out = operator.call("POST", "/frames-from-log?name=x.blf", raw=blf)
+    assert st == 400 and "holds more than 4 MiB" in out["detail"], (st, out)
+    st, out = ui_op.call("POST", "/frames-from-log?name=x.blf", raw=blf)
+    assert st == 400 and out["detail"].startswith("That file can’t be read as a CAN log:"), out
+    print("frames from a log file: the first 10000 (no more of the file read), a TRC error "
+          "row without direction skipped, a BLF decompression bomb refused with the reason  OK")
 
     # ---------------------------------------------------------------- the pages
     st, _h, page = op_b.get(f"/can/{LAB}")

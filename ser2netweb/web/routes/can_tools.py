@@ -392,41 +392,23 @@ class CanToolCalls(CanCalls):
     async def frames_from_log(self, request: Request, c: Caller) -> Response:
         """POST /frames-from-log?name=FILE&timing=1 (the file as the body): the frames of a
         CAN log file (candump, ASC, CSV, TRC, pcapng, pcap, BLF) as an expectation check's
-        expected frames, with their times after the first one."""
-        from ...can.drivertest import Expected
-        from ...can.formats import FormatError, FormatUnavailable, read_frames
-        from ...can.frame import CAN_ERR_FLAG, F_BRS, F_FD
+        expected frames, with their times after the first one (drivertest.read_expected:
+        error frames left out, no more of the file read than LOG_FRAMES_MAX needs)."""
+        from ...can.drivertest import read_expected
+        from ...can.formats import FormatError, FormatUnavailable
         data = await request.body()     # (over the route's own limit: 413)
         if not data:
             return _error(400, "validation", "the log file is the body" if c.rest
                           else _("Choose a log file first."))
         name = request.query_params.get("name", "frames.log")[:200]
         timing = request.query_params.get("timing", "1") not in ("0", "false", "no")
-
-        def read() -> list[dict[str, Any]]:
-            # (as drivertest.expected_from_file reads a file: error frames left out, the
-            # times after the first frame)
-            out: list[dict[str, Any]] = []
-            t0: Optional[int] = None
-            for rec in read_frames(_NamedBytes(data, name)):
-                f = rec.frame
-                if f.can_id & CAN_ERR_FLAG:
-                    continue
-                if t0 is None:
-                    t0 = f.ts
-                out.append(Expected(f.can_id, f.flags & (F_FD | F_BRS), f.length, f.data,
-                                    (f.ts - t0) / 1e6 if timing else None).to_dict())
-                if len(out) >= LOG_FRAMES_MAX:
-                    break
-            return out
-
         try:
-            frames = await asyncio.to_thread(read)
+            frames, truncated = await asyncio.to_thread(
+                read_expected, _NamedBytes(data, name), timing=timing, limit=LOG_FRAMES_MAX)
         except (FormatError, FormatUnavailable, *_BAD_INPUT) as e:
             return _error(400, "validation", str(e) if c.rest else _(
                 "That file can’t be read as a CAN log: {0}").format(e))
-        return JSONResponse({"frames": frames, "count": len(frames),
-                             "truncated": len(frames) >= LOG_FRAMES_MAX})
+        return JSONResponse({"frames": frames, "count": len(frames), "truncated": truncated})
 
     # ------------------------------------------------------------ databases
     def _store(self, bus: CanBusConfig) -> Any:
