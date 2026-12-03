@@ -242,12 +242,16 @@ class CanClient:
         # what the server told
         self.bus_id = ""
         self.bus_name = ""
+        self.bus_info: dict[str, Any] = {}    # the bus as the server lists it (its config)
         self.hello: dict[str, Any] = {}
         self.snapshot: dict[str, Any] = {}
         self.session: Any = None
         self.clock: Optional[ClockEstimate] = None
         self.last_seq = 0
         self.closed_reason = ""
+        # why the client ended by itself (AuthError, NotFound, ...); None: closed by its
+        # owner, or not ended
+        self.closed_error: Optional[CanClientError] = None
         self.stats: Dict[str, int] = {"frames": 0, "lost_server": 0, "gaps": 0, "missed": 0,
                                       "reconnects": 0, "tx_sent": 0, "tx_failed": 0}
         self.loop: Optional[asyncio.AbstractEventLoop] = None
@@ -282,6 +286,7 @@ class CanClient:
         self._buffer.bind()
         self._clock_lock = asyncio.Lock()
         info = await self.loop.run_in_executor(None, self.rest.bus, self.bus_ref)
+        self.bus_info = info
         self.bus_id = str(info.get("id") or self.bus_ref)
         self.bus_name = str(info.get("name") or self.bus_id)
         await self._connect(first=True)
@@ -503,7 +508,8 @@ class CanClient:
             if self._closing:
                 return
             if not self.reconnect or code in PERMANENT_CLOSE_CODES:
-                self._finish(reason)
+                self._finish(reason, AuthError(0, "access-changed", reason)
+                             if code in PERMANENT_CLOSE_CODES else Disconnected(reason))
                 return
             log.warning("bus %s: %s; connecting again", self.bus_name, reason)
             self._buffer.put([Event("disconnected", {"reason": reason})])
@@ -515,7 +521,7 @@ class CanClient:
                     log.info("bus %s: connected again", self.bus_name)
                     break
                 except (AuthError, Forbidden, NotFound, ProtocolMismatch, TlsError) as e:
-                    self._finish(str(e))
+                    self._finish(str(e), e)
                     return
                 except (CanClientError, OSError) as e:
                     log.info("bus %s: connecting again failed: %s", self.bus_name, e)
@@ -549,10 +555,11 @@ class CanClient:
         for ref, (fut, callback, _t) in pending.items():
             self._settle(ref, fut, callback, TxResult(ref, "disconnected", detail=reason))
 
-    def _finish(self, reason: str) -> None:
+    def _finish(self, reason: str, error: Optional[CanClientError] = None) -> None:
         if self._buffer.closed:
             return
         self.closed_reason = reason
+        self.closed_error = error
         self._buffer.put([Event("closed", {"reason": reason})])
         self._buffer.close()
 

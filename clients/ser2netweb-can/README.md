@@ -157,9 +157,14 @@ adapter (the kernel's or CANlib's receive time; the adapter's own clock is in `h
 offset between the two). Filters are candump's `ID:MASK` (hex; an identifier of 8 digits,
 or with a trailing `x`, is a 29-bit one) and are applied by the server, so only matching
 frames travel. Error frames are shown unless `--no-errors`. Frames lost on the way (a slow
-network, a slow reader) and frames the server no longer had after a reconnect are never
-left out silently: a `# lost N frame(s)` line goes to standard error (with `--format
-json`: an `{"event": "lost", ...}` line).
+network, a slow reader) and frames the server no longer had (after a reconnect, or of
+`--after`: one request replays at most 50 000) are never left out silently: a `# lost N
+frame(s)` or `# the server no longer had N frame(s) after #SEQ` line goes to standard
+error (with `--format json`: an `{"event": "lost", ...}` or `{"event": "gap", ...}`
+line). When the bus started anew in between (restarted, or its adapter or stored settings
+changed), its frames are numbered from 1 again: the line says so, and the dump goes on
+with everything the new run still has. A dump the server ends for good (the token revoked,
+the bus deleted) ends with exit status 3 (see below), never 0.
 
 ### send
 
@@ -173,7 +178,11 @@ cansend's syntax: `123#…` an 11-bit identifier (3 hex digits), `12345678#…` 
 `123#R` / `123#R4` a remote request (with its DLC), `123##F…` CAN FD where the digit `F`
 after `##` is the flags nibble (1: bit rate switch). Each frame's result is printed: `sent
 (#seq)`, or why not (`tx-disabled`, `locked`, `not-allowed`, `fd-on-classic-bus`,
-`queue-full`, `expired`, ...). The exit status is 1 when a frame was not sent.
+`queue-full`, `expired`, ...). The exit status is 1 when a frame was not sent. With
+`--gap`, each frame may wait as long as the gaps before it take, on top of the bus's own
+limit (`max_age_ms`), and the command waits that long plus `--timeout` (5 s) for the
+results. A frame not confirmed by then is dropped as the command ends, unless the adapter
+already has it.
 
 ### pcap (Wireshark)
 
@@ -267,7 +276,8 @@ plain error frames.
 
 0 done; 1 not done (a frame not sent, a request refused, the bridge stopped); 2 wrong
 arguments or settings; 3 the server could not be used (address, token, certificate, no
-such bus); 130 interrupted with Ctrl+C (`attach` ends with 0 then).
+such bus; also when it ends a `dump` or `pcap` for good: the token revoked, the bus
+deleted); 130 interrupted with Ctrl+C (`attach` ends with 0 then).
 
 ## python-can
 
@@ -381,12 +391,17 @@ server clock), the adapter's own time stamp when it has one, the identifier with
 `linux/can.h` flag bits, the flags (CAN FD, bit rate switch, ESI, sent by the server's
 adapter) and, for the echo of a transmission, the session that sent it. Events (`Event`)
 say what else happened: `lost` (frames dropped by the server or by this client because
-nobody read them), `gap` (frames the server no longer had after a reconnect),
-`disconnected` / `reconnected`, `state`, `settings`, `lock`, `closed`.
+nobody read them), `gap` (frames the server no longer had: after a reconnect, or after
+`after_seq`; `reset` when the bus started anew), `disconnected` / `reconnected`, `state`,
+`settings`, `lock`, `closed`.
 
 The client connects again by itself after a broken connection and asks for the frames
-after the last one it got; periodic jobs are added again. It measures the server's clock
-(the median of several round trips) when it connects and every minute.
+after the last one it got; periodic jobs are added again. When the bus started anew in
+between (a restart; its status' `since` changed), its frames are numbered from 1 again:
+the client takes everything the new run still has, after a `gap` event with `reset`. When
+the server ends the stream for good (the token revoked, the bus deleted), `closed_error`
+says why (`AuthError`, `NotFound`, ...). It measures the server's clock (the median of
+several round trips) when it connects and every minute.
 
 ## Limits
 

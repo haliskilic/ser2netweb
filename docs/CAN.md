@@ -390,8 +390,10 @@ ser2netweb-can set lab-can --bitrate 250000           # needs the right to chang
 ser2netweb-can lock lab-can --minutes 30 --note "flashing the ECU"
 ```
 
-It reconnects by itself and asks for the frames it missed; what it could not get is
-reported, never left out.
+It reconnects by itself and asks for the frames it missed (after a restart of the bus, all
+the new run still has: its frames are numbered from 1 again); what it could not get is
+reported, never left out. A `dump` or `pcap` the server ends for good (the token revoked,
+the bus deleted) ends with exit status 3.
 
 ### python-can
 

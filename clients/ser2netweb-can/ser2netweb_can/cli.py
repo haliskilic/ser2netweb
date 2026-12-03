@@ -23,19 +23,20 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, TextIO
+from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from . import candump
 from ._version import __version__
 from .client import MATCH_NOTHING, SETTINGS_KEYS, CanClient, SyncCanClient, _settings_of
 from .config import config_file, load_settings
-from .errors import (ApiError, CanClientError, ConnectError, NotFound, RequestRefused,
-                     TlsError)
+from .errors import (ApiError, AuthError, CanClientError, ConnectError, Forbidden, NotFound,
+                     ProtocolMismatch, RequestRefused, TlsError)
 from .frames import Event, Frame, Outgoing
 from .rest import RestClient, bus_status
 
 log = logging.getLogger("ser2netweb_can")
 EXIT_FAILED, EXIT_USAGE, EXIT_SERVER = 1, 2, 3
+MAX_AGE_MS = 2000      # the server's tx.max_age_ms when the bus does not tell its own
 
 
 class UsageError(Exception):
@@ -108,7 +109,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--gap", type=float, default=0.0, metavar="MS",
                    help="at least this many ms between two frames on the bus")
     c.add_argument("--timeout", type=float, default=5.0, metavar="S",
-                   help="wait this long for the results (default 5)")
+                   help="wait this long for the results, after the time the gaps take "
+                   "(default 5)")
 
     c = command("pcap", "Write the frames of a bus as pcapng to standard output "
                 "(| wireshark -k -i -) or a file.")
@@ -374,7 +376,7 @@ async def _dump(ctx: Context) -> int:
                     out.write(candump.format_line(item, name, ns / 1e9) + "\n")
                 count += 1
                 if args.count and count >= args.count:
-                    break
+                    return 0
             elif args.format == "json":
                 out.write(json.dumps({"event": item.kind, **item.data}, default=str) + "\n")
             else:
@@ -382,10 +384,22 @@ async def _dump(ctx: Context) -> int:
                 err.flush()
             if not len(client._buffer):
                 out.flush()
+        return _ended(ctx, client, count)
     finally:
         out.flush()
         await client.close()
-    return 0
+
+
+def _ended(ctx: Context, client: CanClient, count: int) -> int:
+    """The exit status when the server ended the stream for good (dump, pcap): 3 when the
+    token, the bus or the server can no longer be used, else 1. Not done either way."""
+    ctx.err.write(f"ser2netweb-can: the stream ended after {count} frame(s): "
+                  f"{client.closed_reason or 'closed'}\n")
+    ctx.err.flush()
+    if isinstance(client.closed_error, (AuthError, Forbidden, NotFound, ConnectError,
+                                        ProtocolMismatch)):
+        return EXIT_SERVER
+    return EXIT_FAILED
 
 
 async def _send(ctx: Context) -> int:
@@ -396,6 +410,8 @@ async def _send(ctx: Context) -> int:
         raise UsageError(str(e)) from None
     if args.repeat < 1:
         raise UsageError("--repeat is 1 or more")
+    if args.gap < 0:
+        raise UsageError("--gap is 0 or more")
     gap_us = int(args.gap * 1000)
     todo: List[Outgoing] = []
     for _ in range(args.repeat):
@@ -404,7 +420,8 @@ async def _send(ctx: Context) -> int:
     client = ctx.client(filters=MATCH_NOTHING, errors=False)
     try:
         await client.open()
-        results = await client.send(todo, timeout=args.timeout)
+        todo, took_s = _paced(todo, client)
+        results = await client.send(todo, timeout=args.timeout + took_s)
     finally:
         await client.close()
     failed = 0
@@ -412,16 +429,40 @@ async def _send(ctx: Context) -> int:
         r = results[i]
         if r.ok:
             line = f"{candump.format_frame(f)}  sent (#{r.seq})"
-        elif r.result == "timeout":   # (it waits on the bus: not refused, not sent yet)
+        elif r.result == "timeout":   # (not refused, not sent yet)
             failed += 1
-            line = (f"{candump.format_frame(f)}  NOT CONFIRMED within {args.timeout:g} s: it "
-                    "waits in the bus's transmit path (nobody acknowledges it?)")
+            line = (f"{candump.format_frame(f)}  NOT CONFIRMED in time (nobody acknowledges "
+                    "it?): it is dropped now, unless the adapter already has it")
         else:
             failed += 1
             line = f"{candump.format_frame(f)}  NOT SENT: {r.result}" + (
                 f" ({r.detail})" if r.detail else "")
         ctx.out.write(line + "\n")
     return EXIT_FAILED if failed else 0
+
+
+def _paced(todo: List[Outgoing], client: CanClient) -> Tuple[List[Outgoing], float]:
+    """The frames with max ages that cover the gaps before them, and the time they take
+    in all at most (seconds). The bus's max age counts from when a frame reaches the
+    server, and the frames of one call reach it at once: without this, the frames whose
+    turn comes later than that would expire."""
+    tx = _part(client.bus_info, "tx")
+    base = tx.get("max_age_ms")
+    if isinstance(base, bool) or not isinstance(base, int) or base <= 0:
+        base = MAX_AGE_MS
+    bitrate = _settings_of(client.snapshot).get("bitrate")
+    if isinstance(bitrate, bool) or not isinstance(bitrate, (int, float)) or bitrate <= 0:
+        bitrate = 10_000          # (not told: the slowest usual one)
+    out: List[Outgoing] = []
+    gaps_ms = took_ms = 0.0
+    for f in todo:
+        gaps_ms += f.gap_us / 1000.0
+        took_ms += f.gap_us / 1000.0
+        if gaps_ms:     # (no gap before it: the bus's own max age)
+            f = f._replace(max_age_ms=min(base + int(took_ms) + 1, 0xFFFFFFFF))
+        out.append(f)
+        took_ms += (80 + 10 * f.length) * 1000.0 / bitrate   # its time on the bus, at most
+    return out, took_ms / 1000.0
 
 
 def cmd_pcap(ctx: Context) -> int:
@@ -453,7 +494,7 @@ async def _pcap(ctx: Context, sink: Any) -> int:
                     dropped = 0
                     count += 1
                     if args.count and count >= args.count:
-                        break
+                        return 0
                 else:
                     if item.kind in ("lost", "gap"):
                         dropped += int(item.data.get("count") or item.data.get("missed") or 0)
@@ -461,12 +502,12 @@ async def _pcap(ctx: Context, sink: Any) -> int:
                     ctx.err.flush()
                 if not len(client._buffer):
                     sink.flush()
+            return _ended(ctx, client, count)
         finally:
             writer.end()
             sink.flush()
     finally:
         await client.close()
-    return 0
 
 
 def cmd_set(ctx: Context) -> int:
