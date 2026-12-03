@@ -645,9 +645,11 @@ class Trigger:
                 if can_id is not None and (f.can_id & mask) != (can_id & mask):
                     return None
                 if n:
-                    if f.length < n:
-                        return None
+                    # (the bytes the frame has: a remote request has none, whatever length
+                    # it asks for)
                     payload = f.data
+                    if len(payload) < n:
+                        return None
                     for i in range(n):
                         if payload[i] & dmask[i] != want[i]:
                             return None

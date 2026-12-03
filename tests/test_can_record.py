@@ -308,10 +308,20 @@ def test_trigger_pre_and_post():
         assert r["pre_from_ring"] == 0.4
         seqs = [f.seq for f in frames]
         assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs), "in order, no doubles"
+        # any identifier with a data pattern: a remote request (no data) leaves it armed
+        cap = env.capture({"label": "rtr", "post_s": 0, "start": {"kind": "frame",
+                                                                  "data": "7F"}})
+        _send(env.peer, 0x123 | CAN_RTR_FLAG, length=8)
+        time.sleep(0.3)
+        st = cap.status()
+        assert st["state"] == "running" and st["result"]["phase"] == "armed", st
+        _send(env.peer, 0x124, b"\x7f\x01")
+        assert cap.wait(5) and cap.state == "done", cap.status()
+        assert cap.status()["result"]["trigger"]["seq"] > 0
     finally:
         env.close()
     print("trigger: id/mask + data/mask, pre-trigger time from the ring, post-trigger time, "
-          "in order without doubles  OK")
+          "in order without doubles; a remote request against a data pattern  OK")
 
 
 def test_stop_trigger_manual_external():
@@ -749,6 +759,10 @@ def test_spec_and_trigger_parsing():
     assert test(hit) and not test(hit._replace(can_id=0x18DAF111 | CAN_EFF_FLAG))
     assert not test(hit._replace(can_id=0x18DAF110 | CAN_EFF_FLAG | CAN_RTR_FLAG))
     assert not test(hit._replace(length=1, data=b"\x02"))
+    # any identifier with a data pattern: a remote request (a length, no data) is no match
+    test = rec.Trigger.from_dict({"kind": "frame", "data": "7F"}).frame_test("x")
+    assert test(Frame(1, 0, 0, 0x123, 0, 1, b"\x7f", 0))
+    assert test(Frame(1, 0, 0, 0x123 | CAN_RTR_FLAG, 0, 8, b"", 0)) is None
     for bad in ({"kind": "nope"}, {"kind": "frame", "can_id": "800"},
                 {"kind": "frame", "data": "01", "data_mask": "0102"},
                 {"kind": "error", "classes": ["boom"]}, {"kind": "state", "states": ["sleepy"]},
