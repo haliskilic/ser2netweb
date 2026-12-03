@@ -6,7 +6,8 @@ ip / ethtool (nothing on this machine's network changes):
     request is logged with the peer's pid and uid;
   * the allow-list: missing, malformed or writable by others -> nothing allowed; an entry by
     interface name, by USB serial number (read through a stand-in /sys), or both; an entry
-    with an unknown key is left out; interface names that are options or paths are refused;
+    with an unknown key or only blank values is left out (never "any interface");
+    interface names that are options or paths are refused;
   * can.configure: the arguments for every combination of bit timing (bit rate, sample
     point, jump width, segments; the same for the data phase), CAN FD and the control modes
     (a mode is switched off only when the interface says it is on), restart-ms; the order
@@ -238,6 +239,9 @@ def test_allow_list():
         ({"can": [{"usb_serial": "ABC123"}]}, {"can7"}),
         ({"can": [{"interface": "can7", "usb_serial": "ABC123"}]}, {"can7"}),
         ({"can": [{"interface": "can8", "usb_serial": "ABC123"}]}, set()),  # both must match
+        ({"can": [{"usb_serial": " ABC123\n"}]}, {"can7"}),
+        ({"can": [{"usb_serial": " "}]}, set()),        # blank: left out, not "any"
+        ({"can": [{"interface": "", "usb_serial": "\t"}]}, set()),
         ({"can": [{"interface": "can1", "serial": "x"}, {"interface": "can0"}]}, {"can0"}),
         ({"can": [{}, {"interface": 5}, "can1", {"interface": "../x"}]}, set()),
         ({"can": "can0"}, set()),
@@ -251,7 +255,8 @@ def test_allow_list():
                 else:
                     raises(hc.HelperNotPermitted, flush_ok, r, iface,
                            contains=f"{iface} is not on the helper's allow-list")
-            if any(isinstance(e, dict) and set(e) - {"interface", "usb_serial"}
+            if any(isinstance(e, dict) and (set(e) - {"interface", "usb_serial"}
+                                            or not "".join(e.values()).strip())
                    for e in data.get("can", [])):
                 assert any("can[0] is left out" in ln for ln in r.logs), r.logs
     assert daemon.usb_serial("can7", sysfs) == "ABC123" and daemon.usb_serial("can8", sysfs) == ""
@@ -270,6 +275,9 @@ def test_allow_list():
     assert daemon.load_allow_list(write_allow({"max_rcvbuf": True}), UID).max_rcvbuf == \
         helper_pkg.DEFAULT_RCVBUF_MAX
     assert "owned by uid" in daemon.load_allow_list(write_allow({}), UID + 1).problem
+    allow = daemon.load_allow_list(write_allow({"can": [{"usb_serial": " "},
+                                                        {"usb_serial": " ABC123 "}]}), UID)
+    assert allow.can == [("", "ABC123")] and "can[0] is left out" in allow.problem, allow
     # names that are options to ip or paths in /sys
     with Running() as r:
         for bad in ("-x", "..", "../etc", "a" * 16, "", "can 0", "can0\n"):

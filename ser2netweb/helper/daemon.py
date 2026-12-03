@@ -176,13 +176,15 @@ def load_allow_list(path: str, owner: int) -> AllowList:
         keys = set(entry) if isinstance(entry, dict) else set()
         name = entry.get("interface", "") if isinstance(entry, dict) else None
         serial = entry.get("usb_serial", "") if isinstance(entry, dict) else None
+        if isinstance(serial, str):
+            serial = serial.strip()   # (checked as it is kept: a blank one is no serial)
         if (not isinstance(entry, dict) or keys - {"interface", "usb_serial"}
                 or not isinstance(name, str) or not isinstance(serial, str)
                 or not (name or serial) or (name and not IFNAME.fullmatch(name))):
-            notes.append(f"can[{i}] is left out (an object with \"interface\" and/or "
-                         "\"usb_serial\" strings)")
+            notes.append(f"can[{i}] is left out (an object with a non-empty \"interface\" "
+                         "and/or \"usb_serial\" string)")
             continue
-        out.can.append((name, serial.strip()))
+        out.can.append((name, serial))
     usb_entries = data.get("usb", [])
     if not isinstance(usb_entries, list):
         notes.append('"usb" is not a list')
