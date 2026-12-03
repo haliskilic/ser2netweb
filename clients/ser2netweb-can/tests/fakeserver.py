@@ -50,7 +50,7 @@ class Session:
         self.filters: list[tuple[int, int]] = []
         self.errors = True
         self.own = False
-        self.jobs: dict[str, asyncio.TimerHandle] = {}
+        self.jobs: dict[str, Any] = {}       # id -> _Job
 
     def wants(self, f: Frame) -> bool:
         if not self.subscribed:
@@ -460,11 +460,17 @@ class FakeServer:
             self._start_job(s, job, d["frame"], float(d["period_ms"]) / 1000.0,
                             int(d.get("count") or 0))
             self._reply_to(s, d, job=job)
-        elif op == "periodic_remove":
-            handle = s.jobs.pop(d.get("job"), None)
-            if handle is None:
+        elif op == "periodic_update":
+            job = s.jobs.get(d.get("job"))
+            if job is None:
                 return self._reply_to(s, d, False, error="not_found")
-            handle.cancel()
+            job.frame = d["frame"]          # (its timer goes on)
+            self._reply_to(s, d, job=d["job"])
+        elif op == "periodic_remove":
+            job = s.jobs.pop(d.get("job"), None)
+            if job is None:
+                return self._reply_to(s, d, False, error="not_found")
+            job.cancel()
             self._reply_to(s, d)
         elif op == "lock":
             if RANK[s.role] < 1:
@@ -488,21 +494,36 @@ class FakeServer:
 
     def _start_job(self, s: Session, job: str, frame: dict[str, Any], period: float,
                    count: int) -> None:
+        s.jobs[job] = _Job(self, s, job, frame, period, count)
+
+
+class _Job:
+    """A periodic frame of a session: beats at start + n * period (absolute: no drift),
+    count times (0: until removed); `frame` may change in between (periodic_update)."""
+
+    def __init__(self, srv: FakeServer, s: Session, job: str, frame: dict[str, Any],
+                 period: float, count: int) -> None:
+        self.srv, self.s, self.id, self.frame = srv, s, job, frame
+        self.period, self.left, self.count = period, count, count
+        self.beats = 0
+        self.start = srv._loop.time()
+        self.handle = srv._loop.call_at(self.start + period, self.beat)
+
+    def beat(self) -> None:
+        srv, frame = self.srv, self.frame
         can_id = parse_id(frame["id"]) | (CAN_RTR_FLAG if frame.get("rtr") else 0)
         data = bytes.fromhex(frame.get("data", ""))
         flags = (F_FD if frame.get("fd") else 0) | (0x02 if frame.get("brs") else 0)
-        left = [count]
+        f = srv._frame(can_id, data, flags | F_TX, self.s.id, int(frame.get("len", len(data))))
+        srv._broadcast([f])
+        self.beats += 1
+        if self.count and self.beats >= self.count:
+            self.s.jobs.pop(self.id, None)
+            return
+        self.handle = srv._loop.call_at(self.start + (self.beats + 1) * self.period, self.beat)
 
-        def beat() -> None:
-            f = self._frame(can_id, data, flags | F_TX, s.id, int(frame.get("len", len(data))))
-            self._broadcast([f])
-            left[0] -= 1
-            if count and left[0] <= 0:
-                s.jobs.pop(job, None)
-                return
-            s.jobs[job] = self._loop.call_later(period, beat)
-
-        s.jobs[job] = self._loop.call_later(period, beat)
+    def cancel(self) -> None:
+        self.handle.cancel()
 
 
 def make_cert(folder: str) -> Optional[tuple[str, str]]:

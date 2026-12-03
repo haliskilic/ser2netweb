@@ -313,7 +313,9 @@ How python-can's model maps onto a bus that others share:
   result and raises at once.
 - `send_periodic()` becomes a periodic job of the server, sent next to the adapter on the
   server's own timer (absolute deadlines, no drift) whatever the network does; with a
-  `modifier_callback` (or several messages) python-can's own thread sends instead.
+  `modifier_callback` (or several messages) python-can's own thread sends instead. The
+  task's `modify_data()` gives the job new data from its next beat on (its timing and, for
+  a `duration`, its count go on); `stop()` and `bus.stop_all_periodic_tasks()` end it.
 - `state` is read from the bus and cannot be set (the bus is shared): `PASSIVE` when the
   adapter only listens, `ERROR` when it is bus-off, stopped or missing, else `ACTIVE`.
   It never means the controller is *error passive*: `bus.link_state` has its real state
@@ -370,6 +372,7 @@ asyncio.run(main())
 `SyncCanClient` is the same for code without asyncio (every method may be called from any
 thread): `recv(timeout)`, `send(frames)`, `submit(frames, callback)`,
 `subscribe(filters=..., errors=..., own=...)`, `periodic_add(frame, period, count)`,
+`periodic_update(job, frame)`, `periodic_remove(job)`,
 `lock(minutes, note)`, `unlock()`, `settings(bitrate=..., ...)`, `flush()`,
 `busrestart()`, `sync_clock()`; `snapshot`, `clock`, `stats`.
 

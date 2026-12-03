@@ -855,6 +855,22 @@ class CanClient:
                 job.server_id = reply[key]
                 break
 
+    async def periodic_update(self, job: PeriodicJob, frame: Outgoing) -> None:
+        """Another frame (new data, usually) for a periodic job from its next beat on; its
+        timing and its count go on as they were. A counted job that has run out takes it
+        for nothing."""
+        checked = frame.checked()
+        if job.server_id is not None and self._ws is not None:
+            try:
+                await self._control("periodic_update", job=job.server_id,
+                                    frame=checked.to_json())
+            except Disconnected:
+                pass      # (it is added again with the new data after the reconnect)
+            except RequestRefused as e:
+                if e.code != "not_found" or not job.count:
+                    raise
+        job.frame = checked
+
     async def periodic_remove(self, job: PeriodicJob) -> None:
         self._jobs.pop(id(job), None)
         server_id, job.server_id = job.server_id, None
@@ -1088,6 +1104,9 @@ class SyncCanClient:
 
     def periodic_add(self, frame: Outgoing, period: float, count: int = 0) -> PeriodicJob:
         return self._call(self.client.periodic_add(frame, period, count), 30)
+
+    def periodic_update(self, job: PeriodicJob, frame: Outgoing) -> None:
+        self._call(self.client.periodic_update(job, frame), 30)
 
     def periodic_remove(self, job: PeriodicJob) -> None:
         self._call(self.client.periodic_remove(job), 30)

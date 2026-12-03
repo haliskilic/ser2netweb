@@ -375,12 +375,15 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
             return 0
         return max(1, round(self.duration / self.period))
 
+    def _frame(self) -> Outgoing:
+        return self.bus._outgoing(self.messages[0])._replace(gap_us=0).checked()
+
     def start(self) -> None:
         if self._job is not None:
             return
         try:
-            out = self.bus._outgoing(self.messages[0])._replace(gap_us=0).checked()
-            self._job = self.bus._client.periodic_add(out, self.period, self._count())
+            self._job = self.bus._client.periodic_add(self._frame(), self.period,
+                                                      self._count())
         except (CanClientError, ValueError) as e:
             raise CanOperationError(f"ser2netweb: the periodic frame was refused: {e}"
                                     ) from None
@@ -394,10 +397,16 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
                 log.debug("ser2netweb: removing a periodic job: %s", e)
 
     def modify_data(self, messages: Union[Sequence[Message], Message]) -> None:
+        """The new data from the job's next beat on: the server keeps its timing and its
+        count, and the task stays the bus's (python-can's stop wraps self.stop, so this
+        never stops and starts it)."""
         super().modify_data(messages)
         if self._job is not None:
-            self.stop()
-            self.start()
+            try:
+                self.bus._client.periodic_update(self._job, self._frame())
+            except (CanClientError, ValueError) as e:
+                raise CanOperationError(f"ser2netweb: the new data was refused: {e}"
+                                        ) from None
 
 
 __all__ = ["Ser2netwebBus", "ServerPeriodicTask", "can"]
