@@ -240,7 +240,8 @@ periods, 0 to 127) and non-ISO CAN FD are CAN FD settings; `--no-fd` takes them 
 not asked for. An adapter that lacks a mode refuses it with the reason (the command then
 ends with 1): on Linux the modes its driver has; a Kvaser through CANlib (Windows) has
 cc-len8-dlc, non-ISO CAN FD, triple sampling and TDC auto (the adapter's own: CANlib
-takes no TDC values), not loopback, presume-ack, manual TDC or TDC off.
+takes no TDC values), not loopback, presume-ack, manual TDC or TDC off; other adapters
+through python-can have none of them, TDC off included.
 
 ### lock, unlock
 

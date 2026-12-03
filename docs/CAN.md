@@ -105,7 +105,8 @@ queues, up to their maximum age, and go once it takes them again.
   compensates the delay itself, and CANlib takes no TDC values (a `tdco` given is said to
   be unused). CANlib has no setting for *loopback*, *presume acknowledgement*, *manual*
   TDC or TDC *off*: those are refused with that reason, as is triple sampling on CAN FD.
-  Other python-can interfaces (PCAN, Vector, …) get none of these modes.
+  Other python-can interfaces (PCAN, Vector, …) get none of these modes, not even TDC
+  *off* (python-can passes no TDC setting on, so the adapter keeps its own).
 - Lending the adapter over USB/IP needs a Linux host; on a Windows host share it by hand
   with [usbipd-win](https://github.com/dorssel/usbipd-win).
 

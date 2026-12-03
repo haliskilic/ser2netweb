@@ -15,8 +15,9 @@ cc-len8-dlc (a classic frame sent with its DLC of 9..15: the handles take one wi
 canOPEN_ACCEPT_LARGE_DLC; one received is always kept), triple sampling on classic CAN
 (canSetBusParams' noSamp 3, read back), and transmitter delay compensation left to the
 adapter or "auto" (it compensates itself; CANlib takes no TDC values). Loopback,
-presume-ack and manual TDC or TDC off are refused with what CANlib does instead. The
-other interfaces get none of them through python-can.
+presume-ack and manual TDC or TDC off are refused with what CANlib does instead. The other
+interfaces get none of them through python-can (TDC off neither: the adapter keeps its
+own).
 
 Threads: recv() runs in the hub's reader thread, send() in its scheduler thread, the rest in
 its status thread. For Kvaser the reader alone reads python-can's read handle and the sender
@@ -158,9 +159,16 @@ def _settings_of(s: BusSettings) -> BusSettings:
 def _test_modes_problem(s: BusSettings) -> str:
     """Why this backend can't run the driver-test modes or the transmitter delay
     compensation `s` asks for ("" when it asks for none) on an interface other than
-    Kvaser: python-can passes none of them on."""
+    Kvaser: python-can passes none of them on, TDC off neither (the adapter keeps its
+    own, often automatic, compensation)."""
     problem = unsupported(s, frozenset())
-    return f"{problem[:-1]} through python-can." if problem else ""
+    if problem:
+        return f"{problem[:-1]} through python-can."
+    if s.fd and s.tdc_mode == "off":
+        return ("The adapter can't turn transmitter delay compensation off through "
+                "python-can: python-can passes no TDC setting on, so the adapter keeps its "
+                "own.")
+    return ""
 
 
 # the modes for driver tests and TDC a Kvaser channel may have through CANlib (LinkInfo.caps'

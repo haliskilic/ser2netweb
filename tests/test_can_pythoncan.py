@@ -22,7 +22,7 @@ Without python-can: the backend says how to install it (always checked). With it
     serial number matching, the adapter list; the modes for driver tests CANlib has
     (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
     TDC the adapter's own) and the reasons for the rest (also for python-can's other
-    interfaces);
+    interfaces, TDC off among them);
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -236,6 +236,12 @@ def test_timing_kwargs():
     assert pc._listen_kwargs(can, "vector", True) == {"listen_only": True}
     assert pc._listen_kwargs(can, "slcan", False) == {"listen_only": False}
     assert pc._listen_kwargs(can, "gs_usb", True) is None
+    # what python-can passes on for the other interfaces: no mode for driver tests, no TDC
+    # setting (TDC off included: the adapter would keep its own, said)
+    fd = {"fd": True, "data_bitrate": 2_000_000}
+    assert "TDC setting" in pc._test_modes_problem(BusSettings(**fd, tdc_mode="off"))
+    assert pc._test_modes_problem(BusSettings(**fd)) == ""
+    assert pc._test_modes_problem(BusSettings(tdc_mode="off")) == ""      # (classic: no TDC)
     print("bit timing: CANlib presets, quanta for 8 MHz, segments, FD at 80 MHz, f_clock  OK")
 
 
@@ -413,11 +419,13 @@ def test_virtual_bus():
             assert "classic" in str(e), e
         else:
             raise AssertionError("a CAN FD frame went on a classic bus")
-        # the modes for driver tests: python-can passes none on for this interface, and a
-        # DLC of 9..15 is refused, never sent as DLC 8
+        # the modes for driver tests: python-can passes none on for this interface, TDC off
+        # neither (the adapter keeps its own), and a DLC of 9..15 is refused, never sent as
+        # DLC 8
         for asked in ({"cc_len8_dlc": True}, {"triple_sampling": True},
                       {"fd": True, "fd_non_iso": True}, {"fd": True, "tdc_mode": "auto",
-                                                          "tdco": 9}):
+                                                          "tdco": 9},
+                      {"fd": True, "tdc_mode": "off"}):
             try:
                 a.apply(BusSettings(bitrate=250_000, listen_only=False, **asked))
                 raise AssertionError(f"{asked} taken by the virtual interface")
