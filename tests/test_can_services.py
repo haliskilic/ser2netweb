@@ -6,7 +6,8 @@ simulated bus (a scripted peer node acknowledges and answers):
     alone, 29-bit ids with bit 31 set, 11-bit ids not padded, a frame without data with
     the double space), BCM mode (cyclic add / update / delete, send, subscribe with a
     throttle, a content filter, unsubscribe), control mode statistics, ISO-TP mode (a
-    multi-frame PDU each way with flow control), CAN FD frames, the bus configuration
+    multi-frame PDU each way with flow control; a client that sends PDUs faster than
+    they go out held back, not queued without end), CAN FD frames, the bus configuration
     commands refused, the beacon;
   * SLCAN: python-can's slcan interface over socket:// (classic and CAN FD), the per
     connection O / L / C, S and Y checks, F, V, N, Z time stamps, M / m acceptance filter;
@@ -519,6 +520,54 @@ def test_socketcand_isotp():
         bench.close()
     print("socketcand ISO-TP: single and multi-frame PDUs out (block size, flow control), a "
           "multi-frame PDU in (our flow controls), errors answered  OK")
+
+
+def test_socketcand_isotp_backpressure():
+    """A client that sends PDUs faster than they go out (here: nobody answers the first
+    frames) is held back by TCP; the server keeps at most ISOTP_QUEUE of them, and every
+    one is still answered once the flow control times out."""
+    bench = Bench("svc-scd-isoq", {"socketcand": service(free_port(), tx=True)})
+    n = 3 * scd.ISOTP_QUEUE
+    pdu = b"< sendpdu " + (bytes(range(256)) * 16)[:scd.ISOTP_MAX].hex().upper().encode() + b" >"
+    sent = threading.Event()
+    try:
+        s = connect(bench.port("socketcand"))
+        assert s.recv(256) == b"< hi >"
+        s.sendall(b"< open svc-scd-isoq >")
+        assert s.recv(256) == b"< ok >"
+        s.sendall(b"< isotpmode >")
+        assert s.recv(256) == b"< ok >"
+        s.sendall(b"< isotpconf 7E1 7E9 0 0 0 >")
+
+        def flood():
+            try:
+                for _ in range(n):
+                    s.sendall(pdu)
+            finally:
+                sent.set()
+        threading.Thread(target=flood, daemon=True).start()
+
+        def waiting():
+            clients = bench.svc("socketcand").clients
+            iso = clients[0]._isotp if clients else None
+            return len(iso.queue) if iso is not None else 0
+        most = 0
+        deadline = time.monotonic() + 0.6    # (the first PDU waits N_BS_S for a flow control)
+        while time.monotonic() < deadline:
+            most = max(most, bench.loop.call(waiting))
+            time.sleep(0.01)
+        assert 0 < most <= scd.ISOTP_QUEUE + 1, most
+        # the flow control waits end sooner: every PDU is taken and answered
+        scd.N_BS_S = 0.01
+        buf = read_until(s, lambda b: b.count(b"< error ") >= n, timeout=30)
+        assert sent.wait(TIMEOUT)
+        assert buf.count(b"< error isotp: no flow control >") == n, buf[-400:]
+        s.close()
+    finally:
+        scd.N_BS_S = 1.0
+        bench.close()
+    print(f"socketcand ISO-TP: a client that sends faster than its PDUs go out waits (at most "
+          f"{scd.ISOTP_QUEUE} queued), none lost  OK")
 
 
 def test_socketcand_beacon():
@@ -1150,6 +1199,7 @@ def main():
     test_socketcand_bcm()
     test_socketcand_control_and_fd()
     test_socketcand_isotp()
+    test_socketcand_isotp_backpressure()
     test_socketcand_beacon()
     test_slcan_python_can()
     test_slcan_commands()
