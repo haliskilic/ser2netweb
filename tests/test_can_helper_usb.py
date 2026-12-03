@@ -75,6 +75,7 @@ class FakeKernel:
         self.writes: list[tuple[str, str]] = []
         self.table: dict[str, str] = {}        # usbip-host's busid table: added/alloc/other/removed
         self.sockets: dict[str, socket.socket] = {}   # the stub's reference to a connection
+        self.detach_first: dict[str, bool] = {}   # the client goes away just before a -1
         self.fail_bind = False
         self.intf_drivers: dict[str, tuple[str, str]] = {}
         self.claimed: set[str] = set()   # bus ids usbip-host took since they were plugged in
@@ -284,6 +285,9 @@ class FakeKernel:
                     self.sockets[busid] = socket.socket(fileno=os.dup(value))
                     self._set_status(busid, 2)
                 else:
+                    if self.detach_first.pop(busid, False):   # the client went away first
+                        self.sockets.pop(busid).close()
+                        self._set_status(busid, 1)
                     if self.status(busid) != 2:
                         raise OSError(errno.EINVAL, "not in use")
                     self.sockets.pop(busid).close()
@@ -512,6 +516,17 @@ def test_export_and_give_back():
             # nothing lent: usb.release changes nothing
             del k.writes[:]
             assert r.client.usb_release("1-2")["released"] is False and not k.writes
+            # lent again; the client goes away while usb.release writes -1: no error said
+            conn2 = Conn()
+            try:
+                export(r, conn2, lease="L3")
+            finally:
+                conn2.close()
+            k.detach_first["1-2"] = True
+            del r.logs[:]
+            assert r.client.usb_release("1-2", "L3")["released"] is True
+            assert not any("usbip_sockfd" in ln for ln in r.logs), r.logs
+            assert back_to_its_driver(k)
         finally:
             conn.close()
     print("usb.export: usbip bind's writes without newlines, then the socket number to "

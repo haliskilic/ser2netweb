@@ -455,7 +455,13 @@ class UsbLending:
                 step(s.drivers(USBIP_HOST, "match_busid"), f"del {busid}", "match_busid del")
             return ""
         if s.status(busid) == USED:
-            step(s.device(busid, "usbip_sockfd"), "-1", "usbip_sockfd -1")
+            try:
+                s.write(s.device(busid, "usbip_sockfd"), "-1")
+            except OSError as e:
+                # (the client went away meanwhile: the stub ended the connection itself and
+                # takes no -1 any more; nothing went wrong)
+                if not (e.errno == errno.EINVAL and s.status(busid) != USED):
+                    self.helper.log(f"usb: {busid}: usbip_sockfd -1: {e.strerror or e}")
             if not self._wait(lambda: s.status(busid) != USED):
                 self.helper.log(f"usb: {busid}: usbip_status still 2 after "
                                 f"{self.wait_s:g} s; unbinding it anyway")
