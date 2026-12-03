@@ -3,8 +3,10 @@ accounts are written into config.json the way earlier sign-ins left them):
 
   * an LDAP/OIDC name is kept in one spelling (NFC, no white space around it); any
     printable name works, but one with control or invisible characters (a right-to-left
-    override, a zero-width space), a name over 255 characters or one in parentheses
-    (how the audit log marks "(no login)") can't be an account's;
+    override, a zero-width space), a name over 255 characters, one that starts in
+    parentheses (how the audit log marks "(no login)", and the CAN locks an open-access
+    visitor "(no login) 10.0.0.5") or an admin-issued REST token's name ("api-token",
+    "api-token:NAME", which holds CAN locks and jobs) can't be an account's;
   * every account can be signed out and deleted from the Users panel, also one named
     CORP\\jdoe or a/b#c?d%41: the forms send the name in a field, not in the URL (the
     older /settings/users/<name>/... URLs still work for plain names);
@@ -72,16 +74,20 @@ def browser_as(srv, name, version) -> Browser:
 def test_names():
     assert external_name("  José ") == "José" and external_name("jdoe") == "jdoe"
     for ok in ("CORP\\jdoe", "a/b#c?d%41", "jdoe@corp.local", "John Smith", "İsmail Öztürk",
-               "ali_x.com#EXT#@corp.onmicrosoft.com", "x" * EXTERNAL_NAME_MAX, "(x"):
+               "ali_x.com#EXT#@corp.onmicrosoft.com", "x" * EXTERNAL_NAME_MAX, "(x",
+               "x (y)", "api-tokens", "my api-token:ci", "api-token-ci"):
         assert external_name_problem(ok) is None, ok
     for bad, why in (("", "empty"), ("x" * (EXTERNAL_NAME_MAX + 1), "longer than 255"),
                      ("jdoe\x00", "U+0000"), ("ad\u202emin", "U+202E"),
                      ("ad\u200bmin", "U+200B"), ("a\tb", "U+0009"), ("a\u2028b", "U+2028"),
-                     ("(anonymous)", "parentheses"), ("(no login)", "parentheses")):
+                     ("(anonymous)", "parentheses"), ("(no login)", "parentheses"),
+                     ("(no login) 10.0.0.5", "parentheses"), ("(x) y", "parentheses"),
+                     ("api-token:ci", "REST API"), ("API-Token:ci", "REST API"),
+                     ("api-token", "REST API"), ("api-token:", "REST API")):
         problem = external_name_problem(bad)
         assert problem and why in problem, (bad, problem)
     print("LDAP/OIDC names: one spelling (NFC, trimmed); invisible characters, over-long "
-          "names and names in parentheses refused  OK")
+          "names, names that start in parentheses and REST token names refused  OK")
 
 
 ODD = ("CORP\\jdoe", "a/b#c?d%41", "ali_x.com#EXT#@corp.onmicrosoft.com")

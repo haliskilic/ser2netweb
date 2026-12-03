@@ -520,6 +520,10 @@ class TcpClient(Endpoint):
     async def before_frames(self) -> None:
         """Waits, when frames must not be sent yet."""
 
+    async def before_read(self) -> None:
+        """Waits, when what the client sends must not be read yet (TCP holds it back
+        meanwhile: the client's sending blocks)."""
+
     def stopped(self) -> None:
         """The client is gone: timers, tasks."""
 
@@ -539,6 +543,9 @@ class TcpClient(Endpoint):
     async def _read_loop(self) -> None:
         try:
             while not self._closing:
+                await self.before_read()
+                if self._closing:
+                    return
                 data = await self.reader.read(self.read_size)
                 if not data:
                     self.close("closed by the client")

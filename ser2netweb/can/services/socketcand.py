@@ -14,7 +14,9 @@ SavvyCAN and other socketcand clients speak it: `< command args >` both ways.
   < controlmode > -> < ok >       < statistics MS > -> < stat RBYTES RPACKETS TBYTES TPACKETS >
                                   every MS (0: off)
   < isotpmode > -> < ok >         < isotpconf TX RX FLAGS BS STMIN [WFTMAX TXPAD RXPAD EXT
-                                  RXEXT] >, < sendpdu HEX >; PDUs: < pdu sec.usec HEX >
+                                  RXEXT] >, < sendpdu HEX >; PDUs: < pdu sec.usec HEX >;
+                                  while ISOTP_QUEUE PDUs wait to go out, what the client
+                                  sends is not read (socketcand's write() blocks the same)
   < echo >      -> < echo >
 
 What the reference (linux-can/socketcand) does is kept where clients rely on it: an
@@ -69,6 +71,7 @@ ISOTP_RX_PADDING, ISOTP_FORCE_TXSTMIN, ISOTP_RX_EXT_ADDR = 0x008, 0x080, 0x200
 ISOTP_PAD = 0xCC         # the kernel's default padding byte
 ISOTP_MAX = 4095         # the longest PDU (12-bit length of a classic first frame)
 N_BS_S = 1.0             # a flow control may take this long
+ISOTP_QUEUE = 16         # PDUs that may wait to go out; then the client's input waits too
 WAITS_MAX = 16           # flow control WAITs in a row a transfer takes
 
 
@@ -294,6 +297,11 @@ class SocketcandClient(TcpClient):
         if wait > 0:
             await asyncio.sleep(wait)
 
+    async def before_read(self) -> None:
+        iso = self._isotp
+        if iso is not None:
+            await iso.room()
+
     def frames(self, batch: list[Frame]) -> bytes:
         mode = self.mode
         if mode == "raw":
@@ -504,7 +512,8 @@ class _IsoTp:
     single / first + consecutive frames paced by the receiver's flow control (STmin as the
     gap the hub keeps between frames of the session); frames from the other end are put
     together by decode.isotp.IsoTpDecoder, with a flow control from here after each first
-    frame and block."""
+    frame and block. At most ISOTP_QUEUE PDUs wait (room()): a client that sends faster
+    than the bus takes them is held back by TCP, not kept in memory."""
 
     def __init__(self, client: SocketcandClient, tx_id: int, rx_id: int, flags: int, bs: int,
                  stmin: int, wftmax: int, txpad: int, ext: int, rx_ext: int) -> None:
@@ -519,6 +528,8 @@ class _IsoTp:
         pair: tuple[int, ...] = (rx_id, tx_id, rx_ext, ext) if extended else (rx_id, tx_id)
         self.decoder = IsoTpDecoder((pair,), max_length=ISOTP_MAX)
         self.queue: deque[bytes] = deque()
+        self._room = asyncio.Event()
+        self._room.set()
         self._task: Optional[asyncio.Task[None]] = None
         self._fc: Optional[asyncio.Future[tuple[int, int, int]]] = None
         self._rx_left = 0
@@ -530,8 +541,14 @@ class _IsoTp:
         if self.flags & ISOTP_LISTEN_MODE:
             raise SyntaxProblem("sendpdu: the connection only listens")
         self.queue.append(pdu)
+        if len(self.queue) >= ISOTP_QUEUE:
+            self._room.clear()
         if self._task is None:
             self._task = asyncio.get_running_loop().create_task(self._send_all())
+
+    async def room(self) -> None:
+        """Until fewer than ISOTP_QUEUE PDUs wait (at once when the connection stops)."""
+        await self._room.wait()
 
     def _pad(self, frame: bytes) -> bytes:
         if self.flags & ISOTP_TX_PADDING:
@@ -545,13 +562,18 @@ class _IsoTp:
     async def _send_all(self) -> None:
         try:
             while self.queue and not self.client.closing:
-                problem = await self._send_pdu(self.queue.popleft())
+                pdu = self.queue.popleft()
+                if len(self.queue) < ISOTP_QUEUE:
+                    self._room.set()
+                problem = await self._send_pdu(pdu)
                 if problem:
                     self.client.error_seen()
                     self.client.service.log_often(f"client {self.client.peer}: ISO-TP: {problem}")
                     self.client.reply_error(problem)
         finally:
             self._task = None
+            self.queue.clear()      # (only when the client goes, or sending failed)
+            self._room.set()
 
     async def _send_pdu(self, pdu: bytes) -> str:
         room = 8 - len(self.prefix)
@@ -674,6 +696,7 @@ class _IsoTp:
             self._expiry.cancel()
             self._expiry = None
         self.queue.clear()
+        self._room.set()
 
 
 class SocketcandService(TcpService):

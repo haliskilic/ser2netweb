@@ -6,6 +6,8 @@
     endian, signed, float and double, scale / offset as integers and floats, value tables,
     simple and extended multiplexing, CAN FD lengths, a J1939 message found by its PGN;
     and on databases made up at random (SKIP without cantools);
+  * a multiplexer with a long name (SystemSignalLongSymbol) keeps its pages (cantools
+    loses them: its pages name the short one);
   * KCD and SYM through cantools (SKIP without it); XML with a document type or entities
     and absurd lengths are refused before cantools sees them;
   * pathological files are refused quickly without big memory: a message of 4 GB, a signal
@@ -408,6 +410,55 @@ def test_encode_and_hooks():
           "counter and CRC-8 SAE J1850 hooks  OK")
 
 
+LONG_MUX = "Selector_Short_Name_Of_32_Chars_"   # CANdb++ cuts a name to 32 characters
+LONG_DBC = HEADER + f'''BO_ 291 LongMux: 8 ECU
+ SG_ {LONG_MUX} M : 0|8@1+ (1,0) [0|0] "" ECU
+ SG_ PageA m1 : 8|16@1+ (1,0) [0|0] "" ECU
+ SG_ PageB m2 : 8|16@1+ (1,0) [0|0] "" ECU
+
+BO_ 292 LongExt: 8 ECU
+ SG_ Outer M : 0|4@1+ (1,0) [0|15] "" ECU
+ SG_ Inner_Short m0M : 4|4@1+ (1,0) [0|15] "" ECU
+ SG_ X : 8|16@1+ (1,0) [0|0] "" ECU
+ SG_ Y : 8|16@1+ (1,0) [0|0] "" ECU
+
+BA_DEF_ SG_ "SystemSignalLongSymbol" STRING ;
+BA_DEF_DEF_ "SystemSignalLongSymbol" "";
+BA_ "SystemSignalLongSymbol" SG_ 291 {LONG_MUX} "{LONG_MUX}And_The_Rest";
+BA_ "SystemSignalLongSymbol" SG_ 291 PageA "PageA_Long_Name";
+BA_ "SystemSignalLongSymbol" SG_ 292 Inner_Short "Inner_Long_Name";
+
+SG_MUL_VAL_ 292 Inner_Short Outer 0-0;
+SG_MUL_VAL_ 292 X Inner_Short 1-1;
+SG_MUL_VAL_ 292 Y Inner_Short 2-2;
+'''
+
+
+def test_long_names_keep_multiplexing():
+    """A multiplexer with a long name (SystemSignalLongSymbol) still multiplexes: M, m<n>
+    and SG_MUL_VAL_ name it by its short DBC name, the model by its long one."""
+    db = dbc.load(LONG_DBC.encode(), "dbc")
+    assert db.warnings == [], db.warnings
+    sel = LONG_MUX + "And_The_Rest"
+    m = db.message("LongMux")
+    assert [(s.name, s.multiplexer_signal) for s in m.signals] == \
+        [(sel, None), ("PageA_Long_Name", sel), ("PageB", sel)], m.signals
+    data = bytes([1, 0x34, 0x12, 0, 0, 0, 0, 0])
+    assert dbc.decode_message(m, data) == {sel: 1, "PageA_Long_Name": 0x1234}
+    assert dbc.decode_message(m, bytes([2]) + data[1:]) == {sel: 2, "PageB": 0x1234}
+    assert dbc.encode(db, "LongMux", {sel: 2, "PageB": 0x5678}) == \
+        bytes([2, 0x78, 0x56, 0, 0, 0, 0, 0])
+    ext = db.message("LongExt")
+    assert ext.signal("Inner_Long_Name").multiplexer_signal == "Outer"
+    assert ext.signal("X").multiplexer_signal == ext.signal("Y").multiplexer_signal == \
+        "Inner_Long_Name"
+    assert dbc.decode_message(ext, bytes([0x10, 0x34, 0x12, 0, 0, 0, 0, 0])) == \
+        {"Outer": 0, "Inner_Long_Name": 1, "X": 0x1234}
+    assert dbc.decode_message(ext, bytes([0x21, 0x34, 0x12, 0, 0, 0, 0, 0])) == {"Outer": 1}
+    print("DBC: a multiplexer with a long name (SystemSignalLongSymbol) keeps its pages, "
+          "simple and extended  OK")
+
+
 def test_detect_format():
     assert dbc.detect_format(b"", "x.DBC") == "dbc" and dbc.detect_format(b"", "a.arxml") == "arxml"
     assert dbc.detect_format(b'VERSION ""\nBO_ 1 M: 8 X') == "dbc"
@@ -445,6 +496,7 @@ def main():
     test_kcd_and_sym_through_cantools()
     test_broken_models_refused()
     test_encode_and_hooks()
+    test_long_names_keep_multiplexing()
     test_detect_format()
     test_timeout_and_limits_stop_the_parser()
     test_memory_limit()

@@ -376,6 +376,7 @@ def _finish_signals(msg: dict[str, Any], dbc_id: int, comments: dict[tuple[str, 
     muxes = [s["name"] for s in msg["signals"] if s["_mux"].endswith("M")]
     simple = muxes[0] if len(muxes) == 1 else None
     names = set()
+    named = {}   # a kept signal's name in the DBC (M, m<n>, SG_MUL_VAL_) -> in the model
     for sig in msg["signals"]:
         ln = sig.pop("_line")
         mux = sig.pop("_mux")
@@ -405,6 +406,7 @@ def _finish_signals(msg: dict[str, Any], dbc_id: int, comments: dict[tuple[str, 
         long_name = got.get("SystemSignalLongSymbol")
         if isinstance(long_name, str) and long_name:
             sig["name"] = long_name[:256]
+        named[name] = sig["name"]
         # multiplexing, as cantools reads it: one multiplexer in the message: m<n>
         # markers (plus SG_MUL_VAL_); several: SG_MUL_VAL_ alone
         mv = mul_vals.get((dbc_id, name))
@@ -419,8 +421,12 @@ def _finish_signals(msg: dict[str, Any], dbc_id: int, comments: dict[tuple[str, 
             sig["multiplexer_signal"] = mv[0]
             sig["multiplexer_ids"] = _merge(mv[1]) or None
         kept.append(sig)
+    # the multiplexer by its name in the model: its long one (SystemSignalLongSymbol) too
     by_name = {s["name"] for s in kept}
     for sig in kept:
+        if sig["multiplexer_signal"] is not None:
+            sig["multiplexer_signal"] = named.get(sig["multiplexer_signal"],
+                                                  sig["multiplexer_signal"])
         if sig["multiplexer_signal"] is not None and sig["multiplexer_signal"] not in by_name:
             warn(f"signal {sig['name']} of message {msg['name']} is multiplexed by "
                  f"{sig['multiplexer_signal']}, which the message does not have; it is always decoded")
