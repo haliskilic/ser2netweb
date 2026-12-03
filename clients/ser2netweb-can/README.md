@@ -152,7 +152,8 @@ log reader and `cantools decode` read:
 
 `R` marks a frame received from the bus, `T` one the server's adapter sent (for a client
 of the server). A classic frame of 8 bytes that carried a DLC of 9 to 15 shows it as
-can-utils does, `123#1122334455667788_C` (`"dlc"` in `--format json`). Time stamps are the server's, taken when the frame came in from the
+can-utils does, `123#1122334455667788_C`, a remote request too, `123#R8_C` (`"dlc"` in
+`--format json`). Time stamps are the server's, taken when the frame came in from the
 adapter (the kernel's or CANlib's receive time; the adapter's own clock is in `hw` of
 `--format json`); `--clock local` moves them onto this computer's clock (by the measured
 offset between the two). Filters are candump's `ID:MASK` (hex; an identifier of 8 digits,

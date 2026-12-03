@@ -451,7 +451,8 @@ ser2netweb-can lock lab-can --minutes 30 --note "flashing the ECU"
 `--presume-ack` / `--no-presume-ack`, `--triple-sampling` / `--no-triple-sampling`,
 `--tdc-mode auto|manual|off|default` with `--tdcv`, `--tdco`, `--tdcf`; a mode the adapter
 lacks is refused with the reason (exit status 1). `dump` shows a received DLC of 9 to 15
-as can-utils does (`123#1122334455667788_C`).
+as can-utils does (`123#1122334455667788_C`, a remote request's `123#R8_C`), as does the
+Trace tab's *Save what is shown* as candump.
 
 It reconnects by itself and asks for the frames it missed (after a restart of the bus, all
 the new run still has: its frames are numbered from 1 again); what it could not get is

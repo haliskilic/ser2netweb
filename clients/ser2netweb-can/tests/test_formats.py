@@ -84,6 +84,11 @@ class Frames(unittest.TestCase):
         self.assertEqual(candump.format_frame(esi), "123##201")
         raw = Frame(1, 0, 0, 0x123, 0xE << 4, 8, bytes(8), 0)
         self.assertEqual(candump.format_frame(raw), "123#0000000000000000_E")
+        # a remote request with a raw DLC too, as candump writes it (and the server)
+        rtr = Frame(1, 0, 0, 0x123 | CAN_RTR_FLAG, 0xC << 4, 8, b"", 0)
+        self.assertEqual(candump.format_frame(rtr), "123#R8_C")
+        rtr = Frame(1, 0, 0, 0x7DF | CAN_RTR_FLAG, 0, 8, b"", 0)
+        self.assertEqual(candump.format_frame(rtr), "7DF#R8")
         line = candump.format_line(Frame(5, 1_700_000_000_123_456_789, 0, 0x123, F_TX, 1,
                                          b"\x01", 7), "lab can", 1_700_000_000.123456789)
         self.assertEqual(line, "(1700000000.123457) lab_can 123#01 T")

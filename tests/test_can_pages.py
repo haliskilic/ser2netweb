@@ -22,6 +22,8 @@ bus, "quiet" listens on it, "off" is switched off).
     where the adapter lacks them (unless on; TDC also where a Linux interface reports no
     TDC limits), the TDC values under CAN FD; the transmit form's DLC of 9..15; can.js's
     offerModes greys out an adapter's lacking modes when it is picked (run with node);
+  * the Trace tab's Save what is shown (candump) writes the lines the server's candump
+    writes, a remote request's raw DLC too (node);
   * the download of the ring buffer: candump, ASC, CSV, TRC and pcapng read back by
     ser2netweb.can.formats with the frames sent; another format 400, a stopped bus 409,
     an unknown bus 404;
@@ -353,16 +355,20 @@ STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
                       "web", "static")
 
 
-def node_run(js_file: str, pattern: str, script: str, data: object) -> object:
-    """Runs a function of a page's script (found by `pattern`) with node: `script` uses it
-    and `data` (JSON on stdin as DATA) and writes its JSON answer. None without node."""
+def node_run(js_file: str, patterns: tuple[str, ...], script: str, data: object) -> object:
+    """Runs functions of a page's script (the parts found by `patterns`) with node:
+    `script` uses them and `data` (JSON on stdin as DATA) and writes its JSON answer. None
+    without node."""
     node = shutil.which("node")
     if not node:
         return None
     src = open(os.path.join(STATIC, js_file), encoding="utf-8").read()
-    code = re.search(pattern, src, re.S)
-    assert code, f"{pattern} not found in {js_file}"
-    out = subprocess.run([node, "-e", code.group(0) + "\nvar DATA = JSON.parse(require('fs')"
+    parts = []
+    for pattern in patterns:
+        code = re.search(pattern, src, re.S)
+        assert code, f"{pattern} not found in {js_file}"
+        parts.append(code.group(0))
+    out = subprocess.run([node, "-e", "".join(parts) + "\nvar DATA = JSON.parse(require('fs')"
                           ".readFileSync(0, 'utf8'));\n" + script], input=json.dumps(data),
                          capture_output=True, text=True, encoding="utf-8", timeout=60)
     assert out.returncode == 0, out.stderr
@@ -394,7 +400,7 @@ process.stdout.write(JSON.stringify(out));
 """
     cases = [[None, ["tdc-auto", "tdc-manual"]], [None, None], [None, []],
              [["loopback", "tdc-auto", "tdc-manual"], None]]
-    got = node_run("can.js", r"\n  function offerModes\(.*?\n  \}\n", script, cases)
+    got = node_run("can.js", (r"\n  function offerModes\(.*?\n  \}\n",), script, cases)
     if got is None:
         print("SKIP: node is not installed: can.js's offerModes is not run")
         return
@@ -409,8 +415,48 @@ process.stdout.write(JSON.stringify(out));
           "(node)  OK")
 
 
+def test_trace_candump_js() -> None:
+    """The Trace tab's Save what is shown (candump) writes each frame as the server's
+    candump does (formats/candump.py frame_text, run with node on can-trace.js's
+    candumpText): a raw DLC 9..15 of an 8-byte classic frame as _X, a remote request's too
+    (123#R8_C)."""
+    from ser2netweb.can.formats._base import id_text
+    from ser2netweb.can.formats.candump import frame_text
+    from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI,
+                                      F_FD, F_TX, Frame)
+    frames = [(0x123, 0, b"\xde\xad"), (0x18DAF110 | CAN_EFF_FLAG, F_TX, b"\x01"),
+              (0x123, 0xC << 4, bytes(range(8))),            # raw DLC 12
+              (0x123 | CAN_RTR_FLAG, 0, b""), (0x7DF | CAN_RTR_FLAG, 0, 4),
+              (0x123 | CAN_RTR_FLAG, 0xC << 4, 8),           # remote request, raw DLC 12
+              (0x1ABCDEF | CAN_EFF_FLAG | CAN_RTR_FLAG, 0xF << 4, 8),
+              (0x123, F_FD | F_BRS, bytes(12)), (0x123, F_FD | F_ESI, b"\x01"),
+              (CAN_ERR_FLAG | 0x004, 0, bytes([0, 4, 0, 0, 0, 0, 0, 0]))]
+    cases, want = [], []
+    for can_id, flags, data in frames:
+        length = data if isinstance(data, int) else len(data)
+        payload = b"" if isinstance(data, int) else data
+        f = Frame(1, 0, 0, can_id, flags, length, payload, 0)
+        want.append(frame_text(f))
+        ident = "" if can_id & CAN_ERR_FLAG else id_text(can_id)
+        cases.append([{"id": can_id, "fl": flags, "len": length}, ident, payload.hex().upper()])
+    script = ("process.stdout.write(JSON.stringify(DATA.map(function (c) "
+              "{ return candumpText(c[0], c[1], c[2]); })));")
+    got = node_run("can-trace.js", (r"\n  var EFF = [^\n]*\n  var F_FD = [^\n]*\n",
+                                    r"\n  function rawDlc\(f\) [^\n]*\n",
+                                    r"\n  function candumpText\(.*?\n  \}\n",
+                                    r"\n  function pad\(n, w\) [^\n]*\n"), script, cases)
+    if got is None:
+        print("SKIP: node is not installed: can-trace.js's candump lines are not compared")
+        return
+    assert "123#R8_C" in want and "01ABCDEF#R8_F" in want, want
+    assert got == want, list(zip(got, want, strict=True))
+    print(f"Trace tab, save as candump: {len(want)} kinds of frame as the server writes them "
+          "(a remote request's raw DLC too; node)  OK")
+
+
 def main() -> None:
     test_offer_modes_js()
+    test_trace_candump_js()
     test_pages()
     print("\nPASS: the CAN pages")
 

@@ -3,7 +3,7 @@ format (candump -L, which canplayer and python-can's log reader read).
 
     123#DEADBEEF        11-bit identifier (3 hex digits), 4 data bytes ("." between bytes allowed)
     12345678#00         29-bit identifier (8 hex digits)
-    123#R  123#R4       remote request (with its DLC)
+    123#R  123#R4       remote request (with its DLC; dump writes a raw DLC as 123#R8_C)
     123##1AABBCC        CAN FD; the digit after ## is the flags nibble: 1 bit rate switch, 2 ESI
     123#1122334455667788_E   a classic 8-byte frame with the raw DLC E (9..F; sent only on a
                              bus that runs cc-len8-dlc)
@@ -79,16 +79,16 @@ def format_frame(frame: Union[Frame, Outgoing]) -> str:
         head = f"{can_id & CAN_SFF_MASK:03X}#"
     length = frame.length if frame.length >= 0 else len(frame.data)
     flags = frame.flags
+    raw = (flags >> F_RAW_DLC_SHIFT) & 0x0F
+    # (a classic frame of 8 bytes with a raw DLC 9..15, a remote request too: "_<dlc>")
+    raw_text = f"_{raw:X}" if length == 8 and raw > 8 and not flags & F_FD else ""
     if can_id & CAN_RTR_FLAG and not flags & F_FD:
-        return head + "R" + (f"{length:X}" if length else "")
+        return head + "R" + (f"{length:X}{raw_text}" if length else "")
     data = bytes(frame.data[:length]).hex().upper()
     if flags & F_FD:
         nibble = (CANFD_BRS if flags & F_BRS else 0) | (CANFD_ESI if flags & F_ESI else 0)
         return f"{head}#{nibble:X}{data}"
-    raw = (flags >> F_RAW_DLC_SHIFT) & 0x0F
-    if length == 8 and raw > 8:
-        return f"{head}{data}_{raw:X}"
-    return head + data
+    return head + data + raw_text
 
 
 def format_line(frame: Frame, interface: str, seconds: float) -> str:

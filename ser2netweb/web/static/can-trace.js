@@ -21,6 +21,16 @@
   var TWO32 = 4294967296;
   // the DLC of 9..15 a classic frame of 8 bytes carried (flags bits 4-7), else 0
   function rawDlc(f) { return (f.id & ERR) || (f.fl & F_FD) ? 0 : (f.fl >> 4) & 0x0F; }
+  // the <id>#... part of frame f's candump line (`ident`: its identifier as text, `data`: its
+  // bytes in hex), as the server's candump writes it (formats/candump.py frame_text): an 8-byte
+  // classic frame's raw DLC 9..15 as "_X", a remote request's too ("123#R8_C")
+  function candumpText(f, ident, data) {
+    var raw = rawDlc(f) && f.len === 8 ? "_" + rawDlc(f).toString(16).toUpperCase() : "";
+    if (f.id & ERR) return pad(((ERR | (f.id & ID_MASK)) >>> 0).toString(16).toUpperCase(), 8) + "#" + data;
+    if (f.id & RTR) return ident + "#R" + (f.len > 0 && f.len <= 8 ? f.len.toString(16).toUpperCase() + raw : "");
+    if (f.fl & F_FD) return ident + "##" + ((f.fl & F_BRS ? 1 : 0) | (f.fl & F_ESI ? 2 : 0)).toString(16).toUpperCase() + data;
+    return ident + "#" + data + raw;
+  }
 
   var page, panel, scroller, spacer, connEl, countEl, detail;
   var frames = [];             // every frame kept, oldest first (and the loss markers)
@@ -407,12 +417,7 @@
                   f.fl & F_TX ? "tx" : "rx", f.len, data, f.org, csvCell(name), rawDlc(f) || "", ""].join(","));
         continue;
       }
-      var text;
-      if (err) text = pad(((ERR | (f.id & ID_MASK)) >>> 0).toString(16).toUpperCase(), 8) + "#" + data;
-      else if (rtr) text = ident + "#R" + (f.len > 0 && f.len <= 8 ? f.len.toString(16).toUpperCase() : "");
-      else if (f.fl & F_FD) text = ident + "##" + ((f.fl & F_BRS ? 1 : 0) | (f.fl & F_ESI ? 2 : 0)).toString(16).toUpperCase() + data;
-      else text = ident + "#" + data + (rawDlc(f) && f.len === 8 ? "_" + rawDlc(f).toString(16).toUpperCase() : "");
-      out.push("(" + a[0] + "." + pad(Math.floor(a[1] / 1000), 6) + ") " + name + " " + text +
+      out.push("(" + a[0] + "." + pad(Math.floor(a[1] / 1000), 6) + ") " + name + " " + candumpText(f, ident, data) +
                (f.fl & F_TX ? " T" : " R"));
     }
     var blob = new Blob([out.join("\n") + "\n"], {type: fmt === "csv" ? "text/csv" : "text/plain"});
