@@ -316,7 +316,8 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
         out.append(_interface_down(f))
         return _sorted(out + health)
     done: set[str] = set()
-    for rule in (_bus_off, _no_ack, _no_valid_frames, _bitrate_mismatch, _fd_destroyed,
+    for rule in (_bus_off, _no_ack, _no_valid_frames, _repeats_unacked, _bitrate_mismatch,
+                 _fd_destroyed,
                  _tx_stuck, _bus_errors, _error_passive, _classic_on_fd, _rx_loss_adapter,
                  _rx_loss_host, _rx_loss_client, _tx_expired, _bus_load, _ids_silent,
                  _node_vanishes, _settings_differ, _berr_off, _earlier_trouble,
@@ -459,6 +460,38 @@ def _no_valid_frames(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
          _("Take part in the bus for a moment: if the frames come through then, the "
            "sending node has no other partner that acknowledges (it works only with the "
            "analyzer attached)."), _wiring()])
+
+
+REPEAT_MAX_MS = 3.0      # a frame that comes this often, back to back, is being repeated
+REPEAT_MIN_COUNT = 200
+
+
+def _repeats_unacked(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    """A listening adapter sees one node's frame back to back: nobody acknowledges it, and
+    the node, error passive, repeats it with error flags that disturb no receiver."""
+    if not f.listen_only:
+        return None
+    rows = [r for r in f.inp.ids
+            if r.get("count", 0) >= REPEAT_MIN_COUNT and not r.get("tx")
+            and r.get("period_avg_ms") and r["period_avg_ms"] <= REPEAT_MAX_MS
+            and (r.get("age_ms") or 0) < 1000]
+    if not rows:
+        return None
+    rows.sort(key=lambda r: r["period_avg_ms"])
+    evidence = [_("{0}: every {1:.2f} ms ({2:.0f} per second), data {3}.").format(
+        r.get("id"), r["period_avg_ms"], 1000.0 / r["period_avg_ms"], r.get("data") or "-")
+        for r in rows[:4]]
+    return finding(
+        "repeats-unacked", "warning", _("One frame repeats back to back: nobody "
+                                        "acknowledges it"),
+        _("This adapter only listens, so it never acknowledges. The node that sends this "
+          "frame has no other partner on the bus: it gets no acknowledgement and sends the "
+          "frame again at once, over and over. Error passive, its error flags disturb no "
+          "receiver, so every copy is seen here."), evidence,
+        [_("Take part in the bus for a moment: if the repeats stop, the node only needed "
+           "somebody to acknowledge."),
+         _("Connect the node it talks to, or another node that takes part in the bus.")],
+        ids=[r.get("id") for r in rows])
 
 
 def _bitrate_mismatch(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:

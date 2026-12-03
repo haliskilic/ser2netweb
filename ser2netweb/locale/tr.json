@@ -3082,5 +3082,10 @@
   "Trouble earlier, over now": "Daha önce sorun vardı, şimdi geçti",
   "The last minute is clean, but the minutes before it were not. An intermittent fault looks like this: a loose contact, a node that resets, a bit rate changed for a while.": "Son bir dakika temiz ama ondan önceki dakikalar değildi. Aralıklı bir arıza böyle görünür: gevşek bir temas, kendini sıfırlayan bir düğüm, bir süreliğine değişen bir bit hızı.",
   "Look at the trace and the bus's log around that time.": "O zamanın çevresinde iz kaydına ve hattın günlüğüne bak.",
-  "Arm a capture with an error-frame or state trigger to catch it next time.": "Bir dahaki sefere yakalamak için hata çerçevesi ya da durum tetikli bir yakalama kur."
+  "Arm a capture with an error-frame or state trigger to catch it next time.": "Bir dahaki sefere yakalamak için hata çerçevesi ya da durum tetikli bir yakalama kur.",
+  "{0}: every {1:.2f} ms ({2:.0f} per second), data {3}.": "{0}: her {1:.2f} ms'de bir (saniyede {2:.0f}), veri {3}.",
+  "One frame repeats back to back: nobody acknowledges it": "Bir çerçeve art arda tekrarlanıyor: kimse onaylamıyor",
+  "This adapter only listens, so it never acknowledges. The node that sends this frame has no other partner on the bus: it gets no acknowledgement and sends the frame again at once, over and over. Error passive, its error flags disturb no receiver, so every copy is seen here.": "Bu adaptör yalnızca dinliyor, bu yüzden hiç onaylamıyor. Bu çerçeveyi gönderen düğümün hatta başka bir ortağı yok: onay alamıyor ve çerçeveyi hemen, tekrar tekrar gönderiyor. Hata pasif olduğu için hata bayrakları hiçbir alıcıyı bozmuyor, bu yüzden her kopya burada görünüyor.",
+  "Take part in the bus for a moment: if the repeats stop, the node only needed somebody to acknowledge.": "Bir an hatta katıl: tekrarlar durursa düğümün tek ihtiyacı onaylayan biriydi.",
+  "Connect the node it talks to, or another node that takes part in the bus.": "Konuştuğu düğümü ya da hatta katılan başka bir düğümü bağla."
 }
