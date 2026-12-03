@@ -17,10 +17,12 @@ What the server sends, in this order: the hello EVENT ({"event": "hello", "proto
 frames come only after it. A subscribe with after_seq answers its reply first, then the
 frames of the ring buffer after that sequence number that match the new filters (oldest
 first; at most REPLAY_MAX), then the live frames after them: none twice, none left out
-(the reply's `missed` counts those the ring no longer had). Frames go out in FRAMES
-batches, what arrives within FLUSH_S of a frame with it (at most stream.MAX_BATCH a
-message); EVENTs (tx results, lost, state, lock, settings, closed) in their place between
-them; a PONG for each PING.
+(the reply's `missed` counts those the ring no longer had). An after_seq past the bus's
+last frame is a number from before the bus started anew (it counts from 1 again): the
+ring's frames come all the same, and the reply says `reset: true` and `missed: null` (not
+known). Frames go out in FRAMES batches, what arrives within FLUSH_S of a frame with it
+(at most stream.MAX_BATCH a message); EVENTs (tx results, lost, state, lock, settings,
+closed) in their place between them; a PONG for each PING.
 
 CONTROL ops ({"op": ..., "req": n} — the reply EVENT {"event": "reply", "op", "req", "ok",
 "error", "detail", ...} echoes `req`): subscribe {filters: [[can_id, mask], ...], errors,
@@ -530,22 +532,27 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 await conn.send(stream.encode_event(
                     "reply", **_req(d), op="subscribe", ok=True, replayed=0, missed=0))
                 return
-            start = max(after, conn.last_sent, conn.skip_through)
+            mine = max(conn.last_sent, conn.skip_through)   # (in this hub's numbers)
 
-            def read() -> tuple[list[Frame], int, int, int]:
+            def read() -> tuple[list[Frame], int, Optional[int], int, bool]:
                 ring = hub.snapshot()["ring"]
                 first, last = ring["first_seq"], ring["last_seq"]
+                # a number past the bus's last frame is of a count before it started anew
+                # (it numbers from 1 again): every frame it has is after that one, and how
+                # many came between is not known
+                reset = after > last
+                start = mine if reset else max(after, mine)
                 begin = max(start, last - REPLAY_MAX)
                 got = hub.recent(begin, REPLAY_MAX)
                 cut = got[-1].seq if got else max(last, start)
                 lowest = got[0].seq if got else cut + 1
-                missed = max(0, lowest - start - 1) if first else 0
-                return [f for f in got if _wants(s, f)], cut, missed, first
+                missed = None if reset else max(0, lowest - start - 1) if first else 0
+                return [f for f in got if _wants(s, f)], cut, missed, first, reset
 
-            frames, cut, missed, first = await asyncio.to_thread(read)
+            frames, cut, missed, first, reset = await asyncio.to_thread(read)
             await conn.send(stream.encode_event(
                 "reply", **_req(d), op="subscribe", ok=True, replayed=len(frames),
-                missed=missed, first_seq=first, last_seq=cut))
+                missed=missed, first_seq=first, last_seq=cut, reset=reset))
             await conn.send_frames(frames)
             conn.skip_through = max(conn.skip_through, cut)
 

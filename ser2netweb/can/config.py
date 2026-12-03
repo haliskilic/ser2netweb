@@ -29,6 +29,9 @@ RING_MIN, RING_MAX = 1000, 2_000_000
 PERIODIC_MAX = 256
 BITRATE_MIN, BITRATE_MAX = 5_000, 1_000_000
 DATA_BITRATE_MAX = 15_000_000
+# the bit timing a CAN controller takes at most (the largest of Linux's drivers: a segment
+# of 256 time quanta, a jump width of 128), and a time quantum of 1 ms
+SJW_MAX, SEG_MAX, TQ_MAX_NS = 128, 256, 1_000_000
 # a Linux network interface name (IFNAMSIZ - 1 characters, no "/" or white space)
 _IFNAME = re.compile(r"[^\s/:]{1,15}")
 
@@ -456,14 +459,33 @@ class CanBusConfig:
                   b.data_prop_seg, b.data_phase_seg1, b.data_phase_seg2)
         if any(value < 0 for value in timing):
             raise ConfigError(_("Bit timing values can't be negative (0: the adapter's choice)."))
+        if (max(b.sjw, b.data_sjw) > SJW_MAX or max(b.tq, b.data_tq) > TQ_MAX_NS
+                or max(b.prop_seg, b.phase_seg1, b.phase_seg2, b.data_prop_seg,
+                       b.data_phase_seg1, b.data_phase_seg2) > SEG_MAX):
+            raise ConfigError(_("A bit timing value is too large: the jump width is at most "
+                                "{0}, a segment at most {1} time quanta, the time quantum at "
+                                "most {2} ns.").format(SJW_MAX, SEG_MAX, TQ_MAX_NS))
         for tq, seg1, seg2 in ((b.tq, b.phase_seg1, b.phase_seg2),
                                (b.data_tq, b.data_phase_seg1, b.data_phase_seg2)):
             if tq and not (seg1 and seg2):
                 raise ConfigError(_("A time quantum needs both phase segments too."))
-        if not BITRATE_MIN <= b.bitrate <= BITRATE_MAX and not b.tq:
+        # (with a time quantum, the bit rate is what the segments give)
+        bitrate = (segments_bitrate(b.tq, b.prop_seg, b.phase_seg1, b.phase_seg2) if b.tq
+                   else b.bitrate)
+        if not BITRATE_MIN <= bitrate <= BITRATE_MAX:
+            if b.tq:
+                raise ConfigError(_("The time quantum and the segments give {0} bit/s; the bit "
+                                    "rate must be between {1} and {2} bit/s.").format(
+                                        bitrate, BITRATE_MIN, BITRATE_MAX))
             raise ConfigError(_("The bit rate must be between {0} and {1} bit/s.").format(
                 BITRATE_MIN, BITRATE_MAX))
-        if b.fd and not b.data_tq and not b.bitrate <= b.data_bitrate <= DATA_BITRATE_MAX:
+        data_bitrate = (segments_bitrate(b.data_tq, b.data_prop_seg, b.data_phase_seg1,
+                                         b.data_phase_seg2) if b.data_tq else b.data_bitrate)
+        if b.fd and not bitrate <= data_bitrate <= DATA_BITRATE_MAX:
+            if b.data_tq:
+                raise ConfigError(_("The CAN FD time quantum and segments give {0} bit/s; the "
+                                    "data bit rate must be between the bit rate and {1} "
+                                    "bit/s.").format(data_bitrate, DATA_BITRATE_MAX))
             raise ConfigError(_("The CAN FD data bit rate must be between the bit rate and "
                                 "{0} bit/s.").format(DATA_BITRATE_MAX))
         for sp in (b.sample_point, b.data_sample_point):
@@ -843,3 +865,10 @@ def bus_settings(section: CanBusSection) -> BusSettings:
     """The adapter settings of a bus's `bus` section."""
     names = {f.name for f in dataclasses.fields(BusSettings)}
     return BusSettings(**{k: v for k, v in asdict(section).items() if k in names})
+
+
+def segments_bitrate(tq: int, prop_seg: int, phase_seg1: int, phase_seg2: int) -> int:
+    """The bit rate a time quantum (ns) and segments (in quanta) give; 0 without them."""
+    if tq <= 0 or phase_seg2 <= 0:
+        return 0
+    return round(1e9 / (tq * (1 + prop_seg + phase_seg1 + phase_seg2)))

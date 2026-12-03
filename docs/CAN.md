@@ -51,7 +51,10 @@ as **stuck** to everybody, with the frame. Every place that can drop frames coun
 says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
 
 The hub reopens a missing adapter by itself (it looks every 2 seconds): a USB adapter that
-was unplugged and plugged in again comes back with the bus's settings.
+was unplugged and plugged in again comes back with the bus's settings. An interface that
+opens but is down is looked at every 2 seconds too, and the log says so once. Frames the
+adapter does not take while it is away (an interface taken down by hand) wait in their
+queues, up to their maximum age, and go once it takes them again.
 
 ## Requirements
 
@@ -130,8 +133,9 @@ both and says how to add a missing one to your install.
   the same kind, one of these tells them apart.
 - **Bit timing.** The bit rate (5 kbit/s to 1 Mbit/s), **Classic CAN** or **CAN FD** with the
   data bit rate (up to 15 Mbit/s; the Leaf v3 goes to 8), and the restart time after
-  bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW, the time
-  quantum and segments of both phases, one shot (a frame nobody acknowledges is not tried
+  bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW (up to 128),
+  the time quantum (up to 1 ms) and segments (up to 256 quanta each) of both phases, whose
+  bit rate is checked as the bit rate is, one shot (a frame nobody acknowledges is not tried
   again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).
@@ -845,9 +849,10 @@ itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GE
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests
   (filters, periodic frames, locks, settings, flush, restart), resuming after a reconnect
-  from a sequence number. The messages are defined in `ser2netweb/can/stream.py` (the client
-  package has a byte-identical copy). At most 4 streams per user and bus, 16 per bus, 64 in
-  all.
+  from a sequence number (one past the bus's last frame, from before the bus started anew,
+  gets the frames the server keeps and `reset: true`). The messages are defined in
+  `ser2netweb/can/stream.py` (the client package has a byte-identical copy). At most 4
+  streams per user and bus, 16 per bus, 64 in all.
 - **Metrics** (`/metrics`, only while CAN buses exist): `ser2net_can_buses`,
   `ser2net_can_bus_state` and `ser2net_can_link_state` (one series per state),
   `ser2net_can_frames_rx_total`, `ser2net_can_frames_tx_total`,

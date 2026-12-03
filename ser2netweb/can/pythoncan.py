@@ -1082,6 +1082,10 @@ class PythonCanBackend:
         self._ready = threading.Event()   # set when the bus is open (or closed for good)
         self._injected: deque[RawRx] = deque()   # error frames of state changes, to deliver
         self._dropped = 0                 # lost frames not yet told (no frame to tell them with)
+        # set by the hub: every bus opened again (apply, restart, another program letting go)
+        # is opened inside reset_guard(error), so nothing is sent meanwhile and what was in
+        # flight fails with `error` (its echo will not come)
+        self.reset_guard: Callable[[str], contextlib.AbstractContextManager[Any]] | None = None
 
     # ------------------------------------------------------------ lifecycle
     def open(self) -> None:
@@ -1151,7 +1155,7 @@ class PythonCanBackend:
                 self._injected.append(RawRx(time.time_ns(), 0, can_id, 0, errframe.CAN_ERR_DLC,
                                             data, False, 0))
             elif self.interface != "virtual":
-                self._reopen()
+                self._reopen("restarted")
             self.restarts += 1
             self._log("The adapter was restarted.")
 
@@ -1392,11 +1396,13 @@ class PythonCanBackend:
         for warning in self._warnings + (link.warnings if link else []):
             self._log(warning)
 
-    def _reopen(self) -> None:
-        self._state = "reopening"
-        self._ready.clear()
-        self._shutdown()
-        self._open_locked()
+    def _reopen(self, error: str = "settings") -> None:
+        guard = self.reset_guard
+        with guard(error) if guard is not None else contextlib.nullcontext():
+            self._state = "reopening"
+            self._ready.clear()
+            self._shutdown()
+            self._open_locked()
 
     def _shutdown(self) -> None:
         with self._rx_lock, self._tx_lock:

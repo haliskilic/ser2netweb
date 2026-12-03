@@ -11,7 +11,10 @@ time on the wire. When a slot is free, the frame that goes next is the one with 
 identifier among the heads of the session queues, as arbitration between the sessions
 would pick it if each were a node of its own; sessions with the same identifier take turns.
 An in-flight frame without an echo for `tx.stuck_ms` marks the bus stuck (nobody
-acknowledges): nothing more goes in until an echo arrives or the hub flushes.
+acknowledges): nothing more goes in until an echo arrives or the hub flushes. A frame the
+adapter does not take because it is away (AdapterMissing: an interface down, a bus being
+opened again) stays queued and is tried again a little later; only the hub's reader
+decides that the adapter is gone (detach()).
 
 Periodic jobs run in this module's thread at absolute deadlines (t0 + n * period): the
 kernel's CAN_BCM re-arms relative to "now" and drifts (+2.6 % measured at 1 ms), and it
@@ -53,6 +56,7 @@ PERIOD_MAX_NS = 3_600 * 1_000_000_000
 _EXPIRY_SCAN_NS = 10_000_000         # how often every queued frame's age is looked at
 _LOAD_RECHECK_NS = 20_000_000        # generated traffic held back: look again this soon
 _FULL_RETRY_NS = 1_000_000           # the adapter said TxQueueFull: try again this soon
+_MISSING_RETRY_NS = 100_000_000      # ... AdapterMissing (an interface down, a bus reopening)
 _RAW_DLC_BITS = 0x0F << F_RAW_DLC_SHIFT
 # Windows: a timed wait on a lock has the system timer's resolution (15.6 ms), time.sleep()
 # a high resolution one (Python 3.11 on): short waits sleep instead (a submit then waits at
@@ -65,7 +69,7 @@ class TxOutcome(NamedTuple):
     sid: int
     ref: int
     result: str      # sent | expired | flushed | failed | a refusal code
-    error: str = ""  # for failed: no-ack, bus-off, adapter-missing, lost, settings, ...
+    error: str = ""  # for failed: no-ack, bus-off, adapter-missing, lost, settings, restarted, ...
     seq: int = 0
     ts: int = 0
     hw: int = 0
@@ -243,6 +247,7 @@ class TxScheduler:
         with self._cv:
             self._backend = backend
             self._confirms = bool(getattr(backend, "confirms_tx", True))
+            self._retry_ns = 0   # (a wait for the adapter before is over)
             self._cv.notify_all()
 
     def detach(self, error: str = "adapter-missing") -> None:
@@ -691,18 +696,23 @@ class TxScheduler:
             except TxQueueFull:
                 self._retry_ns = now + _FULL_RETRY_NS
                 return
-            except (AdapterMissing, BackendError, OSError) as e:
+            except AdapterMissing:
+                # The frame was not handed over: it waits, as queued frames do while the
+                # adapter is away (until its max_age; a periodic beat is skipped). The
+                # backend stays: an interface that is down (ENETDOWN) and set up again, or a
+                # bus that is opened again, takes frames again without the reader seeing
+                # an error; an adapter that is really gone is the reader's to find out
+                # (detach()).
+                self._retry_ns = now + _MISSING_RETRY_NS
+                return
+            except (BackendError, OSError) as e:
                 self._take(q, p)
                 self.failed += 1
                 if p.job is not None:
                     p.job.pending = None
                     p.job.failed += 1
                 else:
-                    out.append(p.outcome("failed", "adapter-missing" if isinstance(
-                        e, AdapterMissing) else str(e) or "send failed"))
-                if isinstance(e, AdapterMissing):
-                    self._backend = None
-                    return
+                    out.append(p.outcome("failed", str(e) or "send failed"))
                 continue
             self._take(q, p)
             p.sent_ns = now
@@ -769,7 +779,10 @@ class TxScheduler:
                 queued = True
                 times.append(q.items[0].deadline_ns)
                 gap = q.items[0].gap_ns
-                if gap and not q.in_flight:
+                # (a gap that is over already is no reason to wake: when the frame could
+                # not go anyway, paused, stuck or without an adapter, that would spin;
+                # resume(), attach() and an echo wake the thread)
+                if gap and not q.in_flight and q.last_done_ns + gap > now:
                     times.append(q.last_done_ns + gap)
         if queued:
             times.append(self._next_scan)

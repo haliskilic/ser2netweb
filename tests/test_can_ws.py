@@ -16,7 +16,9 @@ one simulated bus, so what one sends the other receives).
     events carry the whole list), settings (ok; refused for a viewer), flush, busrestart,
     status, a bad op or bad filters;
   * ring replay: subscribe with after_seq sends its reply, then the ring's frames after it,
-    then the live ones: every sequence number once, in order, none missing;
+    then the live ones: every sequence number once, in order, none missing; an after_seq
+    past the bus's last frame (a number from before it started anew) says `reset`, sends
+    the ring's frames and the live ones (none held back);
   * a slow reader (in process, with a client socket held shut): the frames the server
     could not keep for it are reported as lost where they went missing, and received +
     lost is exactly what the bus carried; one that takes nothing while frames are dropped
@@ -301,7 +303,7 @@ def _all(srv: Server) -> None:
     until(lambda: viewer_api.get(f"/buses/{LAB}/status")[1]["ring"]["last_seq"] >= start + 20)
     r2 = Stream(srv, token=VIEW_T)
     r = r2.control("subscribe", filters=[], after_seq=start)
-    assert r["ok"] and r["replayed"] >= 20 and r["missed"] == 0, r
+    assert r["ok"] and r["replayed"] >= 20 and r["missed"] == 0 and r["reset"] is False, r
     reply_at = len(r2.frames)
     rest.post(f"/buses/{PEER}/send", [{"id": "131", "data": "%02x" % i} for i in range(5)])
     until(lambda: viewer_api.get(f"/buses/{LAB}/status")[1]["ring"]["last_seq"] >= start + 25)
@@ -312,8 +314,21 @@ def _all(srv: Server) -> None:
     assert seqs == list(range(start + 1, last + 1)), (start, last, seqs[:5], seqs[-5:])
     assert [f.data[0] for f in r2.frames if f.can_id == 0x130] == list(range(20))
     r2.close()
+    # a number past the bus's last frame: from before it started anew (it counts from 1
+    # again), so every frame it has is after it, and the live ones are not held back
+    r3 = Stream(srv, token=VIEW_T)
+    r = r3.control("subscribe", filters=[], after_seq=last + 10_000_000)
+    assert r["ok"] and r["reset"] is True and r["missed"] is None, r
+    assert r["first_seq"] >= 1 and r["last_seq"] >= last, (r, last)
+    assert r["replayed"] == r["last_seq"] - r["first_seq"] + 1, r   # the whole ring
+    r3.wait(lambda: r3.frames and r3.frames[-1].seq >= last, what="the ring's frames")
+    rest.post(f"/buses/{PEER}/send", [{"id": "132", "data": "01"}])
+    r3.wait(lambda: any(f.can_id == 0x132 for f in r3.frames), what="a live frame")
+    seqs = [f.seq for f in r3.frames]
+    assert seqs == list(range(r["first_seq"], seqs[-1] + 1)), (seqs[:5], seqs[-5:])
+    r3.close()
     print("replay: after_seq gives the ring's frames, then the live ones: every seq once, in "
-          "order, none missing  OK")
+          "order, none missing; one from before the bus started anew says `reset`  OK")
 
     # ---------------------------------------------------------------- limits, access, restart
     four = [Stream(srv, token=OP_T) for _ in range(3)]   # (and `op`)

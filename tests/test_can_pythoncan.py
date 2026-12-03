@@ -13,11 +13,13 @@ Without python-can: the backend says how to install it (always checked). With it
     that asks (never used from another thread), the settings read back: another program
     holding init access (bit rate and silent mode ignored without an error) is reported,
     and a channel that does not take listen-only while nobody else uses it is closed
-    again; silent mode set on the handle that has init access; bus-off restarted after
-    restart_ms, or held until a restart by hand with restart_ms 0 (also while another
-    program keeps the channel on bus); python-can's handles closed after a failed open or
-    close (none keeps init access), and no status handle opened into a closed link; the
-    32-bit time stamp wrap; flush, a full queue, serial number matching, the adapter list;
+    again; when that program lets go while a hub sends, the bus is opened again inside
+    the hub's reset_guard and transmission goes on; silent mode set on the handle that
+    has init access; bus-off restarted after restart_ms, or held until a restart by hand
+    with restart_ms 0 (also while another program keeps the channel on bus); python-can's
+    handles closed after a failed open or close (none keeps init access), and no status
+    handle opened into a closed link; the 32-bit time stamp wrap; flush, a full queue,
+    serial number matching, the adapter list;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -1271,6 +1273,51 @@ def test_quiet_detection():
           "its timeout and other threads' warnings kept  OK")
 
 
+def test_kvaser_set_up_anew_under_the_hub():
+    """Another program lets go of the Kvaser channel's settings while the hub sends a 1 ms
+    periodic frame (window 1): the backend opens the bus again with the bus's settings
+    inside the hub's reset_guard (python-can's shutdown waits up to 100 ms meanwhile), and
+    afterwards the hub's scheduler still has the adapter and the frames go on."""
+    from ser2netweb.can.frame import TxRequest
+    from ser2netweb.can.hub import CanHub, CollectSink
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, bitrate=250_000)
+        cfg = bus_config("kvaser", "0", bitrate=500_000, listen_only=False)
+        cfg.tx.enabled = True
+        cfg.tx.window = 1
+        sync = fake.f_canWriteSync
+
+        def slow_sync(hnd, timeout):   # (as a Leaf: python-can's shutdown waits for its queue)
+            time.sleep(0.1)
+            return sync(hnd, timeout)
+        fake.f_canWriteSync = slow_sync
+        hub = CanHub(cfg, log=logging.getLogger("test_can_pythoncan.hub"))
+        hub.reopen_s = 0.1
+        hub.start()
+        try:
+            assert eventually(lambda: hub.state == "running"), hub.snapshot()
+            assert "init access" in hub.snapshot()["settings"]["warning"]
+            s = hub.open_session("api", "ann", "operator", "", True, CollectSink())
+            hub.periodic_add(s, TxRequest(0, 0x123, 0, 1, b"\x01", 0, 0), 1_000_000)
+            assert eventually(lambda: len(fake.wire) > 50), len(fake.wire)
+            backend = hub._backend
+            with fake.lock:    # the other program lets go
+                for h in [h for h in fake.handles_of(0) if h.external]:
+                    fake._close(h)
+            backend._kv._next_init_probe = 0.0
+            assert eventually(lambda: leaf.params[0] == 500_000), leaf.params
+            n = len(fake.wire)
+            assert eventually(lambda: len(fake.wire) > n + 200, 3), (
+                n, len(fake.wire), hub.snapshot()["tx"])
+            assert hub.sched._backend is backend is hub._backend and hub.state == "running"
+            assert eventually(lambda: not hub.snapshot()["settings"]["warning"], 3)
+        finally:
+            hub.stop()
+    print("Kvaser set up anew under the hub (another program let go): transmission waits "
+          "meanwhile, then goes on with the same adapter  OK")
+
+
 def main():
     test_error_frames()
     test_decoding()
@@ -1289,6 +1336,7 @@ def main():
         test_kvaser_status_handle_after_close()
         test_kvaser_status_handle_fallback()
         test_kvaser_init_access()
+        test_kvaser_set_up_anew_under_the_hub()
         test_kvaser_tx_paths()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
