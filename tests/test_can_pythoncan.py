@@ -625,7 +625,7 @@ def test_kvaser_bus_off_held():
     """A Leaf leaves bus-off by itself; with restart_ms 0 the bus stays bus-off until it is
     restarted by hand, as on Linux: python-can's handles are taken off the bus."""
     with kvaser_fake() as (fake, kvmod):
-        leaf = fake.add_leaf()
+        fake.add_leaf()
         fake.handle_level_status = True        # (CANlib tells an off-bus handle bus-off)
         b = kvaser_backend(restart_ms=0)
         b.open()
