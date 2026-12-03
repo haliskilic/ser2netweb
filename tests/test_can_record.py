@@ -751,6 +751,73 @@ def test_continuous_trace_follows_the_settings():
           "new ring size restarts the hub  OK")
 
 
+def test_trace_retention_spares_files_in_use():
+    # keep_mb holds less than one trace file: each new file of the trace deletes the older
+    # files of the bus, but not a running capture's file nor the file a replay reads
+    name = "rec-inuse"
+    SimBus.discard(name)
+    d = tempfile.mkdtemp(prefix="s2n_can_inuse_")
+    bus = {"id": "inuse1", "name": "InUse", "adapter": {"backend": "sim", "channel": name},
+           "bus": {"bitrate": RATE, "listen_only": False}, "tx": {"enabled": True},
+           "record": {"trace": True, "format": "candump", "rotate_mb": 0.01, "keep_mb": 0.003}}
+    st = _state(d, {"mappings": [], "can_buses": [bus]})
+    peer = SimNode(name, "peer", RATE)
+
+    async def until(predicate, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            assert time.monotonic() < deadline, "timed out"
+            await asyncio.sleep(0.02)
+
+    async def main():
+        can = st.can
+        folder = can.traces_dir
+        os.makedirs(folder, exist_ok=True)
+        old = new_trace_path(folder, "inuse1", "old", "candump", ts_ns=time.time_ns() - 3600 * 10**9)
+        with open(old, "w") as f:
+            f.write("".join(f"({1700000000 + i}.000000) can0 123#{i:02X}\n" for i in range(3)))
+        os.utime(old, (time.time() - 3600, time.time() - 3600))
+        await can.apply(st.config.can_buses)
+        hub = can.hub("inuse1")
+        assert hub is not None and _wait(lambda: hub.state == "running", 5)
+        trace = can.extras("inuse1").trace
+        replay = can.records.replay("inuse1", old, {"loops": 0, "gap_ms": 20}, user="op",
+                                    role="operator")
+        cap = can.records.capture("inuse1", {"label": "keep"}, user="op", role="operator")
+        _send(peer, 0x300, b"\x00")
+        await until(lambda: cap.files.path)
+        captured = cap.files.path
+        for i in range(1500):
+            _send(peer, 0x301, bytes([i % 256]) * 8)
+        await until(lambda: len(trace.files.files) >= 4)
+        await asyncio.sleep(0.3)
+        names = os.listdir(folder)
+        assert os.path.basename(captured) in names, ("the capture's file went", names)
+        assert os.path.basename(old) in names, ("the replayed file went", names)
+        assert trace.files.files[0] not in names, ("retention did nothing", names)
+        assert replay.state == "running" and replay.status()["result"]["loop"] > 1, \
+            replay.status()
+        cap.stop()
+        replay.stop()
+        assert cap.wait(5) and cap.state == "done" and replay.wait(5), cap.status()
+        assert cap.status()["result"]["frames"] >= 1501
+        await can.stop_all()
+
+    try:
+        asyncio.run(main())
+    finally:
+        peer.close()
+        SimBus.discard(name)
+        for lname in list(logging.root.manager.loggerDict):
+            if lname.startswith("ser2net"):
+                for h in list(logging.getLogger(lname).handlers):
+                    h.close()
+                    logging.getLogger(lname).removeHandler(h)
+        shutil.rmtree(d, ignore_errors=True)
+    print("trace retention at a new file: a running capture's file and a replayed file stay, "
+          "the older trace files go  OK")
+
+
 def test_spec_and_trigger_parsing():
     t = rec.Trigger.from_dict({"kind": "frame", "can_id": "18DAF110x", "data": "02 10"})
     test = t.frame_test("x")
@@ -794,4 +861,5 @@ if __name__ == "__main__":
     test_low_space_pause()
     test_files_survive_pruning_and_maintenance()
     test_continuous_trace_follows_the_settings()
+    test_trace_retention_spares_files_in_use()
     print("\nPASS: CAN recordings")

@@ -15,9 +15,10 @@ A recording begins a new file after rotate_mb (before compression) or rotate_min
 each file stands on its own (header and trailer). Retention (prune_bus_files): the hourly
 maintenance (RecordManager.maintenance, from AppState's maintenance loop) deletes a bus's
 files older than record.keep_days (0: Settings' trace age) and the oldest while they take
-more than record.keep_mb; the continuous trace does the same at each new file. Below the
-free-space floor of storage.floor() a recording pauses (as a mapping's trace does) and goes
-on with a new file once there is room again.
+more than record.keep_mb; the continuous trace does the same at each new file. Files being
+written or replayed (RecordManager.busy_files) stay. Below the free-space floor of
+storage.floor() a recording pauses (as a mapping's trace does) and goes on with a new file
+once there is room again.
 
 Nothing here runs in the hub's reader thread but _Feed.frames(), which only queues: each
 recording has a thread of its own and a bounded queue. A batch the queue has no room for is
@@ -37,7 +38,7 @@ import stat
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
 from .. import storage
 from ..config import ConfigError, mapping_file, valid_mapping_id
@@ -1396,10 +1397,13 @@ class Capture(Job, _Recording):
 class ContinuousTrace(_Recording):
     """The bus's continuous trace (record.trace; extras.BusExtras runs it beside the hub):
     every frame, rotated and kept as the bus's record settings say (retention by
-    record.keep_days and keep_mb also at each new file)."""
+    record.keep_days and keep_mb also at each new file). `busy`: the paths being written
+    or replayed now (RecordManager.busy_files: the files of captures, exports and replays
+    of the bus, which share its folder), left alone by that retention."""
 
     def __init__(self, hub: Any, bus: CanBusConfig, folder: str, *,
-                 log: Optional[logging.Logger] = None) -> None:
+                 log: Optional[logging.Logger] = None,
+                 busy: Optional[Callable[[], Iterable[str]]] = None) -> None:
         r = bus.record
         fmt = r.format if r.format in RECORD_FORMATS else "candump"
         gz = bool(r.gzip is True)
@@ -1414,6 +1418,7 @@ class ContinuousTrace(_Recording):
         self.bus_id = bus.id
         self.settings = dataclasses.replace(r)
         self.started = time.time()
+        self.busy = busy
         files = TraceFiles(folder, bus.id, "trace", fmt, gz=gz,
                            rotate_bytes=max(0.01, float(r.rotate_mb or 64)) * MB,
                            rotate_s=max(0.0, float(r.rotate_minutes or 0)) * 60,
@@ -1466,10 +1471,21 @@ class ContinuousTrace(_Recording):
 
     def _new_file(self, path: str) -> None:
         r = self.settings
+        if not r.keep_days and not r.keep_mb:
+            return
+        busy = [path]
+        if self.busy is not None:
+            try:
+                busy += self.busy()
+            except Exception as e:  # (not knowing them, it deletes nothing: maintenance will)
+                if self.log is not None:
+                    self.log.warning("trace retention skipped: the files in use are not "
+                                     "known (%r)", e)
+                return
         try:
             gone = prune_bus_files(self.files.folder, self.bus_id,
                                    max_age_s=float(r.keep_days or 0) * 86400.0,
-                                   max_bytes=float(r.keep_mb or 0) * MB, busy=(path,))
+                                   max_bytes=float(r.keep_mb or 0) * MB, busy=tuple(busy))
         except OSError:
             gone = []
         if gone and self.log is not None:

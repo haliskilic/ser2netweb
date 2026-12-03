@@ -746,8 +746,9 @@ operators delete them (not one being written: stop its recording first). They go
 bus when it is deleted, and the mappings' trace clean-up leaves them alone. **Retention**, for
 all recordings of a bus together, hourly (and at each new file of the continuous trace):
 files older than `record.keep_days` go (0: Settings' trace age), then the oldest while they
-take more than `record.keep_mb` (1024 MB by default; 0: no limit). Below the free-space floor
-of the traces a recording pauses, and goes on in a new file once there is room.
+take more than `record.keep_mb` (1024 MB by default; 0: no limit); files being written or
+replayed stay. Below the free-space floor of the traces a recording pauses, and goes on in a
+new file once there is room.
 
 **Loss is never silent.** A recording reads the bus through a session of its own; frames it
 could not take in time are read from the ring buffer afterwards, and what the ring no

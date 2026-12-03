@@ -22,7 +22,7 @@ import asyncio
 import copy
 import logging
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
 
 from .config import CanBusConfig
 
@@ -42,12 +42,16 @@ class BusExtras:
     update() and stop() on the event loop; sample() blocks briefly (a worker thread)."""
 
     def __init__(self, hub: Any, bus: CanBusConfig, *, log: logging.Logger,
-                 emit: Optional[Emit] = None, traces_dir: str = "") -> None:
+                 emit: Optional[Emit] = None, traces_dir: str = "",
+                 busy_files: Optional[Callable[[], Iterable[str]]] = None) -> None:
         self.hub = hub
         self.bus = copy.deepcopy(bus)
         self.log = log
         self.emit = emit
         self.traces_dir = traces_dir   # traces/can ("": no continuous trace)
+        # the paths in traces/can being written or replayed now (the trace's retention
+        # leaves them alone: record.ContinuousTrace)
+        self.busy_files = busy_files
         self.trace: Optional[ContinuousTrace] = None
         self.signals: Optional[BusSignals] = None
         self.restbus: Optional[RestBus] = None
@@ -128,7 +132,8 @@ class BusExtras:
             return
         try:
             from .record import ContinuousTrace
-            self.trace = ContinuousTrace(self.hub, self.bus, self.traces_dir, log=self.log)
+            self.trace = ContinuousTrace(self.hub, self.bus, self.traces_dir, log=self.log,
+                                         busy=self.busy_files)
             self.trace.start()
         except Exception as e:
             self.trace = None

@@ -527,7 +527,8 @@ class CanManager:
         from .extras import BusExtras
         notifier = getattr(self.state, "notifier", None)
         extras = BusExtras(hub, bus, log=self.bus_logger(bus),
-                           emit=getattr(notifier, "emit", None), traces_dir=self.traces_dir)
+                           emit=getattr(notifier, "emit", None), traces_dir=self.traces_dir,
+                           busy_files=self.busy_trace_files)
         try:
             await extras.start()
         except Exception as e:  # (the bus runs without them)
@@ -742,6 +743,13 @@ class CanManager:
         if self._records.loop is None:
             self._records.loop = self._loop or _running_loop()
         return self._records
+
+    def busy_trace_files(self) -> set[str]:
+        """The paths in traces/can being written or replayed now (RecordManager.busy_files;
+        none while no recording was asked for): what a continuous trace's retention leaves
+        alone. Called from the trace's thread; does not make the RecordManager."""
+        records = self._records
+        return records.busy_files() if records is not None else set()
 
     async def run_trace_maintenance(self) -> int:
         """The hourly retention of the CAN trace files (RecordManager.maintenance; it
