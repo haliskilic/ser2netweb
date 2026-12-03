@@ -14,12 +14,13 @@ The modes for driver tests (backend.TEST_MODES) and TDC: for Kvaser what CANlib 
 cc-len8-dlc (a classic frame sent with its DLC of 9..15: the handles take one with
 canOPEN_ACCEPT_LARGE_DLC; one received is always kept), triple sampling on classic CAN
 (canSetBusParams' noSamp 3, read back: the device is said not to take it only when it
-refuses noSamp 3 with a timing it takes with one sample, or keeps one sample), and
-transmitter delay compensation left to the adapter or "auto" (it compensates itself;
-CANlib takes no TDC values). Loopback, presume-ack and manual TDC or TDC off are refused
-with what CANlib does instead. The other interfaces get none of them through python-can
-(TDC off neither: the adapter keeps its own). A bus whose stored settings ask for loopback
-anyway opens without it and sends nothing: what it sent would go onto the bus.
+refuses noSamp 3 with a timing it takes with one sample, or keeps one sample while this
+bus has the channel's settings), and transmitter delay compensation left to the adapter or
+"auto" (it compensates itself; CANlib takes no TDC values). Loopback, presume-ack and
+manual TDC or TDC off are refused with what CANlib does instead. The other interfaces get
+none of them through python-can (TDC off neither: the adapter keeps its own). A bus whose
+stored settings ask for loopback anyway opens without it and sends nothing: what it sent
+would go onto the bus.
 
 Threads: recv() runs in the hub's reader thread, send() in its scheduler thread, the rest in
 its status thread. For Kvaser the reader alone reads python-can's read handle and the sender
@@ -555,6 +556,11 @@ class DeviceClock:
 _OPEN_LOCK = threading.Lock()
 _canlib_cache: list[Any] = []   # [dll, Canlib] of the library python-can loaded
 
+# a channel another program has on bus samples each bit once though this bus asked for three
+TRIPLE_SHARED = ("The channel samples each bit once, not three times: another program has it "
+                 "on bus and may hold its settings (CANlib's init access), and CANlib then "
+                 "ignores the noSamp 3 of this bus.")
+
 
 def kvaser_module(can: Any) -> Any:
     """python-can's kvaser interface module, or NotSupported when CANlib is missing."""
@@ -914,8 +920,11 @@ class KvaserLink:
                            f"{actual.data_sample_point:.1%}, not {wanted.data_sample_point:.1%}.")
             if (not differs and self.triple and wanted.triple_sampling and not wanted.fd
                     and not actual.triple_sampling):
-                out.append("The channel samples each bit once: it did not take triple sampling "
-                           "(canGetBusParams' noSamp is not 3).")
+                # (a channel another program has on bus: that program may hold its settings,
+                # and CANlib then ignores the noSamp of this bus without a word)
+                out.append(TRIPLE_SHARED if self.shared else
+                           "The channel samples each bit once: it did not take triple "
+                           "sampling (canGetBusParams' noSamp is not 3).")
             self.init_access = False if differs else (None if self.shared else True)
         if self.driver_mode == kv.canDRIVER_OFF:
             out.append("The channel's driver (transceiver) is off: it neither sends nor "
@@ -1576,8 +1585,11 @@ class PythonCanBackend:
         """After the Kvaser channel was opened anew with `s`: raises NotSupported for a mode
         it can't run (known only once it is open) or did not take: triple sampling the
         open left off (_triple_off: the device refused noSamp 3, or no timing has it), or
-        read back as one sample per bit (a device that keeps one). Nothing when another
-        program holds its settings (that is NotPermitted, apply()'s to say)."""
+        read back as one sample per bit while this bus has the channel's settings (init
+        access: the device keeps one). Nothing when another program holds its settings
+        (that is NotPermitted, apply()'s to say); NotPermitted when another program has
+        the channel on bus and may hold them (init access unknown): the device is not
+        blamed for what CANlib ignored."""
         link = self._kv
         if link is None or link.init_access is False:
             return
@@ -1585,6 +1597,8 @@ class PythonCanBackend:
         if s.triple_sampling and not s.fd and actual is not None and not actual.triple_sampling:
             if self._triple_off:
                 raise NotSupported(self._triple_off)
+            if link.init_access is not True:
+                raise NotPermitted(TRIPLE_SHARED)
             self._not_taken.add("triple-sampling")
             raise NotSupported(f"{link.info.describe()} did not take triple sampling: it samples "
                                "each bit once (canGetBusParams' noSamp is not 3).")

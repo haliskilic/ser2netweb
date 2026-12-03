@@ -103,15 +103,16 @@ queues, up to their maximum age, and go once it takes them again.
   bit rate, CANlib's 62 and 83 kbit/s presets at the 62.5 and 83.333 kbit/s they run; read
   back: a device that keeps one sample, or refuses three where it takes the same timing
   with one, is said so and the mode is then greyed out for it, and a bus that asks for it
-  opens without it), and *transmitter delay compensation* left to the driver or *auto*:
-  the Kvaser adapter compensates the delay itself, and CANlib takes no TDC values (a
-  `tdco` given is said to be unused). CANlib has no setting for *loopback*, *presume
-  acknowledgement*, *manual* TDC or TDC *off*: those are refused with that reason, as is
-  triple sampling on CAN FD; a bus whose stored settings ask for loopback anyway opens
-  without it and sends nothing, as what it sent would go onto the bus. Other python-can
-  interfaces (PCAN, Vector, …) get none of these modes, not even TDC *off* (python-can
-  passes no TDC setting on, so the adapter keeps its own), and a bus of theirs stored with
-  loopback sends nothing either.
+  opens without it; while another program has the channel on bus, one sample is put down
+  to that program's settings, not to the device), and *transmitter delay compensation*
+  left to the driver or *auto*: the Kvaser adapter compensates the delay itself, and
+  CANlib takes no TDC values (a `tdco` given is said to be unused). CANlib has no setting
+  for *loopback*, *presume acknowledgement*, *manual* TDC or TDC *off*: those are refused
+  with that reason, as is triple sampling on CAN FD; a bus whose stored settings ask for
+  loopback anyway opens without it and sends nothing, as what it sent would go onto the
+  bus. Other python-can interfaces (PCAN, Vector, …) get none of these modes, not even TDC
+  *off* (python-can passes no TDC setting on, so the adapter keeps its own), and a bus of
+  theirs stored with loopback sends nothing either.
 - Lending the adapter over USB/IP needs a Linux host; on a Windows host share it by hand
   with [usbipd-win](https://github.com/dorssel/usbipd-win).
 

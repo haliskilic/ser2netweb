@@ -23,9 +23,9 @@ Without python-can: the backend says how to install it (always checked). With it
     (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
     TDC the adapter's own) and the reasons for the rest (also for python-can's other
     interfaces, TDC off among them); triple sampling at 10 kbit/s and the presets 62/83,
-    and put down to the device only for its own refusal (not a timing it refuses or a
-    channel another program holds in CAN FD mode), per device; a bus stored with loopback
-    opens and sends nothing;
+    and put down to the device only for its own refusal (not a timing it refuses, a
+    channel another program holds in CAN FD mode or has on bus), per device; a bus stored
+    with loopback opens and sends nothing;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -1263,6 +1263,63 @@ def test_kvaser_triple_sampling_refused():
           "opens  OK")
 
 
+def test_kvaser_triple_sampling_shared():
+    """One sample read back on a channel another program has on bus (and may hold the
+    settings of: CANlib's init access) is not the device's verdict: said as that
+    program's, apply() answers NotPermitted (the hub keeps the wish), the mode stays
+    offered, and once the program lets go, triple sampling is taken."""
+    from ser2netweb.can.hub import CanHub, CollectSink
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, bitrate=500_000)
+        b = kvaser_backend(bitrate=500_000, triple_sampling=True)
+        b.open()
+        try:
+            info = b.link_info()
+            text = " ".join(info.detail["warnings"])
+            assert "another program has it on bus" in text, text
+            assert "did not take" not in text and "triple-sampling" in info.caps, text
+            try:
+                b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("triple sampling CANlib ignored was taken for applied")
+            except NotPermitted as e:
+                assert "another program" in str(e), e
+            assert "triple-sampling" in b.link_info().caps
+            with fake.lock:
+                for h in fake.handles_of(0, external=True):
+                    fake._close(h)
+            b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+            assert leaf.nosamp == 3 and b.link_info().settings.triple_sampling
+        finally:
+            b.close()
+    # the same under the hub: the settings at attach are not taken (another program), the
+    # wish stays, and a change once the program let go is taken
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, bitrate=500_000)
+        cfg = bus_config("kvaser", "0", bitrate=500_000, triple_sampling=True, **CLASSIC)
+        hub = CanHub(cfg, log=logging.getLogger("test_can_pythoncan.hub"))
+        hub.reopen_s = 0.1
+        hub.start()
+        try:
+            assert eventually(lambda: hub.state == "running"), hub.snapshot()
+            st = hub.snapshot()["settings"]
+            assert "another program has it on bus" in st["warning"], st
+            assert st["wanted"]["triple_sampling"] and st["differs"], st
+            with fake.lock:
+                for h in fake.handles_of(0, external=True):
+                    fake._close(h)
+            s = hub.open_session("api", "ann", "admin", "", True, CollectSink())
+            result = hub.settings_set(s, BusSettings(bitrate=500_000, triple_sampling=True,
+                                                     **CLASSIC))
+            assert result["ok"] and result["actual"]["triple_sampling"], result
+            assert leaf.nosamp == 3
+        finally:
+            hub.stop()
+    print("Kvaser triple sampling on a channel another program has on bus: not the "
+          "device's verdict, NotPermitted, taken once the program let go  OK")
+
+
 def test_kvaser_stored_loopback():
     """A bus whose stored settings ask for loopback, which neither CANlib nor python-can's
     other interfaces have: it opens (receiving, with the reason as a warning) and sends
@@ -1850,6 +1907,7 @@ def main():
         test_kvaser_test_modes_under_the_hub()
         test_kvaser_triple_sampling_presets()
         test_kvaser_triple_sampling_refused()
+        test_kvaser_triple_sampling_shared()
         test_kvaser_stored_loopback()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
