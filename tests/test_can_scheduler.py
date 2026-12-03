@@ -587,8 +587,9 @@ class _NoEcho(SimBackend):
 
 
 class _LateEcho(SimBackend):
-    """Confirms its own frames 15 ms late (CANlib on a busy Windows computer)."""
-    LATE_S = 0.015
+    """Confirms its own frames 70 ms late, more than a 50 ms period (CANlib on a busy
+    Windows computer). The margins leave room for Windows' 15.6 ms timer."""
+    LATE_S = 0.070
 
     def __init__(self, bus):
         super().__init__(bus)
@@ -614,15 +615,15 @@ def test_periodic_with_late_echoes():
     peer = SimNode(name, "peer", RATE)
     hub = _hub(name, factory=lambda b: _LateEcho(b))
     s, _sink = _session(hub)
-    job = hub.periodic_add(s, _req(0x201, b"\x01"), 10_000_000)
-    time.sleep(1.0)
+    job = hub.periodic_add(s, _req(0x201, b"\x01"), 50_000_000)
+    time.sleep(1.5)
     row = next(j for j in hub.snapshot()["periodic"] if j["id"] == job)
     hub.periodic_remove(s, job)
-    assert row["skipped"] <= 2 and row["sent"] >= 90, row
-    assert len([f for f in peer.frames() if f.can_id == 0x201]) >= 90
+    assert row["skipped"] <= 2 and row["sent"] >= 25, row
+    assert len([f for f in peer.frames() if f.can_id == 0x201]) >= 25
     hub.stop()
     SimBus.discard(name)
-    print(f"periodic with confirmations 15 ms late at a 10 ms period: {row['sent']} sent, "
+    print(f"periodic with confirmations 70 ms late at a 50 ms period: {row['sent']} sent, "
           f"{row['skipped']} skipped  OK")
 
 
