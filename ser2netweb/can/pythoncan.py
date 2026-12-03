@@ -17,7 +17,8 @@ canOPEN_ACCEPT_LARGE_DLC; one received is always kept), triple sampling on class
 adapter or "auto" (it compensates itself; CANlib takes no TDC values). Loopback,
 presume-ack and manual TDC or TDC off are refused with what CANlib does instead. The other
 interfaces get none of them through python-can (TDC off neither: the adapter keeps its
-own).
+own). A bus whose stored settings ask for loopback anyway opens without it and sends
+nothing: what it sent would go onto the bus.
 
 Threads: recv() runs in the hub's reader thread, send() in its scheduler thread, the rest in
 its status thread. For Kvaser the reader alone reads python-can's read handle and the sender
@@ -169,6 +170,14 @@ def _test_modes_problem(s: BusSettings) -> str:
                 "python-can: python-can passes no TDC setting on, so the adapter keeps its "
                 "own.")
     return ""
+
+
+def loopback_refusal(through: str) -> str:
+    """Why a bus whose settings ask for loopback, which this backend can't run, sends
+    nothing (`through`: "CANlib", "python-can")."""
+    return (f"This bus's settings ask for loopback mode, which the adapter can't do through "
+            f"{through}: it sends nothing, as what it sent would go onto the bus. Turn "
+            "loopback off to send.")
 
 
 # the modes for driver tests and TDC a Kvaser channel may have through CANlib (LinkInfo.caps'
@@ -1360,6 +1369,9 @@ class PythonCanBackend:
         s = self.settings
         if s.listen_only:
             raise NotSupported("The adapter is set to listen only: it sends nothing.")
+        if s.loopback:   # (stored settings: apply() refuses it; no interface here runs it)
+            raise NotSupported(loopback_refusal("CANlib" if self.interface == "kvaser"
+                                                else "python-can"))
         fd = bool(flags & F_FD)
         if fd and not s.fd:
             raise NotSupported("A CAN FD frame can't go on a classic CAN bus.")
@@ -1613,7 +1625,9 @@ class PythonCanBackend:
         if s.one_shot:
             self._warnings.append("One-shot mode is not available through python-can: "
                                   "frames are retried until acknowledged.")
-        if problem := _test_modes_problem(s):
+        if s.loopback:   # (send() refuses: what it sent would go onto the bus)
+            self._warnings.append(loopback_refusal("python-can"))
+        if problem := _test_modes_problem(dataclasses.replace(s, loopback=False)):
             self._warnings.append(problem)
         try:
             return can.Bus(interface=self.interface, channel=self._channel_arg(),
@@ -1669,7 +1683,10 @@ class PythonCanBackend:
         if s.one_shot:
             self._warnings.append("One-shot mode is not available through python-can: "
                                   "frames are retried until acknowledged.")
-        for problem in (kvaser_modes_problem(s, caps), kvaser_tdc_note(s)):
+        if s.loopback:   # (send() refuses: what it sent would go onto the bus)
+            self._warnings.append(loopback_refusal("CANlib"))
+        for problem in (kvaser_modes_problem(dataclasses.replace(s, loopback=False), caps),
+                        kvaser_tdc_note(s)):
             if problem:
                 self._warnings.append(problem)
         state: dict[str, Any] = {}

@@ -104,9 +104,11 @@ queues, up to their maximum age, and go once it takes them again.
   *transmitter delay compensation* left to the driver or *auto*: the Kvaser adapter
   compensates the delay itself, and CANlib takes no TDC values (a `tdco` given is said to
   be unused). CANlib has no setting for *loopback*, *presume acknowledgement*, *manual*
-  TDC or TDC *off*: those are refused with that reason, as is triple sampling on CAN FD.
-  Other python-can interfaces (PCAN, Vector, …) get none of these modes, not even TDC
-  *off* (python-can passes no TDC setting on, so the adapter keeps its own).
+  TDC or TDC *off*: those are refused with that reason, as is triple sampling on CAN FD; a
+  bus whose stored settings ask for loopback anyway opens without it and sends nothing, as
+  what it sent would go onto the bus. Other python-can interfaces (PCAN, Vector, …) get
+  none of these modes, not even TDC *off* (python-can passes no TDC setting on, so the
+  adapter keeps its own), and a bus of theirs stored with loopback sends nothing either.
 - Lending the adapter over USB/IP needs a Linux host; on a Windows host share it by hand
   with [usbipd-win](https://github.com/dorssel/usbipd-win).
 
@@ -1075,8 +1077,8 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   mode (refused with that reason); python-can has no one-shot mode either. Through CANlib
   ser2netweb sets non-ISO CAN FD, cc-len8-dlc and triple sampling, and leaves TDC to the
   adapter (see [Windows](#windows-kvaser-canlib-through-python-can)); loopback and
-  presume-ack are refused there too. Linux reports no transmitter delay compensation
-  values for it (so TDC is greyed out).
+  presume-ack are refused there too, and a bus stored with loopback sends nothing. Linux
+  reports no transmitter delay compensation values for it (so TDC is greyed out).
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program

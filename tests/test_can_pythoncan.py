@@ -22,7 +22,7 @@ Without python-can: the backend says how to install it (always checked). With it
     serial number matching, the adapter list; the modes for driver tests CANlib has
     (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
     TDC the adapter's own) and the reasons for the rest (also for python-can's other
-    interfaces, TDC off among them);
+    interfaces, TDC off among them); a bus stored with loopback opens and sends nothing;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -1107,6 +1107,46 @@ def test_kvaser_test_modes_under_the_hub():
           "DLC of 12 sent; loopback refused with CANlib's reason  OK")
 
 
+def test_kvaser_stored_loopback():
+    """A bus whose stored settings ask for loopback, which neither CANlib nor python-can's
+    other interfaces have: it opens (receiving, with the reason as a warning) and sends
+    nothing, since what it sent would go onto the bus; with loopback off it sends again."""
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        b = kvaser_backend(loopback=True)
+        b.open()
+        try:
+            info = b.link_info()
+            assert any("sends nothing" in w for w in info.detail["warnings"]), info.detail
+            try:
+                b.send(0x7DF, 0, 8, bytes(8))
+                raise AssertionError("a loopback bus sent onto the bus")
+            except NotSupported as e:
+                assert "loopback" in str(e) and "through CANlib" in str(e), e
+            assert not fake.wire, fake.wire
+            fake.inject(0, 0x7E8, b"\x01")
+            assert recv_all(b, 1)[0].can_id == 0x7E8            # (it still receives)
+            b.apply(BusSettings(bitrate=500_000, listen_only=False))
+            b.send(0x7DF, 0, 8, bytes(8))
+            assert fake.wire and fake.wire[-1][0] == 0x7DF, fake.wire
+        finally:
+            b.close()
+    b = backend(bus_config(listen_only=False, loopback=True))    # python-can's virtual bus
+    b.open()
+    try:
+        assert any("through python-can" in w and "sends nothing" in w
+                   for w in b.link_info().detail["warnings"])
+        try:
+            b.send(0x123, 0, 1, b"\x01")
+            raise AssertionError("a loopback bus sent")
+        except NotSupported as e:
+            assert "through python-can" in str(e), e
+        assert not recv_all(b, 1, timeout=0.3), "no echo: nothing was sent"
+    finally:
+        b.close()
+    print("stored loopback through CANlib or python-can: opened, said, nothing sent  OK")
+
+
 def test_fake_canlib_modes():
     """The CANlib stand-in models what the modes for driver tests rely on: the flags of
     every canOpenChannel recorded; one protocol per channel (classic, CAN FD, non-ISO CAN FD
@@ -1291,7 +1331,8 @@ def test_kvaser_test_modes():
         finally:
             b.close()
         # a channel without non-ISO CAN FD (the virtual one here), asked for by the stored
-        # settings: opened in ISO mode, said; apply refuses it
+        # settings: opened in ISO mode, said; apply refuses it. Loopback (CANlib has none):
+        # said, and the bus sends nothing (test_kvaser_stored_loopback)
         b = kvaser_backend(channel="1", fd=True, data_bitrate=2_000_000, fd_non_iso=True,
                            loopback=True)
         b.open()
@@ -1299,7 +1340,8 @@ def test_kvaser_test_modes():
             info = b.link_info()
             assert "fd-non-iso" not in info.caps and not info.settings.fd_non_iso, info
             text = " ".join(info.detail["warnings"])
-            assert "loopback mode through CANlib" in text, text
+            assert "loopback mode, which the adapter can't do through CANlib" in text, text
+            assert "fd-non-iso mode through CANlib" in text, text
             assert all(h.flags & kv.canOPEN_CAN_FD and not h.flags & nonsio
                        for h in fake.handles_of(1, external=False))
             try:
@@ -1654,6 +1696,7 @@ def main():
         test_fake_canlib_modes()
         test_kvaser_test_modes()
         test_kvaser_test_modes_under_the_hub()
+        test_kvaser_stored_loopback()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
         test_kvaser_clock_wrap()
