@@ -28,6 +28,10 @@ with low latency.
 
 ![Cluster](docs/screenshots/06-cluster.png)
 
+**CAN bus — live trace, error counters and bus load; identifiers, signals, diagnosis and bit timing in tabs:**
+
+![CAN bus](docs/screenshots/can-02-trace.png)
+
 | Add mapping (all serial/network options) | In-browser serial console, hex view |
 |---|---|
 | ![Mapping form](docs/screenshots/03-add-mapping.png) | ![Console](docs/screenshots/05-console.png) |

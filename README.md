@@ -29,6 +29,10 @@ web arayüzünden yönetilen, çapraz-platform (Windows + Linux) saf-Python köp
 
 ![Cluster](docs/screenshots/tr/06-cluster.png)
 
+**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması sekmelerde:**
+
+![CAN hattı](docs/screenshots/tr/can-02-trace.png)
+
 | Eşleme ekleme (tüm seri/ağ seçenekleri) | Tarayıcı-içi seri konsol, hex görünümü |
 |---|---|
 | ![Eşleme formu](docs/screenshots/tr/03-add-mapping.png) | ![Konsol](docs/screenshots/tr/05-console.png) |
