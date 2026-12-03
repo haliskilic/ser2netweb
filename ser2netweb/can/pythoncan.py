@@ -13,12 +13,13 @@ The modes for driver tests (backend.TEST_MODES) and TDC: for Kvaser what CANlib 
 (kvaser_modes_problem): non-ISO CAN FD (the handles opened with canOPEN_CAN_FD_NONISO),
 cc-len8-dlc (a classic frame sent with its DLC of 9..15: the handles take one with
 canOPEN_ACCEPT_LARGE_DLC; one received is always kept), triple sampling on classic CAN
-(canSetBusParams' noSamp 3, read back), and transmitter delay compensation left to the
-adapter or "auto" (it compensates itself; CANlib takes no TDC values). Loopback,
-presume-ack and manual TDC or TDC off are refused with what CANlib does instead. The other
-interfaces get none of them through python-can (TDC off neither: the adapter keeps its
-own). A bus whose stored settings ask for loopback anyway opens without it and sends
-nothing: what it sent would go onto the bus.
+(canSetBusParams' noSamp 3, read back: the device is said not to take it only when it
+refuses noSamp 3 with a timing it takes with one sample, or keeps one sample), and
+transmitter delay compensation left to the adapter or "auto" (it compensates itself;
+CANlib takes no TDC values). Loopback, presume-ack and manual TDC or TDC off are refused
+with what CANlib does instead. The other interfaces get none of them through python-can
+(TDC off neither: the adapter keeps its own). A bus whose stored settings ask for loopback
+anyway opens without it and sends nothing: what it sent would go onto the bus.
 
 Threads: recv() runs in the hub's reader thread, send() in its scheduler thread, the rest in
 its status thread. For Kvaser the reader alone reads python-can's read handle and the sender
@@ -670,6 +671,20 @@ def release_kvaser(can: Any, cl: kv.Canlib, bus: Any, handles: list[Any]) -> Non
             cl.close(handle)
 
 
+def device_key(info: kv.ChannelInfo) -> tuple[int, int, bool, int]:
+    """Which device's channel a CANlib channel is, whatever number CANlib gives it now:
+    serial number and channel on the card (a virtual one: also its card's number)."""
+    return (info.serial, info.chan_on_card, info.virtual,
+            info.card_number if info.virtual else 0)
+
+
+def _bus_params_refused(e: BaseException) -> bool:
+    """Whether python-can's open failed at canSetBusParams with canERR_PARAM: the device
+    refused the timing (python-can's CANLIBError names the CANlib function)."""
+    function = getattr(getattr(e, "function", None), "__name__", "")
+    return function == "canSetBusParams" and getattr(e, "error_code", None) == kv.canERR_PARAM
+
+
 def kvaser_caps(info: kv.ChannelInfo, large_dlc: bool = True) -> frozenset[str]:
     """What a CANlib channel can do (LinkInfo.caps' names). Of the modes for driver tests
     (KVASER_MODES): triple sampling (canSetBusParams' noSamp; whether a device takes it is
@@ -755,13 +770,10 @@ class KvaserLink:
         an adapter plugged in (or attached over USB/IP) later, and a later one may come
         before ours: a new handle must not open what took our old number. Open handles
         stay with their device."""
-        me = self.info
-        mine = (me.serial, me.chan_on_card, me.virtual, me.card_number if me.virtual else 0)
+        mine = device_key(self.info)
         try:
             for n in range(self.cl.channel_count()):
-                i = self.cl.channel_info(n)
-                if (i.serial, i.chan_on_card, i.virtual,
-                        i.card_number if i.virtual else 0) == mine:
+                if device_key(self.cl.channel_info(n)) == mine:
                     self.channel = n
                     break
         except kv.CanlibError:
@@ -1231,8 +1243,10 @@ class PythonCanBackend:
         self._ready = threading.Event()   # set when the bus is open (or closed for good)
         self._injected: deque[RawRx] = deque()   # error frames of state changes, to deliver
         self._dropped = 0                 # lost frames not yet told (no frame to tell them with)
-        # Kvaser: modes the channel was seen not to take (caps' names): no longer offered
+        # Kvaser: modes the device was seen not to take (caps' names): no longer offered;
+        # whose verdict that is (device_key: forgotten when the channel is another device)
         self._not_taken: set[str] = set()
+        self._not_taken_of: tuple[int, int, bool, int] | None = None
         # Kvaser: why the bus opened last runs without the triple sampling its settings ask
         # for ("" when it runs it, or the channel was asked and read back)
         self._triple_off = ""
@@ -1561,9 +1575,9 @@ class PythonCanBackend:
     def _check_taken(self, s: BusSettings) -> None:
         """After the Kvaser channel was opened anew with `s`: raises NotSupported for a mode
         it can't run (known only once it is open) or did not take: triple sampling the
-        open left off (_triple_off: no timing has it), or read back as one sample per bit
-        (a device that keeps one). Nothing when another program holds its settings (that
-        is NotPermitted, apply()'s to say)."""
+        open left off (_triple_off: the device refused noSamp 3, or no timing has it), or
+        read back as one sample per bit (a device that keeps one). Nothing when another
+        program holds its settings (that is NotPermitted, apply()'s to say)."""
         link = self._kv
         if link is None or link.init_access is False:
             return
@@ -1680,6 +1694,20 @@ class PythonCanBackend:
         except Exception as e:
             raise _open_error(e, self.interface) from None
 
+    def _kvaser_bus(self, can: Any, module: Any, cl: kv.Canlib, channel: int,
+                    kw: dict[str, Any]) -> tuple[Any, dict[str, Any], BaseException | None]:
+        """python-can's KvaserBus on the channel (kvaser_open_hooks' state with it), or
+        what it raised (its handles closed: python-can leaves the ones it opened open when
+        canSetBusParams refuses the timing, canBusOn fails, ...)."""
+        state: dict[str, Any] = {}
+        with kvaser_open_hooks(module, state):
+            try:
+                bus = can.Bus(interface="kvaser", channel=channel, ignore_config=True, **kw)
+            except Exception as e:
+                release_kvaser(can, cl, failed_bus(e, can), state["handles"])
+                return None, state, e
+        return bus, state, None
+
     def _open_kvaser(self, can: Any) -> tuple[Any, KvaserLink]:
         module = kvaser_module(can)
         cl = canlib_of(module)
@@ -1689,6 +1717,10 @@ class PythonCanBackend:
             info = cl.channel_info(channel)
         except kv.CanlibError as e:
             raise _canlib_error(e) from None
+        if device_key(info) != self._not_taken_of:
+            # (another device at this channel number: what the one before did not take
+            # says nothing about it)
+            self._not_taken, self._not_taken_of = set(), device_key(info)
         self._triple_off = ""
         s = self.settings
         # a virtual channel without silent mode listens only by not sending: on a virtual
@@ -1746,22 +1778,23 @@ class PythonCanBackend:
                         kvaser_tdc_note(s)):
             if problem:
                 self._warnings.append(problem)
-        state: dict[str, Any] = {}
-        with kvaser_open_hooks(module, state):
-            try:
-                bus = can.Bus(interface="kvaser", channel=channel, ignore_config=True, **kw)
-            except Exception as e:
-                # (canSetBusParams refusing the timing, canBusOn failing, ...: python-can
-                # leaves the handles it opened open)
-                release_kvaser(can, cl, failed_bus(e, can), state["handles"])
-                error = _open_error(e, "kvaser")
-                if kw.get("no_samp") == 3 and isinstance(error, NotSupported):
-                    # (a device that refuses three samples per bit: opened without them
-                    # from now on, with the reason as a warning)
-                    self._not_taken.add("triple-sampling")
-                    raise NotSupported(f"{info.describe()} did not take triple sampling "
-                                       f"(canSetBusParams with noSamp 3): {error}") from None
-                raise error from None
+        bus, state, failure = self._kvaser_bus(can, module, cl, channel, kw)
+        if failure is not None and kw.get("no_samp") == 3 and _bus_params_refused(failure):
+            # canSetBusParams refused the timing with three samples per bit: the device's
+            # refusal of them if it takes the same timing with one (else the timing itself
+            # is what it refused, or CANlib something else: nobody blames triple sampling)
+            once = {**kw, "no_samp": 1}
+            bus, state, retry = self._kvaser_bus(can, module, cl, channel, once)
+            if retry is None:
+                self._not_taken.add("triple-sampling")
+                why = str(_open_error(failure, "kvaser")).rstrip(".")
+                self._triple_off = (f"{info.describe()} did not take triple sampling: "
+                                    f"canSetBusParams refused noSamp 3 ({why}), so it "
+                                    "samples each bit once.")
+                self._warnings.append(self._triple_off)
+                kw, failure = once, None
+        if failure is not None:
+            raise _open_error(failure, "kvaser") from None
         link: KvaserLink | None = None
         try:
             if not hasattr(bus, "_read_handle") or not hasattr(bus, "_write_handle"):
