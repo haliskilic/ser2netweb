@@ -1324,10 +1324,12 @@ def bus_page_ctx(bus, can_operate, is_admin, may_configure):
     import dataclasses
 
     from ser2netweb.can.config import SERVICE_PORTS, bus_settings
-    from ser2netweb.web.routes.can_pages import BITRATES, DATA_BITRATES, EXPORT_FORMATS
+    from ser2netweb.web.routes.can_pages import (BITRATES, DATA_BITRATES, EXPORT_FORMATS,
+                                                 modes_offered)
     from ser2netweb.can.bittiming import CONTROLLERS
     from ser2netweb.web.routes.can_toolspec import choice_labels, tool_forms
-    return dict(bus=bus, st=can_statuses(can_buses())["b1"], shell_name=bus.id,
+    st = can_statuses(can_buses())["b1"]
+    return dict(bus=bus, st=st, shell_name=bus.id, offered=modes_offered(st, bus),
                 controllers=list(CONTROLLERS.values()), tools=tool_forms(),
                 scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(), me="me",
                 live=dataclasses.asdict(bus_settings(bus.bus)), server_url="http://h:8000",
@@ -1395,7 +1397,8 @@ def test_can_form():
     label; each data-show-when names a select of the form; the listen-only / take-part choice
     is a required radio pair, open for a new bus and ticked for an existing one."""
     from ser2netweb.can.config import SERVICE_PORTS, CanBusConfig
-    from ser2netweb.web.routes.can_pages import BITRATES, DATA_BITRATES, form_choices
+    from ser2netweb.web.routes.can_pages import (BITRATES, DATA_BITRATES, form_choices,
+                                                 modes_offered)
     rules = CanBusConfig.from_dict({
         "id": "b5", "name": "rules", "adapter": {"backend": "sim", "channel": "x"},
         "bus": {"listen_only": False},
@@ -1406,6 +1409,7 @@ def test_can_form():
         "mqtt": {"password": "pw-never-shown", "client_key_password": "key-never-shown"}})
     for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0]), (False, rules)):
         out = can_page("can_form.html", bus=bus, is_new=is_new, auto_is="socketcan",
+                       offered=modes_offered({}, bus),
                        bitrates=BITRATES, data_bitrates=DATA_BITRATES,
                        service_names=tuple(SERVICE_PORTS), can_operate=True, is_admin=True,
                        **form_choices())
