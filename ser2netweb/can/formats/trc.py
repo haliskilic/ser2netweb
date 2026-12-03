@@ -21,8 +21,8 @@ from decimal import Decimal
 from typing import Iterable, Iterator
 
 from ..frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame
-from ._base import (Channels, Encoder, Reader, Record, Source, dlc_code, dlc_length, id_text,
-                    make_frame, ns_text, parse_decimal)
+from ._base import (TIME_MAX, Channels, Encoder, Reader, Record, Source, dlc_code, dlc_length,
+                    id_text, make_frame, ns_text, parse_decimal)
 
 _EPOCH_DAYS = 25569                   # 1899-12-30 .. 1970-01-01
 _DAY = 86_400_000_000_000             # ns
@@ -41,6 +41,17 @@ def ole_days(ns: int) -> str:
     """$STARTTIME: days since 1899-12-30 as a decimal (12 decimals, ~0.1 µs)."""
     days = Decimal(_EPOCH_DAYS) + Decimal(ns) / Decimal(_DAY)
     return f"{days:.12f}"
+
+
+def start_time(text: str) -> int:
+    """ns since the epoch of a $STARTTIME (days since 1899-12-30), to the µs: a day count
+    as a float has no more (and offsets neither). ValueError (or ArithmeticError) for one
+    that is no number or more than TIME_MAX ns from the epoch: checked before it becomes an
+    int, as 1e999000 is a Decimal still (whose int would have millions of bits)."""
+    ns = (Decimal(text.strip()) - _EPOCH_DAYS) * _DAY
+    if not ns.is_finite() or abs(ns) >= TIME_MAX:
+        raise ValueError(f"$STARTTIME out of range: {text.strip()[:40]}")
+    return int((ns / 1000).to_integral_value()) * 1000
 
 
 def _ms_text(ns: int) -> str:
@@ -164,10 +175,8 @@ class TrcReader(Reader):
                     self.version = text.split("=", 1)[1].strip()
                 elif text.startswith(";$STARTTIME=") and not exact:
                     try:
-                        days = Decimal(text.split("=", 1)[1].strip())
-                        # to the µs: a day count as a float has no more (and offsets neither)
-                        self.start_ns = int(((days - _EPOCH_DAYS) * _DAY / 1000).to_integral_value()) * 1000
-                    except ArithmeticError:
+                        self.start_ns = start_time(text.split("=", 1)[1])
+                    except (ArithmeticError, ValueError):
                         self._skip(f"line {n}", "unreadable $STARTTIME")
                 elif text.startswith(";$COLUMNS="):
                     names = [c.strip() for c in text.split("=", 1)[1].split(",")]
@@ -193,6 +202,9 @@ class TrcReader(Reader):
                 continue
             try:
                 rec = self._row(text.split())
+            except KeyError as e:
+                self._skip(f"line {n}", f"no column {e.args[0]} in $COLUMNS")
+                continue
             except (ValueError, IndexError) as e:
                 self._skip(f"line {n}", str(e) or "unreadable row")
                 continue
@@ -213,7 +225,9 @@ class TrcReader(Reader):
         ts = self.start_ns + parse_decimal(words[col["O"]], _MS)
         if kind == "ER":
             # the ID column of an error row may be empty: find the direction
-            d = next(i for i, w in enumerate(words) if w in ("Rx", "Tx"))
+            d = next((i for i, w in enumerate(words) if w in ("Rx", "Tx")), None)
+            if d is None:
+                raise ValueError("an ER row without Rx or Tx")
             bus = words[col["B"]] if "B" in col and col["B"] < d else "1"
             rest = [w for w in words[d + 1:] if w != "-"]
             values = [int(w, 16) for w in rest[1:]] if rest else []

@@ -16,7 +16,8 @@ and BLF.
     containers, zlib or stored; a file is not trusted (a container that inflates past 4 MiB,
     a decompression bomb, stops the reading with its reason and holds no more than that;
     an object too large to keep is passed over);
-  * broken input is skipped and counted, never a crash or a silent drop.
+  * broken input is skipped and counted, never a crash or a silent drop; a time past
+    2**63 ns (a TRC $STARTTIME of 1e999000) is refused before it becomes a huge int.
 
 Pure: binds nothing. Run: python3 tests/test_can_formats.py
 """
@@ -194,13 +195,18 @@ def test_exact_time_stamps():
     assert _base.parse_decimal("1700000000.1234567891") == 1700000000_123456789
     assert _base.parse_decimal("2.25", 1_000_000) == 2_250_000
     assert _base.parse_decimal(".5") == 500_000_000 and _base.parse_decimal("-3") == -3_000_000_000
-    for bad in ("", ".", "1e3", "1.2.3", "abc", "１２"):
+    # within int64 ns of the epoch, else refused (before a long digit string becomes an int)
+    assert _base.parse_decimal("9223372036.854775807") == (1 << 63) - 1
+    assert _base.parse_decimal("-9223372036.854775807") == 1 - (1 << 63)
+    assert _base.parse_decimal("0" * 30 + "1.5") == 1_500_000_000
+    for bad in ("", ".", "1e3", "1.2.3", "abc", "１２", "9223372036.854775808",
+                "9223372036854.775808", "9" * 20, "9" * 4000 + ".5"):
         try:
             _base.parse_decimal(bad)
         except ValueError:
             continue
         raise AssertionError(f"parse_decimal({bad!r}) should fail")
-    print("time stamps as text are exact (no float on the way)  OK")
+    print("time stamps as text are exact (no float on the way), within int64 ns  OK")
 
 
 # ------------------------------------------------------------------ golden files
@@ -711,6 +717,18 @@ def test_broken_lines_are_counted():
     reader = F.open_reader(io.BytesIO(asc), "asc")
     assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
 
+    # TRC: an ER row without its direction, a column $COLUMNS does not name (skipped and
+    # counted, not a RuntimeError or KeyError out of the reader)
+    trc = (b";$FILEVERSION=2.1\r\n;$STARTTIME=46355.5\r\n1 0.000 ER 1 x\r\n"
+           b"2 1.000 DT 1 0123 Rx - 1 05\r\n")
+    reader = F.open_reader(io.BytesIO(trc))
+    assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 1, reader.problems
+    assert "ER row without Rx or Tx" in reader.problems[0], reader.problems
+    trc = b";$FILEVERSION=2.1\r\n;$COLUMNS=N,O\r\n1 0.000 DT 1 0123 Rx - 1 05\r\n"
+    reader = F.open_reader(io.BytesIO(trc))
+    assert list(reader) == [] and reader.problems == ["line 3: no column T in $COLUMNS"], \
+        reader.problems
+
     csv = b"time,id,data\n1.5,123,0102\n2.5,zz,00\n3.5,7FF,0\n"
     reader = F.open_reader(io.BytesIO(csv), "csv")
     assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
@@ -728,6 +746,27 @@ def test_broken_lines_are_counted():
         raise AssertionError("garbage of no format")
     print("broken lines and fields are skipped and counted with their reasons; files of no "
           "format are refused  OK")
+
+
+def test_times_out_of_range():
+    # a $STARTTIME of 1e999000 days is a Decimal still; as an int it would have 3.3 million
+    # bits, added to every frame: refused before that, the frames count from 0
+    rows = "".join(f"{i} {i}.000 DT 1 0123 Rx - 1 0{i % 10}\r\n" for i in range(1, 6))
+    for start in ("1e999000", "-1e999000", "Infinity", "NaN", "sNaN", "1e30"):
+        trc = (f";$FILEVERSION=2.1\r\n;$STARTTIME={start}\r\n;$COLUMNS=N,O,T,B,I,d,R,L,D\r\n"
+               + rows).encode()
+        reader = F.open_reader(io.BytesIO(trc))
+        frames = [r.frame for r in reader]
+        assert [f.ts for f in frames] == [i * 1_000_000 for i in range(1, 6)], \
+            (start, [f.ts.bit_length() for f in frames])
+        assert reader.problems == ["line 2: unreadable $STARTTIME"], (start, reader.problems)
+    # a time past int64 ns in a row: that row is skipped and counted
+    text = (b"(1700000000.000001) can0 123#11\n(99999999999999999999.5) can0 124#22\n"
+            b"(" + b"9" * 4000 + b") can0 125#33\n")
+    reader = F.open_reader(io.BytesIO(text), "candump")
+    assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
+    print("times past 2**63 ns ($STARTTIME, a row's time) are refused before they become "
+          "huge ints  OK")
 
 
 def test_detect():
@@ -757,6 +796,7 @@ def main():
     test_blf_read_here()
     test_blf_limits()
     test_broken_lines_are_counted()
+    test_times_out_of_range()
     test_detect()
     print("\nPASS: CAN log file formats")
 
