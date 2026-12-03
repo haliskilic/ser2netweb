@@ -34,20 +34,24 @@ ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS,
 # PUT .../settings (BusSettings)
 _MODE_NOTES = {
     "fd_non_iso": "CAN FD frames in the format before ISO 11898-1:2015 (Bosch's non-ISO "
-                  "CAN FD, no stuff count in the CRC); needs fd. Linux: fd-non-iso.",
+                  "CAN FD, no stuff count in the CRC); needs fd. Linux: fd-non-iso; a "
+                  "Kvaser through CANlib: its non-ISO mode (canOPEN_CAN_FD_NONISO).",
     "cc_len8_dlc": "Classic frames of 8 bytes may carry a DLC of 9 to 15, received and sent "
                    "so (POST .../send: \"dlc\"); else a frame with one is refused "
-                   "(raw-dlc-off). Linux: cc-len8-dlc.",
+                   "(raw-dlc-off). Linux: cc-len8-dlc; a Kvaser through CANlib: sent with "
+                   "canOPEN_ACCEPT_LARGE_DLC (a received one always shows).",
     "loopback": "The adapter's own frames come back to it and none go onto the bus (a test "
-                "of the adapter alone). Linux: loopback.",
+                "of the adapter alone). Linux: loopback; not through CANlib.",
     "presume_ack": "A frame nobody acknowledges counts as sent (a lone node keeps going). "
-                   "Linux: presume-ack.",
+                   "Linux: presume-ack; not through CANlib.",
     "triple_sampling": "Three samples per bit (classic CAN at low bit rates). Linux: "
-                       "triple-sampling.",
+                       "triple-sampling; a Kvaser through CANlib: noSamp 3 (classic only, "
+                       "read back).",
     "tdc_mode": "Transmitter delay compensation of the CAN FD data phase: \"\" leaves it to "
                 "the driver (Linux turns it on in auto mode where the data phase allows "
                 "it), auto (the controller measures tdcv), manual (tdcv as given), off. "
-                "Needs fd.",
+                "Needs fd. A Kvaser through CANlib compensates the delay itself: \"\" or "
+                "auto (its own tdco; CANlib takes no TDC values).",
     "tdcv": f"Manual TDC: the transmitter delay, in CAN clock periods (0 to {TDC_MAX}, or "
             "what the adapter reports).",
     "tdco": "TDC auto and manual: the offset of the secondary sample point, in CAN clock "
