@@ -981,7 +981,11 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   "no acknowledgement" flag): a frame nobody acknowledges shows as 16 bus errors, then error
   passive. With bus error reporting off there are no error frames at all, not even for the
   change to error passive; the state is in the status. There is no error-warning step: the
-  counters it does not report go from active straight to passive.
+  counters it does not report go from active straight to passive. `kvaser_usb` reports the
+  way into error passive but not the way out: ser2netweb takes the bus as error active
+  again once 128 frames of its own were acknowledged and one was received since the last
+  error frame, as the counters must have fallen by then (the driver's word stays in the
+  status as `reported_state`).
 - **Modes.** Classic CAN 10 kbit/s – 1 Mbit/s, CAN FD up to 1 Mbit/s / 8 Mbit/s, listen-only
   and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
   mode (refused with that reason); python-can has no one-shot mode either. Linux reports no

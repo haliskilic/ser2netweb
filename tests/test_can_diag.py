@@ -201,6 +201,25 @@ def test_errors_passive_and_fd():
     assert codes(f) == ["error-passive"] and "receive" in f[0]["title"].lower(), f
     s = snap(link={"state": "error-passive", "tec": 140})
     assert "never goes bus-off" in run(s)[0]["explanation"]
+    # a Leaf v3 tells the state, not the counters: no "counters 0 / 0"
+    s = snap(link={"state": "error-passive", "tec": None, "rec": None},
+             tx={"stuck": True, "stuck_since": 999.0, "stuck_frame": {"id": "123"}})
+    f = run(s, history=[(940.0, snap(totals={"rx": 0})), (1000.0, snap(totals={"rx": 7}))])
+    ep = next(x for x in f if x["code"] == "error-passive")
+    assert ep["title"] == "Error passive" and ep["evidence"] == [
+        "The adapter reports its state but not its error counters.",
+        "A frame of its own waits for an acknowledgement.",
+        "7 valid frames came in the last 60 seconds."], ep
+    assert not any("counter 0" in e for x in f for e in x["evidence"]), f
+    # error frames only for a while (a bit rate that differed), valid frames before and after
+    hist = [(940.0 + i, snap(totals={"rx": 300 + (0 if 10 <= i <= 50 else i),
+                                     "errors": 64 * min(max(i - 10, 0), 40)}))
+            for i in range(61)]
+    f = run(snap(totals={"rx": 360, "errors": 2560}), history=hist)
+    be = next(x for x in f if x["code"] == "bus-errors")
+    assert "for 40 s only error frames came" in be["explanation"], be
+    f = run(snap(totals={"rx": 1000, "errors": 50}))
+    assert "something is marginal" in f[0]["explanation"], "errors spread out: marginal"
     # a classic adapter that takes part, error frames between valid classic frames: no
     # sign of CAN FD (a node at another bit rate on a classic bench makes the same)
     s = snap(totals={"rx": 1000, "errors": 30})

@@ -42,6 +42,27 @@ IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer
 # average periods) for this long: a request and its answer, or a short test run, stop
 # without anything going missing
 STEADY_MIN_NS = 10_000_000_000
+# A controller leaves error passive (warning) by itself as its error counters fall: each
+# frame of its own that is acknowledged takes one off the transmit counter, a received
+# one brings the receive counter below 128 (one off below that). Some drivers report the
+# way in but not the way out (kvaser_usb with a Leaf v3, which reports no counters):
+# with no counters to read, this much clean traffic since the last error frame (own
+# frames, received frames) means the controller is error active again.
+RECOVERED_AFTER = {"error-passive": (128, 1), "error-warning": (32, 32)}
+
+
+def recovered(link: LinkInfo, clean_tx: int, clean_rx: int, errors_seen: bool) -> LinkInfo:
+    """`link`, error active when the driver still reports error passive / warning without
+    counters but the traffic since the last error frame (`clean_tx` own frames
+    acknowledged, `clean_rx` received) means it can't be any more. `errors_seen`: bus
+    errors reach ser2netweb as error frames (berr-reporting), so none were missed."""
+    need = RECOVERED_AFTER.get(link.state)
+    if need is None or link.tec is not None or link.rec is not None or not errors_seen:
+        return link
+    if clean_tx < need[0] or clean_rx < need[1]:
+        return link
+    return dataclasses.replace(link, state="error-active",
+                               detail={**link.detail, "reported_state": link.state})
 STATUS_S = 0.5            # link info this often
 JOB_USER = "periodic"     # the user of the hub's own periodic list
 IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
@@ -424,6 +445,8 @@ class CanHub:
         self._wanted = settings_of(bus.bus)
         self._one_shot = self._wanted.one_shot
         self._prev_error = False
+        self._clean_tx = 0      # own frames acknowledged since the last error frame
+        self._clean_rx = 0      # frames received since then
         self._locks: dict[str, Lock] = {}
         self._allow = self._allow_list(bus)
         self._stop = threading.Event()
@@ -1076,6 +1099,7 @@ class CanHub:
                     new_link = (reported_state(can_id, raw.data),
                                 trusted_counters(can_id, raw.data))
                     prev_error = True
+                    self._clean_tx = self._clean_rx = 0
                     frames.append(f)
                     continue
                 if estimated is not None:
@@ -1112,9 +1136,11 @@ class CanHub:
                 if flags & F_TX:
                     stats.tx += 1
                     stats.tx_bytes += raw.length
+                    self._clean_tx += 1
                 else:
                     stats.rx += 1
                     stats.rx_bytes += raw.length
+                    self._clean_rx += 1
                 st = ids.get(can_id)
                 if st is None:
                     if len(ids) >= IDS_MAX:
@@ -1213,6 +1239,8 @@ class CanHub:
         if backend is not None:
             link = self._safe_link(backend)
             if link is not None:
+                link = recovered(link, self._clean_tx, self._clean_rx,
+                                 (link.settings or self._wanted).berr_reporting)
                 with self._lock:
                     if self._backend is backend:
                         self._link = link

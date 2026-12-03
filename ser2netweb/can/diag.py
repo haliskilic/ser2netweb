@@ -530,6 +530,22 @@ def _tx_stuck(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         stuck_frame=frame)
 
 
+def _errors_only_s(history: list[Sample]) -> float:
+    """The longest stretch of the history in which error frames came and not one valid
+    frame (seconds)."""
+    best = run = 0.0
+    for a, b in zip(history, history[1:], strict=False):
+        if b.rx == a.rx and b.errors > a.errors:
+            run += b.t - a.t
+            best = max(best, run)
+        else:
+            run = 0.0
+    return best
+
+
+ERRORS_ONLY_S = 5.0      # a stretch this long of error frames only is no marginal bus
+
+
 def _bus_errors(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     lim = f.inp.limits
     if f.rx <= 0 or f.errors < lim.min_errors or done & {"bitrate-mismatch", "bus-off-loop"}:
@@ -537,10 +553,17 @@ def _bus_errors(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     ratio = f.errors / (f.rx + f.errors)
     if ratio < lim.error_ratio:
         return None
+    stretch = _errors_only_s(f.inp.history)
+    if stretch >= ERRORS_ONLY_S:
+        explanation = _("Frames get through now, but for {0:.0f} s only error frames came "
+                        "and not one valid frame: for that time the nodes most likely ran "
+                        "different bit rates (a node, or this adapter, set up anew), or a "
+                        "node was cut off.").format(stretch)
+    else:
+        explanation = _("Frames get through, but {0:.1f} % of the traffic is error frames: "
+                        "something is marginal.").format(100 * ratio)
     return finding(
-        "bus-errors", "warning", _("Bus errors between valid frames"),
-        _("Frames get through, but {0:.1f} % of the traffic is error frames: something "
-          "is marginal.").format(100 * ratio),
+        "bus-errors", "warning", _("Bus errors between valid frames"), explanation,
         [ngettext("{0} error frame and {1} valid frames {2}.",
                   "{0} error frames and {1} valid frames {2}.", f.errors).format(
             f.errors, f.rx, f.period())],
@@ -558,6 +581,22 @@ def _error_passive(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
         return None
     if done & {"no-ack", "bus-off", "bus-off-loop", "bitrate-mismatch", "no-valid-frames"}:
         return None
+    if f.tec is None and f.rec is None:     # (a Leaf v3 tells the state, not the counters)
+        evidence = [_("The adapter reports its state but not its error counters.")]
+        if f.tx.get("stuck"):
+            evidence.append(_("A frame of its own waits for an acknowledgement."))
+        if f.rx > 0:
+            evidence.append(ngettext("{0} valid frame came {1}.",
+                                     "{0} valid frames came {1}.", f.rx).format(
+                f.rx, f.period()))
+        return finding(
+            "error-passive", "warning", _("Error passive"),
+            _("A counter of the adapter is at 128 or more: its own frames failed (no "
+              "acknowledgement) or what arrived was broken (another bit rate, a sample "
+              "point far off, the wiring). It is error active again once its own frames "
+              "go through and it receives good ones."), evidence,
+            [_("Make sure another node takes part in the bus and acknowledges."),
+             _scan_hint(), _wiring()])
     if tec >= rec:
         return finding(
             "error-passive", "warning", _("Error passive without bus-off"),

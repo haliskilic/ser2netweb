@@ -3065,5 +3065,12 @@
   "“{0}” on {1}": "{1} üzerinde “{0}”",
   "A log file is at most {0} MB.": "Bir kayıt dosyası en fazla {0} MB olabilir.",
   "being replayed": "oynatılıyor",
-  "being replayed: stop the replay first": "oynatılıyor: önce oynatmayı durdur"
+  "being replayed: stop the replay first": "oynatılıyor: önce oynatmayı durdur",
+  "Frames get through now, but for {0:.0f} s only error frames came and not one valid frame: for that time the nodes most likely ran different bit rates (a node, or this adapter, set up anew), or a node was cut off.": "Çerçeveler şimdi geçiyor ama {0:.0f} sn boyunca yalnızca hata çerçeveleri geldi, tek bir geçerli çerçeve gelmedi: o süre boyunca düğümler büyük olasılıkla farklı bit hızlarında çalıştı (bir düğüm ya da bu adaptör yeniden kuruldu) ya da bir düğümün bağlantısı kesildi.",
+  "The adapter reports its state but not its error counters.": "Adaptör durumunu bildiriyor ama hata sayaçlarını bildirmiyor.",
+  "A frame of its own waits for an acknowledgement.": "Kendi çerçevelerinden biri onay bekliyor.",
+  "{0} valid frame came {1}.": "{1} {0} geçerli çerçeve geldi.",
+  "{0} valid frames came {1}.": "{1} {0} geçerli çerçeve geldi.",
+  "Error passive": "Hata pasif",
+  "A counter of the adapter is at 128 or more: its own frames failed (no acknowledgement) or what arrived was broken (another bit rate, a sample point far off, the wiring). It is error active again once its own frames go through and it receives good ones.": "Adaptörün bir sayacı 128 ya da üstünde: ya kendi çerçeveleri başarısız oldu (onay gelmedi) ya da gelenler bozuktu (başka bir bit hızı, çok farklı bir örnekleme noktası, kablolama). Kendi çerçeveleri geçip sağlam çerçeveler aldıkça yeniden hata aktif olur."
 }

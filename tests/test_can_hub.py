@@ -342,6 +342,30 @@ def test_only_steady_ids_go_silent():
           "not a short run)  OK")
 
 
+def test_recovered_from_error_passive():
+    """kvaser_usb with a Leaf v3 reports the way into error passive but not the way out,
+    and no counters: enough clean traffic since the last error frame tells it."""
+    from ser2netweb.can.backend import LinkInfo
+    from ser2netweb.can.hub import recovered
+    passive = LinkInfo(state="error-passive", up=True, detail={"x": 1})
+    assert recovered(passive, 127, 5, True) is passive, "TEC could still be 128"
+    assert recovered(passive, 500, 0, True) is passive, "REC could still be above 127"
+    assert recovered(passive, 500, 5, False) is passive, "bus errors not reported: unknown"
+    active = recovered(passive, 128, 1, True)
+    assert active.state == "error-active" and active.detail == {
+        "x": 1, "reported_state": "error-passive"}, active
+    counted = LinkInfo(state="error-passive", tec=130, rec=0)
+    assert recovered(counted, 500, 500, True) is counted, "counters known: they decide"
+    warning = LinkInfo(state="error-warning")
+    assert recovered(warning, 32, 31, True) is warning
+    assert recovered(warning, 32, 32, True).state == "error-active"
+    for state in ("bus-off", "error-active", "stopped", "unknown"):
+        link = LinkInfo(state=state)
+        assert recovered(link, 10_000, 10_000, True) is link, state
+    print("link state: error passive / warning without counters is over after 128 / 32 "
+          "acknowledged frames of its own and a received one since the last error  OK")
+
+
 def test_load_percent():
     name = "hub-load"
     peer = SimNode(name, "peer", RATE, queue_depth=5000)
@@ -542,6 +566,7 @@ def main():
     test_ring_buffer()
     test_statistics_and_ids()
     test_only_steady_ids_go_silent()
+    test_recovered_from_error_passive()
     test_load_percent()
     test_adapter_missing_and_back()
     test_reopen_now_and_managed_setup()
