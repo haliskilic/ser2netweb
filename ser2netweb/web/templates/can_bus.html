@@ -233,6 +233,11 @@
         <label class="narrow">ID <span class="muted">(hex)</span> <input type="text" name="id" id="send-id" required pattern="[0-9A-Fa-f]{1,8}" maxlength="8" placeholder="123" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
         <label class="wide">{{ _("Data") }} <span class="muted">(hex)</span> <input type="text" name="data" id="send-data" placeholder="DE AD BE EF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
         <label data-send-dlc hidden>{{ _("Length (DLC)") }} <input type="number" name="len" id="send-len" min="0" max="8" value="0"></label>
+        {#- a classic frame of 8 bytes with a DLC of 9..15: on a bus in cc-len8-dlc mode #}
+        <label class="narrow"{% if not live.cc_len8_dlc %} hidden{% endif %}>DLC <select name="rawdlc" id="send-rawdlc">
+          <option value="">{{ _("as the data’s length") }}</option>
+          {% for n in range(9, 16) %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+        </select></label>
       </div>
       <div class="send-flags">
         <label class="chk"><input type="checkbox" name="ext" id="send-ext"> {{ _("29-bit ID") }}</label>
@@ -399,9 +404,29 @@
           <option value="true"{% if live.listen_only %} selected{% endif %}>{{ _("Listen only — the adapter never acknowledges and never sends") }}</option>
           <option value="false"{% if not live.listen_only %} selected{% endif %}>{{ _("Take part in the bus — acknowledges every frame and may send") }}</option>
         </select></label>
-      {% set modes = ((st.link or {}).detail or {}).ctrlmode_supported %}
-      {% set no_one_shot = (modes is not none and 'one-shot' not in modes) or bus.adapter.backend == 'pythoncan' %}
-      <label class="chk"><input type="checkbox" name="one_shot" data-s="one_shot"{% if live.one_shot %} checked{% endif %}{% if no_one_shot and not live.one_shot %} disabled{% endif %}> {{ _("One shot") }} <span class="muted">({{ _("a frame nobody acknowledges is not tried again") }}{% if no_one_shot %}; {{ _("this adapter’s driver does not offer it") }}{% endif %})</span></label>
+      {#- a mode the adapter lacks is greyed out (unless it is on: it can be switched off) #}
+      {% for key, cap, label, hint in (
+          ("one_shot", "one-shot", _("One shot"), _("a frame nobody acknowledges is not tried again")),
+          ("cc_len8_dlc", "cc-len8-dlc", _("Classic DLC 9 to 15"), _("a classic frame of 8 bytes may carry a DLC of 9 to 15, received and sent as such")),
+          ("loopback", "loopback", _("Loopback"), _("what the adapter sends comes back to it, and nothing goes onto the bus")),
+          ("presume_ack", "presume-ack", _("Presume acknowledgement"), _("a frame nobody acknowledges counts as sent: a lone node keeps going")),
+          ("triple_sampling", "triple-sampling", _("Triple sampling"), _("three samples per bit: classic CAN at low bit rates")),
+          ("fd_non_iso", "fd-non-iso", _("CAN FD non-ISO"), _("CAN FD only: the frame format before ISO 11898-1:2015, as older controllers send it"))) %}
+      {% set lacks = not offered[cap] %}
+      <label class="chk"><input type="checkbox" name="{{ key }}" data-s="{{ key }}" data-cap="{{ cap }}"{% if live[key] %} checked{% endif %}{% if lacks and not live[key] %} disabled{% endif %}> {{ label }} <span class="muted">({{ hint }}{% if lacks %}; {{ _("this adapter’s driver does not offer it") }}{% endif %})</span></label>
+      {% endfor %}
+      <div class="grid3" data-show-when="fd=true">
+        <label>{{ _("Transmitter delay compensation (TDC)") }}
+          <select name="tdc_mode" data-s="tdc_mode" data-st="text">
+            <option value=""{% if not live.tdc_mode %} selected{% endif %}>{{ _("the driver’s choice") }}</option>
+            {% for value, label in (("auto", _("auto: the controller measures the delay")), ("manual", _("manual: the delay as given (tdcv)")), ("off", _("off"))) %}
+            <option value="{{ value }}"{% if live.tdc_mode == value %} selected{% endif %}{% if value != "off" and not offered["tdc-" ~ value] and live.tdc_mode != value %} disabled{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select></label>
+        <label data-show-when="tdc_mode=manual">tdcv <span class="muted">({{ _("the delay, in CAN clock periods") }})</span> <input type="number" name="tdcv" data-s="tdcv" min="0" max="127" value="{{ live.tdcv }}"></label>
+        <label data-show-when="tdc_mode=auto,manual">tdco <span class="muted">({{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it") }})</span> <input type="number" name="tdco" data-s="tdco" min="0" max="127" value="{{ live.tdco }}"></label>
+        <label data-show-when="tdc_mode=auto,manual">tdcf <span class="muted">({{ _("the filter window, in CAN clock periods; 0: not set") }})</span> <input type="number" name="tdcf" data-s="tdcf" min="0" max="127" value="{{ live.tdcf }}"></label>
+      </div>
       <div class="send-flags">
         <button type="submit" class="btn primary" id="settings-apply">{{ _("Apply now") }}</button>
       </div>

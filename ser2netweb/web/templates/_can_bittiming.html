@@ -52,6 +52,9 @@
   <div class="send-flags mt-sm">
     <label class="chk"><input type="checkbox" id="bt-exact" data-bt-exact> {{ _("with exactly these segments (else the adapter works them out for the bit rate and sample point)") }}</label>
   </div>
+  <div class="send-flags" data-bt-tdc-box hidden>
+    <label class="chk"><input type="checkbox" id="bt-tdc" data-bt-tdc> {{ _("with transmitter delay compensation in auto mode, tdco at the data sample point (else the driver decides)") }}</label>
+  </div>
   <div class="send-flags">
     {% if may_configure %}<button class="btn" type="button" id="bt-apply" data-bt-apply>{{ _("Apply to this bus now") }}</button>{% endif %}
     {% if is_admin %}<button class="btn" type="button" id="bt-save" data-bt-save>{{ _("Save in the bus’s settings") }}</button>{% endif %}

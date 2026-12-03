@@ -66,6 +66,9 @@ class Controller:
     divider: int = 1            # the CAN clock is the given clock / divider (MCP2515, SJA1000)
     registers: str = ""         # how to show a setting as register values (encode / decode)
     note: str = ""
+    # the ranges of its transmitter delay compensation values (Linux's IFLA_CAN_TDC:
+    # tdcv_min ... tdcf_max, in CAN clock periods); None when not known
+    tdc: Optional[dict[str, int]] = dataclasses.field(default=None, hash=False)
 
     def can_clock(self, clock: Optional[int] = None) -> float:
         return (clock or self.clock) / self.divider
@@ -80,7 +83,8 @@ class Controller:
     def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "title": self.title, "nominal": self.nominal.to_dict(),
                 "data": self.data.to_dict() if self.data else None, "clock": self.clock,
-                "divider": self.divider, "registers": self.registers, "note": self.note}
+                "divider": self.divider, "registers": self.registers, "note": self.note,
+                "tdc": dict(self.tdc) if self.tdc else None}
 
 
 # Kvaser's hydra adapters (kvaser_usb_hydra.c): the driver picks one of these from what the
@@ -103,7 +107,9 @@ CONTROLLERS: dict[str, Controller] = {c.name: c for c in (
     Controller("fdcan", "STM32 FDCAN / Bosch M_CAN 3.1+",
                Limits("m_can", 2, 256, 2, 128, 128, 1, 512),
                Limits("m_can-data", 1, 32, 1, 16, 16, 1, 32), 80_000_000, registers="mcan",
-               note="The clock is the FDCAN kernel clock (fdcan_ker_ck)."),
+               note="The clock is the FDCAN kernel clock (fdcan_ker_ck).",
+               tdc={"tdcv_min": 1, "tdcv_max": 127, "tdco_min": 0, "tdco_max": 127,
+                    "tdcf_min": 0, "tdcf_max": 127}),
     Controller("flexcan", "NXP FlexCAN (classic)",
                Limits("flexcan", 4, 16, 2, 8, 4, 1, 256, prop_min=1, prop_max=8,
                       phase1_max=8), None, 40_000_000, registers="flexcan"),
@@ -156,8 +162,9 @@ def controller_from_link(detail: dict[str, Any], clock: Optional[int]) -> Option
     if nominal is None or not clock:
         return None
     data = _limits_of(detail.get("data_bittiming_const"), "adapter-data")
+    tdc = detail.get("tdc_const")
     return Controller("adapter", f"{nominal.name} (reported by the adapter)", nominal, data,
-                      int(clock))
+                      int(clock), tdc=dict(tdc) if isinstance(tdc, dict) and tdc else None)
 
 
 # ---------------------------------------------------------------------------- one setting
@@ -598,11 +605,35 @@ def calculate(ctrl: Any, bitrate: float, *, clock: Optional[int] = None,
             elif top is not None and dtop.brp != top.brp:
                 notes.append(_("The data phase uses another prescaler than the arbitration "
                                "phase; CiA 601-3 recommends the same one."))
-            if data_bitrate > 1_000_000:
+            if data_bitrate > 1_000_000 and dtop is not None:
+                hint = tdc_hint(c, dtop)
+                out["data"]["tdc"] = hint
                 notes.append(_("Above 1 Mbit/s the data phase needs transmitter delay "
-                               "compensation (TDC) on: its offset is the tdco value."))
+                               "compensation (TDC) on, with tdco {0}: the data sample point, "
+                               "{1} time quanta of the data phase of {2} CAN clock periods "
+                               "each (tdco counts clock periods). Linux turns TDC on by "
+                               "itself (auto) where the TDC mode is left to it.").format(
+                    hint["tdco"], hint["tdco_tq"], dtop.brp))
+                if not hint["possible"]:
+                    notes.append(_("Transmitter delay compensation needs a data prescaler "
+                                   "(brp) of 1 or 2 (ISO 11898-1): pick a data setting with "
+                                   "brp 1 or 2."))
     out["notes"] = notes
     return out
+
+
+def tdc_hint(c: Controller, t: Timing) -> dict[str, Any]:
+    """Transmitter delay compensation for a CAN FD data phase setting `t`: on, in auto
+    mode, with tdco at the data sample point in CAN clock periods (as Linux computes it,
+    within the controller's tdco limit where known); `possible`: its prescaler is 1 or 2.
+    `settings`: the BusSettings fields for it."""
+    tdco = t.brp * (SYNC_SEG + t.tseg1)
+    top = (c.tdc or {}).get("tdco_max")
+    if top:
+        tdco = min(tdco, int(top))
+    return {"needed": True, "mode": "auto", "tdco": tdco, "tdco_tq": SYNC_SEG + t.tseg1,
+            "tdco_max": int(top) if top else None, "possible": t.brp <= 2,
+            "settings": {"tdc_mode": "auto", "tdco": tdco}}
 
 
 def from_registers(ctrl: Any, regs: dict[str, Any], *, clock: Optional[int] = None,

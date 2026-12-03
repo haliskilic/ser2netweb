@@ -8,8 +8,10 @@
     configs at 80 MHz, the MCP2515 CNF1..3 of the Arduino libraries, FDCAN NBTP/DBTP and
     FlexCAN CTRL1/CBT/FDCBT round trips;
   * the listing: every row exact and in range, the vendor setting among them, the best
-    one for a wanted sample point, CAN FD data phase with its TDC offset, a bit rate no
-    setting gives; tq rounded the way Linux reads it back;
+    one for a wanted sample point, CAN FD data phase with its TDC offset and, above
+    1 Mbit/s, the TDC hint (auto, tdco at the data sample point within the controller's or
+    the adapter's tdco limit, brp 1 or 2), a bit rate no setting gives; tq rounded the way
+    Linux reads it back;
   * an adapter's own limits (LinkInfo.detail) as a controller;
   * the bit-rate scan on the simulated bus: finds the rate the nodes use, in listen-only
     mode, puts the settings and the settings lock back (or keeps the one found), and
@@ -142,6 +144,24 @@ def test_listing_and_best():
     assert r["best"]["registers"]["NBTP"] == "0x12008A13", r["best"]
     assert r["data"]["best"]["tdco"] == 30 and r["data"]["best"]["sample_point"] == 0.75
     assert r["linux"]["brp"] == 1 and any("TDC" in n for n in r["notes"]), r["notes"]
+    # the TDC hint of a data phase above 1 Mbit/s: on (auto), tdco at the data sample point
+    # in CAN clock periods, within the controller's tdco limit
+    tdc = r["data"]["tdc"]
+    assert (tdc["mode"], tdc["tdco"], tdc["tdco_tq"], tdc["possible"]) == ("auto", 30, 30,
+                                                                           True), tdc
+    assert tdc["settings"] == {"tdc_mode": "auto", "tdco": 30} and tdc["tdco_max"] == 127
+    assert any("tdco 30" in n for n in r["notes"]), r["notes"]
+    assert "tdc" not in bt.calculate("fdcan", 500_000, data_bitrate=1_000_000)["data"]
+    detail = {"bittiming_const": {**bt.KVASER_KCAN.to_dict()},
+              "data_bittiming_const": {**bt.KVASER_KCAN.to_dict()},
+              "tdc_const": {"tdcv_min": 0, "tdcv_max": 63, "tdco_min": 0, "tdco_max": 20,
+                            "tdcf_min": 0, "tdcf_max": 0}}
+    adapter = bt.controller_from_link(detail, 80_000_000)
+    assert adapter.tdc["tdco_max"] == 20 and adapter.to_dict()["tdc"]["tdco_max"] == 20
+    r = bt.calculate(adapter, 500_000, data_bitrate=2_000_000)
+    assert r["data"]["tdc"]["tdco"] == 20 < r["data"]["best"]["tdco"], r["data"]["tdc"]
+    slow = bt.tdc_hint(bt.controller("fdcan"), bt.from_segments(80e6, 4, 7, 2))
+    assert not slow["possible"] and slow["tdco"] == 32, slow
     r = bt.calculate("mcp2515", 1_000_000, clock=8_000_000)
     assert r["best"] is None and r["notes"], r
     r = bt.calculate("bxcan", 500_000, clock=36_000_000, data_bitrate=2_000_000)

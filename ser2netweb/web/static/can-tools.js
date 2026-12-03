@@ -192,7 +192,7 @@
     var dbit = form.querySelector("[data-bt-dbitrate]"), note = form.querySelector("[data-bt-note]");
     var result = box.querySelector("[data-bt-result]"), rows = box.querySelector("[data-bt-rows]");
     var drows = box.querySelector("[data-bt-drows]"), dataBox = box.querySelector("[data-bt-data]");
-    var bid = box.getAttribute("data-bid"), adapterClock = 0, adapterFd = false;
+    var bid = box.getAttribute("data-bid"), adapterClock = 0, adapterFd = false, lastTdc = null;
     function controllerChanged() {
       var o = sel.options[sel.selectedIndex];
       var fd = o.value === "adapter" ? adapterFd : o.getAttribute("data-fd") === "1";
@@ -257,6 +257,10 @@
           timingRows(drows, d.data.timings || [], "bt-dpick", d.data.best);
           box.querySelector("[data-bt-dcount]").textContent = tn("bt_count", "({0} setting)", "({0} settings)", d.data.count);
         }
+        // above 1 Mbit/s: TDC on (the hint is among the notes), to apply with the setting
+        lastTdc = (d.data && d.data.tdc) || null;
+        var tdcBox = box.querySelector("[data-bt-tdc-box]");
+        if (tdcBox) tdcBox.hidden = !lastTdc;
       });
     });
     // apply / save the picked setting
@@ -273,7 +277,18 @@
         }
       };
       take(x.settings, "");
-      if (dx) { take(dx.settings, "data_"); out.fd = true; }
+      if (dx) {
+        take(dx.settings, "data_");
+        out.fd = true;
+        // TDC with this data phase: auto with its sample point, or left to the driver (what
+        // was set for another data phase would not fit)
+        var tdc = box.querySelector("[data-bt-tdc]"), max = lastTdc && lastTdc.tdco_max;
+        var on = lastTdc && tdc && tdc.checked && dx.tdco !== undefined;
+        out.tdc_mode = on ? "auto" : "";
+        out.tdco = on ? (max ? Math.min(dx.tdco, max) : dx.tdco) : 0;
+        out.tdcv = 0;
+        out.tdcf = 0;
+      }
       return out;
     }
     var out = box.querySelector("[data-bt-applied]");
