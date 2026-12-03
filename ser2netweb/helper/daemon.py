@@ -121,6 +121,13 @@ def _last_line(text: str) -> str:
     return lines[-1][:300] if lines else "no message"
 
 
+def _unknown_option(text: str) -> str:
+    """The option an `ip link set ... type can` did not know ("" when it knew them all):
+    iproute2 prints `can: unknown option "tdc-mode"` and its usage."""
+    m = re.search(r'unknown option "([^"]{1,40})"', text)
+    return m.group(1) if m else ""
+
+
 def _classify(text: str) -> str:
     """The error code for what ip / ethtool printed."""
     if "Cannot find device" in text or "does not exist" in text or "No such device" in text:
@@ -382,9 +389,11 @@ def can_args(s: BusSettings, link: Link) -> list[str]:
 def tdc_args(s: BusSettings, link: Link) -> list[str]:
     """The transmitter delay compensation part of can_args (iproute2 5.16 and later): the
     mode, and its values as whole numbers. "off" on an interface without TDC says nothing
-    (there is nothing to switch off). Auto without tdco says nothing either: the kernel
-    then turns TDC on in auto mode itself, with tdco at the data sample point, where the
-    data phase allows it (it takes `tdc-mode auto` only with a tdco)."""
+    (there is nothing to switch off; before Linux 6.0 ip can't tell, so SocketCanBackend
+    asks for off only where the kernel reports TDC: socketcan.kernel_settings). Auto
+    without tdco says nothing either: the kernel then turns TDC on in auto mode itself,
+    with tdco at the data sample point, where the data phase allows it (it takes
+    `tdc-mode auto` only with a tdco)."""
     has = None if link.supported is None else {n for n in ("tdc-auto", "tdc-manual")
                                                if n in link.supported}
     if s.tdc_mode == "off":
@@ -713,6 +722,10 @@ def _configure(h: Helper, req: Request) -> dict[str, Any]:
         rc, msg = h.run(h.ip_cmd("link", "set", "dev", iface, "type", "can", *args))
         up_rc, up_msg = h.run(h.ip_cmd("link", "set", "dev", iface, "up"))  # also on a refusal
     if rc != 0:
+        if option := _unknown_option(msg):
+            raise Refusal("not_supported", f"{iface}: the ip program here (iproute2) does not "
+                                           f"know the option {option} (an older iproute2; "
+                                           "TDC needs 5.16 or later).")
         raise Refusal(_classify(msg), f"{iface}: the adapter refused the settings: "
                                       f"{_last_line(msg)}")
     if up_rc != 0:

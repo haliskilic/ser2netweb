@@ -23,6 +23,7 @@ Run: tools/in_netns.sh python3 tests/test_can_socketcan.py  (or python3 tests/..
 that has vcan0 and vcan1)
 """
 import asyncio
+import dataclasses
 import logging
 import os
 import socket
@@ -441,6 +442,48 @@ def test_tdc_left_to_the_kernel():
           "refused up front where Linux would leave TDC off  OK")
 
 
+def test_tdc_off_through_the_helper():
+    """TDC off through the helper (ser2netweb without CAP_NET_ADMIN): its ip can't tell
+    before Linux 6.0 whether the driver has TDC, so it is asked for off only where the
+    kernel reports TDC limits or a TDC mode is on; elsewhere the adapter runs off already
+    and nothing is named (an iproute2 before 5.16 has no tdc-mode, and a kernel before
+    5.16 refuses the TDC bits)."""
+    import errno
+
+    class Helper:
+        got = []
+
+        def configure(self, iface, settings):
+            self.got.append(settings)
+
+    def denied(call):
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    b = sc.SocketCanBackend(_cfg("can0"))
+    b.iface, b.index = "can0", 7
+    can = {"ctrlmode": sc.CAN_CTRLMODE_FD}
+    b._link_data = lambda: sc.LinkData(*[None] * len(sc.LinkData._fields))._replace(
+        kind="can", can=can)
+    b._netlink = denied
+    b._cycling = lambda call: call()
+    saved, helper = sc._helper, Helper()
+    off = BusSettings(fd=True, data_bitrate=2000000, tdc_mode="off")
+    try:
+        sc._helper = lambda: helper
+        b.apply(off)       # no TDC limits, no TDC mode on: nothing to switch off
+        can["ctrlmode"] = sc.CAN_CTRLMODE_FD | sc.CAN_CTRLMODE_TDC_AUTO
+        b.apply(off)       # a TDC mode on now: switched off
+        can.update(ctrlmode=sc.CAN_CTRLMODE_FD, tdc_const={"tdco_min": 0, "tdco_max": 127})
+        b.apply(off)       # a driver with TDC: switched off (else Linux turns auto on)
+        b.apply(dataclasses.replace(off, fd=False))
+    finally:
+        sc._helper = saved
+    assert [s.tdc_mode for s in helper.got] == ["", "off", "off", "off"], helper.got
+    assert sc.kernel_settings(off, {}) == dataclasses.replace(off, tdc_mode="")
+    assert sc.kernel_settings(BusSettings(fd=True, tdc_mode="auto"), {}).tdc_mode == "auto"
+    print("TDC off through the helper: named only where the kernel reports TDC or it is on  OK")
+
+
 # ------------------------------------------------------------------------- with vcan
 def test_identify_through_the_helper():
     class Helper:
@@ -760,6 +803,7 @@ def main():
     test_rtnetlink_requests_test_modes_and_tdc()
     test_apply_refuses_up_front()
     test_tdc_left_to_the_kernel()
+    test_tdc_off_through_the_helper()
     test_identify_through_the_helper()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0") \
         and os.path.exists("/sys/class/net/vcan1")

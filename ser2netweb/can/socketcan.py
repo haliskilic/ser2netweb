@@ -18,6 +18,7 @@ The module imports on every platform (the parsers are plain functions); what tou
 kernel raises NotSupported elsewhere."""
 from __future__ import annotations
 
+import dataclasses
 import errno
 import importlib
 import os
@@ -754,6 +755,17 @@ def tdc_problem(s: BusSettings, can: dict[str, Any]) -> str:
     return ""
 
 
+def kernel_settings(s: BusSettings, can: dict[str, Any]) -> BusSettings:
+    """`s` as an interface (parse_link's `can`) is asked for it: TDC off becomes "" (not
+    named) where there is nothing to switch off, no TDC limits reported and no TDC mode on
+    now. The helper's ip can't tell that before Linux 6.0 and would name `tdc-mode off`,
+    which an iproute2 before 5.16 does not know and a kernel before 5.16 refuses."""
+    if s.fd and s.tdc_mode == "off" and "tdc_const" not in can and \
+            not int(can.get("ctrlmode", 0)) & CAN_CTRLMODE_TDC_MASK:
+        return dataclasses.replace(s, tdc_mode="")
+    return s
+
+
 def link_info_from(link: LinkData, sysinfo: dict[str, Any],
                    hw_stamps: Optional[bool] = None) -> LinkInfo:
     """LinkInfo from what rtnetlink and /sys said."""
@@ -981,6 +993,7 @@ class SocketCanBackend:
         if problem := (unsupported(settings, modes_of(link.can), link.can.get("tdc_const"))
                        or tdc_problem(settings, link.can)):
             raise NotSupported(f"{self.iface}: {problem}")
+        settings = kernel_settings(settings, link.can)
         body = newlink_settings(self.index, settings, link.can.get("ctrlmode_supported"),
                                 link.can.get("ctrlmode"), "tdc_const" in link.can)
 

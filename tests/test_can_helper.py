@@ -476,6 +476,17 @@ def test_configure_runs():
             2, "", "RTNETLINK answers: Operation not supported\n")
         raises(hc.HelperNotSupported, r.client.configure, "can0", s)
         r.runner.fail.clear()
+        # an ip older than the option (iproute2 before 5.16 has no tdc-mode): not supported,
+        # named so, not the last line of its usage text
+        r.runner.fail[("link", "set", "dev", "can0", "type")] = (
+            1, "", 'can: unknown option "tdc-mode"\nUsage: ip link set DEVICE type can\n'
+                   '\t[ bitrate BITRATE [ sample-point SAMPLE-POINT] ] |\n'
+                   '\t\tRESTART-MS := { 0 | NUMBER }\n')
+        e = raises(hc.HelperNotSupported, r.client.configure, "can0", s,
+                   contains="does not know the option tdc-mode")
+        assert "RESTART-MS" not in str(e) and "iproute2" in str(e), e
+        assert r.runner.take()[-1] == ["link", "set", "dev", "can0", "up"]
+        r.runner.fail.clear()
         r.runner.fail[("link", "set", "dev", "can0", "up")] = (2, "", "RTNETLINK answers: "
                                                                      "No buffer space\n")
         raises(hc.HelperError, r.client.configure, "can0", s, contains="did not come up again")

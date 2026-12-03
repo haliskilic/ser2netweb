@@ -266,7 +266,9 @@ things for ser2netweb, for the interfaces an admin lists, and nothing else.
 - **What it may do**, for an allow-listed interface: set the bit timing and modes (down,
   `ip link set … type can …`, up; the modes for driver tests are named only to switch one
   on, or off where it is on, and the TDC values are passed as checked whole numbers;
-  what the adapter lacks is refused before the interface goes down), restart it after
+  TDC off is named only where the kernel reports TDC; what the adapter lacks is refused
+  before the interface goes down, and an `ip` too old for an option, such as `tdc-mode`
+  before iproute2 5.16, is named as such), restart it after
   bus-off, drop its transmit queue (down + up), and raise the receive buffer of
   ser2netweb's own CAN socket (up to `max_rcvbuf`, 8 MiB). It also blinks an adapter's LED
   (`ethtool --identify`) for the bus page's **Blink
