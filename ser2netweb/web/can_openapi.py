@@ -377,9 +377,12 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
             "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
             body=body("BusSettings"),
             description="Fields left out stay as wanted now (switching fd off also takes "
-                        "fd_non_iso and the TDC settings back to not asked for, unless "
-                        "named). Applied at once, not saved (PUT /can/buses/{bid} changes "
-                        "the stored ones). Admin tokens; operator tokens where the bus has "
+                        "fd_non_iso and the TDC settings back to not asked for, and a "
+                        "tdc_mode the values it can't have to 0: tdcv, tdco and tdcf for "
+                        "\"\" and off, tdcv for auto; unless named; a PATCH of the bus and "
+                        "the stream's settings op do the same). Applied at once, not saved "
+                        "(PUT /can/buses/{bid} changes the stored ones). Admin tokens; "
+                        "operator tokens where the bus has "
                         "tx.operators_may_configure and nobody else holds its settings "
                         "lock. An adapter that can't be changed from here, or can't do a "
                         "mode asked for (its status' adapter.caps: fd-non-iso, "

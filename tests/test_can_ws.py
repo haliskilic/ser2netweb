@@ -15,7 +15,8 @@ one simulated bus, so what one sends the other receives).
     another user's transmit lock (locked);
   * CONTROL: periodic_add (count, reply job) / periodic_update (other data, the same
     job; an unknown job not_found, a bad frame bad-request) / periodic_remove, lock /
-    unlock (the lock events carry the whole list), settings (ok; refused for a viewer),
+    unlock (the lock events carry the whole list), settings (ok, merged as PUT
+    .../settings merges them: a TDC mode alone, CAN FD off; refused for a viewer),
     flush, busrestart, status, a bad op or bad filters;
   * ring replay: subscribe with after_seq sends its reply, then the ring's frames after it,
     then the live ones: every sequence number once, in order, none missing; an after_seq
@@ -296,6 +297,17 @@ def _all(srv: Server) -> None:
     assert other.of("settings")[-1]["settings"]["wanted"]["restart_ms"] == 300
     r = op.control("settings", settings={"bitrate": 1})
     assert r["ok"] is False and r["error"] == "bad-request", r
+    # as PUT .../settings: a TDC mode alone takes the values it can't have back to 0, and
+    # CAN FD off takes TDC with it (what an older client sends: the changes on its keys)
+    r = op.control("settings", settings={"fd": True, "data_bitrate": 2000000,
+                                         "tdc_mode": "manual", "tdcv": 10, "tdco": 15})
+    assert r["ok"], r
+    r = op.control("settings", settings={"tdc_mode": "auto"})
+    w = r["settings"]["wanted"]
+    assert r["ok"] and (w["tdc_mode"], w["tdcv"], w["tdco"]) == ("auto", 0, 15), r
+    r = op.control("settings", settings={"fd": False, "restart_ms": 300})
+    w = r["settings"]["wanted"]
+    assert r["ok"] and (w["fd"], w["tdc_mode"], w["tdco"]) == (False, "", 0), r
     assert op.control("flush")["ok"]
     r = op.control("busrestart")
     assert r["ok"] is False and r["error"] == "not-bus-off", r

@@ -496,12 +496,14 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                                                  peer=conn.c.ip, force=d.get("force") is True)
                 await reply(conn, d, True, released=released)
             elif op == "settings":
-                from .can import _read_settings
+                from .can import _read_settings, unused_settings_off
                 wanted = d.get("settings")
                 if not isinstance(wanted, dict):
                     raise ValueError("settings: an object of bus settings")
                 base = conn.hub.snapshot()["settings"]["wanted"] or {}
-                settings = _read_settings({**base, **wanted})
+                merged = {**base, **wanted}
+                unused_settings_off(wanted, merged)   # (as PUT .../settings)
+                settings = _read_settings(merged)
                 result = await asyncio.to_thread(conn.hub.settings_set, conn.session, settings)
                 parts = {k: result.get(k) for k in ("wanted", "actual", "differs")}
                 if result.get("ok"):

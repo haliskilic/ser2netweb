@@ -17,8 +17,9 @@ the session cookie and the CSRF header), against a real server with simulated bu
     peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
     settings live (wanted/actual, refused for an operator where the bus doesn't allow
-    it, a bad value 400; the driver-test modes and TDC, FD off taking TDC with it, also in
-    a PATCH), a classic frame with a DLC of 9..15 ("dlc": raw-dlc-off until the bus runs
+    it, a bad value 400; the driver-test modes and TDC, FD off taking TDC with it, also
+    as the text "false", a TDC mode alone taking the values it can't have, also in a
+    PATCH; auto TDC without tdco), a classic frame with a DLC of 9..15 ("dlc": raw-dlc-off until the bus runs
     cc-len8-dlc, then received with it), flush, busrestart, lock / unlock (another user's frames are
     refused while it is held; an admin breaks it); identify (operators; a simulated
     adapter has no LED: 409 not-supported; a bad time 400); the live pcapng stream (any token or
@@ -499,6 +500,17 @@ def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) 
     assert st == 200 and s["ok"] and not s["differs"], out
     assert (s["actual"]["tdc_mode"], s["actual"]["tdcv"], s["actual"]["tdco"],
             s["actual"]["fd_non_iso"]) == ("manual", 12, 30, True), s["actual"]
+    # a change of the TDC mode alone (as the Settings tab sends it, without the fields it
+    # hides): the values that mode can't have go back to 0, the others stay
+    st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "auto"})
+    s = out["settings"]
+    assert st == 200 and s["ok"] and not s["differs"], out
+    assert (s["wanted"]["tdc_mode"], s["wanted"]["tdcv"], s["wanted"]["tdco"]) == (
+        "auto", 0, 30), s["wanted"]
+    st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "off"})
+    s = out["settings"]
+    assert st == 200 and s["ok"], out
+    assert (s["wanted"]["tdc_mode"], s["wanted"]["tdco"]) == ("off", 0), s["wanted"]
     # auto without tdco: the driver computes it (the simulated bus takes it as it is)
     st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "auto", "tdcv": 0, "tdco": 0})
     s = out["settings"]
@@ -507,7 +519,7 @@ def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) 
         "auto", 0, "auto"), s
     st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "auto", "tdcf": 4})
     assert st == 400 and "needs tdco" in out["detail"], out
-    st, out = admin.put(f"/buses/{LAB}/settings", {"fd": False})
+    st, out = admin.put(f"/buses/{LAB}/settings", {"fd": "false"})
     s = out["settings"]
     assert st == 200 and s["ok"], out
     assert (s["wanted"]["tdc_mode"], s["wanted"]["tdco"], s["wanted"]["fd_non_iso"]) == (
@@ -523,6 +535,28 @@ def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) 
     st, out = admin.post("/buses", tdc)
     assert st == 201 and out["bus"]["tdc_mode"] == "auto" and out["bus"]["tdco"] == 24, out
     bid = out["id"]
+    # the bus form's TDC mode alone (it hides tdcv for auto, all three for the driver's
+    # choice and off): the values the mode can't have back to 0
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"tdc_mode": "manual", "tdcv": 9,
+                                                    "tdco": 20, "tdcf": 30}})
+    assert st == 200 and out["bus"]["tdcv"] == 9, out
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"tdc_mode": "auto"}})
+    assert st == 200, out
+    assert (out["bus"]["tdcv"], out["bus"]["tdco"], out["bus"]["tdcf"]) == (0, 20, 30), out
+    for mode in ("", "off"):
+        st, out = admin.patch(f"/buses/{bid}", {"bus": {"tdc_mode": mode}})
+        assert st == 200 and (out["bus"]["tdc_mode"], out["bus"]["tdco"],
+                              out["bus"]["tdcf"]) == (mode, 0, 0), (mode, out)
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"tdc_mode": "auto", "tdco": 24}})
+    assert st == 200, out
+    # FD off, also as the text "false" the config reader takes, takes TDC with it
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"fd": "false"}})
+    assert st == 200, out
+    assert (out["bus"]["fd"], out["bus"]["fd_non_iso"], out["bus"]["tdc_mode"],
+            out["bus"]["tdco"]) == (False, False, "", 0), out["bus"]
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"fd": True, "fd_non_iso": True,
+                                                    "tdc_mode": "auto", "tdco": 24}})
+    assert st == 200, out
     st, out = admin.patch(f"/buses/{bid}", {"bus": {"fd": False}})
     assert st == 200, out
     assert (out["bus"]["fd_non_iso"], out["bus"]["tdc_mode"], out["bus"]["tdco"],

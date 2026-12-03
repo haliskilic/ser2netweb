@@ -39,7 +39,7 @@ from ...can.config import (PERIODIC_MAX, CanBusConfig, PeriodicJob, allow_ids_ra
                            bus_settings, hex_bytes, id_allowed, job_problem)
 from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX,
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
-from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _new_id,
+from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
 from ...i18n import _
 from .. import proxy
@@ -461,7 +461,7 @@ class CanCalls:
                     changes = body.get("bus")
                     body = merge_patch(existing.to_dict(), body)
                     if isinstance(changes, dict) and isinstance(body.get("bus"), dict):
-                        _fd_off(changes, body["bus"])
+                        unused_settings_off(changes, body["bus"])
                 body["id"] = bid
                 try:
                     bus = self._read_bus(body)
@@ -871,7 +871,7 @@ class CanCalls:
             bus_settings(bus.bus))
         merged = {k: v for k, v in wanted.items() if k in names}
         merged.update(body)
-        _fd_off(body, merged)
+        unused_settings_off(body, merged)
         try:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
@@ -993,14 +993,25 @@ def _read_job(d: dict[str, Any]) -> PeriodicJob:
     return job
 
 
-def _fd_off(changes: dict[str, Any], merged: dict[str, Any]) -> None:
-    """A change that switches CAN FD off (`changes`: what it names) takes what only CAN FD
-    has (fd_non_iso, the TDC settings) in `merged` back to not asked for, unless it names
-    them itself: they would contradict it."""
-    if changes.get("fd") is False:
+def unused_settings_off(changes: dict[str, Any], merged: dict[str, Any]) -> None:
+    """Bus settings a change (`changes`: what it names) leaves without use go back to not
+    asked for in `merged` (the change on top of what was there), unless it names them
+    itself: they would contradict it. CAN FD switched off (fd as the config reader takes
+    it: false, "false", 0 ...) takes what only CAN FD has (fd_non_iso, the TDC settings);
+    a TDC mode the values it can't have (tdcv, tdco and tdcf without TDC, tdcv in auto mode,
+    where the controller measures it). The pages leave out the fields they hide, so a TDC
+    mode changed there comes without them; the client's merged_settings does the same."""
+    if "fd" in changes and _coerce(changes["fd"], bool) == (True, False):
         for key, value in FD_ONLY.items():
             if key not in changes:
                 merged[key] = value
+    if "tdc_mode" in changes:
+        _ok, mode = _coerce(changes["tdc_mode"], str)
+        unused = (("tdcv", "tdco", "tdcf") if mode in ("", "off") else
+                  ("tdcv",) if mode == "auto" else ())
+        for key in unused:
+            if key not in changes:
+                merged[key] = 0
 
 
 def _read_settings(d: dict[str, Any]) -> Any:
