@@ -18,7 +18,13 @@ silently:
   * a classic frame keeps its DLC 9..15 only on a handle opened with
     canOPEN_ACCEPT_LARGE_DLC; time stamps are per handle (0 when it went on bus), in its
     timer scale, as wide as `ulong_bits`; a full receive queue drops frames and flags the
-    next one with canMSGERR_SW_OVERRUN.
+    next one with canMSGERR_SW_OVERRUN;
+  * with reuse_handles, a new handle gets the lowest number free, as CANlib's handle table
+    gives them: a number closed twice may close somebody else's handle.
+
+For failures: refuse_bitrates (canSetBusParams answers canERR_PARAM for them, as a device
+does for a timing it can't run) and failing (a function name -> the error code it returns,
+doing nothing).
 
 `fake.dll` is the library object (fake.dll["canReadWait"](...)); install(module) puts
 python-can's wrapped functions (with python-can's error checks) into its kvaser module, so
@@ -130,7 +136,7 @@ class Handle:
 
 class FakeCanlib:
     def __init__(self, *, init_access_mode="handle", ulong_bits=8 * ctypes.sizeof(ctypes.c_ulong),
-                 rx_capacity=4000, clock_start_us=0):
+                 rx_capacity=4000, clock_start_us=0, reuse_handles=False):
         self.channels: list[Channel] = []
         self.pending: list[Channel] = []   # plugged in after the start (plug_later)
         self.handles: dict[int, Handle] = {}
@@ -141,6 +147,9 @@ class FakeCanlib:
         self.clock_start_us = clock_start_us   # added to every handle's time
         self.handle_level_status = False       # canReadStatus tells an off-bus handle bus-off
         self.no_large_dlc = False              # canOPEN_ACCEPT_LARGE_DLC is refused
+        self.reuse_handles = reuse_handles     # the lowest free number for a new handle
+        self.refuse_bitrates: set[int] = set()  # canSetBusParams: canERR_PARAM for these
+        self.failing: dict[str, int] = {}      # function name -> the error code it returns
         self.wire = []                         # (ident, data, dlc, flags) acknowledged frames
         self.calls = []                        # (function, handle id or None, thread id)
         self.lock = threading.RLock()
@@ -247,8 +256,11 @@ class FakeCanlib:
                 ch.init_thread not in (None, thread) if self.init_access_mode == "thread"
                 else ch.init_handle is not None):
             return kv.canERR_NO_ACCESS
-        h = Handle(self.next_handle, index, flags, thread, external)
-        self.next_handle += 1
+        if self.reuse_handles:
+            hid = min(set(range(len(self.handles) + 1)) - set(self.handles))
+        else:
+            hid, self.next_handle = self.next_handle, self.next_handle + 1
+        h = Handle(hid, index, flags, thread, external)
         self.handles[h.id] = h
         ch.handles.append(h)
         ch.fd = fd
@@ -353,6 +365,8 @@ class FakeCanlib:
                             "canInitializeLibrary") and args:
                 handle = value(args[0])
             self.calls.append((name, handle, threading.get_ident()))
+            if name in self.failing:
+                return self.failing[name]
         return fn(*args)
 
     def _h(self, arg):
@@ -459,6 +473,8 @@ class FakeCanlib:
     def f_canSetBusParams(self, hnd, freq, tseg1, tseg2, sjw, nosamp, sync):
         def apply(ch):
             f = value(freq)
+            if (CLASSIC_PRESETS.get(f) or FD_PRESETS.get(f) or (f,))[0] in self.refuse_bitrates:
+                return kv.canERR_PARAM
             if f < 0:
                 if f not in CLASSIC_PRESETS and f not in FD_PRESETS:
                     return kv.canERR_PARAM

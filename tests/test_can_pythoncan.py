@@ -14,8 +14,9 @@ Without python-can: the backend says how to install it (always checked). With it
     holding init access (bit rate and silent mode ignored without an error) is reported,
     and a channel that does not take listen-only while nobody else uses it is closed
     again; silent mode set on the handle that has init access; bus-off restarted after
-    restart_ms; the 32-bit time stamp wrap; flush, a full queue, serial number matching,
-    the adapter list;
+    restart_ms, or held until a restart by hand with restart_ms 0; python-can's handles
+    closed after a failed open or close (none keeps init access); the 32-bit time stamp
+    wrap; flush, a full queue, serial number matching, the adapter list;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -301,6 +302,13 @@ def test_python_can_internals():
     assert "self._write_handle" in send and "canWrite" in send, send
     flush = ast.get_source_segment(inspect.getsource(kvmod), methods["flush_tx_buffer"]) or ""
     assert "self._write_handle" in flush and "canIOCTL_FLUSH_TX_BUFFER" in flush, flush
+    # the backend closes the handles itself (release_kvaser): shutdown() does no more than
+    # that, and BusABC.shutdown() marks a bus so that its __del__ closes nothing
+    named = {c.func.id for c in ast.walk(methods["shutdown"])
+             if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+    assert named == {"super", "canWriteSync", "canBusOff", "canClose"}, named
+    assert "_is_shutdown" in inspect.getsource(can.BusABC.__del__)
+    assert "self._is_shutdown = True" in inspect.getsource(can.BusABC.shutdown)
     assert kvmod.DRIVER_MODE_SILENT is False and kvmod.DRIVER_MODE_NORMAL is True
     assert callable(getattr(can, "detect_available_configs", None))
     print(f"python-can {can.__version__}: the kvaser interface's internals the backend uses  OK")
@@ -646,6 +654,74 @@ def test_kvaser_bus_off_held():
         finally:
             b.close()
     print("Kvaser bus-off with restart_ms 0: kept off the bus until restarted by hand  OK")
+
+
+def test_kvaser_failed_open_closes_handles():
+    """python-can's KvaserBus.__init__ closes nothing when it fails part way, and its
+    shutdown() stops at the first error. The backend closes those handles: one left open
+    keeps the channel's init access, and every later open's settings would be ignored."""
+    import gc
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.refuse_bitrates = {800_000}       # the device can't run that timing
+        b = kvaser_backend()
+        b.open()
+        try:
+            try:
+                b.apply(BusSettings(bitrate=800_000, listen_only=False))
+            except NotSupported as e:
+                assert "canSetBusParams" in str(e), e
+            else:
+                raise AssertionError("a bit rate the device refused was taken")
+            mine = fake.handles_of(0, external=False)
+            on_bus = [h for h in mine if not h.flags & kv.canOPEN_NO_INIT_ACCESS]
+            assert len(on_bus) == 2 and all(h.on_bus for h in on_bus), mine
+            assert fake._has_init(on_bus[0]), "the old settings again, with init access"
+            b.apply(BusSettings(bitrate=250_000, listen_only=False))   # not NotPermitted
+            info = b.link_info()
+            assert leaf.params[0] == 250_000 and info.detail["init_access"] is True, info.detail
+            assert not info.detail["warnings"], info.detail["warnings"]
+        finally:
+            b.close()
+        assert not fake.handles_of(0), fake.handles_of(0)
+    # canBusOn fails after python-can's base class ran (its __del__ would close the
+    # handles by number later); CANlib hands closed numbers out again
+    with kvaser_fake(reuse_handles=True) as (fake, kvmod):
+        leaf = fake.add_leaf()
+        b = kvaser_backend()
+        b.open()
+        try:
+            fake.failing["canBusOn"] = kv.canERR_HARDWARE
+            try:
+                b.apply(BusSettings(bitrate=250_000, listen_only=False))
+            except BackendError as e:
+                kept = e      # (its traceback keeps python-can's half-made bus alive)
+            else:
+                raise AssertionError("canBusOn failing did not fail")
+            assert not fake.handles_of(0), fake.handles_of(0)
+            del fake.failing["canBusOn"]
+            b.open()
+            mine = fake.handles_of(0, external=False)
+            assert len(mine) == 3 and all(h.id < 3 for h in mine), mine   # numbers reused
+            del kept
+            gc.collect()      # python-can's half-made buses go: they close nothing now
+            assert fake.handles_of(0, external=False) == mine, fake.handles_of(0)
+            assert fake._has_init(mine[0]) and leaf.params[0] == 500_000   # (the change failed)
+            b.send(0x42, 0, 1, b"\x42")
+            assert recv_all(b, 1)[0].own
+        finally:
+            b.close()
+        assert not fake.handles_of(0), fake.handles_of(0)
+    # closing: canBusOff fails (python-can's shutdown() would stop there, both handles open)
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        b = kvaser_backend()
+        b.open()
+        fake.failing["canBusOff"] = kv.canERR_HARDWARE
+        b.close()
+        assert not fake.handles_of(0), fake.handles_of(0)
+    print("Kvaser handles: closed after a failed open (refused timing, canBusOn) and a failed "
+          "close; python-can's half-made bus closes no reused number  OK")
 
 
 def test_kvaser_status_handle_fallback():
@@ -1098,6 +1174,7 @@ def main():
         test_kvaser_frames()
         test_kvaser_status()
         test_kvaser_bus_off_held()
+        test_kvaser_failed_open_closes_handles()
         test_kvaser_status_handle_fallback()
         test_kvaser_init_access()
         test_kvaser_tx_paths()
