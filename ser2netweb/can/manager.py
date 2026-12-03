@@ -805,6 +805,8 @@ class CanManager:
         except Exception as e:
             self.log(f"CAN: the health report failed: {e!r}")
             health = None
+        health = _health_for(health, next((b for b in self.state.config.can_buses
+                                            if b.id == bus_id), None))
         hub = self._hubs.get(bus_id)
         extras = self._extras.get(bus_id)
         if hub is None or not hasattr(hub, "recent"):
@@ -906,3 +908,23 @@ class CanManager:
         gone = [bid for bid in sorted(ids - valid) if self._delete(bid)]
         if gone:
             self.log(f"removed the files of {len(gone)} CAN bus(es) that no longer exist")
+
+
+# the health report's findings that concern a bus of the backend: the computer's SocketCAN
+# side means nothing to a simulated bus, python-can's nothing to a SocketCAN one
+_PYTHON_CAN_FINDINGS = {"python-can-missing"}
+
+
+def _health_for(health: Optional[dict], bus: Any) -> Optional[dict]:
+    if health is None or bus is None:
+        return health
+    from .backend import default_backend
+    kind = bus.adapter.backend if bus.adapter.backend != "auto" else default_backend()
+    findings = list(health.get("findings") or [])
+    if kind == "sim":
+        findings = []
+    elif kind == "pythoncan":
+        findings = [f for f in findings if f.get("code") in _PYTHON_CAN_FINDINGS]
+    else:
+        findings = [f for f in findings if f.get("code") not in _PYTHON_CAN_FINDINGS]
+    return {**health, "findings": findings}

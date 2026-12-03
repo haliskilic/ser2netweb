@@ -573,6 +573,28 @@ def test_adapters():
           "simulated bus  OK")
 
 
+def test_health_for_the_bus():
+    """A bus's diagnosis carries the health findings of its own backend only: none for a
+    simulated bus, python-can's for a python-can bus, the SocketCAN ones for SocketCAN."""
+    from ser2netweb.can.config import CanBusConfig
+    from ser2netweb.can.manager import _health_for
+    health = {"platform": "linux", "findings": [
+        {"code": "no-helper"}, {"code": "python-can-missing"}, {"code": "module-missing"}]}
+
+    def codes(backend):
+        bus = CanBusConfig(name="b")
+        bus.adapter.backend = backend
+        return [f["code"] for f in _health_for(health, bus)["findings"]]
+
+    assert codes("sim") == [], "a simulated bus needs neither the helper nor a driver"
+    assert codes("pythoncan") == ["python-can-missing"]
+    assert codes("socketcan") == ["no-helper", "module-missing"]
+    assert _health_for(None, CanBusConfig(name="b")) is None
+    assert _health_for(health, None) is health
+    print("diagnosis: the health findings of the bus's own backend only (none for a "
+          "simulated bus)  OK")
+
+
 def test_audit_and_watch():
     env = Env({"can_buses": [bus("a", "lab")]})
     watch_s = can_manager.WATCH_S
@@ -613,6 +635,7 @@ def main():
     test_restore_import_export()
     test_pruning()
     test_adapters()
+    test_health_for_the_bus()
     test_audit_and_watch()
     print("\nPASS: CAN buses in the application's lifecycle")
 
