@@ -130,8 +130,9 @@ both and says how to add a missing one to your install.
   the same kind, one of these tells them apart.
 - **Bit timing.** The bit rate (5 kbit/s to 1 Mbit/s), **Classic CAN** or **CAN FD** with the
   data bit rate (up to 15 Mbit/s; the Leaf v3 goes to 8), and the restart time after
-  bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW, the time
-  quantum and segments of both phases, one shot (a frame nobody acknowledges is not tried
+  bus-off (100 ms; 0: only by hand). *Advanced bit timing*: sample points, SJW (up to 128),
+  the time quantum (up to 1 ms) and segments (up to 256 quanta each) of both phases, whose
+  bit rate is checked as the bit rate is, one shot (a frame nobody acknowledges is not tried
   again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).

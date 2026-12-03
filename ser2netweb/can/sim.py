@@ -494,6 +494,15 @@ class SimBus:
         out.put(node, node.error(CAN_ERR_CRTL, ctrl=status))
 
 
+def _check_rates(settings: BusSettings) -> None:
+    """NotSupported for settings that give no bit rate (a time quantum far too long): the
+    bus thread would divide by it."""
+    s = resolved(settings)
+    if s.bitrate <= 0 or (s.fd and s.data_bitrate <= 0):
+        raise NotSupported("These settings give a bit rate of 0 (is the time quantum too "
+                           "long?).")
+
+
 def _error_raw(classes: int) -> tuple[int, int, int, bytes]:
     can_id, data = error_frame(classes)
     return can_id, 0, len(data), data
@@ -522,6 +531,7 @@ class SimBackend:
 
     # ------------------------------------------------------------------ CanBackend
     def open(self) -> None:
+        _check_rates(self.settings)
         bus = SimBus.get(self.channel)
         if not bus.present:
             raise AdapterMissing(f"The simulated adapter on bus {self.channel!r} is unplugged.")
@@ -587,6 +597,7 @@ class SimBackend:
             raise NotSupported("A bit rate is needed.")
         if settings.fd and settings.data_bitrate < settings.bitrate and not settings.data_tq:
             raise NotSupported("The CAN FD data bit rate must not be below the bit rate.")
+        _check_rates(settings)
         self.settings = dataclasses.replace(settings)
         bus, node = self._bus, self._node
         if bus is None or node is None:

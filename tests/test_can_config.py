@@ -165,6 +165,22 @@ def test_edit_refusals():
         ({"bus": {"sjw": -1}}, "can't be negative"),
         ({"bus": {"tq": 50, "phase_seg1": 5}}, "both phase segments"),
         ({"bus": {"data_tq": 25, "data_phase_seg2": 3}}, "both phase segments"),
+        # values no controller takes, and that don't even fit Linux's netlink request
+        ({"bus": {"sjw": 2**32}}, "bit timing value is too large"),
+        ({"bus": {"data_sjw": 129}}, "bit timing value is too large"),
+        ({"bus": {"tq": 125, "prop_seg": 1, "phase_seg1": 257, "phase_seg2": 2}},
+         "bit timing value is too large"),
+        ({"bus": {"data_tq": 2_000_000, "data_phase_seg1": 1, "data_phase_seg2": 1}},
+         "bit timing value is too large"),
+        # a time quantum gives the bit rate: it is checked as a bit rate is
+        ({"bus": {"tq": 1_000_000, "prop_seg": 1, "phase_seg1": 1, "phase_seg2": 1}},
+         "give 250 bit/s; the bit rate must be between"),
+        ({"bus": {"tq": 10, "prop_seg": 1, "phase_seg1": 6, "phase_seg2": 1}},
+         "give 11111111 bit/s"),
+        ({"bus": {"fd": True, "data_tq": 10, "data_prop_seg": 1, "data_phase_seg1": 1,
+                  "data_phase_seg2": 1}}, "CAN FD time quantum and segments give 25000000"),
+        ({"bus": {"fd": True, "data_tq": 1000, "data_prop_seg": 1, "data_phase_seg1": 6,
+                  "data_phase_seg2": 1}}, "give 111111 bit/s; the data bit rate"),
         ({"bus": {"restart_ms": -5}}, "restart time after bus-off"),
         ({"bus": {"restart_ms": 70_000}}, "restart time after bus-off"),
         ({"tx": {"allow_ids": "100-zz"}}, "Not an identifier or a range"),
@@ -209,6 +225,9 @@ def test_edit_refusals():
                  {"services": service("cannelloni", 20000, udp=False, tcp=True)},
                  {"bus": {"bitrate": 0, "tq": 125, "prop_seg": 1, "phase_seg1": 6,
                           "phase_seg2": 1}},
+                 {"bus": {"fd": True, "tq": 25, "prop_seg": 1, "phase_seg1": 60,
+                          "phase_seg2": 18, "sjw": 18, "data_tq": 25, "data_prop_seg": 1,
+                          "data_phase_seg1": 12, "data_phase_seg2": 6, "data_sjw": 6}},
                  {"adapter": {"backend": "socketcan", "channel": "can0"}},
                  {"adapter": {"backend": "pythoncan"}}):
         CanBusConfig.from_dict(bus(**over)).validate_input()

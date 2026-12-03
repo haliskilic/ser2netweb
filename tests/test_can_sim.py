@@ -9,7 +9,8 @@ at 128; restart after restart_ms or by hand, pending frames dropped; one-shot (a
 frame, then the echo, no retry); the FIFO device queue (TxQueueFull, flush_tx); error frames
 in the linux/can/error.h layout with the counters; inject_error; frames take real time at
 the bit rate; the SimBackend side of the CanBackend protocol (time stamps, link info,
-apply, unplugging, receive overflow counted).
+apply, unplugging, receive overflow counted); settings that give a bit rate of 0 (a time
+quantum far too long) are refused, and the bus goes on.
 
 Pure Python, no sockets; the bit rates are low and the timeouts generous.
 Run: python3 tests/test_can_sim.py
@@ -20,7 +21,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from ser2netweb.can.backend import AdapterMissing, BackendError, BusSettings, TxQueueFull
+from ser2netweb.can.backend import (AdapterMissing, BackendError, BusSettings, NotSupported,
+                                    TxQueueFull)
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF, CAN_ERR_CNT,
                                    CAN_ERR_CRTL, CAN_ERR_CRTL_TX_PASSIVE,
@@ -385,6 +387,35 @@ def test_backend_protocol():
           "apply(), receive overflow counted, unplug -> AdapterMissing  OK")
 
 
+def test_no_bit_rate_refused():
+    """A time quantum so long that the bit rate rounds to 0 is refused (by apply() and
+    open()): the bus thread would divide by it and end, and with it the bus."""
+    name = "sim-zero-rate"
+    tx = _backend(name, berr_reporting=False)
+    peer = SimNode(name, "peer", RATE)
+    for bad in (BusSettings(tq=1_000_000_000, prop_seg=1, phase_seg1=1, phase_seg2=1,
+                            listen_only=False),
+                BusSettings(bitrate=RATE, fd=True, data_tq=1_000_000_000, data_prop_seg=1,
+                            data_phase_seg1=1, data_phase_seg2=1, listen_only=False)):
+        try:
+            tx.apply(bad)
+            raise AssertionError(f"a bit rate of 0 was taken: {bad}")
+        except NotSupported as e:
+            assert "bit rate of 0" in str(e), e
+    assert tx.link_info().settings.bitrate == RATE
+    tx.send(0x7, 0, 1, b"\x07")
+    assert peer.wait(lambda p: [f.can_id for f in p.frames()] == [0x7], 3), "the bus goes on"
+    try:
+        _backend(name, tq=1_000_000_000, prop_seg=1, phase_seg1=1, phase_seg2=1)
+        raise AssertionError("an adapter with a bit rate of 0 opened")
+    except NotSupported:
+        pass
+    tx.close()
+    peer.close()
+    SimBus.discard(name)
+    print("settings that give a bit rate of 0 are refused (apply, open); the bus goes on  OK")
+
+
 def main():
     test_arbitration_order()
     test_lone_node_retries_forever_error_passive()
@@ -397,6 +428,7 @@ def main():
     test_frames_take_real_time()
     test_manual_restart()
     test_backend_protocol()
+    test_no_bit_rate_refused()
     print("\nPASS: the simulated CAN bus")
 
 
