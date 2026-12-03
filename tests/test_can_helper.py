@@ -9,9 +9,11 @@ ip / ethtool (nothing on this machine's network changes):
     with an unknown key is left out; interface names that are options or paths are refused;
   * can.configure: the arguments for every combination of bit timing (bit rate, sample
     point, jump width, segments; the same for the data phase), CAN FD and the control modes
-    (a mode is switched off only when the interface says it is on), restart-ms; the order
-    down, set, up (up also after a refused set); vcan and non-CAN interfaces refused; the
-    settings checked field by field;
+    (a mode is switched off only when the interface says it is on), restart-ms; the
+    driver-test modes (named to switch one on, or off where it is on) and TDC (tdc-mode
+    with tdcv / tdco / tdcf as numbers; what the adapter lacks refused); the order down,
+    set, up (up also after a refused set); vcan and non-CAN interfaces refused; the
+    settings checked field by field (the TDC mode one of four, its values 0 to 127);
   * can.restart (nothing to do unless bus-off; `type can restart`, else down + up),
     can.flush (down + up), can.identify (ethtool --identify left running; one at a time;
     its failure reported);
@@ -328,6 +330,53 @@ def test_configure_arguments():
           "when on), restart-ms; an unsupported mode refused  OK")
 
 
+def test_test_modes_and_tdc_arguments():
+    """The driver-test modes: named to switch one on, or off where the interface says it
+    is on (off means not asked for); TDC: tdc-mode with its values as whole numbers, off
+    only where the adapter has TDC; what the adapter lacks refused before anything."""
+    fd = dict(fd=True, data_bitrate=2000000)
+    every = {"fd", "listen-only", "one-shot", "berr-reporting", "loopback", "triple-sampling",
+             "presume-ack", "fd-non-iso", "cc-len8-dlc", "tdc-auto", "tdc-manual"}
+    link = daemon.Link(kind="can", modes=set(), supported=every)
+    s = BusSettings(**fd, fd_non_iso=True, cc_len8_dlc=True, loopback=True, presume_ack=True,
+                    triple_sampling=True, tdc_mode="auto", tdco=30, tdcf=40)
+    a = daemon.can_args(s, link)
+    for mode in ("fd-non-iso", "cc-len8-dlc", "loopback", "presume-ack", "triple-sampling"):
+        assert a[a.index(mode) + 1] == "on", (mode, a)
+    assert a[-8:] == ["tdc-mode", "auto", "tdco", "30", "tdcf", "40", "restart-ms", "100"], a
+    s = BusSettings(**fd, tdc_mode="manual", tdcv=12, tdco=30)
+    assert daemon.can_args(s, link)[-8:] == ["tdc-mode", "manual", "tdcv", "12", "tdco", "30",
+                                             "restart-ms", "100"]
+    # not asked for: not named, unless on now (then off); an ip that says nothing: not named
+    a = daemon.can_args(BusSettings(**fd), link)
+    assert not set(a) & {"loopback", "cc-len8-dlc", "tdc-mode"}, a
+    a = daemon.can_args(BusSettings(**fd), daemon.Link(kind="can", modes={"loopback", "fd"},
+                                                       supported=every))
+    assert a[a.index("loopback") + 1] == "off" and "cc-len8-dlc" not in a, a
+    a = daemon.can_args(BusSettings(**fd, loopback=True), daemon.Link(kind="can"))
+    assert a[a.index("loopback") + 1] == "on" and "presume-ack" not in a, a
+    # tdc off: said where the adapter has TDC (or does not tell), not where it has none
+    off = BusSettings(**fd, tdc_mode="off")
+    assert daemon.can_args(off, link)[-4:-2] == ["tdc-mode", "off"]
+    assert daemon.can_args(off, daemon.Link(kind="can"))[-4:-2] == ["tdc-mode", "off"]
+    assert "tdc-mode" not in daemon.can_args(off, daemon.Link(
+        kind="can", modes=set(), supported={"fd", "listen-only", "berr-reporting"}))
+    # classic CAN: nothing of CAN FD
+    a = daemon.can_args(BusSettings(fd_non_iso=True, tdc_mode="auto", tdco=3), link)
+    assert "fd-non-iso" not in a and "tdc-mode" not in a, a
+    # what the adapter lacks
+    plain = daemon.Link(kind="can", modes=set(), supported={"fd", "listen-only",
+                                                            "berr-reporting", "cc-len8-dlc"})
+    raises(daemon.Refusal, daemon.can_args, BusSettings(loopback=True), plain,
+           contains="can't do loopback mode")
+    raises(daemon.Refusal, daemon.can_args, BusSettings(**fd, tdc_mode="auto", tdco=3), plain,
+           contains="tdc-auto")
+    assert "cc-len8-dlc" in daemon.can_args(BusSettings(cc_len8_dlc=True), plain)
+    print("ip link arguments: the test modes on (off only where on now), TDC auto / manual "
+          "/ off with its numbers, nothing of CAN FD on a classic bus, what the adapter "
+          "lacks refused  OK")
+
+
 def test_settings_checked():
     good = hc.settings_dict(BusSettings())
     assert set(good) == {f for f in daemon._SETTINGS}
@@ -347,11 +396,28 @@ def test_settings_checked():
            ({**good, "tq": 100}, "tq needs phase_seg1"),
            ({**good, "sjw": -1}, "sjw is 0 to 256"),
            ({**good, "restart_ms": 10_000_000}, "restart_ms is 0 to"),
+           ({**good, "loopback": 1}, "loopback must be true or false"),
+           ({**good, "tdc_mode": 0}, "tdc_mode must be text"),
+           ({**good, "fd": True, "tdc_mode": "on"}, "tdc_mode is"),
+           ({**good, "fd": True, "tdc_mode": "auto; reboot"}, "tdc_mode is"),
+           ({**good, "fd": True, "tdc_mode": "auto", "tdco": 128}, "tdco is 0 to 127"),
+           ({**good, "fd": True, "tdc_mode": "auto", "tdco": "5"}, "tdco must be a whole"),
+           ({**good, "fd": True, "tdc_mode": "manual", "tdcv": -1, "tdco": 5},
+            "tdcv is 0 to 127"),
+           ({**good, "fd_non_iso": True}, "need fd"),
+           ({**good, "tdc_mode": "off"}, "need fd"),
+           ({**good, "fd": True, "tdcf": 4}, "need tdc_mode auto or manual"),
+           ({**good, "fd": True, "tdc_mode": "manual", "tdco": 5}, "manual needs tdcv"),
+           ({**good, "fd": True, "tdc_mode": "auto", "tdcv": 5, "tdco": 5}, "no tdcv"),
            ([], "settings must be a JSON object")]
     for raw, why in bad:
         raises(daemon.Refusal, daemon.parse_settings, raw, contains=why)
     assert daemon.parse_settings({**good, "sample_point": 0}).sample_point == 0.0
     assert daemon.parse_settings({**good, "fd": False, "data_bitrate": 0}).data_bitrate == 0
+    s = daemon.parse_settings({**good, "fd": True, "fd_non_iso": True, "tdc_mode": "manual",
+                               "tdcv": 12, "tdco": 30, "tdcf": 40, "loopback": True})
+    assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf, s.fd_non_iso, s.loopback) == (
+        "manual", 12, 30, 40, True, True), s
     print(f"settings: exactly BusSettings' fields, typed, in range ({len(bad)} refusals)  OK")
 
 
@@ -371,6 +437,14 @@ def test_configure_runs():
             ["link", "set", "dev", "can0", "up"]], calls
         assert any(ln.startswith("can.configure can0: bitrate 500000") and ln.endswith(
             f": ok (pid {os.getpid()}, uid {UID})") for ln in r.logs), r.logs
+        # the driver-test modes and TDC through the client, the numbers as numbers
+        r.client.configure("can0", CanBusSection(
+            bitrate=500000, fd=True, data_bitrate=5000000, listen_only=False,
+            cc_len8_dlc=True, presume_ack=True, tdc_mode="manual", tdcv=12, tdco=30))
+        assert r.runner.take()[2][4:] == [
+            "type", "can", "bitrate", "500000", "dbitrate", "5000000", "fd", "on",
+            "listen-only", "off", "berr-reporting", "on", "cc-len8-dlc", "on", "presume-ack",
+            "on", "tdc-mode", "manual", "tdcv", "12", "tdco", "30", "restart-ms", "100"]
         # the adapter refuses: the error says why, and the link comes up again
         r.runner.fail[("link", "set", "dev", "can0", "type")] = (
             2, "", "RTNETLINK answers: Invalid argument\n")
@@ -708,6 +782,7 @@ if __name__ == "__main__":
         test_peer_check()
         test_allow_list()
         test_configure_arguments()
+        test_test_modes_and_tdc_arguments()
         test_settings_checked()
         test_configure_runs()
         test_restart_flush_identify()

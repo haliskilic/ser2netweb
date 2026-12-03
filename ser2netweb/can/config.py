@@ -19,7 +19,7 @@ from ..config import (_ONLY_TRUE, _PROTECTIVE, ConfigError, FieldNote, _mapping_
                       _new_id, _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
                       client_networks, udp_target, unstorable_text, valid_mapping_id)
 from ..i18n import _
-from .backend import BusSettings, default_backend
+from .backend import TDC_MAX, TDC_MODES, BusSettings, default_backend
 from .frame import CAN_EFF_FLAG, FD_LENGTHS, parse_id
 
 BACKENDS = ("auto", "socketcan", "pythoncan", "sim")
@@ -472,6 +472,7 @@ class CanBusConfig:
                                     "adapter's choice)."))
         if b.restart_ms < 0 or b.restart_ms > 60_000:
             raise ConfigError(_("The restart time after bus-off must be 0 to 60000 ms."))
+        modes_problem(b)
         t = self.tx
         allow_ids_ranges(t.allow_ids)  # raises ConfigError
         if not 1 <= t.window <= 8:
@@ -549,6 +550,9 @@ class CanBusConfig:
         if not self.bus.listen_only and not self.tx.enabled:
             out.append(_("The adapter takes part in the bus: it acknowledges every frame, "
                          "so a node that has no other partner sees its frames acknowledged."))
+        if self.bus.loopback:
+            out.append(_("Loopback is on: what the adapter sends comes back to it, and "
+                         "nothing goes onto the bus (a test of the adapter alone)."))
         if self.lend.enabled is True:
             if not sys.platform.startswith("linux"):
                 out.append(_("Lending the adapter over USB/IP needs a Linux computer; on "
@@ -573,6 +577,33 @@ def _loopback(ip: Any) -> bool:
         return ipaddress.ip_address(str(ip)).is_loopback
     except ValueError:
         return False
+
+
+def modes_problem(b: BusSettings) -> None:
+    """Raises ConfigError for test modes and transmitter delay compensation (TDC) that
+    don't go together. Whether the adapter has them is its own to say (it refuses what it
+    can't do, with the reason, when the settings are applied)."""
+    if b.fd_non_iso and not b.fd:
+        raise ConfigError(_("CAN FD non-ISO is a CAN FD setting: switch CAN FD on."))
+    if b.tdc_mode not in TDC_MODES:
+        raise ConfigError(_("The TDC mode is auto, manual, off, or empty for the driver’s "
+                            "choice."))
+    for name in ("tdcv", "tdco", "tdcf"):
+        if not 0 <= getattr(b, name) <= TDC_MAX:
+            raise ConfigError(_("{0} must be 0 to {1}.").format(name, TDC_MAX))
+    if not b.fd and (b.tdc_mode or b.tdcv or b.tdco or b.tdcf):
+        raise ConfigError(_("Transmitter delay compensation (TDC) is a CAN FD setting: "
+                            "switch CAN FD on."))
+    if b.tdc_mode in ("", "off") and (b.tdcv or b.tdco or b.tdcf):
+        raise ConfigError(_("TDC values (tdcv, tdco, tdcf) need the TDC mode auto or "
+                            "manual."))
+    if b.tdc_mode == "manual" and not (b.tdcv and b.tdco):
+        raise ConfigError(_("Manual TDC needs tdcv (the delay) and tdco (the offset)."))
+    if b.tdc_mode == "auto" and b.tdcv:
+        raise ConfigError(_("Automatic TDC measures tdcv itself: leave it 0."))
+    if b.tdc_mode == "auto" and not b.tdco:
+        raise ConfigError(_("Automatic TDC needs tdco, the offset of the secondary sample "
+                            "point (the bit-timing calculator suggests it)."))
 
 
 def lend_problem(lend: CanLend, kind: str) -> None:

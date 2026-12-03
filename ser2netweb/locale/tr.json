@@ -3087,5 +3087,21 @@
   "One frame repeats back to back: nobody acknowledges it": "Bir çerçeve art arda tekrarlanıyor: kimse onaylamıyor",
   "This adapter only listens, so it never acknowledges. The node that sends this frame has no other partner on the bus: it gets no acknowledgement and sends the frame again at once, over and over. Error passive, its error flags disturb no receiver, so every copy is seen here.": "Bu adaptör yalnızca dinliyor, bu yüzden hiç onaylamıyor. Bu çerçeveyi gönderen düğümün hatta başka bir ortağı yok: onay alamıyor ve çerçeveyi hemen, tekrar tekrar gönderiyor. Hata pasif olduğu için hata bayrakları hiçbir alıcıyı bozmuyor, bu yüzden her kopya burada görünüyor.",
   "Take part in the bus for a moment: if the repeats stop, the node only needed somebody to acknowledge.": "Bir an hatta katıl: tekrarlar durursa düğümün tek ihtiyacı onaylayan biriydi.",
-  "Connect the node it talks to, or another node that takes part in the bus.": "Konuştuğu düğümü ya da hatta katılan başka bir düğümü bağla."
+  "Connect the node it talks to, or another node that takes part in the bus.": "Konuştuğu düğümü ya da hatta katılan başka bir düğümü bağla.",
+  "CAN FD non-ISO is a CAN FD setting: switch CAN FD on.": "CAN FD non-ISO bir CAN FD ayarıdır: CAN FD'yi aç.",
+  "The TDC mode is auto, manual, off, or empty for the driver’s choice.": "TDC modu auto, manual, off ya da sürücünün seçimi için boştur.",
+  "{0} must be 0 to {1}.": "{0} 0 ile {1} arasında olmalı.",
+  "Transmitter delay compensation (TDC) is a CAN FD setting: switch CAN FD on.": "Verici gecikme dengelemesi (TDC) bir CAN FD ayarıdır: CAN FD'yi aç.",
+  "TDC values (tdcv, tdco, tdcf) need the TDC mode auto or manual.": "TDC değerleri (tdcv, tdco, tdcf) için TDC modu auto ya da manual olmalı.",
+  "Manual TDC needs tdcv (the delay) and tdco (the offset).": "Elle TDC için tdcv (gecikme) ve tdco (ofset) gerekir.",
+  "Automatic TDC measures tdcv itself: leave it 0.": "Otomatik TDC tdcv'yi kendisi ölçer: 0 bırak.",
+  "Automatic TDC needs tdco, the offset of the secondary sample point (the bit-timing calculator suggests it).": "Otomatik TDC için tdco, yani ikincil örnekleme noktasının ofseti gerekir (bit zamanlama hesaplayıcısı önerir).",
+  "Loopback is on: what the adapter sends comes back to it, and nothing goes onto the bus (a test of the adapter alone).": "Geri döngü (loopback) açık: adaptörün gönderdiği kendisine geri döner ve hatta hiçbir şey çıkmaz (yalnızca adaptörün kendi testi).",
+  "A DLC of 9 to 15 on a bus without cc-len8-dlc.": "cc-len8-dlc olmayan bir hatta 9 ile 15 arası bir DLC.",
+  "refused: a DLC of 9 to 15 needs a bus with cc-len8-dlc": "reddedildi: 9 ile 15 arası bir DLC için hatta cc-len8-dlc açık olmalı",
+  "The adapter runs a test mode": "Adaptör bir test modunda çalışıyor",
+  "The adapter is in loopback mode: what it sends comes back to it and nothing goes onto the bus, and it neither receives nor acknowledges the other nodes' frames.": "Adaptör geri döngü (loopback) modunda: gönderdiği kendisine geri döner ve hatta hiçbir şey çıkmaz; diğer düğümlerin çerçevelerini ne alır ne de onaylar.",
+  "The adapter presumes acknowledgement: a frame of its own that no other node acknowledges counts as sent, with no error.": "Adaptör onayı varsayıyor (presume-ack): başka hiçbir düğümün onaylamadığı kendi çerçevesi hatasız gönderilmiş sayılır.",
+  "Modes on: {0}.": "Açık modlar: {0}.",
+  "Switch it off in the bus's settings when the adapter should take part in the bus as a node.": "Adaptörün hatta bir düğüm olarak yer alması gerekiyorsa hattın ayarlarından kapat."
 }

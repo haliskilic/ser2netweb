@@ -10,7 +10,8 @@
     frames destroyed by a classic node, loss in the adapter / on the computer / for one client,
     expired frames, bus load, identifiers that stop (one node, the whole bus) or come and
     go, settings that differ (CANlib's init access, the missing helper), berr-reporting
-    off, "works only with the analyzer attached", a missing adapter, a down interface;
+    off, a test mode on (loopback, presume-ack), "works only with the analyzer attached",
+    a missing adapter, a down interface;
     no duplicate findings for one cause, worst first, Turkish texts;
   * the same on the simulated bus: a lone transmitter, a node at another bit rate, this
     adapter at another bit rate than an active node (bus-off loop); on a classic bench a
@@ -338,8 +339,18 @@ def test_loss_load_ids_settings():
     s = snap(settings={"actual": {"berr_reporting": False}}, link={"tec": 40},
              totals={"errors": 0})
     assert "berr-reporting-off" in codes(run(s))
+    # a test mode: loopback (off the bus), presume-ack; none: nothing to say
+    f = next(x for x in run(snap(settings={"actual": {"loopback": True, "presume_ack": True}}))
+             if x["code"] == "test-modes")
+    assert f["data"]["modes"] == ["loopback", "presume-ack"] and "loopback mode" in \
+        f["explanation"] and f["severity"] == "info", f
+    f = next(x for x in run(snap(settings={"actual": {"presume_ack": True}}))
+             if x["code"] == "test-modes")
+    assert "presumes acknowledgement" in f["explanation"], f
+    assert "test-modes" not in codes(run(snap()))
     print("rules: loss (computer, adapter, a client), bus load, identifiers that stop or "
-          "come and go, settings that differ (init access, helper), berr-reporting  OK")
+          "come and go, settings that differ (init access, helper), berr-reporting, the "
+          "test modes  OK")
 
 
 def test_states_info_and_language():

@@ -30,7 +30,7 @@ from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_a
 from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fit,
                      reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
-                    ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id)
+                    ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id, raw_dlc)
 from .scheduler import (PERIOD_MAX_NS, PERIOD_MIN_NS, Pending, TxOutcome, TxScheduler,
                         frame_problem)
 from .sim import settings_of
@@ -369,15 +369,18 @@ def _settings_dict(s: Optional[BusSettings]) -> Optional[dict[str, Any]]:
     return dataclasses.asdict(s) if s is not None else None
 
 
-_COMPARED = ("bitrate", "fd", "listen_only", "one_shot", "restart_ms", "berr_reporting")
+_COMPARED = ("bitrate", "fd", "listen_only", "one_shot", "restart_ms", "berr_reporting",
+             "cc_len8_dlc", "loopback", "presume_ack", "triple_sampling")
 
 
 def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
     """Whether an adapter runs other settings than the wanted ones (values left 0 in
-    `wanted` are the adapter's choice and not compared)."""
+    `wanted` are the adapter's choice and not compared, a TDC mode left "" too)."""
     if actual is None:
         return False
     if any(getattr(wanted, k) != getattr(actual, k) for k in _COMPARED):
+        return True
+    if wanted.fd and (wanted.fd_non_iso != actual.fd_non_iso or _tdc_differs(wanted, actual)):
         return True
     if wanted.fd and wanted.data_bitrate != actual.data_bitrate:
         return True
@@ -393,13 +396,34 @@ def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
     return False
 
 
+def _tdc_differs(wanted: BusSettings, actual: BusSettings) -> bool:
+    """Whether a CAN FD adapter runs another transmitter delay compensation than wanted:
+    the mode (off is also what an adapter without TDC runs), tdco and tdcf where both
+    say, tdcv in manual mode (in auto mode the controller measures it)."""
+    mode = wanted.tdc_mode
+    if not mode:
+        return False
+    if mode == "off":
+        return actual.tdc_mode not in ("off", "")
+    if actual.tdc_mode != mode:
+        return True
+    names = ("tdcv", "tdco", "tdcf") if mode == "manual" else ("tdco", "tdcf")
+    return any(getattr(wanted, n) and getattr(actual, n) and getattr(wanted, n) !=
+               getattr(actual, n) for n in names)
+
+
 def _short(s: Optional[BusSettings]) -> str:
     if s is None:
         return "unknown"
     text = f"{s.bitrate} bit/s"
     if s.fd:
-        text += f", CAN FD {s.data_bitrate} bit/s"
-    modes = [name for name, on in (("listen-only", s.listen_only), ("one-shot", s.one_shot))
+        text += f", CAN FD {s.data_bitrate} bit/s" + (" non-ISO" if s.fd_non_iso else "")
+        if s.tdc_mode in ("auto", "manual", "off"):
+            text += f", TDC {s.tdc_mode}"
+    modes = [name for name, on in (("listen-only", s.listen_only), ("one-shot", s.one_shot),
+                                   ("loopback", s.loopback), ("presume-ack", s.presume_ack),
+                                   ("triple-sampling", s.triple_sampling),
+                                   ("cc-len8-dlc", s.cc_len8_dlc))
              if on]
     text += ", " + (", ".join(modes) if modes else "normal")
     return text + f", restart {s.restart_ms} ms"
@@ -941,6 +965,8 @@ class CanHub:
             return "id-not-allowed"
         if flags & F_FD and not self._fd_on():
             return "fd-on-classic-bus"
+        if raw_dlc(flags) and not self._raw_dlc_on():
+            return "raw-dlc-off"
         return None
 
     def tx_outcomes(self, outcomes: list[TxOutcome]) -> None:
@@ -1340,6 +1366,12 @@ class CanHub:
         if self._link.caps and "fd" not in self._link.caps:
             return False
         return bool(self._wanted.fd)
+
+    def _raw_dlc_on(self) -> bool:
+        """Whether a classic frame may carry a DLC of 9..15 (cc-len8-dlc: what the adapter
+        runs, else what is wanted; else the adapter sends DLC 8)."""
+        actual = self._link.settings
+        return bool((actual if actual is not None else self._wanted).cc_len8_dlc)
 
     def _holder(self, kind: str) -> Optional[Lock]:
         held = self._locks.get(kind)

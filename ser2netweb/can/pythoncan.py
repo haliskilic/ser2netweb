@@ -49,8 +49,8 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 from .. import optional
 from . import errframe
 from . import kvaser as kv
-from .backend import (AdapterMissing, BackendError, BusSettings, LinkInfo, NotPermitted,
-                      NotSupported, RawRx, TxQueueFull)
+from .backend import (NOT_ASKED, AdapterMissing, BackendError, BusSettings, LinkInfo,
+                      NotPermitted, NotSupported, RawRx, TxQueueFull, unsupported)
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
                     F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX, FD_LENGTHS, fd_length, len_ok)
 
@@ -143,6 +143,13 @@ def _version(can: Any) -> str:
 def _settings_of(s: BusSettings) -> BusSettings:
     """A BusSettings copy of `s` (which may be a CanBusSection)."""
     return BusSettings(**{f.name: getattr(s, f.name) for f in dataclasses.fields(BusSettings)})
+
+
+def _test_modes_problem(s: BusSettings) -> str:
+    """Why this backend can't run the driver-test modes or the transmitter delay
+    compensation `s` asks for ("" when it asks for none): python-can sets none of them."""
+    problem = unsupported(s, frozenset())
+    return f"{problem[:-1]} through python-can." if problem else ""
 
 
 def _clean_args(args: Any) -> dict[str, Any]:
@@ -649,7 +656,7 @@ class KvaserLink:
         actual = dataclasses.replace(
             wanted, bitrate=nominal.freq, sample_point=nominal.sample_point, sjw=nominal.sjw,
             listen_only=self.driver_mode == kv.canDRIVER_SILENT or self.listen_emulated,
-            one_shot=False)
+            one_shot=False, **NOT_ASKED)
         if wanted.tq:
             quanta = 1 + nominal.tseg1 + nominal.tseg2
             actual.tq = round(1e9 / (nominal.freq * quanta)) if nominal.freq > 0 else 0
@@ -1035,6 +1042,8 @@ class PythonCanBackend:
         if new.one_shot:   # (python-can retries until acknowledged; say so, as Linux does)
             raise NotSupported("The adapter can't do one-shot mode through python-can: its "
                                "frames are retried until they are acknowledged.")
+        if problem := _test_modes_problem(new):
+            raise NotSupported(problem)
         with self._lock:
             old, self.settings = self.settings, new
             try:
@@ -1262,7 +1271,8 @@ class PythonCanBackend:
                                               self._can.CanProtocol.CAN_FD_NON_ISO):
             caps.add("fd")
         return LinkInfo(state="error-active" if virtual else "unknown", up=True,
-                        settings=_settings_of(self.settings) if virtual else None,
+                        settings=dataclasses.replace(_settings_of(self.settings), **NOT_ASKED)
+                        if virtual else None,
                         restarts=self.restarts, caps=frozenset(caps), name=self._name(),
                         hardware=str(getattr(bus, "channel_info", "") or ""),
                         detail={"interface": self.interface, "python_can": _version(self._can),
@@ -1376,6 +1386,8 @@ class PythonCanBackend:
         if s.one_shot:
             self._warnings.append("One-shot mode is not available through python-can: "
                                   "frames are retried until acknowledged.")
+        if problem := _test_modes_problem(s):
+            self._warnings.append(problem)
         try:
             return can.Bus(interface=self.interface, channel=self._channel_arg(),
                            ignore_config=True, **kw)
@@ -1423,6 +1435,8 @@ class PythonCanBackend:
         if s.one_shot:
             self._warnings.append("One-shot mode is not available through python-can: "
                                   "frames are retried until acknowledged.")
+        if problem := _test_modes_problem(s):
+            self._warnings.append(problem)
         state: dict[str, Any] = {}
         with kvaser_open_hooks(module, state):
             try:

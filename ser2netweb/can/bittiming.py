@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from ..i18n import _, ngettext
-from .backend import BusSettings
+from .backend import BusSettings, fd_consistent
 from .frame import CAN_ERR_FLAG, F_TX, ORIGIN_BUS, fmt_id
 from .jobs import Job, bad
 
@@ -675,11 +675,14 @@ class BitrateScan(Job):
         for i, (rate, data_rate) in enumerate(combos):
             if self.stopping():
                 break
-            settings = dataclasses.replace(
+            # (listening to the bus: not in loopback mode, which takes the adapter off it;
+            # TDC, a matter of sending, left to the driver at each data bit rate)
+            settings = fd_consistent(dataclasses.replace(
                 base, bitrate=rate, sample_point=p.sample_point, sjw=0, listen_only=True,
                 fd=p.fd, data_bitrate=data_rate or base.data_bitrate, data_sample_point=0.0,
                 data_sjw=0, tq=0, prop_seg=0, phase_seg1=0, phase_seg2=0, data_tq=0,
-                data_prop_seg=0, data_phase_seg1=0, data_phase_seg2=0)
+                data_prop_seg=0, data_phase_seg1=0, data_phase_seg2=0, loopback=False,
+                tdc_mode="", tdcv=0, tdco=0, tdcf=0))
             step = self._step(settings, p)
             steps.append(step)
             self.progress(i + 1)

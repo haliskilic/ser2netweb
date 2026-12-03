@@ -30,7 +30,7 @@ import time
 from typing import Any, Callable, NamedTuple, Optional
 
 from .backend import (AdapterMissing, BackendError, BusSettings, LinkInfo, NotPermitted,
-                      NotSupported, RawRx, TxQueueFull)
+                      NotSupported, RawRx, TxQueueFull, fd_consistent, unsupported)
 from .errors import CAN_ERR_MASK
 from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX
 
@@ -71,15 +71,35 @@ IFLA_INFO_KIND, IFLA_INFO_DATA, IFLA_INFO_XSTATS = 1, 2, 3
  IFLA_CAN_DATA_BITTIMING, IFLA_CAN_DATA_BITTIMING_CONST) = range(1, 11)
 IFLA_CAN_BITRATE_MAX, IFLA_CAN_TDC, IFLA_CAN_CTRLMODE_EXT = 15, 16, 17
 IFLA_CAN_CTRLMODE_SUPPORTED = 1
+# inside IFLA_CAN_TDC (Linux 5.16): the driver's limits, then the values while TDC is on
+(IFLA_CAN_TDC_TDCV_MIN, IFLA_CAN_TDC_TDCV_MAX, IFLA_CAN_TDC_TDCO_MIN, IFLA_CAN_TDC_TDCO_MAX,
+ IFLA_CAN_TDC_TDCF_MIN, IFLA_CAN_TDC_TDCF_MAX, IFLA_CAN_TDC_TDCV, IFLA_CAN_TDC_TDCO,
+ IFLA_CAN_TDC_TDCF) = range(1, 10)
+TDC_LIMITS = {IFLA_CAN_TDC_TDCV_MIN: "tdcv_min", IFLA_CAN_TDC_TDCV_MAX: "tdcv_max",
+              IFLA_CAN_TDC_TDCO_MIN: "tdco_min", IFLA_CAN_TDC_TDCO_MAX: "tdco_max",
+              IFLA_CAN_TDC_TDCF_MIN: "tdcf_min", IFLA_CAN_TDC_TDCF_MAX: "tdcf_max"}
+TDC_VALUES = {IFLA_CAN_TDC_TDCV: "tdcv", IFLA_CAN_TDC_TDCO: "tdco", IFLA_CAN_TDC_TDCF: "tdcf"}
+NLA_F_NESTED = 0x8000
 NLA_TYPE_MASK = 0x3FFF
 CAN_CTRLMODE_LOOPBACK, CAN_CTRLMODE_LISTENONLY, CAN_CTRLMODE_3_SAMPLES = 0x01, 0x02, 0x04
 CAN_CTRLMODE_ONE_SHOT, CAN_CTRLMODE_BERR_REPORTING, CAN_CTRLMODE_FD = 0x08, 0x10, 0x20
 CAN_CTRLMODE_PRESUME_ACK, CAN_CTRLMODE_FD_NON_ISO, CAN_CTRLMODE_CC_LEN8_DLC = 0x40, 0x80, 0x100
+CAN_CTRLMODE_TDC_AUTO, CAN_CTRLMODE_TDC_MANUAL = 0x200, 0x400
+CAN_CTRLMODE_TDC_MASK = CAN_CTRLMODE_TDC_AUTO | CAN_CTRLMODE_TDC_MANUAL
 CTRLMODE_NAMES = {CAN_CTRLMODE_LOOPBACK: "loopback", CAN_CTRLMODE_LISTENONLY: "listen-only",
                   CAN_CTRLMODE_3_SAMPLES: "triple-sampling", CAN_CTRLMODE_ONE_SHOT: "one-shot",
                   CAN_CTRLMODE_BERR_REPORTING: "berr-reporting", CAN_CTRLMODE_FD: "fd",
                   CAN_CTRLMODE_PRESUME_ACK: "presume-ack", CAN_CTRLMODE_FD_NON_ISO: "fd-non-iso",
-                  CAN_CTRLMODE_CC_LEN8_DLC: "cc-len8-dlc"}
+                  CAN_CTRLMODE_CC_LEN8_DLC: "cc-len8-dlc", CAN_CTRLMODE_TDC_AUTO: "tdc-auto",
+                  CAN_CTRLMODE_TDC_MANUAL: "tdc-manual"}
+# the driver-test modes (backend.TEST_MODES) by their BusSettings field
+TEST_MODE_BITS = {"fd_non_iso": CAN_CTRLMODE_FD_NON_ISO, "cc_len8_dlc": CAN_CTRLMODE_CC_LEN8_DLC,
+                  "loopback": CAN_CTRLMODE_LOOPBACK, "presume_ack": CAN_CTRLMODE_PRESUME_ACK,
+                  "triple_sampling": CAN_CTRLMODE_3_SAMPLES}
+# what LinkInfo.caps names of the modes the driver has
+CAPS_OF_MODES = (CAN_CTRLMODE_FD, CAN_CTRLMODE_LISTENONLY, CAN_CTRLMODE_ONE_SHOT,
+                 CAN_CTRLMODE_BERR_REPORTING, *TEST_MODE_BITS.values(), CAN_CTRLMODE_TDC_AUTO,
+                 CAN_CTRLMODE_TDC_MANUAL)
 CAN_STATES = ("error-active", "error-warning", "error-passive", "bus-off", "stopped",
               "stopped")   # (the last: sleeping)
 OPERSTATES = ("unknown", "notpresent", "down", "lowerlayerdown", "testing", "dormant", "up")
@@ -297,6 +317,16 @@ def _can_attrs(a: dict[int, bytes]) -> dict[str, Any]:
     bmax = _u32(a.get(IFLA_CAN_BITRATE_MAX))
     if bmax is not None:
         can["bitrate_max"] = bmax
+    tdc = a.get(IFLA_CAN_TDC)
+    if tdc is not None:
+        # the driver's limits (always, for a driver with TDC); the values while it is on
+        nested = _attrs(tdc)
+        can["tdc_const"] = {name: value for kind, name in TDC_LIMITS.items()
+                            if (value := _u32(nested.get(kind))) is not None}
+        values = {name: value for kind, name in TDC_VALUES.items()
+                  if (value := _u32(nested.get(kind))) is not None}
+        if values:
+            can["tdc"] = values
     return can
 
 
@@ -305,10 +335,13 @@ def _rtattr(kind: int, payload: bytes) -> bytes:
     return msg + b"\0" * (-len(msg) % 4)
 
 
-def newlink_settings(index: int, settings: BusSettings,
-                     supported: Optional[int] = None) -> bytes:
+def newlink_settings(index: int, settings: BusSettings, supported: Optional[int] = None,
+                     current: Optional[int] = None, has_tdc: bool = False) -> bytes:
     """The body (ifinfomsg and attributes) of an RTM_NEWLINK that sets a CAN interface's
-    bit timing and modes (the interface must be down)."""
+    bit timing and modes (the interface must be down). `supported`: the modes the driver
+    has (IFLA_CAN_CTRLMODE_SUPPORTED), None when the kernel does not say; `current`: the
+    modes that are on now; `has_tdc`: the driver reports TDC limits (IFLA_CAN_TDC)."""
+    settings = fd_consistent(settings)
     data = b""
     if settings.tq and settings.phase_seg2:
         bt = (0, 0, settings.tq, settings.prop_seg, settings.phase_seg1, settings.phase_seg2,
@@ -330,10 +363,35 @@ def newlink_settings(index: int, settings: BusSettings,
               | (CAN_CTRLMODE_FD if settings.fd else 0))
     mask = (CAN_CTRLMODE_LISTENONLY | CAN_CTRLMODE_ONE_SHOT | CAN_CTRLMODE_BERR_REPORTING
             | CAN_CTRLMODE_FD)
+    # the driver-test modes: off is not asked for, so one is named to switch it on, or off
+    # where it is on now
+    for attr, bit in TEST_MODE_BITS.items():
+        if getattr(settings, attr):
+            wanted |= bit
+            mask |= bit
+        elif (current or 0) & bit:
+            mask |= bit
+    tdc_on = settings.tdc_mode in ("auto", "manual")
+    if tdc_on:
+        wanted |= CAN_CTRLMODE_TDC_AUTO if settings.tdc_mode == "auto" else \
+            CAN_CTRLMODE_TDC_MANUAL
+    # TDC: the mode asked for on and the other off, or both off; with neither flag named
+    # ("" in tdc_mode) the kernel sets TDC up itself
+    if settings.tdc_mode and (tdc_on or has_tdc or supported is not None
+                              or (current or 0) & CAN_CTRLMODE_TDC_MASK):
+        mask |= CAN_CTRLMODE_TDC_MASK
     if supported is not None:
         # a mode the driver does not have can't be named at all (EOPNOTSUPP), even as off
         mask &= supported | wanted
     data += _rtattr(IFLA_CAN_CTRLMODE, struct.pack("=II", mask, wanted & mask))
+    if tdc_on:
+        tdc = b""
+        if settings.tdc_mode == "manual":
+            tdc += _rtattr(IFLA_CAN_TDC_TDCV, struct.pack("=I", settings.tdcv))
+        tdc += _rtattr(IFLA_CAN_TDC_TDCO, struct.pack("=I", settings.tdco))
+        if settings.tdcf:
+            tdc += _rtattr(IFLA_CAN_TDC_TDCF, struct.pack("=I", settings.tdcf))
+        data += _rtattr(IFLA_CAN_TDC | NLA_F_NESTED, tdc)
     data += _rtattr(IFLA_CAN_RESTART_MS, struct.pack("=I", max(0, settings.restart_ms)))
     info = _rtattr(IFLA_INFO_KIND, b"can\0") + _rtattr(IFLA_INFO_DATA, data)
     return _IFINFO.pack(0, 0, index, 0, 0) + _rtattr(IFLA_LINKINFO, info)
@@ -490,16 +548,19 @@ def adapters() -> list[dict[str, Any]]:
             info = _sys_info(name)
             kind, up, operstate, mtu, state = "", False, "", 0, ""
             caps: frozenset[str] = frozenset()
+            modes: Optional[set[str]] = None
             if nl is not None:
                 try:
                     link = nl.link(socket.if_nametoindex(name))
                     li = link_info_from(link, info)
                     kind, up, operstate, mtu = link.kind, li.up, link.operstate, link.mtu
-                    state, caps = li.state, li.caps
+                    state, caps, modes = li.state, li.caps, modes_of(link.can)
                 except OSError:
                     pass
+            # modes: those the driver has (None: it does not say), for the bus form
             info.update(kind=kind, up=up, operstate=operstate, mtu=mtu, state=state,
                         fd="fd" in caps or mtu == CANFD_MTU, caps=sorted(caps),
+                        modes=sorted(modes) if modes is not None else None,
                         hardware=_hardware(info, kind))
             out.append(info)
     finally:
@@ -592,7 +653,22 @@ def settings_from(can: dict[str, Any]) -> Optional[BusSettings]:
     mode = int(can.get("ctrlmode", 0))
     dbt = can.get("data_bittiming") or {}
     fd = bool(mode & CAN_CTRLMODE_FD)
+    tdc_mode, tdc = "", can.get("tdc") or {}
+    if fd and mode & CAN_CTRLMODE_TDC_AUTO:
+        tdc_mode = "auto"
+    elif fd and mode & CAN_CTRLMODE_TDC_MANUAL:
+        tdc_mode = "manual"
+    elif fd and "tdc_const" in can:
+        tdc_mode = "off"
+    tdc_on = tdc_mode in ("auto", "manual")
+    tests = {attr: bool(mode & bit) for attr, bit in TEST_MODE_BITS.items()}
+    tests["fd_non_iso"] = fd and tests["fd_non_iso"]
     return BusSettings(
+        **tests, tdc_mode=tdc_mode,
+        # (in auto mode tdcv is what the controller measured: in LinkInfo.detail["tdc"])
+        tdcv=int(tdc.get("tdcv", 0)) if tdc_mode == "manual" else 0,
+        tdco=int(tdc.get("tdco", 0)) if tdc_on else 0,
+        tdcf=int(tdc.get("tdcf", 0)) if tdc_on else 0,
         bitrate=bt["bitrate"], sample_point=bt["sample_point"] / 1000, sjw=bt["sjw"], fd=fd,
         data_bitrate=dbt.get("bitrate", 0) if fd else 0,
         data_sample_point=dbt.get("sample_point", 0) / 1000 if fd else 0.0,
@@ -608,6 +684,15 @@ def settings_from(can: dict[str, Any]) -> Optional[BusSettings]:
         data_phase_seg2=dbt.get("phase_seg2", 0) if fd else 0)
 
 
+def modes_of(can: dict[str, Any]) -> Optional[set[str]]:
+    """The names of the modes a CAN interface's driver has (LinkInfo.caps' names), None
+    when the kernel does not say (before Linux 6.0: IFLA_CAN_CTRLMODE_SUPPORTED)."""
+    supported = can.get("ctrlmode_supported")
+    if supported is None:
+        return None
+    return {CTRLMODE_NAMES[bit] for bit in CAPS_OF_MODES if supported & bit}
+
+
 def link_info_from(link: LinkData, sysinfo: dict[str, Any],
                    hw_stamps: Optional[bool] = None) -> LinkInfo:
     """LinkInfo from what rtnetlink and /sys said."""
@@ -617,15 +702,9 @@ def link_info_from(link: LinkData, sysinfo: dict[str, Any],
         state = can.get("state", "unknown") if up else "stopped"
     else:   # vcan, vxcan: a bus without faults
         state = "error-active" if up else "stopped"
-    caps = set()
     supported = can.get("ctrlmode_supported")
-    if supported is not None:
-        for bit, name in ((CAN_CTRLMODE_FD, "fd"), (CAN_CTRLMODE_LISTENONLY, "listen-only"),
-                          (CAN_CTRLMODE_ONE_SHOT, "one-shot"),
-                          (CAN_CTRLMODE_BERR_REPORTING, "berr-reporting")):
-            if supported & bit:
-                caps.add(name)
-    elif link.mtu == CANFD_MTU:
+    caps = modes_of(can) or set()
+    if supported is None and link.mtu == CANFD_MTU:
         caps.add("fd")
     if link.kind == "can":
         caps.add("tx-flush")
@@ -640,7 +719,8 @@ def link_info_from(link: LinkData, sysinfo: dict[str, Any],
         detail["ctrlmode"] = [n for b, n in CTRLMODE_NAMES.items() if can["ctrlmode"] & b]
     if supported is not None:
         detail["ctrlmode_supported"] = [n for b, n in CTRLMODE_NAMES.items() if supported & b]
-    for key in ("driver_name", "bitrate_max", "bittiming_const", "data_bittiming_const"):
+    for key in ("driver_name", "bitrate_max", "bittiming_const", "data_bittiming_const",
+                "tdc_const", "tdc"):
         if key in can:
             detail[key] = can[key]
     for key in ("error_warning", "error_passive", "bus_off"):
@@ -836,7 +916,11 @@ class SocketCanBackend:
         if link.kind != "can":
             raise NotSupported(f"{self.iface} is a virtual CAN interface ({link.kind or '?'}): "
                                "it has no bit timing or modes to set.")
-        body = newlink_settings(self.index, settings, link.can.get("ctrlmode_supported"))
+        # what the driver lacks is refused before the interface goes down, with the reason
+        if problem := unsupported(settings, modes_of(link.can), link.can.get("tdc_const")):
+            raise NotSupported(f"{self.iface}: {problem}")
+        body = newlink_settings(self.index, settings, link.can.get("ctrlmode_supported"),
+                                link.can.get("ctrlmode"), "tdc_const" in link.can)
 
         def own() -> None:
             self._netlink(lambda nl: nl.set(newlink_updown(self.index, False)))

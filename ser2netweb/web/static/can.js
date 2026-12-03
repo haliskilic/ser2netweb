@@ -271,6 +271,7 @@ var CAN = (function () {
     locked: "refused: somebody else holds the transmit lock",
     "id-not-allowed": "refused: this identifier is not one the bus may send",
     "fd-on-classic-bus": "refused: a CAN FD frame on a bus without CAN FD",
+    "raw-dlc-off": "refused: a DLC of 9 to 15 needs a bus with cc-len8-dlc",
     "bad-length": "refused: the data has a length the frame can’t have",
     "rate-limit": "refused: more frames per second than the bus allows",
     "queue-full": "refused: too many frames are waiting already",

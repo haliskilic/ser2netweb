@@ -320,7 +320,7 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
                  _fd_destroyed,
                  _tx_stuck, _bus_errors, _error_passive, _classic_on_fd, _rx_loss_adapter,
                  _rx_loss_host, _rx_loss_client, _tx_expired, _bus_load, _ids_silent,
-                 _node_vanishes, _settings_differ, _berr_off, _earlier_trouble,
+                 _node_vanishes, _settings_differ, _berr_off, _test_modes, _earlier_trouble,
                  _acks_every_frame):
         item = rule(f, done)
         if item is not None:
@@ -885,6 +885,27 @@ def _berr_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
             f.tec or 0, f.rec or 0)],
         [_("Switch berr-reporting on to see every bus error (Kvaser on Linux: 6.14 or "
            "later).")])
+
+
+def _test_modes(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    """The adapter runs a mode for driver tests that changes what the bus sees of it:
+    loopback (it is off the bus) or presume-ack (its frames count as sent unacknowledged)."""
+    run = f.actual or f.wanted
+    modes = [mode for key, mode in (("loopback", "loopback"), ("presume_ack", "presume-ack"))
+             if run.get(key)]
+    if not modes:
+        return None
+    if run.get("loopback"):
+        explanation = _("The adapter is in loopback mode: what it sends comes back to it and "
+                        "nothing goes onto the bus, and it neither receives nor acknowledges "
+                        "the other nodes' frames.")
+    else:
+        explanation = _("The adapter presumes acknowledgement: a frame of its own that no "
+                        "other node acknowledges counts as sent, with no error.")
+    return finding("test-modes", "info", _("The adapter runs a test mode"), explanation,
+                   [_("Modes on: {0}.").format(", ".join(modes))],
+                   [_("Switch it off in the bus's settings when the adapter should take part "
+                      "in the bus as a node.")], modes=modes)
 
 
 TROUBLE = {"bus-off", "bus-off-loop", "bitrate-mismatch", "no-ack", "no-valid-frames",

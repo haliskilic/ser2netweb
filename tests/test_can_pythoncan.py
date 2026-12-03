@@ -596,6 +596,18 @@ def test_kvaser_status():
                 raise AssertionError("one-shot taken without a word")
             except NotSupported as e:
                 assert "one-shot" in str(e), e
+            # the driver-test modes and TDC: not set through python-can, so refused so, and
+            # what the channel runs says they are off
+            for asked, why in (({"loopback": True}, "loopback mode through python-can"),
+                               ({"cc_len8_dlc": True}, "cc-len8-dlc mode"),
+                               ({"fd": True, "tdc_mode": "auto", "tdco": 9}, "tdc-auto")):
+                try:
+                    b.apply(BusSettings(bitrate=500_000, **asked))
+                    raise AssertionError(f"{asked} taken without a word")
+                except NotSupported as e:
+                    assert why in str(e), e
+            actual = b.link_info().settings
+            assert not actual.loopback and not actual.cc_len8_dlc and actual.tdc_mode == ""
             # bus-off: restarted after restart_ms (python-can's handles off and on bus)
             fake.set_state(0, status=kv.canSTAT_BUS_OFF, tec=255)
             assert b.link_info().state == "bus-off"

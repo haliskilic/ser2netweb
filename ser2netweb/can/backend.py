@@ -5,9 +5,10 @@ the scheduler thread, the rest from the status thread; a backend allows those to
 the same time. The asyncio loop never calls one."""
 from __future__ import annotations
 
+import dataclasses
 import sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Callable, Collection, NamedTuple, Optional, Protocol
 
 if TYPE_CHECKING:
     from .config import CanBusConfig
@@ -33,10 +34,29 @@ class NotSupported(BackendError):
     """The adapter, its driver or this computer can't do that."""
 
 
+# transmitter delay compensation (TDC) of the CAN FD data phase: "" leaves it to the driver
+# (Linux turns it on by itself, in auto mode, where the data phase allows it), auto (the
+# controller measures the delay, tdcv), manual (tdcv as given), off
+TDC_MODES = ("", "auto", "manual", "off")
+# the largest tdcv, tdco and tdcf when the adapter reports no limits of its own
+TDC_MAX = 127
+# the modes a driver test may want of the adapter besides the usual ones: (BusSettings'
+# field, the name Linux, `ip link` and LinkInfo.caps give it); off means not asked for
+TEST_MODES = (("fd_non_iso", "fd-non-iso"), ("cc_len8_dlc", "cc-len8-dlc"),
+              ("loopback", "loopback"), ("presume_ack", "presume-ack"),
+              ("triple_sampling", "triple-sampling"))
+# the settings only a CAN FD bus has, with their value when not asked for
+FD_ONLY: dict[str, Any] = {"fd_non_iso": False, "tdc_mode": "", "tdcv": 0, "tdco": 0,
+                           "tdcf": 0}
+# the driver-test modes and TDC, each not asked for (what an adapter without them runs)
+NOT_ASKED: dict[str, Any] = {**{attr: False for attr, _mode in TEST_MODES}, **FD_ONLY}
+
+
 @dataclass
 class BusSettings:
     """The bit timing and the modes of an adapter. A number that is 0 is left to the
-    adapter (the sample point and the jump width it would pick itself)."""
+    adapter (the sample point and the jump width it would pick itself); a mode that is off
+    (TEST_MODES, TDC) is not asked for."""
     bitrate: int = 500000
     sample_point: float = 0.0        # 0.5 .. 0.95
     sjw: int = 0
@@ -58,6 +78,53 @@ class BusSettings:
     data_prop_seg: int = 0
     data_phase_seg1: int = 0
     data_phase_seg2: int = 0
+    # modes for driver tests (TEST_MODES)
+    fd_non_iso: bool = False         # CAN FD frames in the format before ISO 11898-1:2015
+    cc_len8_dlc: bool = False        # a classic frame of 8 bytes may carry a DLC of 9..15
+    loopback: bool = False           # its own frames come back to it, none go on the bus
+    presume_ack: bool = False        # a missing acknowledgement is no error
+    triple_sampling: bool = False    # three samples per bit (classic, low bit rates)
+    # transmitter delay compensation of the CAN FD data phase (TDC_MODES); its values in
+    # CAN clock periods ("minimum time quanta"), 0 when not given: tdcv the delay (manual
+    # only), tdco the secondary sample point's offset, tdcf the filter window
+    tdc_mode: str = ""
+    tdcv: int = 0
+    tdco: int = 0
+    tdcf: int = 0
+
+
+def fd_consistent(s: BusSettings) -> BusSettings:
+    """`s` with what only CAN FD has (FD_ONLY) back to not asked for when CAN FD is off."""
+    return s if s.fd else dataclasses.replace(s, **FD_ONLY)
+
+
+def unsupported(s: BusSettings, caps: Optional[Collection[str]],
+                tdc: Optional[dict[str, Any]] = None) -> str:
+    """Why an adapter can't run the test modes and the TDC `s` asks for ("" when it can),
+    an English sentence. `caps`: the modes it has (LinkInfo.caps' names), None when it
+    does not tell; `tdc`: the ranges it reports for the TDC values (tdcv_min, tdcv_max,
+    tdco_min ... tdcf_max), None when it reports none (then 0 to TDC_MAX)."""
+    if caps is not None:
+        for attr, mode in TEST_MODES:
+            if getattr(s, attr) and (attr != "fd_non_iso" or s.fd) and mode not in caps:
+                return f"The adapter can't do {mode} mode."
+    if not s.fd or s.tdc_mode not in ("auto", "manual"):
+        return ""
+    if caps is not None and f"tdc-{s.tdc_mode}" not in caps:
+        return (f"The adapter can't do transmitter delay compensation in {s.tdc_mode} mode "
+                f"(tdc-{s.tdc_mode}).")
+    for name in ("tdcv", "tdco", "tdcf") if s.tdc_mode == "manual" else ("tdco", "tdcf"):
+        value = getattr(s, name)
+        if name == "tdcf" and not value:
+            continue   # (not asked for)
+        low = int((tdc or {}).get(f"{name}_min", 0))
+        high = int((tdc or {}).get(f"{name}_max", TDC_MAX))
+        if name == "tdcf" and tdc is not None and not high:
+            return ("The adapter has no filter window for transmitter delay compensation "
+                    "(tdcf).")
+        if not low <= value <= high:
+            return f"The adapter takes {name} {low} to {high}, not {value}."
+    return ""
 
 
 @dataclass
@@ -72,7 +139,8 @@ class LinkInfo:
     restarts: int | None = None
     bus_errors: int | None = None
     arbitration_lost: int | None = None
-    # fd, listen-only, one-shot, berr-reporting, hw-timestamps, tx-flush, identify
+    # fd, listen-only, one-shot, berr-reporting, hw-timestamps, tx-flush, identify; the
+    # TEST_MODES' names; tdc-auto, tdc-manual (transmitter delay compensation)
     caps: frozenset[str] = frozenset()
     name: str = ""                   # "can0"
     hardware: str = ""               # "Kvaser Leaf v3, serial 12345, usb 1-2"

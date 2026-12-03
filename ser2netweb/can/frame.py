@@ -73,6 +73,14 @@ def raw_dlc(flags: int) -> int:
     return (flags >> F_RAW_DLC_SHIFT) & 0x0F
 
 
+def dlc_of(flags: int, length: int) -> int:
+    """The data length code a frame carried: a classic frame's DLC of 9..15 where it
+    carried one, else its length (a remote request's too); a CAN FD frame's code (0..15)."""
+    if flags & F_FD:
+        return FD_LENGTHS.index(length) if length in FD_LENGTHS else 15
+    return raw_dlc(flags) or min(length, 8)
+
+
 def len_ok(length: int, fd: bool) -> bool:
     """True for a payload length a frame can have."""
     return length in FD_LENGTHS if fd else 0 <= length <= 8

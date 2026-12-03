@@ -9,7 +9,9 @@ event, wakes the loop once per pending batch; the backend's drops reach the tota
 that raises does not hurt the others; recent(after, limit) from the ring buffer; totals,
 rates, bus load and the per-identifier table (periods, timeout flag); a missing adapter is
 looked for again (by the hub itself, or at once with reopen()) and the sessions carry on; a
-managed adapter that is down or unconfigured is set up; stop() closes the sessions with a `closed`
+managed adapter that is down or unconfigured is set up; the driver-test modes and TDC are
+compared, applied and read back (refused with the reason where the adapter lacks one), a
+raw DLC is sent only with cc-len8-dlc on; stop() closes the sessions with a `closed`
 event; update() takes policy changes live and asks for a restart for adapter or bus
 changes; snapshot() has the stable keys and is JSON; identify() blinks the LED of an
 adapter that can (operators, 1 to 60 s, audited) and says why not for the others.
@@ -461,6 +463,85 @@ def test_reopen_now_and_managed_setup():
           "managed adapter that is down or unconfigured is set up with the wanted settings  OK")
 
 
+def test_test_modes_and_tdc():
+    """The driver-test modes and TDC through the hub: settings_differ sees them (a TDC mode
+    left to the driver, a tdcv measured in auto mode, off on an adapter without TDC: no
+    difference), settings_set applies them and an adapter that lacks one refuses it with
+    the reason (not kept as wanted), a raw DLC is sent only while cc-len8-dlc is on."""
+    from ser2netweb.can.backend import BusSettings, NotSupported
+    from ser2netweb.can.frame import F_RAW_DLC_SHIFT, raw_dlc
+    differ = hub_mod.settings_differ
+    fd = dict(fd=True, data_bitrate=2000000)
+    for wanted, actual, want in (
+            (BusSettings(loopback=True), BusSettings(), True),
+            (BusSettings(), BusSettings(presume_ack=True), True),
+            (BusSettings(cc_len8_dlc=True), BusSettings(cc_len8_dlc=True), False),
+            (BusSettings(triple_sampling=True), BusSettings(), True),
+            (BusSettings(**fd, fd_non_iso=True), BusSettings(**fd), True),
+            (BusSettings(fd_non_iso=True), BusSettings(), False),   # (classic: not compared)
+            (BusSettings(**fd), BusSettings(**fd, tdc_mode="auto", tdco=30), False),
+            (BusSettings(**fd, tdc_mode="auto", tdco=30), BusSettings(**fd, tdc_mode="auto",
+                                                                      tdco=30), False),
+            (BusSettings(**fd, tdc_mode="auto", tdco=30), BusSettings(**fd, tdc_mode="auto",
+                                                                      tdco=31), True),
+            (BusSettings(**fd, tdc_mode="auto", tdco=30), BusSettings(**fd, tdc_mode="off"),
+             True),
+            (BusSettings(**fd, tdc_mode="manual", tdcv=9, tdco=30),
+             BusSettings(**fd, tdc_mode="manual", tdcv=8, tdco=30), True),
+            (BusSettings(**fd, tdc_mode="off"), BusSettings(**fd), False),
+            (BusSettings(**fd, tdc_mode="off"), BusSettings(**fd, tdc_mode="auto", tdco=3),
+             True)):
+        assert differ(wanted, actual) is want, (wanted, actual, want)
+    assert "loopback" in hub_mod._short(BusSettings(loopback=True))
+    assert "non-ISO, TDC manual" in hub_mod._short(BusSettings(**fd, fd_non_iso=True,
+                                                               tdc_mode="manual"))
+
+    # applied live on the simulated adapter; read back
+    name = "hub-modes"
+    hub = _hub(name, bus={"fd": True, "data_bitrate": 1000000})
+    peer = SimNode(name, "peer", RATE, fd=True, data_bitrate=1000000, cc_len8_dlc=True)
+    admin = hub.open_session("api", "root", "admin", "", True, CollectSink())
+    s = hub.open_session("api", "op", "operator", "", True, CollectSink())
+    hub.submit(s, [TxRequest(1, 0x100, 12 << F_RAW_DLC_SHIFT, 8, bytes(8), 0, 0)])
+    assert s.sink.wait(lambda k: k.of_kind("tx"), 3)
+    assert s.sink.of_kind("tx")[0]["result"] == "raw-dlc-off", s.sink.of_kind("tx")
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, listen_only=False,
+                                                 berr_reporting=False, fd=True,
+                                                 data_bitrate=1000000, cc_len8_dlc=True,
+                                                 tdc_mode="auto", tdco=12))
+    assert result["ok"] and not result["differs"], result
+    assert result["actual"]["cc_len8_dlc"] and result["actual"]["tdc_mode"] == "auto", result
+    hub.submit(s, [TxRequest(2, 0x101, 12 << F_RAW_DLC_SHIFT, 8, bytes(8), 0, 0)])
+    assert s.sink.wait(lambda k: len(k.of_kind("tx")) == 2, 3)
+    assert s.sink.of_kind("tx")[1]["result"] == "sent", s.sink.of_kind("tx")
+    assert peer.wait(lambda n: any(raw_dlc(f.flags) == 12 for f in n.frames()), 3)
+    snap = hub.snapshot()
+    assert snap["settings"]["actual"]["tdco"] == 12 and "tdc-manual" in snap["adapter"]["caps"]
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+
+    # an adapter that lacks a mode: refused with the reason, not kept as wanted
+    class NoLoopback(SimBackend):
+        def apply(self, settings):
+            if settings.loopback:
+                raise NotSupported("The adapter can't do loopback mode.")
+            super().apply(settings)
+
+    name = "hub-noloop"
+    hub = _hub(name, factory=lambda b: NoLoopback(b))
+    admin = hub.open_session("api", "root", "admin", "", True, CollectSink())
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, listen_only=False,
+                                                 loopback=True))
+    assert not result["ok"] and "loopback mode" in result["warning"], result
+    assert result["wanted"]["loopback"] is False and not result["differs"], result
+    hub.stop()
+    SimBus.discard(name)
+    print("test modes and TDC: compared as the adapter runs them, applied live and read "
+          "back, refused with the reason where the adapter lacks one; a raw DLC only with "
+          "cc-len8-dlc on (raw-dlc-off)  OK")
+
+
 def test_stop_and_update():
     name = "hub-stop"
     hub = _hub(name)
@@ -576,6 +657,7 @@ def main():
     test_load_percent()
     test_adapter_missing_and_back()
     test_reopen_now_and_managed_setup()
+    test_test_modes_and_tdc()
     test_stop_and_update()
     test_snapshot_keys()
     test_default_factory()

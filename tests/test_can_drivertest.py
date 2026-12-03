@@ -10,8 +10,9 @@ the simulated bus, each with a planted fault the tool must find:
   * id sweep: a DUT whose filter ignores one mask bit is caught by the one-bit-off
     neighbour (and the ranges show it); a correct filter passes; an IDE-blind filter is
     caught with both_formats; remote probes;
-  * generator: counts, bursts, raw DLC 9..15 frames as sent, a target bus load; and as a
-    load source for a DUT that loses every 50th frame, found by the sequence check;
+  * generator: counts, bursts, raw DLC 9..15 frames as sent (on a bus in cc-len8-dlc mode;
+    refused with the reason without it), a target bus load; and as a load source for a DUT
+    that loses every 50th frame, found by the sequence check;
   * timing matrix: the DUT's bit rate passes, another fails (bus-off seen), the settings
     and the settings lock are put back; refused without the right or with the lock held;
   * latency: a DUT that ignores every 5th request (timeouts, verdict), hardware clock;
@@ -271,9 +272,18 @@ def test_id_sweep_finds_a_broken_filter():
 
 # ---------------------------------------------------------------------------- generator
 def test_generator():
-    name = "dt-gen"
+    # a DLC of 9..15 needs the bus and the DUT in cc-len8-dlc mode; without it the job
+    # stops at once with the reason
+    name = "dt-gen-nodlc"
     hub = _hub(name)
-    node = SimNode(name, "dut", RATE)
+    _job, st = _run(hub, "generator", {"count": 30, "len_mode": "random", "raw_dlc": True,
+                                       "length": 8, "seed": 7})
+    assert st["state"] == "error" and st["error"]["code"] == "raw-dlc-off", st
+    assert "cc-len8-dlc" in st["error"]["detail"], st
+    _done(name, hub)
+    name = "dt-gen"
+    hub = _hub(name, bus={"cc_len8_dlc": True})
+    node = SimNode(name, "dut", RATE, cc_len8_dlc=True)
     _job, st = _run(hub, "generator", {"count": 300, "burst": 30, "gap_ms": 5,
                                        "len_mode": "random", "raw_dlc": True, "seed": 7})
     r = st["result"]
@@ -318,8 +328,9 @@ def test_generator():
     r = seq.status()["result"]
     assert r["gaps"] == 3 and r["missing"] == 3 and r["received"] == 196, r
     _done(name, hub, dut)
-    print("generator: random lengths with DLC 9..15, remote frames, a target load; it "
-          "loads a DUT that loses frames and the sequence check counts them  OK")
+    print("generator: random lengths with DLC 9..15 (cc-len8-dlc; without it: raw-dlc-off), "
+          "remote frames, a target load; it loads a DUT that loses frames and the sequence "
+          "check counts them  OK")
 
 
 # ---------------------------------------------------------------------------- matrix

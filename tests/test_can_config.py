@@ -8,6 +8,9 @@ treats them.
     bus) and left out at the next save; nothing in it makes config.json fail to load;
   * an edit (validate_input) refuses each thing it can't take, with a message that says
     what; a bus survives to_dict / from_dict unchanged; tx.allow_ids reads ids and ranges;
+  * the driver-test modes and transmitter delay compensation are off (not asked for) by
+    default, stored and read back, and refused where they contradict each other (non-ISO
+    or TDC without CAN FD, manual TDC without tdcv and tdco, values out of range ...);
   * a config.json of 3.1.1 (no can_buses) loads, saves and starts unchanged: the key is
     written only when there are buses, so the file is not rewritten;
   * ids: an invalid one, or one a bus before it has, becomes one derived from it (the
@@ -229,6 +232,62 @@ def test_edit_refusals():
     print(f"an edit refuses each of {len(cases)} kinds of bad value, with its reason  OK")
 
 
+def test_test_modes_and_tdc():
+    """The driver-test modes and transmitter delay compensation: off by default (not asked
+    for), read and written like the rest, refused where they contradict each other."""
+    b = CanBusConfig.from_dict(bus())
+    s = bus_settings(b.bus)
+    assert not (s.fd_non_iso or s.cc_len8_dlc or s.loopback or s.presume_ack
+                or s.triple_sampling), s
+    assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("", 0, 0, 0), s
+    fd = {"fd": True, "data_bitrate": 2_000_000}
+    cases = [
+        ({"fd_non_iso": True}, "CAN FD non-ISO is a CAN FD setting"),
+        ({**fd, "tdc_mode": "on"}, "The TDC mode is auto, manual, off"),
+        ({**fd, "tdc_mode": 1}, "The TDC mode is auto, manual, off"),   # (read as "1")
+        ({**fd, "tdc_mode": "auto", "tdco": 128}, "tdco must be 0 to 127"),
+        ({**fd, "tdc_mode": "manual", "tdcv": -1, "tdco": 5}, "tdcv must be 0 to 127"),
+        ({**fd, "tdc_mode": "auto", "tdco": 10, "tdcf": 200}, "tdcf must be 0 to 127"),
+        ({"tdc_mode": "auto", "tdco": 10}, "TDC) is a CAN FD setting"),
+        ({"tdc_mode": "off"}, "TDC) is a CAN FD setting"),
+        ({"tdco": 10}, "TDC) is a CAN FD setting"),
+        ({**fd, "tdco": 10}, "need the TDC mode auto or manual"),
+        ({**fd, "tdc_mode": "off", "tdcf": 3}, "need the TDC mode auto or manual"),
+        ({**fd, "tdc_mode": "manual", "tdco": 10}, "Manual TDC needs tdcv"),
+        ({**fd, "tdc_mode": "manual", "tdcv": 10}, "Manual TDC needs tdcv"),
+        ({**fd, "tdc_mode": "auto", "tdcv": 5, "tdco": 10}, "measures tdcv itself"),
+        ({**fd, "tdc_mode": "auto"}, "Automatic TDC needs tdco"),
+    ]
+    for over, text in cases:
+        refused(bus(bus=over), text)
+    good = [{"cc_len8_dlc": True, "loopback": True, "presume_ack": True,
+             "triple_sampling": True, "listen_only": False},
+            {**fd, "fd_non_iso": True, "tdc_mode": "auto", "tdco": 30, "tdcf": 40},
+            {**fd, "tdc_mode": "manual", "tdcv": 12, "tdco": 30},
+            {**fd, "tdc_mode": "off"}, {**fd, "tdc_mode": ""}]
+    for over in good:
+        b = CanBusConfig.from_dict(bus(bus=over))
+        b.validate_input()
+        again = CanBusConfig.from_dict(json.loads(json.dumps(b.to_dict())))
+        assert again.to_dict() == b.to_dict() and not again.input_notes
+        s = bus_settings(again.bus)
+        assert all(getattr(s, k) == v for k, v in over.items()), (s, over)
+    # loopback: said, not refused
+    b = CanBusConfig.from_dict(bus(bus={"loopback": True}))
+    assert any("Loopback is on" in w for w in b.input_warnings()), b.input_warnings()
+    tok = i18n.set_language("tr")
+    try:
+        refused(bus(bus={"fd_non_iso": True}), "CAN FD")
+        try:
+            CanBusConfig.from_dict(bus(bus={**fd, "tdc_mode": "auto"})).validate_input()
+        except ConfigError as e:
+            assert "tdco" in str(e) and "Automatic" not in str(e), str(e)
+    finally:
+        i18n.reset(tok)
+    print(f"test modes and TDC: off by default, stored and read back, {len(cases)} "
+          "contradictions refused (in Turkish too), loopback said  OK")
+
+
 def test_round_trip():
     full = bus(bus={"fd": True, "data_bitrate": 4_000_000, "listen_only": False},
                tx={"enabled": True, "allow_ids": "100-1FF, 7DF",
@@ -435,6 +494,7 @@ def main():
     test_defaults()
     test_normalised_with_notes()
     test_edit_refusals()
+    test_test_modes_and_tdc()
     test_round_trip()
     test_allow_ids()
     test_old_config_unchanged()
