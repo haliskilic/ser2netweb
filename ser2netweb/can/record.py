@@ -237,13 +237,16 @@ class TraceFiles:
 
     @property
     def size(self) -> int:
-        """Bytes on disk of every file of the recording."""
+        """Bytes on disk of every file of the recording (of the one being written: what
+        its file has; for BLF, which python-can writes, the writer's own count)."""
         current = 0
         if self._raw is not None:
             try:
                 current = self._raw.tell()
             except (OSError, ValueError):
                 pass
+        elif self._writer is not None:
+            current = self._writer.size
         return self.closed_bytes + current
 
     def write(self, frames: list[Frame]) -> None:
