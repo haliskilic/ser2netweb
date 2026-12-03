@@ -186,6 +186,11 @@ def test_stuck_and_flush():
     assert _wait(lambda: hub.link().detail["queued"] == 0, 3), "the adapter's queue too"
     assert any(a[1] == "can_flush" and "4 frame(s)" in a[2] for a in audit), audit
     hub.lock_release("holder", ["tx"])
+    # a periodic job's beat stuck in flight, the job removed: the flush counts it too
+    job = hub.periodic_add(s, _req(0x321, b"\xAA"), 50_000_000)
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    hub.periodic_remove(s, job)
+    assert hub.flush(admin) == {"ok": True, "flushed": 1, "error": ""}
     hub.stop()
     SimBus.discard(name)
     print("stuck + flush: no acknowledgement -> stuck (a `state` event), flush() drops the "

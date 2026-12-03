@@ -389,6 +389,8 @@ class TxScheduler:
                     self._done(p, now)
                     if p.job is None:
                         out.append(p.outcome("flushed"))
+                    else:     # (a periodic job's beat, its job maybe gone: counted too)
+                        self._flush_dropped += 1
                 if self._stuck_since:
                     self._stuck_since, self._stuck_frame, changed = 0.0, None, True
             dropped, self._flush_dropped = self._flush_dropped, 0
