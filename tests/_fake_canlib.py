@@ -16,9 +16,17 @@ silently:
     when the frame was acknowledged, which needs a peer (ack=True) and normal mode: a
     frame nobody acknowledges stays queued until canIOCTL_FLUSH_TX_BUFFER;
   * a classic frame keeps its DLC 9..15 only on a handle opened with
-    canOPEN_ACCEPT_LARGE_DLC; time stamps are per handle (0 when it went on bus), in its
-    timer scale, as wide as `ulong_bits`; a full receive queue drops frames and flags the
-    next one with canMSGERR_SW_OVERRUN;
+    canOPEN_ACCEPT_LARGE_DLC, and only such a handle sends one (canWrite's dlc 9..15 with
+    8 data bytes; any other sends DLC 8); time stamps are per handle (0 when it went on
+    bus), in its timer scale, as wide as `ulong_bits`; a full receive queue drops frames
+    and flags the next one with canMSGERR_SW_OVERRUN;
+  * a channel's handles all run one protocol: classic, CAN FD (canOPEN_CAN_FD) or non-ISO
+    CAN FD (canOPEN_CAN_FD_NONISO, only on a channel with canCHANNEL_CAP_CAN_FD_NONISO); a
+    handle in another mode is refused (canERR_NOT_SUPPORTED). `opens` records every
+    canOpenChannel (channel, flags);
+  * canSetBusParams' noSamp (1 or 3) is kept and canGetBusParams tells it; a preset bit
+    rate samples once. A channel's `triple` says what its device does with 3: "take",
+    "ignore" (keeps 1, canOK) or "refuse" (canERR_PARAM);
   * with reuse_handles, a new handle gets the lowest number free, as CANlib's handle table
     gives them: a number closed twice may close somebody else's handle.
 
@@ -95,9 +103,12 @@ class Channel:
         self.init_handle = None      # "handle" mode: the handle with init access
         self.init_thread = None      # "thread" mode: the thread whose handles have it
         self.params = DEFAULT_PARAMS
+        self.nosamp = 1              # samples per bit (canSetBusParams' noSamp)
+        self.triple = "take"         # noSamp 3: "take", "ignore" (keeps 1) or "refuse"
         self.fd_params = (2_000_000, 15, 4, 4)
         self.mode = kv.canDRIVER_NORMAL
         self.fd = None               # open as CAN FD (True), classic (False), not open (None)
+        self.non_iso = False         # ... as non-ISO CAN FD
         self.status = kv.canSTAT_ERROR_ACTIVE
         self.tec = self.rec = self.overrun_errors = 0
         self.stats = [0, 0, 0, 0, 0, 0, 0]
@@ -153,6 +164,7 @@ class FakeCanlib:
         self.failing: dict[str, int] = {}      # function name -> the error code it returns
         self.before_call = None                # before_call(name, args), outside the lock
         self.wire = []                         # (ident, data, dlc, flags) acknowledged frames
+        self.opens = []                        # (channel, flags) of every canOpenChannel
         self.calls = []                        # (function, handle id or None, thread id)
         self.lock = threading.RLock()
         self.cond = threading.Condition(self.lock)
@@ -250,9 +262,12 @@ class FakeCanlib:
         if ch.flags() & kv.canCHANNEL_IS_EXCLUSIVE and not flags & kv.canOPEN_OVERRIDE_EXCLUSIVE:
             return kv.canERR_NOCHANNELS
         fd = bool(flags & (kv.canOPEN_CAN_FD | kv.canOPEN_CAN_FD_NONISO))
+        non_iso = bool(flags & kv.canOPEN_CAN_FD_NONISO)
         if fd and not ch.caps & kv.canCHANNEL_CAP_CAN_FD:
             return kv.canERR_NOT_SUPPORTED
-        if ch.handles and ch.fd is not None and ch.fd != fd:
+        if non_iso and not ch.caps & kv.canCHANNEL_CAP_CAN_FD_NONISO:
+            return kv.canERR_NOT_SUPPORTED
+        if ch.handles and ch.fd is not None and (ch.fd != fd or ch.non_iso != non_iso):
             return kv.canERR_NOT_SUPPORTED
         if flags & kv.canOPEN_REQUIRE_INIT_ACCESS and (
                 ch.init_thread not in (None, thread) if self.init_access_mode == "thread"
@@ -265,7 +280,7 @@ class FakeCanlib:
         h = Handle(hid, index, flags, thread, external)
         self.handles[h.id] = h
         ch.handles.append(h)
-        ch.fd = fd
+        ch.fd, ch.non_iso = fd, non_iso
         if not flags & kv.canOPEN_NO_INIT_ACCESS:
             if self.init_access_mode == "thread":
                 if ch.init_thread is None:
@@ -303,7 +318,7 @@ class FakeCanlib:
                 for x in ch.handles):
             ch.init_thread = None
         if not ch.handles:
-            ch.fd = None
+            ch.fd, ch.non_iso = None, False
 
     def ticks(self, h):
         us = self.clock_start_us + int((time.monotonic() - h.since) * 1e6) if h.on_bus else 0
@@ -439,6 +454,7 @@ class FakeCanlib:
 
     def f_canOpenChannel(self, channel, flags):
         with self.lock:
+            self.opens.append((value(channel), value(flags)))
             return self._open(value(channel), value(flags), threading.get_ident())
 
     def f_canClose(self, hnd):
@@ -477,14 +493,19 @@ class FakeCanlib:
     def f_canSetBusParams(self, hnd, freq, tseg1, tseg2, sjw, nosamp, sync):
         def apply(ch):
             f = value(freq)
+            samples = value(nosamp) or 1
             if (CLASSIC_PRESETS.get(f) or FD_PRESETS.get(f) or (f,))[0] in self.refuse_bitrates:
+                return kv.canERR_PARAM
+            if samples not in (1, 3) or (samples == 3 and ch.triple == "refuse"):
                 return kv.canERR_PARAM
             if f < 0:
                 if f not in CLASSIC_PRESETS and f not in FD_PRESETS:
                     return kv.canERR_PARAM
                 ch.params = CLASSIC_PRESETS.get(f) or FD_PRESETS[f]
+                ch.nosamp = 1                     # (a preset: CANlib's own timing)
             elif value(tseg1) or value(tseg2):
                 ch.params = (f, value(tseg1), value(tseg2), value(sjw) or 1)
+                ch.nosamp = 3 if samples == 3 and ch.triple == "take" else 1
             else:
                 return kv.canERR_PARAM            # no quanta for a bit rate CANlib has no preset of
             return kv.canOK
@@ -519,10 +540,12 @@ class FakeCanlib:
             h = self._h(hnd)
             if h is None:
                 return kv.canERR_INVHANDLE
-            f, t1, t2, s = self.channels[h.channel].params
+            ch = self.channels[h.channel]
+            f, t1, t2, s = ch.params
+            n = ch.nosamp
             if self.handle_level_status and not h.on_bus:
                 f = t1 = t2 = s = 0
-            for arg, v in ((freq, f), (tseg1, t1), (tseg2, t2), (sjw, s), (nosamp, 1),
+            for arg, v in ((freq, f), (tseg1, t1), (tseg2, t2), (sjw, s), (nosamp, n),
                            (sync, 0)):
                 put(arg, v)
         return kv.canOK
@@ -580,9 +603,19 @@ class FakeCanlib:
             if h is None:
                 return kv.canERR_INVHANDLE
             n = value(dlc)
+            f = value(flags)
             obj = target(buf)
-            data = bytes(obj)[:n] if obj is not None else b""
-            return self._write(h, value(ident), data, n, value(flags))
+            if not f & kv.canFDMSG_FDF:
+                if n > 15:
+                    return kv.canERR_PARAM
+                # a classic frame carries 8 bytes at most; a DLC of 9..15 only from a
+                # handle opened with canOPEN_ACCEPT_LARGE_DLC (else DLC 8)
+                data = bytes(obj)[:min(n, 8)] if obj is not None else b""
+                if n > 8 and not h.flags & kv.canOPEN_ACCEPT_LARGE_DLC:
+                    n = 8
+            else:
+                data = bytes(obj)[:n] if obj is not None else b""
+            return self._write(h, value(ident), data, n, f)
 
     def f_canWriteSync(self, hnd, timeout):
         with self.lock:

@@ -15,7 +15,17 @@ on the device, see the CAN backend's notes):
   * a frame another handle of the same channel sent (another program on this computer,
     or the other handle of the same python-can bus) comes in with canMSG_LOCAL_TXACK;
   * a classic frame keeps a DLC of 9..15 only on a handle opened with
-    canOPEN_ACCEPT_LARGE_DLC (else CANlib reports DLC 8).
+    canOPEN_ACCEPT_LARGE_DLC (else CANlib reports DLC 8), and only such a handle sends one
+    (canWrite's dlc 9..15 with 8 data bytes; else it goes out as DLC 8);
+  * every handle of a channel runs the channel's protocol: CANlib opens no handle in
+    another mode (classic, CAN FD with canOPEN_CAN_FD, non-ISO CAN FD with
+    canOPEN_CAN_FD_NONISO) than the handles open already, so the mode a handle was opened
+    in is the channel's; CANlib has no call that reads it back (non-ISO against ISO is not
+    checked on a device yet);
+  * canSetBusParams takes the number of samples per bit (noSamp: 1, or 3 for triple
+    sampling on classic CAN), and canGetBusParams tells it back; CANlib has no loopback
+    or presume-ack setting and no transmitter delay compensation values (a CAN FD
+    adapter compensates the delay itself).
 
 Nothing here loads the library: it works on the library object python-can loaded (or a
 stand-in object in the tests)."""

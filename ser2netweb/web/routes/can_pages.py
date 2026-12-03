@@ -98,11 +98,18 @@ FORM_MODES = ("one-shot", *(mode for _attr, mode in TEST_MODES), "tdc-auto", "td
 def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
     """For each of FORM_MODES whether the bus's adapter offers it, as far as it says: the
     modes its driver has (the status' link.detail.ctrlmode_supported: Linux 6.0 and later,
-    the simulated bus); python-can sets none of them; True where nothing is known."""
+    the simulated bus); True where nothing is known. Through python-can: a Kvaser
+    channel's caps (CANlib's modes; before it opened, the ones CANlib may have), none for
+    the other interfaces."""
     from ...can.backend import default_backend
     kind = default_backend() if bus.adapter.backend == "auto" else bus.adapter.backend
     if kind == "pythoncan":
-        return {mode: False for mode in FORM_MODES}
+        from ...can.pythoncan import KVASER_MODES
+        if (bus.adapter.pythoncan.interface or "kvaser").strip().lower() != "kvaser":
+            return {mode: False for mode in FORM_MODES}
+        caps = (st.get("adapter") or {}).get("caps")
+        known = caps if isinstance(caps, list) and caps else KVASER_MODES
+        return {mode: mode in known for mode in FORM_MODES}
     modes = ((st.get("link") or {}).get("detail") or {}).get("ctrlmode_supported")
     if not isinstance(modes, list):
         return {mode: True for mode in FORM_MODES}

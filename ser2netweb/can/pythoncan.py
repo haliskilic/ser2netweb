@@ -9,6 +9,15 @@ DLC 9..15 of a classic frame, and whether an echo is a frame of this bus or of a
 program. Status, error counters, bus load and the settings the channel really runs come
 from CANlib too (kvaser.py), on a handle of the thread that asks.
 
+The modes for driver tests (backend.TEST_MODES) and TDC: for Kvaser what CANlib has
+(kvaser_modes_problem): non-ISO CAN FD (the handles opened with canOPEN_CAN_FD_NONISO),
+cc-len8-dlc (a classic frame sent with its DLC of 9..15: the handles take one with
+canOPEN_ACCEPT_LARGE_DLC; one received is always kept), triple sampling on classic CAN
+(canSetBusParams' noSamp 3, read back), and transmitter delay compensation left to the
+adapter or "auto" (it compensates itself; CANlib takes no TDC values). Loopback,
+presume-ack and manual TDC or TDC off are refused with what CANlib does instead. The
+other interfaces get none of them through python-can.
+
 Threads: recv() runs in the hub's reader thread, send() in its scheduler thread, the rest in
 its status thread. For Kvaser the reader alone reads python-can's read handle and the sender
 alone writes its write handle (flush and restart take both locks first); status queries go
@@ -45,7 +54,7 @@ import threading
 import time
 import traceback
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Collection, Iterator
 
 from .. import optional
 from . import errframe
@@ -53,7 +62,7 @@ from . import kvaser as kv
 from .backend import (NOT_ASKED, AdapterMissing, BackendError, BusSettings, LinkInfo,
                       NotPermitted, NotSupported, RawRx, TxQueueFull, unsupported)
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
-                    F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX, FD_LENGTHS, fd_length, len_ok)
+                    F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX, FD_LENGTHS, fd_length, len_ok, raw_dlc)
 
 if TYPE_CHECKING:
     from .config import CanBusConfig
@@ -148,9 +157,53 @@ def _settings_of(s: BusSettings) -> BusSettings:
 
 def _test_modes_problem(s: BusSettings) -> str:
     """Why this backend can't run the driver-test modes or the transmitter delay
-    compensation `s` asks for ("" when it asks for none): python-can sets none of them."""
+    compensation `s` asks for ("" when it asks for none) on an interface other than
+    Kvaser: python-can passes none of them on."""
     problem = unsupported(s, frozenset())
     return f"{problem[:-1]} through python-can." if problem else ""
+
+
+# the modes for driver tests and TDC a Kvaser channel may have through CANlib (LinkInfo.caps'
+# names; which ones a channel has: kvaser_caps)
+KVASER_MODES = frozenset({"fd-non-iso", "cc-len8-dlc", "triple-sampling", "tdc-auto"})
+
+
+def kvaser_modes_problem(s: BusSettings, caps: Collection[str]) -> str:
+    """Why a Kvaser channel through CANlib can't run the modes for driver tests and the
+    transmitter delay compensation `s` asks for ("" when it can), an English sentence.
+    `caps`: the channel's (kvaser_caps). CANlib has no loopback or presume-ack setting for
+    these adapters, and no TDC values: the adapter compensates the delay itself."""
+    if s.loopback:
+        return ("The Kvaser adapter can't do loopback mode through CANlib: CANlib has no such "
+                "setting for it (its driver mode canDRIVER_SELFRECEPTION is not implemented); "
+                "what it sends goes onto the bus, and the echo of each frame comes back.")
+    if s.presume_ack:
+        return ("The Kvaser adapter can't do presume-ack mode through CANlib: CANlib has no "
+                "such setting; a frame nobody acknowledges is sent again until a node does.")
+    if s.triple_sampling and s.fd:
+        return ("Triple sampling is a classic CAN mode: on a CAN FD bus python-can gives "
+                "CANlib one sample per bit (canSetBusParams' noSamp 1).")
+    if s.fd and s.tdc_mode in ("manual", "off"):
+        return (f"CANlib can't set transmitter delay compensation to {s.tdc_mode}: the Kvaser "
+                "adapter compensates the transceiver's delay itself (as in auto mode, with an "
+                "offset of its own), and CANlib takes no TDC values. Leave the TDC mode to the "
+                "driver, or set it to auto.")
+    if s.cc_len8_dlc and "cc-len8-dlc" not in caps:
+        return ("This CANlib does not open a channel with canOPEN_ACCEPT_LARGE_DLC, so a "
+                "classic frame can't be sent with a DLC of 9 to 15 (cc-len8-dlc).")
+    problem = unsupported(s, caps)
+    return f"{problem[:-1]} through CANlib." if problem else ""
+
+
+def kvaser_tdc_note(s: BusSettings) -> str:
+    """What becomes of the TDC values asked for with TDC auto on a Kvaser channel ("" when
+    none): CANlib takes none, the adapter uses its own."""
+    if not s.fd or s.tdc_mode != "auto" or not (s.tdco or s.tdcf):
+        return ""
+    given = ", ".join(f"{name} {getattr(s, name)}" for name in ("tdco", "tdcf")
+                      if getattr(s, name))
+    return (f"Transmitter delay compensation is the Kvaser adapter's own (auto): CANlib takes "
+            f"no TDC values, so {given} is not used.")
 
 
 def _clean_args(args: Any) -> dict[str, Any]:
@@ -242,9 +295,12 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
     """python-can's KvaserBus arguments for the bit timing of the settings: the predefined
     CANlib bit rates where they fit, else the bit rate with the quanta of each segment
     (classic; python-can then calls canSetBusParams with them), or a BitTimingFd at 80 MHz
-    (CAN FD; canSetBusParams + canSetBusParamsFd)."""
+    (CAN FD; canSetBusParams + canSetBusParamsFd). Triple sampling (classic) goes as
+    canSetBusParams' noSamp 3, always with the quanta (not with a preset bit rate, whose
+    timing CANlib chooses itself)."""
     if not s.fd:
-        if not custom_timing(s) and s.bitrate in KVASER_CLASSIC_RATES:
+        samples = 3 if s.triple_sampling else 1
+        if not custom_timing(s) and s.bitrate in KVASER_CLASSIC_RATES and samples == 1:
             return {"bitrate": s.bitrate}
         if s.tq:
             tseg1, tseg2 = s.prop_seg + s.phase_seg1, s.phase_seg2
@@ -253,10 +309,10 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
                 raise NotSupported(f"A bit of {quanta} quanta of {s.tq} ns is not a whole bit "
                                    "rate.")
             return {"bitrate": 10**9 // (s.tq * quanta), "tseg1": tseg1, "tseg2": tseg2,
-                    "sjw": s.sjw or _default_sjw(s.phase_seg1, tseg2), "no_samp": 1}
+                    "sjw": s.sjw or _default_sjw(s.phase_seg1, tseg2), "no_samp": samples}
         bt = bit_timing(s, can, f_clock or KVASER_CLASSIC_CLOCK)
         return {"bitrate": s.bitrate, "tseg1": bt.tseg1, "tseg2": bt.tseg2, "sjw": bt.sjw,
-                "no_samp": 1}
+                "no_samp": samples}
     if (not custom_timing(s) and s.bitrate in KVASER_FD_RATES
             and s.data_bitrate in KVASER_FD_RATES):
         return {"bitrate": s.bitrate, "fd": True, "data_bitrate": s.data_bitrate}
@@ -480,10 +536,12 @@ def kvaser_open_hooks(module: Any, state: dict[str, Any]) -> Iterator[None]:
         handle too, before the bus goes on: only one handle of a channel has init access,
         and the call through a handle without it does nothing and returns canOK. The read
         handle is opened first, so it is the one that has it, if this process does.
-    state["handles"] gets the handles it opened."""
+    state["handles"] gets the handles it opened, state["flags"] the flags CANlib opened each
+    one with (its mode among them: classic, canOPEN_CAN_FD or canOPEN_CAN_FD_NONISO)."""
     orig_open = getattr(module, "canOpenChannel", None)
     orig_mode = getattr(module, "canSetBusOutputControl", None)
     state.setdefault("handles", [])
+    state.setdefault("flags", [])
     state.setdefault("large_dlc", True)
     if orig_open is None or orig_mode is None:
         with _OPEN_LOCK:
@@ -493,12 +551,14 @@ def kvaser_open_hooks(module: Any, state: dict[str, Any]) -> Iterator[None]:
     def open_channel(channel: Any, flags: int) -> Any:
         try:
             handle = orig_open(channel, flags | kv.canOPEN_ACCEPT_LARGE_DLC)
+            flags |= kv.canOPEN_ACCEPT_LARGE_DLC
         except Exception as e:
             if getattr(e, "error_code", None) not in (kv.canERR_PARAM, kv.canERR_NOT_SUPPORTED):
                 raise
             handle = orig_open(channel, flags)
             state["large_dlc"] = False
         state["handles"].append(handle)
+        state["flags"].append(int(flags))
         return handle
 
     def set_mode(handle: Any, mode: int) -> Any:
@@ -554,10 +614,19 @@ def release_kvaser(can: Any, cl: kv.Canlib, bus: Any, handles: list[Any]) -> Non
             cl.close(handle)
 
 
-def kvaser_caps(info: kv.ChannelInfo) -> frozenset[str]:
-    caps = {"berr-reporting", "tx-flush"}
+def kvaser_caps(info: kv.ChannelInfo, large_dlc: bool = True) -> frozenset[str]:
+    """What a CANlib channel can do (LinkInfo.caps' names). Of the modes for driver tests
+    (KVASER_MODES): triple sampling (canSetBusParams' noSamp; whether a device takes it is
+    read back), cc-len8-dlc where the handles take canOPEN_ACCEPT_LARGE_DLC (`large_dlc`),
+    and for CAN FD the adapter's own transmitter delay compensation (tdc-auto) and non-ISO
+    CAN FD where CANlib says the channel has it (canCHANNEL_CAP_CAN_FD_NONISO)."""
+    caps = {"berr-reporting", "tx-flush", "triple-sampling"}
+    if large_dlc:
+        caps.add("cc-len8-dlc")
     if info.caps & kv.canCHANNEL_CAP_CAN_FD:
-        caps.add("fd")
+        caps.update(("fd", "tdc-auto"))
+        if info.caps & kv.canCHANNEL_CAP_CAN_FD_NONISO:
+            caps.add("fd-non-iso")
     if info.caps & kv.canCHANNEL_CAP_SILENT_MODE:
         caps.add("listen-only")
     if not info.virtual:
@@ -572,7 +641,7 @@ class KvaserLink:
     matching."""
 
     def __init__(self, cl: kv.Canlib, info: kv.ChannelInfo, bus: Any, shared: bool,
-                 large_dlc: bool, fd: bool, exclusive: bool) -> None:
+                 large_dlc: bool, fd: bool, exclusive: bool, non_iso: bool = False) -> None:
         self.cl = cl
         self.info = info
         self.channel = info.channel
@@ -582,8 +651,12 @@ class KvaserLink:
         self.write_handle = bus._write_handle
         self.shared = shared            # another program had the channel on bus before us
         self.large_dlc = large_dlc
-        self.status_flags = (kv.canOPEN_NO_INIT_ACCESS | kv.canOPEN_ACCEPT_VIRTUAL
-                             | (kv.canOPEN_CAN_FD if fd else 0)
+        # python-can's handles opened in non-ISO CAN FD mode: the channel runs it (CANlib
+        # opens no handle in another mode than the channel's other handles)
+        self.non_iso = fd and non_iso
+        # (every handle of a channel in the channel's mode: classic, CAN FD or non-ISO)
+        mode = (kv.canOPEN_CAN_FD_NONISO if self.non_iso else kv.canOPEN_CAN_FD) if fd else 0
+        self.status_flags = (kv.canOPEN_NO_INIT_ACCESS | kv.canOPEN_ACCEPT_VIRTUAL | mode
                              | (kv.canOPEN_OVERRIDE_EXCLUSIVE if exclusive else 0))
         self._status: dict[int, int] = {}
         self._status_lock = threading.Lock()
@@ -618,6 +691,7 @@ class KvaserLink:
         self.warnings: list[str] = []
         self.unavailable: set[str] = set()   # status calls this channel does not answer
         self.listen_emulated = False     # listen-only on a virtual channel: send() refuses
+        self.triple = False              # opened with canSetBusParams' noSamp 3
 
     # ------------------------------------------------------------ status handles
     def current_channel(self) -> int:
@@ -707,7 +781,11 @@ class KvaserLink:
     # ------------------------------------------------------------ settings read back
     def read_settings(self, wanted: BusSettings) -> BusSettings:
         """What the channel runs (canGetBusParams, canGetBusParamsFd,
-        canGetBusOutputControl), for the parts CANlib tells; the rest as wanted."""
+        canGetBusOutputControl), for the parts CANlib tells; the rest as wanted. The modes
+        for driver tests: triple sampling from canGetBusParams' noSamp (classic), non-ISO
+        CAN FD as python-can's handles were opened, cc-len8-dlc where asked for and the
+        handles take a DLC above 8, TDC "auto" on CAN FD (the adapter's own: CANlib tells
+        no values); loopback and presume-ack off."""
         handle = self.status_handle()
         nominal = self.cl.bus_params(handle)
         self.driver_mode = self.cl.driver_mode(handle)
@@ -716,6 +794,10 @@ class KvaserLink:
             wanted, bitrate=nominal.freq, sample_point=nominal.sample_point, sjw=nominal.sjw,
             listen_only=self.driver_mode == kv.canDRIVER_SILENT or self.listen_emulated,
             one_shot=False, **NOT_ASKED)
+        actual.triple_sampling = not wanted.fd and nominal.nosamp == 3
+        actual.cc_len8_dlc = wanted.cc_len8_dlc and self.large_dlc
+        if wanted.fd:
+            actual.fd_non_iso, actual.tdc_mode = self.non_iso, "auto"
         if wanted.tq:
             quanta = 1 + nominal.tseg1 + nominal.tseg2
             actual.tq = round(1e9 / (nominal.freq * quanta)) if nominal.freq > 0 else 0
@@ -762,6 +844,10 @@ class KvaserLink:
                     and abs(actual.data_sample_point - wanted.data_sample_point) > 0.02):
                 out.append(f"The channel samples the CAN FD data phase at "
                            f"{actual.data_sample_point:.1%}, not {wanted.data_sample_point:.1%}.")
+            if (not differs and self.triple and wanted.triple_sampling and not wanted.fd
+                    and not actual.triple_sampling):
+                out.append("The channel samples each bit once: it did not take triple sampling "
+                           "(canGetBusParams' noSamp is not 3).")
             self.init_access = False if differs else (None if self.shared else True)
         if self.driver_mode == kv.canDRIVER_OFF:
             out.append("The channel's driver (transceiver) is off: it neither sends nor "
@@ -949,7 +1035,7 @@ class KvaserLink:
             "listen_only_emulated": self.listen_emulated,
             "lost_echoes": self.skipped, "clock_drift_us": self.clock.drift_ns // 1000,
         }
-        link = LinkInfo(state="unknown", up=True, caps=kvaser_caps(info),
+        link = LinkInfo(state="unknown", up=True, caps=kvaser_caps(info, self.large_dlc),
                         name=info.name or f"Kvaser channel {self.channel}",
                         hardware=info.describe(), detail=detail)
         frames: list[tuple[int, bytes]] = []
@@ -1089,6 +1175,8 @@ class PythonCanBackend:
         self._ready = threading.Event()   # set when the bus is open (or closed for good)
         self._injected: deque[RawRx] = deque()   # error frames of state changes, to deliver
         self._dropped = 0                 # lost frames not yet told (no frame to tell them with)
+        # Kvaser: modes the channel was seen not to take (caps' names): no longer offered
+        self._not_taken: set[str] = set()
         # set by the hub: every bus opened again (apply, restart, another program letting go)
         # is opened inside reset_guard(error), so nothing is sent meanwhile and what was in
         # flight fails with `error` (its echo will not come)
@@ -1117,12 +1205,13 @@ class PythonCanBackend:
         if new.one_shot:   # (python-can retries until acknowledged; say so, as Linux does)
             raise NotSupported("The adapter can't do one-shot mode through python-can: its "
                                "frames are retried until they are acknowledged.")
-        if problem := _test_modes_problem(new):
+        if problem := self._modes_problem(new):
             raise NotSupported(problem)
         with self._lock:
             old, self.settings = self.settings, new
             try:
                 self._reopen()
+                self._check_taken(new)
             except BackendError:
                 self.settings = old
                 try:
@@ -1277,13 +1366,19 @@ class PythonCanBackend:
         remote = bool(can_id & CAN_RTR_FLAG)
         ext = bool(can_id & CAN_EFF_FLAG)
         payload = b"" if remote else bytes(data[:length]).ljust(length, b"\0")
+        # a classic frame of 8 bytes with a DLC of 9..15 (cc-len8-dlc): CANlib's canWrite
+        # takes it as the frame's dlc (python-can passes msg.dlc)
+        raw = raw_dlc(flags) if not fd and length == 8 and raw_dlc(flags) > 8 else 0
         msg = can.Message(arbitration_id=can_id & (CAN_EFF_MASK if ext else CAN_SFF_MASK),
                           is_extended_id=ext, is_remote_frame=remote, is_fd=fd,
-                          bitrate_switch=fd and bool(flags & F_BRS), dlc=length, data=payload)
+                          bitrate_switch=fd and bool(flags & F_BRS), dlc=raw or length,
+                          data=payload)
         with self._tx_lock:
             bus, link = self._bus, self._kv
             if bus is None:
                 raise AdapterMissing(self._error or "The adapter is not open.")
+            if raw:
+                self._check_raw_dlc(link)
             token = None
             if link is not None:
                 token = link.expect(_echo_key(can_id, flags, length, payload))
@@ -1293,6 +1388,18 @@ class PythonCanBackend:
                 if link is not None and token is not None:
                     link.unexpect(token)
                 raise _tx_error(e) from None
+
+    def _check_raw_dlc(self, link: KvaserLink | None) -> None:
+        """Raises NotSupported unless a classic frame can go out with a DLC of 9..15: a
+        Kvaser channel in cc-len8-dlc mode whose handles take one (never DLC 8 instead)."""
+        if link is None:
+            raise NotSupported(f"The python-can interface {self.interface} can't send a DLC "
+                               "of 9 to 15 (cc-len8-dlc).")
+        if not self.settings.cc_len8_dlc:
+            raise NotSupported("A DLC of 9 to 15 needs the bus in cc-len8-dlc mode.")
+        if not link.large_dlc:
+            raise NotSupported("This CANlib does not open a channel with "
+                               "canOPEN_ACCEPT_LARGE_DLC: a DLC of 9 to 15 can't be sent.")
 
     # ------------------------------------------------------------ status
     def link_info(self) -> LinkInfo:
@@ -1319,6 +1426,7 @@ class PythonCanBackend:
                     raise
                 return self._link_info()   # (a reopen closed it meanwhile: the new bus's)
             info.restarts = self.restarts
+            info.caps = frozenset(info.caps - self._not_taken)
             info.detail["python_can"] = _version(self._can)
             info.detail["warnings"] = [*info.detail.get("warnings", []), *self._warnings]
             now = time.time_ns()
@@ -1374,6 +1482,35 @@ class PythonCanBackend:
                                "mode, so this adapter would acknowledge every frame on the "
                                "bus: let it take part in the bus, or use an adapter that can "
                                "listen only.")
+
+    def _kvaser_caps(self, link: KvaserLink | None) -> frozenset[str]:
+        """The open Kvaser channel's caps without the modes it was seen not to take; with
+        no channel open, every mode CANlib may have (the channel decides when it opens)."""
+        caps = kvaser_caps(link.info, link.large_dlc) if link is not None else KVASER_MODES
+        return frozenset(caps - self._not_taken)
+
+    def _modes_problem(self, s: BusSettings) -> str:
+        """Why the modes for driver tests and the TDC of `s` can't be run ("" when they
+        can): Kvaser as its channel can through CANlib, any other interface not at all."""
+        if self.interface != "kvaser":
+            return _test_modes_problem(s)
+        return kvaser_modes_problem(s, self._kvaser_caps(self._kv))
+
+    def _check_taken(self, s: BusSettings) -> None:
+        """After the Kvaser channel was opened anew with `s`: raises NotSupported for a mode
+        it can't run (known only once it is open) or did not take (read back: a device that
+        keeps one sample per bit). Nothing when another program holds its settings (that
+        is NotPermitted, apply()'s to say)."""
+        link = self._kv
+        if link is None or link.init_access is False:
+            return
+        if problem := kvaser_modes_problem(s, self._kvaser_caps(link)):
+            raise NotSupported(problem)
+        actual = link.actual
+        if s.triple_sampling and not s.fd and actual is not None and not actual.triple_sampling:
+            self._not_taken.add("triple-sampling")
+            raise NotSupported(f"{link.info.describe()} did not take triple sampling: it samples "
+                               "each bit once (canGetBusParams' noSamp is not 3).")
 
     def _open_locked(self) -> None:
         self._ready.clear()
@@ -1504,21 +1641,29 @@ class PythonCanBackend:
             raise AdapterMissing("No other program has the Kvaser channel on bus, and this bus "
                                  "does not set the adapter up itself (manage is off): waiting "
                                  "for one.")
+        # the modes for driver tests: what the channel has goes to CANlib, the rest is said
+        caps = frozenset(kvaser_caps(info) - self._not_taken)
+        run = dataclasses.replace(
+            s, triple_sampling=s.triple_sampling and "triple-sampling" in caps,
+            fd_non_iso=s.fd and s.fd_non_iso and "fd-non-iso" in caps)
         kw = {k: v for k, v in self.args.items() if k != "f_clock"}
         if self.manage:
-            kw.update(kvaser_timing_kwargs(s, can, self._f_clock()))
+            kw.update(kvaser_timing_kwargs(run, can, self._f_clock()))
         else:
             kw["no_init_access"] = True
             if s.fd:
                 kw["fd"] = True
+        if run.fd_non_iso:
+            kw["fd_non_iso"] = True    # (the handles' mode: also without init access)
         kw.update(receive_own_messages=True, single_handle=False,
                   driver_mode=not s.listen_only or emulated)
         kw.setdefault("accept_virtual", True)
         if s.one_shot:
             self._warnings.append("One-shot mode is not available through python-can: "
                                   "frames are retried until acknowledged.")
-        if problem := _test_modes_problem(s):
-            self._warnings.append(problem)
+        for problem in (kvaser_modes_problem(s, caps), kvaser_tdc_note(s)):
+            if problem:
+                self._warnings.append(problem)
         state: dict[str, Any] = {}
         with kvaser_open_hooks(module, state):
             try:
@@ -1527,16 +1672,26 @@ class PythonCanBackend:
                 # (canSetBusParams refusing the timing, canBusOn failing, ...: python-can
                 # leaves the handles it opened open)
                 release_kvaser(can, cl, failed_bus(e, can), state["handles"])
-                raise _open_error(e, "kvaser") from None
+                error = _open_error(e, "kvaser")
+                if kw.get("no_samp") == 3 and isinstance(error, NotSupported):
+                    # (a device that refuses three samples per bit: opened without them
+                    # from now on, with the reason as a warning)
+                    self._not_taken.add("triple-sampling")
+                    raise NotSupported(f"{info.describe()} did not take triple sampling "
+                                       f"(canSetBusParams with noSamp 3): {error}") from None
+                raise error from None
         link: KvaserLink | None = None
         try:
             if not hasattr(bus, "_read_handle") or not hasattr(bus, "_write_handle"):
                 raise NotSupported(f"python-can {_version(can)} keeps its Kvaser handles where "
                                    "this backend does not look for them (_read_handle, "
                                    "_write_handle).")
+            opened = state["flags"][0] if state["flags"] else 0
             link = KvaserLink(cl, info, bus, shared, state["large_dlc"], s.fd,
-                              bool(kw.get("exclusive")))
+                              bool(kw.get("exclusive")),
+                              non_iso=bool(opened & kv.canOPEN_CAN_FD_NONISO))
             link.listen_emulated = emulated
+            link.triple = kw.get("no_samp") == 3
             link.probe()
             link.check(s, self.manage, self._want_bitrate(), at_open=True)
         except Exception as e:
@@ -1702,6 +1857,8 @@ def kvaser_adapters(cl: kv.Canlib) -> list[dict[str, Any]]:
             "hardware": i.describe(),
             "serial": str(i.serial) if i.serial else "", "ean": i.ean, "virtual": i.virtual,
             "in_use": bool(i.flags & kv.canCHANNEL_IS_OPEN), "caps": sorted(kvaser_caps(i)),
+            # (the modes for driver tests the bus form offers for it, as Linux's "modes")
+            "modes": sorted(kvaser_caps(i)),
             "detail": {"canlib_caps": i.cap_names, "firmware": i.firmware, "driver": i.driver,
                        "driver_version": i.driver_version, "card_number": i.card_number,
                        "channel_on_card": i.chan_on_card},

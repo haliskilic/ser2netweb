@@ -547,7 +547,8 @@ var CAN = (function () {
         var fd = field("bus.fd");
         if (fd) fd.dispatchEvent(new Event("change", {bubbles: true}));
       }
-      offerModes(form, backend === "pythoncan" ? [] : a.modes);
+      // (python-can: a Kvaser channel's modes through CANlib, none for other interfaces)
+      offerModes(form, Array.isArray(a.modes) ? a.modes : (backend === "pythoncan" ? [] : a.modes));
       var name = field("name");
       if (name && !name.value) name.value = backend === "sim" ? "sim" : (a.channel || a.label || "").replace(/\s+/g, "-");
       dirty = true;

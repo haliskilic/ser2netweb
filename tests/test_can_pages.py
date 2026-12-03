@@ -292,9 +292,10 @@ def test_modes_in_the_forms(admin: Browser, adm: Api, edit: str) -> None:
     assert 'data-st="text"' in live["tdc_mode"] and " disabled" not in live["loopback"]
     assert 'data-show-when="tdc_mode=auto,manual">tdco' in page
     assert 'name="rawdlc"' in page, "the transmit form offers a DLC of 9..15"
-    # an adapter through python-can: none of them (greyed out, with the reason)
+    # an adapter through python-can other than Kvaser: none of them (greyed out, with the
+    # reason)
     pc = {"name": "pc-bus", "enabled": False, "adapter": {"backend": "pythoncan",
-                                                          "pythoncan": {"interface": "kvaser"}},
+                                                          "pythoncan": {"interface": "pcan"}},
           "bus": {"listen_only": False, "loopback": True}}
     st, out = adm.post("/buses", pc)
     assert st == 201, out
@@ -305,6 +306,24 @@ def test_modes_in_the_forms(admin: Browser, adm: Api, edit: str) -> None:
         "a mode that is on can be switched off"
     assert form.count("this adapter’s driver does not offer it</span>") >= 6, "the reason"
     assert adm.delete(f"/buses/{out['id']}")[0] == 200
+    # a Kvaser channel through CANlib: what CANlib can set (the channel's caps once it is
+    # open); loopback, presume-ack, manual TDC and one-shot not
+    pc["adapter"]["pythoncan"]["interface"] = "kvaser"
+    pc["bus"]["loopback"] = False
+    st, out = adm.post("/buses", pc)
+    assert st == 201, out
+    st, _h, form = admin.get(f"/can/{out['id']}/edit")
+    caps = _tags(form, "data-cap")
+    for mode in ("cc-len8-dlc", "triple-sampling", "fd-non-iso", "tdc-auto"):
+        assert " disabled" not in caps[mode], (mode, caps[mode])
+    for mode in ("loopback", "presume-ack", "tdc-manual", "one-shot"):
+        assert " disabled" in caps[mode], (mode, caps[mode])
+    assert adm.delete(f"/buses/{out['id']}")[0] == 200
+    bus = CanBusConfig.from_dict({"name": "x", "adapter": {"backend": "pythoncan",
+                                                           "pythoncan": {"interface": "kvaser"}}})
+    offered = can_pages.modes_offered({"adapter": {"caps": ["fd", "cc-len8-dlc",
+                                                            "triple-sampling"]}}, bus)
+    assert offered["cc-len8-dlc"] and not offered["fd-non-iso"] and not offered["tdc-auto"]
     # what is known of an adapter: its driver's modes; nothing known: all offered
     bus = CanBusConfig.from_dict({"name": "x", "adapter": {"backend": "socketcan",
                                                            "channel": "can0"}})
@@ -313,8 +332,9 @@ def test_modes_in_the_forms(admin: Browser, adm: Api, edit: str) -> None:
     assert offered["cc-len8-dlc"] and not offered["loopback"] and not offered["tdc-auto"]
     assert all(can_pages.modes_offered({}, bus).values())
     print("forms: the driver-test modes and TDC in the bus form and the Settings tab (TDC "
-          "under CAN FD), greyed out with the reason where the adapter lacks them (python-can; "
-          "a driver's modes), a mode that is on stays switchable; a DLC of 9..15 to send  OK")
+          "under CAN FD), greyed out with the reason where the adapter lacks them (python-can "
+          "but Kvaser; CANlib's for a Kvaser channel; a driver's modes), a mode that is on stays "
+          "switchable; a DLC of 9..15 to send  OK")
 
 
 def main() -> None:

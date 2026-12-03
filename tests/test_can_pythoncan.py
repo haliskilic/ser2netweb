@@ -19,7 +19,10 @@ Without python-can: the backend says how to install it (always checked). With it
     with restart_ms 0 (also while another program keeps the channel on bus); python-can's
     handles closed after a failed open or close (none keeps init access), and no status
     handle opened into a closed link; the 32-bit time stamp wrap; flush, a full queue,
-    serial number matching, the adapter list;
+    serial number matching, the adapter list; the modes for driver tests CANlib has
+    (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
+    TDC the adapter's own) and the reasons for the rest (also for python-can's other
+    interfaces);
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -51,7 +54,7 @@ from ser2netweb.can.backend import (AdapterMissing, BackendError, BusSettings, N
                                     NotSupported, TxQueueFull, make_backend)
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD,
-                                  F_TX, raw_dlc)
+                                  F_RAW_DLC_SHIFT, F_TX, raw_dlc)
 
 # python-can's kvaser module warns on import that CANlib is not there (it is not, here)
 logging.getLogger("can").setLevel(logging.ERROR)
@@ -199,6 +202,11 @@ def test_timing_kwargs():
     s = BusSettings(tq=125, prop_seg=5, phase_seg1=6, phase_seg2=4)   # 16 quanta of 125 ns
     kw = pc.kvaser_timing_kwargs(s, can)
     assert kw == {"bitrate": 500_000, "tseg1": 11, "tseg2": 4, "sjw": 2, "no_samp": 1}, kw
+    # triple sampling: noSamp 3, always with the quanta (a preset is CANlib's own timing)
+    kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=500_000, triple_sampling=True), can)
+    assert kw["bitrate"] == 500_000 and kw["no_samp"] == 3 and "tseg1" in kw, kw
+    s = BusSettings(tq=125, prop_seg=5, phase_seg1=6, phase_seg2=4, triple_sampling=True)
+    assert pc.kvaser_timing_kwargs(s, can)["no_samp"] == 3
     s = BusSettings(fd=True, bitrate=500_000, data_bitrate=2_000_000)
     assert pc.kvaser_timing_kwargs(s, can) == {"bitrate": 500_000, "fd": True,
                                                "data_bitrate": 2_000_000}
@@ -299,10 +307,13 @@ def test_python_can_internals():
     text = ast.get_source_segment(inspect.getsource(kvmod), init) or ""
     for needed in ("canIOCTL_SET_TIMER_SCALE", "canIOCTL_SET_LOCAL_TXECHO",
                    "canIOCTL_SET_LOCAL_TXACK", "receive_own_messages", "single_handle",
-                   "no_init_access", "accept_virtual", "driver_mode"):
+                   "no_init_access", "accept_virtual", "driver_mode", "fd_non_iso",
+                   "canOPEN_CAN_FD_NONISO", "no_samp"):
         assert needed in text, f"KvaserBus.__init__ no longer mentions {needed}"
     send = ast.get_source_segment(inspect.getsource(kvmod), methods["send"]) or ""
     assert "self._write_handle" in send and "canWrite" in send, send
+    # a classic frame's DLC of 9..15 reaches canWrite as msg.dlc (with its 8 data bytes)
+    assert "msg.dlc, flags" in " ".join(send.split()), send
     flush = ast.get_source_segment(inspect.getsource(kvmod), methods["flush_tx_buffer"]) or ""
     assert "self._write_handle" in flush and "canIOCTL_FLUSH_TX_BUFFER" in flush, flush
     # the backend closes the handles itself (release_kvaser): shutdown() does no more than
@@ -402,6 +413,21 @@ def test_virtual_bus():
             assert "classic" in str(e), e
         else:
             raise AssertionError("a CAN FD frame went on a classic bus")
+        # the modes for driver tests: python-can passes none on for this interface, and a
+        # DLC of 9..15 is refused, never sent as DLC 8
+        for asked in ({"cc_len8_dlc": True}, {"triple_sampling": True},
+                      {"fd": True, "fd_non_iso": True}, {"fd": True, "tdc_mode": "auto",
+                                                          "tdco": 9}):
+            try:
+                a.apply(BusSettings(bitrate=250_000, listen_only=False, **asked))
+                raise AssertionError(f"{asked} taken by the virtual interface")
+            except NotSupported as e:
+                assert "through python-can" in str(e), e
+        try:
+            a.send(0x1, 0xC << F_RAW_DLC_SHIFT, 8, bytes(8))
+            raise AssertionError("a DLC of 12 through the virtual interface")
+        except NotSupported as e:
+            assert "can't send a DLC of 9 to 15" in str(e), e
         peer.send(can.Message(arbitration_id=0x66, data=b"\x01", is_extended_id=False))
         assert recv_all(a, 1)[0].can_id == 0x66
         a.flush_tx()
@@ -481,6 +507,12 @@ def kvaser_backend(**bus):
 def our_status_handles(fake, index=0):
     return [h for h in fake.handles_of(index, external=False)
             if h.flags & kv.canOPEN_NO_INIT_ACCESS]
+
+
+def set_ups(fake):
+    """How often a channel was opened to be set up (python-can's handles; not the status
+    handles, which every thread that asks opens)."""
+    return sum(1 for _channel, flags in fake.opens if not flags & kv.canOPEN_NO_INIT_ACCESS)
 
 
 def test_kvaser_frames():
@@ -607,18 +639,17 @@ def test_kvaser_status():
                 raise AssertionError("one-shot taken without a word")
             except NotSupported as e:
                 assert "one-shot" in str(e), e
-            # the driver-test modes and TDC: not set through python-can, so refused so, and
-            # what the channel runs says they are off
-            for asked, why in (({"loopback": True}, "loopback mode through python-can"),
-                               ({"cc_len8_dlc": True}, "cc-len8-dlc mode"),
-                               ({"fd": True, "tdc_mode": "auto", "tdco": 9}, "tdc-auto")):
+            # the modes for driver tests CANlib has no setting for: refused so (the rest:
+            # test_kvaser_test_modes), and what the channel runs says they are off
+            for asked, why in (({"loopback": True}, "loopback mode through CANlib"),
+                               ({"presume_ack": True}, "presume-ack mode through CANlib")):
                 try:
                     b.apply(BusSettings(bitrate=500_000, **asked))
                     raise AssertionError(f"{asked} taken without a word")
                 except NotSupported as e:
                     assert why in str(e), e
             actual = b.link_info().settings
-            assert not actual.loopback and not actual.cc_len8_dlc and actual.tdc_mode == ""
+            assert not actual.loopback and not actual.presume_ack and actual.tdc_mode == ""
             # bus-off: restarted after restart_ms (python-can's handles off and on bus)
             fake.set_state(0, status=kv.canSTAT_BUS_OFF, tec=255)
             assert b.link_info().state == "bus-off"
@@ -1027,6 +1058,268 @@ def test_kvaser_tx_paths():
     print("Kvaser transmission: stuck frames flushed, full queue, echo matching  OK")
 
 
+def test_kvaser_test_modes_under_the_hub():
+    """A Kvaser bus whose stored settings ask for non-ISO CAN FD, cc-len8-dlc and TDC auto:
+    the hub sees the channel run them (no difference, nothing applied again), a frame with
+    a DLC of 12 goes out as such; a change to loopback is refused with CANlib's reason and
+    stays out of the wanted settings."""
+    from ser2netweb.can.frame import TxRequest
+    from ser2netweb.can.hub import CanHub, CollectSink
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        cfg = bus_config("kvaser", "0", bitrate=500_000, listen_only=False, fd=True,
+                         data_bitrate=2_000_000, fd_non_iso=True, cc_len8_dlc=True,
+                         tdc_mode="auto", tdco=12)
+        cfg.tx.enabled = True
+        hub = CanHub(cfg, log=logging.getLogger("test_can_pythoncan.hub"))
+        hub.reopen_s = 0.1
+        hub.start()
+        try:
+            assert eventually(lambda: hub.state == "running"), hub.snapshot()
+            st = hub.snapshot()["settings"]
+            assert not st["differs"] and not st["warning"], st
+            assert st["actual"]["fd_non_iso"] and st["actual"]["cc_len8_dlc"], st
+            assert leaf.non_iso
+            opens = set_ups(fake)
+            sink = CollectSink()
+            s = hub.open_session("api", "ann", "admin", "", True, sink)
+            assert hub.submit(s, [TxRequest(1, 0x123, 0xC << F_RAW_DLC_SHIFT, 8,
+                                            bytes(range(8)), 0, 0)]) == ["queued"]
+            assert sink.wait(lambda k: k.of_kind("tx")), sink.events
+            assert sink.of_kind("tx")[0]["result"] == "sent", sink.of_kind("tx")
+            assert fake.wire[-1][:3] == (0x123, bytes(range(8)), 12), fake.wire[-1]
+            result = hub.settings_set(s, BusSettings(bitrate=500_000, listen_only=False,
+                                                     loopback=True))
+            assert not result["ok"] and "loopback mode through CANlib" in result["warning"]
+            assert not result["wanted"]["loopback"] and result["wanted"]["fd_non_iso"], result
+            assert set_ups(fake) == opens, "the channel was not opened again"
+        finally:
+            hub.stop()
+    print("Kvaser modes under the hub: stored non-ISO, cc-len8-dlc, TDC auto run as asked, a "
+          "DLC of 12 sent; loopback refused with CANlib's reason  OK")
+
+
+def test_fake_canlib_modes():
+    """The CANlib stand-in models what the modes for driver tests rely on: the flags of
+    every canOpenChannel recorded; one protocol per channel (classic, CAN FD, non-ISO CAN FD
+    only where the channel has it); canSetBusParams' noSamp kept and told back (a preset:
+    1; a device that ignores or refuses 3); a DLC of 9..15 sent only from a handle opened
+    with canOPEN_ACCEPT_LARGE_DLC (else DLC 8), with 8 data bytes."""
+    import ctypes
+
+    from _fake_canlib import FakeCanlib
+    fake = FakeCanlib()
+    leaf = fake.add_leaf()
+    fake.add_virtual()
+    cl = kv.Canlib(fake.dll)
+    large = kv.canOPEN_ACCEPT_LARGE_DLC
+    h = cl.open_channel(0, kv.canOPEN_CAN_FD_NONISO | large)
+    assert fake.opens[-1] == (0, kv.canOPEN_CAN_FD_NONISO | large), fake.opens
+    assert leaf.fd and leaf.non_iso
+    for channel, flags in ((0, kv.canOPEN_CAN_FD), (0, 0),
+                           (1, kv.canOPEN_CAN_FD_NONISO | kv.canOPEN_ACCEPT_VIRTUAL)):
+        try:
+            cl.open_channel(channel, flags)
+            raise AssertionError(f"channel {channel} opened with {flags:#x}")
+        except kv.CanlibError as e:
+            assert e.code == kv.canERR_NOT_SUPPORTED, e
+    cl.close(h)
+    assert leaf.fd is None and not leaf.non_iso
+    # noSamp
+    h = cl.open_channel(0, 0)
+    assert fake.call("canSetBusParams", (h, 500_000, 13, 2, 1, 3, 0)) == kv.canOK
+    assert cl.bus_params(h).nosamp == 3 and leaf.params[0] == 500_000
+    assert fake.call("canSetBusParams", (h, -2, 0, 0, 0, 3, 0)) == kv.canOK   # a preset
+    assert cl.bus_params(h).nosamp == 1
+    assert fake.call("canSetBusParams", (h, 500_000, 13, 2, 1, 2, 0)) == kv.canERR_PARAM
+    leaf.triple = "ignore"
+    assert fake.call("canSetBusParams", (h, 250_000, 13, 2, 1, 3, 0)) == kv.canOK
+    assert cl.bus_params(h).nosamp == 1 and leaf.params[0] == 250_000
+    leaf.triple = "refuse"
+    assert fake.call("canSetBusParams", (h, 500_000, 13, 2, 1, 3, 0)) == kv.canERR_PARAM
+    assert leaf.params[0] == 250_000
+    # a DLC of 12: sent as such only through a handle that takes large DLCs
+    wide = cl.open_channel(0, large)
+    for handle in (h, wide):
+        cl.bus_on(handle)
+    buf = (ctypes.c_ubyte * 12)(*range(1, 13))
+    for handle, dlc in ((wide, 12), (h, 8)):
+        assert fake.call("canWrite", (handle, 0x123, ctypes.byref(buf), 12,
+                                      kv.canMSG_STD)) == kv.canOK
+        assert fake.wire[-1][:3] == (0x123, bytes(range(1, 9)), dlc), fake.wire[-1]
+    assert fake.call("canWrite", (wide, 0x123, ctypes.byref(buf), 16,
+                                  kv.canMSG_STD)) == kv.canERR_PARAM
+    print("CANlib stand-in: open flags recorded, one protocol per channel, noSamp, large DLC "
+          "sent  OK")
+
+
+def test_kvaser_test_modes():
+    """The modes for driver tests through CANlib: non-ISO CAN FD (python-can's handles and
+    the status handle opened with canOPEN_CAN_FD_NONISO, read back; caps fd-non-iso where
+    CANlib says the channel has it), cc-len8-dlc (a DLC of 9..15 sent through handles with
+    canOPEN_ACCEPT_LARGE_DLC; without the mode refused, never DLC 8), triple sampling
+    (noSamp 3 with the quanta, read back; a device that ignores it or refuses it), TDC left
+    to the adapter or auto (its own: tdco not used, said); loopback, presume-ack, manual
+    TDC, TDC off and triple sampling on CAN FD refused before anything changes, with what
+    CANlib does. A bus whose stored settings ask for what the channel can't do opens
+    without it, with the reason as a warning."""
+    from ser2netweb.can.hub import settings_differ
+    nonsio = kv.canOPEN_CAN_FD_NONISO
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.add_virtual()
+        b = kvaser_backend(fd=True, data_bitrate=2_000_000)
+        b.open()
+        try:
+            info = b.link_info()
+            assert {"fd-non-iso", "cc-len8-dlc", "triple-sampling", "tdc-auto"} <= info.caps
+            assert not {"loopback", "presume-ack", "tdc-manual", "one-shot"} & info.caps
+            s = info.settings
+            assert s.tdc_mode == "auto" and not s.fd_non_iso and not s.cc_len8_dlc, s
+            assert not settings_differ(BusSettings(fd=True, data_bitrate=2_000_000,
+                                                   listen_only=False), s)
+            # non-ISO CAN FD: every handle in that mode (CANlib refuses a mixed channel)
+            fd = {"fd": True, "bitrate": 500_000, "data_bitrate": 2_000_000,
+                  "listen_only": False}
+            b.apply(BusSettings(**fd, fd_non_iso=True))
+            mine = fake.handles_of(0, external=False)
+            assert mine and all(h.flags & nonsio and not h.flags & kv.canOPEN_CAN_FD
+                                for h in mine), [hex(h.flags) for h in mine]
+            assert leaf.non_iso and leaf.fd_params[0] == 2_000_000
+            info = b.link_info()
+            assert info.settings.fd_non_iso and not info.detail["warnings"], info.detail
+            assert any(h.flags & kv.canOPEN_NO_INIT_ACCESS for h in mine), "a status handle"
+            with fake.lock:
+                assert fake._open(0, kv.canOPEN_CAN_FD, thread=-1) == kv.canERR_NOT_SUPPORTED
+            b.send(0x10, F_FD | F_BRS, 12, bytes(range(12)))
+            assert recv_all(b, 1)[0].own
+            # TDC: the adapter's own; auto taken, its tdco not used (said)
+            wanted = BusSettings(**fd, tdc_mode="auto", tdco=12)
+            b.apply(wanted)
+            info = b.link_info()
+            assert info.settings.tdc_mode == "auto" and not info.settings.fd_non_iso
+            assert any("tdco 12 is not used" in w for w in info.detail["warnings"]), info.detail
+            assert not settings_differ(wanted, info.settings)
+            # what CANlib has no setting for: refused before anything changes
+            for asked, why in (({"loopback": True}, "canDRIVER_SELFRECEPTION"),
+                               ({"presume_ack": True}, "presume-ack mode through CANlib"),
+                               ({**fd, "tdc_mode": "manual", "tdcv": 5, "tdco": 9},
+                                "compensates the transceiver's delay itself"),
+                               ({**fd, "tdc_mode": "off"}, "to off"),
+                               ({**fd, "triple_sampling": True}, "classic CAN mode")):
+                opens = set_ups(fake)
+                try:
+                    b.apply(BusSettings(**{"bitrate": 500_000, "listen_only": False, **asked}))
+                    raise AssertionError(f"{asked} taken")
+                except NotSupported as e:
+                    assert why in str(e), (asked, e)
+                assert set_ups(fake) == opens, f"{asked}: the channel was opened again"
+            # cc-len8-dlc: a classic frame of 8 bytes goes out with its DLC of 12
+            b.apply(BusSettings(bitrate=500_000, listen_only=False, cc_len8_dlc=True))
+            assert b.link_info().settings.cc_len8_dlc and not leaf.fd
+            b.send(0x123, 0xC << F_RAW_DLC_SHIFT, 8, bytes(range(8)))
+            echo = recv_all(b, 1)[0]
+            assert echo.own and raw_dlc(echo.flags) == 12 and echo.data == bytes(range(8)), echo
+            assert fake.wire[-1][:3] == (0x123, bytes(range(8)), 12), fake.wire[-1]
+            # ... and without the mode it is refused, not sent as DLC 8
+            b.apply(BusSettings(bitrate=500_000, listen_only=False))
+            assert not b.link_info().settings.cc_len8_dlc
+            sent = len(fake.wire)
+            try:
+                b.send(0x123, 0xC << F_RAW_DLC_SHIFT, 8, bytes(8))
+                raise AssertionError("a DLC of 12 without cc-len8-dlc")
+            except NotSupported as e:
+                assert "cc-len8-dlc" in str(e), e
+            assert len(fake.wire) == sent
+            fake.inject(0, 0x7E8, bytes(8), dlc=15)      # received: always kept
+            assert raw_dlc(recv_all(b, 1)[0].flags) == 15
+            # triple sampling: noSamp 3 with the quanta, read back
+            b.apply(BusSettings(bitrate=500_000, listen_only=False, triple_sampling=True))
+            assert leaf.nosamp == 3 and leaf.params[0] == 500_000, (leaf.nosamp, leaf.params)
+            info = b.link_info()
+            assert info.settings.triple_sampling and not info.detail["warnings"], info.detail
+            b.apply(BusSettings(bitrate=500_000, listen_only=False))
+            assert leaf.nosamp == 1 and not b.link_info().settings.triple_sampling
+        finally:
+            b.close()
+        # a device that keeps one sample per bit: refused (back to the settings before),
+        # then no longer offered
+        leaf.triple = "ignore"
+        b = kvaser_backend(bitrate=250_000)
+        b.open()
+        try:
+            try:
+                b.apply(BusSettings(bitrate=500_000, listen_only=False, triple_sampling=True))
+                raise AssertionError("triple sampling the device ignored")
+            except NotSupported as e:
+                assert "did not take triple sampling" in str(e), e
+            info = b.link_info()
+            assert "triple-sampling" not in info.caps and info.settings.bitrate == 250_000
+            opens = set_ups(fake)
+            try:
+                b.apply(BusSettings(bitrate=500_000, listen_only=False, triple_sampling=True))
+                raise AssertionError("triple sampling asked again")
+            except NotSupported as e:
+                assert "triple-sampling mode through CANlib" in str(e), e
+            assert set_ups(fake) == opens
+        finally:
+            b.close()
+        # one that refuses it (canSetBusParams: canERR_PARAM), asked for by the stored
+        # settings: the open fails with the reason, the next one opens without it
+        leaf.triple = "refuse"
+        b = kvaser_backend(triple_sampling=True)
+        try:
+            b.open()
+            raise AssertionError("opened with a refused noSamp 3")
+        except NotSupported as e:
+            assert "did not take triple sampling" in str(e), e
+        assert not fake.handles_of(0, external=False)
+        b.open()
+        try:
+            info = b.link_info()
+            assert not info.settings.triple_sampling and leaf.nosamp == 1
+            assert any("triple-sampling mode through CANlib" in w
+                       for w in info.detail["warnings"]), info.detail
+        finally:
+            b.close()
+        # a channel without non-ISO CAN FD (the virtual one here), asked for by the stored
+        # settings: opened in ISO mode, said; apply refuses it
+        b = kvaser_backend(channel="1", fd=True, data_bitrate=2_000_000, fd_non_iso=True,
+                           loopback=True)
+        b.open()
+        try:
+            info = b.link_info()
+            assert "fd-non-iso" not in info.caps and not info.settings.fd_non_iso, info
+            text = " ".join(info.detail["warnings"])
+            assert "loopback mode through CANlib" in text, text
+            assert all(h.flags & kv.canOPEN_CAN_FD and not h.flags & nonsio
+                       for h in fake.handles_of(1, external=False))
+            try:
+                b.apply(BusSettings(fd=True, data_bitrate=2_000_000, listen_only=False,
+                                    fd_non_iso=True))
+                raise AssertionError("non-ISO on a channel without it")
+            except NotSupported as e:
+                assert "fd-non-iso mode through CANlib" in str(e), e
+        finally:
+            b.close()
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        fake.no_large_dlc = True        # a CANlib that refuses canOPEN_ACCEPT_LARGE_DLC
+        b = kvaser_backend()
+        b.open()
+        try:
+            assert "cc-len8-dlc" not in b.link_info().caps
+            try:
+                b.apply(BusSettings(listen_only=False, cc_len8_dlc=True))
+                raise AssertionError("cc-len8-dlc without large DLCs")
+            except NotSupported as e:
+                assert "canOPEN_ACCEPT_LARGE_DLC" in str(e), e
+        finally:
+            b.close()
+    print("Kvaser modes for driver tests: non-ISO, cc-len8-dlc sent, triple sampling read "
+          "back (ignored, refused), TDC the adapter's own; the rest refused with the reason  OK")
+
+
 def test_kvaser_open_choices():
     with kvaser_fake() as (fake, kvmod):
         fake.add_virtual()
@@ -1350,6 +1643,9 @@ def main():
         test_kvaser_init_access()
         test_kvaser_set_up_anew_under_the_hub()
         test_kvaser_tx_paths()
+        test_fake_canlib_modes()
+        test_kvaser_test_modes()
+        test_kvaser_test_modes_under_the_hub()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
         test_kvaser_clock_wrap()
