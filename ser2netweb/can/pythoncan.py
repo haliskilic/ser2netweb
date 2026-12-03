@@ -43,6 +43,7 @@ import queue
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Iterator
 
@@ -513,6 +514,39 @@ def kvaser_open_hooks(module: Any, state: dict[str, Any]) -> Iterator[None]:
             module.canSetBusOutputControl = orig_mode
 
 
+def failed_bus(error: BaseException, can: Any) -> Any:
+    """The python-can bus whose __init__ raised `error` (from its traceback); None when
+    there is none."""
+    for frame, _line in traceback.walk_tb(error.__traceback__):
+        obj = frame.f_locals.get("self")
+        if isinstance(obj, can.BusABC):
+            return obj
+    return None
+
+
+def release_kvaser(can: Any, cl: kv.Canlib, bus: Any, handles: list[Any]) -> None:
+    """Closes the CANlib handles python-can opened for a KvaserBus: each one is taken off
+    the bus and closed, also when a call on another one fails. python-can closes nothing
+    when its __init__ fails part way, and its shutdown() stops at the first error; a
+    handle left open keeps the channel's init access, so every later open of the channel
+    gets none and its settings are ignored. `bus` (None: no object) is marked shut down
+    first, through python-can's base class: python-can's own shutdown(), which its __del__
+    runs when the object goes, would close the same numbers again, and CANlib may have
+    given them to new handles by then."""
+    if bus is not None:
+        with contextlib.suppress(Exception):
+            can.BusABC.shutdown(bus)
+    done: set[int] = set()
+    for handle in handles:
+        if kv.handle_value(handle) in done:
+            continue
+        done.add(kv.handle_value(handle))
+        with contextlib.suppress(kv.CanlibError, OSError):
+            cl.bus_off(handle)
+        with contextlib.suppress(kv.CanlibError, OSError):
+            cl.close(handle)
+
+
 def kvaser_caps(info: kv.ChannelInfo) -> frozenset[str]:
     caps = {"berr-reporting", "tx-flush"}
     if info.caps & kv.canCHANNEL_CAP_CAN_FD:
@@ -546,6 +580,7 @@ class KvaserLink:
                              | (kv.canOPEN_OVERRIDE_EXCLUSIVE if exclusive else 0))
         self._status: dict[int, int] = {}
         self._status_lock = threading.Lock()
+        self.closed = False             # close_status_handles() ran: no new status handle
         self.status_target = "status-handle"   # or "write-handle", see probe()
         self.status_error = ""
         # the reader thread's buffers
@@ -597,12 +632,18 @@ class KvaserLink:
         return self.channel
 
     def status_handle(self) -> Any:
-        """The handle the calling thread queries the channel with."""
-        if self.status_target == "write-handle":
-            return self.write_handle
+        """The handle the calling thread queries the channel with. Raises CanlibError once
+        the link is closed: the status thread polls without the backend's lock, so a
+        reopen can close the link between two of its calls, and a handle opened then would
+        stay open for good (nothing closes the handles of a link that was dropped)."""
         tid = threading.get_ident()
         with self._status_lock:
+            if self.closed:
+                raise kv.CanlibError("canOpenChannel", kv.canERR_INVHANDLE,
+                                     "the bus was closed")
             handle = self._status.get(tid)
+        if self.status_target == "write-handle":
+            return self.write_handle
         if handle is None:
             try:
                 handle = self.cl.open_channel(self.current_channel(), self.status_flags)
@@ -611,11 +652,20 @@ class KvaserLink:
                 self.status_target, self.status_error = "write-handle", str(e)
                 return self.write_handle
             with self._status_lock:
-                self._status[tid] = handle
+                closed = self.closed
+                if not closed:
+                    self._status[tid] = handle
+            if closed:     # (closed while it opened: close_status_handles() missed it)
+                with contextlib.suppress(kv.CanlibError, OSError):
+                    self.cl.close(handle)
+                raise kv.CanlibError("canOpenChannel", kv.canERR_INVHANDLE,
+                                     "the bus was closed")
         return handle
 
     def close_status_handles(self) -> None:
+        """Closes the status handles; status_handle() opens none after this."""
         with self._status_lock:
+            self.closed = True
             handles = list(self._status.values())
             self._status.clear()
         for handle in handles:
@@ -623,6 +673,15 @@ class KvaserLink:
                 self.cl.close(handle)
             except (kv.CanlibError, OSError):
                 pass
+
+    def close(self, can: Any, bus: Any) -> None:
+        """Closes the status handles and python-can's two (release_kvaser), after giving
+        the queued frames up to 100 ms to go out, as python-can's shutdown() does. The
+        caller has taken the bus away from the reader and the sender."""
+        self.close_status_handles()
+        with contextlib.suppress(kv.CanlibError, OSError):
+            self.cl.write_sync(self.write_handle, 100)
+        release_kvaser(can, self.cl, bus, [self.read_handle, self.write_handle])
 
     def probe(self) -> None:
         """Right after python-can put the channel on bus: if a status handle (not on bus
@@ -895,11 +954,14 @@ class KvaserLink:
             self.cl.request_chip_status(handle)
         counters = self._ask("error-counters", self.cl.error_counters, handle)
         stats = self._ask("bus-statistics", self.cl.bus_statistics, handle)
-        try:
-            self.check(wanted, manage, want_bitrate)
-            self.unavailable.discard("settings")
-        except kv.CanlibError:
-            self.unavailable.add("settings")
+        if not (self.held and self.status_target == "write-handle"):
+            # (held, the write handle is off the bus and tells its own settings, not the
+            # channel's: the ones read before the bus-off stand)
+            try:
+                self.check(wanted, manage, want_bitrate)
+                self.unavailable.discard("settings")
+            except kv.CanlibError:
+                self.unavailable.add("settings")
         warnings = list(self.warnings)
         link.settings = self.actual
         detail["init_access"] = self.init_access
@@ -918,7 +980,13 @@ class KvaserLink:
                 (kv.canSTAT_TXERR, "tx-error"), (kv.canSTAT_RXERR, "rx-error"),
                 (kv.canSTAT_HW_OVERRUN, "hw-overrun"), (kv.canSTAT_SW_OVERRUN, "sw-overrun"))
                 if status & bit]
-            if state == "bus-off":
+            if self.held:
+                # python-can's handles are off the bus since the bus-off (restart_ms 0): the
+                # bus is bus-off until restart(), whatever the channel says now (the Leaf
+                # leaves bus-off by itself, and another program may keep it on bus)
+                detail["channel_state"] = state
+                state = "bus-off"
+            elif state == "bus-off":
                 if not self.bus_off_since:
                     self.bus_off_since = time.monotonic()
                     self.bus_off_traffic = self.traffic
@@ -938,6 +1006,9 @@ class KvaserLink:
                 self.saw_state = self.saw_state or state != "bus-off"
             link.state = state
             link.up = True       # (bus-off is a state of the bus, not a channel that is down)
+        elif self.held:
+            link.state = "bus-off"
+        detail["held_off"] = self.held
         self.reported = link.state
         detail["warnings"] = warnings
         if self.unavailable:
@@ -1063,7 +1134,7 @@ class PythonCanBackend:
 
     def restart(self) -> None:
         kvl = self._kv   # (as on Linux: a restart takes a channel out of bus-off)
-        if kvl is not None and kvl.reported not in ("bus-off", "unknown"):
+        if kvl is not None and not kvl.held and kvl.reported not in ("bus-off", "unknown"):
             raise BackendError(f"{self._name()} is not in bus-off: there is nothing to "
                                "restart.")
         with self._lock:
@@ -1225,10 +1296,15 @@ class PythonCanBackend:
             return LinkInfo(state="stopped", up=False, name=self._name(),
                             detail={"interface": self.interface, "error": self._error})
         if link is not None:
-            # status through python-can's write handle: not while send() writes to it
-            with (self._tx_lock if link.status_target == "write-handle"
-                  else contextlib.nullcontext()):
-                info, frames = link.poll(self.settings, self.manage, self._want_bitrate())
+            try:
+                # status through python-can's write handle: not while send() writes to it
+                with (self._tx_lock if link.status_target == "write-handle"
+                      else contextlib.nullcontext()):
+                    info, frames = link.poll(self.settings, self.manage, self._want_bitrate())
+            except kv.CanlibError:
+                if not link.closed:
+                    raise
+                return self._link_info()   # (a reopen closed it meanwhile: the new bus's)
             info.restarts = self.restarts
             info.detail["python_can"] = _version(self._can)
             info.detail["warnings"] = [*info.detail.get("warnings", []), *self._warnings]
@@ -1327,9 +1403,9 @@ class PythonCanBackend:
             bus, self._bus = self._bus, None
             link, self._kv = self._kv, None
             self._injected.clear()
-        if link is not None:
-            link.close_status_handles()
-        if bus is not None:
+        if link is not None:   # (not python-can's shutdown(): see release_kvaser)
+            link.close(self._can, bus)
+        elif bus is not None:
             try:
                 bus.shutdown()
             except Exception as e:
@@ -1428,22 +1504,26 @@ class PythonCanBackend:
             try:
                 bus = can.Bus(interface="kvaser", channel=channel, ignore_config=True, **kw)
             except Exception as e:
+                # (canSetBusParams refusing the timing, canBusOn failing, ...: python-can
+                # leaves the handles it opened open)
+                release_kvaser(can, cl, failed_bus(e, can), state["handles"])
                 raise _open_error(e, "kvaser") from None
-        if not hasattr(bus, "_read_handle") or not hasattr(bus, "_write_handle"):
-            with contextlib.suppress(Exception):
-                bus.shutdown()
-            raise NotSupported(f"python-can {_version(can)} keeps its Kvaser handles where this "
-                               "backend does not look for them (_read_handle, _write_handle).")
-        link = KvaserLink(cl, info, bus, shared, state["large_dlc"], s.fd,
-                          bool(kw.get("exclusive")))
-        link.listen_emulated = emulated
+        link: KvaserLink | None = None
         try:
+            if not hasattr(bus, "_read_handle") or not hasattr(bus, "_write_handle"):
+                raise NotSupported(f"python-can {_version(can)} keeps its Kvaser handles where "
+                                   "this backend does not look for them (_read_handle, "
+                                   "_write_handle).")
+            link = KvaserLink(cl, info, bus, shared, state["large_dlc"], s.fd,
+                              bool(kw.get("exclusive")))
+            link.listen_emulated = emulated
             link.probe()
             link.check(s, self.manage, self._want_bitrate(), at_open=True)
-        except BackendError as e:
-            link.close_status_handles()
-            with contextlib.suppress(Exception):
-                bus.shutdown()
+        except Exception as e:
+            if link is not None:
+                link.close(can, bus)
+            else:
+                release_kvaser(can, cl, bus, state["handles"])
             if isinstance(e, kv.CanlibError):
                 raise _canlib_error(e) from None
             raise

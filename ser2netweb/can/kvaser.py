@@ -312,6 +312,7 @@ class Canlib:
         "canClose": ([ctypes.c_int], ctypes.c_int),
         "canBusOn": ([ctypes.c_int], ctypes.c_int),
         "canBusOff": ([ctypes.c_int], ctypes.c_int),
+        "canWriteSync": ([ctypes.c_int, ctypes.c_ulong], ctypes.c_int),
         "canReadWait": ([ctypes.c_int, ctypes.POINTER(ctypes.c_long), ctypes.c_void_p,
                          ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
                          ctypes.POINTER(ctypes.c_ulong), ctypes.c_ulong], ctypes.c_int),
@@ -445,6 +446,11 @@ class Canlib:
 
     def bus_off(self, handle: Any) -> None:
         self.check("canBusOff", handle_value(handle))
+
+    def write_sync(self, handle: Any, timeout_ms: int) -> bool:
+        """Waits up to timeout_ms for the handle's queued frames to go out; False when
+        some are still queued (or the call failed)."""
+        return self.call("canWriteSync", handle_value(handle), max(0, int(timeout_ms))) >= 0
 
     def ioctl_uint(self, handle: Any, func: int, value: int) -> None:
         buf = ctypes.c_uint(value)

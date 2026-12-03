@@ -995,8 +995,10 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   transmitter delay compensation values for it.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
-  bus-off until it is restarted by hand, as on Linux; with a restart time, the Leaf is often
-  back before it. Every bus-off is in the log (one line per 10 s in a loop, with the count).
+  bus-off until it is restarted by hand, as on Linux. This holds also when another program
+  (CanKing) keeps the channel on bus and the channel reports error active again. With a
+  restart time, the Leaf is often back before it. Every bus-off is in the log (one line per
+  10 s in a loop, with the count).
 - **Error frames and states on a bus.** `kvaser_usb` gives its error frames as "bus error"
   without detail (no bit, stuff, form or acknowledgement class), and CANlib as "protocol
   error", in bursts at a state change. While a Leaf only listens, a node with no other
