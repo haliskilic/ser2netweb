@@ -12,7 +12,10 @@ looked for again (by the hub itself, or at once with reopen()) and the sessions 
 managed adapter that is down or unconfigured is set up; stop() closes the sessions with a `closed`
 event; update() takes policy changes live and asks for a restart for adapter or bus
 changes; snapshot() has the stable keys and is JSON; identify() blinks the LED of an
-adapter that can (operators, 1 to 60 s, audited) and says why not for the others.
+adapter that can (operators, 1 to 60 s, audited) and says why not for the others; an
+adapter that fails right after it opens (an interface that is down) is looked for every
+reopen_s, not in a loop, and the log says it once; the reader goes on after settings an
+adapter's driver chokes on and after a set-up of an opened adapter that fails.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_hub.py
 """
@@ -20,13 +23,14 @@ import asyncio
 import json
 import logging
 import os
+import struct
 import sys
 import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from ser2netweb.can.backend import NotPermitted, make_backend
+from ser2netweb.can.backend import AdapterMissing, BusSettings, NotPermitted, make_backend
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_TX,
                                   ORIGIN_BUS, TxRequest)
@@ -562,6 +566,132 @@ def test_identify():
           "bad time, an adapter without an LED and a missing helper are refused  OK")
 
 
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def _logger(name):
+    """A logger of its own that keeps every record."""
+    log = logging.getLogger(f"test_can_hub.{name}")
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+    records = _Records()
+    log.handlers = [records]
+    return log, records.records
+
+
+def _opened(records):
+    return [r.getMessage() for r in records
+            if r.levelno == logging.INFO and r.getMessage().endswith(" open")]
+
+
+class _DownAtOnce(SimBackend):
+    """A SocketCAN interface that is down: it opens, then the first recv() says ENETDOWN."""
+    opens = 0
+    down = True
+
+    def open(self):
+        _DownAtOnce.opens += 1
+        super().open()
+
+    def recv(self, timeout):
+        if _DownAtOnce.down:
+            raise AdapterMissing("The network interface sim went down.")
+        return super().recv(timeout)
+
+
+def test_adapter_that_fails_right_after_opening():
+    name = "hub-down-at-once"
+    _DownAtOnce.opens, _DownAtOnce.down = 0, True
+    log, records = _logger("quick")
+    hub = CanHub(_cfg(name), log=log, backend_factory=lambda b: _DownAtOnce(b))
+    hub.reopen_s = 0.2
+    hub.start()
+    time.sleep(1.0)
+    opens = _DownAtOnce.opens
+    warnings = [r.getMessage() for r in records if r.levelno >= logging.WARNING]
+    assert opens <= 8, f"opened {opens} times in 1 s"
+    assert len(warnings) == 1 and "went down" in warnings[0] and "every 0.2 s" in warnings[0], \
+        warnings
+    assert len(_opened(records)) == 1, "one 'open' line, not one per try"
+    assert _wait(lambda: hub.state == "adapter-missing", 1), hub.state
+    _DownAtOnce.down = False   # (the interface is set up)
+    assert _wait(lambda: hub.state == "running", 2), hub.state
+    time.sleep(hub_mod.QUICK_FAIL_S + 0.3)
+    assert hub.state == "running"
+    opened = _opened(records)
+    assert len(opened) == 2, opened   # the first try, and once it stays open
+    hub.stop()
+    SimBus.discard(name)
+    print(f"an adapter that fails right after it opens: looked for every reopen_s ({opens} "
+          "tries in 1 s), told once, and told again when it stays open  OK")
+
+
+class _Chokes(SimBackend):
+    """A driver that can't even put these settings into its request (struct.error from a
+    netlink message): no BackendError."""
+
+    def apply(self, settings):
+        if settings.sjw > 0xFFFFFFFF:
+            raise struct.error("'I' format requires 0 <= number <= 4294967295")
+        super().apply(settings)
+
+
+class _BadAttach(SimBackend):
+    """Its first ones break the hub's set-up of an opened adapter (a bug, say)."""
+    fail = True
+    closed = 0
+
+    @property
+    def confirms_tx(self):
+        if _BadAttach.fail:
+            raise RuntimeError("a bug in the set-up")
+        return True
+
+    def close(self):
+        _BadAttach.closed += 1
+        super().close()
+
+
+def _reader_alive(hub):
+    return any(t.name.startswith("can-rx-") and t.is_alive() for t in hub._threads)
+
+
+def test_the_reader_survives_what_it_does_not_expect():
+    name = "hub-chokes"
+    hub = _hub(name, factory=lambda b: _Chokes(b))
+    admin = hub.open_session("api", "root", "admin", "", True, CollectSink())
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, listen_only=False,
+                                                 berr_reporting=False, sjw=2**32))
+    assert not result["ok"] and "struct.error" in result["warning"], result
+    assert result["wanted"]["sjw"] == 0, "the settings it chokes on don't stay wanted"
+    # unplugged and back: it is set up with the wanted settings again, the reader goes on
+    SimBus.get(name).set_present(False)
+    assert _wait(lambda: hub.state == "adapter-missing", 3), hub.state
+    SimBus.get(name).set_present(True)
+    assert _wait(lambda: hub.state == "running", 3), hub.state
+    assert _reader_alive(hub)
+    hub.stop()
+    SimBus.discard(name)
+    name = "hub-bad-attach"
+    _BadAttach.fail, _BadAttach.closed = True, 0
+    hub = _hub(name, factory=lambda b: _BadAttach(b), start=False)
+    hub.start()
+    assert _wait(lambda: hub.state == "error" and _BadAttach.closed >= 2, 3), hub.snapshot()
+    assert "a bug in the set-up" in hub.snapshot()["error"] and _reader_alive(hub)
+    _BadAttach.fail = False
+    assert _wait(lambda: hub.state == "running", 3), hub.state
+    hub.stop()
+    SimBus.discard(name)
+    print("the reader goes on: settings an adapter's driver chokes on are a warning (not "
+          "kept), a failing set-up of an opened adapter closes it and is tried again  OK")
+
+
 def main():
     logging.basicConfig(level=logging.WARNING)
     test_fan_out_filters_and_sequence()
@@ -580,6 +710,8 @@ def main():
     test_snapshot_keys()
     test_default_factory()
     test_identify()
+    test_adapter_that_fails_right_after_opening()
+    test_the_reader_survives_what_it_does_not_expect()
     print("\nPASS: the CAN hub")
 
 

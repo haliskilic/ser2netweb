@@ -51,7 +51,10 @@ as **stuck** to everybody, with the frame. Every place that can drop frames coun
 says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
 
 The hub reopens a missing adapter by itself (it looks every 2 seconds): a USB adapter that
-was unplugged and plugged in again comes back with the bus's settings.
+was unplugged and plugged in again comes back with the bus's settings. An interface that
+opens but is down is looked at every 2 seconds too, and the log says so once. Frames the
+adapter does not take while it is away (an interface taken down by hand) wait in their
+queues, up to their maximum age, and go once it takes them again.
 
 ## Requirements
 

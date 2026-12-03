@@ -124,6 +124,11 @@ class CanBackend(Protocol):
     # A backend whose adapter can blink its LED (caps "identify") also has
     #     def identify(self, seconds: int) -> None
     # (raises NotPermitted / NotSupported / BackendError); CanHub.identify() looks for it.
+    # A backend that may set its adapter up anew by itself (python-can opens a bus again
+    # when another program lets go of a Kvaser channel's settings) has a `reset_guard`
+    # attribute (None at first): the hub sets it to a function of the error code ("settings",
+    # "restarted") that gives a context manager, and the backend resets inside it. Meanwhile
+    # nothing is sent; afterwards what was inside the adapter has failed with that code.
 
 
 def default_backend() -> str:

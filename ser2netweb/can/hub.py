@@ -15,6 +15,7 @@ many, in order, with a `lost` event."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import logging
 import threading
@@ -22,7 +23,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from itertools import islice
-from typing import Any, Callable, Collection, Optional, Protocol
+from typing import Any, Callable, Collection, Iterator, Optional, Protocol
 
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
@@ -65,6 +66,9 @@ def recovered(link: LinkInfo, clean_tx: int, clean_rx: int, errors_seen: bool) -
     return dataclasses.replace(link, state="error-active",
                                detail={**link.detail, "reported_state": link.state})
 STATUS_S = 0.5            # link info this often
+# an adapter that fails this soon after it opened (a SocketCAN interface that is down opens,
+# then reports ENETDOWN at once) is looked for again after reopen_s, not at once
+QUICK_FAIL_S = 1.0
 JOB_USER = "periodic"     # the user of the hub's own periodic list
 IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
 
@@ -430,6 +434,7 @@ class CanHub:
         # a second time in the middle (kvaser_usb: every such start is a down and up)
         self._reconfig = threading.Lock()
         self._unsupported = False   # the last _apply(): the adapter can't do that at all
+        self._untouched = False     # ... it refused before it changed anything
         self._deliver_lock = threading.Lock()   # seq, ring, statistics, fan-out
         self._sessions: dict[int, Session] = {}
         self._subscribers: tuple[Session, ...] = ()
@@ -674,14 +679,21 @@ class CanHub:
         if state in ("error-active", "error-warning", "error-passive"):
             raise HubError("not-bus-off", f"{self._link.name or 'The adapter'} is not in "
                            f"bus-off ({state}): there is nothing to restart.")
+        self.sched.pause("restart")   # nothing goes in while the adapter starts anew
         try:
-            backend.restart()
-        except NotPermitted as e:
-            raise HubError("not-permitted", str(e)) from None
-        except NotSupported as e:
-            raise HubError("not-supported", str(e)) from None
-        except (BackendError, OSError) as e:
-            raise HubError("failed", str(e)) from None
+            try:
+                backend.restart()
+            except NotPermitted as e:
+                raise HubError("not-permitted", str(e)) from None
+            except NotSupported as e:
+                raise HubError("not-supported", str(e)) from None
+            except (BackendError, OSError) as e:
+                raise HubError("failed", str(e)) from None
+            # a restart drops what was inside the adapter (Linux drops the echoes it waits
+            # for, python-can opens a bus that reports no state again): it won't come back
+            self.sched.fail_in_flight("restarted")
+        finally:
+            self.sched.resume("restart")
         self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
 
     def identify(self, s: Session, seconds: int = IDENTIFY_S) -> dict[str, Any]:
@@ -849,12 +861,16 @@ class CanHub:
         try:
             with self._reconfig:
                 warning = self._apply(backend, self._wanted)
+                untouched = self._untouched
                 if warning and self._unsupported:
                     # what the adapter can't do at all stays out of the wanted settings
                     # (another program holding them, NotPermitted, may let go later)
                     with self._lock:
                         self._wanted = previous
-            self.sched.fail_in_flight("settings")
+            if not untouched:
+                # the adapter was set up anew (or part way): what was inside it is gone; a
+                # refusal before anything changed leaves those frames on their way
+                self.sched.fail_in_flight("settings")
             link = self._safe_link(backend)
             if link is not None:
                 with self._lock:
@@ -862,6 +878,7 @@ class CanHub:
                     self._update_modes_locked()
         finally:
             self.sched.resume("settings")
+        self._sync_jobs()   # (the bus's own periodic frames follow the mode it runs now)
         actual = link.settings if link is not None else None
         result = {"ok": not warning, "warning": warning,
                   "wanted": _settings_dict(self._wanted), "actual": _settings_dict(actual),
@@ -975,26 +992,45 @@ class CanHub:
 
     # ------------------------------------------------------------------ the reader
     def _reader(self) -> None:
+        told = ""   # a failure right after opening: logged once while it repeats
         while not self._stop.is_set():
-            backend = self._open()
+            backend = self._open(quiet=bool(told))
             if backend is None:
                 break
+            opened = time.monotonic()
+            quick = False
             try:
                 while not self._stop.is_set():
                     batch = backend.recv(self.recv_s)
                     if batch:
                         self._handle(batch)
-            except AdapterMissing as e:
-                self._adapter_gone("adapter-missing", str(e))
+                    if told and time.monotonic() - opened >= QUICK_FAIL_S:
+                        told = ""   # it stays open this time
+                        self._told_open(backend)
             except Exception as e:  # the reader must go on: log it, open the adapter again
-                if not isinstance(e, BackendError):
-                    self.log.exception("CAN bus %s: reading the adapter failed",
-                                       self.bus.label())
-                self._adapter_gone("error", str(e) or type(e).__name__)
+                if isinstance(e, AdapterMissing):
+                    state, text = "adapter-missing", str(e)
+                else:
+                    state, text = "error", str(e) or type(e).__name__
+                    if not isinstance(e, BackendError) and text != told:
+                        self.log.exception("CAN bus %s: reading the adapter failed",
+                                           self.bus.label())
+                quick = time.monotonic() - opened < QUICK_FAIL_S
+                self._adapter_gone(state, text, quick=quick, quiet=quick and text == told)
+                told = text if quick else ""
             finally:
                 self._detach_backend(backend)
+            if quick:
+                # it opened, then failed at once (a SocketCAN interface that is down, a vcan
+                # down): look again after reopen_s, as for one that does not open, not in a
+                # loop that opens it thousands of times a second
+                self._reopen.wait(self.reopen_s)
+                self._reopen.clear()
 
-    def _open(self) -> Optional[CanBackend]:
+    def _open(self, quiet: bool = False) -> Optional[CanBackend]:
+        """Opens the adapter, looking for it every reopen_s until it opens; None when the hub
+        stops. `quiet`: it failed right after it opened the time before, and that was
+        logged: what is the same again goes to the debug log only."""
         said = ""   # what the log was last told (once per reason, not every retry)
         while not self._stop.is_set():
             try:
@@ -1011,10 +1047,21 @@ class CanHub:
                                        self.bus.label())
                     said = text
             else:
-                if self._attach_backend(backend):
-                    return backend
-                self._detach_backend(backend)
-                return None
+                try:
+                    attached = self._attach_backend(backend, quiet)
+                except Exception as e:
+                    # (a bug: the reader must not end over it, and the adapter is closed)
+                    state, text = "error", str(e) or type(e).__name__
+                    if text != said:
+                        self.log.exception("CAN bus %s: setting up the opened adapter failed",
+                                           self.bus.label())
+                        said = text
+                    self._detach_backend(backend)
+                else:
+                    if attached:
+                        return backend
+                    self._detach_backend(backend)
+                    return None
             if text != said:
                 self.log.warning("CAN bus %s: %s (looking for it every %g s)",
                                  self.bus.label(), text, self.reopen_s)
@@ -1024,13 +1071,16 @@ class CanHub:
             self._reopen.clear()
         return None
 
-    def _attach_backend(self, backend: CanBackend) -> bool:
+    def _attach_backend(self, backend: CanBackend, quiet: bool = False) -> bool:
         """Starts using an opened backend; False when the hub is stopping."""
+        if hasattr(backend, "reset_guard"):
+            # (python-can: a bus it opens again by itself, see _backend_resets)
+            backend.reset_guard = self._backend_resets
         with self._reconfig:   # (our own change of the settings is over first)
             link = self._safe_link(backend)
             warning = ""
             if self.bus.bus.manage and link is not None and self._needs_apply(link):
-                warning = self._apply(backend, self._wanted)
+                warning = self._apply(backend, self._wanted, quiet)
                 link = self._safe_link(backend) or link
         with self._lock:
             if self._stop.is_set():
@@ -1042,8 +1092,8 @@ class CanHub:
             self._prev_error = False
             self._update_modes_locked()
             self._set_state_locked("running", "")
-        self.log.info("CAN bus %s: adapter %s open", self.bus.label(),
-                      (link.name if link is not None else "") or self.bus.adapter.channel)
+        if not quiet:
+            self._told_open(backend, link)
         if link is not None and link.state == "bus-off":
             self.sched.pause("bus-off")
         else:
@@ -1053,6 +1103,25 @@ class CanHub:
         self._state_event()
         return True
 
+    def _told_open(self, backend: CanBackend, link: Optional[LinkInfo] = None) -> None:
+        if link is None:
+            link = self._link if self._backend is backend else None
+        self.log.info("CAN bus %s: adapter %s open", self.bus.label(),
+                      (link.name if link is not None else "") or self.bus.adapter.channel)
+
+    @contextlib.contextmanager
+    def _backend_resets(self, error: str) -> Iterator[None]:
+        """What a backend sets its adapter up anew inside when that is not a call of the
+        hub's (python-can opening a Kvaser channel again once another program let go of its
+        settings): nothing is sent meanwhile, and what was inside the adapter is gone (it
+        fails with `error`). The scheduler keeps the backend."""
+        self.sched.pause("reset")
+        try:
+            yield
+        finally:
+            self.sched.fail_in_flight(error)
+            self.sched.resume("reset")
+
     def _detach_backend(self, backend: CanBackend) -> None:
         with self._lock:
             if self._backend is backend:
@@ -1060,6 +1129,8 @@ class CanHub:
                 # what the adapter said no longer holds; its name and caps still help
                 old = self._link
                 self._link = LinkInfo(name=old.name, hardware=old.hardware, caps=old.caps)
+        if hasattr(backend, "reset_guard"):
+            backend.reset_guard = None   # (a closed one holds nothing back of the next)
         self.sched.detach("adapter-missing")
         try:
             backend.close()
@@ -1067,10 +1138,19 @@ class CanHub:
             self.log.debug("CAN bus %s: closing the adapter failed", self.bus.label(),
                            exc_info=True)
 
-    def _adapter_gone(self, state: str, text: str) -> None:
+    def _adapter_gone(self, state: str, text: str, *, quick: bool = False,
+                      quiet: bool = False) -> None:
+        """The open adapter failed (`quick`: right after it opened; `quiet`: as the time
+        before, which the log has)."""
         if self._stop.is_set():
             return
-        self.log.warning("CAN bus %s: %s", self.bus.label(), text)
+        if quiet:
+            self.log.debug("CAN bus %s: %s", self.bus.label(), text)
+        elif quick:
+            self.log.warning("CAN bus %s: %s (right after it opened; looking for it every "
+                             "%g s)", self.bus.label(), text, self.reopen_s)
+        else:
+            self.log.warning("CAN bus %s: %s", self.bus.label(), text)
         self._set_state(state, text)
 
     def _handle(self, batch: list[RawRx], estimated: Optional[list[Pending]] = None) -> None:
@@ -1290,28 +1370,41 @@ class CanHub:
     def _backend_log(self, text: str) -> None:
         self.log.info("CAN bus %s: %s", self.bus.label(), text)
 
-    def _apply(self, backend: CanBackend, settings: BusSettings) -> str:
-        """Applies settings; the warning text when the adapter could not take them."""
-        self._unsupported = False
+    def _apply(self, backend: CanBackend, settings: BusSettings, quiet: bool = False) -> str:
+        """Applies settings; the warning text when the adapter could not take them. Sets
+        _unsupported (it can't do that at all) and _untouched (it refused before it changed
+        anything: NotPermitted, NotSupported). `quiet`: the warning goes to the debug log
+        (the same one as at the attempt before)."""
+        self._unsupported = self._untouched = False
+        bug: Optional[Exception] = None   # (logged with its traceback)
         try:
             backend.apply(settings)
         except (NotPermitted, NotSupported) as e:
             self._unsupported = isinstance(e, NotSupported)
+            self._untouched = True
             actual = (self._safe_link(backend) or LinkInfo()).settings
             warning = f"wanted {_short(settings)} / adapter has {_short(actual)}: {e}"
-            self.log.warning("CAN bus %s: %s", self.bus.label(), warning)
-            with self._lock:
-                self._warning = warning
-            return warning
         except (BackendError, OSError) as e:
             warning = f"setting the adapter up failed: {e}"
-            self.log.warning("CAN bus %s: %s", self.bus.label(), warning)
+        except Exception as e:
+            # no refusal of the backend's: values its driver can't even put into a request
+            # (or a bug). They don't stay wanted, else every reopen would fail the same way.
+            self._unsupported, bug = True, e
+            kind = type(e).__name__
+            if type(e).__module__ != "builtins":
+                kind = f"{type(e).__module__}.{kind}"   # (struct.error)
+            warning = f"setting the adapter up failed: {kind}: {e}"
+        else:
             with self._lock:
-                self._warning = warning
-            return warning
+                self._warning = ""
+            return ""
+        if quiet:
+            self.log.debug("CAN bus %s: %s", self.bus.label(), warning)
+        else:
+            self.log.warning("CAN bus %s: %s", self.bus.label(), warning, exc_info=bug)
         with self._lock:
-            self._warning = ""
-        return ""
+            self._warning = warning
+        return warning
 
     def _needs_apply(self, link: LinkInfo) -> bool:
         """Whether a managed adapter must be set up (again): it runs other settings than

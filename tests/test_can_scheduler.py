@@ -14,17 +14,27 @@ expiry, queued frames of others refused); settings_set (roles, manage, the `sett
 event, audit); every refusal code in its order; a backend without echoes still reports
 `sent` and shows the frames.
 
+And the adapter changing under the scheduler: a send that finds the adapter away
+(AdapterMissing: an interface taken down and up by hand, a bus being opened again) keeps
+the frame waiting and the adapter, so frames go again once it takes them; a frame waiting
+for its gap while nothing can go does not spin the thread; a settings change the adapter
+refused leaves the frames in flight alone, and one that switches listen-only off starts the
+bus's own periodic list; a bus restart, and an adapter the backend sets up anew by itself
+(reset_guard), fail what was in flight, so nothing stays stuck.
+
 Pure Python on the simulated bus. Run: python3 tests/test_can_scheduler.py
 """
+import contextlib
 import logging
 import os
 import sys
+import threading
 import time
 from collections import deque
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from ser2netweb.can.backend import BusSettings
+from ser2netweb.can.backend import AdapterMissing, BusSettings, NotPermitted
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_LOCAL,
                                   TxRequest)
@@ -638,6 +648,215 @@ def test_backend_without_echoes():
           "is shown as transmitted  OK")
 
 
+class _GoesDown(SimBackend):
+    """An interface taken down and up by hand (ip link set can0 down, then up): send() says
+    ENETDOWN (AdapterMissing) while it is down; the reader sees nothing of it."""
+    down = False
+
+    def send(self, can_id, flags, length, data):
+        if _GoesDown.down:
+            raise AdapterMissing("The network interface sim went down.")
+        super().send(can_id, flags, length, data)
+
+
+def test_adapter_away_for_a_send():
+    name = "tx-down-up"
+    _GoesDown.down = False
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name, factory=lambda b: _GoesDown(b))
+    s, sink = _session(hub)
+    _GoesDown.down = True
+    hub.submit(s, [_req(0x101, b"\x01", ref=1, max_age_ns=10_000_000_000)])
+    job = hub.periodic_add(s, _req(0x202, b"\x02"), 10_000_000)
+    time.sleep(0.4)
+    assert not _results(sink), "a frame the adapter did not take waits: " + str(_results(sink))
+    assert hub.state == "running" and hub.snapshot()["tx"]["queued"] == 1
+    _GoesDown.down = False   # (the interface is up again: no error reaches the reader)
+    assert sink.wait(lambda k: _results(k) == [(1, "sent", "")], 3), _results(sink)
+    hub.submit(s, [_req(0x103, b"\x03", ref=2)])
+    assert sink.wait(lambda k: (2, "sent", "") in _results(k), 3), _results(sink)
+    assert peer.wait(lambda p: len([f for f in p.frames() if f.can_id == 0x202]) >= 10, 3), \
+        "the periodic frame goes again"
+    row = next(j for j in hub.periodic_list() if j["id"] == job)
+    assert row["skipped"] > 0 and row["failed"] == 0, row
+    hub.stop()
+    SimBus.discard(name)
+    print("adapter away for a send (an interface down and up by hand): the frame waits, the "
+          "adapter stays the scheduler's, frames and periodic beats go again once it is up  OK")
+
+
+def test_waiting_gap_frame_does_not_spin():
+    name = "tx-gap-idle"
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name)
+    s, sink = _session(hub)
+    sched = hub.sched
+    sched.pause("test")      # (as for bus-off, a flush, a settings change)
+    hub.submit(s, [_req(0x100, b"\x01", ref=1, gap_ns=1_000_000, max_age_ns=60_000_000_000)])
+    turns = []
+    real = sched._wait_s
+    sched._wait_s = lambda now: (turns.append(now), real(now))[1]
+    time.sleep(0.5)
+    del sched._wait_s
+    sched.resume("test")
+    # (a full expiry scan every 10 ms wakes it: about 50 turns)
+    assert len(turns) < 200, f"{len(turns)} turns of the transmit thread in 0.5 s"
+    assert sink.wait(lambda k: _results(k) == [(1, "sent", "")], 3), _results(sink)
+    assert peer.wait(lambda p: len(p.frames()) == 1, 3)
+    hub.stop()
+    SimBus.discard(name)
+    print(f"a frame waiting for its gap while nothing can go: {len(turns)} turns in 0.5 s, no "
+          "spinning  OK")
+
+
+def test_refused_settings_leave_frames_in_flight():
+    """A settings change the adapter refused before it changed anything (NotPermitted:
+    no helper) leaves the frames inside it alone: they go out and are reported `sent`,
+    the window and the stuck state hold."""
+    name = "tx-settings-refused"
+
+    class Refusing(_Watched):
+        def apply(self, settings):
+            raise NotPermitted("Changing the settings of sim needs the ser2netweb helper.")
+
+    _Watched.most = 0
+    hub = _hub(name, tx={"window": 2, "stuck_ms": 100}, factory=lambda b: Refusing(b))
+    admin, sink = _session(hub, "root", "admin")
+    hub.submit(admin, [_req(0x101 + i, bytes([i]), ref=i + 1) for i in range(3)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    result = hub.settings_set(admin, BusSettings(bitrate=250000, listen_only=False))
+    assert not result["ok"] and "helper" in result["warning"], result
+    time.sleep(0.2)
+    snap = hub.snapshot()["tx"]
+    assert snap["in_flight"] == 2 and snap["queued"] == 1 and snap["stuck"], snap
+    assert not _results(sink), _results(sink)
+    peer = SimNode(name, "peer", RATE)
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 3, 5), _results(sink)
+    assert sorted(_results(sink)) == [(1, "sent", ""), (2, "sent", ""), (3, "sent", "")]
+    assert [f.can_id for f in peer.frames()] == [0x101, 0x102, 0x103]
+    assert _Watched.most == 2, f"{_Watched.most} frames inside an adapter with a window of 2"
+    hub.stop()
+    SimBus.discard(name)
+    print("a refused settings change: the frames in flight stay (and go out as `sent`), "
+          "window and stuck state hold  OK")
+
+
+def test_listen_only_off_starts_the_periodic_list():
+    name = "tx-lo-off"
+    peer = SimNode(name, "peer", RATE)
+    jobs = [{"id": "cccccccccccc", "can_id": "0F2", "data": "01", "period_ms": 20}]
+    hub = _hub(name, bus={"listen_only": True}, tx={"periodic": jobs})
+    admin, _ = _session(hub, "root", "admin")
+    assert not hub.periodic_list(), "listen-only: the list waits"
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, listen_only=False,
+                                                 berr_reporting=False))
+    assert result["ok"], result
+    assert [j["id"] for j in hub.periodic_list()] == ["cccccccccccc"], hub.periodic_list()
+    assert peer.wait(lambda p: len([f for f in p.frames() if f.can_id == 0xF2]) >= 3, 3)
+    result = hub.settings_set(admin, BusSettings(bitrate=RATE, listen_only=True,
+                                                 berr_reporting=False))
+    assert result["ok"] and not hub.periodic_list(), hub.periodic_list()
+    hub.stop()
+    SimBus.discard(name)
+    print("listen-only switched off at run time: the bus's own periodic list starts (and "
+          "stops when it is switched on again)  OK")
+
+
+class _NoState(SimBackend):
+    """An adapter that reports no state (PCAN, IXXAT ... through python-can: no error
+    frames either), whose restart opens its bus again: what was inside it is dropped,
+    without an echo."""
+
+    def link_info(self):
+        info = super().link_info()
+        info.state = "unknown"
+        return info
+
+    def recv(self, timeout):
+        return [r for r in super().recv(timeout) if not r.can_id & CAN_ERR_FLAG]
+
+    def restart(self):
+        bus, node = self._attached()
+        with bus._cv:
+            node.reset()
+
+
+def test_bus_restart_fails_what_was_in_flight():
+    name = "tx-restart"
+    hub = _hub(name, tx={"window": 1, "stuck_ms": 100}, factory=lambda b: _NoState(b))
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x111, b"\x01", ref=1)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    hub.bus_restart(s)
+    assert sink.wait(lambda k: _results(k) == [(1, "failed", "restarted")], 2), _results(sink)
+    snap = hub.snapshot()["tx"]
+    assert not snap["stuck"] and snap["in_flight"] == 0 and not snap["paused"], snap
+    peer = SimNode(name, "peer", RATE)
+    hub.submit(s, [_req(0x112, b"\x02", ref=2)])
+    assert sink.wait(lambda k: (2, "sent", "") in _results(k), 3), _results(sink)
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+    print("bus restart: what was inside the adapter fails (`restarted`), nothing stays "
+          "stuck  OK")
+
+
+class _ResetsItself(SimBackend):
+    """Sets its adapter up anew by itself, in the status thread, as python-can does when
+    another program lets go of a Kvaser channel's settings: the frames inside it are
+    dropped, and send() fails meanwhile (the bus is closed). It does so inside the hub's
+    reset_guard."""
+
+    def __init__(self, bus):
+        super().__init__(bus)
+        self.reset_guard = None
+        self.reset_now = threading.Event()
+        self.reopening = False
+
+    def link_info(self):
+        if self.reset_now.is_set():
+            self.reset_now.clear()
+            guard = self.reset_guard
+            with guard("settings") if guard is not None else contextlib.nullcontext():
+                self.reopening = True
+                bus, node = self._attached()
+                with bus._cv:
+                    node.reset()
+                time.sleep(0.15)   # (python-can's shutdown waits up to 100 ms)
+                self.reopening = False
+        return super().link_info()
+
+    def send(self, can_id, flags, length, data):
+        if self.reopening:
+            raise AdapterMissing("The adapter is not open.")
+        super().send(can_id, flags, length, data)
+
+
+def test_backend_resets_by_itself():
+    name = "tx-reset-itself"
+    hub = _hub(name, tx={"window": 1, "stuck_ms": 100}, factory=lambda b: _ResetsItself(b))
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x121, b"\x01", ref=1)])
+    assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    peer = SimNode(name, "peer", RATE)
+    peer.set_online(False)
+    job = hub.periodic_add(s, _req(0x2A0, b"\x0A"), 2_000_000)
+    backend = hub._backend
+    backend.reset_now.set()
+    assert sink.wait(lambda k: (1, "failed", "settings") in _results(k), 3), _results(sink)
+    peer.set_online(True)
+    hub.submit(s, [_req(0x122, b"\x02", ref=2)])
+    assert sink.wait(lambda k: (2, "sent", "") in _results(k), 3), _results(sink)
+    n = len(peer.frames())
+    assert peer.wait(lambda p: len(p.frames()) >= n + 50, 3), "the periodic frame goes on"
+    assert hub.sched._backend is backend and hub.state == "running"
+    hub.periodic_remove(s, job)
+    hub.stop()
+    SimBus.discard(name)
+    print("an adapter the backend sets up anew by itself: transmission waits meanwhile, what "
+          "was in flight fails (`settings`), then it goes on  OK")
+
+
 def main():
     logging.basicConfig(level=logging.ERROR)
     test_priority_pick_and_fifo_per_session()
@@ -655,6 +874,12 @@ def main():
     test_refusal_codes()
     test_periodic_with_late_echoes()
     test_backend_without_echoes()
+    test_adapter_away_for_a_send()
+    test_waiting_gap_frame_does_not_spin()
+    test_refused_settings_leave_frames_in_flight()
+    test_listen_only_off_starts_the_periodic_list()
+    test_bus_restart_fails_what_was_in_flight()
+    test_backend_resets_by_itself()
     print("\nPASS: CAN transmission (scheduler)")
 
 
