@@ -841,9 +841,10 @@ itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GE
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests
   (filters, periodic frames, locks, settings, flush, restart), resuming after a reconnect
-  from a sequence number. The messages are defined in `ser2netweb/can/stream.py` (the client
-  package has a byte-identical copy). At most 4 streams per user and bus, 16 per bus, 64 in
-  all.
+  from a sequence number (one past the bus's last frame, from before the bus started anew,
+  gets the frames the server keeps and `reset: true`). The messages are defined in
+  `ser2netweb/can/stream.py` (the client package has a byte-identical copy). At most 4
+  streams per user and bus, 16 per bus, 64 in all.
 - **Metrics** (`/metrics`, only while CAN buses exist): `ser2net_can_buses`,
   `ser2net_can_bus_state` and `ser2net_can_link_state` (one series per state),
   `ser2net_can_frames_rx_total`, `ser2net_can_frames_tx_total`,
