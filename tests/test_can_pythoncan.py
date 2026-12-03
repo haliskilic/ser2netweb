@@ -22,7 +22,10 @@ Without python-can: the backend says how to install it (always checked). With it
     serial number matching, the adapter list; the modes for driver tests CANlib has
     (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
     TDC the adapter's own) and the reasons for the rest (also for python-can's other
-    interfaces);
+    interfaces, TDC off among them); triple sampling at 10 kbit/s and the presets 62/83,
+    and put down to the device only for its own refusal (not a timing it refuses, a
+    channel another program holds in CAN FD mode or has on bus), per device; a bus stored
+    with loopback opens and sends nothing;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -207,6 +210,27 @@ def test_timing_kwargs():
     assert kw["bitrate"] == 500_000 and kw["no_samp"] == 3 and "tseg1" in kw, kw
     s = BusSettings(tq=125, prop_seg=5, phase_seg1=6, phase_seg2=4, triple_sampling=True)
     assert pc.kvaser_timing_kwargs(s, can)["no_samp"] == 3
+    # ... at every CANlib preset, the low ones too: 10 kbit/s needs a prescaler of 50 at 8
+    # MHz (python-can's search stops at 32), and canBITRATE_62K / _83K run at 62.5 and
+    # 83.333 kbit/s (python-can's 62000 and 83000 fit no quanta)
+    for asked, rate in ((10_000, 10_000), (62_000, 62_500), (83_000, 83_333), (50_000, 50_000),
+                        (1_000_000, 1_000_000)):
+        kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=asked, triple_sampling=True), can)
+        quanta = 1 + kw["tseg1"] + kw["tseg2"]
+        assert kw["bitrate"] == rate and kw["no_samp"] == 3 and 8 <= quanta <= 25, (asked, kw)
+        brp = round(8_000_000 / (rate * quanta))      # (CANlib's to find, on its clock)
+        assert abs(8_000_000 / (brp * quanta) - rate) <= rate / 256, (asked, kw)
+        assert 1 <= kw["sjw"] <= min(kw["tseg2"], 4) and kw["tseg1"] <= 16, (asked, kw)
+    kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=10_000, sample_point=0.75), can)
+    assert kw["bitrate"] == 10_000 and (1 + kw["tseg1"]) / (1 + kw["tseg1"] + kw["tseg2"]) == 0.75
+    kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=83_000, sjw=1), can)
+    assert kw["bitrate"] == 83_333 and kw["sjw"] == 1, kw
+    assert pc.kvaser_classic_quanta(500_000, 0.875, 0, 8_000_000) == (13, 2, 2)
+    try:
+        pc.kvaser_classic_quanta(500_000, 0.875, 0, 1_000_000)     # 2 periods per bit
+        raise AssertionError("quanta of a clock too slow for the bit rate")
+    except NotSupported as e:
+        assert "1000000 Hz" in str(e), e
     s = BusSettings(fd=True, bitrate=500_000, data_bitrate=2_000_000)
     assert pc.kvaser_timing_kwargs(s, can) == {"bitrate": 500_000, "fd": True,
                                                "data_bitrate": 2_000_000}
@@ -236,7 +260,14 @@ def test_timing_kwargs():
     assert pc._listen_kwargs(can, "vector", True) == {"listen_only": True}
     assert pc._listen_kwargs(can, "slcan", False) == {"listen_only": False}
     assert pc._listen_kwargs(can, "gs_usb", True) is None
-    print("bit timing: CANlib presets, quanta for 8 MHz, segments, FD at 80 MHz, f_clock  OK")
+    # what python-can passes on for the other interfaces: no mode for driver tests, no TDC
+    # setting (TDC off included: the adapter would keep its own, said)
+    fd = {"fd": True, "data_bitrate": 2_000_000}
+    assert "TDC setting" in pc._test_modes_problem(BusSettings(**fd, tdc_mode="off"))
+    assert pc._test_modes_problem(BusSettings(**fd)) == ""
+    assert pc._test_modes_problem(BusSettings(tdc_mode="off")) == ""      # (classic: no TDC)
+    print("bit timing: CANlib presets, quanta for 8 MHz (low and preset rates with triple "
+          "sampling), segments, FD at 80 MHz, f_clock  OK")
 
 
 def test_unsupported_choices():
@@ -413,11 +444,13 @@ def test_virtual_bus():
             assert "classic" in str(e), e
         else:
             raise AssertionError("a CAN FD frame went on a classic bus")
-        # the modes for driver tests: python-can passes none on for this interface, and a
-        # DLC of 9..15 is refused, never sent as DLC 8
+        # the modes for driver tests: python-can passes none on for this interface, TDC off
+        # neither (the adapter keeps its own), and a DLC of 9..15 is refused, never sent as
+        # DLC 8
         for asked in ({"cc_len8_dlc": True}, {"triple_sampling": True},
                       {"fd": True, "fd_non_iso": True}, {"fd": True, "tdc_mode": "auto",
-                                                          "tdco": 9}):
+                                                          "tdco": 9},
+                      {"fd": True, "tdc_mode": "off"}):
             try:
                 a.apply(BusSettings(bitrate=250_000, listen_only=False, **asked))
                 raise AssertionError(f"{asked} taken by the virtual interface")
@@ -1099,6 +1132,234 @@ def test_kvaser_test_modes_under_the_hub():
           "DLC of 12 sent; loopback refused with CANlib's reason  OK")
 
 
+CLASSIC = {"listen_only": False}
+
+
+def test_kvaser_triple_sampling_presets():
+    """Triple sampling at CANlib's low and odd presets (10 kbit/s, 62000 and 83000, which
+    run at 62.5 and 83.333 kbit/s) opens with noSamp 3 and the rate the preset runs, from
+    the stored settings and through apply(); with no timing of quanta at all, the bus
+    opens with one sample and says so (the device is not blamed)."""
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        b = kvaser_backend(bitrate=10_000, triple_sampling=True)
+        b.open()
+        try:
+            info = b.link_info()
+            assert leaf.nosamp == 3 and leaf.params[0] == 10_000, (leaf.nosamp, leaf.params)
+            assert info.settings.triple_sampling and not info.detail["warnings"], info.detail
+            for asked, rate in ((62_000, 62_500), (83_000, 83_333)):
+                b.apply(BusSettings(bitrate=asked, triple_sampling=True, **CLASSIC))
+                info = b.link_info()
+                assert leaf.nosamp == 3 and leaf.params[0] == rate, (asked, leaf.params)
+                assert info.settings.triple_sampling and not info.detail["warnings"], info.detail
+        finally:
+            b.close()
+        # with no timing of quanta (a clock, f_clock, too slow for them), the preset opens
+        # with one sample, said; the device is not blamed
+        b = kvaser_backend(bitrate=500_000, triple_sampling=True, args={"f_clock": 1_000_000})
+        b.open()
+        try:
+            info = b.link_info()
+            assert leaf.nosamp == 1 and leaf.params[0] == 500_000, (leaf.nosamp, leaf.params)
+            assert any("Triple sampling is left off" in w for w in info.detail["warnings"])
+            assert "triple-sampling" in info.caps, info.caps
+            try:
+                b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("triple sampling without a timing")
+            except NotSupported as e:
+                assert "Triple sampling is left off" in str(e), e
+        finally:
+            b.close()
+    print("Kvaser triple sampling at 10 kbit/s and the presets 62/83 (62.5, 83.333): noSamp 3; "
+          "no timing of quanta: opened with one sample, said  OK")
+
+
+def test_kvaser_triple_sampling_refused():
+    """Triple sampling is said to be the device's to refuse only when canSetBusParams
+    refuses noSamp 3 with a timing the device takes with one sample: not for a timing the
+    device refuses (the bus before, triple sampling and all, comes back), nor for a
+    channel another program holds in CAN FD mode (canOpenChannel). A device that does
+    refuse it, stored: the hub's bus opens without it, said (every fresh backend of the
+    hub alike). A verdict is the device's, forgotten when another device takes its
+    channel number."""
+    from ser2netweb.can.hub import CanHub
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        b = kvaser_backend(bitrate=125_000, triple_sampling=True)
+        b.open()
+        try:
+            assert leaf.nosamp == 3
+            fake.refuse_bitrates = {250_000}
+            try:
+                b.apply(BusSettings(bitrate=250_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("a bit rate the device refused was taken")
+            except NotSupported as e:
+                assert "canSetBusParams" in str(e) and "triple" not in str(e), e
+            assert leaf.params[0] == 125_000 and leaf.nosamp == 3, (leaf.params, leaf.nosamp)
+            assert "triple-sampling" in b.link_info().caps
+            b.apply(BusSettings(bitrate=125_000, triple_sampling=True, **CLASSIC))
+            assert leaf.nosamp == 3 and b.link_info().settings.triple_sampling
+            fake.refuse_bitrates = set()
+        finally:
+            b.close()
+        # another program holds the channel in CAN FD mode: CANlib refuses the classic
+        # handles (canOpenChannel), which is no word on triple sampling
+        other = fake.external_open(0, fd=True)
+        b = kvaser_backend(bitrate=125_000, triple_sampling=True)
+        try:
+            b.open()
+            raise AssertionError("a classic bus opened on a channel in CAN FD mode")
+        except NotSupported as e:
+            assert "canOpenChannel" in str(e) and "triple" not in str(e), e
+        with fake.lock:
+            fake._close(other)
+        b.open()
+        try:
+            info = b.link_info()
+            assert leaf.nosamp == 3 and info.settings.triple_sampling, leaf.nosamp
+            assert "triple-sampling" in info.caps and not info.detail["warnings"], info.detail
+        finally:
+            b.close()
+    # a device that refuses noSamp 3, stored: the hub's bus opens (without it, said), as
+    # every fresh backend of the hub does
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        leaf.triple = "refuse"
+        cfg = bus_config("kvaser", "0", bitrate=125_000, triple_sampling=True, **CLASSIC)
+        hub = CanHub(cfg, log=logging.getLogger("test_can_pythoncan.hub"))
+        hub.reopen_s = 0.1
+        hub.start()
+        try:
+            assert eventually(lambda: hub.state == "running"), hub.snapshot()
+            st = hub.snapshot()["settings"]
+            assert "triple-sampling mode through CANlib" in st["warning"], st
+            assert leaf.nosamp == 1 and leaf.params[0] == 125_000
+        finally:
+            hub.stop()
+    # a verdict is the device's: another Leaf at the channel number takes triple sampling
+    with kvaser_fake() as (fake, kvmod):
+        first = fake.add_leaf(serial=111)
+        first.triple = "ignore"
+        b = kvaser_backend(bitrate=250_000)            # by channel number (0), not serial
+        b.open()
+        try:
+            try:
+                b.apply(BusSettings(bitrate=250_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("triple sampling the device ignored")
+            except NotSupported as e:
+                assert "did not take triple sampling" in str(e), e
+            assert "triple-sampling" not in b.link_info().caps
+            second = fake.plug_later(0, serial=222)    # it comes first: CANlib channel 0
+            b.apply(BusSettings(bitrate=250_000, **CLASSIC))
+            info = b.link_info()
+            assert info.detail["serial"] == 222 and "triple-sampling" in info.caps, info.detail
+            b.apply(BusSettings(bitrate=250_000, triple_sampling=True, **CLASSIC))
+            assert second.nosamp == 3 and b.link_info().settings.triple_sampling
+        finally:
+            b.close()
+    print("Kvaser triple sampling: the device blamed only for its own refusal (not a refused "
+          "timing or a channel in CAN FD mode), per device; a refusing device's stored bus "
+          "opens  OK")
+
+
+def test_kvaser_triple_sampling_shared():
+    """One sample read back on a channel another program has on bus (and may hold the
+    settings of: CANlib's init access) is not the device's verdict: said as that
+    program's, apply() answers NotPermitted (the hub keeps the wish), the mode stays
+    offered, and once the program lets go, triple sampling is taken."""
+    from ser2netweb.can.hub import CanHub, CollectSink
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, bitrate=500_000)
+        b = kvaser_backend(bitrate=500_000, triple_sampling=True)
+        b.open()
+        try:
+            info = b.link_info()
+            text = " ".join(info.detail["warnings"])
+            assert "another program has it on bus" in text, text
+            assert "did not take" not in text and "triple-sampling" in info.caps, text
+            try:
+                b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("triple sampling CANlib ignored was taken for applied")
+            except NotPermitted as e:
+                assert "another program" in str(e), e
+            assert "triple-sampling" in b.link_info().caps
+            with fake.lock:
+                for h in fake.handles_of(0, external=True):
+                    fake._close(h)
+            b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+            assert leaf.nosamp == 3 and b.link_info().settings.triple_sampling
+        finally:
+            b.close()
+    # the same under the hub: the settings at attach are not taken (another program), the
+    # wish stays, and a change once the program let go is taken
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, bitrate=500_000)
+        cfg = bus_config("kvaser", "0", bitrate=500_000, triple_sampling=True, **CLASSIC)
+        hub = CanHub(cfg, log=logging.getLogger("test_can_pythoncan.hub"))
+        hub.reopen_s = 0.1
+        hub.start()
+        try:
+            assert eventually(lambda: hub.state == "running"), hub.snapshot()
+            st = hub.snapshot()["settings"]
+            assert "another program has it on bus" in st["warning"], st
+            assert st["wanted"]["triple_sampling"] and st["differs"], st
+            with fake.lock:
+                for h in fake.handles_of(0, external=True):
+                    fake._close(h)
+            s = hub.open_session("api", "ann", "admin", "", True, CollectSink())
+            result = hub.settings_set(s, BusSettings(bitrate=500_000, triple_sampling=True,
+                                                     **CLASSIC))
+            assert result["ok"] and result["actual"]["triple_sampling"], result
+            assert leaf.nosamp == 3
+        finally:
+            hub.stop()
+    print("Kvaser triple sampling on a channel another program has on bus: not the "
+          "device's verdict, NotPermitted, taken once the program let go  OK")
+
+
+def test_kvaser_stored_loopback():
+    """A bus whose stored settings ask for loopback, which neither CANlib nor python-can's
+    other interfaces have: it opens (receiving, with the reason as a warning) and sends
+    nothing, since what it sent would go onto the bus; with loopback off it sends again."""
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        b = kvaser_backend(loopback=True)
+        b.open()
+        try:
+            info = b.link_info()
+            assert any("sends nothing" in w for w in info.detail["warnings"]), info.detail
+            try:
+                b.send(0x7DF, 0, 8, bytes(8))
+                raise AssertionError("a loopback bus sent onto the bus")
+            except NotSupported as e:
+                assert "loopback" in str(e) and "through CANlib" in str(e), e
+            assert not fake.wire, fake.wire
+            fake.inject(0, 0x7E8, b"\x01")
+            assert recv_all(b, 1)[0].can_id == 0x7E8            # (it still receives)
+            b.apply(BusSettings(bitrate=500_000, listen_only=False))
+            b.send(0x7DF, 0, 8, bytes(8))
+            assert fake.wire and fake.wire[-1][0] == 0x7DF, fake.wire
+        finally:
+            b.close()
+    b = backend(bus_config(listen_only=False, loopback=True))    # python-can's virtual bus
+    b.open()
+    try:
+        assert any("through python-can" in w and "sends nothing" in w
+                   for w in b.link_info().detail["warnings"])
+        try:
+            b.send(0x123, 0, 1, b"\x01")
+            raise AssertionError("a loopback bus sent")
+        except NotSupported as e:
+            assert "through python-can" in str(e), e
+        assert not recv_all(b, 1, timeout=0.3), "no echo: nothing was sent"
+    finally:
+        b.close()
+    print("stored loopback through CANlib or python-can: opened, said, nothing sent  OK")
+
+
 def test_fake_canlib_modes():
     """The CANlib stand-in models what the modes for driver tests rely on: the flags of
     every canOpenChannel recorded; one protocol per channel (classic, CAN FD, non-ISO CAN FD
@@ -1264,26 +1525,23 @@ def test_kvaser_test_modes():
             assert set_ups(fake) == opens
         finally:
             b.close()
-        # one that refuses it (canSetBusParams: canERR_PARAM), asked for by the stored
-        # settings: the open fails with the reason, the next one opens without it
+        # one that refuses it (canSetBusParams: canERR_PARAM, while it takes the same timing
+        # with one sample), asked for by the stored settings: it opens without it, with the
+        # reason as a warning, and no longer offers it (test_kvaser_triple_sampling_refused)
         leaf.triple = "refuse"
         b = kvaser_backend(triple_sampling=True)
-        try:
-            b.open()
-            raise AssertionError("opened with a refused noSamp 3")
-        except NotSupported as e:
-            assert "did not take triple sampling" in str(e), e
-        assert not fake.handles_of(0, external=False)
         b.open()
         try:
             info = b.link_info()
             assert not info.settings.triple_sampling and leaf.nosamp == 1
-            assert any("triple-sampling mode through CANlib" in w
+            assert "triple-sampling" not in info.caps, info.caps
+            assert any("did not take triple sampling: canSetBusParams refused noSamp 3" in w
                        for w in info.detail["warnings"]), info.detail
         finally:
             b.close()
         # a channel without non-ISO CAN FD (the virtual one here), asked for by the stored
-        # settings: opened in ISO mode, said; apply refuses it
+        # settings: opened in ISO mode, said; apply refuses it. Loopback (CANlib has none):
+        # said, and the bus sends nothing (test_kvaser_stored_loopback)
         b = kvaser_backend(channel="1", fd=True, data_bitrate=2_000_000, fd_non_iso=True,
                            loopback=True)
         b.open()
@@ -1291,7 +1549,8 @@ def test_kvaser_test_modes():
             info = b.link_info()
             assert "fd-non-iso" not in info.caps and not info.settings.fd_non_iso, info
             text = " ".join(info.detail["warnings"])
-            assert "loopback mode through CANlib" in text, text
+            assert "loopback mode, which the adapter can't do through CANlib" in text, text
+            assert "fd-non-iso mode through CANlib" in text, text
             assert all(h.flags & kv.canOPEN_CAN_FD and not h.flags & nonsio
                        for h in fake.handles_of(1, external=False))
             try:
@@ -1646,6 +1905,10 @@ def main():
         test_fake_canlib_modes()
         test_kvaser_test_modes()
         test_kvaser_test_modes_under_the_hub()
+        test_kvaser_triple_sampling_presets()
+        test_kvaser_triple_sampling_refused()
+        test_kvaser_triple_sampling_shared()
+        test_kvaser_stored_loopback()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
         test_kvaser_clock_wrap()
