@@ -96,6 +96,16 @@ queues, up to their maximum age, and go once it takes them again.
   bit rate or listen-only mode did not take (see
   [Troubleshooting](#windows-another-program-has-the-kvaser-channel)). Frames another program
   sends on the channel show in the trace as sent by *another program*.
+- **Modes for driver tests** (see [Setting up a bus](#setting-up-a-bus)) through CANlib:
+  *CAN FD non-ISO* (the channel opened in CANlib's non-ISO mode, where CANlib says the
+  channel has it), *classic DLC 9 to 15* (a frame is sent with its DLC; a received one is
+  always kept), *triple sampling* on classic CAN (CANlib's three samples per bit, read
+  back: a device that keeps one is said so, and the mode is then greyed out for it), and
+  *transmitter delay compensation* left to the driver or *auto*: the Kvaser adapter
+  compensates the delay itself, and CANlib takes no TDC values (a `tdco` given is said to
+  be unused). CANlib has no setting for *loopback*, *presume acknowledgement*, *manual*
+  TDC or TDC *off*: those are refused with that reason, as is triple sampling on CAN FD.
+  Other python-can interfaces (PCAN, Vector, …) get none of these modes.
 - Lending the adapter over USB/IP needs a Linux host; on a Windows host share it by hand
   with [usbipd-win](https://github.com/dorssel/usbipd-win).
 
@@ -156,10 +166,12 @@ both and says how to add a missing one to your install.
 
   An adapter that can't do one refuses it with the reason, before anything changes: the
   form and the Settings tab grey it out (from the modes the driver reports, Linux 6.0 and
-  later; nothing through python-can for now), and a bus that asks for it anyway runs
-  without it, with the reason as its status warning (`settings.warning`). The bus's status
-  shows what the adapter really runs (`settings.actual`, read back from the kernel: the
-  modes and the TDC values; in auto mode the measured `tdcv` is in `link.detail.tdc`), and
+  later; through python-can a Kvaser channel's from CANlib, see
+  [Windows](#windows-kvaser-canlib-through-python-can), and none for the other
+  interfaces), and a bus that asks for it anyway runs without it, with the reason as its
+  status warning (`settings.warning`). The bus's status shows what the adapter really runs
+  (`settings.actual`, read back from the kernel: the modes and the TDC values; in auto mode
+  the measured `tdcv` is in `link.detail.tdc`; through CANlib what it tells), and
   `settings.differs` tells when it is not what was asked for. The simulated bus has them
   all: loopback, presume-ack, non-ISO and cc-len8-dlc behave as on a real bus, triple
   sampling and TDC are taken and change nothing. Switching CAN FD off also takes non-ISO and
@@ -419,9 +431,18 @@ ser2netweb-can buses                                  # the server's buses
 ser2netweb-can status lab-can
 ser2netweb-can dump lab-can --filter 7E8:7F8          # candump -L lines; --format json
 ser2netweb-can send lab-can 123#DEADBEEF 18DAF110#0201050000000000
+ser2netweb-can send lab-can 123#1122334455667788_C    # the DLC 12: a bus with cc-len8-dlc
 ser2netweb-can set lab-can --bitrate 250000           # needs the right to change it
+ser2netweb-can set lab-can --cc-len8-dlc --fd-non-iso --tdc-mode auto --tdco 15
 ser2netweb-can lock lab-can --minutes 30 --note "flashing the ECU"
 ```
+
+`set` also takes the modes for driver tests, each with its way back: `--fd-non-iso` /
+`--iso`, `--cc-len8-dlc` / `--no-cc-len8-dlc`, `--loopback` / `--no-loopback`,
+`--presume-ack` / `--no-presume-ack`, `--triple-sampling` / `--no-triple-sampling`,
+`--tdc-mode auto|manual|off|default` with `--tdcv`, `--tdco`, `--tdcf`; a mode the adapter
+lacks is refused with the reason (exit status 1). `dump` shows a received DLC of 9 to 15
+as can-utils does (`123#1122334455667788_C`).
 
 It reconnects by itself and asks for the frames it missed (after a restart of the bus, all
 the new run still has: its frames are numbered from 1 again); what it could not get is
@@ -440,7 +461,9 @@ bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: the var
 Filters are applied on the server, `send_periodic()` becomes a periodic job of the server,
 `bitrate=` / `fd=` / `timing=` change the bus only when you may and when they differ from
 what it runs (otherwise opening fails with the reason). `state` reads the bus: `PASSIVE`
-means listen only, never *error passive* (`bus.link_state` has the controller's state).
+means listen only, never *error passive* (`bus.link_state` has the controller's state). A
+classic `Message` of 8 bytes with a `dlc` of 9 to 15 carries that DLC, both ways (sent on a
+bus with cc-len8-dlc).
 
 Without the client, python-can's own interfaces reach the bus through its
 [network services](#network-services):
@@ -467,7 +490,8 @@ cansend vcan0 123#01        # sent through your session (your rights and locks a
 ```
 
 The bit rate set on vcan0 means nothing; the bus's own is changed with
-`ser2netweb-can set`.
+`ser2netweb-can set`. A classic frame's DLC of 9 to 15 goes both ways
+(`cansend vcan0 123#1122334455667788_C`, on a bus that runs cc-len8-dlc).
 
 ### Wireshark
 
@@ -1039,9 +1063,11 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   status as `reported_state`).
 - **Modes.** Classic CAN 10 kbit/s – 1 Mbit/s, CAN FD up to 1 Mbit/s / 8 Mbit/s, listen-only
   and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
-  mode (refused with that reason); python-can has no one-shot mode either, and through it
-  ser2netweb sets none of the modes for driver tests or TDC yet (refused with that reason).
-  Linux reports no transmitter delay compensation values for it (so TDC is greyed out).
+  mode (refused with that reason); python-can has no one-shot mode either. Through CANlib
+  ser2netweb sets non-ISO CAN FD, cc-len8-dlc and triple sampling, and leaves TDC to the
+  adapter (see [Windows](#windows-kvaser-canlib-through-python-can)); loopback and
+  presume-ack are refused there too. Linux reports no transmitter delay compensation
+  values for it (so TDC is greyed out).
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program
@@ -1091,4 +1117,8 @@ while the other node keeps sending. Classic CAN at 500 kbit/s and 1 Mbit/s passe
 errors on that unterminated cable, CAN FD at 2 Mbit/s did not get through it.
 
 Still to be checked on a terminated bus: CAN FD data rates up to 8 Mbit/s and full load at
-1 Mbit/s (20 000 frames per second end to end). Exclusive mode stays experimental.
+1 Mbit/s (20 000 frames per second end to end). Exclusive mode stays experimental. The
+modes for driver tests through CANlib are tested against a stand-in for CANlib only: on a
+Leaf v3 still to be checked are non-ISO CAN FD (and CANlib refusing an ISO handle on a
+non-ISO channel), a classic frame sent with a DLC of 9 to 15, and whether it takes three
+samples per bit.

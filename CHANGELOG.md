@@ -81,7 +81,12 @@ working there.
   one (the modes its driver reports) refuses it with the reason, and the forms grey it out.
   Linux reads them back from the kernel, so the status and the diagnosis show what the
   adapter really runs; the simulated bus models them; the bit-timing calculator suggests
-  `tdco` above 1 Mbit/s. Through python-can these come later.
+  `tdco` above 1 Mbit/s. A Kvaser through CANlib (python-can, Windows) runs non-ISO CAN FD,
+  cc-len8-dlc and triple sampling (read back) and compensates the transmitter delay itself
+  (TDC auto); loopback, presume-ack, manual TDC and TDC off are refused there with that
+  reason. `ser2netweb-can` takes them too: `set --cc-len8-dlc --fd-non-iso --tdc-mode …`,
+  can-utils' `123#1122334455667788_C` in `send` and `dump`, a python-can `Message` with a
+  `dlc` of 9 to 15, the library's `settings()`.
 - **Each frame stamped once, loss never silent, fair sending:** one engine per bus gives every
   frame a sequence number and its time stamps and keeps the recent ones (100 000 by default),
   the rates, the bus load and a table per identifier with its periods; every place that can
