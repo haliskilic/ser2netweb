@@ -16,7 +16,8 @@ the simulated bus, each with a planted fault the tool must find:
     and the settings lock are put back; refused without the right or with the lock held;
   * latency: a DUT that ignores every 5th request (timeouts, verdict), hardware clock;
   * expectation: a stimulus, a byte that differs (byte 7), a missing frame; compare()
-    unordered with timing; expected frames from a candump log;
+    unordered with timing; expected frames from a candump log, reading no more of it
+    than the frames taken need (error frames count too), the reason of a file with none;
   * responder: canfdtest's DUT played by a responder on a second hub; remote-request
     auto-reply with the requested length; max_count;
   * jobs: refusals (listen-only, transmission off, viewer, bad parameters), the
@@ -24,6 +25,7 @@ the simulated bus, each with a planted fault the tool must find:
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_drivertest.py
 """
+import io
 import json
 import logging
 import os
@@ -443,6 +445,36 @@ def test_expectation():
           "ordered and unordered; expected frames from a candump log  OK")
 
 
+def test_expected_from_a_long_log():
+    from ser2netweb.can.formats import FormatError
+    # 50000 frames: the first 10 are taken, and the file is read no further than them
+    text = b"".join(b"(1700000000.%06d) can0 123#%02X\n" % (i, i % 256) for i in range(50_000))
+    f = io.BytesIO(text)
+    items = drivertest.expected_from_file(f, limit=10)
+    assert [i["data"] for i in items] == [f"{n:02x}" for n in range(10)], items
+    assert f.tell() < len(text) // 100, f"read {f.tell()} of {len(text)} bytes for 10 frames"
+    f = io.BytesIO(text)
+    items, truncated = drivertest.read_expected(f, limit=10, timing=False)
+    assert len(items) == 10 and truncated and items[0]["t_ms"] is None, items[0]
+    items, truncated = drivertest.read_expected(io.BytesIO(text[:200]), fmt="candump")
+    assert 0 < len(items) < 10 and not truncated, items
+    # error frames are left out, and count: a log of them only is read SCAN_FACTOR x limit far
+    errs = b"".join(b"(1700000000.%06d) can0 20000080#0000000000000000\n" % i
+                    for i in range(50_000))
+    f = io.BytesIO(errs)
+    items, truncated = drivertest.read_expected(f, limit=10, fmt="candump")
+    assert items == [] and truncated and f.tell() < len(errs) // 10, f.tell()
+    # a file it got no frame from, for a reason: that reason
+    try:
+        drivertest.read_expected(io.BytesIO(b"(1.0) can0 1234567890#00\n"), fmt="candump")
+    except FormatError as e:
+        assert str(e).startswith("no CAN frame in it (line 1: "), e
+    else:
+        raise AssertionError("a file of unreadable lines gives no expected frames")
+    print("expected frames from a long log: only as much of the file read as the frames "
+          "taken need (error frames count too); a file with none says why  OK")
+
+
 # ---------------------------------------------------------------------------- responder
 def test_responder():
     name = "dt-resp"
@@ -695,6 +727,7 @@ def main():
     test_timing_matrix()
     test_latency()
     test_expectation()
+    test_expected_from_a_long_log()
     test_responder()
     test_refusals_registry_cancel_and_stop()
     test_more_paths()

@@ -24,6 +24,9 @@ CAN_ERR_BUSERROR = 0x00000080
 CAN_ERR_DLC = 8                  # an error frame always has 8 data bytes
 MAX_LINE = 8192                  # longest text line read (a CAN FD line of ASC is ~ 300)
 MAX_PROBLEMS = 20                # reasons kept per reader (all of them are counted)
+# a time in a file is at most this many ns from the epoch (int64: the years 1678..2262);
+# anything further is no time of a CAN log, and would make every frame carry a huge int
+TIME_MAX = 1 << 63
 _SECOND = 1_000_000_000
 
 
@@ -56,7 +59,8 @@ def ns_text(ns: int, digits: int = 6) -> str:
 def parse_decimal(text: str, unit: int = _SECOND) -> int:
     """A decimal number of some unit as an exact count of ns: parse_decimal("1.5") ==
     1500000000, parse_decimal("2.25", 1_000_000) == 2250000 (ms). Digits finer than a ns
-    are cut. Raises ValueError for anything that is not [-]digits[.digits]."""
+    are cut. Raises ValueError for anything that is not [-]digits[.digits], and for a time
+    TIME_MAX ns or more away from 0."""
     t = text.strip()
     negative = t.startswith("-")
     if t[:1] in "+-":
@@ -66,11 +70,15 @@ def parse_decimal(text: str, unit: int = _SECOND) -> int:
         raise ValueError(f"not a decimal number: {text!r}")
     if not whole.isascii() or not frac.isascii():
         raise ValueError(f"not a decimal number: {text!r}")
+    if len(whole.lstrip("0")) > 19:          # (10**19 of any unit is past TIME_MAX ns)
+        raise ValueError(f"time out of range: {text!r}")
     value = int(whole or "0") * unit
     if frac:
         digits = len(str(unit)) - 1          # unit is a power of ten
         frac = frac[:digits].ljust(digits, "0")
         value += int(frac)
+    if value >= TIME_MAX:
+        raise ValueError(f"time out of range: {text!r}")
     return -value if negative else value
 
 

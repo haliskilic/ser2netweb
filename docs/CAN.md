@@ -108,7 +108,7 @@ error counters, bus-off): good for trying the pages and clients.
 
 | Package | What for | In it already |
 |---|---|---|
-| python-can | adapters without a Linux driver: Kvaser on Windows (CANlib), PCAN, Vector, …; Vector BLF files | the standalone executables (Windows, Linux), the `.deb` / `.rpm` and the APT / DNF repositories, winget, Scoop, Chocolatey, the AUR's `ser2netweb-bin`, the snap, the Docker image |
+| python-can | adapters without a Linux driver: Kvaser on Windows (CANlib), PCAN, Vector, …; writing Vector BLF files (they are read without it) | the standalone executables (Windows, Linux), the `.deb` / `.rpm` and the APT / DNF repositories, winget, Scoop, Chocolatey, the AUR's `ser2netweb-bin`, the snap, the Docker image |
 | cantools | ARXML, KCD and SYM databases (DBC files need nothing: ser2netweb reads them itself) | the same |
 
 pip / pipx: the extras `ser2netweb[can]`, `ser2netweb[dbc]`, or `ser2netweb[all]`. A source
@@ -700,8 +700,8 @@ that.
   `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),
   `generator` (cangen-like load, a target bus load, DLC 9..15), `timing-matrix` (bit
   timings in turn, restored after), `latency` (request to response on the adapter's
-  clock), `expect` (byte-exact expected frames, also from a log file), `responder`
-  (triggered and remote-request replies), `bitrate-scan`.
+  clock), `expect` (byte-exact expected frames, also the first 10 000 of a log file),
+  `responder` (triggered and remote-request replies), `bitrate-scan`.
 
 ## Signals, rest-bus simulation, alerts, MQTT
 
@@ -799,7 +799,9 @@ as sent, one bus of a file with several, a fixed gap instead of the file's times
 between loops; step mode (a frame on *Next frame*), pause, resume, stop. Frames go at
 absolute times (delays never add up); the card shows how many went, how many were late and
 how long after their time they were on the bus. A file faster than the bus can take (a high
-speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that.
+speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. A
+BLF container that unpacks to more than 4 MB ends the file there (no tool writes such: that
+is a decompression bomb).
 
 **Serial + CAN timeline** (operators: it shows what is sent to a serial device too, which a
 viewer's console does not): CAN buses and serial mappings in one list in time order, each

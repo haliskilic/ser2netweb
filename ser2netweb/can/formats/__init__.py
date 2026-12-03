@@ -5,7 +5,7 @@
     csv       ser2netweb's own columns (csvfile.COLUMNS); python-can's    .csv
     trc       PEAK TRC 2.1 (read: 1.0 .. 2.1)                             .trc
     pcapng    Wireshark (LINKTYPE_CAN_SOCKETCAN); read: pcapng and pcap   .pcapng
-    blf       Vector BLF, through python-can when it is installed         .blf
+    blf       Vector BLF; written through python-can when it is installed .blf
 
     with open_writer("asc", path, buses=["can0"]) as w:
         w.write(frames, "can0")          # as often as wanted; close() ends the file
@@ -33,7 +33,7 @@ class FormatInfo(NamedTuple):
     extension: str
     media_type: str
     writable: bool
-    needs: str          # the optional package it needs ("" none)
+    needs: str          # the optional package writing it needs ("" none; all are read)
 
 
 FORMATS: dict[str, FormatInfo] = {

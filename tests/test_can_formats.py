@@ -12,7 +12,12 @@ and BLF.
   * pcapng: LINKTYPE_CAN_SOCKETCAN with a big-endian identifier, the FD flags byte, an
     interface per bus, ns time stamps, direction, sequence numbers and drop counts; pcap
     files in both byte orders and resolutions; other link types skipped and counted;
-  * broken input is skipped and counted, never a crash or a silent drop.
+  * BLF is read here, without python-can: every kind of frame object, objects cut across
+    containers, zlib or stored; a file is not trusted (a container that inflates past 4 MiB,
+    a decompression bomb, stops the reading with its reason and holds no more than that;
+    an object too large to keep is passed over);
+  * broken input is skipped and counted, never a crash or a silent drop; a time past
+    2**63 ns (a TRC $STARTTIME of 1e999000) is refused before it becomes a huge int.
 
 Pure: binds nothing. Run: python3 tests/test_can_formats.py
 """
@@ -24,6 +29,8 @@ import os
 import struct
 import sys
 import tempfile
+import tracemalloc
+import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -188,13 +195,18 @@ def test_exact_time_stamps():
     assert _base.parse_decimal("1700000000.1234567891") == 1700000000_123456789
     assert _base.parse_decimal("2.25", 1_000_000) == 2_250_000
     assert _base.parse_decimal(".5") == 500_000_000 and _base.parse_decimal("-3") == -3_000_000_000
-    for bad in ("", ".", "1e3", "1.2.3", "abc", "１２"):
+    # within int64 ns of the epoch, else refused (before a long digit string becomes an int)
+    assert _base.parse_decimal("9223372036.854775807") == (1 << 63) - 1
+    assert _base.parse_decimal("-9223372036.854775807") == 1 - (1 << 63)
+    assert _base.parse_decimal("0" * 30 + "1.5") == 1_500_000_000
+    for bad in ("", ".", "1e3", "1.2.3", "abc", "１２", "9223372036.854775808",
+                "9223372036854.775808", "9" * 20, "9" * 4000 + ".5"):
         try:
             _base.parse_decimal(bad)
         except ValueError:
             continue
         raise AssertionError(f"parse_decimal({bad!r}) should fail")
-    print("time stamps as text are exact (no float on the way)  OK")
+    print("time stamps as text are exact (no float on the way), within int64 ns  OK")
 
 
 # ------------------------------------------------------------------ golden files
@@ -395,6 +407,166 @@ def test_we_read_python_can_files():
     print("files python-can writes (candump, ASC, TRC, BLF, CSV) read here with the same frames  OK")
 
 
+# ------------------------------------------------------------------ BLF, read here
+_LOGG = struct.Struct("<4sLBBBBBBBBQQLL8H8H")
+_LOBJ = struct.Struct("<4sHHLL")
+_T0_SYSTEMTIME = (2025, 11, 6, 29, 10, 0, 0, 0)       # T0: Saturday 2025-11-29 10:00 UTC
+EXT = 0x80000000                                      # BLF's extended-id bit
+
+
+def _blf_object(kind: int, payload: bytes, stamp: int = 0, *, version: int = 1,
+                flags: int = 2) -> bytes:
+    """An object of a BLF stream: its header (version 1 or 2; flags 1: the time stamp in
+    10 µs, 2: in ns) and payload, padded."""
+    head = struct.pack("<LHHQ", flags, 0, 0, stamp) if version == 1 else \
+        struct.pack("<LBxHQ8x", flags, 0, 0, stamp)
+    size = _LOBJ.size + len(head) + len(payload)
+    return _LOBJ.pack(b"LOBJ", _LOBJ.size + len(head), version, size, kind) + head + payload \
+        + bytes(size % 4)
+
+
+def _blf_container(stored: bytes, method: int, size: int) -> bytes:
+    """A LOG_CONTAINER (method 2: zlib, 0: stored) that says it holds `size` bytes."""
+    body = struct.pack("<H6xL4x", method, size) + stored
+    n = _LOBJ.size + len(body)
+    return _LOBJ.pack(b"LOBJ", _LOBJ.size, 1, n, 10) + body + bytes(n % 4)
+
+
+def _blf_file(stream: bytes, piece: int = 128 << 10, method: int = 2) -> bytes:
+    """A BLF file of a stream of objects, cut into containers of `piece` bytes."""
+    out = [_LOGG.pack(b"LOGG", 144, 5, 0, 0, 0, 2, 6, 8, 1, 0, 0, 0, 0, *_T0_SYSTEMTIME,
+                      *([0] * 8)).ljust(144, b"\0")]
+    for i in range(0, len(stream), piece):
+        chunk = stream[i:i + piece]
+        out.append(_blf_container(zlib.compress(chunk) if method == 2 else chunk, method,
+                                  len(chunk)))
+    return b"".join(out)
+
+
+def _blf_stream() -> tuple[bytes, list[tuple[str, Frame]]]:
+    """An object of each kind the reader takes (and one it passes over), and the records
+    they are."""
+    err = bytes([0, 0x10, 0, 0, 0, 0, 0x80, 0x7F])
+    stream = b"".join([
+        _blf_object(1, struct.pack("<HBBL8s", 1, 0, 3, 0x123, b"\x01\x02\x03"), 100, flags=1),
+        _blf_object(65, b"an application's text" + bytes(15)),
+        _blf_object(86, struct.pack("<HBBL8s", 1, 0x01, 12, 0x18DAF110 | EXT, bytes(range(8)))
+                    + bytes(8), 2_000_000, version=2),
+        _blf_object(101, struct.pack("<BBBBLLLLLLLHBBL", 2, 13, 32, 0, 0x7FF, 0, 0x1000 | 0x2000,
+                                     0, 0, 0, 0, 0, 1, 0, 0) + bytes(range(32)), 3_000_000),
+        _blf_object(73, struct.pack("<HHLBBBxLLH2x8s", 1, 0, 0, 0, 0, 8, 0,
+                                    CAN_ERR_CRTL | CAN_ERR_CNT, 0, err), 4_000_000),
+        _blf_object(100, struct.pack("<HBBLLBBB5x64s", 2, 0, 15, 0x100, 0, 0, 0x1 | 0x4, 64,
+                                     bytes(range(64))), 5_000_000),
+        _blf_object(1, struct.pack("<HBBL8s", 1, 0x80, 4, 0x456, bytes(8)), 6_000_000),
+        _blf_object(100, struct.pack("<HBBLLBBB5x64s", 1, 0, 10, 0x200, 0, 0, 0, 8,
+                                     bytes(range(8)).ljust(64, b"\0")), 7_000_000),
+    ])
+    want = [
+        ("1", Frame(1, T0 + 1_000 * US, 0, 0x123, 0, 3, b"\x01\x02\x03", ORIGIN_BUS)),
+        ("1", Frame(2, T0 + 2_000 * US, 0, 0x18DAF110 | CAN_EFF_FLAG, F_TX | 12 << F_RAW_DLC_SHIFT,
+                    8, bytes(range(8)), ORIGIN_LOCAL)),
+        ("2", Frame(3, T0 + 3_000 * US, 0, 0x7FF, F_FD | F_BRS | F_TX, 32, bytes(range(32)),
+                    ORIGIN_LOCAL)),
+        ("1", Frame(4, T0 + 4_000 * US, 0, CAN_ERR_FLAG | CAN_ERR_CRTL | CAN_ERR_CNT, 0, 8, err,
+                    ORIGIN_BUS)),
+        ("2", Frame(5, T0 + 5_000 * US, 0, 0x100, F_FD | F_ESI, 64, bytes(range(64)), ORIGIN_BUS)),
+        ("1", Frame(6, T0 + 6_000 * US, 0, 0x456 | CAN_RTR_FLAG, 0, 4, b"", ORIGIN_BUS)),
+        # (a classic frame in a CAN_FD_MESSAGE keeps its DLC 10)
+        ("1", Frame(7, T0 + 7_000 * US, 0, 0x200, 10 << F_RAW_DLC_SHIFT, 8, bytes(range(8)),
+                    ORIGIN_BUS)),
+    ]
+    return stream, want
+
+
+def _read_blf(data: bytes) -> tuple[list[tuple[str, Frame]], F.Reader, int]:
+    """(records, the reader, the most memory Python held while reading)."""
+    tracemalloc.start()
+    try:
+        reader = F.open_reader(io.BytesIO(data))
+        got = [(r.bus, r.frame) for r in reader]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    return got, reader, peak
+
+
+def test_blf_read_here():
+    stream, want = _blf_stream()
+    for piece in (len(stream), 37, 5):        # one container; objects cut across containers
+        for method in (2, 0):
+            reader = F.open_reader(io.BytesIO(_blf_file(stream, piece, method)))
+            got = [(r.bus, r.frame) for r in reader]
+            assert reader.skipped == 0, (piece, method, reader.problems)
+            assert got == want, (piece, method, got)
+    # without python-can: read (the golden file too), not written
+    saved = sys.modules.get("can")
+    sys.modules["can"] = None              # (import can raises ImportError)
+    try:
+        got = [(r.bus, r.frame) for r in F.open_reader(os.path.join(FIXTURES, "sample.blf"))]
+        assert got == [expected("blf", bus, f, i + 1) for i, (bus, f) in enumerate(golden_records())]
+        try:
+            F.open_writer("blf", io.BytesIO())
+        except F.FormatUnavailable as e:
+            assert "python-can" in str(e), e
+        else:
+            raise AssertionError("writing BLF needs python-can")
+    finally:
+        if saved is None:
+            sys.modules.pop("can", None)
+        else:
+            sys.modules["can"] = saved
+    print("BLF read here without python-can: classic, extended, raw DLC, CAN FD (64-byte "
+          "objects too), error frames, remote requests, 10 µs and ns times, objects cut across "
+          "containers, zlib or stored  OK")
+
+
+def test_blf_limits():
+    stream, want = _blf_stream()
+    header = _blf_file(b"")
+    # a decompression bomb: 64 MiB of zeros in a container of 64 KB, after a good one
+    bomb = _blf_container(zlib.compress(bytes(64 << 20), 9), 2, 128 << 10)
+    assert len(bomb) < 100_000
+    got, reader, peak = _read_blf(_blf_file(stream) + bomb)
+    assert got == want and reader.skipped == 1, (got, reader.problems)
+    assert "holds more than 4 MiB" in reader.problems[0], reader.problems
+    assert peak < 16 << 20, f"{peak >> 20} MiB held to read a {len(bomb)} byte container"
+    # an object larger than a container may be: passed over, never held
+    big = _LOBJ.pack(b"LOBJ", 32, 1, 6 << 20, 65) + bytes((6 << 20) - _LOBJ.size)
+    first, last = _blf_object(1, struct.pack("<HBBL8s", 1, 0, 1, 0x10, b"\x01" + bytes(7))), \
+        _blf_object(1, struct.pack("<HBBL8s", 1, 0, 1, 0x20, b"\x02" + bytes(7)))
+    got, reader, peak = _read_blf(_blf_file(first + big + last))
+    assert [(r[1].can_id, r[1].data) for r in got] == [(0x10, b"\x01"), (0x20, b"\x02")], got
+    assert reader.skipped == 1 and "passed over" in reader.problems[0], reader.problems
+    assert peak < 4 << 20, f"{peak >> 20} MiB held for an object passed over"
+    # what ends the reading, with the frames before it
+    cases = [
+        (header + _blf_container(stream, 7, len(stream)), "compressed with method 7"),
+        (header + _LOBJ.pack(b"LOBJ", 16, 1, 64 << 20, 10), f"an object of {64 << 20} bytes"),
+        (header + _blf_container(b"no zlib here", 2, 12), "does not inflate"),
+        (_blf_file(stream, 64)[:-20], "the file ends inside"),
+        (_blf_file(stream) + b"LOBX" + bytes(12), "no object where the next one should begin"),
+    ]
+    for data, why in cases:
+        reader = F.open_reader(io.BytesIO(data))
+        got = [(r.bus, r.frame) for r in reader]
+        assert got == want[:len(got)], (why, got)
+        assert reader.skipped >= 1 and why in reader.problems[-1], (why, reader.problems)
+    # an object header of a version nobody knows: that frame is skipped and counted
+    odd = _LOBJ.pack(b"LOBJ", 32, 3, 48, 1) + bytes(32)
+    reader = F.open_reader(io.BytesIO(_blf_file(stream[:48] + odd + stream[48:])))
+    assert [(r.bus, r.frame) for r in reader] == want and reader.skipped == 1, reader.problems
+    try:
+        list(F.open_reader(io.BytesIO(b"LOGX" + bytes(200)), "blf"))
+    except F.FormatError:
+        pass
+    else:
+        raise AssertionError("a file without LOGG is no BLF")
+    print("BLF is not trusted: a container is inflated to 4 MiB at most (a decompression bomb "
+          "stops the reading, with the frames before it), an object too large is passed over, "
+          "other damage ends the file with its reason  OK")
+
+
 # ------------------------------------------------------------------ pcapng / pcap details
 def _blocks(data: bytes) -> list[tuple[int, bytes]]:
     out, pos = [], 0
@@ -545,6 +717,18 @@ def test_broken_lines_are_counted():
     reader = F.open_reader(io.BytesIO(asc), "asc")
     assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
 
+    # TRC: an ER row without its direction, a column $COLUMNS does not name (skipped and
+    # counted, not a RuntimeError or KeyError out of the reader)
+    trc = (b";$FILEVERSION=2.1\r\n;$STARTTIME=46355.5\r\n1 0.000 ER 1 x\r\n"
+           b"2 1.000 DT 1 0123 Rx - 1 05\r\n")
+    reader = F.open_reader(io.BytesIO(trc))
+    assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 1, reader.problems
+    assert "ER row without Rx or Tx" in reader.problems[0], reader.problems
+    trc = b";$FILEVERSION=2.1\r\n;$COLUMNS=N,O\r\n1 0.000 DT 1 0123 Rx - 1 05\r\n"
+    reader = F.open_reader(io.BytesIO(trc))
+    assert list(reader) == [] and reader.problems == ["line 3: no column T in $COLUMNS"], \
+        reader.problems
+
     csv = b"time,id,data\n1.5,123,0102\n2.5,zz,00\n3.5,7FF,0\n"
     reader = F.open_reader(io.BytesIO(csv), "csv")
     assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
@@ -562,6 +746,27 @@ def test_broken_lines_are_counted():
         raise AssertionError("garbage of no format")
     print("broken lines and fields are skipped and counted with their reasons; files of no "
           "format are refused  OK")
+
+
+def test_times_out_of_range():
+    # a $STARTTIME of 1e999000 days is a Decimal still; as an int it would have 3.3 million
+    # bits, added to every frame: refused before that, the frames count from 0
+    rows = "".join(f"{i} {i}.000 DT 1 0123 Rx - 1 0{i % 10}\r\n" for i in range(1, 6))
+    for start in ("1e999000", "-1e999000", "Infinity", "NaN", "sNaN", "1e30"):
+        trc = (f";$FILEVERSION=2.1\r\n;$STARTTIME={start}\r\n;$COLUMNS=N,O,T,B,I,d,R,L,D\r\n"
+               + rows).encode()
+        reader = F.open_reader(io.BytesIO(trc))
+        frames = [r.frame for r in reader]
+        assert [f.ts for f in frames] == [i * 1_000_000 for i in range(1, 6)], \
+            (start, [f.ts.bit_length() for f in frames])
+        assert reader.problems == ["line 2: unreadable $STARTTIME"], (start, reader.problems)
+    # a time past int64 ns in a row: that row is skipped and counted
+    text = (b"(1700000000.000001) can0 123#11\n(99999999999999999999.5) can0 124#22\n"
+            b"(" + b"9" * 4000 + b") can0 125#33\n")
+    reader = F.open_reader(io.BytesIO(text), "candump")
+    assert [r.frame.can_id for r in reader] == [0x123] and reader.skipped == 2, reader.problems
+    print("times past 2**63 ns ($STARTTIME, a row's time) are refused before they become "
+          "huge ints  OK")
 
 
 def test_detect():
@@ -588,7 +793,10 @@ def main():
     test_pcapng_layout()
     test_pcap_files()
     test_pcapng_foreign_and_broken()
+    test_blf_read_here()
+    test_blf_limits()
     test_broken_lines_are_counted()
+    test_times_out_of_range()
     test_detect()
     print("\nPASS: CAN log file formats")
 

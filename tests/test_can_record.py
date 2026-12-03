@@ -11,7 +11,8 @@ takes them from the ring, and what the ring no longer has is counted and said in
 (a slow disk); below the free-space floor it pauses and goes on with a note; the files
 survive the start-up pruning of an existing bus (and go with a deleted one), the hourly
 maintenance applies keep_mb; the continuous trace follows the bus's record settings live
-without restarting the hub; status() is JSON.
+without restarting the hub; status() is JSON; a BLF recording counts the file being
+written (python-can's) towards its size, so max_mb ends a BLF capture.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_record.py
 """
@@ -35,7 +36,7 @@ from ser2netweb.can.backend import TxQueueFull
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.decode.dbc import MessageDef, SignalDef
 from ser2netweb.can.formats import read_frames
-from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, TxRequest
+from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest
 from ser2netweb.can.hub import CanHub, CollectSink
 from ser2netweb.can.jobs import JobError, JobRegistry
 from ser2netweb.can.record import (Capture, ExportJob, FrameFilter, TraceFiles, bus_files,
@@ -497,6 +498,38 @@ def test_rotation():
     print("rotation: by size (each file readable alone, no frame missing), by time, gzip  OK")
 
 
+def test_blf_size():
+    try:
+        import can  # noqa: F401
+    except ImportError:
+        if OPTIONAL:
+            raise
+        print("SKIP BLF recording size: python-can is not installed")
+        return
+    d = tempfile.mkdtemp(prefix="s2n_can_blf_")
+    try:
+        files = TraceFiles(d, "bus1", "size", "blf")
+        files.write([Frame(i, 1_700_000_000_000_000_000 + i * 1000, 0, 0x100, 0, 8,
+                           i.to_bytes(8, "big"), 0) for i in range(20_000)])
+        # (python-can's count: what its file has, and the frames it keeps to compress)
+        assert files.size > 0 and files.size >= os.path.getsize(files.path), files.size
+        files.close()
+        assert files.size == os.path.getsize(os.path.join(d, files.files[0])), files.size
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    env = Env("rec-blf-size")
+    try:
+        tick = Ticker(env.peer, 0.002)
+        cap = env.capture({"label": "blfmax", "format": "blf", "max_mb": 0.004})
+        assert cap.wait(10), cap.status()
+        r = cap.status()["result"]
+        assert r["end_reason"] == "max_mb reached" and r["bytes"] > 0, r
+        tick.end()
+    finally:
+        env.close()
+    print("BLF: the file being written counts (python-can's size), max_mb ends a capture  OK")
+
+
 def test_retention():
     d = tempfile.mkdtemp(prefix="s2n_can_ret_")
     try:
@@ -897,6 +930,7 @@ if __name__ == "__main__":
     test_stop_trigger_manual_external()
     test_error_state_signal_triggers()
     test_rotation()
+    test_blf_size()
     test_loss_with_a_slow_disk()
     test_low_space_pause()
     test_files_survive_pruning_and_maintenance()
