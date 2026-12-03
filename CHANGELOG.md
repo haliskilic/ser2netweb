@@ -70,20 +70,19 @@ working there.
 - **A simulated CAN bus** (adapter `sim`) that follows the CAN rules in real time (arbitration,
   acknowledgement, error counters and states, bus-off and restart, bit-rate and CAN FD
   mismatches), for trying everything without an adapter (#142).
-- **Settings for CAN driver tests**, so the bench
-  adapter matches the device under test or provokes its corner cases: CAN FD non-ISO,
-  classic frames with a DLC of 9 to 15 (`cc-len8-dlc`; sent with `"dlc"` in the REST API
-  and its flag bits in the stream, refused as `raw-dlc-off` on a bus without it, shown in
-  the trace, `/frames` and the downloads), loopback, presume-ack,
-  triple sampling, and transmitter delay compensation for the CAN FD data phase (auto,
-  manual with `tdcv`, or off; `tdco`, `tdcf`; Linux 5.16), in the bus form, the Settings tab,
-  `PUT …/settings` and the root helper. Each is off unless asked for; an adapter that lacks
-  one (the modes its driver reports) refuses it with the reason, and the forms grey it out.
-  Linux reads them back from the kernel, so the status and the diagnosis show what the
-  adapter really runs; the simulated bus models them; the bit-timing calculator suggests
-  `tdco` above 1 Mbit/s. A Kvaser through CANlib (python-can, Windows) runs non-ISO CAN FD,
-  cc-len8-dlc and triple sampling (read back) and compensates the transmitter delay itself
-  (TDC auto); loopback, presume-ack, manual TDC and TDC off are refused there with that
+- **Settings for CAN driver tests**, so the bench adapter matches the device under test or
+  provokes its corner cases: CAN FD non-ISO, classic frames with a DLC of 9 to 15
+  (`cc-len8-dlc`; sent with `"dlc"` in the REST API and its flag bits in the stream, refused
+  as `raw-dlc-off` on a bus without it, shown in the trace, `/frames` and the downloads),
+  loopback, presume-ack, triple sampling, and transmitter delay compensation for the CAN FD
+  data phase (auto, manual with `tdcv`, or off; `tdco`, `tdcf`; Linux 5.16), in the bus form,
+  the Settings tab, `PUT …/settings` and the root helper. Each is off unless asked for; an
+  adapter that lacks one (the modes its driver reports) refuses it with the reason, and the
+  forms grey it out. Linux reads them back from the kernel, so the status and the diagnosis
+  show what the adapter really runs; the simulated bus models them; the bit-timing calculator
+  suggests `tdco` above 1 Mbit/s. A Kvaser through CANlib (python-can, Windows) runs non-ISO
+  CAN FD, cc-len8-dlc and triple sampling (read back) and compensates the transmitter delay
+  itself (TDC auto); loopback, presume-ack, manual TDC and TDC off are refused there with that
   reason. `ser2netweb-can` takes them too: `set --cc-len8-dlc --fd-non-iso --tdc-mode …`,
   can-utils' `123#1122334455667788_C` in `send` and `dump`, a python-can `Message` with a
   `dlc` of 9 to 15, the library's `settings()`.

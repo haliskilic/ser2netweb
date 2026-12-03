@@ -157,9 +157,8 @@ both and says how to add a missing one to your install.
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).
 - **Modes for driver tests** (in *Advanced bit timing*): when a CAN driver is under
-  test (an STM32 FDCAN, NXP FlexCAN, Bosch M_CAN,
-  MCP2518FD …), so the bench adapter matches what the device runs or provokes its corner
-  cases. Each is off by default, which means *not asked for*: existing buses and API calls
+  test (an STM32 FDCAN, NXP FlexCAN, Bosch M_CAN, MCP2518FD …), so the bench adapter
+  matches what the device runs or provokes its corner cases. Each is off by default, which means *not asked for*: existing buses and API calls
   keep their meaning.
 
   | Setting (`bus.…`) | `ip link … type can` | What it does |
