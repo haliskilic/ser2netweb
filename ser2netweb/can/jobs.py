@@ -305,6 +305,8 @@ def refusal_error(code: str) -> JobError:
         "locked": "Somebody else holds the transmit lock of this bus.",
         "id-not-allowed": "An identifier of this job is not in the bus's list of allowed ones.",
         "fd-on-classic-bus": "This job sends CAN FD frames, but the bus runs classic CAN.",
+        "raw-dlc-off": "This job sends classic frames with a DLC of 9..15, but the bus does "
+                       "not run cc-len8-dlc (bus.cc_len8_dlc).",
         "bad-frame": "This job's frame is not a valid CAN frame.",
         "bad-length": "This job's frame has a length CAN does not have.",
         "rate-limit": "The bus's rate limit refused this job's frames.",

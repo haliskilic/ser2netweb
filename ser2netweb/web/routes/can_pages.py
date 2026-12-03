@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Optional, TypedDict
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route
 
+from ...can.backend import TEST_MODES
 from ...can.config import CAN_BUSES_MAX, RING_MAX, SERVICE_PORTS, CanBusConfig, bus_settings
 from ...config import WILDCARDS, valid_mapping_id
 from ...i18n import _
@@ -90,6 +91,24 @@ def _status(state: AppState, bus: CanBusConfig) -> dict[str, Any]:
     return state.can.status(bus.id) or {}
 
 
+# the modes the forms grey out where the adapter lacks them (LinkInfo.caps' names)
+FORM_MODES = ("one-shot", *(mode for _attr, mode in TEST_MODES), "tdc-auto", "tdc-manual")
+
+
+def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
+    """For each of FORM_MODES whether the bus's adapter offers it, as far as it says: the
+    modes its driver has (the status' link.detail.ctrlmode_supported: Linux 6.0 and later,
+    the simulated bus); python-can sets none of them; True where nothing is known."""
+    from ...can.backend import default_backend
+    kind = default_backend() if bus.adapter.backend == "auto" else bus.adapter.backend
+    if kind == "pythoncan":
+        return {mode: False for mode in FORM_MODES}
+    modes = ((st.get("link") or {}).get("detail") or {}).get("ctrlmode_supported")
+    if not isinstance(modes, list):
+        return {mode: True for mode in FORM_MODES}
+    return {mode: mode in modes for mode in FORM_MODES}
+
+
 def routes(ctx: Ctx) -> list[BaseRoute]:
     """The pages and their fragments (they read `state` only when called)."""
     state = ctx.state
@@ -119,8 +138,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
         from ...can.backend import default_backend
+        offered = modes_offered({} if is_new else _status(state, bus), bus)
         return ctx.render(request, "can_form.html", bus=bus, is_new=is_new,
-                          auto_is=default_backend(),
+                          auto_is=default_backend(), offered=offered,
                           bitrates=BITRATES, data_bitrates=DATA_BITRATES,
                           service_names=tuple(SERVICE_PORTS), **form_choices(),
                           **roles(request))
@@ -161,6 +181,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         caller = caller_of_session(request)
         return ctx.render(
             request, "can_bus.html", bus=bus, st=st, live=live, shell_name=shell_name,
+            offered=modes_offered(st, bus),
             server_url=str(request.base_url).rstrip("/"),
             may_configure=may_configure(request, bus), services=services,
             service_host=lambda ip: service_host(request, ip),

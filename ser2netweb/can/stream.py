@@ -23,6 +23,10 @@ Client to server:
 
 data[length] is always `length` bytes: a remote request (CAN_RTR_FLAG) carries its DLC in
 length and no payload, so it is sent as that many zero bytes (the encoders pad).
+
+flags: 0x01 CAN FD, 0x02 bit rate switch, 0x04 error state indicator, 0x08 (FRAMES) sent
+through this adapter; bits 4-7 the DLC of 9..15 a classic frame of 8 bytes carries, else 0
+(a SEND with one is refused with raw-dlc-off unless the bus runs cc-len8-dlc).
 """
 from __future__ import annotations
 

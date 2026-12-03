@@ -25,6 +25,12 @@
 {% macro check(key, value, label, hint='') -%}
 <label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool"{% if value is sameas true %} checked{% endif %}> {{ label }}{% if hint %} <span class="muted">({{ hint }})</span>{% endif %}</label>
 {%- endmacro %}
+{#- a mode the adapter may lack (data-cap: its name in the adapter's caps): greyed out where
+    it lacks it, unless it is on (then it can be switched off) #}
+{% macro mode_check(key, value, cap, label, hint) -%}
+{% set lacks = not offered[cap] %}
+<label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool" data-cap="{{ cap }}"{% if value is sameas true %} checked{% endif %}{% if lacks and value is not sameas true %} disabled{% endif %}> {{ label }} <span class="muted">({{ hint }}<span data-cap-note{% if not lacks %} hidden{% endif %}>; {{ _("this adapter’s driver does not offer it") }}</span>)</span></label>
+{%- endmacro %}
 {% macro rate_select(key, value, choices, custom, min, max) -%}
 <select name="{{ key }}" data-k="{{ key }}" data-t="int" data-custom="{{ custom }}">
   {% for r in choices %}<option value="{{ r }}"{% if r == value %} selected{% endif %}>{{ bitrate(r) }}</option>{% endfor %}
@@ -149,7 +155,7 @@
     <div class="grid3">
       <label>{{ _("Restart after bus-off (ms)") }} <span class="muted">({{ _("0 = only by hand") }})</span> {{ num("bus.restart_ms", b.restart_ms, 0, 60000) }}</label>
     </div>
-    <details class="mb-sm"{% if b.sample_point or b.sjw or b.tq or b.data_tq or b.data_sample_point or b.data_sjw or b.one_shot or not b.manage or not b.berr_reporting %} open{% endif %}>
+    <details class="mb-sm"{% if b.sample_point or b.sjw or b.tq or b.data_tq or b.data_sample_point or b.data_sjw or b.one_shot or not b.manage or not b.berr_reporting or b.cc_len8_dlc or b.loopback or b.presume_ack or b.triple_sampling or b.fd_non_iso or b.tdc_mode %} open{% endif %}>
       <summary>{{ _("Advanced bit timing") }}</summary>
       <p class="muted mb-sm">{{ _("0 leaves a value to the adapter, which picks it for the bit rate. Explicit segments (a time quantum in ns and the segments in quanta) are for driver tests: with them the bit rate is what they make.") }}</p>
       <div class="grid3">
@@ -173,8 +179,27 @@
         <label>{{ _("Data phase segment 1") }} {{ num("bus.data_phase_seg1", b.data_phase_seg1, 0) }}</label>
         <label>{{ _("Data phase segment 2") }} {{ num("bus.data_phase_seg2", b.data_phase_seg2, 0) }}</label>
       </div>
-      {{ check("bus.one_shot", b.one_shot, _("One shot"), _("a frame nobody acknowledges is not tried again")) }}
+      {{ mode_check("bus.one_shot", b.one_shot, "one-shot", _("One shot"), _("a frame nobody acknowledges is not tried again")) }}
       {{ check("bus.berr_reporting", b.berr_reporting, _("Report every bus error"), _("not only the changes of the error state")) }}
+      <h4 class="mt-sm mb-sm">{{ _("Modes for driver tests") }}</h4>
+      <p class="muted mb-sm">{{ _("For a device whose CAN driver is under test: the adapter matches what the device runs, or provokes its corner cases. Off means not asked for. An adapter that lacks one refuses it with the reason when the bus starts (the status says so).") }}</p>
+      {{ mode_check("bus.cc_len8_dlc", b.cc_len8_dlc, "cc-len8-dlc", _("Classic DLC 9 to 15"), _("a classic frame of 8 bytes may carry a DLC of 9 to 15, received and sent as such")) }}
+      {{ mode_check("bus.loopback", b.loopback, "loopback", _("Loopback"), _("what the adapter sends comes back to it, and nothing goes onto the bus")) }}
+      {{ mode_check("bus.presume_ack", b.presume_ack, "presume-ack", _("Presume acknowledgement"), _("a frame nobody acknowledges counts as sent: a lone node keeps going")) }}
+      {{ mode_check("bus.triple_sampling", b.triple_sampling, "triple-sampling", _("Triple sampling"), _("three samples per bit: classic CAN at low bit rates")) }}
+      {{ mode_check("bus.fd_non_iso", b.fd_non_iso, "fd-non-iso", _("CAN FD non-ISO"), _("CAN FD only: the frame format before ISO 11898-1:2015, as older controllers send it")) }}
+      <div class="grid3" data-show-when="bus.fd=true">
+        <label>{{ _("Transmitter delay compensation (TDC)") }}
+          <select name="bus.tdc_mode" data-k="bus.tdc_mode" data-t="text">
+            <option value=""{% if not b.tdc_mode %} selected{% endif %}>{{ _("the driver’s choice") }}</option>
+            {% for value, label in (("auto", _("auto: the controller measures the delay")), ("manual", _("manual: the delay as given (tdcv)")), ("off", _("off"))) %}
+            <option value="{{ value }}"{% if b.tdc_mode == value %} selected{% endif %}{% if value != "off" %} data-cap="tdc-{{ value }}"{% if not offered["tdc-" ~ value] and b.tdc_mode != value %} disabled{% endif %}{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select></label>
+        <label data-show-when="bus.tdc_mode=manual">tdcv <span class="muted">({{ _("the delay, in CAN clock periods") }})</span> {{ num("bus.tdcv", b.tdcv, 0, 127) }}</label>
+        <label data-show-when="bus.tdc_mode=auto,manual">tdco <span class="muted">({{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it") }})</span> {{ num("bus.tdco", b.tdco, 0, 127) }}</label>
+        <label data-show-when="bus.tdc_mode=auto,manual">tdcf <span class="muted">({{ _("the filter window, in CAN clock periods; 0: not set") }})</span> {{ num("bus.tdcf", b.tdcf, 0, 127) }}</label>
+      </div>
     </details>
   </fieldset>
 

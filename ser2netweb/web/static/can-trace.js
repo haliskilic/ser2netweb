@@ -19,6 +19,8 @@
   var EFF = 0x80000000, RTR = 0x40000000, ERR = 0x20000000, ID_MASK = 0x1FFFFFFF;
   var F_FD = 0x01, F_BRS = 0x02, F_ESI = 0x04, F_TX = 0x08;
   var TWO32 = 4294967296;
+  // the DLC of 9..15 a classic frame of 8 bytes carried (flags bits 4-7), else 0
+  function rawDlc(f) { return (f.id & ERR) || (f.fl & F_FD) ? 0 : (f.fl >> 4) & 0x0F; }
 
   var page, panel, scroller, spacer, connEl, countEl, detail;
   var frames = [];             // every frame kept, oldest first (and the loss markers)
@@ -258,7 +260,7 @@
       set(c[0], timeText(f, prev));
       set(c[1], tx ? "tx" : "rx");
       set(c[2], err ? CAN.t("tr_error", "error") : CAN.idText(f.id));
-      set(c[3], String(f.len));
+      set(c[3], rawDlc(f) ? f.len + " (DLC " + rawDlc(f) + ")" : String(f.len));
       set(c[4], err ? CAN.errorText(f.id, f.data) : (f.id & RTR) ? CAN.t("tr_remote", "remote request") : CAN.hex(f.data, " "));
       set(c[5], flags(f));
     }
@@ -307,7 +309,7 @@
       lines.push("ID  " + CAN.idText(f.id) + "  (" + raw + ", " + (f.id & EFF ? "29-bit" : "11-bit") + ")" +
                  "  " + flags(f));
     }
-    lines.push(CAN.t("tr_d_len", "length") + "  " + f.len);
+    lines.push(CAN.t("tr_d_len", "length") + "  " + f.len + (rawDlc(f) ? "  (DLC " + rawDlc(f) + ")" : ""));
     if (f.data.length) lines.push(CAN.t("tr_d_data", "data") + "  " + CAN.hex(f.data, " "));
     detail.textContent = lines.join("\n");
     detail.setAttribute("data-seq", String(f.seq));
@@ -402,14 +404,14 @@
       if (fmt === "csv") {
         out.push([f.seq, a[0] + "." + pad(a[1], 9), ident, f.id & EFF && !err ? 1 : 0, rtr ? 1 : 0,
                   f.fl & F_FD ? 1 : 0, f.fl & F_BRS ? 1 : 0, f.fl & F_ESI ? 1 : 0, err ? 1 : 0,
-                  f.fl & F_TX ? "tx" : "rx", f.len, data, f.org, csvCell(name), "", ""].join(","));
+                  f.fl & F_TX ? "tx" : "rx", f.len, data, f.org, csvCell(name), rawDlc(f) || "", ""].join(","));
         continue;
       }
       var text;
       if (err) text = pad(((ERR | (f.id & ID_MASK)) >>> 0).toString(16).toUpperCase(), 8) + "#" + data;
       else if (rtr) text = ident + "#R" + (f.len > 0 && f.len <= 8 ? f.len.toString(16).toUpperCase() : "");
       else if (f.fl & F_FD) text = ident + "##" + ((f.fl & F_BRS ? 1 : 0) | (f.fl & F_ESI ? 2 : 0)).toString(16).toUpperCase() + data;
-      else text = ident + "#" + data;
+      else text = ident + "#" + data + (rawDlc(f) && f.len === 8 ? "_" + rawDlc(f).toString(16).toUpperCase() : "");
       out.push("(" + a[0] + "." + pad(Math.floor(a[1] / 1000), 6) + ") " + name + " " + text +
                (f.fl & F_TX ? " T" : " R"));
     }

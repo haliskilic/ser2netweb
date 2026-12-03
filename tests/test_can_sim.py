@@ -6,7 +6,11 @@ another active node at the same bit rate; a lone node retries forever and stays 
 passive at TEC 128; a listen-only node never acknowledges); a bit rate mismatch and a CAN FD
 frame among classic nodes destroy every attempt up to bus-off, the other node's REC stops
 at 128; restart after restart_ms or by hand, pending frames dropped; one-shot (an error
-frame, then the echo, no retry); the FIFO device queue (TxQueueFull, flush_tx); error frames
+frame, then the echo, no retry); the driver-test modes (loopback: back at once, off the
+bus; presume-ack: a lone node's frame sent; fd-non-iso: an ISO and a non-ISO node destroy
+each other's CAN FD frames with a CRC error; cc-len8-dlc: a DLC of 9..15 only between nodes
+in that mode; triple sampling and TDC taken without effect, TDC values within the limits);
+the FIFO device queue (TxQueueFull, flush_tx); error frames
 in the linux/can/error.h layout with the counters; inject_error; frames take real time at
 the bit rate; the SimBackend side of the CanBackend protocol (time stamps, link info,
 apply, unplugging, receive overflow counted); settings that give a bit rate of 0 (a time
@@ -226,6 +230,119 @@ def test_one_shot():
           "frame (as Kvaser's driver)  OK")
 
 
+def test_loopback():
+    name = "sim-loopback"
+    tx = _backend(name, loopback=True, berr_reporting=True)
+    peer = SimNode(name, "peer", RATE, berr_reporting=True)
+    tx.send(0x77, 0, 3, b"abc")
+    got = _collect(tx, lambda g: len(g) >= 2, 3)
+    assert [(r.can_id, r.data, r.own) for r in got] == [(0x77, b"abc", True),
+                                                        (0x77, b"abc", False)], got
+    time.sleep(0.05)
+    assert not peer.received and SimBus.get(name).attempts == 0, "nothing on the bus"
+    # off the bus: it neither receives nor acknowledges
+    peer.send(0x78, b"\x01")
+    time.sleep(0.2)
+    assert not [r for r in tx.recv(0.05) if not r.can_id & CAN_ERR_FLAG]
+    assert peer.state == "error-passive" and not peer.sent, "nobody acknowledged it"
+    info = tx.link_info()
+    assert info.settings.loopback and info.detail["tx_frames"] == 1, info
+    assert "loopback" in info.caps and "loopback" in info.detail["ctrlmode_supported"]
+    tx.close()
+    peer.close()
+    SimBus.discard(name)
+    print("loopback: the frame comes back at once as the echo and as received, nothing goes "
+          "on the bus, the node neither receives nor acknowledges  OK")
+
+
+def test_presume_ack():
+    name = "sim-presume"
+    tx = _backend(name, presume_ack=True, berr_reporting=True)
+    lo = SimNode(name, "lo", RATE, listen_only=True)
+    tx.send(0x123, 0, 2, b"hi")
+    echo = _collect(tx, lambda g: any(r.own for r in g), 3)
+    assert [r.data for r in echo if r.own] == [b"hi"], echo
+    assert not [r for r in echo if r.can_id & CAN_ERR_FLAG], "no acknowledgement error"
+    assert SimBus.get(name).attempts == 1 and tx.link_info().tec == 0
+    assert lo.wait(lambda n: len(n.frames()) == 1, 3), "it went on the bus"
+    tx.close()
+    lo.close()
+    SimBus.discard(name)
+    print("presume-ack: a lone node's frame counts as sent (no ACK error, sent once)  OK")
+
+
+def test_fd_non_iso():
+    name = "sim-noniso"
+    tx = _backend(name, fd=True, data_bitrate=1000000, fd_non_iso=True, berr_reporting=True,
+                  restart_ms=0)
+    iso = SimNode(name, "iso", RATE, fd=True, data_bitrate=1000000, berr_reporting=True)
+    tx.send(0x55, F_FD | F_BRS, 16, bytes(16))
+    assert _wait(lambda: tx.link_info().state == "bus-off", 5), tx.link_info()
+    assert not iso.frames() and iso.rec == 128, (iso.frames(), iso.rec)
+    crc = [r for r in iso.received if r.can_id & CAN_ERR_PROT and r.data[3] == 0x08]
+    assert crc, "the receiver reports a CRC error (CAN_ERR_PROT_LOC_CRC_SEQ)"
+    # classic frames are the same in both formats
+    tx.restart()
+    tx.send(0x56, 0, 8, bytes(8))
+    assert iso.wait(lambda n: len(n.frames()) == 1, 3)
+    iso.close()
+    # two non-ISO nodes understand each other
+    non = SimNode(name, "noniso", RATE, fd=True, data_bitrate=1000000, fd_non_iso=True)
+    tx.send(0x57, F_FD | F_BRS, 64, bytes(range(64)))
+    assert non.wait(lambda n: len(n.frames()) == 1, 3)
+    tx.close()
+    non.close()
+    SimBus.discard(name)
+    print("fd-non-iso: a CAN FD frame between an ISO and a non-ISO node fails the CRC and is "
+          "destroyed with an error frame; classic frames and two non-ISO nodes pass  OK")
+
+
+def test_cc_len8_dlc_and_others():
+    from ser2netweb.can.frame import F_RAW_DLC_SHIFT, raw_dlc
+    from ser2netweb.can.sim import TDC_LIMITS
+    name = "sim-dlc"
+    tx = _backend(name, cc_len8_dlc=True, berr_reporting=False)
+    with_dlc = SimNode(name, "with", RATE, cc_len8_dlc=True)
+    plain = SimNode(name, "plain", RATE)
+    tx.send(0x60, 12 << F_RAW_DLC_SHIFT, 8, bytes(8))
+    assert with_dlc.wait(lambda n: len(n.frames()) == 1, 3) and \
+        plain.wait(lambda n: len(n.frames()) == 1, 3)
+    assert raw_dlc(with_dlc.frames()[0].flags) == 12, "passed through"
+    assert raw_dlc(plain.frames()[0].flags) == 0, "read as DLC 8 without cc-len8-dlc"
+    echo = _collect(tx, lambda g: any(r.own for r in g), 3)
+    assert raw_dlc([r for r in echo if r.own][0].flags) == 12
+    # a sender without the mode puts DLC 8 on the wire
+    plain.send(0x61, bytes(8), flags=15 << F_RAW_DLC_SHIFT)
+    assert with_dlc.wait(lambda n: len(n.frames()) == 2, 3)
+    assert raw_dlc(with_dlc.frames()[1].flags) == 0
+    # triple sampling and TDC: taken, nothing changes; beyond the limits: refused
+    tx.apply(BusSettings(bitrate=RATE, listen_only=False, berr_reporting=False, fd=True,
+                         data_bitrate=1000000, triple_sampling=True, tdc_mode="manual",
+                         tdcv=10, tdco=20, tdcf=30))
+    s = tx.link_info().settings
+    assert s.triple_sampling and (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("manual", 10, 20, 30)
+    assert tx.link_info().detail["tdc_const"] == TDC_LIMITS
+    tx.send(0x62, 0, 1, b"\x01")
+    assert plain.wait(lambda n: len(n.frames()) == 2, 3)
+    from ser2netweb.can.backend import NotSupported
+    try:
+        tx.apply(BusSettings(bitrate=RATE, fd=True, tdc_mode="auto", tdco=200))
+        raise AssertionError("tdco 200 taken")
+    except NotSupported as e:
+        assert "tdco 0 to 127" in str(e), e
+    # a classic node: what only CAN FD has is not what it runs
+    tx.apply(BusSettings(bitrate=RATE, listen_only=False, fd_non_iso=True, tdc_mode="auto",
+                         tdco=5))
+    s = tx.link_info().settings
+    assert not s.fd_non_iso and s.tdc_mode == "" and s.tdco == 0, s
+    tx.close()
+    with_dlc.close()
+    plain.close()
+    SimBus.discard(name)
+    print("cc-len8-dlc: a DLC of 9..15 passes from and to nodes in that mode, else DLC 8; "
+          "triple sampling and TDC taken without effect, TDC values within the limits  OK")
+
+
 def test_device_queue_and_flush():
     name = "sim-queue"
     tx = _backend(name, queue_depth=5, berr_reporting=False)
@@ -422,6 +539,10 @@ def main():
     test_bitrate_mismatch_goes_bus_off()
     test_fd_rules()
     test_one_shot()
+    test_loopback()
+    test_presume_ack()
+    test_fd_non_iso()
+    test_cc_len8_dlc_and_others()
     test_device_queue_and_flush()
     test_error_frames_layout()
     test_inject_error()

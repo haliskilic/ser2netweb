@@ -271,6 +271,7 @@ var CAN = (function () {
     locked: "refused: somebody else holds the transmit lock",
     "id-not-allowed": "refused: this identifier is not one the bus may send",
     "fd-on-classic-bus": "refused: a CAN FD frame on a bus without CAN FD",
+    "raw-dlc-off": "refused: a DLC of 9 to 15 needs a bus with cc-len8-dlc",
     "bad-length": "refused: the data has a length the frame can’t have",
     "rate-limit": "refused: more frames per second than the bus allows",
     "queue-full": "refused: too many frames are waiting already",
@@ -392,6 +393,9 @@ var CAN = (function () {
   function formJson(form) {
     var out = {};
     Array.prototype.forEach.call(form.querySelectorAll("[data-k]"), function (f) {
+      // (a mode the adapter lacks, greyed out: off)
+      if (f.disabled && f.type === "checkbox" && f.hasAttribute("data-cap") && !f.closest("[hidden]"))
+        setPath(out, f.getAttribute("data-k"), false);
       if (f.disabled) return;
       if (f.hasAttribute("data-secret") && !f.value) return;
       var type = f.getAttribute("data-t"), v;
@@ -463,9 +467,35 @@ var CAN = (function () {
     if (a.used_by && a.used_by.length) more.push(t("ad_used_by", "used by {0}", a.used_by.join(", ")));
     return what.trim() + (more.length ? " — " + more.join(" · ") : "");
   }
+  // the modes an adapter has (its caps' names; null: it does not say): the others are
+  // greyed out and switched off in the form (data-cap: a checkbox, or a select's option)
+  function offerModes(root, modes) {
+    Array.prototype.forEach.call(root.querySelectorAll("[data-cap]"), function (x) {
+      var lacks = !!modes && modes.indexOf(x.getAttribute("data-cap")) === -1;
+      if (x.tagName === "OPTION") {
+        if (lacks && x.selected) { x.parentNode.value = ""; x.parentNode.dispatchEvent(new Event("change", {bubbles: true})); }
+        x.disabled = lacks;
+        return;
+      }
+      if (lacks) x.checked = false;
+      x.disabled = lacks;
+      var note = x.parentNode.querySelector("[data-cap-note]");
+      if (note) note.hidden = !lacks;
+    });
+  }
+  // CAN FD switched off: what only CAN FD has back to not asked for (it would contradict it)
+  function fdOnlyOff(root, fdName, prefix) {
+    root.addEventListener("change", function (e) {
+      if (!e.target.matches || !e.target.matches('[name="' + fdName + '"]') || e.target.value !== "false") return;
+      var non = root.querySelector('[name="' + prefix + 'fd_non_iso"]'), tdc = root.querySelector('[name="' + prefix + 'tdc_mode"]');
+      if (non) non.checked = false;
+      if (tdc && tdc.value) { tdc.value = ""; tdc.dispatchEvent(new Event("change", {bubbles: true})); }
+    });
+  }
   function initForm(form) {
     var pick = form.querySelector("[data-adapter-pick]"), found = [];
     var msg = form.querySelector("[data-form-msg]"), dirty = false;
+    fdOnlyOff(form, "bus.fd", "bus.");
     form.addEventListener("input", function () { dirty = true; });
     form.addEventListener("change", function () { dirty = true; });
     window.addEventListener("beforeunload", function (e) { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
@@ -517,6 +547,7 @@ var CAN = (function () {
         var fd = field("bus.fd");
         if (fd) fd.dispatchEvent(new Event("change", {bubbles: true}));
       }
+      offerModes(form, backend === "pythoncan" ? [] : a.modes);
       var name = field("name");
       if (name && !name.value) name.value = backend === "sim" ? "sim" : (a.channel || a.label || "").replace(/\s+/g, "-");
       dirty = true;
@@ -742,10 +773,15 @@ var CAN = (function () {
       else if (!fd && bytes.length > 8) problem = t("tx_too_long", "A classic frame carries at most 8 bytes (this is {0}).", bytes.length);
       else if (fd && CAN.FD_LENGTHS.indexOf(bytes.length) === -1)
         problem = t("tx_fd_len", "A CAN FD frame carries 0–8, 12, 16, 20, 24, 32, 48 or 64 bytes (this is {0}).", bytes.length);
+      // a DLC of 9..15 (cc-len8-dlc): a classic data frame of 8 bytes
+      var raw = f("rawdlc") && !f("rawdlc").closest("[hidden]") ? +f("rawdlc").value || 0 : 0;
+      if (raw && !problem && (fd || rtr || !bytes || bytes.length !== 8))
+        problem = t("tx_raw_dlc", "A DLC of 9 to 15 is for a classic frame with 8 data bytes.");
       var dlc = +f("len").value || 0;
-      return {problem: problem, n: n, body: {id: idText + (ext ? "x" : ""), data: bytes ? CAN.hex(bytes, "") : "",
-                                            rtr: rtr, fd: fd, brs: brs, len: rtr ? dlc : (bytes ? bytes.length : 0)},
-              bytes: bytes};
+      var body = {id: idText + (ext ? "x" : ""), data: bytes ? CAN.hex(bytes, "") : "",
+                  rtr: rtr, fd: fd, brs: brs, len: rtr ? dlc : (bytes ? bytes.length : 0)};
+      if (raw) body.dlc = raw;
+      return {problem: problem, n: n, body: body, bytes: bytes};
     }
     function recheck() {
       form.querySelector("[data-send-dlc]").hidden = !f("rtr").checked;
@@ -770,7 +806,8 @@ var CAN = (function () {
       var fr = frame();
       if (fr.problem || fr.n < 0) { recheck(); f("id").reportValidity(); return; }
       var line = CAN.idText((fr.body.id.slice(-1) === "x" ? 0x80000000 : 0) + fr.n) + (fr.body.fd ? "##" : "#") +
-                 (fr.body.rtr ? "R" + (fr.body.len || "") : fr.body.data.toUpperCase());
+                 (fr.body.rtr ? "R" + (fr.body.len || "") : fr.body.data.toUpperCase()) +
+                 (fr.body.dlc ? "_" + fr.body.dlc.toString(16).toUpperCase() : "");
       var go = form.querySelector('button[type="submit"]');
       busy(go, true);
       api("POST", "/buses/" + encodeURIComponent(id) + "/send", fr.body).then(function (res) {
@@ -938,6 +975,7 @@ var CAN = (function () {
     var form = page.querySelector("[data-can-settings]");
     if (!form) return;
     var out = form.querySelector("[data-settings-result]");
+    fdOnlyOff(form, "fd", "");
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       if (form.reportValidity && !form.reportValidity()) return;
@@ -949,7 +987,8 @@ var CAN = (function () {
           var c = f.parentNode.querySelector('[name="' + f.getAttribute("data-custom") + '"]');
           v = c ? c.value : "";
         }
-        if (v === "true" || v === "false") v = v === "true";
+        if (f.getAttribute("data-st") === "text") v = String(v);   // (the TDC mode)
+        else if (v === "true" || v === "false") v = v === "true";
         else if (typeof v === "string") v = /point/.test(k) ? Number(v) : parseInt(v, 10) || 0;
         body[k] = v;
       });

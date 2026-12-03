@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Optional
 
 from .. import __version__
-from ..can.backend import BusSettings
+from ..can.backend import TDC_MAX, TDC_MODES, TEST_MODES, BusSettings
 from . import (ALLOW_FILE, DEFAULT_RCVBUF_MAX, MAX_LINE, PROTOCOL, RCVBUF_LIMIT,
                RESERVED_OPS, SOCKET, socket_path_problem)
 
@@ -41,6 +41,9 @@ PROGRAM_DIRS = ("/usr/sbin", "/usr/bin", "/sbin", "/bin")
 IFNAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,14}")
 HEX4 = re.compile(r"[0-9a-f]{4}")  # a USB vendor or product id
 CAN_KINDS = ("can", "vcan", "vxcan")
+# the modes every setting names (on, or off unless the interface says it is off already);
+# the driver-test modes (backend.TEST_MODES) are named only to switch one on, or off where
+# the interface says it is on: off means not asked for
 MODES = (("fd", "fd"), ("listen_only", "listen-only"), ("one_shot", "one-shot"),
          ("berr_reporting", "berr-reporting"))
 MAX_FDS = 4               # file descriptors one message may carry
@@ -50,7 +53,7 @@ MAX_CLIENTS = 8
 IDENTIFY_MAX = 60
 SO_RCVBUFFORCE = getattr(socket, "SO_RCVBUFFORCE", 33)  # (asm-generic; Python lacks the name)
 AF_CAN = getattr(socket, "AF_CAN", 29)
-_KIND_NAMES: dict[type, str] = {bool: "true or false", float: "a number"}
+_KIND_NAMES: dict[type, str] = {bool: "true or false", float: "a number", str: "text"}
 _SETTINGS: dict[str, type] = {f.name: type(getattr(BusSettings(), f.name))
                               for f in dataclasses.fields(BusSettings)}
 
@@ -289,6 +292,7 @@ def parse_settings(raw: Any) -> BusSettings:
         v = raw[name]
         ok = (isinstance(v, bool) if kind is bool else
               isinstance(v, (int, float)) and not isinstance(v, bool) if kind is float else
+              isinstance(v, str) if kind is str else
               isinstance(v, int) and not isinstance(v, bool))
         if not ok:
             what = _KIND_NAMES.get(kind, "a whole number")
@@ -316,6 +320,17 @@ def parse_settings(raw: Any) -> BusSettings:
         elif prefix == "" or s.fd:
             rate = getattr(s, prefix + "bitrate")
             need(1 <= rate <= top, f"{prefix}bitrate is 1 to {top}")
+    need(s.tdc_mode in TDC_MODES, "tdc_mode is " + ", ".join(repr(m) for m in TDC_MODES))
+    for name in ("tdcv", "tdco", "tdcf"):
+        need(0 <= getattr(s, name) <= TDC_MAX, f"{name} is 0 to {TDC_MAX}")
+    tdc = bool(s.tdc_mode or s.tdcv or s.tdco or s.tdcf)
+    need(s.fd or not (s.fd_non_iso or tdc), "fd_non_iso and the tdc settings need fd")
+    need(s.tdc_mode in ("auto", "manual") or not (s.tdcv or s.tdco or s.tdcf),
+         "tdcv, tdco and tdcf need tdc_mode auto or manual")
+    need(s.tdc_mode != "manual" or bool(s.tdcv and s.tdco), "tdc_mode manual needs tdcv and "
+         "tdco")
+    need(s.tdc_mode != "auto" or bool(s.tdco and not s.tdcv), "tdc_mode auto needs tdco and "
+         "no tdcv")
     return s
 
 
@@ -352,7 +367,35 @@ def can_args(s: BusSettings, link: Link) -> list[str]:
             raise Refusal("not_supported", f"The adapter can't do {mode} mode.")
         if on or link.modes is None or mode in link.modes:
             a += [mode, "on" if on else "off"]
+    for attr, mode in TEST_MODES:
+        on = bool(getattr(s, attr)) and (attr != "fd_non_iso" or s.fd)
+        if on and link.supported is not None and mode not in link.supported:
+            raise Refusal("not_supported", f"The adapter can't do {mode} mode.")
+        if on or (link.modes is not None and mode in link.modes):
+            a += [mode, "on" if on else "off"]
+    if s.fd and s.tdc_mode:
+        a += tdc_args(s, link)
     a += ["restart-ms", str(s.restart_ms)]
+    return a
+
+
+def tdc_args(s: BusSettings, link: Link) -> list[str]:
+    """The transmitter delay compensation part of can_args (iproute2 5.16 and later): the
+    mode, and its values as whole numbers. "off" on an interface without TDC says nothing
+    (there is nothing to switch off)."""
+    has = None if link.supported is None else {n for n in ("tdc-auto", "tdc-manual")
+                                               if n in link.supported}
+    if s.tdc_mode == "off":
+        return ["tdc-mode", "off"] if has is None or has else []
+    if has is not None and f"tdc-{s.tdc_mode}" not in has:
+        raise Refusal("not_supported", "The adapter can't do transmitter delay compensation "
+                                       f"in {s.tdc_mode} mode (tdc-{s.tdc_mode}).")
+    a = ["tdc-mode", s.tdc_mode]
+    if s.tdc_mode == "manual":
+        a += ["tdcv", str(int(s.tdcv))]
+    a += ["tdco", str(int(s.tdco))]
+    if s.tdcf:
+        a += ["tdcf", str(int(s.tdcf))]
     return a
 
 

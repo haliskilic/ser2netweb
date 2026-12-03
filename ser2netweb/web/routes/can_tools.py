@@ -82,6 +82,7 @@ def _refusal_text(code: str, detail: str) -> str:
         "too-large": _("A database file is at most {0} MB.").format(DB_UPLOAD_MAX >> 20),
         "id-not-allowed": _("An identifier is not one this bus may send (tx.allow_ids)."),
         "fd-on-classic-bus": _("A CAN FD frame on a bus without CAN FD."),
+        "raw-dlc-off": _("A DLC of 9 to 15 on a bus without cc-len8-dlc."),
     }
     if code in texts:
         return texts[code]

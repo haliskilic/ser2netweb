@@ -5,7 +5,10 @@ Everywhere (pure functions): frames packed and unpacked as struct can_frame / ca
 drop counter from recvmsg()'s ancillary data, an RTM_NEWLINK message read into the link's
 state, counters, bit timing, modes (and the modes the driver has), restart time and
 statistics, LinkInfo with its caps, and the RTM_NEWLINK messages that set a link up; the
-LED blink (identify) through the helper, NotPermitted without one.
+driver-test modes (fd-non-iso, cc-len8-dlc, loopback, presume-ack, triple sampling) and
+transmitter delay compensation (the nested IFLA_CAN_TDC) both ways, and what the driver
+lacks refused before the interface goes down; the LED blink (identify) through the helper,
+NotPermitted without one.
 
 With vcan0 and vcan1 (Linux; tools/in_netns.sh and CI create them with the CAN FD MTU):
 CAN FD frames, error frames, the own echo (MSG_CONFIRM) and frames of other programs, the
@@ -81,7 +84,16 @@ def test_ancillary_data():
     print("ancillary data: software and raw hardware stamps, the drop counter  OK")
 
 
-def _link_message(*, state=2, ctrlmode=0x10 | 0x20, supported=0x3F, driver=b"kvaser_usb"):
+def _tdc_attr(limits=(1, 127, 0, 127, 0, 127), values=()):
+    """IFLA_CAN_TDC: the driver's limits (tdcv_min .. tdcf_max), then (kind, value) pairs."""
+    a = sc._rtattr
+    nested = b"".join(a(kind, struct.pack("=I", v)) for kind, v in enumerate(limits, 1))
+    nested += b"".join(a(kind, struct.pack("=I", v)) for kind, v in values)
+    return a(sc.IFLA_CAN_TDC | sc.NLA_F_NESTED, nested)
+
+
+def _link_message(*, state=2, ctrlmode=0x10 | 0x20, supported=0x3F, driver=b"kvaser_usb",
+                  extra=b""):
     a = sc._rtattr
     bt = sc._BITTIMING.pack(500000, 875, 25, 34, 35, 10, 1, 2)
     dbt = sc._BITTIMING.pack(2000000, 750, 25, 7, 7, 5, 1, 2)
@@ -93,8 +105,9 @@ def _link_message(*, state=2, ctrlmode=0x10 | 0x20, supported=0x3F, driver=b"kva
             + a(sc.IFLA_CAN_RESTART_MS, struct.pack("=I", 100))
             + a(sc.IFLA_CAN_BERR_COUNTER, struct.pack("=HH", 136, 3))
             + a(sc.IFLA_CAN_DATA_BITTIMING, dbt)
-            + a(sc.IFLA_CAN_CTRLMODE_EXT, a(sc.IFLA_CAN_CTRLMODE_SUPPORTED,
-                                            struct.pack("=I", supported))))
+            + (a(sc.IFLA_CAN_CTRLMODE_EXT, a(sc.IFLA_CAN_CTRLMODE_SUPPORTED,
+                                             struct.pack("=I", supported)))
+               if supported is not None else b"") + extra)
     xstats = struct.pack("=6I", 11, 2, 1, 0, 4, 3)
     info = (a(sc.IFLA_INFO_KIND, b"can\0") + a(sc.IFLA_INFO_DATA, data)
             + a(sc.IFLA_INFO_XSTATS, xstats))
@@ -132,8 +145,11 @@ def test_rtnetlink_link():
         500000, 0.875, True, 2000000, 0.75), s
     assert s.berr_reporting and not s.listen_only and not s.one_shot and s.restart_ms == 100
     assert (s.tq, s.prop_seg, s.phase_seg1, s.phase_seg2) == (25, 34, 35, 10)
+    # (0x3F: loopback and triple sampling too)
     assert info.caps == {"fd", "listen-only", "one-shot", "berr-reporting", "tx-flush",
-                         "identify", "hw-timestamps"}, info.caps
+                         "identify", "hw-timestamps", "loopback", "triple-sampling"}, info.caps
+    assert not (s.loopback or s.triple_sampling or s.cc_len8_dlc or s.fd_non_iso), s
+    assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("", 0, 0, 0), s
     assert (info.restarts, info.bus_errors, info.arbitration_lost, info.clock) == (
         3, 11, 4, 80000000)
     assert info.hardware == "Kvaser AB Leaf v3 (kvaser_usb), serial 12345, usb 1-2", info.hardware
@@ -196,6 +212,158 @@ def test_rtnetlink_requests():
     assert struct.unpack("=I", restart[sc.IFLA_CAN_RESTART]) == (1,)
     print("rtnetlink requests: bit timing, data bit timing, modes within what the driver "
           "has, restart time, up/down, restart  OK")
+
+
+ALL_MODES = 0x7FF   # every ctrlmode bit up to CAN_CTRLMODE_TDC_MANUAL
+
+
+def test_rtnetlink_test_modes_and_tdc():
+    """The driver-test modes and TDC read back: ctrlmode bits into BusSettings and caps,
+    IFLA_CAN_TDC's limits and values (the measured tdcv of auto mode in the detail)."""
+    on = (sc.CAN_CTRLMODE_FD | sc.CAN_CTRLMODE_BERR_REPORTING | sc.CAN_CTRLMODE_FD_NON_ISO
+          | sc.CAN_CTRLMODE_CC_LEN8_DLC | sc.CAN_CTRLMODE_LOOPBACK | sc.CAN_CTRLMODE_PRESUME_ACK
+          | sc.CAN_CTRLMODE_3_SAMPLES)
+    auto = _link_message(ctrlmode=on | sc.CAN_CTRLMODE_TDC_AUTO, supported=ALL_MODES,
+                         extra=_tdc_attr(values=((sc.IFLA_CAN_TDC_TDCV, 13),
+                                                 (sc.IFLA_CAN_TDC_TDCO, 30))))
+    link = sc.parse_link(auto)
+    assert link.can["tdc_const"] == {"tdcv_min": 1, "tdcv_max": 127, "tdco_min": 0,
+                                     "tdco_max": 127, "tdcf_min": 0, "tdcf_max": 127}, link.can
+    assert link.can["tdc"] == {"tdcv": 13, "tdco": 30}, link.can
+    info = sc.link_info_from(link, {})
+    s = info.settings
+    assert s.fd_non_iso and s.cc_len8_dlc and s.loopback and s.presume_ack and \
+        s.triple_sampling, s
+    assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("auto", 0, 30, 0), s
+    assert {"fd-non-iso", "cc-len8-dlc", "loopback", "presume-ack", "triple-sampling",
+            "tdc-auto", "tdc-manual"} <= info.caps, info.caps
+    assert info.detail["tdc"]["tdcv"] == 13 and info.detail["tdc_const"]["tdco_max"] == 127
+    assert "tdc-auto" in info.detail["ctrlmode"] and \
+        "tdc-manual" in info.detail["ctrlmode_supported"], info.detail
+    # manual: the values as set
+    manual = _link_message(ctrlmode=sc.CAN_CTRLMODE_FD | sc.CAN_CTRLMODE_TDC_MANUAL,
+                           supported=ALL_MODES,
+                           extra=_tdc_attr(values=((sc.IFLA_CAN_TDC_TDCV, 20),
+                                                   (sc.IFLA_CAN_TDC_TDCO, 30),
+                                                   (sc.IFLA_CAN_TDC_TDCF, 40))))
+    s = sc.link_info_from(sc.parse_link(manual), {}).settings
+    assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("manual", 20, 30, 40), s
+    assert not (s.loopback or s.cc_len8_dlc), s
+    # a driver with TDC, switched off; CAN FD off: neither TDC nor non-ISO
+    off = sc.parse_link(_link_message(ctrlmode=sc.CAN_CTRLMODE_FD, supported=ALL_MODES,
+                                      extra=_tdc_attr()))
+    assert "tdc" not in off.can and sc.settings_from(off.can).tdc_mode == "off"
+    classic = sc.parse_link(_link_message(ctrlmode=sc.CAN_CTRLMODE_FD_NON_ISO,
+                                          supported=ALL_MODES, extra=_tdc_attr()))
+    s = sc.settings_from(classic.can)
+    assert not s.fd and not s.fd_non_iso and s.tdc_mode == "", s
+    # a driver without TDC; a kernel that does not say which modes the driver has
+    plain = sc.parse_link(_link_message(ctrlmode=sc.CAN_CTRLMODE_FD))
+    assert "tdc_const" not in plain.can and sc.settings_from(plain.can).tdc_mode == ""
+    unknown = sc.parse_link(_link_message(supported=None))
+    assert sc.modes_of(unknown.can) is None and sc.modes_of(plain.can) == {
+        "fd", "listen-only", "one-shot", "berr-reporting", "loopback", "triple-sampling"}
+    assert sc.link_info_from(unknown, {}).caps == {"fd", "tx-flush"}
+    print("rtnetlink: fd-non-iso, cc-len8-dlc, loopback, presume-ack, triple sampling and "
+          "TDC (auto, manual, off; IFLA_CAN_TDC's limits and values) read back into the "
+          "settings, the caps and the detail  OK")
+
+
+def _sent(body):
+    """(ctrlmode mask, flags, the IFLA_CAN_TDC values or None) of a newlink_settings body."""
+    data = sc._attrs(sc._attrs(sc._attrs(body, sc._IFINFO.size)[sc.IFLA_LINKINFO])[
+        sc.IFLA_INFO_DATA])
+    mask, flags = struct.unpack("=II", data[sc.IFLA_CAN_CTRLMODE])
+    tdc = data.get(sc.IFLA_CAN_TDC)
+    values = None if tdc is None else {
+        sc.TDC_VALUES[k]: struct.unpack("=I", v)[0] for k, v in sc._attrs(tdc).items()}
+    return mask, flags, values
+
+
+def test_rtnetlink_requests_test_modes_and_tdc():
+    tests = (sc.CAN_CTRLMODE_FD_NON_ISO | sc.CAN_CTRLMODE_CC_LEN8_DLC | sc.CAN_CTRLMODE_LOOPBACK
+             | sc.CAN_CTRLMODE_PRESUME_ACK | sc.CAN_CTRLMODE_3_SAMPLES)
+    base = dict(bitrate=500000, fd=True, data_bitrate=2000000, listen_only=False)
+    s = BusSettings(**base, fd_non_iso=True, cc_len8_dlc=True, loopback=True, presume_ack=True,
+                    triple_sampling=True, tdc_mode="auto", tdco=30)
+    mask, flags, tdc = _sent(sc.newlink_settings(9, s, supported=ALL_MODES))
+    assert flags & tests == tests and flags & sc.CAN_CTRLMODE_TDC_MASK == sc.CAN_CTRLMODE_TDC_AUTO
+    assert mask & (tests | sc.CAN_CTRLMODE_TDC_MASK) == tests | sc.CAN_CTRLMODE_TDC_MASK
+    assert tdc == {"tdco": 30}, tdc
+    body = sc.newlink_settings(9, s, supported=ALL_MODES)
+    data = sc._attrs(sc._attrs(sc._attrs(body, sc._IFINFO.size)[sc.IFLA_LINKINFO])[
+        sc.IFLA_INFO_DATA])
+    raw = sc._attrs(sc._attrs(body, sc._IFINFO.size)[sc.IFLA_LINKINFO])[sc.IFLA_INFO_DATA]
+    assert sc.IFLA_CAN_TDC in data and struct.pack("=H", sc.IFLA_CAN_TDC | sc.NLA_F_NESTED) \
+        in raw, "the TDC nest carries NLA_F_NESTED"
+    # manual: tdcv, tdco, tdcf
+    s = BusSettings(**base, tdc_mode="manual", tdcv=20, tdco=30, tdcf=40)
+    mask, flags, tdc = _sent(sc.newlink_settings(9, s, supported=ALL_MODES))
+    assert flags & sc.CAN_CTRLMODE_TDC_MASK == sc.CAN_CTRLMODE_TDC_MANUAL
+    assert mask & sc.CAN_CTRLMODE_TDC_MASK == sc.CAN_CTRLMODE_TDC_MASK
+    assert tdc == {"tdcv": 20, "tdco": 30, "tdcf": 40}, tdc
+    assert not mask & tests, "test modes not asked for, a driver that has them: not named"
+    # off: both flags off, no values; "": neither flag named (the kernel's choice)
+    mask, flags, tdc = _sent(sc.newlink_settings(9, BusSettings(**base, tdc_mode="off"),
+                                                 supported=ALL_MODES))
+    assert mask & sc.CAN_CTRLMODE_TDC_MASK == sc.CAN_CTRLMODE_TDC_MASK and \
+        not flags & sc.CAN_CTRLMODE_TDC_MASK and tdc is None
+    mask, flags, tdc = _sent(sc.newlink_settings(9, BusSettings(**base), supported=ALL_MODES))
+    assert not mask & sc.CAN_CTRLMODE_TDC_MASK and tdc is None
+    # a kernel that does not say what the driver has: only what is switched on is named,
+    # and switched off where it is on now; "off" only where the driver has TDC
+    s = BusSettings(**base, loopback=True, tdc_mode="off")
+    mask, flags, tdc = _sent(sc.newlink_settings(9, s, current=sc.CAN_CTRLMODE_CC_LEN8_DLC))
+    assert mask & tests == sc.CAN_CTRLMODE_LOOPBACK | sc.CAN_CTRLMODE_CC_LEN8_DLC, hex(mask)
+    assert flags & tests == sc.CAN_CTRLMODE_LOOPBACK, hex(flags)
+    assert not mask & sc.CAN_CTRLMODE_TDC_MASK, "off on a driver that may have no TDC"
+    mask, _f, _t = _sent(sc.newlink_settings(9, s, has_tdc=True))
+    assert mask & sc.CAN_CTRLMODE_TDC_MASK == sc.CAN_CTRLMODE_TDC_MASK
+    # classic CAN: what only CAN FD has is left out
+    s = BusSettings(bitrate=500000, fd_non_iso=True, tdc_mode="auto", tdco=30)
+    mask, flags, tdc = _sent(sc.newlink_settings(9, s, supported=ALL_MODES))
+    assert not flags & (sc.CAN_CTRLMODE_FD_NON_ISO | sc.CAN_CTRLMODE_TDC_MASK) and tdc is None
+    print("rtnetlink requests: the test modes (on, or off where on now), TDC auto / manual "
+          "/ off with its values in a nested IFLA_CAN_TDC, nothing of CAN FD on a classic "
+          "bus  OK")
+
+
+def test_apply_refuses_up_front():
+    """What the driver lacks is refused (NotSupported, with the reason) before the
+    interface goes down; a kernel that does not say lets the driver decide."""
+    b = sc.SocketCanBackend(_cfg("can0"))
+    b.iface, b.index = "can0", 7
+    can = {"ctrlmode_supported": 0x3A, "ctrlmode": 0x10,
+           "tdc_const": {"tdcv_min": 0, "tdcv_max": 63, "tdco_min": 0, "tdco_max": 63,
+                         "tdcf_min": 0, "tdcf_max": 0}}
+    link = sc.LinkData(*[None] * len(sc.LinkData._fields))._replace(kind="can", can=can)
+    b._link_data = lambda: link
+    cycled = []
+    b._cycling = lambda call: cycled.append(call)
+    fd = dict(fd=True, data_bitrate=2000000)
+    for s, why in ((BusSettings(loopback=True), "can't do loopback mode"),
+                   (BusSettings(cc_len8_dlc=True), "can't do cc-len8-dlc mode"),
+                   (BusSettings(**fd, tdc_mode="auto", tdco=10), "tdc-auto"),):
+        try:
+            b.apply(s)
+            raise AssertionError(f"applied {s}")
+        except NotSupported as e:
+            assert str(e).startswith("can0: ") and why in str(e), e
+    assert not cycled, "refused before the interface went down"
+    can["ctrlmode_supported"] = ALL_MODES
+    for s, why in ((BusSettings(**fd, tdc_mode="manual", tdcv=64, tdco=10), "tdcv 0 to 63"),
+                   (BusSettings(**fd, tdc_mode="auto", tdco=10, tdcf=5), "filter window")):
+        try:
+            b.apply(s)
+            raise AssertionError(f"applied {s}")
+        except NotSupported as e:
+            assert why in str(e), e
+    b.apply(BusSettings(**fd, tdc_mode="manual", tdcv=63, tdco=10, loopback=True))
+    del can["ctrlmode_supported"]
+    b.apply(BusSettings(loopback=True))
+    assert len(cycled) == 2, cycled
+    print("apply: a mode or TDC the driver lacks, a TDC value out of its range refused "
+          "before the interface goes down; a kernel that does not say: the driver's call  OK")
 
 
 # ------------------------------------------------------------------------- with vcan
@@ -278,10 +446,24 @@ def vcan_frames_echo_and_stamps():
     assert all(before <= r.ts <= after for r in got), "the kernel's stamp, ns since the epoch"
     assert all(r.hw == 0 for r in got), "vcan has no adapter clock"
     assert all(r.dropped == 0 for r in got)
+    # a classic frame of 8 bytes with DLC 12: written as len8_dlc, read so by another socket
+    peer.setblocking(False)
+    while True:
+        try:
+            peer.recv(sc.CANFD_MTU)   # (what the peer has received so far)
+        except BlockingIOError:
+            break
+    peer.settimeout(2.0)
+    b.send(0x330, 12 << F_RAW_DLC_SHIFT, 8, bytes(range(8)))
+    buf = peer.recv(sc.CANFD_MTU)
+    assert len(buf) == sc.CAN_MTU and buf[7] == 12, buf
+    assert sc.unpack_frame(buf) == (0x330, 12 << F_RAW_DLC_SHIFT, 8, bytes(range(8)))
+    echo = _drain(b, 1)
+    assert echo and echo[0].own and echo[0].flags == 12 << F_RAW_DLC_SHIFT, echo
     peer.close()
     b.close()
     print("vcan: CAN FD, remote and error frames, the own echo (MSG_CONFIRM), frames of other "
-          "programs (F_TX), kernel stamps  OK")
+          "programs (F_TX), kernel stamps, a raw DLC written as len8_dlc  OK")
 
 
 def vcan_overflow_counted():
@@ -497,6 +679,9 @@ def main():
     test_ancillary_data()
     test_rtnetlink_link()
     test_rtnetlink_requests()
+    test_rtnetlink_test_modes_and_tdc()
+    test_rtnetlink_requests_test_modes_and_tdc()
+    test_apply_refuses_up_front()
     test_identify_through_the_helper()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0") \
         and os.path.exists("/sys/class/net/vcan1")

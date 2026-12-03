@@ -17,7 +17,9 @@ the session cookie and the CSRF header), against a real server with simulated bu
     peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
     settings live (wanted/actual, refused for an operator where the bus doesn't allow
-    it, a bad value 400), flush, busrestart, lock / unlock (another user's frames are
+    it, a bad value 400; the driver-test modes and TDC, FD off taking TDC with it, also in
+    a PATCH), a classic frame with a DLC of 9..15 ("dlc": raw-dlc-off until the bus runs
+    cc-len8-dlc, then received with it), flush, busrestart, lock / unlock (another user's frames are
     refused while it is held; an admin breaks it); identify (operators; a simulated
     adapter has no LED: 409 not-supported; a bad time 400); the live pcapng stream (any token or
     session: the frames from then on as pcapng; its session ends with the connection; a
@@ -381,6 +383,7 @@ def _all(srv: Server) -> None:
         assert st == 400 and out["error"] == "validation", (body, out)
     print("settings: live, merged with what is wanted; operators only where the bus allows "
           "it; bad values refused  OK")
+    test_modes_and_raw_dlc(srv, admin, operator, viewer)
 
     # ---------------------------------------------------------------- flush, busrestart, lock
     st, out = operator.post(f"/buses/{LAB}/flush")
@@ -443,6 +446,98 @@ def _all(srv: Server) -> None:
     assert f"GET /api/can/buses/{LAB}/status" not in log and "POST /api/can/buses" in log
     print("info lists can, health counts the buses, /metrics has the CAN series, the fleet "
           "view names them; the polls are not logged, the changes are  OK")
+
+
+def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) -> None:
+    """The driver-test modes and TDC through PUT .../settings and the bus's PATCH; a
+    classic frame with a DLC of 9..15 through POST .../send ("dlc"), refused while the bus
+    does not run cc-len8-dlc; the frames' "dlc"; the OpenAPI description has them."""
+    # a raw DLC: refused with the reason while cc-len8-dlc is off; bad "dlc" values 400
+    st, out = operator.post(f"/buses/{LAB}/send", {"id": "130", "data": "00" * 8, "dlc": 12})
+    assert st == 200 and out["results"][0]["result"] == "raw-dlc-off", out
+    assert "cc-len8-dlc" in out["results"][0]["error"], out
+    for body, what in (({"id": "130", "data": "00" * 4, "dlc": 12}, "8 data bytes"),
+                       ({"id": "130", "data": "00" * 8, "dlc": 16}, "dlc must be a whole"),
+                       ({"id": "130", "data": "0102", "dlc": 3}, "dlc is 3"),
+                       ({"id": "130", "rtr": True, "len": 8, "dlc": 9}, "8 data bytes"),
+                       ({"id": "130", "fd": True, "data": "00" * 8, "dlc": 9}, "DLC 8"),
+                       ({"id": "130", "data": "00", "dlc": True}, "dlc must be")):
+        st, out = operator.post(f"/buses/{LAB}/send", body)
+        assert st == 400 and what in out["detail"], (body, st, out)
+    st, out = operator.post(f"/buses/{LAB}/send", {"id": "131", "data": "0102", "dlc": 2})
+    assert out["results"][0]["result"] == "sent", out
+    # cc-len8-dlc on both ends: the DLC goes through, and the frames say so
+    for bid, who in ((LAB, operator), (PEER, admin)):
+        st, out = who.put(f"/buses/{bid}/settings", {"cc_len8_dlc": True})
+        assert st == 200 and out["settings"]["ok"] and \
+            out["settings"]["actual"]["cc_len8_dlc"], out
+    mark = last_seq(viewer, PEER)
+    st, out = operator.post(f"/buses/{LAB}/send", {"id": "132", "data": "11" * 8, "dlc": 13})
+    assert out["results"][0]["result"] == "sent", out
+    echo = frames_of(viewer, LAB, out["results"][0]["seq"] - 1, 1)["frames"][0]
+    assert (echo["len"], echo["dlc"], echo["tx"]) == (8, 13, True), echo
+    until(lambda: any(f["id"] == "132" and f["dlc"] == 13 and f["len"] == 8
+                      for f in frames_of(viewer, PEER, mark)["frames"]),
+          what="the peer receives DLC 13")
+    assert frames_of(viewer, PEER, mark)["frames"][-1]["dlc"] == 13
+    # the test modes and TDC live; a contradiction 400; FD off takes TDC with it
+    st, out = admin.put(f"/buses/{LAB}/settings", {"loopback": True, "presume_ack": True,
+                                                   "triple_sampling": True})
+    s = out["settings"]
+    assert st == 200 and s["ok"] and s["actual"]["loopback"] and s["actual"]["presume_ack"], out
+    for body, what in (({"tdc_mode": "auto", "tdco": 10}, "CAN FD setting"),
+                       ({"fd": True, "data_bitrate": 1000000, "tdc_mode": "manual",
+                         "tdco": 10}, "Manual TDC needs tdcv"),
+                       ({"fd_non_iso": True}, "non-ISO")):
+        st, out = admin.put(f"/buses/{LAB}/settings", body)
+        assert st == 400 and what in out["detail"], (body, out)
+    st, out = admin.put(f"/buses/{LAB}/settings", {"fd": True, "data_bitrate": 1000000,
+                                                   "fd_non_iso": True, "tdc_mode": "manual",
+                                                   "tdcv": 12, "tdco": 30, "loopback": False,
+                                                   "presume_ack": False})
+    s = out["settings"]
+    assert st == 200 and s["ok"] and not s["differs"], out
+    assert (s["actual"]["tdc_mode"], s["actual"]["tdcv"], s["actual"]["tdco"],
+            s["actual"]["fd_non_iso"]) == ("manual", 12, 30, True), s["actual"]
+    st, out = admin.put(f"/buses/{LAB}/settings", {"fd": False})
+    s = out["settings"]
+    assert st == 200 and s["ok"], out
+    assert (s["wanted"]["tdc_mode"], s["wanted"]["tdco"], s["wanted"]["fd_non_iso"]) == (
+        "", 0, False), s["wanted"]
+    for bid in (LAB, PEER):   # (as they were)
+        st, out = admin.put(f"/buses/{bid}/settings", {"cc_len8_dlc": False,
+                                                       "triple_sampling": False})
+        assert st == 200 and out["settings"]["ok"], out
+    # the stored bus: the fields read and written; a PATCH that switches FD off
+    tdc = bus("x", "tdc-bus", channel="s2n-e2e-tdc")
+    tdc["bus"].update(fd=True, data_bitrate=2000000, fd_non_iso=True, tdc_mode="auto",
+                      tdco=24, cc_len8_dlc=True)
+    st, out = admin.post("/buses", tdc)
+    assert st == 201 and out["bus"]["tdc_mode"] == "auto" and out["bus"]["tdco"] == 24, out
+    bid = out["id"]
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"fd": False}})
+    assert st == 200, out
+    assert (out["bus"]["fd_non_iso"], out["bus"]["tdc_mode"], out["bus"]["tdco"],
+            out["bus"]["cc_len8_dlc"]) == (False, "", 0, True), out["bus"]
+    st, out = admin.patch(f"/buses/{bid}", {"bus": {"tdc_mode": "auto", "tdco": 5}})
+    assert st == 400 and "CAN FD setting" in out["detail"], out
+    assert admin.delete(f"/buses/{bid}")[0] == 200
+    # the OpenAPI description
+    st, spec = viewer.get("/api/v1/openapi.json")
+    assert st == 200, st
+    schemas = spec["components"]["schemas"]
+    for name in ("BusSettings", "CanBusSettings"):
+        props = schemas[name]["properties"]
+        assert props["tdc_mode"]["enum"] == ["", "auto", "manual", "off"], props["tdc_mode"]
+        for key in ("fd_non_iso", "cc_len8_dlc", "loopback", "presume_ack",
+                    "triple_sampling", "tdcv", "tdco", "tdcf"):
+            assert key in props and props[key]["description"], (name, key)
+    assert "dlc" in schemas["CanOutgoing"]["properties"] and \
+        "dlc" in schemas["CanFrame"]["properties"]
+    print("test modes and TDC: live through PUT .../settings and read back, contradictions "
+          "400, FD off takes TDC and non-ISO with it (also in a PATCH); a raw DLC refused "
+          "(raw-dlc-off) until both ends run cc-len8-dlc, then received with its \"dlc\"; "
+          "in the OpenAPI description  OK")
 
 
 def audit_of(srv: Server) -> str:

@@ -31,6 +31,13 @@ time and at the configured bit rates:
 - Each node's transmit queue is first in, first out, as deep as a Kvaser Leaf's (128 frames
   in the device and 10 in the kernel by default); beyond it send() raises TxQueueFull.
   flush_tx() empties it.
+- The modes for driver tests: in loopback mode a node is off the bus (it neither sends nor
+  receives nor acknowledges) and each frame it sends comes back to it at once, as the echo
+  and as a received frame; with presume-ack a frame nobody acknowledges counts as sent; a
+  CAN FD frame between a node in the ISO format and one in the non-ISO format (fd-non-iso)
+  fails the CRC check and is destroyed with an error frame; a classic frame of 8 bytes
+  carries its DLC of 9..15 only from and to a node with cc-len8-dlc (else DLC 8); triple
+  sampling and transmitter delay compensation are taken and change nothing.
 
 Tests add scripted peers with SimNode, break frames with SimBus.inject_error() and queue
 frames on several nodes at once with SimBus.hold()."""
@@ -42,22 +49,29 @@ import time
 from collections import deque
 from typing import Any, Callable, Iterable, Optional
 
-from .backend import (AdapterMissing, BackendError, BusSettings, LinkInfo, NotSupported, RawRx,
-                      TxQueueFull)
+from .backend import (TDC_MAX, TEST_MODES, AdapterMissing, BackendError, BusSettings, LinkInfo,
+                      NotSupported, RawRx, TxQueueFull, fd_consistent, unsupported)
 from .errors import (CAN_ERR_ACK, CAN_ERR_BUSERROR, CAN_ERR_BUSOFF, CAN_ERR_CRTL,
                      CAN_ERR_CRTL_ACTIVE, CAN_ERR_CRTL_RX_PASSIVE, CAN_ERR_CRTL_RX_WARNING,
                      CAN_ERR_CRTL_TX_PASSIVE, CAN_ERR_CRTL_TX_WARNING, CAN_ERR_LOSTARB,
                      CAN_ERR_PROT, CAN_ERR_PROT_BIT, CAN_ERR_PROT_FORM, CAN_ERR_PROT_LOC_ACK,
-                     CAN_ERR_PROT_LOC_RES0, CAN_ERR_PROT_LOC_RES1, CAN_ERR_PROT_TX,
-                     CAN_ERR_RESTARTED, error_frame, state_of)
+                     CAN_ERR_PROT_LOC_CRC_SEQ, CAN_ERR_PROT_LOC_RES0, CAN_ERR_PROT_LOC_RES1,
+                     CAN_ERR_PROT_TX, CAN_ERR_PROT_UNSPEC, CAN_ERR_RESTARTED, error_frame,
+                     state_of)
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK,
-                    F_BRS, F_ESI, F_FD, frame_bits)
+                    F_BRS, F_ESI, F_FD, F_RAW_DLC_SHIFT, frame_bits)
 
 DEFAULT_QUEUE = 128 + 10   # a Kvaser Leaf: 128 frames in the device, txqueuelen 10
 RX_BUFFER = 200_000        # frames a SimBackend keeps for recv() before it drops (and counts)
 CLOCK_HZ = 80_000_000      # what link_info() reports as the controller's clock
-CAPS = frozenset({"fd", "listen-only", "one-shot", "berr-reporting", "hw-timestamps",
-                  "tx-flush"})
+# the modes a simulated adapter has (the driver-test modes and TDC too)
+MODES = frozenset({"fd", "listen-only", "one-shot", "berr-reporting",
+                   *(mode for _attr, mode in TEST_MODES), "tdc-auto", "tdc-manual"})
+CAPS = MODES | {"hw-timestamps", "tx-flush"}
+# the ranges of its TDC values (as Linux's IFLA_CAN_TDC gives them: an M_CAN's)
+TDC_LIMITS = {"tdcv_min": 0, "tdcv_max": TDC_MAX, "tdco_min": 0, "tdco_max": TDC_MAX,
+              "tdcf_min": 0, "tdcf_max": TDC_MAX}
+_RAW_DLC_BITS = 0x0F << F_RAW_DLC_SHIFT
 
 
 def arbitration_key(can_id: int, flags: int) -> int:
@@ -86,7 +100,7 @@ def _default_sample_point(bitrate: int) -> float:
 def resolved(settings: BusSettings) -> BusSettings:
     """The settings a controller would really run: a bit rate from explicit segments, the
     sample points and jump widths it picks itself where they are left 0."""
-    s = dataclasses.replace(settings)
+    s = dataclasses.replace(fd_consistent(settings))
     if s.tq and s.phase_seg2:
         quanta = 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2
         s.bitrate = round(1e9 / (s.tq * quanta))
@@ -155,10 +169,17 @@ class _Node:
 
     def can_send(self) -> bool:
         return (self.online and self.state != "bus-off" and bool(self.queue)
-                and not self.settings.listen_only)
+                and not self.settings.listen_only and not self.settings.loopback)
 
     def listening(self) -> bool:
-        return self.online and self.state != "bus-off"
+        """On the bus: it receives, and acknowledges unless it only listens (a node in
+        loopback mode is off the bus)."""
+        return self.online and self.state != "bus-off" and not self.settings.loopback
+
+    def dlc_flags(self, flags: int) -> int:
+        """`flags` as this node's controller reads or writes them: a DLC of 9..15 only with
+        cc-len8-dlc (else the frame carries DLC 8)."""
+        return flags if self.settings.cc_len8_dlc else flags & ~_RAW_DLC_BITS
 
     def raw(self, can_id: int, flags: int, length: int, data: bytes, own: bool) -> RawRx:
         # (never 0: that means "no hardware time stamp")
@@ -299,6 +320,7 @@ class SimBus:
 
     def _enqueue(self, node: _Node, can_id: int, flags: int, length: int,
                  data: bytes) -> None:
+        out = _Out()
         with self._cv:
             if node not in self._nodes:
                 raise AdapterMissing(f"The simulated node {node.name!r} is not on bus "
@@ -306,11 +328,20 @@ class SimBus:
             if node.settings.listen_only or (flags & F_FD and not node.settings.fd):
                 node.tx_dropped += 1   # as Linux: dropped without an echo
                 return
-            if len(node.queue) >= node.queue_depth:
-                raise TxQueueFull(f"The transmit queue of {node.name!r} is full "
-                                  f"({node.queue_depth} frames).")
-            node.queue.append(_Tx(can_id, flags, length, data))
-            self._cv.notify_all()
+            flags = node.dlc_flags(flags)
+            if node.settings.loopback and node.online and node.state != "bus-off":
+                # off the bus: the frame comes back at once, as the echo and as received
+                node.tx_frames += 1
+                node.rx_frames += 1
+                out.put(node, node.raw(can_id, flags, length, data, True))
+                out.put(node, node.raw(can_id, flags, length, data, False))
+            else:
+                if len(node.queue) >= node.queue_depth:
+                    raise TxQueueFull(f"The transmit queue of {node.name!r} is full "
+                                      f"({node.queue_depth} frames).")
+                node.queue.append(_Tx(can_id, flags, length, data))
+                self._cv.notify_all()
+        self._deliver(out)
 
     # ------------------------------------------------------------------ the bus thread
     def _run(self) -> None:
@@ -393,6 +424,8 @@ class SimBus:
                 return False
             if frame.flags & F_BRS and node.settings.data_bitrate != tx.settings.data_bitrate:
                 return False
+            if _crc_mismatch(node, tx):
+                return False
         return True
 
     def _resolve(self, tx: _Node, frame: _Tx, losers: list[_Node]) -> _Out:
@@ -415,9 +448,9 @@ class SimBus:
             if not spoilers:
                 self._inject -= 1
             self._destroyed(tx, frame, others, spoilers, out)
-        elif not ackers:
+        elif not ackers and not tx.settings.presume_ack:
             self._not_acknowledged(tx, frame, out)
-        else:
+        else:   # (presume-ack: nobody acknowledged it, and that counts as sent)
             tx.queue.popleft()
             tx.tec = max(0, tx.tec - 1)
             tx.tx_frames += 1
@@ -428,7 +461,8 @@ class SimBus:
             for node in fit:
                 node.rec = max(0, node.rec - 1)
                 node.rx_frames += 1
-                out.put(node, node.raw(frame.can_id, flags, frame.length, frame.data, False))
+                out.put(node, node.raw(frame.can_id, node.dlc_flags(flags), frame.length,
+                                       frame.data, False))
             self.frames += 1
             for node in [tx, *fit]:
                 self._update_state(node, out)
@@ -451,10 +485,15 @@ class SimBus:
             node.bus_errors += 1
             node.rec = min(node.rec + 8, 128) if node in spoilers else min(node.rec + 1, 255)
             if node.settings.berr_reporting:
-                loc = fdf_at if fdf_at and not node.settings.fd and \
-                    node.settings.bitrate == tx.settings.bitrate else 0
-                out.put(node, node.error(CAN_ERR_PROT | CAN_ERR_BUSERROR,
-                                         prot=CAN_ERR_PROT_FORM, loc=loc))
+                if frame.flags & F_FD and node.settings.fd and _crc_mismatch(node, tx) and \
+                        node.settings.bitrate == tx.settings.bitrate:
+                    # the other CRC of an ISO and a non-ISO CAN FD frame
+                    prot, loc = CAN_ERR_PROT_UNSPEC, CAN_ERR_PROT_LOC_CRC_SEQ
+                else:
+                    prot = CAN_ERR_PROT_FORM
+                    loc = fdf_at if fdf_at and not node.settings.fd and \
+                        node.settings.bitrate == tx.settings.bitrate else 0
+                out.put(node, node.error(CAN_ERR_PROT | CAN_ERR_BUSERROR, prot=prot, loc=loc))
             self._update_state(node, out)
         self._failed(tx, frame, out, CAN_ERR_PROT | CAN_ERR_BUSERROR)
 
@@ -501,6 +540,12 @@ def _check_rates(settings: BusSettings) -> None:
     if s.bitrate <= 0 or (s.fd and s.data_bitrate <= 0):
         raise NotSupported("These settings give a bit rate of 0 (is the time quantum too "
                            "long?).")
+
+
+def _crc_mismatch(node: _Node, tx: _Node) -> bool:
+    """Whether `node` reads the CRC of `tx`'s CAN FD frames otherwise: one of them is in
+    the ISO format, the other in the non-ISO one (fd-non-iso)."""
+    return node.settings.fd_non_iso != tx.settings.fd_non_iso
 
 
 def _error_raw(classes: int) -> tuple[int, int, int, bytes]:
@@ -590,7 +635,8 @@ class SimBackend:
                 detail={"kind": "sim", "queued": len(node.queue),
                         "queue_depth": node.queue_depth, "tx_dropped": node.tx_dropped,
                         "tx_frames": node.tx_frames, "rx_frames": node.rx_frames,
-                        "nodes": len(bus._nodes)})
+                        "nodes": len(bus._nodes), "ctrlmode_supported": sorted(MODES),
+                        "tdc_const": dict(TDC_LIMITS)})
 
     def apply(self, settings: BusSettings) -> None:
         if settings.bitrate <= 0 and not settings.tq:
@@ -598,6 +644,8 @@ class SimBackend:
         if settings.fd and settings.data_bitrate < settings.bitrate and not settings.data_tq:
             raise NotSupported("The CAN FD data bit rate must not be below the bit rate.")
         _check_rates(settings)
+        if problem := unsupported(settings, MODES, TDC_LIMITS):
+            raise NotSupported(problem)
         self.settings = dataclasses.replace(settings)
         bus, node = self._bus, self._node
         if bus is None or node is None:
@@ -659,16 +707,22 @@ class SimNode:
                  fd: bool = False, data_bitrate: int = 2000000, listen_only: bool = False,
                  one_shot: bool = False, restart_ms: int = 100, berr_reporting: bool = False,
                  queue_depth: int = DEFAULT_QUEUE,
-                 on_frame: Optional[Callable[[SimNode, RawRx], None]] = None) -> None:
+                 on_frame: Optional[Callable[[SimNode, RawRx], None]] = None,
+                 **modes: Any) -> None:
+        """`modes`: the driver-test modes it runs (fd_non_iso, cc_len8_dlc, loopback,
+        presume_ack, triple_sampling: BusSettings' fields)."""
         self.bus = SimBus.get(bus) if isinstance(bus, str) else bus
         self.name = name
         self.received: list[RawRx] = []
         self.sent: list[RawRx] = []
         self.on_frame = on_frame
         self._cv = threading.Condition()
+        if unknown := set(modes) - {attr for attr, _mode in TEST_MODES}:
+            raise TypeError(f"not a mode of a simulated node: {', '.join(sorted(unknown))}")
+        on: dict[str, Any] = {k: bool(v) for k, v in modes.items()}
         settings = BusSettings(bitrate=bitrate, fd=fd, data_bitrate=data_bitrate,
                                listen_only=listen_only, one_shot=one_shot,
-                               restart_ms=restart_ms, berr_reporting=berr_reporting)
+                               restart_ms=restart_ms, berr_reporting=berr_reporting, **on)
         self._node = _Node(self.bus, name, settings, queue_depth, self._deliver)
         self.bus._attach(self._node)
 

@@ -34,10 +34,11 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
+from ...can.backend import FD_ONLY
 from ...can.config import (PERIODIC_MAX, CanBusConfig, PeriodicJob, allow_ids_ranges,
                            bus_settings, hex_bytes, id_allowed, job_problem)
-from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame,
-                          TxRequest, fmt_id, parse_id)
+from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_DLC_SHIFT, F_TX,
+                          Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _new_id,
                        valid_mapping_id)
 from ...i18n import _
@@ -59,7 +60,7 @@ SEND_MAX = 4096
 # GET .../frames: frames in one answer, by default and at most
 FRAMES_DEFAULT, FRAMES_MAX = 1000, 10000
 # what a frame of POST .../send may have
-_FRAME_KEYS = {"id", "data", "len", "rtr", "fd", "brs", "ref", "gap_us", "max_age_ms"}
+_FRAME_KEYS = {"id", "data", "len", "dlc", "rtr", "fd", "brs", "ref", "gap_us", "max_age_ms"}
 _U32 = 0xFFFFFFFF
 # what of a bus's name may be in a file name (the rest becomes "_")
 _FILE_STEM = re.compile(r"[^A-Za-z0-9._-]+")
@@ -156,7 +157,8 @@ def frame_json(f: Frame) -> dict[str, Any]:
         "rtr": bool(f.can_id & CAN_RTR_FLAG), "fd": bool(f.flags & F_FD),
         "brs": bool(f.flags & F_BRS), "esi": bool(f.flags & F_ESI),
         "err": bool(f.can_id & CAN_ERR_FLAG), "tx": bool(f.flags & F_TX),
-        "origin": f.origin, "len": f.length, "data": bytes(f.data[:f.length]).hex()}
+        "origin": f.origin, "len": f.length, "dlc": dlc_of(f.flags, f.length),
+        "data": bytes(f.data[:f.length]).hex()}
     if f.can_id & CAN_ERR_FLAG:
         from ...can.errors import class_names
         out["classes"] = class_names(f.can_id)
@@ -180,8 +182,10 @@ def _uint(d: dict[str, Any], key: str, high: int = _U32) -> int:
 def tx_request(d: Any, ref: int) -> tuple[TxRequest, int]:
     """A frame of POST .../send as (the TxRequest, with `ref` as its reference; the
     client's own ref). {"id": "123" | "18DAF110x", "data": "0102..", "len": n (a remote
-    request's DLC; else the data's length), "rtr", "fd", "brs": booleans, "ref", "gap_us",
-    "max_age_ms": numbers}. Raises ValueError with what is wrong."""
+    request's DLC; else the data's length), "dlc": 9..15 (a classic frame of 8 bytes that
+    carries that DLC: the bus must run cc-len8-dlc; 0..8 or a CAN FD frame's code: the one
+    its length has), "rtr", "fd", "brs": booleans, "ref", "gap_us", "max_age_ms": numbers}.
+    Raises ValueError with what is wrong."""
     if not isinstance(d, dict):
         raise ValueError(_("A frame is a JSON object."))
     if unknown := sorted(set(d) - _FRAME_KEYS):
@@ -207,6 +211,17 @@ def tx_request(d: Any, ref: int) -> tuple[TxRequest, int]:
             raise ValueError(_("A remote request carries no data."))
         can_id |= CAN_RTR_FLAG
     flags = (F_FD if fd else 0) | (F_BRS if brs else 0)
+    if "dlc" in d:
+        dlc = _uint(d, "dlc", 15)
+        if dlc > 8 and not fd:
+            if rtr or length != 8:
+                raise ValueError(_("A DLC of 9 to 15 is for a classic frame with 8 data "
+                                   "bytes."))
+            flags |= dlc << F_RAW_DLC_SHIFT
+        elif dlc != dlc_of(flags, length):
+            raise ValueError(_("dlc is {0}, but a frame of {1} bytes has DLC {2} (9 to 15: "
+                               "a classic frame with 8 data bytes).").format(
+                dlc, length, dlc_of(flags, length)))
     gap_us, max_age_ms = _uint(d, "gap_us"), _uint(d, "max_age_ms")
     return (TxRequest(ref, can_id, flags, length, data, gap_us * 1000, max_age_ms * 1_000_000),
             _uint(d, "ref"))
@@ -221,6 +236,7 @@ TX_REFUSALS = {
     "locked": "Somebody else holds the transmit lock of this bus.",
     "id-not-allowed": "The identifier is not in the bus's list of allowed ones.",
     "fd-on-classic-bus": "A CAN FD frame, but the bus runs classic CAN.",
+    "raw-dlc-off": "A DLC of 9..15, but the bus does not run cc-len8-dlc.",
     "bad-frame": "Not a valid CAN frame.",
     "bad-length": "A length CAN does not have.",
     "rate-limit": "The bus's rate limit refused the frame.",
@@ -442,7 +458,10 @@ class CanCalls:
                     return _not_found(c)
                 if patch:
                     from ..api import merge_patch  # (api.py imports this module)
+                    changes = body.get("bus")
                     body = merge_patch(existing.to_dict(), body)
+                    if isinstance(changes, dict) and isinstance(body.get("bus"), dict):
+                        _fd_off(changes, body["bus"])
                 body["id"] = bid
                 try:
                     bus = self._read_bus(body)
@@ -852,6 +871,7 @@ class CanCalls:
             bus_settings(bus.bus))
         merged = {k: v for k, v in wanted.items() if k in names}
         merged.update(body)
+        _fd_off(body, merged)
         try:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
@@ -971,6 +991,16 @@ def _read_job(d: dict[str, Any]) -> PeriodicJob:
         if note.kind in ("invalid", "switch_text"):
             raise ConfigError(note.error())
     return job
+
+
+def _fd_off(changes: dict[str, Any], merged: dict[str, Any]) -> None:
+    """A change that switches CAN FD off (`changes`: what it names) takes what only CAN FD
+    has (fd_non_iso, the TDC settings) in `merged` back to not asked for, unless it names
+    them itself: they would contradict it."""
+    if changes.get("fd") is False:
+        for key, value in FD_ONLY.items():
+            if key not in changes:
+                merged[key] = value
 
 
 def _read_settings(d: dict[str, Any]) -> Any:

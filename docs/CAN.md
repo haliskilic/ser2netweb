@@ -139,6 +139,31 @@ both and says how to add a missing one to your install.
   again), *Report every bus error* (berr-reporting), and **Set the adapter's bit timing and
   modes**: untick it and ser2netweb never changes the adapter, it only reads what it runs
   (`bus.manage`).
+- **Modes for driver tests** (in *Advanced bit timing*): when a CAN driver is under
+  test (an STM32 FDCAN, NXP FlexCAN, Bosch M_CAN,
+  MCP2518FD …), so the bench adapter matches what the device runs or provokes its corner
+  cases. Each is off by default, which means *not asked for*: existing buses and API calls
+  keep their meaning.
+
+  | Setting (`bus.…`) | `ip link … type can` | What it does |
+  |---|---|---|
+  | **Classic DLC 9 to 15** (`cc_len8_dlc`) | `cc-len8-dlc on` | a classic frame of 8 bytes may carry a DLC of 9 to 15, received and sent as such (else a frame sent with one is refused, `raw-dlc-off`, instead of going out as DLC 8) |
+  | **Loopback** (`loopback`) | `loopback on` | what the adapter sends comes back to it, and nothing goes onto the bus (a test of the adapter alone) |
+  | **Presume acknowledgement** (`presume_ack`) | `presume-ack on` | a frame nobody acknowledges counts as sent: a lone node keeps going instead of going error passive |
+  | **Triple sampling** (`triple_sampling`) | `triple-sampling on` | three samples per bit (classic CAN at low bit rates) |
+  | **CAN FD non-ISO** (`fd_non_iso`) | `fd-non-iso on` | CAN FD frames in the format before ISO 11898-1:2015 (Bosch's, without the stuff count in the CRC), for older controllers; needs CAN FD. An ISO and a non-ISO node destroy each other's CAN FD frames with CRC errors |
+  | **Transmitter delay compensation** (`tdc_mode`: empty, `auto`, `manual`, `off`; `tdcv`, `tdco`, `tdcf`) | `tdc-mode …`, `tdcv N tdco N tdcf N` | the CAN FD data phase above about 1 Mbit/s samples its own bits late by the transceiver's loop delay; TDC moves the sample point by it. Empty: the driver decides (Linux turns it on in auto mode where the data prescaler is 1 or 2); `auto`: the controller measures the delay, with `tdco` (and `tdcf`); `manual`: `tdcv` and `tdco` as given; `off`. The values count CAN clock periods (the kernel's "minimum time quanta"; with a data prescaler of 1 those are the data phase's time quanta), 0 to 127 unless the adapter reports its own limits. Needs CAN FD (Linux 5.16, iproute2 5.16) |
+
+  An adapter that can't do one refuses it with the reason, before anything changes: the
+  form and the Settings tab grey it out (from the modes the driver reports, Linux 6.0 and
+  later; nothing through python-can for now), and a bus that asks for it anyway runs
+  without it, with the reason as its status warning (`settings.warning`). The bus's status
+  shows what the adapter really runs (`settings.actual`, read back from the kernel: the
+  modes and the TDC values; in auto mode the measured `tdcv` is in `link.detail.tdc`), and
+  `settings.differs` tells when it is not what was asked for. The simulated bus has them
+  all: loopback, presume-ack, non-ISO and cc-len8-dlc behave as on a real bus, triple
+  sampling and TDC are taken and change nothing. Switching CAN FD off also takes non-ISO and
+  TDC back to not asked for.
 - **On the bus** — the choice that matters most, and the form makes you pick one:
   - **Listen only** — the adapter never acknowledges and never sends. Safe on any bus: the
     other nodes don't notice it. Nothing can be sent.
@@ -180,8 +205,9 @@ and when the adapter takes part without transmission: it still acknowledges ever
 
 **Sending is refused with a reason**, each frame on its own: `stopped`, `listen-only`,
 `tx-disabled`, `not-allowed` (a viewer), `locked`, `id-not-allowed`, `fd-on-classic-bus`,
-`bad-frame`, `bad-length`, `rate-limit`, `queue-full`; afterwards `expired`, `flushed` or
-`failed`. The result of a sent frame is `sent` with its sequence number and time stamps.
+`raw-dlc-off` (a DLC of 9 to 15 on a bus without cc-len8-dlc), `bad-frame`, `bad-length`,
+`rate-limit`, `queue-full`; afterwards `expired`, `flushed` or `failed`. The result of a
+sent frame is `sent` with its sequence number and time stamps.
 
 **Locks.** An operator takes the **transmit lock** (only their sessions may send; others'
 waiting frames are refused with `locked`) and/or the **settings lock** (only they may
@@ -225,9 +251,12 @@ things for ser2netweb, for the interfaces an admin lists, and nothing else.
   journalctl -u ser2netweb-helper               # every request, with the pid and uid that asked
   ```
 - **What it may do**, for an allow-listed interface: set the bit timing and modes (down,
-  `ip link set … type can …`, up), restart it after bus-off, drop its transmit queue (down +
-  up), and raise the receive buffer of ser2netweb's own CAN socket (up to `max_rcvbuf`,
-  8 MiB). It also blinks an adapter's LED (`ethtool --identify`) for the bus page's **Blink
+  `ip link set … type can …`, up; the modes for driver tests are named only to switch one
+  on, or off where it is on, and the TDC values are passed as checked whole numbers;
+  what the adapter lacks is refused before the interface goes down), restart it after
+  bus-off, drop its transmit queue (down + up), and raise the receive buffer of
+  ser2netweb's own CAN socket (up to `max_rcvbuf`, 8 MiB). It also blinks an adapter's LED
+  (`ethtool --identify`) for the bus page's **Blink
   its LED** and `POST /api/v1/can/buses/{id}/identify` (operators). With the
   drop-in of [Lending](#lending-the-adapter-over-usbip) it also lends allow-listed USB
   devices. It listens on `/run/ser2netweb/helper.sock` (0660, group `ser2netweb`) and
@@ -307,13 +336,13 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when one that came steadily for 10 s or more is overdue (not the answers to a request, nor a short test run) |
 | **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots, sending a message by its signal values |
 | **Recording** | everybody (captures, deleting: operators; the continuous trace: admins) | the bus's files on the server (download, delete), the flight recorder's export of its recent frames, captures with their triggers, the continuous trace; see [Recording](#recording) |
-| **Transmit** | operators | one frame with its result in plain words; the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
+| **Transmit** | operators | one frame with its result in plain words (on a bus with cc-len8-dlc: with a DLC of 9 to 15); the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
 | **Replay** | operators | a recording or a log file of yours played into the bus: speed, loops, a window, identifier filter and remapping, step mode, pause |
 | **Simulation** | operators | the rest-bus simulation of a database's nodes |
 | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
 | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
 | **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply or save the result (by role); the bit-rate scan |
-| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, live (not saved) |
+| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live (not saved) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
 
@@ -688,8 +717,9 @@ that.
   acknowledges, the lone node, a listen-only partner, different bit rates, a classic node on
   a CAN FD bus, frames stuck in the transmit path, bus-off and bus-off loops, error passive,
   bus errors, frames lost in the adapter, on the computer or by one client, a busy bus,
-  identifiers that stop or come and go, settings that did not take; and, once the last
-  minute is clean again, the trouble of the minutes before it (an intermittent fault).
+  identifiers that stop or come and go, settings that did not take, a test mode on
+  (loopback, presume-ack); and, once the last minute is clean again, the trouble of the
+  minutes before it (an intermittent fault).
 - **Health report** (in the Diagnosis tab, `GET /api/v1/can/health`, and the start-up
   log): the kernel against the Leaf v3's 6.9, the CAN modules, modprobe blacklists (Kvaser's
   linuxcan), the USB adapters and their drivers, whether CAN sockets may be opened, the
@@ -698,7 +728,11 @@ that.
   adapters (or the limits the adapter itself reports) and STM32 bxCAN and FDCAN, NXP
   FlexCAN, MCP2515, SJA1000, ESP32 TWAI: every valid setting for a bit rate with its sample
   point and error, the best one, the CAN FD data phase, the register values both ways, and
-  what Linux itself would pick. The **bit-rate scan** listens at each common rate and finds
+  what Linux itself would pick. For a data phase above 1 Mbit/s it says that transmitter
+  delay compensation must be on and suggests `tdco`: the data sample point in CAN clock
+  periods (within the controller's or the adapter's limit), and warns when the data
+  prescaler is above 2, where TDC does not work; *Apply* and *Save* can take TDC in auto
+  mode with it. The **bit-rate scan** listens at each common rate and finds
   the one the other nodes use (it needs the right to change the settings and, on Linux, the
   helper).
 - **Driver test tools** (Tools tab, `POST .../jobs`), each a job of the person who starts
@@ -846,7 +880,12 @@ itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GE
   README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend` and
   `can-record`. Frames
   in JSON: `{"id": "123" | "18DAF110x", "data": "0102", "fd": false, "brs": false, "rtr":
-  false, "len": n, ...}` (a 29-bit identifier ends in `x`).
+  false, "len": n, ...}` (a 29-bit identifier ends in `x`); a received frame also has its
+  `"dlc"` (a classic frame's 9 to 15 where it carried one), and a frame to send may have
+  `"dlc": 9..15` with 8 data bytes on a bus that runs cc-len8-dlc. `PUT
+  .../buses/{id}/settings` takes every field of the bus's `bus` section but `manage`
+  (those left out stay as wanted, the modes for driver tests and TDC too) and answers with
+  what the adapter runs, `ok: false` and the reason when it can't.
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests
@@ -1000,8 +1039,9 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   status as `reported_state`).
 - **Modes.** Classic CAN 10 kbit/s – 1 Mbit/s, CAN FD up to 1 Mbit/s / 8 Mbit/s, listen-only
   and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
-  mode (refused with that reason); python-can has no one-shot mode either. Linux reports no
-  transmitter delay compensation values for it.
+  mode (refused with that reason); python-can has no one-shot mode either, and through it
+  ser2netweb sets none of the modes for driver tests or TDC yet (refused with that reason).
+  Linux reports no transmitter delay compensation values for it (so TDC is greyed out).
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program

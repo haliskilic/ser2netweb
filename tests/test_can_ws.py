@@ -11,7 +11,8 @@ one simulated bus, so what one sends the other receives).
     matching) and errors; every reply echoes the request's `req`;
   * SEND: a tx event per request (sent with seq / ts, the echo with origin = the session
     when `own`), the peer bus receives it; refusals: a viewer's (not-allowed),
-    fd-on-classic-bus, a remote request, another user's transmit lock (locked);
+    fd-on-classic-bus, a DLC of 9..15 without cc-len8-dlc (raw-dlc-off), a remote request,
+    another user's transmit lock (locked);
   * CONTROL: periodic_add (count, reply job) / periodic_update (other data, the same
     job; an unknown job not_found, a bad frame bad-request) / periodic_remove, lock /
     unlock (the lock events carry the whole list), settings (ok; refused for a viewer),
@@ -47,7 +48,7 @@ from _can_server import (ADMIN_T, EXPIRED_T, LAB, OFF, OP_T, P_OP, P_VIEW, PEER,
 from _server import ROOT, Server
 
 from ser2netweb.can import stream
-from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_FD
+from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_RTR_FLAG, F_FD, F_RAW_DLC_SHIFT
 
 sys.path.insert(0, os.path.join(ROOT, "clients", "ser2netweb-can"))
 
@@ -229,10 +230,11 @@ def _all(srv: Server) -> None:
     assert op.control("subscribe", filters=[], own=True)["ok"]
     mark = Api(srv.base, VIEW_T).get(f"/buses/{PEER}/status")[1]["ring"]["last_seq"]
     op.send(req(1, 0x111, b"\xAA\xBB"), req(2, 0x7DF | CAN_RTR_FLAG, length=3),
-            req(3, 0x112, b"\x00", F_FD))
+            req(3, 0x112, b"\x00", F_FD), req(4, 0x113, bytes(8), 12 << F_RAW_DLC_SHIFT))
     sent = op.tx(1)
     assert sent["result"] == "sent" and sent["seq"] > 0 and int(sent["ts"]) > 0, sent
     assert op.tx(2)["result"] == "sent" and op.tx(3)["result"] == "fd-on-classic-bus"
+    assert op.tx(4)["result"] == "raw-dlc-off", "a DLC of 9..15 needs cc-len8-dlc"
     echo = op.wait(lambda: next((f for f in op.frames if f.seq == sent["seq"]), None),
                    what="the echo")
     assert echo.origin == op.hello["session"] and echo.data == b"\xAA\xBB", echo

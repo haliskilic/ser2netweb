@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from ..can import config as can_config
 from ..can import stream
-from ..can.backend import BusSettings
+from ..can.backend import TDC_MAX, TDC_MODES, BusSettings
 
 # the config classes a CAN bus is made of, by their schema name in the spec
 CAN_CLASSES: dict[str, type] = {
@@ -28,8 +28,36 @@ ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS,
          ("AlertRule", "op"): can_config.SIGNAL_OPS,
          ("CanMqtt", "frames"): can_config.MQTT_FRAMES,
          ("CanMqtt", "payload_format"): can_config.MQTT_PAYLOADS,
-         ("CanMqtt", "value_format"): can_config.MQTT_VALUES}
+         ("CanMqtt", "value_format"): can_config.MQTT_VALUES,
+         ("BusSettings", "tdc_mode"): TDC_MODES, ("CanBusSection", "tdc_mode"): TDC_MODES}
+# the bus settings of driver tests: the same note in the stored bus (CanBusSection) and in
+# PUT .../settings (BusSettings)
+_MODE_NOTES = {
+    "fd_non_iso": "CAN FD frames in the format before ISO 11898-1:2015 (Bosch's non-ISO "
+                  "CAN FD, no stuff count in the CRC); needs fd. Linux: fd-non-iso.",
+    "cc_len8_dlc": "Classic frames of 8 bytes may carry a DLC of 9 to 15, received and sent "
+                   "so (POST .../send: \"dlc\"); else a frame with one is refused "
+                   "(raw-dlc-off). Linux: cc-len8-dlc.",
+    "loopback": "The adapter's own frames come back to it and none go onto the bus (a test "
+                "of the adapter alone). Linux: loopback.",
+    "presume_ack": "A frame nobody acknowledges counts as sent (a lone node keeps going). "
+                   "Linux: presume-ack.",
+    "triple_sampling": "Three samples per bit (classic CAN at low bit rates). Linux: "
+                       "triple-sampling.",
+    "tdc_mode": "Transmitter delay compensation of the CAN FD data phase: \"\" leaves it to "
+                "the driver (Linux turns it on in auto mode where the data phase allows "
+                "it), auto (the controller measures tdcv), manual (tdcv as given), off. "
+                "Needs fd.",
+    "tdcv": f"Manual TDC: the transmitter delay, in CAN clock periods (0 to {TDC_MAX}, or "
+            "what the adapter reports).",
+    "tdco": "TDC auto and manual: the offset of the secondary sample point, in CAN clock "
+            "periods (the bit-timing calculator suggests it: the data sample point).",
+    "tdcf": "TDC: the filter window, in CAN clock periods (0: not set; adapters that have "
+            "one).",
+}
 NOTES = {
+    **{(cls, name): text for name, text in _MODE_NOTES.items()
+       for cls in ("BusSettings", "CanBusSection")},
     ("CanBusConfig", "enabled"): "Run the bus. Left out of a POST or PUT: true.",
     ("CanBusSection", "listen_only"): "true: the adapter never acknowledges a frame and "
                                       "never sends (the default); false: it takes part in "
@@ -74,7 +102,11 @@ _FRAME = {"type": "object", "properties": {
     "origin": {"type": "integer", "description": "0 from the bus, the session id of the "
                                                  "sender for an echo, -1 another program "
                                                  "of the server's computer"},
-    "len": {"type": "integer"}, "data": {"type": "string", "description": "hex"},
+    "len": {"type": "integer"},
+    "dlc": {"type": "integer", "description": "the data length code it carried: a classic "
+                                              "frame's 9 to 15 (8 bytes, cc-len8-dlc) or "
+                                              "its length, a CAN FD frame's code (0-15)"},
+    "data": {"type": "string", "description": "hex"},
     "classes": {"type": "array", "items": {"type": "string"},
                 "description": "an error frame's classes"}}}
 _OUTGOING = {"type": "object", "required": ["id"], "properties": {
@@ -83,6 +115,11 @@ _OUTGOING = {"type": "object", "required": ["id"], "properties": {
              "default": ""},
     "len": {"type": "integer", "description": "a remote request's DLC (else the data's "
                                               "length)"},
+    "dlc": {"type": "integer", "minimum": 0, "maximum": 15,
+            "description": "9 to 15: a classic frame of 8 data bytes that carries this DLC "
+                           "(the bus must run cc_len8_dlc, else the result is raw-dlc-off); "
+                           "0 to 8 (or a CAN FD frame's code) must be the one its length "
+                           "has"},
     "rtr": {"type": "boolean", "default": False}, "fd": {"type": "boolean", "default": False},
     "brs": {"type": "boolean", "default": False},
     "ref": {"type": "integer", "description": "your own number, given back in its result"},
@@ -185,8 +222,8 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
                 "result": {"type": "string", "description": "sent, queued (not out within "
                            "the second waited), expired, flushed, failed, or a refusal: "
                            "stopped, listen-only, tx-disabled, not-allowed, locked, "
-                           "id-not-allowed, fd-on-classic-bus, bad-frame, bad-length, "
-                           "rate-limit, queue-full"},
+                           "id-not-allowed, fd-on-classic-bus, raw-dlc-off, bad-frame, "
+                           "bad-length, rate-limit, queue-full"},
                 "seq": {"type": "integer"}, "ts": {"type": "string"},
                 "hw": {"type": "string"}, "error": {"type": "string"}}}},
             "summary": {"type": "object", "additionalProperties": {"type": "integer"}}}},
@@ -330,11 +367,15 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                                                               "differs, ok, warning"),
             "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
             body=body("BusSettings"),
-            description="Fields left out stay as wanted now. Applied at once, not saved "
-                        "(PUT /can/buses/{bid} changes the stored ones). Admin tokens; "
-                        "operator tokens where the bus has tx.operators_may_configure and "
-                        "nobody else holds its settings lock. An adapter that can't be "
-                        "changed from here answers ok: false with the warning.")},
+            description="Fields left out stay as wanted now (switching fd off also takes "
+                        "fd_non_iso and the TDC settings back to not asked for, unless "
+                        "named). Applied at once, not saved (PUT /can/buses/{bid} changes "
+                        "the stored ones). Admin tokens; operator tokens where the bus has "
+                        "tx.operators_may_configure and nobody else holds its settings "
+                        "lock. An adapter that can't be changed from here, or can't do a "
+                        "mode asked for (its status' adapter.caps: fd-non-iso, "
+                        "cc-len8-dlc, loopback, presume-ack, triple-sampling, tdc-auto, "
+                        "tdc-manual), answers ok: false with the warning that says why.")},
         "/can/buses/{bid}/flush": {"parameters": [bid], "post": op(
             "Drop what is not on the wire yet", ("200", "CanAction", "flushed"),
             "NotFound", "Conflict", write=True,

@@ -44,6 +44,7 @@ from ..config import lock_down_dir, mapping_file, valid_mapping_id
 from .backend import BackendError, CanBackend, make_backend
 from .config import CanBusConfig, bus_settings
 from .lend import LendService
+from .sim import MODES as SIM_MODES
 
 if TYPE_CHECKING:
     from ..state import AppState
@@ -66,8 +67,7 @@ RECORD_RESTART_KEYS = ("ring_frames",)
 SIM_ADAPTER: dict[str, Any] = {
     "backend": "sim", "channel": "sim0", "name": "Simulated CAN bus",
     "hardware": "simulated bus inside ser2netweb (no adapter needed)", "driver": "", "serial": "",
-    "usb_path": "", "caps": ["fd", "listen-only", "one-shot", "berr-reporting"],
-    "available": True}
+    "usb_path": "", "caps": sorted(SIM_MODES), "modes": sorted(SIM_MODES), "available": True}
 
 HubFactory = Callable[..., Any]   # CanHub(bus, *, backend_factory, log, audit, data_dir)
 
@@ -834,7 +834,8 @@ class CanManager:
         if sys.platform.startswith("linux"):
             out += self._listed("socketcan")
         out += self._listed("pythoncan")
-        out.append(dict(SIM_ADAPTER, caps=list(SIM_ADAPTER["caps"])))
+        out.append(dict(SIM_ADAPTER, caps=list(SIM_ADAPTER["caps"]),
+                        modes=list(SIM_ADAPTER["modes"])))
         return out
 
     def _listed(self, backend: str) -> list[dict]:

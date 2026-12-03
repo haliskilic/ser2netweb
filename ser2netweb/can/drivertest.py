@@ -34,7 +34,7 @@ from typing import Any, Iterator, Optional
 
 from ..config import ConfigError
 from ..i18n import _, ngettext
-from .backend import BusSettings
+from .backend import BusSettings, fd_consistent
 from .config import allow_ids_ranges, hex_bytes
 from .errors import CAN_ERR_BUSOFF
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK,
@@ -1109,7 +1109,7 @@ class Generator(_Base):
             if code == "queued":
                 pending[req.ref] = self._busy(frame, bitrate, data_rate)
             elif code in ("stopped", "listen-only", "tx-disabled", "not-allowed", "locked",
-                          "fd-on-classic-bus"):
+                          "fd-on-classic-bus", "raw-dlc-off"):
                 raise refusal_error(code)
             else:
                 refused[code] = refused.get(code, 0) + 1
@@ -1246,7 +1246,7 @@ class TimingMatrix(_Base):
             values["listen_only"] = False
         values["one_shot"] = False
         try:
-            return dataclasses.replace(base, **values)
+            return fd_consistent(dataclasses.replace(base, **values))
         except TypeError as e:
             raise bad(f"steps: {e}") from None
 

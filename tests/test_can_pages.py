@@ -17,7 +17,10 @@ bus, "quiet" listens on it, "off" is switched off).
   * the polled fragments (the table, the header, the clients) answer 204 while the
     browser has them; the header shows a lock with its holder and note;
   * /can/new and /can/{id}/edit: admins only; a new bus has the listen-only / take-part
-    choice open (required, none ticked); the stored one is ticked when editing;
+    choice open (required, none ticked); the stored one is ticked when editing; the
+    driver-test modes and TDC in the form and the Settings tab, greyed out with the reason
+    where the adapter lacks them (unless on), the TDC values under CAN FD; the transmit
+    form's DLC of 9..15;
   * the download of the ring buffer: candump, ASC, CSV, TRC and pcapng read back by
     ser2netweb.can.formats with the frames sent; another format 400, a stopped bus 409,
     an unknown bus 404;
@@ -192,10 +195,14 @@ def _pages(srv: Server, pcap_port: int) -> None:
                  "lend.enabled", "lend.max_minutes", "record.ring_frames",
                  "signals.history", "signals.simulate", "signals.autostart", "alerts.enabled",
                  "alerts.max_per_minute", "mqtt.enabled", "mqtt.host", "mqtt.password",
-                 "mqtt.client_key_password", "mqtt.payload_format", "mqtt.commands"):
+                 "mqtt.client_key_password", "mqtt.payload_format", "mqtt.commands",
+                 "bus.one_shot", "bus.cc_len8_dlc", "bus.loopback", "bus.presume_ack",
+                 "bus.triple_sampling", "bus.fd_non_iso", "bus.tdc_mode", "bus.tdcv",
+                 "bus.tdco", "bus.tdcf"):
         assert must in keys, f"the form has no {must}"
     print("form: admins only; the take-part choice is open for a new bus; every field is a "
           "bus setting of its type  OK")
+    test_modes_in_the_forms(admin, adm, edit)
 
     # ---------------------------------------------------------------- the download
     peer = Api(base, browser=op)
@@ -252,6 +259,62 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert "GET /api/can/table" not in log and f"GET /api/can/buses/{LAB}/header" not in log
     assert f"GET /can/{LAB} -> 200" in log, "pages are logged"
     print("the pages' polls stay out of the request log  OK")
+
+
+def _tags(page: str, attr: str) -> dict[str, str]:
+    """attr's value -> the whole tag, of the inputs and selects that have attr."""
+    out = {}
+    for tag in re.findall(r"<(?:input|select|option)\b[^>]*>", page):
+        m = re.search(attr + r'="([^"]+)"', tag)
+        if m:
+            out[m.group(1)] = tag
+    return out
+
+
+def test_modes_in_the_forms(admin: Browser, adm: Api, edit: str) -> None:
+    """The driver-test modes and TDC in the bus form and the Settings tab: the simulated
+    adapter has every one; an adapter that lacks one has it greyed out (unless it is on)
+    with the reason; the TDC values only under the CAN FD part."""
+    from ser2netweb.web.routes import can_pages
+    caps = _tags(edit, "data-cap")
+    assert set(caps) == {"one-shot", "cc-len8-dlc", "loopback", "presume-ack",
+                         "triple-sampling", "fd-non-iso", "tdc-auto", "tdc-manual"}, set(caps)
+    assert not any(" disabled" in tag for tag in caps.values()), "the simulated adapter has all"
+    assert re.search(r'data-show-when="bus.fd=true">\s*<label>[^<]*<select name="bus.tdc_mode"',
+                     edit), "TDC under the CAN FD part"
+    assert 'data-show-when="bus.tdc_mode=manual">tdcv' in edit
+    # the Settings tab: the same modes, the TDC mode as text
+    st, _h, page = admin.get(f"/can/{LAB}")
+    live = _tags(page, "data-s")
+    for key in ("one_shot", "cc_len8_dlc", "loopback", "presume_ack", "triple_sampling",
+                "fd_non_iso", "tdc_mode", "tdcv", "tdco", "tdcf"):
+        assert key in live, f"the Settings tab has no {key}"
+    assert 'data-st="text"' in live["tdc_mode"] and " disabled" not in live["loopback"]
+    assert 'data-show-when="tdc_mode=auto,manual">tdco' in page
+    assert 'name="rawdlc"' in page, "the transmit form offers a DLC of 9..15"
+    # an adapter through python-can: none of them (greyed out, with the reason)
+    pc = {"name": "pc-bus", "enabled": False, "adapter": {"backend": "pythoncan",
+                                                          "pythoncan": {"interface": "kvaser"}},
+          "bus": {"listen_only": False, "loopback": True}}
+    st, out = adm.post("/buses", pc)
+    assert st == 201, out
+    st, _h, form = admin.get(f"/can/{out['id']}/edit")
+    caps = _tags(form, "data-cap")
+    assert " disabled" in caps["cc-len8-dlc"] and " disabled" in caps["tdc-auto"], caps
+    assert " disabled" not in caps["loopback"] and "checked" in caps["loopback"], \
+        "a mode that is on can be switched off"
+    assert form.count("this adapter’s driver does not offer it</span>") >= 6, "the reason"
+    assert adm.delete(f"/buses/{out['id']}")[0] == 200
+    # what is known of an adapter: its driver's modes; nothing known: all offered
+    bus = CanBusConfig.from_dict({"name": "x", "adapter": {"backend": "socketcan",
+                                                           "channel": "can0"}})
+    st = {"link": {"detail": {"ctrlmode_supported": ["fd", "listen-only", "cc-len8-dlc"]}}}
+    offered = can_pages.modes_offered(st, bus)
+    assert offered["cc-len8-dlc"] and not offered["loopback"] and not offered["tdc-auto"]
+    assert all(can_pages.modes_offered({}, bus).values())
+    print("forms: the driver-test modes and TDC in the bus form and the Settings tab (TDC "
+          "under CAN FD), greyed out with the reason where the adapter lacks them (python-can; "
+          "a driver's modes), a mode that is on stays switchable; a DLC of 9..15 to send  OK")
 
 
 def main() -> None:
