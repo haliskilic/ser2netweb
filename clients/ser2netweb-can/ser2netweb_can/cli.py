@@ -6,7 +6,7 @@
     ser2netweb-can send BUS 123#DEADBEEF [18DAF110#0102 123##1AABB 123#R4 123#1122334455667788_C]
     ser2netweb-can pcap BUS | wireshark -k -i -
     ser2netweb-can set BUS --bitrate 500000 [--fd --data-bitrate 2000000] [--listen-only|--normal]
-                           [--cc-len8-dlc] [--fd-non-iso] [--tdc-mode auto --tdco 15] ...
+                           [--cc-len8-dlc] [--fd-non-iso] [--tdc-mode auto [--tdco 15]] ...
     ser2netweb-can lock BUS --minutes 30 [--note "flashing the ECU"]
     ser2netweb-can unlock BUS
     ser2netweb-can attach BUS --vcan vcan0              (Linux)
@@ -160,8 +160,9 @@ def build_parser() -> argparse.ArgumentParser:
         pair.add_argument(off, dest=dest, action="store_false")
     tests.add_argument("--tdc-mode", choices=("auto", "manual", "off", "default"),
                        help="transmitter delay compensation of the CAN FD data phase: auto "
-                       "(the controller measures the delay; give --tdco), manual (give --tdcv "
-                       "and --tdco), off, default (the driver's choice)")
+                       "(the controller measures the delay; --tdco optional, else Linux "
+                       "computes it), manual (give --tdcv and --tdco), off, default (the "
+                       "driver's choice)")
     for name, text in (("tdcv", "the transmitter delay (manual TDC)"),
                        ("tdco", "the offset of the secondary sample point"),
                        ("tdcf", "the filter window")):
