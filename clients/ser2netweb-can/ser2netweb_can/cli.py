@@ -256,9 +256,12 @@ def _event_text(ev: Event) -> str:
         return f"lost {d.get('count')} frame(s) ({d.get('where', 'server')})"
     if ev.kind == "gap":
         if d.get("reset"):
-            return "the server's sequence numbers started again (it or the bus restarted)"
-        return (f"{d.get('missed')} frame(s) after #{d.get('after_seq')} were gone when the "
-                "connection came back")
+            text = (f"the bus started anew after #{d.get('after_seq')}: its frames are "
+                    "numbered from 1 again")
+            if d.get("missed"):
+                text += f"; the server no longer had {d.get('missed')} frame(s) of the new run"
+            return text
+        return f"the server no longer had {d.get('missed')} frame(s) after #{d.get('after_seq')}"
     if ev.kind in ("disconnected", "closed"):
         return f"{ev.kind}: {d.get('reason', '')}"
     if ev.kind == "reconnected":

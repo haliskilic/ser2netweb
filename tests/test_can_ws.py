@@ -25,8 +25,9 @@ one simulated bus, so what one sends the other receives).
   * a bus restart closes the stream (4001, after a closed event); a revoked token closes
     it (4002); a fifth stream of one user on a bus is refused (1013);
   * the ser2netweb-can client package (clients/ser2netweb-can) against this server: it
-    finds the bus by name, receives, sends, adds a periodic frame, locks, changes a
-    setting and reconnects after a bus restart.
+    finds the bus by name, receives, sends, adds a periodic frame and gives it other
+    data, locks, changes a setting and reconnects after a bus restart (a gap event with
+    reset: the new run's numbers start from 1).
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
@@ -587,6 +588,14 @@ def client_package(srv: Server, rest: Api) -> None:
             return isinstance(item, Event) and item.kind == "reconnected"
 
         until(back, 30, "the client connected again")
+        # the restarted bus numbers its frames from 1 again: the client says so (its
+        # since changed) and takes the new run from its start
+        def reset_told() -> bool:
+            item = c.recv(0.2)
+            assert not isinstance(item, Event) or item.kind != "gap" or item.data["reset"], item
+            return isinstance(item, Event) and item.kind == "gap"
+
+        until(reset_told, 10, "the gap event of the new run")
         rest.post(f"/buses/{PEER}/send", {"id": "158", "data": "CD"})
         until(lambda: any(getattr(f, "can_id", None) == 0x158 for f in [c.recv(0.2)]),
               15, "a frame after the reconnect")
@@ -606,9 +615,9 @@ def client_package(srv: Server, rest: Api) -> None:
         assert held["note"] == "cli" and held["user"] == "api-token:robot", held
         assert cli.main([*common, "unlock", "lab"], io.StringIO(), err) == 0, err.getvalue()
         assert rest.get(f"/buses/{LAB}/status")[1]["locks"] == []
-    print("client package: by name, receive, send (result with seq), periodic, lock, "
-          "settings, reconnect after a bus restart; the command's lock prints the lock's "
-          "end  OK")
+    print("client package: by name, receive, send (result with seq), periodic (new data on "
+          "the fly), lock, settings, reconnect after a bus restart (told as a new run); the "
+          "command's lock prints the lock's end  OK")
 
 
 def main() -> None:

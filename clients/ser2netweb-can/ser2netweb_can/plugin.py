@@ -231,8 +231,13 @@ class Ser2netwebBus(BusABC):
             elif item.kind in ("lost", "gap"):
                 n = int(item.data.get("count") or item.data.get("missed") or 0)
                 self.lost += n
-                log.warning("ser2netweb bus %s: %s frame(s) lost on the way", self.channel,
-                            n or "some")
+                if item.data.get("reset"):
+                    log.warning("ser2netweb bus %s: the bus started anew while the connection "
+                                "was down%s", self.channel,
+                                f"; {n} frame(s) of it were gone" if n else "")
+                else:
+                    log.warning("ser2netweb bus %s: %s frame(s) lost on the way", self.channel,
+                                n or "some")
             if deadline is not None and time.monotonic() >= deadline:
                 return None, True
 

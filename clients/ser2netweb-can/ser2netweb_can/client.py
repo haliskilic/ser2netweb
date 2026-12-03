@@ -9,8 +9,11 @@ usable from any thread).
 
 One WebSocket per client (subprotocol ser2netweb.can.v1, `Authorization: Bearer`). After
 a broken connection the client connects again by itself and asks for the frames after
-the last one it got; what the server could no longer give is reported as a "gap" event,
-frames the server or this client had to drop as "lost" events. Nothing is lost silently.
+the last one it got; what the server could no longer give is reported as a "gap" event
+(so are the frames after `after_seq` it no longer keeps), frames the server or this
+client had to drop as "lost" events. Nothing is lost silently. When the bus started anew
+in between (its numbers start from 1 again), the client takes everything the new run
+still has and says so (a gap event with "reset").
 """
 from __future__ import annotations
 
@@ -209,7 +212,8 @@ class CanClient:
     filters: (can_id, mask) pairs the server applies (frame passes when can_id & mask ==
     filter & mask, any pair; none: everything); errors: error frames too; own: also the
     echoes of the frames this client sent; after_seq: start with the frames after this
-    sequence number that the server still keeps (None: from now on).
+    sequence number that the server still keeps (None: from now on; those it no longer
+    has are reported as a gap event).
     """
 
     def __init__(self, url: str, bus: str, token: Optional[str] = None, *,
@@ -254,7 +258,8 @@ class CanClient:
         self._conn_done: Optional[asyncio.Event] = None
         self._close_code: Optional[int] = None
         self._close_text = ""
-        self._controls: Dict[int, Tuple[str, asyncio.Future[dict[str, Any]]]] = {}
+        self._controls: Dict[int, Tuple[str, asyncio.Future[dict[str, Any]],
+                                        Optional[Callable[[dict[str, Any]], None]]]] = {}
         self._pongs: Dict[int, asyncio.Future[int]] = {}
         self._tx: Dict[int, Tuple[asyncio.Future[TxResult],
                                   Optional[Callable[[TxResult], None]], float]] = {}
@@ -264,6 +269,7 @@ class CanClient:
         self._sessions: Set[Any] = set()
         self._own_seqs: Deque[int] = collections.deque(maxlen=4096)
         self._own_seq_set: Set[int] = set()
+        self._epoch: Any = None   # the run of the bus last_seq counts in (its status' since)
         self._closing = False
         self._supervisor: Optional[asyncio.Task[None]] = None
         self._clock_lock: Optional[asyncio.Lock] = None
@@ -412,19 +418,17 @@ class CanClient:
                             loop.create_task(self._writer(ws, self._outq))]
         try:
             ring = self.snapshot.get("ring")
-            after, gap = self._resume_point(first, ring if isinstance(ring, dict) else {})
+            epoch = self.snapshot.get("since")
+            mark = self.last_seq
+            after, reset = self._resume_point(first, ring if isinstance(ring, dict) else {},
+                                              epoch)
             # (in the order a reader wants them: back, what is missing, then the frames
             # the server still had, which follow the subscription's reply)
             if not first:
                 self.stats["reconnects"] += 1
                 self._buffer.put([Event("reconnected", {"after_seq": after})])
-            if gap is not None:
-                self._report_gap(gap)
-            reply = await self._subscribe(after)
-            if gap is None and not first and isinstance(reply.get("missed"), int) \
-                    and reply["missed"] > 0:
-                self._report_gap({"after_seq": after, "first_seq": reply.get("first_seq"),
-                                  "missed": reply["missed"]})
+            await self._subscribe(after, lambda reply: self._subscribed(
+                reply, after, mark if reset else None, epoch))
             if not first:
                 await self._restore_jobs()
         except BaseException:
@@ -440,30 +444,52 @@ class CanClient:
         self.stats["missed"] += int(gap.get("missed") or 0)
         self._buffer.put([Event("gap", gap)])
 
-    def _resume_point(self, first: bool, ring: dict[str, Any]
-                      ) -> Tuple[Optional[int], Optional[dict[str, Any]]]:
-        """after_seq for the subscription, and the gap to report (None: none)."""
-        first_seq = _int(ring.get("first_seq"))
+    def _resume_point(self, first: bool, ring: dict[str, Any], epoch: Any
+                      ) -> Tuple[Optional[int], bool]:
+        """after_seq for the subscription, and whether the bus started anew since the
+        last connection (`epoch`, the hello's bus.since, changed; or its numbers went
+        back). A new run numbers its frames from 1 again: the numbers this client has
+        mean nothing there, so it takes everything the new run still has."""
         last_seq = _int(ring.get("last_seq"))
         if first:
-            if self._first_after is not None:
-                return self._first_after, None
+            if self._first_after is not None:   # (the frames up to it are not wanted)
+                self.last_seq = max(self.last_seq, self._first_after)
+                return self._first_after, False
             if last_seq is not None:      # everything after the hello
                 self.last_seq = max(self.last_seq, last_seq)
-                return last_seq, None
-            return None, None
+                return last_seq, False
+            return None, False
         mark = self.last_seq
-        if last_seq is not None and last_seq < mark:
-            # the server counts from 1 again (it or the bus started anew)
-            self.last_seq = last_seq
-            return last_seq, {"after_seq": mark, "first_seq": first_seq, "missed": 0,
-                              "reset": True}
-        if not mark:
-            return (last_seq, None) if last_seq is not None else (None, None)
-        if first_seq is not None and first_seq > mark + 1:
-            return mark, {"after_seq": mark, "first_seq": first_seq,
-                          "missed": first_seq - mark - 1}
-        return mark, None
+        if (epoch is not None and self._epoch is not None and epoch != self._epoch) or (
+                last_seq is not None and last_seq < mark):
+            return 0, True
+        if not mark and last_seq is None:   # (a server that says nothing of its ring)
+            return None, False
+        return mark, False
+
+    def _subscribed(self, reply: dict[str, Any], after: Optional[int],
+                    reset_from: Optional[int], epoch: Any) -> None:
+        """The subscription's reply came (the reader calls this before it reads the frames
+        that follow the reply). After a new start of the bus: its numbers and sessions
+        from now on. What the server no longer had: a gap event."""
+        if reset_from is not None:
+            self.last_seq = 0
+            self._sessions = {self.session} if self.session is not None else set()
+            self._own_seqs.clear()
+            self._own_seq_set.clear()
+        elif after is not None:   # (the frames up to it are not wanted, now or later)
+            self.last_seq = max(self.last_seq, after)
+        if epoch is not None:
+            self._epoch = epoch
+        missed = _int(reply.get("missed")) or 0
+        if reset_from is not None:
+            # (frames of the old run after reset_from are unknown: the connection broke
+            # before it ended)
+            self._report_gap({"after_seq": reset_from, "first_seq": reply.get("first_seq"),
+                              "missed": missed, "reset": True})
+        elif after is not None and missed > 0:
+            self._report_gap({"after_seq": after, "first_seq": reply.get("first_seq"),
+                              "missed": missed})
 
     async def _supervise(self) -> None:
         """Waits for the connection to end, then connects again (or ends the client)."""
@@ -511,7 +537,7 @@ class CanClient:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(ws.close(), 2)
         reason = self._close_text or "the connection ended"
-        for _op, answer in self._controls.values():
+        for _op, answer, _hook in self._controls.values():
             if not answer.done():
                 answer.set_exception(Disconnected(reason))
         self._controls = {}
@@ -657,11 +683,13 @@ class CanClient:
         req = d.get("req")
         entry = self._controls.pop(req, None) if isinstance(req, int) else None
         if entry is None:  # a server that does not echo "req": the oldest of that op
-            for key, (op, _f) in self._controls.items():
+            for key, (op, _f, _h) in self._controls.items():
                 if op == d.get("op"):
                     entry = self._controls.pop(key)
                     break
         if entry is not None and not entry[1].done():
+            if entry[2] is not None and d.get("ok", False):
+                entry[2](d)    # (before what follows the reply is read)
             entry[1].set_result(d)
 
     def _on_tx(self, r: dict[str, Any]) -> None:
@@ -782,14 +810,17 @@ class CanClient:
         return results
 
     # ------------------------------------------------------------------ requests
-    async def _control(self, op: str, timeout: Optional[float] = None, **data: Any
+    async def _control(self, op: str, timeout: Optional[float] = None,
+                       hook: Optional[Callable[[dict[str, Any]], None]] = None, **data: Any
                        ) -> dict[str, Any]:
+        """A CONTROL request and its reply; `hook` gets a reply with ok true as soon as it
+        is read, before the messages after it."""
         loop = self._need_loop()
         self._req += 1
         req = self._req
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._send_raw(stream.encode_control(op, req=req, **data))
-        self._controls[req] = (op, fut)
+        self._controls[req] = (op, fut, hook)
         try:
             reply = await self._answer(fut, timeout or self.request_timeout)
         except asyncio.TimeoutError:
@@ -820,22 +851,27 @@ class CanClient:
             raise Disconnected(self._close_text or "the connection ended")
         raise asyncio.TimeoutError
 
-    async def _subscribe(self, after_seq: Optional[int]) -> dict[str, Any]:
-        return await self._control("subscribe", filters=[list(f) for f in self.filters],
+    async def _subscribe(self, after_seq: Optional[int],
+                         hook: Optional[Callable[[dict[str, Any]], None]] = None
+                         ) -> dict[str, Any]:
+        return await self._control("subscribe", hook=hook,
+                                   filters=[list(f) for f in self.filters],
                                    errors=self.errors, own=self.own, after_seq=after_seq)
 
     async def subscribe(self, filters: Optional[Iterable[Filter]] = None,
                         errors: Optional[bool] = None, own: Optional[bool] = None,
                         after_seq: Optional[int] = None) -> dict[str, Any]:
         """Changes what the server sends (kept for later reconnects); after_seq: the frames
-        after it that the server still has come first."""
+        after it that the server still has come first (a gap event for those it no longer
+        has)."""
         if filters is not None:
             self.filters = tuple((int(i), int(m)) for i, m in filters)
         if errors is not None:
             self.errors = errors
         if own is not None:
             self.own = own
-        return await self._subscribe(after_seq)
+        return await self._subscribe(after_seq, lambda reply: self._subscribed(
+            reply, after_seq, None, None))
 
     async def periodic_add(self, frame: Outgoing, period: float, count: int = 0) -> PeriodicJob:
         """The server sends `frame` every `period` seconds, `count` times (0: until removed or

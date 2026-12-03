@@ -17,7 +17,7 @@ from support import skip, until
 from ser2netweb_can import (AuthError, CanClient, Event, Frame, NotFound, RequestRefused,
                             SyncCanClient, TlsError, outgoing)
 from ser2netweb_can.client import MATCH_NOTHING
-from ser2netweb_can.frames import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD
+from ser2netweb_can.frames import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD, F_TX
 from ser2netweb_can.tls import TlsOptions, fingerprint_of, format_fingerprint
 
 
@@ -331,6 +331,118 @@ class Streaming(unittest.TestCase):
                 self.assertEqual((c.stats["gaps"], c.stats["missed"]), (1, 15))
         finally:
             srv.stop()
+
+    def test_after_seq_older_than_the_server_keeps(self) -> None:
+        # one subscribe replays at most replay_max frames: what it leaves out of a full
+        # ring is a gap at once, as is what fell out of the ring before
+        srv = FakeServer(ring_max=200, replay_max=50)
+        srv.start()
+        try:
+            srv.inject_quietly(200)
+            with SyncCanClient(srv.url, "lab-can", OPERATOR, after_seq=0) as c:
+                gap = c.recv(5)
+                self.assertIsInstance(gap, Event)
+                self.assertEqual((gap.kind, gap.data["after_seq"], gap.data["missed"]),
+                                 ("gap", 0, 150))
+                got = frames_of(c, 50)
+                self.assertEqual((got[0].seq, got[-1].seq, len(got)), (151, 200, 50))
+                self.assertEqual((c.stats["gaps"], c.stats["missed"]), (1, 150))
+                # a subscribe asked for later goes the same way
+                c.subscribe(after_seq=100)
+                gap = events_of(c, "gap")
+                self.assertEqual((gap.data["after_seq"], gap.data["missed"]), (100, 50))
+            srv.inject_quietly(100)          # the ring: 101..300
+            with SyncCanClient(srv.url, "lab-can", OPERATOR, after_seq=10) as c:
+                gap = c.recv(5)
+                self.assertEqual((gap.kind, gap.data["missed"], gap.data["first_seq"]),
+                                 ("gap", 240, 101))
+        finally:
+            srv.stop()
+
+    def test_bus_started_anew_while_away(self) -> None:
+        # the client saw #1..#100 of the old run; the new run has 150 frames by the time
+        # it is back, the ring keeps 120 of them: it takes those, says what is gone, and
+        # the old run's session ids mean nothing any more
+        srv = FakeServer(ring_max=120)
+        srv.start()
+        try:
+            srv.inject_quietly(100)
+            with SyncCanClient(srv.url, "lab-can", OPERATOR, after_seq=0) as c:
+                self.assertEqual(c.client.session, 1)
+                self.assertEqual(frames_of(c, 100)[-1].seq, 100)
+                srv.kick(abort=True)
+                srv.restart(close=False, first_session=5)
+                srv.inject_quietly(150)
+                events_of(c, "reconnected")
+                gap = events_of(c, "gap")
+                self.assertEqual((gap.data["reset"], gap.data["after_seq"], gap.data["missed"]),
+                                 (True, 100, 30))
+                got = frames_of(c, 120)
+                self.assertEqual([f.seq for f in got], list(range(31, 151)))
+                self.assertEqual(c.client.session, 6)
+                self.assertEqual(c.client.last_seq, 150)
+                # session 1 of the new run is somebody else: its frames are not this one's
+                srv.inject(0x222, b"\x01", F_TX, origin=1)
+                other = frames_of(c, 1)
+                self.assertEqual([f.can_id for f in other], [0x222])
+                self.assertFalse(c.is_own(other[0]))
+                subs = [d for _s, op, d in srv.controls if op == "subscribe"]
+                self.assertEqual(subs[-1]["after_seq"], 0)
+        finally:
+            srv.stop()
+
+    def test_bus_restart_closes_and_the_client_takes_the_new_run(self) -> None:
+        # the server ends the stream (closed, 4001) as the bus restarts; the new run's
+        # numbers are below the client's: none of its frames is skipped
+        srv = FakeServer()
+        srv.start()
+        try:
+            srv.inject_quietly(100)
+            with SyncCanClient(srv.url, "lab-can", OPERATOR, after_seq=0) as c:
+                frames_of(c, 100)
+                srv.restart(close=True)
+                srv.inject_quietly(30)
+                gap = events_of(c, "gap")
+                self.assertEqual((gap.data["reset"], gap.data["missed"]), (True, 0))
+                got = frames_of(c, 30)
+                self.assertEqual([f.seq for f in got], list(range(1, 31)))
+                srv.inject(0x10, b"\x01")
+                self.assertEqual(frames_of(c, 1)[0].seq, 31)
+                self.assertEqual(c.stats["missed"], 0)
+        finally:
+            srv.stop()
+
+    def test_session_ids_past_16_bits(self) -> None:
+        # a long-running bus: its session ids pass 32767, every echo still names its own
+        self.srv._next_session = 32766
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as a, \
+                SyncCanClient(self.srv.url, "lab-can", ADMIN, own=True) as b:
+            self.assertEqual((a.client.session, b.client.session), (32767, 32768))
+            r = b.send([outgoing(0x123, b"\x01")])[0]
+            echo = frames_of(b, 1)[0]
+            self.assertEqual((echo.seq, echo.origin), (r.seq, 32768))
+            self.assertTrue(b.is_own(echo))
+            other = frames_of(a, 1)          # (not a's own: it must not drop it)
+            self.assertEqual([f.origin for f in other], [32768])
+            self.assertFalse(a.is_own(other[0]))
+
+    def test_periodic_update_keeps_the_job(self) -> None:
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR) as tx, \
+                SyncCanClient(self.srv.url, "lab-can", ADMIN, filters=[(0x555, 0x7FF)]) as rx:
+            job = tx.periodic_add(outgoing(0x555, b"\x55"), 0.05)
+            frames_of(rx, 2)
+            tx.periodic_update(job, outgoing(0x555, b"\x66"))
+            until(lambda: frames_of(rx, 1)[0].data == b"\x66", what="the new data")
+            self.assertEqual(job.server_id, "j1")
+            ops = [op for _s, op, _d in self.srv.controls]
+            self.assertEqual((ops.count("periodic_add"), ops.count("periodic_update"),
+                              ops.count("periodic_remove")), (1, 1, 0))
+            # after a reconnect it is added again with the new data
+            self.srv.kick(abort=True)
+            until(lambda: job.server_id not in (None, "j1") and tx.connected,
+                  what="the job added again")
+            added = [d for _s, op, d in self.srv.controls if op == "periodic_add"][-1]
+            self.assertEqual(added["frame"]["data"], "66")
 
     def test_lost_frames_are_reported(self) -> None:
         with SyncCanClient(self.srv.url, "lab-can", OPERATOR, queue_frames=10) as c:
