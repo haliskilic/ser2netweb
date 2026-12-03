@@ -20,6 +20,7 @@ import logging
 import os
 import sys
 import time
+from collections import deque
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -28,6 +29,7 @@ from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_LOCAL,
                                   TxRequest)
 from ser2netweb.can.hub import CanHub, CollectSink, HubError
+from ser2netweb.can.scheduler import JOB_IN_FLIGHT_MAX
 from ser2netweb.can.sim import SimBackend, SimBus, SimNode
 
 RATE = 125000
@@ -186,11 +188,14 @@ def test_stuck_and_flush():
     assert _wait(lambda: hub.link().detail["queued"] == 0, 3), "the adapter's queue too"
     assert any(a[1] == "can_flush" and "4 frame(s)" in a[2] for a in audit), audit
     hub.lock_release("holder", ["tx"])
-    # a periodic job's beat stuck in flight, the job removed: the flush counts it too
+    # a periodic job's beats stuck in flight (JOB_IN_FLIGHT_MAX of them, no more), the job
+    # removed: the flush counts them too
     job = hub.periodic_add(s, _req(0x321, b"\xAA"), 50_000_000)
     assert _wait(lambda: hub.snapshot()["tx"]["stuck"], 3)
+    time.sleep(0.3)
+    assert hub.snapshot()["tx"]["in_flight"] == JOB_IN_FLIGHT_MAX
     hub.periodic_remove(s, job)
-    assert hub.flush(admin) == {"ok": True, "flushed": 1, "error": ""}
+    assert hub.flush(admin) == {"ok": True, "flushed": JOB_IN_FLIGHT_MAX, "error": ""}
     hub.stop()
     SimBus.discard(name)
     print("stuck + flush: no acknowledgement -> stuck (a `state` event), flush() drops the "
@@ -571,6 +576,46 @@ class _NoEcho(SimBackend):
         return [r for r in super().recv(timeout) if not r.own]
 
 
+class _LateEcho(SimBackend):
+    """Confirms its own frames 15 ms late (CANlib on a busy Windows computer)."""
+    LATE_S = 0.015
+
+    def __init__(self, bus):
+        super().__init__(bus)
+        self._held = deque()
+
+    def recv(self, timeout):
+        now = time.monotonic()
+        out = []
+        for r in super().recv(min(timeout, 0.002)):
+            if r.own:
+                self._held.append((now + self.LATE_S, r))
+            else:
+                out.append(r)
+        while self._held and self._held[0][0] <= now:
+            out.append(self._held.popleft()[1])
+        return out
+
+
+def test_periodic_with_late_echoes():
+    """A confirmation later than the period does not cost the next beat (up to
+    JOB_IN_FLIGHT_MAX of a job's frames in flight)."""
+    name = "tx-late-echo"
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name, factory=lambda b: _LateEcho(b))
+    s, _sink = _session(hub)
+    job = hub.periodic_add(s, _req(0x201, b"\x01"), 10_000_000)
+    time.sleep(1.0)
+    row = next(j for j in hub.snapshot()["periodic"] if j["id"] == job)
+    hub.periodic_remove(s, job)
+    assert row["skipped"] <= 2 and row["sent"] >= 90, row
+    assert len([f for f in peer.frames() if f.can_id == 0x201]) >= 90
+    hub.stop()
+    SimBus.discard(name)
+    print(f"periodic with confirmations 15 ms late at a 10 ms period: {row['sent']} sent, "
+          f"{row['skipped']} skipped  OK")
+
+
 def test_backend_without_echoes():
     name = "tx-noecho"
     peer = SimNode(name, "peer", RATE)
@@ -608,6 +653,7 @@ def main():
     test_locks()
     test_settings_set()
     test_refusal_codes()
+    test_periodic_with_late_echoes()
     test_backend_without_echoes()
     print("\nPASS: CAN transmission (scheduler)")
 

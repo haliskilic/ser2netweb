@@ -45,6 +45,10 @@ if TYPE_CHECKING:
 
 WINDOW_MAX = 8
 PERIOD_MIN_NS = 100_000              # 0.1 ms, as the config's periodic list
+# frames of one periodic job inside the adapter at a time: a confirmation late by more than
+# a period (Windows, a busy computer) does not cost the next beat, a bus that takes nothing
+# does not fill the adapter with one job's beats
+JOB_IN_FLIGHT_MAX = 2
 PERIOD_MAX_NS = 3_600 * 1_000_000_000
 _EXPIRY_SCAN_NS = 10_000_000         # how often every queued frame's age is looked at
 _LOAD_RECHECK_NS = 20_000_000        # generated traffic held back: look again this soon
@@ -114,7 +118,7 @@ class _Queue:
 class _Job:
     __slots__ = ("id", "session", "req", "period_ns", "count", "t0_ns", "beat", "next_ns",
                  "created", "sent", "skipped", "failed", "pending", "owned", "last_echo_ns",
-                 "intervals", "iv_sum", "note", "source", "source_failed")
+                 "intervals", "iv_sum", "note", "source", "source_failed", "in_flight")
 
     def __init__(self, job_id: str, session: Session, req: TxRequest, period_ns: int,
                  count: int, owned: bool, now: int, note: str = "",
@@ -136,6 +140,7 @@ class _Job:
         self.skipped = 0
         self.failed = 0
         self.pending: Optional[Pending] = None
+        self.in_flight = 0        # its frames inside the adapter, not confirmed yet
         self.owned = owned        # the hub's own (tx.periodic of the bus config)
         self.last_echo_ns = 0
         self.intervals: deque[int] = deque(maxlen=64)
@@ -511,8 +516,11 @@ class TxScheduler:
         if q is not None:
             q.in_flight = max(0, q.in_flight - 1)
             q.last_done_ns = now
-        if p.job is not None and p.job.pending is p:
-            p.job.pending = None
+        if p.job is not None:
+            if p.sent_ns:
+                p.job.in_flight = max(0, p.job.in_flight - 1)
+            if p.job.pending is p:
+                p.job.pending = None
 
     def _fail_in_flight_locked(self, error: str) -> list[TxOutcome]:
         out = []
@@ -619,8 +627,10 @@ class TxScheduler:
                 job.pending = None
                 job.skipped += 1
                 job.created -= 1
-            if job.pending is not None or self._host.tx_refusal(job.session, req.can_id,
-                                                                req.flags, True):
+            # (a beat before inside the adapter, not confirmed yet: this one goes too, up
+            # to JOB_IN_FLIGHT_MAX of them)
+            if (job.pending is not None and job.in_flight >= JOB_IN_FLIGHT_MAX) or \
+                    self._host.tx_refusal(job.session, req.can_id, req.flags, True):
                 job.skipped += beats
                 continue
             q = self._queue(job.session, now)
@@ -696,6 +706,8 @@ class TxScheduler:
                 continue
             self._take(q, p)
             p.sent_ns = now
+            if p.job is not None:
+                p.job.in_flight += 1
             if not self._confirms:
                 nominal, data = frame_bits(p.can_id, p.flags, p.length)
                 s = self._host.bus.bus
