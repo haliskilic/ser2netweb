@@ -220,6 +220,11 @@ def test_errors_passive_and_fd():
     assert "for 40 s only error frames came" in be["explanation"], be
     f = run(snap(totals={"rx": 1000, "errors": 50}))
     assert "something is marginal" in f[0]["explanation"], "errors spread out: marginal"
+    # CANlib tells its error frames in bursts: seconds without a new one inside the stretch
+    burst = [(940.0 + i, snap(totals={"rx": 900 + (min(i, 45)),
+                                      "errors": 100 * ((i - 45) // 3) if i > 45 else 0}))
+             for i in range(61)]
+    assert diag._errors_only_s([diag.Sample.of(h, t) for t, h in burst]) == 13.0
     # a bus-off loop 90 to 60 s ago, a clean last minute: the fault leaves a trace
     earlier = [diag.Sample.of(snap(totals={"rx": 100 + (0 if i >= 10 else i), "errors": 300 * i,
                                            "error_classes": {"bus-off": 9 * i}}), 850.0 + i)

@@ -540,14 +540,16 @@ def _tx_stuck(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
 
 def _errors_only_s(history: list[Sample]) -> float:
     """The longest stretch of the history in which error frames came and not one valid
-    frame (seconds)."""
-    best = run = 0.0
+    frame (seconds): from the first error frame after a valid frame to the last one before
+    the next valid frame (some adapters report their error frames in bursts)."""
+    best = 0.0
+    start: Optional[float] = None
     for a, b in zip(history, history[1:], strict=False):
-        if b.rx == a.rx and b.errors > a.errors:
-            run += b.t - a.t
-            best = max(best, run)
-        else:
-            run = 0.0
+        if b.rx != a.rx:
+            start = None
+        elif b.errors > a.errors:
+            start = a.t if start is None else start
+            best = max(best, b.t - start)
     return best
 
 
