@@ -56,10 +56,13 @@ def unpack(raw: bytes, ts_ns: int) -> Optional[LocalFrame]:
         return LocalFrame(can_id, F_FD | (F_BRS if flags & CANFD_BRS else 0), min(length, 64),
                           data[:min(length, 64)], ts_ns)
     if len(raw) == CAN_MTU:
-        can_id, length, _pad, _r0, _dlc, data = _CLASSIC.unpack(raw)
+        can_id, length, _pad, _r0, dlc, data = _CLASSIC.unpack(raw)
         length = min(length, 8)
-        return LocalFrame(can_id, 0, length, b"" if can_id & CAN_RTR_FLAG else data[:length],
-                          ts_ns)
+        # (a data frame of 8 bytes with a DLC of 9..15, as cansend's 123#..._C writes it)
+        flags = (dlc << F_RAW_DLC_SHIFT if length == 8 and 8 < dlc <= 15
+                 and not can_id & CAN_RTR_FLAG else 0)
+        return LocalFrame(can_id, flags, length,
+                          b"" if can_id & CAN_RTR_FLAG else data[:length], ts_ns)
     return None
 
 

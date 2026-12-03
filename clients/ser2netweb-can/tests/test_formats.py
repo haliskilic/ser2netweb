@@ -17,7 +17,7 @@ from support import PACKAGE_ROOT, skip
 from ser2netweb_can import candump, pcapng, stream
 from ser2netweb_can.config import config_file, load_settings, read_file
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD,
-                                   F_TX, Frame, Outgoing, outgoing, parse_id)
+                                   F_RAW_DLC_SHIFT, F_TX, Frame, Outgoing, outgoing, parse_id)
 from ser2netweb_can.rest import parse_url, stream_url
 from ser2netweb_can.tls import check_peer, fingerprint_of, format_fingerprint, parse_fingerprint
 
@@ -59,14 +59,23 @@ class Frames(unittest.TestCase):
         self.assertEqual((fd.flags, fd.length), (F_FD | F_BRS, 12))
         fd = candump.parse_frame("123##0" + "AA" * 9)          # padded to 12, as Linux does
         self.assertEqual((fd.flags, fd.length, fd.data[9:]), (F_FD, 12, b"\0\0\0"))
+        # can-utils' raw DLC: 8 data bytes, "_" and the DLC 9..F (sent with the flag bits)
+        raw = candump.parse_frame("123#1122334455667788_C")
+        self.assertEqual((raw.flags, raw.length, raw.data), (0xC << F_RAW_DLC_SHIFT, 8,
+                                                             bytes.fromhex("1122334455667788")))
+        self.assertEqual(raw.to_json()["dlc"], 12)
+        self.assertNotIn("dlc", candump.parse_frame("123#11").to_json())
+        self.assertEqual(candump.parse_frame("18DAF110#00.11.22.33.44.55.66.77_f").flags, 0xF0)
         for bad in ("123", "#11", "800#00", "123#1", "123#ZZ", "123#R9", "123#" + "00" * 9,
-                    "20000000#00", "123##", "123##1" + "00" * 65, "123#1122334455667788_E"):
+                    "20000000#00", "123##", "123##1" + "00" * 65, "123#11223344556677_E",
+                    "123#1122334455667788_8", "123#1122334455667788_", "123#1122334455667788_EE",
+                    "123##01122334455667788_E"):
             with self.assertRaises(ValueError, msg=bad):
                 candump.parse_frame(bad)
 
     def test_formatting(self) -> None:
         for text in ("123#DEADBEEF", "12345678#00", "123#R", "123#R4", "123##1AABB",
-                     "123#", "7FF##0"):
+                     "123#", "7FF##0", "123#1122334455667788_C"):
             self.assertEqual(candump.format_frame(candump.parse_frame(text)),
                              text.replace("##1AABB", "##1AABB"), text)
         err = Frame(1, 0, 0, CAN_ERR_FLAG | 0x004, 0, 8, bytes([0, 4, 0, 0, 0, 0, 0, 0]), 0)
@@ -120,7 +129,12 @@ class Frames(unittest.TestCase):
         self.assertEqual(outgoing(0x123, brs=True).flags, F_FD | F_BRS)
         r = outgoing(0x123, remote=True, length=8)
         self.assertEqual((r.can_id, r.length, r.data), (0x123 | CAN_RTR_FLAG, 8, b""))
+        raw = outgoing(0x123, bytes(8), dlc=15)
+        self.assertEqual((raw.flags, raw.length), (0xF << F_RAW_DLC_SHIFT, 8))
+        self.assertEqual(outgoing(0x123, bytes(8), dlc=8).flags, 0)
         for bad in (lambda: outgoing(0x123, bytes(9)), lambda: outgoing(0x123, bytes(65), fd=True),
+                    lambda: Outgoing(0x123, bytes(8), 0x5 << F_RAW_DLC_SHIFT).checked(),
+                    lambda: Outgoing(0x123, bytes(8), 0x100).checked(),
                     lambda: Outgoing(0x123, b"", F_BRS).checked(),
                     lambda: Outgoing(CAN_ERR_FLAG | 4, bytes(8)).checked(),
                     lambda: Outgoing(0x800, b"").checked(),
@@ -133,10 +147,15 @@ class Frames(unittest.TestCase):
         for f in (Frame(9, 1_700_000_000_000_000_001, 5, 0x18DAF110 | CAN_EFF_FLAG, F_FD | F_BRS,
                         12, bytes(range(12)), 3),
                   Frame(10, 2, 0, 0x7DF | CAN_RTR_FLAG, 0, 4, b"", 0),
-                  Frame(11, 3, 0, CAN_ERR_FLAG | 0x20, 0, 8, bytes(8), 0)):
+                  Frame(11, 3, 0, CAN_ERR_FLAG | 0x20, 0, 8, bytes(8), 0),
+                  Frame(12, 4, 0, 0x123, 0xD << F_RAW_DLC_SHIFT, 8, bytes(8), 0)):
             j = f.to_json()
             self.assertIsInstance(j["ts"], str)
             self.assertEqual(Frame.from_json(j), f)
+        self.assertEqual([Frame.from_json(x).to_json()["dlc"] for x in (
+            {"id": "123", "len": 8, "dlc": 13, "data": "00" * 8},
+            {"id": "123", "len": 12, "fd": True, "dlc": 9, "data": "00" * 12},
+            {"id": "123", "len": 3, "data": "000000"})], [13, 9, 3])
         self.assertEqual(parse_id("0x7df"), 0x7DF)
 
     def test_remote_request_through_the_stream(self) -> None:

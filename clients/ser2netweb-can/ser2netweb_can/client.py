@@ -47,7 +47,15 @@ LOCK_KINDS = ("tx", "config")
 SETTINGS_KEYS = frozenset((
     "bitrate", "sample_point", "sjw", "fd", "data_bitrate", "data_sample_point", "data_sjw",
     "listen_only", "one_shot", "restart_ms", "berr_reporting", "tq", "prop_seg", "phase_seg1",
-    "phase_seg2", "data_tq", "data_prop_seg", "data_phase_seg1", "data_phase_seg2"))
+    "phase_seg2", "data_tq", "data_prop_seg", "data_phase_seg1", "data_phase_seg2",
+    # the modes for driver tests, and transmitter delay compensation (tdc_mode: "" the
+    # driver's choice, "auto", "manual", "off"; tdcv, tdco, tdcf)
+    "fd_non_iso", "cc_len8_dlc", "loopback", "presume_ack", "triple_sampling", "tdc_mode",
+    "tdcv", "tdco", "tdcf"))
+# what only CAN FD has, as when not asked for: CAN FD switched off takes them back to these
+FD_ONLY: Dict[str, Any] = {"fd_non_iso": False, "tdc_mode": "", "tdcv": 0, "tdco": 0,
+                           "tdcf": 0}
+TDC_MODES = ("", "auto", "manual", "off")
 # close codes after which connecting again does not help: access refused
 PERMANENT_CLOSE_CODES = frozenset((4002,))
 STALE_TX_S = 60.0           # a frame without an answer this long is reported as "timeout"
@@ -192,6 +200,26 @@ def _ws_kwargs_supported(name: str) -> bool:
 
     from websockets.asyncio.client import connect as ws_connect
     return name in inspect.signature(ws_connect.__init__).parameters
+
+
+def merged_settings(base: Dict[str, Any], changes: Dict[str, Any]) -> Dict[str, Any]:
+    """The bus settings to send for `changes` on top of `base` (what the bus has), as the
+    server's PUT .../settings merges them: CAN FD switched off takes what only CAN FD has
+    (FD_ONLY) back to not asked for, and a TDC mode takes the values it can't have back
+    to 0 (tdcv, tdco and tdcf without TDC, tdcv in auto mode, where the controller measures
+    it), unless `changes` names them."""
+    merged = {**{k: v for k, v in base.items() if k in SETTINGS_KEYS}, **changes}
+    if changes.get("fd") is False:
+        for key, value in FD_ONLY.items():
+            if key not in changes:
+                merged[key] = value
+    mode = changes.get("tdc_mode")
+    unused = (("tdcv", "tdco", "tdcf") if mode in ("", "off") else ("tdcv",) if mode == "auto"
+              else ())
+    for key in unused:
+        if key not in changes:
+            merged[key] = 0
+    return merged
 
 
 def _settings_of(snapshot: dict[str, Any], which: str = "actual") -> dict[str, Any]:
@@ -945,12 +973,17 @@ class CanClient:
 
     async def settings(self, **changes: Any) -> dict[str, Any]:
         """Changes the bus's bit timing or modes (bitrate=, fd=, data_bitrate=,
-        listen_only=, ...); the rest stays as the server has it."""
+        listen_only=, the modes for driver tests fd_non_iso=, cc_len8_dlc=, loopback=,
+        presume_ack=, triple_sampling=, and tdc_mode= with tdcv=, tdco=, tdcf=); the rest
+        stays as the server has it (merged_settings: CAN FD off also takes non-ISO and TDC
+        back to not asked for)."""
         unknown = sorted(set(changes) - SETTINGS_KEYS)
         if unknown:
             raise ValueError(f"not bus settings: {', '.join(unknown)}")
+        if changes.get("tdc_mode", "") not in TDC_MODES:
+            raise ValueError(f"tdc_mode is one of {', '.join(repr(m) for m in TDC_MODES)}")
         base = _settings_of(self.snapshot, "wanted") or _settings_of(self.snapshot)
-        merged = {**{k: v for k, v in base.items() if k in SETTINGS_KEYS}, **changes}
+        merged = merged_settings(base, changes)
         reply = await self._control("settings", settings=merged)
         if isinstance(reply.get("settings"), dict):
             self.snapshot["settings"] = reply["settings"]
@@ -1210,4 +1243,5 @@ class SyncCanClient:
 
 
 __all__ = ["CanClient", "SyncCanClient", "ClockEstimate", "PeriodicJob", "connect",
-           "MATCH_NOTHING", "LOCK_KINDS", "SETTINGS_KEYS", "ApiError"]
+           "MATCH_NOTHING", "LOCK_KINDS", "SETTINGS_KEYS", "TDC_MODES", "merged_settings",
+           "ApiError"]

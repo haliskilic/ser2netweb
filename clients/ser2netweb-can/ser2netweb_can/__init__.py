@@ -9,8 +9,8 @@ from ._version import __version__
 from .client import CanClient, ClockEstimate, PeriodicJob, SyncCanClient, connect
 from .errors import (ApiError, AuthError, CanClientError, ConnectError, Disconnected, Forbidden,
                      NotFound, ProtocolMismatch, RequestRefused, TlsError)
-from .frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Event,
-                     Frame, Outgoing, TxResult, outgoing)
+from .frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_DLC,
+                     F_RAW_DLC_SHIFT, F_TX, Event, Frame, Outgoing, TxResult, outgoing)
 from .tls import TlsOptions
 
 __all__ = [
@@ -19,4 +19,5 @@ __all__ = [
     "NotFound", "RequestRefused", "ProtocolMismatch", "Disconnected",
     "Frame", "Outgoing", "TxResult", "Event", "outgoing", "TlsOptions",
     "CAN_EFF_FLAG", "CAN_RTR_FLAG", "CAN_ERR_FLAG", "F_FD", "F_BRS", "F_ESI", "F_TX",
+    "F_RAW_DLC", "F_RAW_DLC_SHIFT",
 ]

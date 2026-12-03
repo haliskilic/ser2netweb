@@ -5,7 +5,8 @@ format (candump -L, which canplayer and python-can's log reader read).
     12345678#00         29-bit identifier (8 hex digits)
     123#R  123#R4       remote request (with its DLC)
     123##1AABBCC        CAN FD; the digit after ## is the flags nibble: 1 bit rate switch, 2 ESI
-    123#1122334455667788_E   a classic 8-byte frame with the raw DLC E (shown; not sent)
+    123#1122334455667788_E   a classic 8-byte frame with the raw DLC E (9..F; sent only on a
+                             bus that runs cc-len8-dlc)
 """
 from __future__ import annotations
 
@@ -60,14 +61,11 @@ def parse_frame(text: str) -> Outgoing:
     if len(hexdigits) % 2 or not set(hexdigits) <= _HEX:
         raise ValueError(f"{text!r}: the data are pairs of hex digits")
     data = bytes.fromhex(hexdigits)
-    if raw_dlc:
-        if len(data) != 8:
-            raise ValueError(f"{text!r}: a raw DLC goes with 8 data bytes")
-        raise ValueError(f"{text!r}: frames with a raw DLC above 8 cannot be sent through "
-                         "ser2netweb")
+    if raw_dlc and len(data) != 8:
+        raise ValueError(f"{text!r}: a raw DLC goes with 8 data bytes")
     if flags and len(data) > 64 or not flags and len(data) > 8:
         raise ValueError(f"{text!r}: too many data bytes (classic 8, CAN FD 64)")
-    return Outgoing(can_id, data, flags).checked()
+    return Outgoing(can_id, data, flags | raw_dlc << F_RAW_DLC_SHIFT).checked()
 
 
 def format_frame(frame: Union[Frame, Outgoing]) -> str:

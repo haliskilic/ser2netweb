@@ -32,8 +32,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 from ser2netweb_can import stream
-from ser2netweb_can.frames import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD, F_TX, Frame,
-                                   matches, parse_id)
+from ser2netweb_can.frames import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_FD, F_RAW_DLC,
+                                   F_RAW_DLC_SHIFT, F_TX, Frame, matches, parse_id)
 
 OPERATOR, VIEWER, ADMIN = "tok-operator", "tok-viewer", "tok-admin"
 TOKENS = {OPERATOR: ("alice", "operator"), VIEWER: ("victor", "viewer"),
@@ -90,11 +90,16 @@ class FakeServer:
                                          "fd": fd, "data_bitrate": 2000000,
                                          "data_sample_point": 0.0, "data_sjw": 0,
                                          "listen_only": False, "one_shot": False,
-                                         "restart_ms": 100, "berr_reporting": True}
+                                         "restart_ms": 100, "berr_reporting": True,
+                                         "fd_non_iso": False, "cc_len8_dlc": False,
+                                         "loopback": False, "presume_ack": False,
+                                         "triple_sampling": False, "tdc_mode": "",
+                                         "tdcv": 0, "tdco": 0, "tdcf": 0}
         self.tx_enabled = True
         self.tx_result = ""            # a refusal code every SEND gets ("" = send)
         self.tx_silent = False         # no tx events at all (the client must time out)
         self.operators_may_configure = True
+        self.unsupported: dict[str, str] = {}   # a bus setting -> the adapter's refusal of it
         self.link_state = "error-active"
         self.locks: list[dict[str, Any]] = []
         # what happened, for the tests
@@ -326,8 +331,14 @@ class FakeServer:
             if not self._may_configure(role):
                 return self._reply(writer, 403, {"error": "forbidden",
                                                  "detail": "changing the bus needs admin"})
-            self._apply_settings(body)
-            return self._reply(writer, 200, self.snapshot()["settings"])
+            # (as the server answers: {"settings": {ok, warning, wanted, actual, differs}};
+            # a mode of `unsupported` switched on is refused and the bus keeps its settings)
+            refused = [why for key, why in self.unsupported.items() if (body or {}).get(key)]
+            if not refused:
+                self._apply_settings(body)
+            return self._reply(writer, 200, {"settings": {
+                **self.snapshot()["settings"], "ok": not refused,
+                "warning": refused[0] if refused else ""}})
         if action == "lock" and method == "POST":
             if RANK[role] < 1:
                 return self._reply(writer, 403, {"error": "forbidden", "detail": "operator"})
@@ -445,6 +456,8 @@ class FakeServer:
             return "locked"
         if r.flags & F_FD and not self.settings["fd"]:
             return "fd-on-classic-bus"
+        if r.flags & F_RAW_DLC and not self.settings["cc_len8_dlc"]:
+            return "raw-dlc-off"
         return ""
 
     def _on_send(self, s: Session, requests: list[stream.WireRequest]) -> None:
@@ -457,7 +470,8 @@ class FakeServer:
             if refusal:
                 results.append({"ref": r.ref, "result": refusal})
                 continue
-            f = self._frame(r.can_id, r.data, (r.flags & 0x03) | F_TX, s.id, r.length)
+            f = self._frame(r.can_id, r.data, (r.flags & (0x03 | F_RAW_DLC)) | F_TX, s.id,
+                            r.length)
             echoes.append(f)
             results.append({"ref": r.ref, "result": "sent", "seq": f.seq, "ts": str(f.ts),
                             "hw": "0"})
@@ -488,7 +502,8 @@ class FakeServer:
             self._loop.call_at(done, self._went_out, s, r)
 
     def _went_out(self, s: Session, r: stream.WireRequest) -> None:
-        f = self._frame(r.can_id, r.data, (r.flags & 0x03) | F_TX, s.id, r.length)
+        f = self._frame(r.can_id, r.data, (r.flags & (0x03 | F_RAW_DLC)) | F_TX, s.id,
+                        r.length)
         self._broadcast([f])
         self._send(s, stream.encode_event("tx", ref=r.ref, result="sent", seq=f.seq,
                                           ts=str(f.ts), hw="0"))
@@ -584,6 +599,8 @@ class _Job:
         can_id = parse_id(frame["id"]) | (CAN_RTR_FLAG if frame.get("rtr") else 0)
         data = bytes.fromhex(frame.get("data", ""))
         flags = (F_FD if frame.get("fd") else 0) | (0x02 if frame.get("brs") else 0)
+        if int(frame.get("dlc") or 0) > 8:
+            flags |= int(frame["dlc"]) << F_RAW_DLC_SHIFT
         f = srv._frame(can_id, data, flags | F_TX, self.s.id, int(frame.get("len", len(data))))
         srv._broadcast([f])
         self.beats += 1

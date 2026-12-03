@@ -32,7 +32,11 @@ How python-can's model maps onto a shared remote bus:
     the token's user may change it (otherwise the bus does not open, with the reason);
     apply_settings=False never changes the bus, a difference is only logged;
   * timestamps are epoch seconds on this computer's clock: the server's stamps (taken at
-    the adapter) moved by the measured offset between the two clocks.
+    the adapter) moved by the measured offset between the two clocks;
+  * a classic Message of 8 data bytes with a dlc of 9..15 is a frame that carries that DLC
+    (cc-len8-dlc), both ways: received as such, and sent as such where the bus runs
+    cc-len8-dlc (else refused, raw-dlc-off); `protocol` is CAN_FD_NON_ISO on a bus that
+    runs non-ISO CAN FD.
 """
 from __future__ import annotations
 
@@ -49,8 +53,8 @@ from can.exceptions import CanInitializationError, CanOperationError
 from .client import PeriodicJob, SyncCanClient, _settings_of
 from .config import load_settings
 from .errors import CanClientError, RequestRefused
-from .frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame, Outgoing,
-                     TxResult, fd_length, matches)
+from .frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT,
+                     Frame, Outgoing, TxResult, fd_length, matches)
 from .rest import RestClient, bus_status
 
 log = logging.getLogger("ser2netweb_can")
@@ -124,7 +128,8 @@ class Ser2netwebBus(BusABC):
             self._client.close()
             raise
         actual = _settings_of(self._client.snapshot)
-        self._can_protocol = CanProtocol.CAN_FD if actual.get("fd") else CanProtocol.CAN_20
+        self._can_protocol = (CanProtocol.CAN_FD_NON_ISO if actual.get("fd_non_iso")
+                              else CanProtocol.CAN_FD) if actual.get("fd") else CanProtocol.CAN_20
         self.channel_info = f"ser2netweb {self.url} bus {self._client.bus_name}"
         kwargs.pop("interface", None)
         super().__init__(channel=bus_name, can_filters=can_filters, **kwargs)
@@ -247,8 +252,11 @@ class Ser2netwebBus(BusABC):
             return Message(timestamp=stamp, arbitration_id=f.id, is_extended_id=False,
                            is_error_frame=True, dlc=f.length, data=f.data, channel=self.channel,
                            is_rx=True)
+        # (a classic frame of 8 bytes that carried a DLC of 9..15: msg.dlc is that DLC)
         return Message(timestamp=stamp, arbitration_id=f.id, is_extended_id=f.extended,
-                       is_remote_frame=f.remote, dlc=f.length,
+                       is_remote_frame=f.remote,
+                       dlc=f.raw_dlc if not f.fd and f.length == 8 and f.raw_dlc > 8
+                       else f.length,
                        data=None if f.remote else f.data, is_fd=f.fd, bitrate_switch=f.brs,
                        error_state_indicator=f.esi, channel=self.channel,
                        is_rx=not self._client.is_own(f))
@@ -281,6 +289,9 @@ class Ser2netwebBus(BusABC):
         if msg.is_fd:
             return Outgoing(can_id, data, F_FD | (F_BRS if msg.bitrate_switch else 0),
                             fd_length(len(data)), gap_us=gap)
+        dlc = int(msg.dlc or 0)
+        if len(data) == 8 and 8 < dlc <= 15:    # (cc-len8-dlc: the bus must run it)
+            return Outgoing(can_id, data, dlc << F_RAW_DLC_SHIFT, 8, gap_us=gap)
         return Outgoing(can_id, data, 0, len(data), gap_us=gap)
 
     def _check_sendable(self) -> None:

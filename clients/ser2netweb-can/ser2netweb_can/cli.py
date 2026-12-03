@@ -3,9 +3,10 @@
     ser2netweb-can buses
     ser2netweb-can status BUS
     ser2netweb-can dump BUS [--filter 123:7FF] [--format candump|json]
-    ser2netweb-can send BUS 123#DEADBEEF [18DAF110#0102 123##1AABB 123#R4 ...]
+    ser2netweb-can send BUS 123#DEADBEEF [18DAF110#0102 123##1AABB 123#R4 123#1122334455667788_C]
     ser2netweb-can pcap BUS | wireshark -k -i -
     ser2netweb-can set BUS --bitrate 500000 [--fd --data-bitrate 2000000] [--listen-only|--normal]
+                           [--cc-len8-dlc] [--fd-non-iso] [--tdc-mode auto --tdco 15] ...
     ser2netweb-can lock BUS --minutes 30 [--note "flashing the ECU"]
     ser2netweb-can unlock BUS
     ser2netweb-can attach BUS --vcan vcan0              (Linux)
@@ -27,7 +28,7 @@ from typing import Any, Dict, List, Optional, Sequence, TextIO, Tuple
 
 from . import candump
 from ._version import __version__
-from .client import MATCH_NOTHING, SETTINGS_KEYS, CanClient, SyncCanClient, _settings_of
+from .client import MATCH_NOTHING, CanClient, SyncCanClient, _settings_of, merged_settings
 from .config import config_file, load_settings
 from .errors import (ApiError, AuthError, CanClientError, ConnectError, Forbidden, NotFound,
                      ProtocolMismatch, RequestRefused, TlsError)
@@ -104,7 +105,9 @@ def build_parser() -> argparse.ArgumentParser:
     c = command("send", "Send frames (cansend's syntax) and show what became of each.")
     c.add_argument("frames", nargs="+", metavar="FRAME",
                    help="123#DEADBEEF, 12345678#00 (29-bit), 123#R / 123#R4 (remote request), "
-                   "123##1AABBCC (CAN FD; the digit after ## is 1 for bit rate switch)")
+                   "123##1AABBCC (CAN FD; the digit after ## is 1 for bit rate switch), "
+                   "123#1122334455667788_C (8 bytes with the DLC C, 9..F: a bus with "
+                   "cc-len8-dlc)")
     c.add_argument("--repeat", type=int, default=1, metavar="N", help="send the frames N times")
     c.add_argument("--gap", type=float, default=0.0, metavar="MS",
                    help="at least this many ms between two frames on the bus")
@@ -139,6 +142,31 @@ def build_parser() -> argparse.ArgumentParser:
     shot.add_argument("--no-one-shot", dest="one_shot", action="store_false")
     c.add_argument("--restart-ms", type=int, metavar="MS",
                    help="leave bus-off by itself after MS (0: by hand)")
+    tests = c.add_argument_group("modes for driver tests (refused with the reason where the "
+                                 "adapter lacks one)")
+    for on, off, dest, text in (
+            ("--fd-non-iso", "--iso", "fd_non_iso",
+             "CAN FD frames in the format before ISO 11898-1:2015 (needs CAN FD); --iso: ISO"),
+            ("--cc-len8-dlc", "--no-cc-len8-dlc", "cc_len8_dlc",
+             "a classic frame of 8 bytes may carry a DLC of 9 to 15, received and sent as such"),
+            ("--loopback", "--no-loopback", "loopback",
+             "what the adapter sends comes back to it, and nothing goes onto the bus"),
+            ("--presume-ack", "--no-presume-ack", "presume_ack",
+             "a frame nobody acknowledges counts as sent"),
+            ("--triple-sampling", "--no-triple-sampling", "triple_sampling",
+             "three samples per bit (classic CAN, low bit rates)")):
+        pair = tests.add_mutually_exclusive_group()
+        pair.add_argument(on, dest=dest, action="store_true", default=None, help=text)
+        pair.add_argument(off, dest=dest, action="store_false")
+    tests.add_argument("--tdc-mode", choices=("auto", "manual", "off", "default"),
+                       help="transmitter delay compensation of the CAN FD data phase: auto "
+                       "(the controller measures the delay; give --tdco), manual (give --tdcv "
+                       "and --tdco), off, default (the driver's choice)")
+    for name, text in (("tdcv", "the transmitter delay (manual TDC)"),
+                       ("tdco", "the offset of the secondary sample point"),
+                       ("tdcf", "the filter window")):
+        tests.add_argument(f"--{name}", type=int, metavar="N",
+                           help=f"{text}, in CAN clock periods (0 to 127)")
 
     c = command("lock", "Take the transmit and settings lock of a bus for your user.")
     c.add_argument("--minutes", type=float, required=True, metavar="N")
@@ -246,9 +274,19 @@ def _settings_text(s: Dict[str, Any]) -> str:
     text = f"{s.get('bitrate', '?')} bit/s"
     if s.get("fd"):
         text += f", CAN FD {s.get('data_bitrate', '?')} bit/s"
+    if s.get("fd") and s.get("fd_non_iso"):
+        text += " non-ISO"
     text += ", listen only" if s.get("listen_only") else ", takes part in the bus"
-    if s.get("one_shot"):
-        text += ", one-shot"
+    for key, name in (("one_shot", "one-shot"), ("cc_len8_dlc", "cc-len8-dlc"),
+                      ("loopback", "loopback"), ("presume_ack", "presume-ack"),
+                      ("triple_sampling", "triple sampling")):
+        if s.get(key):
+            text += f", {name}"
+    mode = s.get("tdc_mode")
+    if s.get("fd") and mode in ("auto", "manual", "off"):
+        values = [f"{k} {s[k]}" for k in ("tdcv", "tdco", "tdcf")
+                  if mode != "off" and isinstance(s.get(k), int) and s[k]]
+        text += f", TDC {mode}" + (f" ({', '.join(values)})" if values else "")
     return text
 
 
@@ -516,18 +554,31 @@ def cmd_set(ctx: Context) -> int:
         ("bitrate", a.bitrate), ("sample_point", a.sample_point), ("fd", a.fd),
         ("data_bitrate", a.data_bitrate), ("data_sample_point", a.data_sample_point),
         ("listen_only", a.listen_only), ("one_shot", a.one_shot),
-        ("restart_ms", a.restart_ms)) if v is not None}
+        ("restart_ms", a.restart_ms), ("fd_non_iso", a.fd_non_iso),
+        ("cc_len8_dlc", a.cc_len8_dlc), ("loopback", a.loopback),
+        ("presume_ack", a.presume_ack), ("triple_sampling", a.triple_sampling),
+        ("tdc_mode", "" if a.tdc_mode == "default" else a.tdc_mode), ("tdcv", a.tdcv),
+        ("tdco", a.tdco), ("tdcf", a.tdcf)) if v is not None}
     if not changes:
         raise UsageError("nothing to change: give --bitrate, --fd, --listen-only, ...")
+    for name in ("tdcv", "tdco", "tdcf"):
+        value: Optional[int] = getattr(a, name)
+        if value is not None and not 0 <= value <= 127:
+            raise UsageError(f"--{name} is 0 to 127")
     rest = ctx.rest()
     bus = rest.bus(ctx.bus)
     bus_id = str(bus["id"])
     st = rest.status(bus_id)
-    wanted = {k: v for k, v in (_settings_of(st, "wanted") or _settings_of(st)).items()
-              if k in SETTINGS_KEYS}
-    rest.put_settings(bus_id, {**wanted, **changes})
+    answer = rest.put_settings(bus_id, merged_settings(
+        _settings_of(st, "wanted") or _settings_of(st), changes))
     after = rest.status(bus_id)
     ctx.out.write(f"{bus.get('name') or bus_id}: {_settings_text(_settings_of(after))}\n")
+    # (the server's answer: {"settings": {"ok": false, "warning": why}} when the adapter
+    # refused them, a mode it lacks for one: the bus then keeps what it had)
+    result = answer.get("settings") if isinstance(answer, dict) else None
+    if isinstance(result, dict) and result.get("ok") is False:
+        ctx.out.write(f"  not applied: {result.get('warning') or 'refused'}\n")
+        return EXIT_FAILED
     s = after.get("settings")
     if isinstance(s, dict) and s.get("differs"):
         ctx.out.write(f"  the adapter does not run what was asked: wanted "

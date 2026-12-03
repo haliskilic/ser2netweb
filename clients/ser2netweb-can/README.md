@@ -151,7 +151,8 @@ log reader and `cantools decode` read:
 ```
 
 `R` marks a frame received from the bus, `T` one the server's adapter sent (for a client
-of the server). Time stamps are the server's, taken when the frame came in from the
+of the server). A classic frame of 8 bytes that carried a DLC of 9 to 15 shows it as
+can-utils does, `123#1122334455667788_C` (`"dlc"` in `--format json`). Time stamps are the server's, taken when the frame came in from the
 adapter (the kernel's or CANlib's receive time; the adapter's own clock is in `hw` of
 `--format json`); `--clock local` moves them onto this computer's clock (by the measured
 offset between the two). Filters are candump's `ID:MASK` (hex; an identifier of 8 digits,
@@ -172,13 +173,16 @@ the bus deleted) ends with exit status 3 (see below), never 0.
 ser2netweb-can send lab-can 123#DEADBEEF
 ser2netweb-can send lab-can 18DAF110#0201050000000000 7DF#R8 123##1112233445566778899AABB
 ser2netweb-can send lab-can 100#01 --repeat 10 --gap 5      # 10 times, 5 ms apart on the bus
+ser2netweb-can send lab-can 123#1122334455667788_C          # 8 bytes with the DLC 12
 ```
 
 cansend's syntax: `123#…` an 11-bit identifier (3 hex digits), `12345678#…` a 29-bit one,
 `123#R` / `123#R4` a remote request (with its DLC), `123##F…` CAN FD where the digit `F`
-after `##` is the flags nibble (1: bit rate switch). Each frame's result is printed: `sent
-(#seq)`, or why not (`tx-disabled`, `locked`, `not-allowed`, `fd-on-classic-bus`,
-`queue-full`, `expired`, ...). The exit status is 1 when a frame was not sent. With
+after `##` is the flags nibble (1: bit rate switch), `123#1122334455667788_C` a classic
+frame of 8 bytes that carries the DLC after `_` (9 to F; only on a bus that runs
+cc-len8-dlc, see `set`). Each frame's result is printed: `sent (#seq)`, or why not
+(`tx-disabled`, `locked`, `not-allowed`, `fd-on-classic-bus`, `raw-dlc-off`, `queue-full`,
+`expired`, ...). The exit status is 1 when a frame was not sent. With
 `--gap`, each frame may wait as long as the gaps before it take, on top of the bus's own
 limit (`max_age_ms`), and the command waits that long plus `--timeout` (5 s) for the
 results. A frame not confirmed by then is dropped as the command ends, unless the adapter
@@ -218,6 +222,26 @@ Also `--sample-point`, `--data-sample-point`, `--one-shot` / `--no-one-shot`,
 right to (an admin, or an operator where the bus allows it) and nobody else holding its
 settings lock. The answer shows what the adapter really runs.
 
+The modes for testing a CAN driver, each with its way back:
+
+```sh
+ser2netweb-can set lab-can --cc-len8-dlc            # classic DLC 9 to 15 (--no-cc-len8-dlc)
+ser2netweb-can set lab-can --fd-non-iso             # CAN FD before ISO 11898-1:2015 (--iso)
+ser2netweb-can set lab-can --loopback               # (--no-loopback)
+ser2netweb-can set lab-can --presume-ack            # (--no-presume-ack)
+ser2netweb-can set lab-can --triple-sampling        # classic CAN (--no-triple-sampling)
+ser2netweb-can set lab-can --tdc-mode auto --tdco 15
+ser2netweb-can set lab-can --tdc-mode manual --tdcv 8 --tdco 15 [--tdcf 4]
+ser2netweb-can set lab-can --tdc-mode off           # or default: the driver's choice
+```
+
+Transmitter delay compensation (`--tdc-mode`, `--tdcv`, `--tdco`, `--tdcf`: CAN clock
+periods, 0 to 127) and non-ISO CAN FD are CAN FD settings; `--no-fd` takes them back to
+not asked for. An adapter that lacks a mode refuses it with the reason (the command then
+ends with 1): on Linux the modes its driver has; a Kvaser through CANlib (Windows) has
+cc-len8-dlc, non-ISO CAN FD, triple sampling and TDC auto (the adapter's own: CANlib
+takes no TDC values), not loopback, presume-ack, manual TDC or TDC off.
+
 ### lock, unlock
 
 ```sh
@@ -245,7 +269,8 @@ Now `candump vcan0`, `cansend vcan0 123#01`, Wireshark on `vcan0`, `isotpsend`, 
 sockets, `python-can` with `interface="socketcan"` and every other SocketCAN program work
 with the remote bus. Frames written to vcan0 are sent through your session (your user's
 rights and locks apply; refusals are counted and logged), frames of the bus are written to
-vcan0, error frames included (`candump -e vcan0`). Nothing is sent twice: the bridge never
+vcan0, error frames included (`candump -e vcan0`); a classic frame's DLC of 9 to 15 goes
+both ways (`cansend vcan0 123#1122334455667788_C`, for a bus that runs cc-len8-dlc). Nothing is sent twice: the bridge never
 reads back what it wrote, and the server does not send your own frames back. When a program
 writes frames with small gaps (ISO-TP separation time, a flasher), the gaps go along, so the
 server keeps them even when the network delivered the frames in one burst (`--no-pacing`
@@ -331,6 +356,9 @@ How python-can's model maps onto a bus that others share:
   It never means the controller is *error passive*: `bus.link_state` has its real state
   (`error-active`, `error-warning`, `error-passive`, `bus-off`), `bus.snapshot` the whole
   status (error counters, load, clients, locks).
+- A classic `Message` of 8 data bytes with a `dlc` of 9 to 15 is a frame that carries that
+  DLC, both ways: received so, and sent so where the bus runs cc-len8-dlc (else refused,
+  `raw-dlc-off`). `bus.protocol` is `CAN_FD_NON_ISO` on a bus that runs non-ISO CAN FD.
 - `bitrate`, `fd`, `data_bitrate`, `timing` (`can.BitTiming` / `can.BitTimingFd`),
   `listen_only` (or `state=can.BusState.PASSIVE`) change the bus only when given and
   different from what it runs, and only when your user may; otherwise opening the bus fails
@@ -384,7 +412,11 @@ thread): `recv(timeout)`, `send(frames)`, `submit(frames, callback)`,
 `subscribe(filters=..., errors=..., own=...)`, `periodic_add(frame, period, count)`,
 `periodic_update(job, frame)`, `periodic_remove(job)`,
 `lock(minutes, note)`, `unlock()`, `settings(bitrate=..., ...)`, `flush()`,
-`busrestart()`, `sync_clock()`; `snapshot`, `clock`, `stats`.
+`busrestart()`, `sync_clock()`; `snapshot`, `clock`, `stats`. `settings()` takes the bus's
+bit timing and modes, also those for driver tests (`fd_non_iso`, `cc_len8_dlc`,
+`loopback`, `presume_ack`, `triple_sampling`, `tdc_mode` with `tdcv`, `tdco`, `tdcf`);
+`fd=False` takes non-ISO and TDC back to not asked for. `outgoing(0x123, data, dlc=12)`
+makes a classic frame of 8 bytes that carries a DLC of 12.
 
 Frames (`Frame`) carry the server's sequence number, its time stamp (ns since the epoch,
 server clock), the adapter's own time stamp when it has one, the identifier with the
@@ -405,9 +437,8 @@ several round trips) when it connects and every minute.
 
 ## Limits
 
-- Error frames cannot be sent (the adapters do not generate them), nor classic frames with
-  a raw DLC above 8 (this client sends the CAN FD and bit rate switch flags only; the
-  server's load generator in its Tools tab can send them); both are received and shown.
+- Error frames cannot be sent (the adapters do not generate them); they are received and
+  shown.
 - The vcan bridge needs Linux, root for creating vcan0 once, and `mtu 72` for CAN FD.
 - The Kvaser bridge has been tested with Kvaser CanKing 7.6 on the virtual channels of
   Kvaser's Windows drivers 5.53, and in the tests with python-can's virtual interface

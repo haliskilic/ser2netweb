@@ -138,6 +138,30 @@ class Plugin(unittest.TestCase):
             bus.send(can.Message(is_error_frame=True))
         self.assertIsNone(bus.recv(0.3), "own frames are not received by default")
 
+    def test_raw_dlc(self) -> None:
+        """A classic Message of 8 bytes with a dlc of 9..15 is a frame that carries that DLC
+        (cc-len8-dlc), both ways; non-ISO CAN FD shows as the protocol."""
+        can = self.can
+        self.srv.settings.update(cc_len8_dlc=True, fd_non_iso=True)
+        bus = self.bus(receive_own_messages=True, tx_confirm=True)
+        self.assertEqual(bus.protocol, can.CanProtocol.CAN_FD_NON_ISO)
+        self.srv.inject(0x7E8, bytes(range(8)), 0xB << 4)
+        m = self.recv(bus)
+        self.assertEqual((m.arbitration_id, m.dlc, bytes(m.data), m.is_fd), (0x7E8, 11,
+                                                                            bytes(range(8)), False))
+        bus.send(can.Message(arbitration_id=0x123, data=bytes(8), dlc=13, is_extended_id=False))
+        r = self.srv.sent[-1][2]
+        self.assertEqual((r.flags, r.length), (0xD << 4, 8))
+        echo = self.recv(bus)
+        self.assertEqual((echo.dlc, echo.is_rx), (13, False))
+        bus.send(can.Message(arbitration_id=0x124, data=bytes(8), is_extended_id=False))
+        self.assertEqual(self.srv.sent[-1][2].flags, 0)        # dlc 8: no raw DLC
+        self.srv.settings["cc_len8_dlc"] = False
+        with self.assertRaises(can.CanOperationError) as e:
+            bus.send(can.Message(arbitration_id=0x123, data=bytes(8), dlc=13,
+                                 is_extended_id=False))
+        self.assertIn("raw-dlc-off", str(e.exception))
+
     def test_own_messages_and_error_frames_off(self) -> None:
         can = self.can
         bus = self.bus(receive_own_messages=True, receive_error_frames="false")

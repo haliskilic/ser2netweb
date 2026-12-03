@@ -21,6 +21,7 @@ F_BRS = 0x02   # CAN FD: the data phase ran at the data bit rate
 F_ESI = 0x04   # CAN FD: its sender was error passive
 F_TX = 0x08    # the server's adapter sent it: the echo of a completed transmission
 F_RAW_DLC_SHIFT = 4  # bits 4..7: the DLC 9..15 a classic frame of 8 bytes carried
+F_RAW_DLC = 0x0F << F_RAW_DLC_SHIFT
 
 FD_LENGTHS = (0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64)
 
@@ -83,6 +84,12 @@ class Frame(NamedTuple):
         return (self.flags >> F_RAW_DLC_SHIFT) & 0x0F
 
     @property
+    def dlc(self) -> int:
+        """The data length code the frame carried: a classic frame's DLC of 9..15 where it
+        had one, else its length (a remote request's too); a CAN FD frame's code 0..15."""
+        return dlc_of(self.flags, self.length)
+
+    @property
     def time(self) -> float:
         """ts in seconds (server clock)."""
         return self.ts / 1e9
@@ -98,7 +105,7 @@ class Frame(NamedTuple):
         return {"seq": self.seq, "ts": str(self.ts), "hw": str(self.hw), "id": fmt_id(self.can_id),
                 "rtr": self.remote, "fd": self.fd, "brs": self.brs, "esi": self.esi,
                 "err": self.error, "tx": self.echo, "origin": self.origin, "len": self.length,
-                "data": self.data.hex().upper()}
+                "dlc": self.dlc, "data": self.data.hex().upper()}
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> Frame:
@@ -111,6 +118,9 @@ class Frame(NamedTuple):
                  | (F_ESI if d.get("esi") else 0) | (F_TX if d.get("tx") else 0))
         data = bytes.fromhex(str(d.get("data") or ""))
         length = int(d.get("len", len(data)))
+        dlc = int(d.get("dlc") or 0)
+        if not flags & F_FD and length == 8 and 8 < dlc <= 15:
+            flags |= dlc << F_RAW_DLC_SHIFT
         return cls(int(d.get("seq", 0)), int(d.get("ts", 0)), int(d.get("hw", 0)), can_id, flags,
                    length, b"" if can_id & CAN_RTR_FLAG else data, int(d.get("origin", 0)))
 
@@ -119,7 +129,8 @@ class Outgoing(NamedTuple):
     """A frame to send. Build one with outgoing() or parse one with candump.parse_frame()."""
     can_id: int           # with CAN_EFF_FLAG for 29 bits, CAN_RTR_FLAG for a remote request
     data: bytes = b""
-    flags: int = 0        # F_FD, F_BRS
+    flags: int = 0        # F_FD, F_BRS; a classic data frame of 8 bytes: a DLC of 9..15 in
+    #                       bits 4..7 (F_RAW_DLC; the bus must run cc-len8-dlc)
     length: int = -1      # -1: len(data); a remote request: its DLC
     gap_us: int = 0       # not before this long after this session's previous frame went out
     max_age_ms: int = 0   # given up when not sent within this long (0: the bus's setting)
@@ -128,8 +139,8 @@ class Outgoing(NamedTuple):
         """This frame with its length worked out; ValueError when it cannot be sent."""
         if self.can_id & CAN_ERR_FLAG:
             raise ValueError("error frames cannot be sent")
-        if self.flags & ~(F_FD | F_BRS):
-            raise ValueError("only the CAN FD and bit rate switch flags can be sent")
+        if self.flags & ~(F_FD | F_BRS | F_RAW_DLC):
+            raise ValueError("only the CAN FD, bit rate switch and raw DLC flags can be sent")
         if self.flags & F_BRS and not self.flags & F_FD:
             raise ValueError("bit rate switch is a CAN FD setting")
         plain = self.can_id & ~(CAN_EFF_FLAG | CAN_RTR_FLAG)
@@ -154,15 +165,22 @@ class Outgoing(NamedTuple):
                 raise ValueError("a classic frame carries 0 to 8 bytes, CAN FD 0 to 64"
                                  if not fd else "a CAN FD frame carries at most 64 bytes")
             data = data.ljust(length, b"\0")
+        raw = (self.flags >> F_RAW_DLC_SHIFT) & 0x0F
+        if raw and (fd or self.can_id & CAN_RTR_FLAG or length != 8 or raw < 9):
+            raise ValueError("a DLC of 9 to 15 is for a classic data frame of 8 bytes")
         if not 0 <= self.gap_us <= 0xFFFFFFFF or not 0 <= self.max_age_ms <= 0xFFFFFFFF:
             raise ValueError("gap_us and max_age_ms must fit 32 bits")
         return self._replace(data=data, length=length)
 
     def to_json(self) -> dict[str, Any]:
+        """The JSON form of the server's REST API ("dlc" for a DLC of 9..15)."""
         f = self.checked()
-        return {"id": fmt_id(f.can_id), "rtr": bool(f.can_id & CAN_RTR_FLAG),
-                "fd": bool(f.flags & F_FD), "brs": bool(f.flags & F_BRS), "len": f.length,
-                "data": f.data.hex().upper()}
+        out = {"id": fmt_id(f.can_id), "rtr": bool(f.can_id & CAN_RTR_FLAG),
+               "fd": bool(f.flags & F_FD), "brs": bool(f.flags & F_BRS), "len": f.length,
+               "data": f.data.hex().upper()}
+        if f.flags & F_RAW_DLC:
+            out["dlc"] = (f.flags >> F_RAW_DLC_SHIFT) & 0x0F
+        return out
 
 
 class TxResult(NamedTuple):
@@ -197,9 +215,10 @@ Item = Union[Frame, Event]
 def outgoing(can_id: Union[int, str], data: Union[bytes, Iterable[int]] = b"", *,
              extended: Optional[bool] = None, fd: bool = False, brs: bool = False,
              remote: bool = False, length: Optional[int] = None, gap_us: int = 0,
-             max_age_ms: int = 0) -> Outgoing:
+             max_age_ms: int = 0, dlc: Optional[int] = None) -> Outgoing:
     """A frame to send. can_id: a number (29-bit when above 7FF or extended=True) or the
-    text form "123" / "18DAF110x"."""
+    text form "123" / "18DAF110x". dlc: 9..15 for a classic frame of 8 bytes that carries
+    that DLC (the bus must run cc-len8-dlc; else refused with raw-dlc-off)."""
     if isinstance(can_id, str):
         cid = parse_id(can_id)
         if extended:
@@ -211,12 +230,25 @@ def outgoing(can_id: Union[int, str], data: Union[bytes, Iterable[int]] = b"", *
     if remote:
         cid |= CAN_RTR_FLAG
     flags = (F_FD if fd or brs else 0) | (F_BRS if brs else 0)
+    if dlc is not None and dlc > 8:
+        if dlc > 15:
+            raise ValueError("a DLC is at most 15")
+        flags |= dlc << F_RAW_DLC_SHIFT
     return Outgoing(cid, bytes(data), flags, -1 if length is None else length, gap_us,
                     max_age_ms).checked()
 
 
 def len_ok(length: int, fd: bool) -> bool:
     return length in FD_LENGTHS if fd else 0 <= length <= 8
+
+
+def dlc_of(flags: int, length: int) -> int:
+    """The data length code of a frame: a classic frame's DLC of 9..15 where it carried
+    one, else its length (at most 8); a CAN FD frame's code (0..15)."""
+    if flags & F_FD:
+        return FD_LENGTHS.index(length) if length in FD_LENGTHS else 15
+    raw = (flags >> F_RAW_DLC_SHIFT) & 0x0F
+    return raw if raw > 8 and length == 8 else min(length, 8)
 
 
 def fd_length(length: int) -> int:

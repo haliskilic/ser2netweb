@@ -176,6 +176,31 @@ class Streaming(unittest.TestCase):
             r = c.send([outgoing(0x2, b"")], timeout=0.5)[0]
             self.assertEqual(r.result, "timeout")
 
+    def test_raw_dlc(self) -> None:
+        """A classic frame of 8 bytes with a DLC of 9..15: its flag bits in the stream's
+        SEND, refused as raw-dlc-off unless the bus runs cc-len8-dlc, its echo carries it;
+        a periodic job's frame has it as "dlc"."""
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR, own=True) as c:
+            frame = outgoing(0x123, bytes(range(8)), dlc=12)
+            self.assertEqual(c.send([frame])[0].result, "raw-dlc-off")
+            self.srv.settings["cc_len8_dlc"] = True
+            r = c.send([frame])[0]
+            self.assertTrue(r.ok, r)
+            self.assertEqual(self.srv.sent[-1][2].flags, 0xC << 4)
+            echo = next(f for f in iter(lambda: c.recv(5), None) if isinstance(f, Frame))
+            self.assertEqual((echo.raw_dlc, echo.dlc, echo.length), (12, 12, 8))
+            self.assertEqual(frame.to_json()["dlc"], 12)
+            job = c.periodic_add(frame, 0.05, count=1)
+            self.assertTrue(job)
+            add = [d for _s, op, d in self.srv.controls if op == "periodic_add"][-1]
+            self.assertEqual(add["frame"]["dlc"], 12)
+        for bad in (lambda: outgoing(0x123, bytes(7), dlc=12), lambda: outgoing(0x123, dlc=9,
+                                                                              remote=True),
+                    lambda: outgoing(0x123, bytes(8), dlc=16),
+                    lambda: outgoing(0x123, bytes(8), dlc=12, fd=True)):
+            with self.assertRaises(ValueError):
+                bad()
+
     def test_classic_bus_refuses_fd(self) -> None:
         srv = FakeServer(fd=False)
         srv.start()
@@ -268,6 +293,24 @@ class Streaming(unittest.TestCase):
                              250000)
             with self.assertRaises(ValueError):
                 c.settings(speed=1)
+            # the modes for driver tests and TDC; CAN FD off takes non-ISO and TDC back to not
+            # asked for, a TDC mode the values it can't have (as the server's PUT does)
+            c.settings(fd_non_iso=True, cc_len8_dlc=True, tdc_mode="manual", tdcv=4, tdco=10,
+                       tdcf=2)
+            sent = [d for _s, op, d in self.srv.controls if op == "settings"][-1]["settings"]
+            self.assertEqual((sent["fd_non_iso"], sent["cc_len8_dlc"], sent["tdc_mode"],
+                              sent["tdcv"], sent["tdco"], sent["tdcf"]),
+                             (True, True, "manual", 4, 10, 2))
+            c.settings(tdc_mode="auto", tdco=12)
+            sent = [d for _s, op, d in self.srv.controls if op == "settings"][-1]["settings"]
+            self.assertEqual((sent["tdc_mode"], sent["tdcv"], sent["tdco"], sent["tdcf"]),
+                             ("auto", 0, 12, 2))
+            c.settings(fd=False)
+            sent = [d for _s, op, d in self.srv.controls if op == "settings"][-1]["settings"]
+            self.assertEqual((sent["fd"], sent["fd_non_iso"], sent["tdc_mode"], sent["tdco"],
+                              sent["cc_len8_dlc"]), (False, False, "", 0, True))
+            with self.assertRaises(ValueError):
+                c.settings(tdc_mode="on")
             self.srv.operators_may_configure = False
             with self.assertRaises(RequestRefused):
                 c.settings(bitrate=125000)

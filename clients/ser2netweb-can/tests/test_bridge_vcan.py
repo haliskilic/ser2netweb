@@ -127,6 +127,12 @@ class VcanBridge(unittest.TestCase):
         write_classic(self.sock, 0x222, b"\x02")
         until(lambda: len(self.srv.sent) == 4, what="the fourth frame")
         self.assertEqual(self.drain(), [])
+        # a DLC of 9..15 (cansend vcan0 123#..._C writes len8_dlc): sent on with it
+        self.sock.send(CLASSIC.pack(0x333, 8, 0, 0, 0xC, bytes(range(8))))
+        until(lambda: len(self.srv.sent) == 5, what="the fifth frame")
+        r = self.srv.sent[-1][2]
+        self.assertEqual((r.can_id, r.flags, r.length, r.data), (0x333, 0xC << 4, 8,
+                                                                 bytes(range(8))))
 
     def test_refusals_are_counted(self) -> None:
         self.srv.tx_result = "tx-disabled"

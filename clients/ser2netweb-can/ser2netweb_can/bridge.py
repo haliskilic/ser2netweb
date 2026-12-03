@@ -16,7 +16,7 @@ import time
 from typing import Any, Dict, List, NamedTuple, Optional, Protocol
 
 from .client import SyncCanClient, _settings_of
-from .frames import CAN_ERR_FLAG, F_BRS, F_FD, Event, Frame, Outgoing, TxResult
+from .frames import CAN_ERR_FLAG, F_BRS, F_FD, F_RAW_DLC, Event, Frame, Outgoing, TxResult
 
 log = logging.getLogger("ser2netweb_can")
 
@@ -28,7 +28,7 @@ class BridgeError(Exception):
 class LocalFrame(NamedTuple):
     """A frame a local program wrote to the local interface."""
     can_id: int        # with CAN_EFF_FLAG / CAN_RTR_FLAG
-    flags: int         # F_FD, F_BRS
+    flags: int         # F_FD, F_BRS; a classic frame's DLC of 9..15 (F_RAW_DLC)
     length: int
     data: bytes
     ts_ns: int         # when it was written (any clock, used for the gaps between frames)
@@ -202,8 +202,9 @@ class Bridge:
                         gap = delta
                 prev_ts = lf.ts_ns
                 try:
-                    out.append(Outgoing(lf.can_id, lf.data, lf.flags & (F_FD | F_BRS),
-                                        lf.length, gap_us=gap).checked())
+                    out.append(Outgoing(lf.can_id, lf.data,
+                                        lf.flags & (F_FD | F_BRS | F_RAW_DLC), lf.length,
+                                        gap_us=gap).checked())
                 except ValueError as e:
                     self._result(TxResult(0, "bad-frame", detail=str(e)))
             if out:

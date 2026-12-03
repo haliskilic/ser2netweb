@@ -129,7 +129,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(cli.main(["--version"], Out(), io.StringIO()), 0)
 
     def test_dump_candump_and_json(self) -> None:
-        t, box = self.in_thread("dump", "lab-can", "--count", "4", "--filter", "100:700",
+        t, box = self.in_thread("dump", "lab-can", "--count", "5", "--filter", "100:700",
                                 "--filter", "18DAF110:1FFFFFFF")
         until(lambda: any(op == "subscribe" for _s, op, _d in self.srv.controls),
               what="the subscription")
@@ -139,15 +139,17 @@ class Cli(unittest.TestCase):
         self.srv.inject(0x1FF | CAN_RTR_FLAG, b"", 0, 0, 2)
         self.srv.lose(3)
         self.srv.inject(CAN_ERR_FLAG | 0x004, bytes([0, 4, 0, 0, 0, 0, 0, 0]))
+        self.srv.inject(0x123, bytes(range(8)), 0xE << 4)     # a DLC of 14 (cc-len8-dlc)
         t.join(20)
         code, out, err = box[0]
         self.assertEqual(code, 0, err)
         lines = out.splitlines()
-        self.assertEqual(len(lines), 4, out)
+        self.assertEqual(len(lines), 5, out)
         self.assertRegex(lines[0], r"^\(\d+\.\d{6}\) lab-can 123#DEAD R$")
         self.assertTrue(lines[1].endswith(" lab-can 18DAF110##1" + "00" * 12 + " R"), lines[1])
         self.assertTrue(lines[2].endswith(" 1FF#R2 R"), lines[2])
         self.assertTrue(lines[3].endswith(" 20000004#0004000000000000 R"), lines[3])
+        self.assertTrue(lines[4].endswith(" 123#0001020304050607_E R"), lines[4])
         self.assertIn("# lost 3 frame(s) (server)", err)
         sub = [d for _s, op, d in self.srv.controls if op == "subscribe"][0]
         self.assertEqual(sub["filters"], [[0x100, 0x700], [0x18DAF110 | CAN_EFF_FLAG, 0x1FFFFFFF]])
@@ -158,12 +160,13 @@ class Cli(unittest.TestCase):
         until(lambda: any(op == "subscribe" for _s, op, _d in self.srv.controls),
               what="the subscription")
         self.srv.inject(CAN_ERR_FLAG | 0x004, bytes(8))        # --no-errors
-        self.srv.inject(0x321, b"\x01")
+        self.srv.inject(0x321, bytes(8), 0x9 << 4)
         t.join(20)
         code, out, err = box[0]
         self.assertEqual(code, 0, err)
         frame = json.loads(out.splitlines()[-1])
-        self.assertEqual((frame["id"], frame["data"], frame["err"]), ("321", "01", False))
+        self.assertEqual((frame["id"], frame["data"], frame["err"], frame["len"], frame["dlc"]),
+                         ("321", "00" * 8, False, 8, 9))
 
     def test_dump_after(self) -> None:
         for i in range(3):
@@ -253,6 +256,18 @@ class Cli(unittest.TestCase):
         code, out, _e = self.run_cli("send", "lab-can", "123#00", token=VIEWER)
         self.assertEqual(code, 1)
         self.assertIn("NOT SENT: not-allowed", out)
+        # can-utils' raw DLC: refused unless the bus runs cc-len8-dlc, then sent as such
+        code, out, _e = self.run_cli("send", "lab-can", "123#1122334455667788_C")
+        self.assertEqual(code, 1)
+        self.assertIn("123#1122334455667788_C  NOT SENT: raw-dlc-off", out)
+        self.srv.settings["cc_len8_dlc"] = True
+        code, out, err = self.run_cli("send", "lab-can", "123#1122334455667788_C")
+        self.assertEqual(code, 0, err)
+        self.assertRegex(out, r"^123#1122334455667788_C  sent \(#\d+\)\n$")
+        r = self.srv.sent[-1][2]
+        self.assertEqual((r.flags, r.length, r.data), (0xC << 4, 8,
+                                                       bytes.fromhex("1122334455667788")))
+        self.assertEqual(self.run_cli("send", "lab-can", "123#11_C")[0], 2)
 
     def test_pcap(self) -> None:
         path = os.path.join(self.dir, "x.pcapng")
@@ -309,6 +324,58 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(self.srv.locks, [])
         self.assertEqual(self.run_cli("lock", "lab-can", "--minutes", "0")[0], 2)
+
+    def test_set_modes_for_driver_tests(self) -> None:
+        def put() -> Any:
+            return [b for m, _p, _h, b in self.srv.requests if m == "PUT"][-1]
+        code, out, err = self.run_cli("set", "lab-can", "--fd-non-iso", "--cc-len8-dlc",
+                                      "--triple-sampling", "--loopback", "--presume-ack",
+                                      "--tdc-mode", "manual", "--tdcv", "4", "--tdco", "10",
+                                      "--tdcf", "2")
+        self.assertEqual(code, 0, err)
+        body = put()
+        self.assertEqual({k: body[k] for k in ("fd_non_iso", "cc_len8_dlc", "triple_sampling",
+                                               "loopback", "presume_ack", "tdc_mode", "tdcv",
+                                               "tdco", "tdcf")},
+                         {"fd_non_iso": True, "cc_len8_dlc": True, "triple_sampling": True,
+                          "loopback": True, "presume_ack": True, "tdc_mode": "manual",
+                          "tdcv": 4, "tdco": 10, "tdcf": 2})
+        self.assertIn("CAN FD 2000000 bit/s non-ISO, takes part in the bus, cc-len8-dlc, "
+                      "loopback, presume-ack, triple sampling, TDC manual (tdcv 4, tdco 10, "
+                      "tdcf 2)", out)
+        # auto: tdcv is the controller's (0); default: TDC left to the driver, no values
+        code, _o, err = self.run_cli("set", "lab-can", "--tdc-mode", "auto", "--tdco", "12")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((put()["tdc_mode"], put()["tdcv"], put()["tdco"], put()["tdcf"]),
+                         ("auto", 0, 12, 2))
+        code, _o, err = self.run_cli("set", "lab-can", "--tdc-mode", "default")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((put()["tdc_mode"], put()["tdco"], put()["tdcf"]), ("", 0, 0))
+        code, _o, err = self.run_cli("set", "lab-can", "--iso", "--no-cc-len8-dlc",
+                                     "--no-triple-sampling", "--no-loopback",
+                                     "--no-presume-ack", "--tdc-mode", "off")
+        self.assertEqual(code, 0, err)
+        body = put()
+        self.assertFalse(any(body[k] for k in ("fd_non_iso", "cc_len8_dlc", "triple_sampling",
+                                               "loopback", "presume_ack")), body)
+        self.assertEqual(body["tdc_mode"], "off")
+        # CAN FD off: non-ISO and TDC back to not asked for, the rest stays
+        self.run_cli("set", "lab-can", "--fd-non-iso", "--cc-len8-dlc", "--tdc-mode", "auto",
+                     "--tdco", "9")
+        code, out, err = self.run_cli("set", "lab-can", "--no-fd")
+        self.assertEqual(code, 0, err)
+        body = put()
+        self.assertEqual((body["fd"], body["fd_non_iso"], body["tdc_mode"], body["tdco"],
+                          body["cc_len8_dlc"]), (False, False, "", 0, True))
+        self.assertIn("500000 bit/s, takes part in the bus, cc-len8-dlc\n", out)
+        for wrong in (("--tdc-mode", "on"), ("--tdco", "128"), ("--iso", "--fd-non-iso")):
+            self.assertEqual(self.run_cli("set", "lab-can", *wrong)[0], 2, wrong)
+        # a mode the adapter lacks: refused with its reason, the bus keeps its settings
+        self.srv.unsupported["loopback"] = "The Kvaser adapter can't do loopback mode."
+        code, out, _e = self.run_cli("set", "lab-can", "--loopback")
+        self.assertEqual(code, 1)
+        self.assertIn("  not applied: The Kvaser adapter can't do loopback mode.\n", out)
+        self.assertFalse(self.srv.settings["loopback"])
 
     def test_attach_needs_a_place(self) -> None:
         code, _o, err = self.run_cli("attach", "lab-can")
