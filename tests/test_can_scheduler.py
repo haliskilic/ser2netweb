@@ -587,9 +587,10 @@ class _NoEcho(SimBackend):
 
 
 class _LateEcho(SimBackend):
-    """Confirms its own frames 70 ms late, more than a 50 ms period (CANlib on a busy
-    Windows computer). The margins leave room for Windows' 15.6 ms timer."""
-    LATE_S = 0.070
+    """Confirms its own frames 130 ms late, more than a 100 ms period (CANlib on a busy
+    Windows computer). The 70 ms to two periods leave room for Windows' 15.6 ms timer
+    (Python 3.10 there sleeps in its steps, here and in the scheduler)."""
+    LATE_S = 0.130
 
     def __init__(self, bus):
         super().__init__(bus)
@@ -615,15 +616,16 @@ def test_periodic_with_late_echoes():
     peer = SimNode(name, "peer", RATE)
     hub = _hub(name, factory=lambda b: _LateEcho(b))
     s, _sink = _session(hub)
-    job = hub.periodic_add(s, _req(0x201, b"\x01"), 50_000_000)
-    time.sleep(1.5)
+    job = hub.periodic_add(s, _req(0x201, b"\x01"), 100_000_000)
+    time.sleep(2.0)
     row = next(j for j in hub.snapshot()["periodic"] if j["id"] == job)
     hub.periodic_remove(s, job)
-    assert row["skipped"] <= 2 and row["sent"] >= 25, row
-    assert len([f for f in peer.frames() if f.can_id == 0x201]) >= 25
+    # (one beat in flight would skip every other one: about 10 sent, 10 skipped)
+    assert row["skipped"] <= 2 and row["sent"] >= 17, row
+    assert len([f for f in peer.frames() if f.can_id == 0x201]) >= 17
     hub.stop()
     SimBus.discard(name)
-    print(f"periodic with confirmations 70 ms late at a 50 ms period: {row['sent']} sent, "
+    print(f"periodic with confirmations 130 ms late at a 100 ms period: {row['sent']} sent, "
           f"{row['skipped']} skipped  OK")
 
 

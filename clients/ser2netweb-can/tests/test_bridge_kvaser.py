@@ -79,12 +79,15 @@ class VirtualApi:
 
         from ser2netweb_can.bridge_kvaser import kvaser_bus_kwargs
         kwargs = kvaser_bus_kwargs(channel, settings)
-        self.opened.append(kwargs)
-        self.channels.append(Channel(can.Bus(
+        opened = Channel(can.Bus(
             interface="virtual", channel=self.channel_name,
             receive_own_messages=kwargs["receive_own_messages"],
-            protocol=can.CanProtocol.CAN_FD if kwargs.get("fd") else can.CanProtocol.CAN_20)))
-        return self.channels[-1]
+            protocol=can.CanProtocol.CAN_FD if kwargs.get("fd") else can.CanProtocol.CAN_20))
+        # counted once it is on the bus: a test that waits for the count then sends from
+        # the tool must find the channel there to take the frame
+        self.channels.append(opened)
+        self.opened.append(kwargs)
+        return opened
 
 
 class KvaserBridge(unittest.TestCase):

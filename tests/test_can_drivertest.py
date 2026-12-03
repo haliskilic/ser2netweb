@@ -236,6 +236,43 @@ def test_sequence_check():
           "16-bit counter passes across its wrap  OK")
 
 
+def test_result_made_only_when_published():
+    """A running job's result is made only when it is published, and less often the more
+    it costs: on the Windows bench a counter check made the statistics of 100 000 intervals
+    after every batch of frames and kept the transmit thread from running."""
+    name = "dt-cost"
+    hub = _hub(name)
+    node = SimNode(name, "dut", RATE)
+    made = []
+    real = drivertest.summarise
+
+    def costly(values):
+        made.append(len(values))
+        time.sleep(0.02)                     # (a big list: 20 ms to sort)
+        return real(values)
+
+    drivertest.summarise = costly
+    try:
+        job = jobs.make_job("sequence", hub, {"id": "4", "count": 400, "duration_s": 30},
+                            user="v", role="viewer")
+        job.start()
+        t0 = time.monotonic()
+        for n in range(400):
+            node.send(4, bytes([n & 0xFF]))
+            time.sleep(0.004)
+        assert job.wait(WAIT)
+        took = time.monotonic() - t0
+    finally:
+        drivertest.summarise = real
+    r = job.status()["result"]
+    assert r["received"] == 400 and r["gaps"] == 0, r
+    # ~1.6 s of frames in hundreds of batches: made at most every 20 ms / 5 % = 0.4 s
+    assert len(made) <= took / 0.4 + 3, (len(made), took)
+    _done(name, hub, node)
+    print(f"a running job's result: made {len(made)} times over {took:.1f} s of frames (only "
+          "when published, paced by its cost)  OK")
+
+
 # ---------------------------------------------------------------------------- id sweep
 def test_id_sweep_finds_a_broken_filter():
     name = "dt-sweep"
@@ -758,6 +795,7 @@ def main():
     test_canfdtest_good_and_fd()
     test_canfdtest_finds_drops_and_corruption()
     test_sequence_check()
+    test_result_made_only_when_published()
     test_id_sweep_finds_a_broken_filter()
     test_generator()
     test_timing_matrix()

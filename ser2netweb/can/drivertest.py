@@ -25,12 +25,13 @@ side (the job's inbox, the hub's backend drops) apart from the DUT's."""
 from __future__ import annotations
 
 import dataclasses
+import functools
 import heapq
 import random
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from ..config import ConfigError
 from ..i18n import _, ngettext
@@ -44,6 +45,10 @@ from .jobs import (EXACT_MASK, HubPort, Job, JobError, Problems, bad, exact_filt
                    histogram, refusal_error, summarise)
 
 PUBLISH_S = 0.2          # how often a running job's result is updated for status()
+# ... and at most this share of the time goes into making it: a result that took 25 ms to
+# make (the statistics of 100 000 intervals) is made again only 0.5 s later, so a long job
+# never keeps the interpreter from the reader and the transmit threads
+PUBLISH_SHARE = 0.05
 SAMPLES_MAX = 100_000    # latencies / intervals kept for the statistics
 ROWS_MAX = 4096          # per-probe rows an id sweep lists
 NO_FRAMES = ((CAN_ERR_FLAG, CAN_ERR_FLAG),)   # a filter no data frame passes (errors do)
@@ -131,13 +136,21 @@ class _Base(Job):
     """What the tools share: publishing the partial result, the hub's drop counter."""
 
     _published = 0.0
+    _publish_every = PUBLISH_S
 
-    def _publish(self, result: dict[str, Any], force: bool = False) -> None:
+    def _publish(self, result: dict[str, Any] | Callable[[], dict[str, Any]],
+                 force: bool = False) -> None:
+        """The partial result, at most every PUBLISH_S (always with `force`). `result` may
+        be a function that makes it: then it is made only when it is published, and the
+        next one waits in proportion to what it cost (PUBLISH_SHARE)."""
         now = time.monotonic()
-        if force or now - self._published >= PUBLISH_S:
-            self._published = now
+        if force or now - self._published >= self._publish_every:
+            value = result() if callable(result) else result
+            done = time.monotonic()
+            self._published = done
+            self._publish_every = max(PUBLISH_S, (done - now) / PUBLISH_SHARE)
             with self._lock:
-                self.result_data = result
+                self.result_data = value
 
     def _dropped(self) -> int:
         try:
@@ -426,7 +439,7 @@ class CanfdtestHost(_Base):
             else:
                 self.progress(min(int((time.monotonic_ns() - t0) / 1e6),
                                   int(p.duration_s * 1000)))
-            self._publish(self._result(e, problems, dropped0))
+            self._publish(functools.partial(self._result, e, problems, dropped0))
             if p.stop_on_error and len(problems):
                 break
         result = self._result(e, problems, dropped0)
@@ -578,8 +591,8 @@ class SequenceCheck(_Base):
                     break
             else:
                 self.progress(min(int((time.monotonic() - t0) * 1000), int(p.duration_s * 1000)))
-            self._publish(self._result(counts, problems, intervals, clocks, state, dropped0,
-                                       False))
+            self._publish(functools.partial(self._result, counts, problems, intervals,
+                                            clocks, state, dropped0, False))
             if p.max_problems and len(problems) >= p.max_problems:
                 break
         result = self._result(counts, problems, intervals, clocks, state, dropped0, idle)
@@ -837,7 +850,7 @@ class IdSweep(_Base):
             if self.p.closed:
                 break
             self.progress(done)
-            self._publish(self._result(others))
+            self._publish(functools.partial(self._result, others))
         self._publish(self._result(others), True)
         r = self.result_data
         if self.filters:
@@ -1086,8 +1099,8 @@ class Generator(_Base):
                 self.progress(min(counts["requested"], p.count))
             else:
                 self.progress(min(int(elapsed * 1000), int(p.duration_s * 1000)))
-            self._publish(self._result(counts, results, refused, failed, pending, elapsed,
-                                       busy_sent, load_max))
+            self._publish(functools.partial(self._result, counts, results, refused, failed,
+                                            pending, elapsed, busy_sent, load_max))
         elapsed = max(1e-6, time.monotonic() - t0)
         self._publish(self._result(counts, results, refused, failed, pending, elapsed,
                                    busy_sent, load_max), True)
@@ -1447,7 +1460,7 @@ class Latency(_Base):
             if not answered and give_up != 0.0 and not self.stopping():
                 counts["timeouts"] += 1
             self.progress(i + 1)
-            self._publish(self._result(counts, values, clocks))
+            self._publish(functools.partial(self._result, counts, values, clocks))
             rest = p.interval_ms / 1000 - (time.monotonic() - started)
             if rest > 0 and not self.sleep(rest):
                 break
@@ -1943,7 +1956,7 @@ class Responder(_Base):
             if self.p.closed:
                 break
             self.progress(total)
-            self._publish(self._result(total))
+            self._publish(functools.partial(self._result, total))
         self._publish(self._result(total), True)
 
     def _result(self, total: int) -> dict[str, Any]:
