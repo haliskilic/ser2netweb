@@ -691,6 +691,46 @@ def test_files_survive_pruning_and_maintenance():
           "the hourly maintenance applies keep_mb, list and delete  OK")
 
 
+def test_uploads_still_coming_stay():
+    from ser2netweb.can.replay import discard_upload
+    d = tempfile.mkdtemp(prefix="s2n_can_up_")
+    try:
+        st = _state(d, {"mappings": [], "can_buses": [
+            {"id": "busu", "name": "U", "adapter": {"backend": "sim", "channel": "u"}}]})
+        records = st.can.records
+        root = os.path.join(st.can.data_path("busu"), "replay")
+        os.makedirs(os.path.join(root, "left"))       # left by a crash
+        a = records.upload_path("busu", "a.log")
+        assert not os.path.exists(os.path.join(root, "left")), "a crash's upload goes"
+        with open(a, "wb") as f:                       # A's upload is still coming ...
+            f.write(b"(1.000000) can0 123#00\n")
+            b = records.upload_path("busu", "b.log")   # ... when B starts one
+            f.write(b"(1.100000) can0 123#01\n")
+        assert os.path.isfile(a) and os.path.isdir(os.path.dirname(b)), os.listdir(root)
+        discard_upload(b)                              # B's client went away
+        c = records.upload_path("busu", "c.log")
+        assert os.path.isfile(a) and not os.path.exists(os.path.dirname(b))
+        # A's replay can't start (the bus does not run): its upload goes, and is not
+        # kept as one still coming
+        try:
+            records.replay("busu", a, {}, user="op", role="operator", discard=True)
+            raise AssertionError("replayed on a bus that does not run")
+        except JobError as e:
+            assert e.code == "stopped", e.code
+        assert not os.path.exists(os.path.dirname(a))
+        assert records.prune_uploads("busu") == 0
+        assert os.listdir(root) == [os.path.basename(os.path.dirname(c))]
+    finally:
+        for name in list(logging.root.manager.loggerDict):
+            if name.startswith("ser2net"):
+                for h in list(logging.getLogger(name).handlers):
+                    h.close()
+                    logging.getLogger(name).removeHandler(h)
+        shutil.rmtree(d, ignore_errors=True)
+    print("uploads: one still coming stays while another starts (a crash's goes), a failed "
+          "one is forgotten  OK")
+
+
 def test_continuous_trace_follows_the_settings():
     name = "rec-cont"
     SimBus.discard(name)
@@ -860,6 +900,7 @@ if __name__ == "__main__":
     test_loss_with_a_slow_disk()
     test_low_space_pause()
     test_files_survive_pruning_and_maintenance()
+    test_uploads_still_coming_stay()
     test_continuous_trace_follows_the_settings()
     test_trace_retention_spares_files_in_use()
     print("\nPASS: CAN recordings")

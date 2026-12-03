@@ -1686,6 +1686,10 @@ def signal_test(signals: Any, cond: dict[str, Any]) -> Callable[[Frame], Optiona
 
 
 # ---------------------------------------------------------------------------- the manager
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
 class RecordManager:
     """The recordings of the buses (CanManager.records): captures, exports and replays are
     jobs of their bus in the CAN jobs (CanManager.jobs: listed, cancelled and limited per
@@ -1700,6 +1704,10 @@ class RecordManager:
         self.timelines: dict[str, Any] = {}
         self._lock = threading.RLock()
         self.loop: Any = None          # the event loop (serial taps attach there)
+        # the folders upload_path() handed out whose replay has not started yet (the upload
+        # is still coming): prune_uploads() leaves them; _upload_lock keeps the two apart
+        self._uploading: set[str] = set()
+        self._upload_lock = threading.Lock()
         set_signal_hook(self._signal_hook)
 
     @property
@@ -1781,34 +1789,48 @@ class RecordManager:
             if discard:
                 discard_upload(path)
             raise
+        finally:
+            if discard:   # (from now on the replay keeps it, or it is gone)
+                with self._upload_lock:
+                    self._uploading.discard(_norm_path(os.path.dirname(path)))
 
     def upload_path(self, bus_id: str, name: str) -> str:
         """Where a log file uploaded for a replay of the bus goes: <data>/can/<bus id>/replay/
         <random>/<name> (a folder of its own, made now; the name is the caller's safe
-        one). Uploads no running replay uses are deleted first (left by a crash). Raises
-        ValueError for an invalid bus id. Blocking."""
+        one). Uploads no running replay uses are deleted first (left by a crash), but not
+        those still coming: the folder is left alone until replay() takes it (or it is
+        deleted). Raises ValueError for an invalid bus id. Blocking."""
         import secrets
         root = os.path.join(self.can.data_path(bus_id), "replay")
         os.makedirs(root, mode=0o700, exist_ok=True)
-        self.prune_uploads(bus_id)
-        folder = os.path.join(root, secrets.token_hex(8))
-        os.mkdir(folder, 0o700)
+        with self._upload_lock:
+            self._prune_uploads_locked(bus_id)
+            folder = os.path.join(root, secrets.token_hex(8))
+            os.mkdir(folder, 0o700)
+            self._uploading.add(_norm_path(folder))
         return os.path.join(folder, name)
 
     def prune_uploads(self, bus_id: str) -> int:
-        """Deletes the uploads of a bus that no running replay uses; how many. Blocking."""
+        """Deletes the uploads of a bus that no running replay uses and that are not still
+        coming (upload_path); how many. Blocking."""
+        with self._upload_lock:
+            return self._prune_uploads_locked(bus_id)
+
+    def _prune_uploads_locked(self, bus_id: str) -> int:
         import shutil
         root = os.path.join(self.can.data_path(bus_id), "replay")
-        used = {os.path.normcase(os.path.abspath(os.path.dirname(j.path)))
-                for j in self.jobs.jobs(bus_id)
+        # (an upload whose folder went, discard_upload, is not coming any more)
+        self._uploading = {p for p in self._uploading if os.path.isdir(p)}
+        used = {_norm_path(os.path.dirname(j.path)) for j in self.jobs.jobs(bus_id)
                 if not j.finished and getattr(j, "discard", False)}
+        used |= self._uploading
         gone = 0
         try:
             entries = list(os.scandir(root))
         except OSError:
             return 0
         for entry in entries:
-            if os.path.normcase(os.path.abspath(entry.path)) in used:
+            if _norm_path(entry.path) in used:
                 continue
             if entry.is_dir(follow_symlinks=False):
                 shutil.rmtree(entry.path, ignore_errors=True)
