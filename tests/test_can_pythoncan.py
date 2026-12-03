@@ -16,8 +16,8 @@ Without python-can: the backend says how to install it (always checked). With it
     again; silent mode set on the handle that has init access; bus-off restarted after
     restart_ms, or held until a restart by hand with restart_ms 0 (also while another
     program keeps the channel on bus); python-can's handles closed after a failed open or
-    close (none keeps init access); the 32-bit time stamp wrap; flush, a full queue,
-    serial number matching, the adapter list;
+    close (none keeps init access), and no status handle opened into a closed link; the
+    32-bit time stamp wrap; flush, a full queue, serial number matching, the adapter list;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -771,6 +771,69 @@ def test_kvaser_failed_open_closes_handles():
           "close; python-can's half-made bus closes no reused number  OK")
 
 
+def test_kvaser_status_handle_after_close():
+    """The status thread polls without the backend's lock: a settings change can close the
+    link between two of its calls. A status handle is not opened (and kept by the dropped
+    link for good) after that."""
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        b = kvaser_backend()
+        b.open()
+        poller, once, infos = [], threading.Event(), []
+        at = ["canGetBusStatistics"]
+
+        def apply_now(name, args):
+            if (name == at[0] and poller and threading.get_ident() == poller[-1]
+                    and not once.is_set()):
+                once.set()
+                t = threading.Thread(target=b.apply, args=(BusSettings(
+                    bitrate=at[1], listen_only=False),))
+                t.start()
+                t.join(10)
+
+        def poll():
+            poller.append(threading.get_ident())
+            infos.append(b.link_info())
+        try:
+            # the reopen comes at the poll's first call (before it has a status handle):
+            # the status is the new bus's, not an error
+            at[:] = ["canGetNumberOfChannels", 125_000]
+            fake.before_call = apply_now
+            t = threading.Thread(target=poll)
+            t.start()
+            t.join(10)
+            assert once.is_set() and infos, infos
+            info = infos.pop()
+            assert info.state == "error-active" and "error" not in info.detail, info
+            assert info.settings.bitrate == 125_000, info.settings
+            # the reopen comes at the poll's last call before it reads the settings back
+            # (through a status handle again)
+            at[:] = ["canGetBusStatistics", 250_000]
+            once.clear()
+            old = b._kv
+            t = threading.Thread(target=poll)
+            t.start()
+            t.join(10)
+            fake.before_call = None
+            assert once.is_set() and infos and b._kv is not old, infos
+            mine = fake.handles_of(0, external=False)
+            assert len(mine) == 3, mine          # the new bus's two and its status handle
+            assert not old._status and old.closed, old._status
+            assert fake.channels[0].params[0] == 250_000
+            try:
+                old.status_handle()
+            except kv.CanlibError as e:
+                assert "closed" in str(e), e
+            else:
+                raise AssertionError("a closed link opened a status handle")
+            assert fake.handles_of(0, external=False) == mine
+        finally:
+            fake.before_call = None
+            b.close()
+        assert not fake.handles_of(0), fake.handles_of(0)
+    print("Kvaser status handles: none opened into a link a reopen closed meanwhile  OK")
+
+
 def test_kvaser_status_handle_fallback():
     """A CANlib that tells an off-bus handle its own state: the status is read through
     python-can's write handle instead."""
@@ -1223,6 +1286,7 @@ def main():
         test_kvaser_bus_off_held()
         test_kvaser_bus_off_held_shared()
         test_kvaser_failed_open_closes_handles()
+        test_kvaser_status_handle_after_close()
         test_kvaser_status_handle_fallback()
         test_kvaser_init_access()
         test_kvaser_tx_paths()

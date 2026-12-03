@@ -23,8 +23,9 @@ silently:
     gives them: a number closed twice may close somebody else's handle.
 
 For failures: refuse_bitrates (canSetBusParams answers canERR_PARAM for them, as a device
-does for a timing it can't run) and failing (a function name -> the error code it returns,
-doing nothing).
+does for a timing it can't run), failing (a function name -> the error code it returns,
+doing nothing), before_call (called as before_call(name, args) ahead of every function,
+outside the library's lock: a test runs something at an exact point).
 
 `fake.dll` is the library object (fake.dll["canReadWait"](...)); install(module) puts
 python-can's wrapped functions (with python-can's error checks) into its kvaser module, so
@@ -150,6 +151,7 @@ class FakeCanlib:
         self.reuse_handles = reuse_handles     # the lowest free number for a new handle
         self.refuse_bitrates: set[int] = set()  # canSetBusParams: canERR_PARAM for these
         self.failing: dict[str, int] = {}      # function name -> the error code it returns
+        self.before_call = None                # before_call(name, args), outside the lock
         self.wire = []                         # (ident, data, dlc, flags) acknowledged frames
         self.calls = []                        # (function, handle id or None, thread id)
         self.lock = threading.RLock()
@@ -358,6 +360,8 @@ class FakeCanlib:
         fn = getattr(self, "f_" + name, None)
         if fn is None:
             raise AttributeError(f"function '{name}' not found")
+        if self.before_call is not None:
+            self.before_call(name, args)
         with self.lock:
             handle = None
             if name not in ("canGetNumberOfChannels", "canGetChannelData", "canOpenChannel",

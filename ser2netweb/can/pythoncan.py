@@ -580,6 +580,7 @@ class KvaserLink:
                              | (kv.canOPEN_OVERRIDE_EXCLUSIVE if exclusive else 0))
         self._status: dict[int, int] = {}
         self._status_lock = threading.Lock()
+        self.closed = False             # close_status_handles() ran: no new status handle
         self.status_target = "status-handle"   # or "write-handle", see probe()
         self.status_error = ""
         # the reader thread's buffers
@@ -631,12 +632,18 @@ class KvaserLink:
         return self.channel
 
     def status_handle(self) -> Any:
-        """The handle the calling thread queries the channel with."""
-        if self.status_target == "write-handle":
-            return self.write_handle
+        """The handle the calling thread queries the channel with. Raises CanlibError once
+        the link is closed: the status thread polls without the backend's lock, so a
+        reopen can close the link between two of its calls, and a handle opened then would
+        stay open for good (nothing closes the handles of a link that was dropped)."""
         tid = threading.get_ident()
         with self._status_lock:
+            if self.closed:
+                raise kv.CanlibError("canOpenChannel", kv.canERR_INVHANDLE,
+                                     "the bus was closed")
             handle = self._status.get(tid)
+        if self.status_target == "write-handle":
+            return self.write_handle
         if handle is None:
             try:
                 handle = self.cl.open_channel(self.current_channel(), self.status_flags)
@@ -645,11 +652,20 @@ class KvaserLink:
                 self.status_target, self.status_error = "write-handle", str(e)
                 return self.write_handle
             with self._status_lock:
-                self._status[tid] = handle
+                closed = self.closed
+                if not closed:
+                    self._status[tid] = handle
+            if closed:     # (closed while it opened: close_status_handles() missed it)
+                with contextlib.suppress(kv.CanlibError, OSError):
+                    self.cl.close(handle)
+                raise kv.CanlibError("canOpenChannel", kv.canERR_INVHANDLE,
+                                     "the bus was closed")
         return handle
 
     def close_status_handles(self) -> None:
+        """Closes the status handles; status_handle() opens none after this."""
         with self._status_lock:
+            self.closed = True
             handles = list(self._status.values())
             self._status.clear()
         for handle in handles:
@@ -1280,10 +1296,15 @@ class PythonCanBackend:
             return LinkInfo(state="stopped", up=False, name=self._name(),
                             detail={"interface": self.interface, "error": self._error})
         if link is not None:
-            # status through python-can's write handle: not while send() writes to it
-            with (self._tx_lock if link.status_target == "write-handle"
-                  else contextlib.nullcontext()):
-                info, frames = link.poll(self.settings, self.manage, self._want_bitrate())
+            try:
+                # status through python-can's write handle: not while send() writes to it
+                with (self._tx_lock if link.status_target == "write-handle"
+                      else contextlib.nullcontext()):
+                    info, frames = link.poll(self.settings, self.manage, self._want_bitrate())
+            except kv.CanlibError:
+                if not link.closed:
+                    raise
+                return self._link_info()   # (a reopen closed it meanwhile: the new bus's)
             info.restarts = self.restarts
             info.detail["python_can"] = _version(self._can)
             info.detail["warnings"] = [*info.detail.get("warnings", []), *self._warnings]
