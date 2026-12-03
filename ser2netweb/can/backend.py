@@ -36,7 +36,8 @@ class NotSupported(BackendError):
 
 # transmitter delay compensation (TDC) of the CAN FD data phase: "" leaves it to the driver
 # (Linux turns it on by itself, in auto mode, where the data phase allows it), auto (the
-# controller measures the delay, tdcv), manual (tdcv as given), off
+# controller measures the delay, tdcv; without tdco the driver computes that: Linux puts the
+# secondary sample point at the data sample point), manual (tdcv as given), off
 TDC_MODES = ("", "auto", "manual", "off")
 # the largest tdcv, tdco and tdcf when the adapter reports no limits of its own
 TDC_MAX = 127
@@ -86,7 +87,8 @@ class BusSettings:
     triple_sampling: bool = False    # three samples per bit (classic, low bit rates)
     # transmitter delay compensation of the CAN FD data phase (TDC_MODES); its values in
     # CAN clock periods ("minimum time quanta"), 0 when not given: tdcv the delay (manual
-    # only), tdco the secondary sample point's offset, tdcf the filter window
+    # only), tdco the secondary sample point's offset (auto: 0 lets the driver compute
+    # it), tdcf the filter window (with tdco only)
     tdc_mode: str = ""
     tdcv: int = 0
     tdco: int = 0
@@ -115,8 +117,8 @@ def unsupported(s: BusSettings, caps: Optional[Collection[str]],
                 f"(tdc-{s.tdc_mode}).")
     for name in ("tdcv", "tdco", "tdcf") if s.tdc_mode == "manual" else ("tdco", "tdcf"):
         value = getattr(s, name)
-        if name == "tdcf" and not value:
-            continue   # (not asked for)
+        if not value and (name == "tdcf" or (name == "tdco" and s.tdc_mode == "auto")):
+            continue   # (not asked for; tdco in auto mode: the driver computes it)
         low = int((tdc or {}).get(f"{name}_min", 0))
         high = int((tdc or {}).get(f"{name}_max", TDC_MAX))
         if name == "tdcf" and tdc is not None and not high:

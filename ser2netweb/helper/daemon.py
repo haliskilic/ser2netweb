@@ -329,8 +329,8 @@ def parse_settings(raw: Any) -> BusSettings:
          "tdcv, tdco and tdcf need tdc_mode auto or manual")
     need(s.tdc_mode != "manual" or bool(s.tdcv and s.tdco), "tdc_mode manual needs tdcv and "
          "tdco")
-    need(s.tdc_mode != "auto" or bool(s.tdco and not s.tdcv), "tdc_mode auto needs tdco and "
-         "no tdcv")
+    need(s.tdc_mode != "auto" or not s.tdcv, "tdc_mode auto takes no tdcv")
+    need(bool(s.tdco) or not s.tdcf, "tdcf needs tdco")
     return s
 
 
@@ -382,7 +382,9 @@ def can_args(s: BusSettings, link: Link) -> list[str]:
 def tdc_args(s: BusSettings, link: Link) -> list[str]:
     """The transmitter delay compensation part of can_args (iproute2 5.16 and later): the
     mode, and its values as whole numbers. "off" on an interface without TDC says nothing
-    (there is nothing to switch off)."""
+    (there is nothing to switch off). Auto without tdco says nothing either: the kernel
+    then turns TDC on in auto mode itself, with tdco at the data sample point, where the
+    data phase allows it (it takes `tdc-mode auto` only with a tdco)."""
     has = None if link.supported is None else {n for n in ("tdc-auto", "tdc-manual")
                                                if n in link.supported}
     if s.tdc_mode == "off":
@@ -390,6 +392,8 @@ def tdc_args(s: BusSettings, link: Link) -> list[str]:
     if has is not None and f"tdc-{s.tdc_mode}" not in has:
         raise Refusal("not_supported", "The adapter can't do transmitter delay compensation "
                                        f"in {s.tdc_mode} mode (tdc-{s.tdc_mode}).")
+    if s.tdc_mode == "auto" and not s.tdco:
+        return []
     a = ["tdc-mode", s.tdc_mode]
     if s.tdc_mode == "manual":
         a += ["tdcv", str(int(s.tdcv))]

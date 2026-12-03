@@ -10,7 +10,8 @@ treats them.
     what; a bus survives to_dict / from_dict unchanged; tx.allow_ids reads ids and ranges;
   * the driver-test modes and transmitter delay compensation are off (not asked for) by
     default, stored and read back, and refused where they contradict each other (non-ISO
-    or TDC without CAN FD, manual TDC without tdcv and tdco, values out of range ...);
+    or TDC without CAN FD, manual TDC without tdcv and tdco, a filter window without tdco,
+    values out of range ...); auto TDC without tdco is taken (the driver computes it);
   * a config.json of 3.1.1 (no can_buses) loads, saves and starts unchanged: the key is
     written only when there are buses, so the file is not rewritten;
   * ids: an invalid one, or one a bus before it has, becomes one derived from it (the
@@ -275,7 +276,7 @@ def test_test_modes_and_tdc():
         ({**fd, "tdc_mode": "manual", "tdco": 10}, "Manual TDC needs tdcv"),
         ({**fd, "tdc_mode": "manual", "tdcv": 10}, "Manual TDC needs tdcv"),
         ({**fd, "tdc_mode": "auto", "tdcv": 5, "tdco": 10}, "measures tdcv itself"),
-        ({**fd, "tdc_mode": "auto"}, "Automatic TDC needs tdco"),
+        ({**fd, "tdc_mode": "auto", "tdcf": 5}, "filter window (tdcf) needs tdco"),
     ]
     for over, text in cases:
         refused(bus(bus=over), text)
@@ -283,7 +284,9 @@ def test_test_modes_and_tdc():
              "triple_sampling": True, "listen_only": False},
             {**fd, "fd_non_iso": True, "tdc_mode": "auto", "tdco": 30, "tdcf": 40},
             {**fd, "tdc_mode": "manual", "tdcv": 12, "tdco": 30},
-            {**fd, "tdc_mode": "off"}, {**fd, "tdc_mode": ""}]
+            {**fd, "tdc_mode": "off"}, {**fd, "tdc_mode": ""},
+            # auto without tdco: the driver computes it (Linux: the data sample point)
+            {**fd, "tdc_mode": "auto"}]
     for over in good:
         b = CanBusConfig.from_dict(bus(bus=over))
         b.validate_input()
@@ -298,9 +301,11 @@ def test_test_modes_and_tdc():
     try:
         refused(bus(bus={"fd_non_iso": True}), "CAN FD")
         try:
-            CanBusConfig.from_dict(bus(bus={**fd, "tdc_mode": "auto"})).validate_input()
+            CanBusConfig.from_dict(bus(bus={**fd, "tdc_mode": "auto", "tdcf": 5})
+                                   ).validate_input()
+            raise AssertionError("tdcf without tdco taken")
         except ConfigError as e:
-            assert "tdco" in str(e) and "Automatic" not in str(e), str(e)
+            assert "tdco" in str(e) and "filtre" in str(e), str(e)
     finally:
         i18n.reset(tok)
     print(f"test modes and TDC: off by default, stored and read back, {len(cases)} "

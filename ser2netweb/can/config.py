@@ -623,9 +623,9 @@ def modes_problem(b: BusSettings) -> None:
         raise ConfigError(_("Manual TDC needs tdcv (the delay) and tdco (the offset)."))
     if b.tdc_mode == "auto" and b.tdcv:
         raise ConfigError(_("Automatic TDC measures tdcv itself: leave it 0."))
-    if b.tdc_mode == "auto" and not b.tdco:
-        raise ConfigError(_("Automatic TDC needs tdco, the offset of the secondary sample "
-                            "point (the bit-timing calculator suggests it)."))
+    # (auto without tdco: the driver computes it; a filter window is set against a tdco)
+    if b.tdcf and not b.tdco:
+        raise ConfigError(_("The TDC filter window (tdcf) needs tdco as well."))
 
 
 def lend_problem(lend: CanLend, kind: str) -> None:

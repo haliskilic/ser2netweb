@@ -371,14 +371,16 @@ def newlink_settings(index: int, settings: BusSettings, supported: Optional[int]
             mask |= bit
         elif (current or 0) & bit:
             mask |= bit
-    tdc_on = settings.tdc_mode in ("auto", "manual")
-    if tdc_on:
-        wanted |= CAN_CTRLMODE_TDC_AUTO if settings.tdc_mode == "auto" else \
-            CAN_CTRLMODE_TDC_MANUAL
     # TDC: the mode asked for on and the other off, or both off; with neither flag named
-    # ("" in tdc_mode) the kernel sets TDC up itself
-    if settings.tdc_mode and (tdc_on or has_tdc or supported is not None
-                              or (current or 0) & CAN_CTRLMODE_TDC_MASK):
+    # ("" in tdc_mode) the kernel sets TDC up itself: auto, with tdco at the data sample
+    # point, where the data phase allows it (can_calc_tdco). Auto without tdco is that: the
+    # kernel takes a TDC flag only with IFLA_CAN_TDC, and that only with a tdco
+    tdc_mode = "" if settings.tdc_mode == "auto" and not settings.tdco else settings.tdc_mode
+    tdc_on = tdc_mode in ("auto", "manual")
+    if tdc_on:
+        wanted |= CAN_CTRLMODE_TDC_AUTO if tdc_mode == "auto" else CAN_CTRLMODE_TDC_MANUAL
+    if tdc_mode and (tdc_on or has_tdc or supported is not None
+                     or (current or 0) & CAN_CTRLMODE_TDC_MASK):
         mask |= CAN_CTRLMODE_TDC_MASK
     if supported is not None:
         # a mode the driver does not have can't be named at all (EOPNOTSUPP), even as off
@@ -386,7 +388,7 @@ def newlink_settings(index: int, settings: BusSettings, supported: Optional[int]
     data += _rtattr(IFLA_CAN_CTRLMODE, struct.pack("=II", mask, wanted & mask))
     if tdc_on:
         tdc = b""
-        if settings.tdc_mode == "manual":
+        if tdc_mode == "manual":
             tdc += _rtattr(IFLA_CAN_TDC_TDCV, struct.pack("=I", settings.tdcv))
         tdc += _rtattr(IFLA_CAN_TDC_TDCO, struct.pack("=I", settings.tdco))
         if settings.tdcf:
@@ -693,6 +695,51 @@ def modes_of(can: dict[str, Any]) -> Optional[set[str]]:
     return {CTRLMODE_NAMES[bit] for bit in CAPS_OF_MODES if supported & bit}
 
 
+def data_phase(s: BusSettings, can: dict[str, Any]) -> Optional[tuple[int, int]]:
+    """(the prescaler, the sample point in CAN clock periods) of the CAN FD data phase
+    Linux sets up for `s` on an interface (parse_link's `can`): its segments as given, or
+    what can_calc_bittiming() picks for the data bit rate. None when that can't be told
+    (no clock or limits reported, a tq that two roundings make two prescalers of)."""
+    clock = can.get("clock")
+    if not clock:
+        return None
+    if s.data_tq and s.data_phase_seg2:
+        ns = int(clock) * s.data_tq
+        brps = {ns // 1_000_000_000, (ns + 499_999_999) // 1_000_000_000}
+        if len(brps) != 1 or not min(brps):
+            return None
+        brp = brps.pop()
+        return brp, brp * (1 + s.data_prop_seg + s.data_phase_seg1)
+    from .bittiming import _limits_of, linux_calc
+    limits = _limits_of(can.get("data_bittiming_const"), "data")
+    t = linux_calc(limits, clock, s.data_bitrate, s.data_sample_point) if limits else None
+    return (t.brp, t.brp * (1 + t.tseg1)) if t is not None else None
+
+
+def tdc_problem(s: BusSettings, can: dict[str, Any]) -> str:
+    """Why Linux won't run the transmitter delay compensation `s` asks for on an interface
+    (parse_link's `can`) where unsupported() lets it pass ("" when it will), an English
+    sentence: auto without tdco is TDC left to the kernel, which turns it on only where the
+    data phase's prescaler is 1 or 2 (ISO 11898-1) and its sample point is within the
+    driver's tdco range (can_calc_tdco)."""
+    if not s.fd or s.tdc_mode != "auto" or s.tdco:
+        return ""
+    phase = data_phase(s, can)
+    if phase is None:
+        return ""   # (the kernel's call)
+    brp, point = phase
+    if brp > 2:
+        return ("Linux computes tdco for automatic transmitter delay compensation only "
+                "where the data phase's prescaler is 1 or 2 (ISO 11898-1); this data bit "
+                f"timing has {brp}: give tdco, or leave the TDC mode to the driver.")
+    low = int((can.get("tdc_const") or {}).get("tdco_min", 0))
+    if point < low:
+        return (f"Linux puts tdco at the data sample point, {point} CAN clock periods, "
+                f"below the adapter's smallest tdco {low}: give tdco, or leave the TDC mode "
+                "to the driver.")
+    return ""
+
+
 def link_info_from(link: LinkData, sysinfo: dict[str, Any],
                    hw_stamps: Optional[bool] = None) -> LinkInfo:
     """LinkInfo from what rtnetlink and /sys said."""
@@ -917,7 +964,8 @@ class SocketCanBackend:
             raise NotSupported(f"{self.iface} is a virtual CAN interface ({link.kind or '?'}): "
                                "it has no bit timing or modes to set.")
         # what the driver lacks is refused before the interface goes down, with the reason
-        if problem := unsupported(settings, modes_of(link.can), link.can.get("tdc_const")):
+        if problem := (unsupported(settings, modes_of(link.can), link.can.get("tdc_const"))
+                       or tdc_problem(settings, link.can)):
             raise NotSupported(f"{self.iface}: {problem}")
         body = newlink_settings(self.index, settings, link.can.get("ctrlmode_supported"),
                                 link.can.get("ctrlmode"), "tdc_const" in link.can)

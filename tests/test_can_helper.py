@@ -355,6 +355,11 @@ def test_test_modes_and_tdc_arguments():
     s = BusSettings(**fd, tdc_mode="manual", tdcv=12, tdco=30)
     assert daemon.can_args(s, link)[-8:] == ["tdc-mode", "manual", "tdcv", "12", "tdco", "30",
                                              "restart-ms", "100"]
+    # auto without tdco: nothing named, the kernel turns auto on with its own tdco (it takes
+    # `tdc-mode auto` only with a tdco); an adapter without tdc-auto refuses it all the same
+    for where in (link, daemon.Link(kind="can")):
+        a = daemon.can_args(BusSettings(**fd, tdc_mode="auto"), where)
+        assert "tdc-mode" not in a and "tdco" not in a, a
     # not asked for: not named, unless on now (then off); an ip that says nothing: not named
     a = daemon.can_args(BusSettings(**fd), link)
     assert not set(a) & {"loopback", "cc-len8-dlc", "tdc-mode"}, a
@@ -378,6 +383,8 @@ def test_test_modes_and_tdc_arguments():
     raises(daemon.Refusal, daemon.can_args, BusSettings(loopback=True), plain,
            contains="can't do loopback mode")
     raises(daemon.Refusal, daemon.can_args, BusSettings(**fd, tdc_mode="auto", tdco=3), plain,
+           contains="tdc-auto")
+    raises(daemon.Refusal, daemon.can_args, BusSettings(**fd, tdc_mode="auto"), plain,
            contains="tdc-auto")
     assert "cc-len8-dlc" in daemon.can_args(BusSettings(cc_len8_dlc=True), plain)
     print("ip link arguments: the test modes on (off only where on now), TDC auto / manual "
@@ -417,6 +424,7 @@ def test_settings_checked():
            ({**good, "fd": True, "tdcf": 4}, "need tdc_mode auto or manual"),
            ({**good, "fd": True, "tdc_mode": "manual", "tdco": 5}, "manual needs tdcv"),
            ({**good, "fd": True, "tdc_mode": "auto", "tdcv": 5, "tdco": 5}, "no tdcv"),
+           ({**good, "fd": True, "tdc_mode": "auto", "tdcf": 5}, "tdcf needs tdco"),
            ([], "settings must be a JSON object")]
     for raw, why in bad:
         raises(daemon.Refusal, daemon.parse_settings, raw, contains=why)
@@ -426,6 +434,8 @@ def test_settings_checked():
                                "tdcv": 12, "tdco": 30, "tdcf": 40, "loopback": True})
     assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf, s.fd_non_iso, s.loopback) == (
         "manual", 12, 30, 40, True, True), s
+    s = daemon.parse_settings({**good, "fd": True, "tdc_mode": "auto"})
+    assert (s.tdc_mode, s.tdco) == ("auto", 0), s   # (tdco: the kernel's)
     print(f"settings: exactly BusSettings' fields, typed, in range ({len(bad)} refusals)  OK")
 
 

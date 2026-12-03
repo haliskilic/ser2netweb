@@ -197,7 +197,7 @@
             {% endfor %}
           </select></label>
         <label data-show-when="bus.tdc_mode=manual">tdcv <span class="muted">({{ _("the delay, in CAN clock periods") }})</span> {{ num("bus.tdcv", b.tdcv, 0, 127) }}</label>
-        <label data-show-when="bus.tdc_mode=auto,manual">tdco <span class="muted">({{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it") }})</span> {{ num("bus.tdco", b.tdco, 0, 127) }}</label>
+        <label data-show-when="bus.tdc_mode=auto,manual">tdco <span class="muted">({{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it; 0 in auto mode: the driver computes it") }})</span> {{ num("bus.tdco", b.tdco, 0, 127) }}</label>
         <label data-show-when="bus.tdc_mode=auto,manual">tdcf <span class="muted">({{ _("the filter window, in CAN clock periods; 0: not set") }})</span> {{ num("bus.tdcf", b.tdcf, 0, 127) }}</label>
       </div>
     </details>

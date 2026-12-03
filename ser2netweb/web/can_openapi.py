@@ -55,9 +55,11 @@ _MODE_NOTES = {
     "tdcv": f"Manual TDC: the transmitter delay, in CAN clock periods (0 to {TDC_MAX}, or "
             "what the adapter reports).",
     "tdco": "TDC auto and manual: the offset of the secondary sample point, in CAN clock "
-            "periods (the bit-timing calculator suggests it: the data sample point).",
-    "tdcf": "TDC: the filter window, in CAN clock periods (0: not set; adapters that have "
-            "one).",
+            "periods (the bit-timing calculator suggests it: the data sample point). Auto "
+            "without it (0): the driver computes it (Linux: the data sample point, where "
+            "the data prescaler is 1 or 2; refused where it is not).",
+    "tdcf": "TDC: the filter window, in CAN clock periods (0: not set; with tdco; adapters "
+            "that have one).",
 }
 NOTES = {
     **{(cls, name): text for name, text in _MODE_NOTES.items()

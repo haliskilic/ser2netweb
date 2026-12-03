@@ -310,6 +310,13 @@ def test_rtnetlink_requests_test_modes_and_tdc():
         not flags & sc.CAN_CTRLMODE_TDC_MASK and tdc is None
     mask, flags, tdc = _sent(sc.newlink_settings(9, BusSettings(**base), supported=ALL_MODES))
     assert not mask & sc.CAN_CTRLMODE_TDC_MASK and tdc is None
+    # auto without tdco: as "", neither flag named, so the kernel turns auto on with its own
+    # tdco (a TDC flag without IFLA_CAN_TDC, or IFLA_CAN_TDC without TDCO, is EOPNOTSUPP)
+    for kw in ({"supported": ALL_MODES}, {"has_tdc": True},
+               {"current": sc.CAN_CTRLMODE_TDC_MANUAL}):
+        mask, flags, tdc = _sent(sc.newlink_settings(9, BusSettings(**base, tdc_mode="auto"),
+                                                     **kw))
+        assert not mask & sc.CAN_CTRLMODE_TDC_MASK and tdc is None, (kw, hex(mask), tdc)
     # a kernel that does not say what the driver has: only what is switched on is named,
     # and switched off where it is on now; "off" only where the driver has TDC
     s = BusSettings(**base, loopback=True, tdc_mode="off")
@@ -362,8 +369,56 @@ def test_apply_refuses_up_front():
     del can["ctrlmode_supported"]
     b.apply(BusSettings(loopback=True))
     assert len(cycled) == 2, cycled
+    # auto without tdco: where Linux won't compute one (a data prescaler above 2), refused
+    can.update(clock=80_000_000, data_bittiming_const=M_CAN_DATA, ctrlmode_supported=ALL_MODES)
+    try:
+        b.apply(BusSettings(fd=True, data_bitrate=500000, tdc_mode="auto"))
+        raise AssertionError("auto TDC without tdco taken at a data prescaler of 5")
+    except NotSupported as e:
+        assert "prescaler is 1 or 2" in str(e) and "has 5" in str(e), e
+    assert len(cycled) == 2, cycled
+    b.apply(BusSettings(fd=True, data_bitrate=2000000, tdc_mode="auto"))
+    assert len(cycled) == 3, cycled
     print("apply: a mode or TDC the driver lacks, a TDC value out of its range refused "
           "before the interface goes down; a kernel that does not say: the driver's call  OK")
+
+
+M_CAN_DATA = {"name": "m_can", "tseg1_min": 1, "tseg1_max": 32, "tseg2_min": 1,
+              "tseg2_max": 16, "sjw_max": 16, "brp_min": 1, "brp_max": 32, "brp_inc": 1}
+
+
+def test_tdc_left_to_the_kernel():
+    """Auto TDC without tdco: Linux computes tdco (the data sample point, in CAN clock
+    periods) only where the data phase's prescaler is 1 or 2 and the point is within the
+    driver's tdco range; elsewhere that is refused up front. The data phase is the one
+    can_calc_bittiming() picks for the bit rate, or the segments as given."""
+    tdc = {"tdcv_min": 1, "tdcv_max": 127, "tdco_min": 0, "tdco_max": 127, "tdcf_min": 0,
+           "tdcf_max": 127}
+    can = {"clock": 80_000_000, "data_bittiming_const": M_CAN_DATA, "tdc_const": tdc}
+    auto = dict(fd=True, tdc_mode="auto")
+    for rate, phase in ((2_000_000, (1, 30)), (1_000_000, (2, 60)), (500_000, (5, 140))):
+        assert sc.data_phase(BusSettings(**auto, data_bitrate=rate), can) == phase, rate
+    segs = dict(data_prop_seg=7, data_phase_seg1=7, data_phase_seg2=5)
+    assert sc.data_phase(BusSettings(**auto, data_tq=25, **segs), can) == (2, 30)
+    assert sc.data_phase(BusSettings(**auto, data_tq=19, **segs), can) is None  # (1.52)
+    assert sc.data_phase(BusSettings(**auto), {"clock": 80_000_000}) is None
+    assert sc.data_phase(BusSettings(**auto), {"data_bittiming_const": M_CAN_DATA}) is None
+    assert sc.tdc_problem(BusSettings(**auto, data_bitrate=2_000_000), can) == ""
+    assert sc.tdc_problem(BusSettings(**auto, data_bitrate=1_000_000), can) == ""
+    assert "has 5" in sc.tdc_problem(BusSettings(**auto, data_bitrate=500_000), can)
+    assert "has 4" in sc.tdc_problem(BusSettings(**auto, data_tq=50, **segs), can)
+    # with tdco given (or another mode, or classic CAN), the kernel takes it at any prescaler
+    for s in (BusSettings(**auto, data_bitrate=500_000, tdco=40),
+              BusSettings(fd=True, data_bitrate=500_000, tdc_mode=""),
+              BusSettings(fd=True, data_bitrate=500_000, tdc_mode="manual", tdcv=5, tdco=9),
+              BusSettings(data_bitrate=500_000, tdc_mode="auto")):
+        assert sc.tdc_problem(s, can) == "", s
+    # the data sample point below the driver's smallest tdco
+    low = {**can, "tdc_const": {**tdc, "tdco_min": 40}}
+    assert "below the adapter's smallest tdco 40" in sc.tdc_problem(
+        BusSettings(**auto, data_bitrate=2_000_000), low)
+    print("auto TDC without tdco: the data phase Linux sets up (calculated or as given), "
+          "refused up front where Linux would leave TDC off  OK")
 
 
 # ------------------------------------------------------------------------- with vcan
@@ -682,6 +737,7 @@ def main():
     test_rtnetlink_test_modes_and_tdc()
     test_rtnetlink_requests_test_modes_and_tdc()
     test_apply_refuses_up_front()
+    test_tdc_left_to_the_kernel()
     test_identify_through_the_helper()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0") \
         and os.path.exists("/sys/class/net/vcan1")

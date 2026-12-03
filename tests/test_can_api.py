@@ -499,6 +499,14 @@ def test_modes_and_raw_dlc(srv: Server, admin: Api, operator: Api, viewer: Api) 
     assert st == 200 and s["ok"] and not s["differs"], out
     assert (s["actual"]["tdc_mode"], s["actual"]["tdcv"], s["actual"]["tdco"],
             s["actual"]["fd_non_iso"]) == ("manual", 12, 30, True), s["actual"]
+    # auto without tdco: the driver computes it (the simulated bus takes it as it is)
+    st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "auto", "tdcv": 0, "tdco": 0})
+    s = out["settings"]
+    assert st == 200 and s["ok"] and not s["differs"], out
+    assert (s["wanted"]["tdc_mode"], s["wanted"]["tdco"], s["actual"]["tdc_mode"]) == (
+        "auto", 0, "auto"), s
+    st, out = admin.put(f"/buses/{LAB}/settings", {"tdc_mode": "auto", "tdcf": 4})
+    assert st == 400 and "needs tdco" in out["detail"], out
     st, out = admin.put(f"/buses/{LAB}/settings", {"fd": False})
     s = out["settings"]
     assert st == 200 and s["ok"], out
