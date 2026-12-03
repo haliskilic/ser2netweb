@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 from typing import Any, Dict, List, Optional
 
 from .bridge import BridgeError, LocalFrame
@@ -93,14 +94,22 @@ class KvaserApi:
 
 
 class KvaserVirtualPort:
-    """Channel N of a Kvaser virtual device as the local side of a bridge."""
+    """Channel N of a Kvaser virtual device as the local side of a bridge.
+
+    The bridge reads on one thread and writes on another. When the bus's bit rate or CAN FD
+    setting changes, the reading thread opens the channel again, between two reads: a
+    channel closed under a read that waits on it fails that read (CANlib's handles are
+    not to be closed from another thread), and the bridge would stop. Writes wait for the
+    swap (the lock)."""
 
     def __init__(self, channel: int, api: Optional[KvaserApi] = None) -> None:
         self.channel = int(channel)
         self.api = api or KvaserApi()
         self.name = f"Kvaser virtual channel {self.channel}"
         self._bus: Any = None
-        self._settings: Dict[str, Any] = {}
+        self._settings: Dict[str, Any] = {}     # what the open channel was opened with
+        self._pending: Optional[Dict[str, Any]] = None   # open it again with these
+        self._lock = threading.Lock()           # the channel object: writes, the swap
         self._can: Any = None
 
     def open(self, settings: Dict[str, Any]) -> None:
@@ -115,6 +124,7 @@ class KvaserVirtualPort:
         self._settings = dict(settings)
 
     def read(self, timeout: float) -> List[LocalFrame]:
+        self._reopen_if_asked()
         bus = self._bus
         if bus is None:
             return []
@@ -150,35 +160,50 @@ class KvaserVirtualPort:
                            channel=self.channel)
 
     def write(self, frame: Frame) -> bool:
-        bus = self._bus
-        if bus is None:
-            return False
-        if frame.fd and not self._settings.get("fd"):
-            return False
-        try:
-            bus.send(self.message(frame))
-            return True
-        except Exception as e:  # can.CanError: the channel's transmit buffer is full
-            log.debug("%s: %s", self.name, e)
-            return False
+        with self._lock:
+            bus = self._bus
+            if bus is None:
+                return False
+            if frame.fd and not self._settings.get("fd"):
+                return False
+            try:
+                bus.send(self.message(frame))
+                return True
+            except Exception as e:  # can.CanError: the channel's transmit buffer is full
+                log.debug("%s: %s", self.name, e)
+                return False
 
     def reconfigure(self, settings: Dict[str, Any]) -> None:
+        """The bus's settings changed (called on the writing thread): the reading thread
+        opens the channel again with them before its next read, when the bit rate or CAN
+        FD differ from what it was opened with."""
         keys = ("bitrate", "fd", "data_bitrate")
-        if all(settings.get(k) == self._settings.get(k) for k in keys) or self._bus is None:
-            self._settings.update(settings)
-            return
-        log.warning("%s: the bus now runs %s bit/s%s; opening the channel again", self.name,
-                    settings.get("bitrate"), " CAN FD" if settings.get("fd") else "")
-        old, self._bus = self._bus, None
-        try:
-            old.shutdown()
-        except Exception:
-            pass
-        self._bus = self.api.open(self.channel, settings)
-        self._settings = dict(settings)
+        with self._lock:
+            if self._bus is None:
+                return
+            same = all(settings.get(k) == self._settings.get(k) for k in keys)
+            self._pending = None if same else dict(settings)
+
+    def _reopen_if_asked(self) -> None:
+        with self._lock:
+            settings, self._pending = self._pending, None
+            if settings is None or self._bus is None:
+                return
+            log.warning("%s: the bus now runs %s bit/s%s; opening the channel again",
+                        self.name, settings.get("bitrate"),
+                        " CAN FD" if settings.get("fd") else "")
+            old, self._bus = self._bus, None
+            try:
+                old.shutdown()
+            except Exception:
+                pass
+            self._bus = self.api.open(self.channel, settings)
+            self._settings = dict(settings)
 
     def close(self) -> None:
-        bus, self._bus = self._bus, None
+        with self._lock:
+            bus, self._bus = self._bus, None
+            self._pending = None
         if bus is not None:
             try:
                 bus.shutdown()

@@ -1,12 +1,14 @@
 """The Kvaser virtual channel bridge, with python-can's "virtual" interface standing in for
 CANlib (the Kvaser calls sit behind KvaserApi): the remote bus reaches the tool on the other
 channel (CanKing's place here) and back, without an echo, error frames included; a
-physical channel is refused; the channel is opened again when the bus's bit rate changes.
-What only real CANlib can show is listed in ser2netweb_can/bridge_kvaser.py. Needs
+physical channel is refused; the channel is opened again when the bus's bit rate changes,
+by the thread that reads it (never closed under a read: CANlib would fail that read and the
+bridge stop). What only real CANlib can show is listed in ser2netweb_can/bridge_kvaser.py. Needs
 python-can (skips without it, unless SER2NETWEB_OPTIONAL_TESTS=1)."""
 from __future__ import annotations
 
 import itertools
+import threading
 import unittest
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +22,45 @@ from ser2netweb_can.frames import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BR
 _names = itertools.count()
 
 
+class Channel:
+    """python-can's virtual bus as an open CANlib channel: closed while a read waits on it
+    (from another thread), that read fails, as canReadWait on a closed handle does."""
+
+    def __init__(self, bus: Any) -> None:
+        self.bus = bus
+        self.lock = threading.Lock()
+        self.reading = 0
+        self.closed = False
+        self.closed_under_a_read = False
+
+    def recv(self, timeout: Optional[float] = None) -> Any:
+        import can
+        with self.lock:
+            if self.closed:
+                raise can.CanOperationError("the channel is closed")
+            self.reading += 1
+        try:
+            msg = self.bus.recv(timeout)
+        finally:
+            with self.lock:
+                self.reading -= 1
+        if self.closed:
+            raise can.CanOperationError("the channel was closed under the read")
+        return msg
+
+    def send(self, msg: Any, timeout: Optional[float] = None) -> None:
+        import can
+        if self.closed:
+            raise can.CanOperationError("the channel is closed")
+        self.bus.send(msg, timeout)
+
+    def shutdown(self) -> None:
+        with self.lock:
+            self.closed_under_a_read = self.closed_under_a_read or self.reading > 0
+            self.closed = True
+        self.bus.shutdown()
+
+
 class VirtualApi:
     """KvaserApi with python-can's virtual bus behind it."""
 
@@ -27,6 +68,7 @@ class VirtualApi:
         self.channel_name = channel_name
         self.virtual = virtual
         self.opened: List[Dict[str, Any]] = []
+        self.channels: List[Channel] = []
 
     def channel_info(self, channel: int) -> Dict[str, Any]:
         return {"name": f"Kvaser Virtual CAN Driver, channel {channel + 1}",
@@ -38,10 +80,11 @@ class VirtualApi:
         from ser2netweb_can.bridge_kvaser import kvaser_bus_kwargs
         kwargs = kvaser_bus_kwargs(channel, settings)
         self.opened.append(kwargs)
-        return can.Bus(interface="virtual", channel=self.channel_name,
-                       receive_own_messages=kwargs["receive_own_messages"],
-                       protocol=can.CanProtocol.CAN_FD if kwargs.get("fd") else
-                       can.CanProtocol.CAN_20)
+        self.channels.append(Channel(can.Bus(
+            interface="virtual", channel=self.channel_name,
+            receive_own_messages=kwargs["receive_own_messages"],
+            protocol=can.CanProtocol.CAN_FD if kwargs.get("fd") else can.CanProtocol.CAN_20)))
+        return self.channels[-1]
 
 
 class KvaserBridge(unittest.TestCase):
@@ -115,8 +158,27 @@ class KvaserBridge(unittest.TestCase):
         self.srv.inject(0x55, b"\x05")
         self.assertEqual(self.recv().arbitration_id, 0x55)
 
-    async def _set_bitrate(self) -> None:
-        self.srv._apply_settings({"bitrate": 250000})
+    async def _set_bitrate(self, bitrate: int = 250000) -> None:
+        self.srv._apply_settings({"bitrate": bitrate})
+
+    def test_settings_changes_never_close_the_channel_under_a_read(self) -> None:
+        # the reading thread waits in the channel nearly all the time: the channel is opened
+        # again there, between two reads, and the bridge goes on both ways
+        can = self.can
+        for n, bitrate in enumerate((250000, 125000, 500000), 2):
+            self.srv.call(self._set_bitrate(bitrate))
+            until(lambda n=n: len(self.api.opened) == n, what="the channel opened again")
+            self.assertEqual(self.api.opened[-1]["bitrate"], bitrate)
+            self.canking.send(can.Message(arbitration_id=0x100 + n, data=b"\x01",
+                                          is_extended_id=False))
+            until(lambda n=n: any(r.can_id == 0x100 + n for _s, _u, r in self.srv.sent),
+                  what="the tool's frame at the server")
+        self.assertIsNone(self.bridge.error)
+        self.assertTrue(self.bridge.running)
+        self.assertFalse([c for c in self.api.channels if c.closed_under_a_read])
+        self.assertEqual([c.closed for c in self.api.channels], [True, True, True, False])
+        self.srv.inject(0x56, b"\x06")
+        self.assertEqual(self.recv().arbitration_id, 0x56)
 
 
 class KvaserRefusals(unittest.TestCase):
