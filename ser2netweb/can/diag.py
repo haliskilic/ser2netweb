@@ -157,6 +157,8 @@ class DiagInput:
     health: Optional[dict[str, Any]] = None
     now: float = 0.0
     limits: Thresholds = field(default_factory=Thresholds)
+    # the minutes before the window (up to the window's first sample), oldest first
+    earlier: list[Sample] = field(default_factory=list)
 
 
 def diagnose(hub: Any, observer: Optional[BusObserver] = None, *,
@@ -172,13 +174,16 @@ def diagnose(hub: Any, observer: Optional[BusObserver] = None, *,
     errors = [f for f in recent if f.can_id & CAN_ERR_FLAG]
     now = time.time()
     history: list[Sample] = []
+    earlier: list[Sample] = []
     returns: dict[int, int] = {}
     lim = limits or Thresholds()
     if observer is not None:
         observer.sample(snap, ids, now)
         history = observer.window(lim.window_s, now)
+        if history:
+            earlier = [s for s in observer.samples if s.t <= history[0].t]
         returns = dict(observer.returns)
-    return analyse(DiagInput(snap, ids, errors, history, returns, health, now, lim))
+    return analyse(DiagInput(snap, ids, errors, history, returns, health, now, lim, earlier))
 
 
 # ---------------------------------------------------------------------------- the rules
@@ -312,7 +317,8 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
     for rule in (_bus_off, _no_ack, _no_valid_frames, _bitrate_mismatch, _fd_destroyed,
                  _tx_stuck, _bus_errors, _error_passive, _classic_on_fd, _rx_loss_adapter,
                  _rx_loss_host, _rx_loss_client, _tx_expired, _bus_load, _ids_silent,
-                 _node_vanishes, _settings_differ, _berr_off, _acks_every_frame):
+                 _node_vanishes, _settings_differ, _berr_off, _earlier_trouble,
+                 _acks_every_frame):
         item = rule(f, done)
         if item is not None:
             out.append(item)
@@ -842,6 +848,50 @@ def _berr_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
             f.tec or 0, f.rec or 0)],
         [_("Switch berr-reporting on to see every bus error (Kvaser on Linux: 6.14 or "
            "later).")])
+
+
+TROUBLE = {"bus-off", "bus-off-loop", "bitrate-mismatch", "no-ack", "no-valid-frames",
+           "bus-errors", "error-passive", "tx-stuck", "fd-frames-destroyed"}
+
+
+def _earlier_trouble(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
+    """The last minute is clean but the minutes kept before it were not: an intermittent
+    fault would leave no trace once the bus is healthy again."""
+    h = f.inp.earlier
+    if done & TROUBLE or len(h) < 2:
+        return None
+    first, last = h[0], h[-1]
+    if first.driver_bus_offs is not None and last.driver_bus_offs is not None:
+        bus_offs = last.driver_bus_offs - first.driver_bus_offs
+    else:
+        bus_offs = last.bus_off - first.bus_off
+    errors = last.errors - first.errors
+    stretch = _errors_only_s(h)
+    if bus_offs <= 0 and errors < f.inp.limits.min_errors and stretch < ERRORS_ONLY_S:
+        return None
+    seen = h + list(f.inp.history)
+    ended = max((b.t for a, b in zip(seen, seen[1:], strict=False)
+                 if b.errors > a.errors or b.bus_off > a.bus_off), default=last.t)
+    ago = max(0.0, (f.inp.now or time.time()) - ended)
+    evidence = []
+    if bus_offs > 0:
+        evidence.append(ngettext("{0} bus-off.", "{0} bus-offs.", bus_offs).format(bus_offs))
+    if errors > 0:
+        evidence.append(ngettext("{0} error frame.", "{0} error frames.", errors).format(
+            errors))
+    if stretch >= ERRORS_ONLY_S:
+        evidence.append(_("For {0:.0f} s only error frames came, not one valid frame: a "
+                          "bit rate that differed for a while, or a node cut off.").format(
+            stretch))
+    evidence.append(_("The last error came {0:.0f} s ago.").format(ago))
+    return finding(
+        "earlier-trouble", "info", _("Trouble earlier, over now"),
+        _("The last minute is clean, but the minutes before it were not. An intermittent "
+          "fault looks like this: a loose contact, a node that resets, a bit rate changed "
+          "for a while."), evidence,
+        [_("Look at the trace and the bus's log around that time."),
+         _("Arm a capture with an error-frame or state trigger to catch it next time.")],
+        bus_offs=bus_offs, errors=errors, ago_s=round(ago, 1))
 
 
 def _acks_every_frame(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:

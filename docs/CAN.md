@@ -682,7 +682,8 @@ that.
   acknowledges, the lone node, a listen-only partner, different bit rates, a classic node on
   a CAN FD bus, frames stuck in the transmit path, bus-off and bus-off loops, error passive,
   bus errors, frames lost in the adapter, on the computer or by one client, a busy bus,
-  identifiers that stop or come and go, settings that did not take.
+  identifiers that stop or come and go, settings that did not take; and, once the last
+  minute is clean again, the trouble of the minutes before it (an intermittent fault).
 - **Health report** (in the Diagnosis tab, `GET /api/v1/can/health`, and the start-up
   log): the kernel against the Leaf v3's 6.9, the CAN modules, modprobe blacklists (Kvaser's
   linuxcan), the USB adapters and their drivers, whether CAN sockets may be opened, the

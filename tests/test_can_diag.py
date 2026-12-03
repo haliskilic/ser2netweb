@@ -220,6 +220,24 @@ def test_errors_passive_and_fd():
     assert "for 40 s only error frames came" in be["explanation"], be
     f = run(snap(totals={"rx": 1000, "errors": 50}))
     assert "something is marginal" in f[0]["explanation"], "errors spread out: marginal"
+    # a bus-off loop 90 to 60 s ago, a clean last minute: the fault leaves a trace
+    earlier = [diag.Sample.of(snap(totals={"rx": 100 + (0 if i >= 10 else i), "errors": 300 * i,
+                                           "error_classes": {"bus-off": 9 * i}}), 850.0 + i)
+               for i in range(41)]
+    clean = [diag.Sample.of(snap(totals={"rx": 100 + i, "errors": 12000,
+                                         "error_classes": {"bus-off": 360}}), 890.0 + 2 * i)
+             for i in range(56)]
+    inp = diag.DiagInput(snap(totals={"rx": 210, "errors": 12000}), [ids_row("100")], [],
+                         clean, {}, None, 1000.0, earlier=earlier)
+    f = diag.analyse(inp)
+    et = next(x for x in f if x["code"] == "earlier-trouble")
+    assert et["severity"] == "info" and et["evidence"][:2] == ["360 bus-offs.",
+                                                                "12000 error frames."], et
+    assert "For 30 s only error frames came" in et["evidence"][2], et
+    assert et["evidence"][-1] == "The last error came 110 s ago.", et
+    inp.history = [diag.Sample.of(snap(totals={"rx": 100, "errors": 12000 + 50 * i}), 950.0 + i)
+                   for i in range(51)]
+    assert "earlier-trouble" not in codes(diag.analyse(inp)), "trouble now: no 'earlier'"
     # a classic adapter that takes part, error frames between valid classic frames: no
     # sign of CAN FD (a node at another bit rate on a classic bench makes the same)
     s = snap(totals={"rx": 1000, "errors": 30})

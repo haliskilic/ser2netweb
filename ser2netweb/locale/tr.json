@@ -3072,5 +3072,15 @@
   "{0} valid frame came {1}.": "{1} {0} geçerli çerçeve geldi.",
   "{0} valid frames came {1}.": "{1} {0} geçerli çerçeve geldi.",
   "Error passive": "Hata pasif",
-  "A counter of the adapter is at 128 or more: its own frames failed (no acknowledgement) or what arrived was broken (another bit rate, a sample point far off, the wiring). It is error active again once its own frames go through and it receives good ones.": "Adaptörün bir sayacı 128 ya da üstünde: ya kendi çerçeveleri başarısız oldu (onay gelmedi) ya da gelenler bozuktu (başka bir bit hızı, çok farklı bir örnekleme noktası, kablolama). Kendi çerçeveleri geçip sağlam çerçeveler aldıkça yeniden hata aktif olur."
+  "A counter of the adapter is at 128 or more: its own frames failed (no acknowledgement) or what arrived was broken (another bit rate, a sample point far off, the wiring). It is error active again once its own frames go through and it receives good ones.": "Adaptörün bir sayacı 128 ya da üstünde: ya kendi çerçeveleri başarısız oldu (onay gelmedi) ya da gelenler bozuktu (başka bir bit hızı, çok farklı bir örnekleme noktası, kablolama). Kendi çerçeveleri geçip sağlam çerçeveler aldıkça yeniden hata aktif olur.",
+  "{0} bus-off.": "{0} bus-off.",
+  "{0} bus-offs.": "{0} bus-off.",
+  "{0} error frame.": "{0} hata çerçevesi.",
+  "{0} error frames.": "{0} hata çerçevesi.",
+  "For {0:.0f} s only error frames came, not one valid frame: a bit rate that differed for a while, or a node cut off.": "{0:.0f} sn boyunca yalnızca hata çerçeveleri geldi, tek bir geçerli çerçeve gelmedi: bir süre farklı olan bir bit hızı ya da bağlantısı kesilen bir düğüm.",
+  "The last error came {0:.0f} s ago.": "Son hata {0:.0f} sn önce geldi.",
+  "Trouble earlier, over now": "Daha önce sorun vardı, şimdi geçti",
+  "The last minute is clean, but the minutes before it were not. An intermittent fault looks like this: a loose contact, a node that resets, a bit rate changed for a while.": "Son bir dakika temiz ama ondan önceki dakikalar değildi. Aralıklı bir arıza böyle görünür: gevşek bir temas, kendini sıfırlayan bir düğüm, bir süreliğine değişen bir bit hızı.",
+  "Look at the trace and the bus's log around that time.": "O zamanın çevresinde iz kaydına ve hattın günlüğüne bak.",
+  "Arm a capture with an error-frame or state trigger to catch it next time.": "Bir dahaki sefere yakalamak için hata çerçevesi ya da durum tetikli bir yakalama kur."
 }

@@ -1218,7 +1218,10 @@ class CanHub:
             if state is not None and state != link.state:
                 link.state = state
             if counts is not None:
-                link.tec, link.rec = counts
+                # (a "restarted" frame with 0 / 0 while the status still says error
+                # passive: counters that don't fit the state are not known)
+                fit = counters_fit(link.state, *counts)
+                link.tec, link.rec = counts if fit else (None, None)
 
     # ------------------------------------------------------------------ the status thread
     def _status(self) -> None:

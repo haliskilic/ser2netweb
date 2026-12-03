@@ -362,6 +362,12 @@ def test_recovered_from_error_passive():
     for state in ("bus-off", "error-active", "stopped", "unknown"):
         link = LinkInfo(state=state)
         assert recovered(link, 10_000, 10_000, True) is link, state
+    hub = _hub("hub-fit", start=False)
+    hub._link = LinkInfo(state="error-passive")
+    hub._note_error_frame(None, (0, 0))       # a "restarted" frame's 0 / 0, still passive
+    assert hub._link.tec is None and hub._link.rec is None, hub._link
+    hub._note_error_frame("error-active", (0, 0))
+    assert (hub._link.tec, hub._link.rec) == (0, 0), hub._link
     print("link state: error passive / warning without counters is over after 128 / 32 "
           "acknowledged frames of its own and a received one since the last error  OK")
 
