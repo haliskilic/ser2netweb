@@ -3490,8 +3490,12 @@ def external_name_problem(name: str) -> Optional[str]:
     / # ? % — because the Users panel sends names in form fields, not in URLs. But every
     character must be visible: a control, format (such as a right-to-left override or a
     zero-width space) or line-separator character would hide the real name in the Users
-    panel, the logs and the audit log. A name in parentheses is how the audit log marks
-    who acted without an account ("(no login)", "(command line)")."""
+    panel, the logs and the audit log. Nor can it be a name that stands for who acts
+    without an account, since the CAN buses' locks, leases and jobs belong to such names
+    (routes/can.Caller.user): one that starts in parentheses ("(no login)", "(command
+    line)", an open-access visitor's "(no login) 10.0.0.5") or an admin-issued REST
+    token's ("api-token", "api-token:NAME", letter case aside). Local account names can't
+    hold parentheses or ':'."""
     if not name:
         return "it is empty"
     if len(name) > EXTERNAL_NAME_MAX:
@@ -3504,6 +3508,13 @@ def external_name_problem(name: str) -> Optional[str]:
     if name.startswith("(") and name.endswith(")"):
         return ("a name in parentheses is how the audit log marks who acted without an "
                 "account, such as '(no login)'")
+    if name.startswith("(") and ")" in name:
+        return ("a name that starts in parentheses is how the CAN buses name who acts "
+                "without an account, such as '(no login) 10.0.0.5'")
+    folded = name.casefold()
+    if folded == "api-token" or folded.startswith("api-token:"):
+        return ("'api-token' and 'api-token:NAME' are the names of the REST API's tokens "
+                "(in the audit log and as the holder of a CAN lock)")
     return None
 
 

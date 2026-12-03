@@ -17,7 +17,11 @@ its echo, the adapter list — runs in a worker thread, never on the event loop.
 Who acts on a bus (Caller.user: the transmit and settings locks are by it, the hub's audit
 records name it) is the account; an open-access visitor is "(no login) <address>"; an
 admin-issued REST token is its audit name (api-token:NAME); a personal access token is
-its account (config.PersonalToken), the token's name in the audit records of the calls."""
+its account (config.PersonalToken), the token's name in the audit records of the calls.
+Locks, leases and jobs belong to that name, so the names of visitors and tokens are kept
+from accounts: local names hold neither ':' nor parentheses, and an LDAP/OIDC sign-in under
+such a name (or 'api-token', the old single token's) is refused
+(config.external_name_problem)."""
 from __future__ import annotations
 
 import asyncio
