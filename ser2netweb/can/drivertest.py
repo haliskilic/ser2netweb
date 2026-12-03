@@ -1177,7 +1177,9 @@ class MatrixParams:
 class TimingMatrix(_Base):
     """For each bit timing of a list: sets the bus up (through the hub's settings path,
     holding the settings lock), runs a short echo exchange with the DUT (or counts its
-    frames), records pass / fail with the error counters; puts the settings back."""
+    frames), records pass / fail with the error counters; puts the settings back. The
+    other settings are the bus's, but transmitter delay compensation: its values belong to
+    one data bit timing, so each CAN FD step leaves it to the driver (as BitrateScan)."""
 
     kind = "timing-matrix"
     Params = MatrixParams
@@ -1242,6 +1244,10 @@ class TimingMatrix(_Base):
         values.update(step)
         if values.get("data_bitrate") or values.get("data_tq"):
             values["fd"] = True
+        if values["fd"]:
+            # (the bus's tdco puts the secondary sample point into its own data bit: at a
+            # faster step's it lands outside the bit, and the step would fail for that)
+            values.update(tdc_mode="", tdcv=0, tdco=0, tdcf=0)
         if self.transmits:
             values["listen_only"] = False
         values["one_shot"] = False

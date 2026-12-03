@@ -770,9 +770,10 @@ that.
   it, through the bus's transmit policy: `canfdtest` (a host compatible with can-utils'
   `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),
   `generator` (cangen-like load, a target bus load, DLC 9..15), `timing-matrix` (bit
-  timings in turn, restored after), `latency` (request to response on the adapter's
-  clock), `expect` (byte-exact expected frames, also the first 10 000 of a log file),
-  `responder` (triggered and remote-request replies), `bitrate-scan`.
+  timings in turn, restored after; TDC left to the driver at each CAN FD step),
+  `latency` (request to response on the adapter's clock), `expect` (byte-exact expected
+  frames, also the first 10 000 of a log file), `responder` (triggered and remote-request
+  replies), `bitrate-scan`.
 
 ![The Bit timing tab: the settings for 500 kbit/s and a 2 Mbit/s CAN FD data phase, with TDC](screenshots/can-06-bit-timing.png)
 

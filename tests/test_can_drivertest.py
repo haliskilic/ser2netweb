@@ -15,6 +15,7 @@ the simulated bus, each with a planted fault the tool must find:
     that loses every 50th frame, found by the sequence check;
   * timing matrix: the DUT's bit rate passes, another fails (bus-off seen), the settings
     and the settings lock are put back; refused without the right or with the lock held;
+    a CAN FD step leaves TDC to the driver (not the bus's tdco, made for its data rate);
   * latency: a DUT that ignores every 5th request (timeouts, verdict), hardware clock;
   * expectation: a stimulus, a byte that differs (byte 7), a missing frame; compare()
     unordered with timing; expected frames from a candump log, reading no more of it
@@ -26,6 +27,7 @@ the simulated bus, each with a planted fault the tool must find:
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_drivertest.py
 """
+import dataclasses
 import io
 import json
 import logging
@@ -39,7 +41,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ser2netweb import i18n
 from ser2netweb.can import drivertest, jobs
-from ser2netweb.can.backend import AdapterMissing, TxQueueFull
+from ser2netweb.can.backend import AdapterMissing, BusSettings, TxQueueFull
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame, raw_dlc)
 from ser2netweb.can.hub import CanHub
@@ -365,6 +367,29 @@ def test_timing_matrix():
     _done(name, hub, dut)
     print("timing matrix: the DUT's bit rate passes, twice it fails with error frames; "
           "settings and the settings lock put back; operator and a held lock refused  OK")
+
+
+def test_matrix_steps_leave_tdc_to_the_driver():
+    """A step's settings: the bus's, with the step's timing; TDC of a CAN FD step left to
+    the driver (the bus's tdco is for its own data bit rate), whatever the bus has."""
+    class Job:
+        transmits = True
+
+    base = BusSettings(bitrate=RATE, fd=True, data_bitrate=2_000_000, tdc_mode="auto",
+                       tdco=30, tdcf=40, cc_len8_dlc=True)
+    for rate in (2_000_000, 5_000_000, 8_000_000):
+        s = drivertest.TimingMatrix._settings(Job(), base, {"bitrate": RATE, "fd": True,
+                                                            "data_bitrate": rate})
+        assert (s.tdc_mode, s.tdcv, s.tdco, s.tdcf) == ("", 0, 0, 0), (rate, s)
+        assert s.fd and s.data_bitrate == rate and s.cc_len8_dlc and not s.listen_only, s
+    manual = dataclasses.replace(base, tdc_mode="manual", tdcv=8, tdco=30, tdcf=0)
+    s = drivertest.TimingMatrix._settings(Job(), manual, {"data_tq": 25, "data_prop_seg": 7,
+                                                          "data_phase_seg1": 7,
+                                                          "data_phase_seg2": 5})
+    assert s.fd and (s.tdc_mode, s.tdcv, s.tdco) == ("", 0, 0), s
+    s = drivertest.TimingMatrix._settings(Job(), base, {"bitrate": 250000})
+    assert not s.fd and (s.tdc_mode, s.tdco) == ("", 0), s
+    print("timing matrix: each CAN FD step leaves TDC to the driver, not the bus's tdco  OK")
 
 
 # ---------------------------------------------------------------------------- latency
@@ -736,6 +761,7 @@ def main():
     test_id_sweep_finds_a_broken_filter()
     test_generator()
     test_timing_matrix()
+    test_matrix_steps_leave_tdc_to_the_driver()
     test_latency()
     test_expectation()
     test_expected_from_a_long_log()
