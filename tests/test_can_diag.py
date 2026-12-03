@@ -211,6 +211,10 @@ def test_errors_passive_and_fd():
         "A frame of its own waits for an acknowledgement.",
         "7 valid frames came in the last 60 seconds."], ep
     assert not any("counter 0" in e for x in f for e in x["evidence"]), f
+    # a CANlib channel in bus-off is no interface that is down (no ip link advice)
+    f = run(snap(adapter={"name": "Kvaser Leaf v3 #0 (Channel 0)"},
+                 link={"state": "bus-off", "up": False, "tec": None, "rec": None}))
+    assert "interface-down" not in codes(f) and "bus-off" in codes(f), codes(f)
     # error frames only for a while (a bit rate that differed), valid frames before and after
     hist = [(940.0 + i, snap(totals={"rx": 300 + (0 if 10 <= i <= 50 else i),
                                      "errors": 64 * min(max(i - 10, 0), 40)}))

@@ -991,6 +991,10 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
   mode (refused with that reason); python-can has no one-shot mode either. Linux reports no
   transmitter delay compensation values for it.
+- **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
+  time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
+  bus-off until it is restarted by hand, as on Linux; with a restart time, the Leaf is often
+  back before it. Every bus-off is in the log (one line per 10 s in a loop, with the count).
 - **The transmit path.** The interface takes about 138 frames (its queue of 10 plus the
   adapter's) before "No buffer space available"; Flush takes the interface down and up, which
   drops what waits. The driver counts every start of the interface in its restart counter,

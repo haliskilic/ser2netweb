@@ -569,6 +569,7 @@ class KvaserLink:
         self.saw_state = False           # it told one that is not bus-off
         self.bus_off_since = 0.0
         self.reported = "unknown"        # the state the last poll() told
+        self.held = False                # kept off the bus after a bus-off (restart_ms 0)
         self.actual: BusSettings | None = None
         self.driver_mode = -1
         self.init_access: bool | None = None
@@ -806,7 +807,16 @@ class KvaserLink:
             raw = 0
         now = time.time_ns()
         self.clock.restart(now - raw * tick_ns, raw, time.monotonic_ns())
-        self.state, self.bus_off_since = "", 0.0
+        self.state, self.bus_off_since, self.held = "", 0.0, False
+
+    def hold_off(self) -> None:
+        """Takes python-can's handles off the bus after a bus-off. A Leaf leaves bus-off
+        by itself (after 128 x 11 recessive bits); with restart_ms 0 it stays there until
+        restart(), as on Linux. The caller holds the reader's and the sender's locks."""
+        for handle in (self.write_handle, self.read_handle):
+            with contextlib.suppress(kv.CanlibError):
+                self.cl.bus_off(handle)
+        self.held = True
 
     def flush(self, bus: Any) -> None:
         bus.flush_tx_buffer()
@@ -927,7 +937,7 @@ class KvaserLink:
                 self.state = state
                 self.saw_state = self.saw_state or state != "bus-off"
             link.state = state
-            link.up = state != "bus-off"
+            link.up = True       # (bus-off is a state of the bus, not a channel that is down)
         self.reported = link.state
         detail["warnings"] = warnings
         if self.unavailable:
@@ -1041,6 +1051,15 @@ class PythonCanBackend:
             raise NotPermitted(kvl.warnings[0] if kvl.warnings else
                                "Another program holds the Kvaser channel's settings (CANlib's "
                                "init access), so the ones of this bus were ignored.")
+
+    def _hold_bus_off(self, link: KvaserLink) -> None:
+        with self._lock:
+            if self._kv is not link or self._bus is None:
+                return
+            with self._rx_lock, self._tx_lock:
+                link.hold_off()
+        self._log("Bus-off: the channel is kept off the bus until it is restarted by hand "
+                  "(restart_ms 0).")
 
     def restart(self) -> None:
         kvl = self._kv   # (as on Linux: a restart takes a channel out of bus-off)
@@ -1217,7 +1236,9 @@ class PythonCanBackend:
             for can_id, data in frames:
                 self._injected.append(RawRx(now, 0, can_id, 0, errframe.CAN_ERR_DLC, data,
                                             False, 0))
-            if link.wants_restart(self.settings.restart_ms):
+            if info.state == "bus-off" and not self.settings.restart_ms and not link.held:
+                self._hold_bus_off(link)
+            elif link.wants_restart(self.settings.restart_ms):
                 try:
                     self.restart()
                 except BackendError as e:

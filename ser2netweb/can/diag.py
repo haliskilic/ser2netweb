@@ -312,7 +312,7 @@ def analyse(inp: DiagInput) -> list[dict[str, Any]]:
                            if f.state == "stopped" else
                            _("The adapter is being opened; ask again in a moment.")))
         return _sorted(out + health)
-    if not f.link.get("up", True) and f.name:
+    if not f.link.get("up", True) and f.name and f.lstate != "bus-off":
         out.append(_interface_down(f))
         return _sorted(out + health)
     done: set[str] = set()

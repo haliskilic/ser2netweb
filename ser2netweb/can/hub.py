@@ -42,6 +42,7 @@ IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer
 # average periods) for this long: a request and its answer, or a short test run, stop
 # without anything going missing
 STEADY_MIN_NS = 10_000_000_000
+BUS_OFF_LOG_S = 10.0     # a bus-off loop: one log line this often
 # A controller leaves error passive (warning) by itself as its error counters fall: each
 # frame of its own that is acknowledged takes one off the transmit counter, a received
 # one brings the receive counter below 128 (one off below that). Some drivers report the
@@ -445,6 +446,8 @@ class CanHub:
         self._wanted = settings_of(bus.bus)
         self._one_shot = self._wanted.one_shot
         self._prev_error = False
+        self._bus_offs_untold = 0   # bus-offs not in the log yet (one line per 10 s)
+        self._bus_off_told = 0.0
         self._clean_tx = 0      # own frames acknowledged since the last error frame
         self._clean_rx = 0      # frames received since then
         self._locks: dict[str, Lock] = {}
@@ -1174,6 +1177,7 @@ class CanHub:
         if bus_off:
             self.sched.pause("bus-off")
             self.sched.fail_in_flight("bus-off")
+            self._tell_bus_off()
         elif restarted:
             self.sched.resume("bus-off")
         if outcomes:
@@ -1211,6 +1215,16 @@ class CanHub:
         if not s.filters:
             return True
         return any((can_id & mask) == (fid & mask) for fid, mask in s.filters)
+
+    def _tell_bus_off(self) -> None:
+        """A log line for a bus-off: at most one per BUS_OFF_LOG_S, with the count."""
+        self._bus_offs_untold += 1
+        now = time.monotonic()
+        if now - self._bus_off_told >= BUS_OFF_LOG_S:
+            n, self._bus_offs_untold, self._bus_off_told = self._bus_offs_untold, 0, now
+            self.log.warning("CAN bus %s: bus-off%s (restart_ms %s)", self.bus.label(),
+                             f", {n} times since the last note" if n > 1 else "",
+                             (self._link.settings or self._wanted).restart_ms)
 
     def _note_error_frame(self, state: Optional[str], counts: Optional[tuple[int, int]]) -> None:
         with self._lock:

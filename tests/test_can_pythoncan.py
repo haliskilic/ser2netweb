@@ -621,6 +621,33 @@ def test_kvaser_status():
     print("Kvaser status: counters, bus load, hardware, per-thread handles, bus-off restart  OK")
 
 
+def test_kvaser_bus_off_held():
+    """A Leaf leaves bus-off by itself; with restart_ms 0 the bus stays bus-off until it is
+    restarted by hand, as on Linux: python-can's handles are taken off the bus."""
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.handle_level_status = True        # (CANlib tells an off-bus handle bus-off)
+        b = kvaser_backend(restart_ms=0)
+        b.open()
+        try:
+            assert b.link_info().state == "error-active"
+            fake.set_state(0, status=kv.canSTAT_BUS_OFF, tec=255)
+            info = b.link_info()
+            assert info.state == "bus-off" and info.up, info     # (a state, not "down")
+            ours = [h for h in fake.handles_of(0, external=False)
+                    if not h.flags & kv.canOPEN_NO_INIT_ACCESS]
+            assert ours and not any(h.on_bus for h in ours), "taken off the bus"
+            fake.set_state(0, status=kv.canSTAT_ERROR_ACTIVE, tec=0)   # it recovers ...
+            time.sleep(0.25)
+            assert b.link_info().state == "bus-off" and b.restarts == 0, "... not for us"
+            b.restart()
+            assert all(h.on_bus for h in ours) and b.restarts == 1
+            assert b.link_info().state == "error-active"
+        finally:
+            b.close()
+    print("Kvaser bus-off with restart_ms 0: kept off the bus until restarted by hand  OK")
+
+
 def test_kvaser_status_handle_fallback():
     """A CANlib that tells an off-bus handle its own state: the status is read through
     python-can's write handle instead."""
@@ -1070,6 +1097,7 @@ def main():
         test_reopen_while_reading()
         test_kvaser_frames()
         test_kvaser_status()
+        test_kvaser_bus_off_held()
         test_kvaser_status_handle_fallback()
         test_kvaser_init_access()
         test_kvaser_tx_paths()
