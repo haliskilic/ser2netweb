@@ -300,6 +300,10 @@ def test_loss_load_ids_settings():
         obs.sample(snap(), [ids_row("120", timeout=flag)], now=900.0 + i)
     assert obs.returns == {0x120: 3}
     assert "node-vanishes" in codes(run(snap(), returns=obs.returns))
+    own = diag.BusObserver()          # this adapter's own frames pause with it (bus-off)
+    for i, flag in enumerate([False, True, False, True, False]):
+        own.sample(snap(), [ids_row("321", timeout=flag, tx=100)], now=900.0 + i)
+    assert own.returns == {} and not own.silent_since, own.returns
     # settings that differ: CANlib's init access, the missing helper
     s = snap(settings={"differs": True, "actual": {"bitrate": 250000}},
              link={"detail": {"init_access": False, "warnings": ["The channel runs at 250000"]}})

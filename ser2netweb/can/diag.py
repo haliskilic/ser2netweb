@@ -133,6 +133,8 @@ class BusObserver:
             self.samples.popleft()
         for row in ids or []:
             can_id = int(row.get("can_id", 0))
+            if (row.get("tx") or 0) >= row.get("count", 0):
+                continue      # (its own frames: they pause with this adapter, no node left)
             if row.get("timeout"):
                 self.silent_since.setdefault(can_id, t)
             elif can_id in self.silent_since:
