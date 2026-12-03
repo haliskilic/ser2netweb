@@ -14,7 +14,7 @@ cffi==2.1.1           # cryptography dependency
 pycparser==3.12       # cffi dependency
 python-can==4.6.1     # CAN buses: adapters without a Linux driver (LGPL-3.0, see THIRD-PARTY-NOTICES.md)
 wrapt==1.17.3         # python-can dependency
-packaging==26.3       # python-can dependency
+packaging==26.4       # python-can dependency
 cantools==45.2.0      # CAN buses: ARXML, KCD and SYM databases (DBC files need none)
 bitstruct==8.24.0     # cantools dependency
 textparser==0.26.2    # cantools dependency
