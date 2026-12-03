@@ -202,6 +202,40 @@ class Plugin(unittest.TestCase):
         self.assertEqual(len([op for _s, op, _d in self.srv.controls if op == "periodic_add"]),
                          jobs)
 
+    def test_modify_data_keeps_the_task(self) -> None:
+        # new data goes to the running job (its timing and count go on), and the task stays
+        # the bus's: stop_all_periodic_tasks() still ends it (a heartbeat-timeout test)
+        can = self.can
+        bus = self.bus()
+        watcher = self.bus(token=ADMIN, can_filters=[{"can_id": 0x555, "can_mask": 0x7FF}])
+        task = bus.send_periodic(can.Message(arbitration_id=0x555, data=b"\x55",
+                                             is_extended_id=False), 0.05)
+        self.recv(watcher)
+        task.modify_data(can.Message(arbitration_id=0x555, data=b"\x66", is_extended_id=False))
+        until(lambda: bytes(self.recv(watcher).data) == b"\x66", what="the new data")
+        self.assertIn(task, bus._periodic_tasks)
+        ops = [op for _s, op, _d in self.srv.controls]
+        self.assertEqual((ops.count("periodic_add"), ops.count("periodic_update")), (1, 1))
+        bus.stop_all_periodic_tasks()
+        until(lambda: not any(s.jobs for s in self.srv.sessions.values()),
+              what="the job removed")
+        while watcher.recv(0.2) is not None:      # (beats already on the way)
+            pass
+        self.assertIsNone(watcher.recv(0.3), "the frame is still sent")
+        # a task for a time: its count goes on as it was
+        task = bus.send_periodic(can.Message(arbitration_id=0x556, data=b"\x01",
+                                             is_extended_id=False), 0.03, duration=0.3)
+        time.sleep(0.1)
+        task.modify_data(can.Message(arbitration_id=0x556, data=b"\x02", is_extended_id=False))
+        time.sleep(0.6)
+        beats = [f for f in self.srv.ring if f.can_id == 0x556]
+        self.assertEqual(len(beats), 10)
+        self.assertEqual(beats[-1].data, b"\x02")
+        # its time is over: new data changes nothing, as with python-can's own tasks
+        task.modify_data(can.Message(arbitration_id=0x556, data=b"\x03", is_extended_id=False))
+        time.sleep(0.1)
+        self.assertEqual(len([f for f in self.srv.ring if f.can_id == 0x556]), 10)
+
     def test_state_is_read_only(self) -> None:
         can = self.can
         bus = self.bus()

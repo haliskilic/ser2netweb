@@ -92,6 +92,24 @@ _OUTGOING = {"type": "object", "required": ["id"], "properties": {
                    "description": "given up when not sent within this long (0: the bus's "
                                   "tx.max_age_ms)"}}}
 _OPEN = {"type": "object", "additionalProperties": True}
+_CAN_ID_ROW = {**_OPEN, "properties": {
+    "id": {"type": "string"}, "can_id": {"type": "integer"},
+    "count": {"type": "integer"}, "tx": {"type": "integer", "description": "of them sent "
+                                                                          "by this adapter"},
+    "len": {"type": "integer"}, "data": {"type": "string", "description": "the last, hex"},
+    "fd": {"type": "boolean"}, "brs": {"type": "boolean"}, "rtr": {"type": "boolean"},
+    "last_ts": {"type": "string", "description": "ns since the epoch (as text)"},
+    "age_ms": {"type": "number"},
+    "period_min_ms": {"type": "number", "nullable": True},
+    "period_avg_ms": {"type": "number", "nullable": True},
+    "period_max_ms": {"type": "number", "nullable": True},
+    "steady_s": {"type": "number", "description": "how long it has come without a pause of "
+                                                  "more than 3 average periods"},
+    "timeout": {"type": "boolean", "description": "nothing came for more than 3 average "
+                                                  "periods, after it came steadily for at "
+                                                  "least 10 s (a request and its answer, or "
+                                                  "a short test run, stop without a "
+                                                  "timeout)"}}}
 
 
 def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
@@ -123,9 +141,14 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
     out.update({
         "CanBusStatus": {**_OPEN, "description": "The bus's live state (CAN_SPEC 4.6): "
                          "id, name, state (stopped, starting, running, adapter-missing, "
-                         "error), error, adapter, link (state, tec, rec, ...), settings "
-                         "(wanted, actual, differs), rates, totals, tx, sessions, locks, "
-                         "periodic, ring (frames, first_seq, last_seq), since."},
+                         "error), error, adapter, link (state, tec, rec, ..., detail), "
+                         "settings (wanted, actual, differs), rates, totals, tx, sessions, "
+                         "locks, periodic, ring (frames, first_seq, last_seq), since (when "
+                         "this run of the bus started: a new run numbers its frames from 1 "
+                         "again). link.detail.reported_state: what the driver still "
+                         "reports when ser2netweb takes error passive or warning as over "
+                         "(a driver without error counters that reports the way in but not "
+                         "the way out); link.state is then error-active."},
         "CanBusList": {"type": "object", "properties": {
             "buses": {"type": "array", "items": {"$ref": "#/components/schemas/CanBus"}}}},
         "CanAdapters": {"type": "object", "properties": {"adapters": {
@@ -149,9 +172,8 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
                                                          "longer has"},
             "next": {"type": "integer", "description": "the `after` to ask for next"}}},
         "CanIds": {"type": "object", "properties": {
-            "id": {"type": "string"}, "ids": {"type": "array", "items": _OPEN,
-                                              "description": "one row per identifier: "
-                                              "count, last data, periods"}}},
+            "id": {"type": "string"}, "ids": {"type": "array", "items": _CAN_ID_ROW,
+                                              "description": "one row per identifier"}}},
         "CanOutgoing": _OUTGOING,
         "CanSendBody": {"oneOf": [{"$ref": "#/components/schemas/CanOutgoing"},
                                   {"type": "array", "maxItems": stream.MAX_BATCH,
@@ -187,7 +209,7 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "note": {"type": "string"},
             "force": {"type": "boolean", "default": False,
                       "description": "an admin breaks another user's lock"}}},
-        "CanLocks": {"type": "object", "properties": {
+        "CanLockState": {"type": "object", "properties": {
             "id": {"type": "string"},
             "lock": {"type": "object", "properties": {
                 "kinds": {"type": "array", "items": {"type": "string"}},
@@ -315,7 +337,11 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
                         "changed from here answers ok: false with the warning.")},
         "/can/buses/{bid}/flush": {"parameters": [bid], "post": op(
             "Drop what is not on the wire yet", ("200", "CanAction", "flushed"),
-            "NotFound", "Conflict", write=True)},
+            "NotFound", "Conflict", write=True,
+            description="The adapter's queue and every client's queued frames. `flushed` "
+                        "counts the frames dropped, the beats of periodic frames that were "
+                        "in the adapter too (a periodic frame itself goes on). `ok` false "
+                        "with `error` when the adapter's queue could not be dropped.")},
         "/can/buses/{bid}/busrestart": {"parameters": [bid], "post": op(
             "Leave bus-off now", ("200", "CanAction", "restarted"), "NotFound", "Conflict",
             write=True)},
@@ -334,11 +360,11 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
         **record_paths(op, body, bid),
         "/can/buses/{bid}/lock": {
             "parameters": [bid],
-            "post": op("Take the transmit and/or settings lock", ("200", "CanLocks",
+            "post": op("Take the transmit and/or settings lock", ("200", "CanLockState",
                                                                    "taken"),
                        "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
                        body=body("CanLockBody")),
-            "delete": op("Release locks", ("200", "CanLocks", "released"), "NotFound",
+            "delete": op("Release locks", ("200", "CanLockState", "released"), "NotFound",
                          "Conflict", write=True, parameters=[
                              {"name": "kinds", "in": "query",
                               "schema": {"type": "string", "default": "tx,config"}},
@@ -510,7 +536,12 @@ def tool_schemas() -> dict[str, Any]:
         "CanLogFrames": obj("frames: {id, rtr, fd, brs, len, data, t_ms}.", frames=arr,
                             count=i, truncated=b),
         "CanDiagnosis": obj("findings: {code, severity (error, warning, info), title, "
-                            "explanation, evidence, suggestions, data}.", id=s, state=s,
+                            "explanation, evidence, suggestions, data}. Among the codes: "
+                            "repeats-unacked (warning: the adapter only listens and one "
+                            "frame repeats back to back, as its sender gets no "
+                            "acknowledgement; data.ids), earlier-trouble (info: the last "
+                            "minute is clean, the minutes before it had bus-offs or error "
+                            "frames; data.bus_offs, errors, ago_s).", id=s, state=s,
                             findings=arr),
         "CanJobs": obj("jobs (newest first) and kinds {kind, transmits, configures, "
                        "params}.", id=s, jobs=arr, kinds=arr),

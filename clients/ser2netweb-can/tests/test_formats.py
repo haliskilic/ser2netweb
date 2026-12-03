@@ -147,6 +147,17 @@ class Frames(unittest.TestCase):
         req = stream.WireRequest(1, 0x123 | CAN_RTR_FLAG, 0, 3, 0, 0, b"")
         self.assertEqual(stream.decode_send(stream.encode_send([req]))[0].length, 3)
 
+    def test_origin_past_16_bits(self) -> None:
+        # a long-running bus opens a session for every REST call: its ids pass 32767, and an
+        # echo must still name the session that sent it (-1: another program of the
+        # server's computer)
+        origins = [0, -1, 32767, 32768, 40000, 2**31 - 1]
+        wires = [stream.WireFrame(i + 1, 2, 3, 0x123, F_TX, 1, origin, b"\x01")
+                 for i, origin in enumerate(origins)]
+        back = stream.decode_frames(stream.encode_frames(wires)[0])
+        self.assertEqual([w.origin for w in back], origins)
+        self.assertEqual([Frame.from_wire(w).origin for w in back], origins)
+
 
 class Pcapng(unittest.TestCase):
     FRAMES = [Frame(1, 1_700_000_000_123_456_789, 0, 0x123, 0, 2, b"\x01\x02", 0),

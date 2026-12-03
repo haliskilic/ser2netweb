@@ -8,7 +8,9 @@ Every message starts with its type byte; numbers are little-endian.
 Server to client:
   FRAMES 0x01: u16 count, then each frame: u64 seq, u64 ts (ns since the epoch),
                u64 hw (ns on the adapter's clock, 0: none), u32 can_id (with the linux/can.h
-               flag bits), u8 flags, u8 length, i16 origin, data[length]
+               flag bits), u8 flags, u8 length, i32 origin (0: from the bus, -1:
+               another program of the server's computer, else the id of the session
+               that sent it), data[length]
   EVENT  0x02: UTF-8 JSON {"event": kind, ...}; the first message is {"event": "hello",
                "protocol": 1, "bus": {...}, "server_time": ns}
   PONG   0x03: u64 the client's time from the PING, u64 the server's time (ns)
@@ -37,7 +39,7 @@ SEND, CONTROL, PING = 0x10, 0x11, 0x12
 MAX_BATCH = 4096          # frames or requests in one message
 MAX_MESSAGE = 1 << 20     # bytes
 
-_FRAME = struct.Struct("<QQQIBBh")    # seq, ts, hw, can_id, flags, length, origin
+_FRAME = struct.Struct("<QQQIBBi")    # seq, ts, hw, can_id, flags, length, origin
 _REQUEST = struct.Struct("<IIBBII")   # ref, can_id, flags, length, gap_us, max_age_ms
 _COUNT = struct.Struct("<BH")
 _PONG = struct.Struct("<BQQ")
@@ -77,8 +79,7 @@ def encode_frames(frames: Iterable[Any]) -> list[bytes]:
     parts: list[bytes] = []
     count = 0
     for f in frames:
-        parts.append(_FRAME.pack(f.seq, f.ts, f.hw, f.can_id, f.flags, f.length,
-                                 max(-32768, min(32767, f.origin))))
+        parts.append(_FRAME.pack(f.seq, f.ts, f.hw, f.can_id, f.flags, f.length, f.origin))
         parts.append(_payload(f.data, f.length))
         count += 1
         if count == MAX_BATCH:

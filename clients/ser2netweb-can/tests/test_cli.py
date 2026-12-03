@@ -172,6 +172,71 @@ class Cli(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual([ln.split()[2] for ln in out.splitlines()], ["011#", "012#"])
 
+    def test_dump_after_says_what_the_server_no_longer_has(self) -> None:
+        srv = FakeServer(replay_max=5)
+        srv.start()
+        try:
+            for i in range(10):
+                srv.inject(0x10 + i, b"")
+            out, err = Out(), io.StringIO()
+            code = cli.main(["--config", self.cfg, "--url", srv.url, "--token", OPERATOR,
+                             "dump", "lab-can", "--after", "0", "--count", "5"], out, err)
+            self.assertEqual(code, 0, err.getvalue())
+            self.assertEqual([ln.split()[2] for ln in out.text().splitlines()],
+                             ["015#", "016#", "017#", "018#", "019#"])
+            self.assertIn("# the server no longer had 5 frame(s) after #0\n", err.getvalue())
+        finally:
+            srv.stop()
+
+    def test_dump_and_pcap_cut_short_by_the_server(self) -> None:
+        # the token revoked (4002), the bus deleted (4004, then 404): not done, and the
+        # server can't be used: exit status 3, never 0
+        path = os.path.join(self.dir, "y.pcapng")
+        for argv in (("dump", "lab-can", "--count", "100"),
+                     ("pcap", "lab-can", "--count", "100", "-o", path)):
+            self.srv.controls.clear()
+            t, box = self.in_thread(*argv)
+            until(lambda: any(op == "subscribe" for _s, op, _d in self.srv.controls),
+                  what="the subscription")
+            self.srv.inject(0x123, b"\x01")
+            self.srv.kick(code=4002)
+            t.join(20)
+            code, _out, err = box[0]
+            self.assertEqual(code, 3, err)
+            self.assertIn("the stream ended after 1 frame(s)", err)
+        self.srv.controls.clear()
+        t, box = self.in_thread("dump", "lab-can")
+        until(lambda: any(op == "subscribe" for _s, op, _d in self.srv.controls),
+              what="the subscription")
+        self.srv.bus_id = "deleted00000"
+        self.srv.kick(code=4004)
+        t.join(20)
+        code, _out, err = box[0]
+        self.assertEqual(code, 3, err)
+        self.assertIn("no CAN bus", err)
+
+    def test_send_with_gaps_longer_than_the_max_age(self) -> None:
+        # 12 frames 100 ms apart take 1.1 s; the bus gives a frame 500 ms: each one's max
+        # age counts its gaps in, and the command waits for them past --timeout
+        srv = FakeServer(pace=True)
+        srv.max_age_ms = 500
+        srv.start()
+        try:
+            out, err = Out(), io.StringIO()
+            code = cli.main(["--config", self.cfg, "--url", srv.url, "--token", OPERATOR,
+                             "send", "lab-can", "100#01", "--repeat", "12", "--gap", "100",
+                             "--timeout", "0.5"], out, err)
+            self.assertEqual(code, 0, out.text() + err.getvalue())
+            lines = out.text().splitlines()
+            self.assertEqual(len(lines), 12)
+            self.assertTrue(all(" sent (#" in ln for ln in lines), lines)
+            ages = [r.max_age_ms for _s, _u, r in srv.sent]
+            self.assertEqual(ages[0], 0)              # (no gap before it: the bus's own)
+            for i, age in enumerate(ages[1:], 1):
+                self.assertGreaterEqual(age, 500 + i * 100, ages)
+        finally:
+            srv.stop()
+
     def test_send(self) -> None:
         code, out, err = self.run_cli("send", "lab-can", "123#DEADBEEF", "18DAF110#0102",
                                       "123##1AABB", "7DF#R8", "--repeat", "2", "--gap", "5")

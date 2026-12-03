@@ -231,8 +231,13 @@ class Ser2netwebBus(BusABC):
             elif item.kind in ("lost", "gap"):
                 n = int(item.data.get("count") or item.data.get("missed") or 0)
                 self.lost += n
-                log.warning("ser2netweb bus %s: %s frame(s) lost on the way", self.channel,
-                            n or "some")
+                if item.data.get("reset"):
+                    log.warning("ser2netweb bus %s: the bus started anew while the connection "
+                                "was down%s", self.channel,
+                                f"; {n} frame(s) of it were gone" if n else "")
+                else:
+                    log.warning("ser2netweb bus %s: %s frame(s) lost on the way", self.channel,
+                                n or "some")
             if deadline is not None and time.monotonic() >= deadline:
                 return None, True
 
@@ -375,12 +380,15 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
             return 0
         return max(1, round(self.duration / self.period))
 
+    def _frame(self) -> Outgoing:
+        return self.bus._outgoing(self.messages[0])._replace(gap_us=0).checked()
+
     def start(self) -> None:
         if self._job is not None:
             return
         try:
-            out = self.bus._outgoing(self.messages[0])._replace(gap_us=0).checked()
-            self._job = self.bus._client.periodic_add(out, self.period, self._count())
+            self._job = self.bus._client.periodic_add(self._frame(), self.period,
+                                                      self._count())
         except (CanClientError, ValueError) as e:
             raise CanOperationError(f"ser2netweb: the periodic frame was refused: {e}"
                                     ) from None
@@ -394,10 +402,16 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
                 log.debug("ser2netweb: removing a periodic job: %s", e)
 
     def modify_data(self, messages: Union[Sequence[Message], Message]) -> None:
+        """The new data from the job's next beat on: the server keeps its timing and its
+        count, and the task stays the bus's (python-can's stop wraps self.stop, so this
+        never stops and starts it)."""
         super().modify_data(messages)
         if self._job is not None:
-            self.stop()
-            self.start()
+            try:
+                self.bus._client.periodic_update(self._job, self._frame())
+            except (CanClientError, ValueError) as e:
+                raise CanOperationError(f"ser2netweb: the new data was refused: {e}"
+                                        ) from None
 
 
 __all__ = ["Ser2netwebBus", "ServerPeriodicTask", "can"]

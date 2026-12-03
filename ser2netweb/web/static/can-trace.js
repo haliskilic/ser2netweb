@@ -15,7 +15,7 @@
   var RENDER_MS = 100;         // the list is drawn at most this often
   var OVERSCAN = 8;            // rows drawn above and below the ones in view
   var FRAMES = 0x01, EVENT = 0x02, CONTROL = 0x11;
-  var FRAME_SIZE = 32;         // u64 seq, u64 ts, u64 hw, u32 can_id, u8 flags, u8 len, i16 origin
+  var FRAME_SIZE = 34;         // u64 seq, u64 ts, u64 hw, u32 can_id, u8 flags, u8 len, i32 origin
   var EFF = 0x80000000, RTR = 0x40000000, ERR = 0x20000000, ID_MASK = 0x1FFFFFFF;
   var F_FD = 0x01, F_BRS = 0x02, F_ESI = 0x04, F_TX = 0x08;
   var TWO32 = 4294967296;
@@ -84,7 +84,7 @@
       var seq = dv.getUint32(pos + 4, true) * TWO32 + dv.getUint32(pos, true);
       var tsLo = dv.getUint32(pos + 8, true), tsHi = dv.getUint32(pos + 12, true);
       var id = dv.getUint32(pos + 24, true), fl = dv.getUint8(pos + 28);
-      var len = dv.getUint8(pos + 29), origin = dv.getInt16(pos + 30, true);
+      var len = dv.getUint8(pos + 29), origin = dv.getInt32(pos + 30, true);
       pos += FRAME_SIZE;
       if (pos + len > buf.byteLength) break;
       if (!base) {

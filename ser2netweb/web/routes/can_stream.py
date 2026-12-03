@@ -27,9 +27,11 @@ closed) in their place between them; a PONG for each PING.
 CONTROL ops ({"op": ..., "req": n} — the reply EVENT {"event": "reply", "op", "req", "ok",
 "error", "detail", ...} echoes `req`): subscribe {filters: [[can_id, mask], ...], errors,
 own, after_seq}, periodic_add {frame: {id, data, fd, brs, rtr, len}, period_ms, count}
-(-> job), periodic_remove {job}, lock {kinds, minutes | seconds, note, force} (-> lock),
-unlock {kinds, force}, settings {settings: {BusSettings fields}} (-> settings), flush,
-busrestart, status (-> bus). A periodic frame of the stream ends with it.
+(-> job), periodic_update {job, frame} (another frame from the next beat on: the job's
+timing and count go on), periodic_remove {job}, lock {kinds, minutes | seconds, note,
+force} (-> lock), unlock {kinds, force}, settings {settings: {BusSettings fields}} (->
+settings), flush, busrestart, status (-> bus). A periodic frame of the stream ends with
+it.
 
 A client that takes nothing for STALL_S while its frames are being dropped is closed
 (CLOSE_SLOW); the server holds at most `buffer` frames for it (?buffer=N, BUFFER_MIN to
@@ -82,7 +84,8 @@ CLOSE_ACCESS = 4002
 CLOSE_SLOW = 4003
 CLOSE_GONE = 4004
 # the CONTROL ops that change something: not for a viewer (the hub refuses them too)
-_ROLE_OF_OP = {"periodic_add": "operator", "periodic_remove": "operator",
+_ROLE_OF_OP = {"periodic_add": "operator", "periodic_update": "operator",
+               "periodic_remove": "operator",
                "lock": "operator", "unlock": "operator", "settings": "operator",
                "flush": "operator", "busrestart": "operator"}
 
@@ -463,6 +466,14 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                     raise ValueError("period_ms: a number; count: 0 or more")
                 job = conn.hub.periodic_add(conn.session, req, int(period * 1e6), count)
                 await reply(conn, d, True, job=job)
+            elif op == "periodic_update":
+                job_id = d.get("job")
+                req, _ref = tx_request(d.get("frame"), 0)
+                if not isinstance(job_id, str) or not conn.hub.periodic_update(
+                        conn.session, job_id, req):
+                    await reply(conn, d, False, "not_found", "no such periodic frame")
+                else:
+                    await reply(conn, d, True, job=job_id)
             elif op == "periodic_remove":
                 job_id = d.get("job")
                 if not isinstance(job_id, str) or not conn.hub.periodic_remove(conn.session,

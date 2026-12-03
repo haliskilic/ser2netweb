@@ -12,9 +12,10 @@ one simulated bus, so what one sends the other receives).
   * SEND: a tx event per request (sent with seq / ts, the echo with origin = the session
     when `own`), the peer bus receives it; refusals: a viewer's (not-allowed),
     fd-on-classic-bus, a remote request, another user's transmit lock (locked);
-  * CONTROL: periodic_add (count, reply job) / periodic_remove, lock / unlock (the lock
-    events carry the whole list), settings (ok; refused for a viewer), flush, busrestart,
-    status, a bad op or bad filters;
+  * CONTROL: periodic_add (count, reply job) / periodic_update (other data, the same
+    job; an unknown job not_found, a bad frame bad-request) / periodic_remove, lock /
+    unlock (the lock events carry the whole list), settings (ok; refused for a viewer),
+    flush, busrestart, status, a bad op or bad filters;
   * ring replay: subscribe with after_seq sends its reply, then the ring's frames after it,
     then the live ones: every sequence number once, in order, none missing; an after_seq
     past the bus's last frame (a number from before it started anew) says `reset`, sends
@@ -26,8 +27,9 @@ one simulated bus, so what one sends the other receives).
   * a bus restart closes the stream (4001, after a closed event); a revoked token closes
     it (4002); a fifth stream of one user on a bus is refused (1013);
   * the ser2netweb-can client package (clients/ser2netweb-can) against this server: it
-    finds the bus by name, receives, sends, adds a periodic frame, locks, changes a
-    setting and reconnects after a bus restart.
+    finds the bus by name, receives, sends, adds a periodic frame and gives it other
+    data, locks, changes a setting and reconnects after a bus restart (a gap event with
+    reset: the new run's numbers start from 1).
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
@@ -258,6 +260,17 @@ def _all(srv: Server) -> None:
           what="five periodic frames on the peer bus")
     r = op.control("periodic_add", frame={"id": "1B1"}, period_ms=50)
     assert r["ok"], r
+    # other data from the next beat on; the same job (its timer goes on)
+    upd = op.control("periodic_update", job=r["job"], frame={"id": "1B1", "data": "0A0B"})
+    assert upd["ok"] and upd["job"] == r["job"], upd
+    until(lambda: any(f["id"] == "1B1" and f["data"].upper() == "0A0B"
+                      for f in Api(srv.base, VIEW_T).get(
+                          f"/buses/{PEER}/frames?after={mark}&limit=10000")[1]["frames"]),
+          what="the periodic frame's new data on the peer bus")
+    upd = op.control("periodic_update", job="j999", frame={"id": "1B1"})
+    assert upd["ok"] is False and upd["error"] == "not_found", upd
+    upd = op.control("periodic_update", job=r["job"], frame={"id": "1B1", "data": "ZZ"})
+    assert upd["ok"] is False and upd["error"] == "bad-request", upd
     assert op.control("periodic_remove", job=r["job"])["ok"]
     r = op.control("periodic_remove", job=r["job"])
     assert r["ok"] is False and r["error"] == "not_found", r
@@ -293,8 +306,9 @@ def _all(srv: Server) -> None:
         assert r["ok"] is False and r["error"] == "not-allowed", (name, r)
     v.close()
     other.close()
-    print("CONTROL: periodic_add (count) / remove, lock / unlock (events with every lock), "
-          "settings (events), flush, busrestart, status; a viewer may do none  OK")
+    print("CONTROL: periodic_add (count) / update (the same job) / remove, lock / unlock "
+          "(events with every lock), settings (events), flush, busrestart, status; a viewer "
+          "may do none  OK")
 
     # ---------------------------------------------------------------- ring replay
     viewer_api = Api(srv.base, VIEW_T)
@@ -566,6 +580,18 @@ def client_package(srv: Server, rest: Api) -> None:
         assert res.ok and res.seq > 0, res
         job = c.periodic_add(outgoing(0x157, b"\x02"), 0.02, count=3)
         assert job.server_id, job
+        # new data for a running job (python-can's modify_data): the same job goes on
+        beat = c.periodic_add(outgoing(0x159, b"\x01"), 0.02)
+        first_id = beat.server_id
+        c.periodic_update(beat, outgoing(0x159, b"\x0F"))
+        assert beat.server_id == first_id, beat
+
+        def updated() -> bool:
+            frames = rest.get(f"/buses/{PEER}/frames?after=0&limit=10000")[1]["frames"]
+            return any(f["id"] == "159" and f["data"].upper() == "0F" for f in frames)
+
+        until(updated, 15, "the periodic frame's new data")
+        c.periodic_remove(beat)
         lock = c.lock(1, "client")
         assert lock["ok"] and lock["lock"]["user"] == "api-token:robot", lock
         assert c.unlock()["ok"]
@@ -577,6 +603,14 @@ def client_package(srv: Server, rest: Api) -> None:
             return isinstance(item, Event) and item.kind == "reconnected"
 
         until(back, 30, "the client connected again")
+        # the restarted bus numbers its frames from 1 again: the client says so (its
+        # since changed) and takes the new run from its start
+        def reset_told() -> bool:
+            item = c.recv(0.2)
+            assert not isinstance(item, Event) or item.kind != "gap" or item.data["reset"], item
+            return isinstance(item, Event) and item.kind == "gap"
+
+        until(reset_told, 10, "the gap event of the new run")
         rest.post(f"/buses/{PEER}/send", {"id": "158", "data": "CD"})
         until(lambda: any(getattr(f, "can_id", None) == 0x158 for f in [c.recv(0.2)]),
               15, "a frame after the reconnect")
@@ -596,9 +630,9 @@ def client_package(srv: Server, rest: Api) -> None:
         assert held["note"] == "cli" and held["user"] == "api-token:robot", held
         assert cli.main([*common, "unlock", "lab"], io.StringIO(), err) == 0, err.getvalue()
         assert rest.get(f"/buses/{LAB}/status")[1]["locks"] == []
-    print("client package: by name, receive, send (result with seq), periodic, lock, "
-          "settings, reconnect after a bus restart; the command's lock prints the lock's "
-          "end  OK")
+    print("client package: by name, receive, send (result with seq), periodic (new data on "
+          "the fly), lock, settings, reconnect after a bus restart (told as a new run); the "
+          "command's lock prints the lock's end  OK")
 
 
 def main() -> None:

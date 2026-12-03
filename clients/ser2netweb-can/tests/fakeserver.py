@@ -3,7 +3,10 @@ the REST calls the package makes (/api/v1/can/...) and the native stream (protoc
 over WebSocket, on 127.0.0.1 and a free port, in a thread of its own. It keeps one bus
 with a ring buffer, sessions with filters, transmissions answered by echo frames, periodic
 jobs, locks and settings, so the client can be checked end to end; test hooks inject
-frames, losses and broken connections.
+frames, losses, broken connections and a new start of the bus. A subscribe with after_seq
+answers as the server does (missed, first_seq, last_seq; at most replay_max frames); with
+pace, frames go out as the server's scheduler sends them (gap_us after the previous one,
+expired past max_age_ms, `tx_ms` each), else at once.
 
     with FakeServer() as srv:
         srv.url, srv.TOKEN
@@ -50,7 +53,7 @@ class Session:
         self.filters: list[tuple[int, int]] = []
         self.errors = True
         self.own = False
-        self.jobs: dict[str, asyncio.TimerHandle] = {}
+        self.jobs: dict[str, Any] = {}       # id -> _Job
 
     def wants(self, f: Frame) -> bool:
         if not self.subscribed:
@@ -68,13 +71,20 @@ class FakeServer:
     def __init__(self, *, name: str = "lab-can", bus_id: str = "b0c4a9e1f2d3",
                  prefix: str = "", tls: Optional[tuple[str, str]] = None,
                  clock_skew_ns: int = 0, ring_max: int = 1000, echo_req: bool = True,
-                 send_session: bool = True, fd: bool = False) -> None:
+                 send_session: bool = True, fd: bool = False, replay_max: int = 50000,
+                 pace: bool = False, tx_ms: float = 1.0) -> None:
         self.name, self.bus_id, self.prefix = name, bus_id, prefix
         self.tls = tls
         self.clock_skew_ns = clock_skew_ns
         self.ring: collections.deque[Frame] = collections.deque(maxlen=ring_max)
         self.echo_req = echo_req
         self.send_session = send_session
+        self.replay_max = replay_max
+        self.pace = pace
+        self.tx_ms = tx_ms
+        self.max_age_ms = 2000         # the bus's tx.max_age_ms
+        self.since = 1764420000.25     # when this run of the bus started
+        self._done_at: dict[int, float] = {}   # session -> when its last frame went out
         self.seq = 0
         self.settings: dict[str, Any] = {"bitrate": 500000, "sample_point": 0.0, "sjw": 0,
                                          "fd": fd, "data_bitrate": 2000000,
@@ -176,6 +186,26 @@ class FakeServer:
                 self._send(s, stream.encode_event(kind, **data))
         self.call(go())
 
+    def restart(self, close: bool = True, first_session: int = 0) -> None:
+        """The bus starts anew: its numbers from 1 again, an empty ring, a new `since`;
+        close: its stream clients are told (closed, 4001) as the server does.
+        first_session: the new run's session ids start after it."""
+        async def go() -> None:
+            for s in list(self.sessions.values()):
+                for handle in s.jobs.values():
+                    handle.cancel()
+                s.jobs.clear()
+                if close:
+                    self._send(s, stream.encode_event("closed", reason="stopped"))
+                    s.proto.send_close(4001, "stopped")
+                    self._flush(s)
+            self.seq = 0
+            self.ring.clear()
+            self._done_at.clear()
+            self.since += 1.5
+            self._next_session = first_session
+        self.call(go())
+
     def kick(self, abort: bool = False, code: int = 1011) -> None:
         """Ends every stream connection (abort: the TCP connection just breaks)."""
         async def go() -> None:
@@ -211,7 +241,7 @@ class FakeServer:
                              for s in self.sessions.values()],
                 "locks": list(self.locks), "periodic": [],
                 "ring": {"frames": len(self.ring), "first_seq": first, "last_seq": self.seq},
-                "since": 0}
+                "since": self.since}
 
     # ------------------------------------------------------------------ the bus
     def _frame(self, can_id: int, data: bytes, flags: int, origin: int,
@@ -312,7 +342,9 @@ class FakeServer:
 
     def _bus_entry(self) -> dict[str, Any]:
         return {"id": self.bus_id, "name": self.name, "enabled": True,
-                "bus": dict(self.settings), "status": self.snapshot()}
+                "bus": dict(self.settings),
+                "tx": {"enabled": self.tx_enabled, "max_age_ms": self.max_age_ms},
+                "status": self.snapshot()}
 
     def _reply(self, writer: asyncio.StreamWriter, status: int, data: Any) -> None:
         body = json.dumps(data).encode("utf-8")
@@ -416,6 +448,8 @@ class FakeServer:
         return ""
 
     def _on_send(self, s: Session, requests: list[stream.WireRequest]) -> None:
+        if self.pace:
+            return self._paced(s, requests)
         echoes, results = [], []
         for r in requests:
             self.sent.append((s.id, s.user, r))
@@ -433,6 +467,32 @@ class FakeServer:
         for res in results:
             self._send(s, stream.encode_event("tx", **res))
 
+    def _paced(self, s: Session, requests: list[stream.WireRequest]) -> None:
+        """The scheduler's way: each frame gap_us after the previous one of the session
+        went out (taking tx_ms), expired when that is past its max age."""
+        now = self._loop.time()
+        for r in requests:
+            self.sent.append((s.id, s.user, r))
+            refusal = self._refusal(s, r)
+            if refusal:
+                self._send(s, stream.encode_event("tx", ref=r.ref, result=refusal))
+                continue
+            age = (r.max_age_ms or self.max_age_ms) / 1000.0
+            start = max(now, self._done_at.get(s.id, 0.0) + r.gap_us / 1e6)
+            if start > now + age:
+                self._loop.call_later(age, self._send, s,
+                                      stream.encode_event("tx", ref=r.ref, result="expired"))
+                continue
+            done = start + self.tx_ms / 1000.0
+            self._done_at[s.id] = done
+            self._loop.call_at(done, self._went_out, s, r)
+
+    def _went_out(self, s: Session, r: stream.WireRequest) -> None:
+        f = self._frame(r.can_id, r.data, (r.flags & 0x03) | F_TX, s.id, r.length)
+        self._broadcast([f])
+        self._send(s, stream.encode_event("tx", ref=r.ref, result="sent", seq=f.seq,
+                                          ts=str(f.ts), hw="0"))
+
     def _reply_to(self, s: Session, d: dict[str, Any], ok: bool = True, **data: Any) -> None:
         if self.echo_req and "req" in d:
             data["req"] = d["req"]
@@ -447,11 +507,21 @@ class FakeServer:
             s.own = bool(d.get("own", False))
             s.subscribed = True
             after = d.get("after_seq")
-            self._reply_to(s, d)
-            if after is not None:
-                replay = [f for f in self.ring if f.seq > after and s.wants(f)]
-                for message in stream.encode_frames(replay):
-                    self._send(s, message)
+            if after is None:
+                return self._reply_to(s, d, replayed=0, missed=0)
+            # (as routes/can_stream.py: at most replay_max frames, `missed` those not sent)
+            first = self.ring[0].seq if self.ring else 0
+            last = self.ring[-1].seq if self.ring else 0
+            begin = max(after, last - self.replay_max)
+            got = [f for f in self.ring if f.seq > begin][:self.replay_max]
+            cut = got[-1].seq if got else max(last, after)
+            lowest = got[0].seq if got else cut + 1
+            replay = [f for f in got if s.wants(f)]
+            self._reply_to(s, d, replayed=len(replay),
+                           missed=max(0, lowest - after - 1) if first else 0,
+                           first_seq=first, last_seq=cut)
+            for message in stream.encode_frames(replay):
+                self._send(s, message)
         elif op == "periodic_add":
             if RANK[s.role] < 1 or not self.tx_enabled:
                 return self._reply_to(s, d, False, error="not-allowed")
@@ -460,11 +530,17 @@ class FakeServer:
             self._start_job(s, job, d["frame"], float(d["period_ms"]) / 1000.0,
                             int(d.get("count") or 0))
             self._reply_to(s, d, job=job)
-        elif op == "periodic_remove":
-            handle = s.jobs.pop(d.get("job"), None)
-            if handle is None:
+        elif op == "periodic_update":
+            job = s.jobs.get(d.get("job"))
+            if job is None:
                 return self._reply_to(s, d, False, error="not_found")
-            handle.cancel()
+            job.frame = d["frame"]          # (its timer goes on)
+            self._reply_to(s, d, job=d["job"])
+        elif op == "periodic_remove":
+            job = s.jobs.pop(d.get("job"), None)
+            if job is None:
+                return self._reply_to(s, d, False, error="not_found")
+            job.cancel()
             self._reply_to(s, d)
         elif op == "lock":
             if RANK[s.role] < 1:
@@ -488,21 +564,36 @@ class FakeServer:
 
     def _start_job(self, s: Session, job: str, frame: dict[str, Any], period: float,
                    count: int) -> None:
+        s.jobs[job] = _Job(self, s, job, frame, period, count)
+
+
+class _Job:
+    """A periodic frame of a session: beats at start + n * period (absolute: no drift),
+    count times (0: until removed); `frame` may change in between (periodic_update)."""
+
+    def __init__(self, srv: FakeServer, s: Session, job: str, frame: dict[str, Any],
+                 period: float, count: int) -> None:
+        self.srv, self.s, self.id, self.frame = srv, s, job, frame
+        self.period, self.left, self.count = period, count, count
+        self.beats = 0
+        self.start = srv._loop.time()
+        self.handle = srv._loop.call_at(self.start + period, self.beat)
+
+    def beat(self) -> None:
+        srv, frame = self.srv, self.frame
         can_id = parse_id(frame["id"]) | (CAN_RTR_FLAG if frame.get("rtr") else 0)
         data = bytes.fromhex(frame.get("data", ""))
         flags = (F_FD if frame.get("fd") else 0) | (0x02 if frame.get("brs") else 0)
-        left = [count]
+        f = srv._frame(can_id, data, flags | F_TX, self.s.id, int(frame.get("len", len(data))))
+        srv._broadcast([f])
+        self.beats += 1
+        if self.count and self.beats >= self.count:
+            self.s.jobs.pop(self.id, None)
+            return
+        self.handle = srv._loop.call_at(self.start + (self.beats + 1) * self.period, self.beat)
 
-        def beat() -> None:
-            f = self._frame(can_id, data, flags | F_TX, s.id, int(frame.get("len", len(data))))
-            self._broadcast([f])
-            left[0] -= 1
-            if count and left[0] <= 0:
-                s.jobs.pop(job, None)
-                return
-            s.jobs[job] = self._loop.call_later(period, beat)
-
-        s.jobs[job] = self._loop.call_later(period, beat)
+    def cancel(self) -> None:
+        self.handle.cancel()
 
 
 def make_cert(folder: str) -> Optional[tuple[str, str]]:

@@ -163,8 +163,12 @@ class Bridge:
         elif ev.kind == "gap":
             n = int(ev.data.get("missed") or 0)
             self.stats["missed"] += n
-            log.warning("bridge: %s frame(s) of the bus could not be fetched after the "
-                        "reconnect", n if n else "some")
+            if ev.data.get("reset"):
+                log.warning("bridge: the bus started anew while the connection was down%s",
+                            f"; the server no longer had {n} frame(s) of it" if n else "")
+            else:
+                log.warning("bridge: the server no longer had %d frame(s) of the bus after "
+                            "the reconnect", n)
         elif ev.kind == "disconnected":
             log.warning("bridge: %s; connecting again", ev.data.get("reason"))
         elif ev.kind == "reconnected":
