@@ -13,7 +13,7 @@ CAN buses are a separate kind of object, next to the serial mappings: their own 
 (`/api/v1/can`). Everything is off until an admin sets it up: no bus exists by default, a
 bus's network services are off until switched on, and sending is off until switched on.
 
-![A CAN bus's page: the header and the Signals tab](screenshots/can-signals.png)
+![A CAN bus's page: the header and the live trace](screenshots/can-02-trace.png)
 
 - [What a bus does](#what-a-bus-does)
 - [Requirements](#requirements)
@@ -133,7 +133,7 @@ both and says how to add a missing one to your install.
 
 **CAN → + Add CAN bus** (admins). The form:
 
-![The form of a new CAN bus](screenshots/can-bus-form.png)
+![A CAN bus's form: the adapter and the bit timing, with the modes for driver tests and TDC](screenshots/can-07-bus-form.png)
 
 - **Adapter.** *Adapters on this computer* lists what is plugged in now (Linux: the CAN
   interfaces with make, driver and USB serial number; Windows: the CANlib channels; always
@@ -333,6 +333,8 @@ with **Blink its LED** on its bus's page when the adapter can (`POST
 /api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
 adapter through the helper).
 
+![The CAN buses: two adapters on one simulated bus, and a stopped one](screenshots/can-01-buses.png)
+
 A bus's page has a header that follows the bus every 2 seconds (state, *On the bus*: the
 error state, error counters, frames per second in and out, bus load, frames in and out,
 **Lost**, bit rate and mode, clients) with banners for what needs attention (adapter
@@ -357,6 +359,8 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live (not saved) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
+
+![The Identifiers tab: count, rate, period and the last data of each identifier](screenshots/can-03-identifiers.png)
 
 ## From developer PCs: shared and exclusive mode
 
@@ -734,7 +738,7 @@ that.
 
 ## Diagnosis, bit timing and driver tests
 
-![The Diagnosis tab with the health report](screenshots/can-diagnosis.png)
+![The Diagnosis tab of a node alone on its bus: nobody acknowledges its frames](screenshots/can-05-diagnosis.png)
 
 - **Diagnosis** (tab, `GET .../diagnosis`): rules over the state, the counters, the error
   frames, the transmit path, the losses and the identifiers, with what to try: nobody
@@ -767,7 +771,11 @@ that.
   clock), `expect` (byte-exact expected frames, also the first 10 000 of a log file),
   `responder` (triggered and remote-request replies), `bitrate-scan`.
 
+![The Bit timing tab: the settings for 500 kbit/s and a 2 Mbit/s CAN FD data phase, with TDC](screenshots/can-06-bit-timing.png)
+
 ## Signals, rest-bus simulation, alerts, MQTT
+
+![The Signals tab: a DBC attached, the decoded values and two plots](screenshots/can-04-signals.png)
 
 - **Databases and signals.** Admins attach DBC files (ARXML, KCD and SYM with cantools) to a
   bus, up to 16 of 16 MB each (Signals tab, `PUT .../databases/{name}`). A file is parsed in a
