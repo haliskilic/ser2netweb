@@ -15,8 +15,9 @@ late, and the echo of each frame tells how far behind the plan it went on the wi
 A replay is refused (JobError with the hub's refusal code) when transmission is not
 allowed when it starts: the bus is stopped or listen-only, transmission is off, the user
 may not send, somebody else holds the transmit lock. Such a refusal while it runs ends
-it (failed); a frame refused on its own (id-not-allowed, fd-on-classic-bus, bad-frame,
-bad-length, rate-limit, queue-full) is counted and skipped. Error frames of the file are
+it (failed); a frame refused on its own (id-not-allowed, fd-on-classic-bus, raw-dlc-off: a
+DLC of 9..15 on a bus without cc-len8-dlc, bad-frame, bad-length, rate-limit, queue-full)
+is counted and skipped. Error frames of the file are
 never sent."""
 from __future__ import annotations
 
