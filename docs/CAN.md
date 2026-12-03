@@ -995,6 +995,12 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux; with a restart time, the Leaf is often
   back before it. Every bus-off is in the log (one line per 10 s in a loop, with the count).
+- **Error frames and states on a bus.** `kvaser_usb` gives its error frames as "bus error"
+  without detail (no bit, stuff, form or acknowledgement class), and CANlib as "protocol
+  error", in bursts at a state change. While a Leaf only listens, a node with no other
+  partner repeats its frame back to back, and every copy arrives as a valid frame (the
+  sender, error passive, disturbs nobody with its error flags); the diagnosis names that.
+  A bit rate scan finds such a sender too.
 - **The transmit path.** The interface takes about 138 frames (its queue of 10 plus the
   adapter's) before "No buffer space available"; Flush takes the interface down and up, which
   drops what waits. The driver counts every start of the interface in its restart counter,
@@ -1017,11 +1023,19 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
 
 ## What has not been checked on hardware yet
 
-Checked with one Leaf v3 per computer and no bus (see above): the Linux and Windows backends,
-the diagnosis of a lone adapter, settings, CAN FD set-up, the LED, re-plugging, CanKing on the
-same channel, the Kvaser virtual-channel bridge with CanKing, the developer clients over the
-network, and exclusive mode (lending) to Linux and to Windows. Still to be checked with two
-adapters on a terminated bus: traffic both ways at full load (20 000 frames per second end to
-end), CAN FD data rates up to 8 Mbit/s, bus-off and restart by a bit rate mismatch, the bit
-rate scan finding a sender, latency on the adapter's clock, and the rest-bus simulation's
-cycle times. Exclusive mode stays experimental until then.
+Checked on hardware (see above): with one Leaf v3 per computer and no bus, the Linux and
+Windows backends, the diagnosis of a lone adapter, settings, CAN FD set-up, the LED,
+re-plugging, CanKing on the same channel and the developer clients over the network; then
+with two Leaf v3 on one bus, one on Linux and one on Windows (CANlib), at 250 kbit/s on a
+short cable without termination resistors: traffic both ways, the frame order, the
+adapter's time stamps on received and sent frames, latency on the adapter's clock (median
+about 2 ms request to response), a bit rate mismatch with bus-off loops, restart after
+bus-off by itself and by hand, listen only and Flush, the bit rate scan finding a sender,
+the rest-bus simulation's cycle times (within 1 %), a generated load of 60 % with every
+frame received in order, recordings, captures and replay, the Kvaser virtual-channel bridge
+with CanKing, the developer clients over the network, and exclusive mode (lending) to Windows
+while the other node keeps sending. Classic CAN at 500 kbit/s and 1 Mbit/s passed with bus
+errors on that unterminated cable, CAN FD at 2 Mbit/s did not get through it.
+
+Still to be checked on a terminated bus: CAN FD data rates up to 8 Mbit/s and full load at
+1 Mbit/s (20 000 frames per second end to end). Exclusive mode stays experimental.

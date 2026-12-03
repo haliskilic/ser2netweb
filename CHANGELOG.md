@@ -14,9 +14,11 @@ network: pages with a live trace and sending, a REST API and a live stream, the 
 recordings and replay, DBC signals, diagnosis and driver test tools, and, one PC at a time, the
 adapter itself over USB/IP. Every account can also make its own access tokens now. Guide:
 [`docs/CAN.md`](docs/CAN.md) (#141). Checked with Kvaser Leaf v3 adapters under Linux 7.0 and
-Windows (CANlib 5.53), also lent over USB/IP to both, each with no other node on its bus
-([*The Kvaser Leaf v3 in practice*](docs/CAN.md#the-kvaser-leaf-v3-in-practice)); traffic
-between nodes at full load was tested on the simulated bus and on `vcan` only.
+Windows (CANlib 5.53), also lent over USB/IP to both: first each alone, then two of them on
+one bus (Linux and Windows, 250 kbit/s) for traffic, bus-off, restarts, the scan, latency,
+the rest-bus simulation, load, recordings, the CanKing bridge and lending under traffic
+([*The Kvaser Leaf v3 in practice*](docs/CAN.md#the-kvaser-leaf-v3-in-practice)); CAN FD
+data rates and full load at 1 Mbit/s were tested on the simulated bus and on `vcan` only.
 **Upgrading from 3.1.x:** nothing has to change. No CAN bus exists until an admin adds one,
 nothing of it runs until then, and a `config.json` without `can_buses` loads and saves as it
 is; the mappings, `/api/v1/mappings` and the cluster work as before, with 3.1.x peers too.
