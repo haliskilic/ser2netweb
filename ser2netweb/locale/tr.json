@@ -3099,6 +3099,8 @@
   "Loopback is on: what the adapter sends comes back to it, and nothing goes onto the bus (a test of the adapter alone).": "Geri döngü (loopback) açık: adaptörün gönderdiği kendisine geri döner ve hatta hiçbir şey çıkmaz (yalnızca adaptörün kendi testi).",
   "A DLC of 9 to 15 on a bus without cc-len8-dlc.": "cc-len8-dlc olmayan bir hatta 9 ile 15 arası bir DLC.",
   "refused: a DLC of 9 to 15 needs a bus with cc-len8-dlc": "reddedildi: 9 ile 15 arası bir DLC için hatta cc-len8-dlc açık olmalı",
+  "A DLC of 9 to 15 is for a classic frame with 8 data bytes.": "9 ile 15 arası bir DLC, 8 veri baytı olan klasik bir çerçeve içindir.",
+  "dlc is {0}, but a frame of {1} bytes has DLC {2} (9 to 15: a classic frame with 8 data bytes).": "dlc {0}, ama {1} baytlık bir çerçevenin DLC'si {2} (9 ile 15 arası: 8 veri baytı olan klasik bir çerçeve).",
   "The adapter runs a test mode": "Adaptör bir test modunda çalışıyor",
   "The adapter is in loopback mode: what it sends comes back to it and nothing goes onto the bus, and it neither receives nor acknowledges the other nodes' frames.": "Adaptör geri döngü (loopback) modunda: gönderdiği kendisine geri döner ve hatta hiçbir şey çıkmaz; diğer düğümlerin çerçevelerini ne alır ne de onaylar.",
   "The adapter presumes acknowledgement: a frame of its own that no other node acknowledges counts as sent, with no error.": "Adaptör onayı varsayıyor (presume-ack): başka hiçbir düğümün onaylamadığı kendi çerçevesi hatasız gönderilmiş sayılır.",
