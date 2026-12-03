@@ -99,7 +99,8 @@ queues, up to their maximum age, and go once it takes them again.
 - **Modes for driver tests** (see [Setting up a bus](#setting-up-a-bus)) through CANlib:
   *CAN FD non-ISO* (the channel opened in CANlib's non-ISO mode, where CANlib says the
   channel has it), *classic DLC 9 to 15* (a frame is sent with its DLC; a received one is
-  always kept), *triple sampling* on classic CAN (CANlib's three samples per bit, read
+  always kept), *triple sampling* on classic CAN (CANlib's three samples per bit, at every
+  bit rate, CANlib's 62 and 83 kbit/s presets at the 62.5 and 83.333 kbit/s they run; read
   back: a device that keeps one is said so, and the mode is then greyed out for it), and
   *transmitter delay compensation* left to the driver or *auto*: the Kvaser adapter
   compensates the delay itself, and CANlib takes no TDC values (a `tdco` given is said to

@@ -102,6 +102,10 @@ KVASER_FD_CLOCK = 80_000_000   # python-can takes CAN FD timing for Kvaser at 80
 # divides 8 MHz / bit rate divides the 16, 24, 32, 40 and 80 MHz clocks of Kvaser devices
 # too, and canSetBusParams takes the bit rate and the quanta (CANlib finds the prescaler).
 KVASER_CLASSIC_CLOCK = 8_000_000
+# the presets whose bit rate is not their name: python-can maps 62000 and 83000 to
+# canBITRATE_62K and _83K, which run at 62.5 and 83.333 kbit/s (CANlib's canTranslateBaud
+# gives canSetBusParams 62500 and 83333); with quanta of our own, the rate they really run
+KVASER_PRESET_RATE = {62_000: 62_500, 83_000: 83_333}
 
 
 # interfaces with a listen-only (silent) switch of their own (see _listen_kwargs)
@@ -308,13 +312,45 @@ def bit_timing(s: BusSettings, can: Any, f_clock: int) -> Any:
             from None
 
 
+def kvaser_classic_quanta(bitrate: int, sample_point: float, sjw: int,
+                          f_clock: int) -> tuple[int, int, int]:
+    """(tseg1, tseg2, sjw) of a classic bit for CANlib's canSetBusParams: 8 to 25 quanta
+    of which a whole number of clock periods (`f_clock`) makes the bit rate (within 1/256,
+    as python-can allows), tseg1 1..16, tseg2 1..8 and sjw 1..4 (the ranges every Kvaser
+    device takes); the sample point nearest to `sample_point`, then the most quanta. No
+    limit on the prescaler, unlike python-can's BitTiming.from_sample_point (an SJA1000's
+    32 at most): CANlib works it out for the device's own clock, so a low bit rate has
+    quanta too (10 kbit/s: 16 quanta, 50 periods of 8 MHz each). `sjw` 0: the usual one.
+    Raises NotSupported when none fits."""
+    best: tuple[tuple[float, int], tuple[int, int, int]] | None = None
+    for quanta in range(25, 7, -1):
+        brp = round(f_clock / (bitrate * quanta))
+        if brp < 1 or abs(f_clock / (brp * quanta) - bitrate) > bitrate / 256:
+            continue
+        tseg1 = min(round(sample_point * quanta) - 1, quanta - 2)
+        tseg2 = quanta - 1 - tseg1
+        jump = sjw or min(tseg2, 4)
+        if not (1 <= tseg1 <= 16 and 1 <= tseg2 <= 8 and 1 <= jump <= min(tseg2, 4)
+                and (1 + tseg1) / quanta >= 0.5):
+            continue
+        key = (abs((1 + tseg1) / quanta - sample_point), brp)
+        if best is None or key < best[0]:
+            best = (key, (tseg1, tseg2, jump))
+    if best is None:
+        raise NotSupported(f"No bit timing for {bitrate} bit/s with its sample point at "
+                           f"{sample_point:.1%}" + (f" and a jump width of {sjw}" if sjw else "")
+                           + f" fits a {f_clock} Hz clock.")
+    return best[1]
+
+
 def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str, Any]:
     """python-can's KvaserBus arguments for the bit timing of the settings: the predefined
     CANlib bit rates where they fit, else the bit rate with the quanta of each segment
-    (classic; python-can then calls canSetBusParams with them), or a BitTimingFd at 80 MHz
-    (CAN FD; canSetBusParams + canSetBusParamsFd). Triple sampling (classic) goes as
-    canSetBusParams' noSamp 3, always with the quanta (not with a preset bit rate, whose
-    timing CANlib chooses itself)."""
+    (classic: kvaser_classic_quanta; python-can then calls canSetBusParams with them), or
+    a BitTimingFd at 80 MHz (CAN FD; canSetBusParams + canSetBusParamsFd). Triple sampling
+    (classic) goes as canSetBusParams' noSamp 3, always with the quanta (not with a preset
+    bit rate, whose timing CANlib chooses itself, with one sample). The quanta of the
+    presets 62000 and 83000 are those of the rate they run (KVASER_PRESET_RATE)."""
     if not s.fd:
         samples = 3 if s.triple_sampling else 1
         if not custom_timing(s) and s.bitrate in KVASER_CLASSIC_RATES and samples == 1:
@@ -327,8 +363,11 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
                                    "rate.")
             return {"bitrate": 10**9 // (s.tq * quanta), "tseg1": tseg1, "tseg2": tseg2,
                     "sjw": s.sjw or _default_sjw(s.phase_seg1, tseg2), "no_samp": samples}
-        bt = bit_timing(s, can, f_clock or KVASER_CLASSIC_CLOCK)
-        return {"bitrate": s.bitrate, "tseg1": bt.tseg1, "tseg2": bt.tseg2, "sjw": bt.sjw,
+        rate = KVASER_PRESET_RATE.get(s.bitrate, s.bitrate)
+        tseg1, tseg2, sjw = kvaser_classic_quanta(
+            rate, s.sample_point or default_sample_point(rate), s.sjw,
+            f_clock or KVASER_CLASSIC_CLOCK)
+        return {"bitrate": rate, "tseg1": tseg1, "tseg2": tseg2, "sjw": sjw,
                 "no_samp": samples}
     if (not custom_timing(s) and s.bitrate in KVASER_FD_RATES
             and s.data_bitrate in KVASER_FD_RATES):
@@ -1194,6 +1233,9 @@ class PythonCanBackend:
         self._dropped = 0                 # lost frames not yet told (no frame to tell them with)
         # Kvaser: modes the channel was seen not to take (caps' names): no longer offered
         self._not_taken: set[str] = set()
+        # Kvaser: why the bus opened last runs without the triple sampling its settings ask
+        # for ("" when it runs it, or the channel was asked and read back)
+        self._triple_off = ""
         # set by the hub: every bus opened again (apply, restart, another program letting go)
         # is opened inside reset_guard(error), so nothing is sent meanwhile and what was in
         # flight fails with `error` (its echo will not come)
@@ -1518,19 +1560,22 @@ class PythonCanBackend:
 
     def _check_taken(self, s: BusSettings) -> None:
         """After the Kvaser channel was opened anew with `s`: raises NotSupported for a mode
-        it can't run (known only once it is open) or did not take (read back: a device that
-        keeps one sample per bit). Nothing when another program holds its settings (that
+        it can't run (known only once it is open) or did not take: triple sampling the
+        open left off (_triple_off: no timing has it), or read back as one sample per bit
+        (a device that keeps one). Nothing when another program holds its settings (that
         is NotPermitted, apply()'s to say)."""
         link = self._kv
         if link is None or link.init_access is False:
             return
-        if problem := kvaser_modes_problem(s, self._kvaser_caps(link)):
-            raise NotSupported(problem)
         actual = link.actual
         if s.triple_sampling and not s.fd and actual is not None and not actual.triple_sampling:
+            if self._triple_off:
+                raise NotSupported(self._triple_off)
             self._not_taken.add("triple-sampling")
             raise NotSupported(f"{link.info.describe()} did not take triple sampling: it samples "
                                "each bit once (canGetBusParams' noSamp is not 3).")
+        if problem := kvaser_modes_problem(s, self._kvaser_caps(link)):
+            raise NotSupported(problem)
 
     def _open_locked(self) -> None:
         self._ready.clear()
@@ -1644,6 +1689,7 @@ class PythonCanBackend:
             info = cl.channel_info(channel)
         except kv.CanlibError as e:
             raise _canlib_error(e) from None
+        self._triple_off = ""
         s = self.settings
         # a virtual channel without silent mode listens only by not sending: on a virtual
         # bus nobody waits for an acknowledge
@@ -1670,7 +1716,18 @@ class PythonCanBackend:
             fd_non_iso=s.fd and s.fd_non_iso and "fd-non-iso" in caps)
         kw = {k: v for k, v in self.args.items() if k != "f_clock"}
         if self.manage:
-            kw.update(kvaser_timing_kwargs(run, can, self._f_clock()))
+            try:
+                kw.update(kvaser_timing_kwargs(run, can, self._f_clock()))
+            except NotSupported as e:
+                if not run.triple_sampling:
+                    raise
+                # (no quanta for three samples per bit where the bit rate itself has a
+                # timing, CANlib's preset: opened without them, said; not the device's)
+                kw.update(kvaser_timing_kwargs(dataclasses.replace(run, triple_sampling=False),
+                                               can, self._f_clock()))
+                self._triple_off = ("Triple sampling is left off, as it needs the quanta of "
+                                    f"each segment: {e}")
+                self._warnings.append(self._triple_off)
         else:
             kw["no_init_access"] = True
             if s.fd:

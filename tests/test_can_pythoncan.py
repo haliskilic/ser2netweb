@@ -22,7 +22,8 @@ Without python-can: the backend says how to install it (always checked). With it
     serial number matching, the adapter list; the modes for driver tests CANlib has
     (non-ISO CAN FD, a DLC of 9..15 sent in cc-len8-dlc mode, triple sampling read back,
     TDC the adapter's own) and the reasons for the rest (also for python-can's other
-    interfaces, TDC off among them); a bus stored with loopback opens and sends nothing;
+    interfaces, TDC off among them); triple sampling at 10 kbit/s and the presets 62/83; a
+    bus stored with loopback opens and sends nothing;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -207,6 +208,27 @@ def test_timing_kwargs():
     assert kw["bitrate"] == 500_000 and kw["no_samp"] == 3 and "tseg1" in kw, kw
     s = BusSettings(tq=125, prop_seg=5, phase_seg1=6, phase_seg2=4, triple_sampling=True)
     assert pc.kvaser_timing_kwargs(s, can)["no_samp"] == 3
+    # ... at every CANlib preset, the low ones too: 10 kbit/s needs a prescaler of 50 at 8
+    # MHz (python-can's search stops at 32), and canBITRATE_62K / _83K run at 62.5 and
+    # 83.333 kbit/s (python-can's 62000 and 83000 fit no quanta)
+    for asked, rate in ((10_000, 10_000), (62_000, 62_500), (83_000, 83_333), (50_000, 50_000),
+                        (1_000_000, 1_000_000)):
+        kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=asked, triple_sampling=True), can)
+        quanta = 1 + kw["tseg1"] + kw["tseg2"]
+        assert kw["bitrate"] == rate and kw["no_samp"] == 3 and 8 <= quanta <= 25, (asked, kw)
+        brp = round(8_000_000 / (rate * quanta))      # (CANlib's to find, on its clock)
+        assert abs(8_000_000 / (brp * quanta) - rate) <= rate / 256, (asked, kw)
+        assert 1 <= kw["sjw"] <= min(kw["tseg2"], 4) and kw["tseg1"] <= 16, (asked, kw)
+    kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=10_000, sample_point=0.75), can)
+    assert kw["bitrate"] == 10_000 and (1 + kw["tseg1"]) / (1 + kw["tseg1"] + kw["tseg2"]) == 0.75
+    kw = pc.kvaser_timing_kwargs(BusSettings(bitrate=83_000, sjw=1), can)
+    assert kw["bitrate"] == 83_333 and kw["sjw"] == 1, kw
+    assert pc.kvaser_classic_quanta(500_000, 0.875, 0, 8_000_000) == (13, 2, 2)
+    try:
+        pc.kvaser_classic_quanta(500_000, 0.875, 0, 1_000_000)     # 2 periods per bit
+        raise AssertionError("quanta of a clock too slow for the bit rate")
+    except NotSupported as e:
+        assert "1000000 Hz" in str(e), e
     s = BusSettings(fd=True, bitrate=500_000, data_bitrate=2_000_000)
     assert pc.kvaser_timing_kwargs(s, can) == {"bitrate": 500_000, "fd": True,
                                                "data_bitrate": 2_000_000}
@@ -242,7 +264,8 @@ def test_timing_kwargs():
     assert "TDC setting" in pc._test_modes_problem(BusSettings(**fd, tdc_mode="off"))
     assert pc._test_modes_problem(BusSettings(**fd)) == ""
     assert pc._test_modes_problem(BusSettings(tdc_mode="off")) == ""      # (classic: no TDC)
-    print("bit timing: CANlib presets, quanta for 8 MHz, segments, FD at 80 MHz, f_clock  OK")
+    print("bit timing: CANlib presets, quanta for 8 MHz (low and preset rates with triple "
+          "sampling), segments, FD at 80 MHz, f_clock  OK")
 
 
 def test_unsupported_choices():
@@ -1107,6 +1130,49 @@ def test_kvaser_test_modes_under_the_hub():
           "DLC of 12 sent; loopback refused with CANlib's reason  OK")
 
 
+CLASSIC = {"listen_only": False}
+
+
+def test_kvaser_triple_sampling_presets():
+    """Triple sampling at CANlib's low and odd presets (10 kbit/s, 62000 and 83000, which
+    run at 62.5 and 83.333 kbit/s) opens with noSamp 3 and the rate the preset runs, from
+    the stored settings and through apply(); with no timing of quanta at all, the bus
+    opens with one sample and says so (the device is not blamed)."""
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        b = kvaser_backend(bitrate=10_000, triple_sampling=True)
+        b.open()
+        try:
+            info = b.link_info()
+            assert leaf.nosamp == 3 and leaf.params[0] == 10_000, (leaf.nosamp, leaf.params)
+            assert info.settings.triple_sampling and not info.detail["warnings"], info.detail
+            for asked, rate in ((62_000, 62_500), (83_000, 83_333)):
+                b.apply(BusSettings(bitrate=asked, triple_sampling=True, **CLASSIC))
+                info = b.link_info()
+                assert leaf.nosamp == 3 and leaf.params[0] == rate, (asked, leaf.params)
+                assert info.settings.triple_sampling and not info.detail["warnings"], info.detail
+        finally:
+            b.close()
+        # with no timing of quanta (a clock, f_clock, too slow for them), the preset opens
+        # with one sample, said; the device is not blamed
+        b = kvaser_backend(bitrate=500_000, triple_sampling=True, args={"f_clock": 1_000_000})
+        b.open()
+        try:
+            info = b.link_info()
+            assert leaf.nosamp == 1 and leaf.params[0] == 500_000, (leaf.nosamp, leaf.params)
+            assert any("Triple sampling is left off" in w for w in info.detail["warnings"])
+            assert "triple-sampling" in info.caps, info.caps
+            try:
+                b.apply(BusSettings(bitrate=500_000, triple_sampling=True, **CLASSIC))
+                raise AssertionError("triple sampling without a timing")
+            except NotSupported as e:
+                assert "Triple sampling is left off" in str(e), e
+        finally:
+            b.close()
+    print("Kvaser triple sampling at 10 kbit/s and the presets 62/83 (62.5, 83.333): noSamp 3; "
+          "no timing of quanta: opened with one sample, said  OK")
+
+
 def test_kvaser_stored_loopback():
     """A bus whose stored settings ask for loopback, which neither CANlib nor python-can's
     other interfaces have: it opens (receiving, with the reason as a warning) and sends
@@ -1696,6 +1762,7 @@ def main():
         test_fake_canlib_modes()
         test_kvaser_test_modes()
         test_kvaser_test_modes_under_the_hub()
+        test_kvaser_triple_sampling_presets()
         test_kvaser_stored_loopback()
         test_kvaser_open_choices()
         test_kvaser_plugged_later()
