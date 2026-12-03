@@ -14,9 +14,10 @@ Without python-can: the backend says how to install it (always checked). With it
     holding init access (bit rate and silent mode ignored without an error) is reported,
     and a channel that does not take listen-only while nobody else uses it is closed
     again; silent mode set on the handle that has init access; bus-off restarted after
-    restart_ms, or held until a restart by hand with restart_ms 0; python-can's handles
-    closed after a failed open or close (none keeps init access); the 32-bit time stamp
-    wrap; flush, a full queue, serial number matching, the adapter list;
+    restart_ms, or held until a restart by hand with restart_ms 0 (also while another
+    program keeps the channel on bus); python-can's handles closed after a failed open or
+    close (none keeps init access); the 32-bit time stamp wrap; flush, a full queue,
+    serial number matching, the adapter list;
   * the adapter list's search keeps python-can's notes about its optional interfaces
     (WARNINGs at their import and while they look) out of the ser2netweb log: they go on
     as DEBUG, while errors, the search's own timeout warning and other threads' records
@@ -647,13 +648,59 @@ def test_kvaser_bus_off_held():
             assert ours and not any(h.on_bus for h in ours), "taken off the bus"
             fake.set_state(0, status=kv.canSTAT_ERROR_ACTIVE, tec=0)   # it recovers ...
             time.sleep(0.25)
-            assert b.link_info().state == "bus-off" and b.restarts == 0, "... not for us"
+            info = b.link_info()
+            assert info.state == "bus-off" and b.restarts == 0, "... not for us"
+            # the status comes through the write handle, off the bus now: it tells its own
+            # settings (0 bit/s), not the channel's; those read before the bus-off stand
+            assert info.detail["status_from"] == "write-handle", info.detail
+            assert info.settings.bitrate == 500_000, info.settings
+            assert info.detail["init_access"] is True and not info.detail["warnings"], info.detail
             b.restart()
             assert all(h.on_bus for h in ours) and b.restarts == 1
             assert b.link_info().state == "error-active"
         finally:
             b.close()
     print("Kvaser bus-off with restart_ms 0: kept off the bus until restarted by hand  OK")
+
+
+def test_kvaser_bus_off_held_shared():
+    """restart_ms 0 while another program keeps the channel on bus: the Leaf leaves bus-off
+    and the channel's status says error active again, but python-can's handles are off the
+    bus, so the bus stays bus-off (the hub keeps its transmission paused) and a restart by
+    hand is taken."""
+    with kvaser_fake() as (fake, kvmod):
+        leaf = fake.add_leaf()
+        fake.external_open(0, init=False)      # CanKing on the channel, on bus
+        b = kvaser_backend(restart_ms=0)
+        b.open()
+        try:
+            info = b.link_info()
+            assert info.state == "error-active" and info.detail["shared"], info
+            assert info.detail["status_from"] == "status-handle", info.detail
+            fake.set_state(0, status=kv.canSTAT_BUS_OFF, tec=255)
+            assert b.link_info().state == "bus-off"
+            ours = [h for h in fake.handles_of(0, external=False)
+                    if not h.flags & kv.canOPEN_NO_INIT_ACCESS]
+            assert ours and not any(h.on_bus for h in ours), "taken off the bus"
+            assert recv_all(b, 1)[0].can_id & errframe.CAN_ERR_BUSOFF
+            fake.set_state(0, status=kv.canSTAT_ERROR_ACTIVE, tec=0)   # the channel recovers
+            info = b.link_info()
+            assert info.state == "bus-off" and b.restarts == 0, info
+            assert info.detail["held_off"] is True, info.detail
+            assert info.detail["channel_state"] == "error-active", info.detail
+            assert not recv_all(b, 1, timeout=0.3), "no 'restarted' while held"
+            b.restart()                        # by hand: taken, not "not in bus-off"
+            assert all(h.on_bus for h in ours) and b.restarts == 1
+            info = b.link_info()
+            assert info.state == "error-active" and info.detail["held_off"] is False, info
+            b.send(0x123, 0, 1, b"\x01")
+            got = [f for f in recv_all(b, 2) if not f.can_id & CAN_ERR_FLAG]
+            assert got and got[0].can_id == 0x123 and got[0].own, got
+            assert leaf.params[0] == 500_000
+        finally:
+            b.close()
+    print("Kvaser bus-off with restart_ms 0 on a shared channel: bus-off until restarted by "
+          "hand, though the channel recovers  OK")
 
 
 def test_kvaser_failed_open_closes_handles():
@@ -1174,6 +1221,7 @@ def main():
         test_kvaser_frames()
         test_kvaser_status()
         test_kvaser_bus_off_held()
+        test_kvaser_bus_off_held_shared()
         test_kvaser_failed_open_closes_handles()
         test_kvaser_status_handle_fallback()
         test_kvaser_init_access()

@@ -938,11 +938,14 @@ class KvaserLink:
             self.cl.request_chip_status(handle)
         counters = self._ask("error-counters", self.cl.error_counters, handle)
         stats = self._ask("bus-statistics", self.cl.bus_statistics, handle)
-        try:
-            self.check(wanted, manage, want_bitrate)
-            self.unavailable.discard("settings")
-        except kv.CanlibError:
-            self.unavailable.add("settings")
+        if not (self.held and self.status_target == "write-handle"):
+            # (held, the write handle is off the bus and tells its own settings, not the
+            # channel's: the ones read before the bus-off stand)
+            try:
+                self.check(wanted, manage, want_bitrate)
+                self.unavailable.discard("settings")
+            except kv.CanlibError:
+                self.unavailable.add("settings")
         warnings = list(self.warnings)
         link.settings = self.actual
         detail["init_access"] = self.init_access
@@ -961,7 +964,13 @@ class KvaserLink:
                 (kv.canSTAT_TXERR, "tx-error"), (kv.canSTAT_RXERR, "rx-error"),
                 (kv.canSTAT_HW_OVERRUN, "hw-overrun"), (kv.canSTAT_SW_OVERRUN, "sw-overrun"))
                 if status & bit]
-            if state == "bus-off":
+            if self.held:
+                # python-can's handles are off the bus since the bus-off (restart_ms 0): the
+                # bus is bus-off until restart(), whatever the channel says now (the Leaf
+                # leaves bus-off by itself, and another program may keep it on bus)
+                detail["channel_state"] = state
+                state = "bus-off"
+            elif state == "bus-off":
                 if not self.bus_off_since:
                     self.bus_off_since = time.monotonic()
                     self.bus_off_traffic = self.traffic
@@ -981,6 +990,9 @@ class KvaserLink:
                 self.saw_state = self.saw_state or state != "bus-off"
             link.state = state
             link.up = True       # (bus-off is a state of the bus, not a channel that is down)
+        elif self.held:
+            link.state = "bus-off"
+        detail["held_off"] = self.held
         self.reported = link.state
         detail["warnings"] = warnings
         if self.unavailable:
@@ -1106,7 +1118,7 @@ class PythonCanBackend:
 
     def restart(self) -> None:
         kvl = self._kv   # (as on Linux: a restart takes a channel out of bus-off)
-        if kvl is not None and kvl.reported not in ("bus-off", "unknown"):
+        if kvl is not None and not kvl.held and kvl.reported not in ("bus-off", "unknown"):
             raise BackendError(f"{self._name()} is not in bus-off: there is nothing to "
                                "restart.")
         with self._lock:
