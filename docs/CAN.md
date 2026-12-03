@@ -797,7 +797,8 @@ under another ID* (`123=456, 18DAF110x=7E0`), only the frames the file has as re
 as sent, one bus of a file with several, a fixed gap instead of the file's times, a gap
 between loops; step mode (a frame on *Next frame*), pause, resume, stop. Frames go at
 absolute times (delays never add up); the card shows how many went, how many were late and
-how long after their time they were on the bus.
+how long after their time they were on the bus. A file faster than the bus can take (a high
+speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that.
 
 **Serial + CAN timeline** (operators: it shows what is sent to a serial device too, which a
 viewer's console does not): CAN buses and serial mappings in one list in time order, each

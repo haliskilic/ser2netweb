@@ -325,10 +325,32 @@ def test_late_frames_reported():
     print("late frames: counted with the worst lateness, still sent  OK")
 
 
+def test_faster_than_the_bus():
+    # 10000 frames/s into a bus that takes ~1000/s, through a session queue of 40 (a window
+    # of 20): the replay falls behind its plan and must hand the overdue frames over a
+    # window at a time, not all at once (the queue would refuse most of them)
+    env = Env("replay-behind", tx={"session_queue": 40})
+    try:
+        frames = [Frame(i + 1, T0 + i * 100_000, 0, 0x200 + i % 4, 0, 8, bytes([i % 256]) * 8, 0)
+                  for i in range(600)]
+        job = env.replay(env.log(frames), {"late_ms": 5})
+        assert job.wait(20) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert r["refused"] == {} and r["sent"] == 600 and r["expired"] == 0, r
+        assert r["late"] > 300, r
+        got = env.got()
+        assert [g.data[0] for g in got] == [i % 256 for i in range(600)], len(got)
+    finally:
+        env.close()
+    print("behind the plan: overdue frames go a window at a time, late and all sent (none "
+          "refused queue-full)  OK")
+
+
 if __name__ == "__main__":
     test_timing_speed_loops()
     test_step_pause_resume()
     test_window_filter_remap_gap()
     test_policy_refusals()
     test_late_frames_reported()
+    test_faster_than_the_bus()
     print("\nPASS: CAN replay")

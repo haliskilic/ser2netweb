@@ -11,6 +11,9 @@ request), pause / resume. Frames are sent at absolute deadlines (the time of the
 frame plus each frame's offset divided by the speed, on the monotonic clock), so delays
 never add up; a frame handed to the hub later than late_ms after its deadline counts as
 late, and the echo of each frame tells how far behind the plan it went on the wire (lag).
+At most a window of frames (half the session's queue) waits for its answer at a time: a
+file faster than the bus takes goes out late, at the bus's pace, and none is refused for a
+full queue.
 
 A replay is refused (JobError with the hub's refusal code) when transmission is not
 allowed when it starts: the bus is stopped or listen-only, transmission is off, the user
@@ -432,8 +435,11 @@ class ReplayJob(Job):
             for offset, req in frames:
                 planned = loop_offset + (offset if self.spec.gap_ms else int(offset / speed))
                 last = planned
-                # frames due by the time the batch goes join it; a later one waits
-                if batch and (planned > due + self.BATCH_NS or self._stepping()):
+                # frames due by the time the batch goes join it, at most a window of them
+                # (a replay behind its plan would else take every overdue frame at once); a
+                # later one waits
+                if batch and (planned > due + self.BATCH_NS or len(batch) >= self._window
+                              or self._stepping()):
                     if not self._send(batch, late_ns):
                         return None
                     batch = []
@@ -495,38 +501,51 @@ class ReplayJob(Job):
         time.sleep(seconds)
 
     def _send(self, batch: list[tuple[int, TxRequest]], late_ns: int) -> bool:
-        """Hands a batch to the hub (waiting while WINDOW frames are unanswered)."""
+        """Hands a batch to the hub: no more frames at a time than the window has room
+        for (WINDOW frames handed over and not answered), waiting for answers before the
+        rest. The session's queue holds twice the window, so a replay behind its plan
+        sends late rather than having frames refused as queue-full."""
+        i = 0
+        while i < len(batch):
+            room = self._room()
+            port = self._tx
+            if not room or port is None:
+                return False
+            piece = batch[i:i + room]
+            i += len(piece)
+            with self._cv:
+                reqs = []
+                now_mono = time.monotonic_ns()
+                for planned, req in piece:
+                    self._ref = self._ref % 0x7FFFFFFF + 1
+                    reqs.append(req._replace(ref=self._ref))
+                    self._planned[self._ref] = self._wall_base + self._shift + planned
+                    late = now_mono - self._deadline(planned)
+                    if late > late_ns and not self._step_mode:
+                        self.late += 1
+                        self.max_late_ms = max(self.max_late_ms, late / 1e6)
+                self._outstanding += len(reqs)
+                self.submitted += len(reqs)
+                self.position_s = piece[-1][0] / 1e9
+            port.send(reqs)
+            self.progress(self.submitted)
+            self._dirty = True
+            if self.submitted % 64 < len(reqs):
+                self._publish()
+        return not self._ended()
+
+    def _room(self) -> int:
+        """Waits until fewer than the window's frames are unanswered; how many more it
+        takes now (0: the replay ends)."""
         while True:
             self._pump(0)
             if self._ended():
-                return False
+                return 0
             with self._cv:
-                if self._outstanding < self._window:
-                    break
+                room = self._window - self._outstanding
+            if room > 0:
+                return room
             self._pump(0.05)
-        port = self._tx
-        if port is None:
-            return False
-        with self._cv:
-            reqs = []
-            now_mono = time.monotonic_ns()
-            for planned, req in batch:
-                self._ref = self._ref % 0x7FFFFFFF + 1
-                reqs.append(req._replace(ref=self._ref))
-                self._planned[self._ref] = self._wall_base + self._shift + planned
-                late = now_mono - self._deadline(planned)
-                if late > late_ns and not self._step_mode:
-                    self.late += 1
-                    self.max_late_ms = max(self.max_late_ms, late / 1e6)
-            self._outstanding += len(reqs)
-            self.submitted += len(reqs)
-            self.position_s = batch[-1][0] / 1e9
-        port.send(reqs)
-        self.progress(self.submitted)
-        self._dirty = True
-        if self.submitted % 64 < len(reqs):
-            self._publish()
-        return not self._ended()
 
     def _drain(self, timeout: float) -> None:
         """Waits for the results of the frames handed over (to count them)."""
