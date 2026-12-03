@@ -536,7 +536,8 @@ def can_interfaces() -> list[str]:
 
 def adapters() -> list[dict[str, Any]]:
     """What the bus form can offer: every CAN interface with its kind, driver, USB vendor,
-    product, serial number and port path, state and whether it takes CAN FD."""
+    product, serial number and port path, state, whether it takes CAN FD, and the modes
+    its driver has (modes) and lacks (lacks)."""
     if sys.platform == "win32":
         return []
     out = []
@@ -551,18 +552,22 @@ def adapters() -> list[dict[str, Any]]:
             kind, up, operstate, mtu, state = "", False, "", 0, ""
             caps: frozenset[str] = frozenset()
             modes: Optional[set[str]] = None
+            lacks: list[str] = []
             if nl is not None:
                 try:
                     link = nl.link(socket.if_nametoindex(name))
                     li = link_info_from(link, info)
                     kind, up, operstate, mtu = link.kind, li.up, link.operstate, link.mtu
                     state, caps, modes = li.state, li.caps, modes_of(link.can)
+                    if "tdc_const" not in link.can:
+                        lacks = ["tdc-auto", "tdc-manual"]
                 except OSError:
                     pass
-            # modes: those the driver has (None: it does not say), for the bus form
+            # modes: those the driver has (None: it does not say), for the bus form; lacks:
+            # those it has not, also where it does not say (no TDC limits: no TDC)
             info.update(kind=kind, up=up, operstate=operstate, mtu=mtu, state=state,
                         fd="fd" in caps or mtu == CANFD_MTU, caps=sorted(caps),
-                        modes=sorted(modes) if modes is not None else None,
+                        modes=sorted(modes) if modes is not None else None, lacks=lacks,
                         hardware=_hardware(info, kind))
             out.append(info)
     finally:
@@ -719,10 +724,19 @@ def data_phase(s: BusSettings, can: dict[str, Any]) -> Optional[tuple[int, int]]
 def tdc_problem(s: BusSettings, can: dict[str, Any]) -> str:
     """Why Linux won't run the transmitter delay compensation `s` asks for on an interface
     (parse_link's `can`) where unsupported() lets it pass ("" when it will), an English
-    sentence: auto without tdco is TDC left to the kernel, which turns it on only where the
-    data phase's prescaler is 1 or 2 (ISO 11898-1) and its sample point is within the
-    driver's tdco range (can_calc_tdco)."""
-    if not s.fd or s.tdc_mode != "auto" or s.tdco:
+    sentence. A driver with TDC reports its limits (IFLA_CAN_TDC, Linux 5.16 and later),
+    also where the kernel does not say which modes it has (before 6.0): without them the
+    kernel refuses TDC auto and manual (EOPNOTSUPP) once the interface is down. Auto
+    without tdco is TDC left to the kernel, which turns it on only where the data phase's
+    prescaler is 1 or 2 (ISO 11898-1) and its sample point is within the driver's tdco
+    range (can_calc_tdco)."""
+    if not s.fd or s.tdc_mode not in ("auto", "manual"):
+        return ""
+    if "tdc_const" not in can:
+        return ("The adapter reports no transmitter delay compensation (Linux 5.16 or later "
+                "reports it for a driver that has it): it can't do TDC in "
+                f"{s.tdc_mode} mode.")
+    if s.tdc_mode != "auto" or s.tdco:
         return ""
     phase = data_phase(s, can)
     if phase is None:

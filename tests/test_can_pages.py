@@ -19,8 +19,9 @@ bus, "quiet" listens on it, "off" is switched off).
   * /can/new and /can/{id}/edit: admins only; a new bus has the listen-only / take-part
     choice open (required, none ticked); the stored one is ticked when editing; the
     driver-test modes and TDC in the form and the Settings tab, greyed out with the reason
-    where the adapter lacks them (unless on), the TDC values under CAN FD; the transmit
-    form's DLC of 9..15;
+    where the adapter lacks them (unless on; TDC also where a Linux interface reports no
+    TDC limits), the TDC values under CAN FD; the transmit form's DLC of 9..15; can.js's
+    offerModes greys out an adapter's lacking modes when it is picked (run with node);
   * the download of the ring buffer: candump, ASC, CSV, TRC and pcapng read back by
     ser2netweb.can.formats with the frames sent; another format 400, a stopped bus 409,
     an unknown bus 404;
@@ -38,7 +39,10 @@ from __future__ import annotations
 import html
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 
 from _can_server import LAB, OFF, PEER, PW, QUIET, Api, config, running, signed_in, until
@@ -331,13 +335,82 @@ def test_modes_in_the_forms(admin: Browser, adm: Api, edit: str) -> None:
     offered = can_pages.modes_offered(st, bus)
     assert offered["cc-len8-dlc"] and not offered["loopback"] and not offered["tdc-auto"]
     assert all(can_pages.modes_offered({}, bus).values())
+    # a kernel that does not say which modes (before 6.0): TDC only where the interface
+    # reports TDC limits (IFLA_CAN_TDC), the rest offered
+    st = {"link": {"detail": {"kind": "can", "driver": "kvaser_usb"}}}
+    offered = can_pages.modes_offered(st, bus)
+    assert not offered["tdc-auto"] and not offered["tdc-manual"], offered
+    assert offered["loopback"] and offered["fd-non-iso"], offered
+    st["link"]["detail"]["tdc_const"] = {"tdco_min": 0, "tdco_max": 127}
+    assert all(can_pages.modes_offered(st, bus).values())
     print("forms: the driver-test modes and TDC in the bus form and the Settings tab (TDC "
           "under CAN FD), greyed out with the reason where the adapter lacks them (python-can "
           "but Kvaser; CANlib's for a Kvaser channel; a driver's modes), a mode that is on stays "
           "switchable; a DLC of 9..15 to send  OK")
 
 
+STATIC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ser2netweb",
+                      "web", "static")
+
+
+def node_run(js_file: str, pattern: str, script: str, data: object) -> object:
+    """Runs a function of a page's script (found by `pattern`) with node: `script` uses it
+    and `data` (JSON on stdin as DATA) and writes its JSON answer. None without node."""
+    node = shutil.which("node")
+    if not node:
+        return None
+    src = open(os.path.join(STATIC, js_file), encoding="utf-8").read()
+    code = re.search(pattern, src, re.S)
+    assert code, f"{pattern} not found in {js_file}"
+    out = subprocess.run([node, "-e", code.group(0) + "\nvar DATA = JSON.parse(require('fs')"
+                          ".readFileSync(0, 'utf8'));\n" + script], input=json.dumps(data),
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_offer_modes_js() -> None:
+    """can.js's offerModes (the bus form, an adapter picked): the modes the adapter's
+    driver has, and the ones it is known to lack all the same (a Linux interface without
+    TDC limits: adapters()' "lacks"), greyed out and switched off."""
+    script = r"""
+function el(tag, cap, on) {
+  var parent = {value: on && tag === "OPTION" ? cap : "", changed: 0,
+                querySelector: function () { return null; },
+                dispatchEvent: function () { this.changed++; }};
+  return {tagName: tag, cap: cap, checked: !!on, selected: !!on, disabled: false,
+          parentNode: parent, getAttribute: function () { return this.cap; }};
+}
+global.Event = function (type) { this.type = type; };
+var out = DATA.map(function (c) {
+  var items = [el("INPUT", "loopback", true), el("INPUT", "fd-non-iso", false),
+               el("OPTION", "tdc-auto", true), el("OPTION", "tdc-manual", false)];
+  offerModes({querySelectorAll: function () { return items; }}, c[0], c[1]);
+  return items.map(function (x) {
+    return [x.cap, x.disabled, x.tagName === "OPTION" ? x.parentNode.value : x.checked];
+  });
+});
+process.stdout.write(JSON.stringify(out));
+"""
+    cases = [[None, ["tdc-auto", "tdc-manual"]], [None, None], [None, []],
+             [["loopback", "tdc-auto", "tdc-manual"], None]]
+    got = node_run("can.js", r"\n  function offerModes\(.*?\n  \}\n", script, cases)
+    if got is None:
+        print("SKIP: node is not installed: can.js's offerModes is not run")
+        return
+    assert got[0] == [["loopback", False, True], ["fd-non-iso", False, False],
+                      ["tdc-auto", True, ""], ["tdc-manual", True, ""]], got[0]
+    assert got[1] == got[2] == [["loopback", False, True], ["fd-non-iso", False, False],
+                                ["tdc-auto", False, "tdc-auto"], ["tdc-manual", False, ""]], got
+    assert got[3] == [["loopback", False, True], ["fd-non-iso", True, False],
+                      ["tdc-auto", False, "tdc-auto"], ["tdc-manual", False, ""]], got[3]
+    print("can.js offerModes: an adapter's modes and those it lacks all the same (TDC "
+          "without its limits) greyed out and switched off, nothing where it does not say "
+          "(node)  OK")
+
+
 def main() -> None:
+    test_offer_modes_js()
     test_pages()
     print("\nPASS: the CAN pages")
 

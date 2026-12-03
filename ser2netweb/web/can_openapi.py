@@ -290,7 +290,10 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
         "/can/adapters": {"get": op(
             "CAN adapters a bus can use", ("200", "CanAdapters", "adapters"),
             description="The CAN interfaces of the server (Linux), what python-can finds, "
-                        "and the simulated bus; `used_by`: the buses that use one.")},
+                        "and the simulated bus; `used_by`: the buses that use one; `modes`: "
+                        "the modes for driver tests and TDC its driver has (null: it does "
+                        "not say), `lacks`: those it is known to lack all the same (a Linux "
+                        "interface without TDC limits: tdc-auto, tdc-manual).")},
         "/can/buses": {
             "get": op("List CAN buses (config + status)", ("200", "CanBusList", "buses"),
                       description="The live stream of a bus is a WebSocket at "

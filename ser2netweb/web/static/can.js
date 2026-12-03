@@ -467,11 +467,13 @@ var CAN = (function () {
     if (a.used_by && a.used_by.length) more.push(t("ad_used_by", "used by {0}", a.used_by.join(", ")));
     return what.trim() + (more.length ? " — " + more.join(" · ") : "");
   }
-  // the modes an adapter has (its caps' names; null: it does not say): the others are
-  // greyed out and switched off in the form (data-cap: a checkbox, or a select's option)
-  function offerModes(root, modes) {
+  // the modes an adapter has (its caps' names; null: it does not say) and those it is known
+  // to lack all the same (`without`, a list): the others are greyed out and switched off in
+  // the form (data-cap: a checkbox, or a select's option)
+  function offerModes(root, modes, without) {
     Array.prototype.forEach.call(root.querySelectorAll("[data-cap]"), function (x) {
-      var lacks = !!modes && modes.indexOf(x.getAttribute("data-cap")) === -1;
+      var cap = x.getAttribute("data-cap");
+      var lacks = (!!modes && modes.indexOf(cap) === -1) || (!!without && without.indexOf(cap) !== -1);
       if (x.tagName === "OPTION") {
         if (lacks && x.selected) { x.parentNode.value = ""; x.parentNode.dispatchEvent(new Event("change", {bubbles: true})); }
         x.disabled = lacks;
@@ -548,7 +550,7 @@ var CAN = (function () {
         if (fd) fd.dispatchEvent(new Event("change", {bubbles: true}));
       }
       // (python-can: a Kvaser channel's modes through CANlib, none for other interfaces)
-      offerModes(form, Array.isArray(a.modes) ? a.modes : (backend === "pythoncan" ? [] : a.modes));
+      offerModes(form, Array.isArray(a.modes) ? a.modes : (backend === "pythoncan" ? [] : a.modes), a.lacks);
       var name = field("name");
       if (name && !name.value) name.value = backend === "sim" ? "sim" : (a.channel || a.label || "").replace(/\s+/g, "-");
       dirty = true;

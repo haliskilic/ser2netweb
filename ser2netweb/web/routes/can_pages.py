@@ -98,9 +98,10 @@ FORM_MODES = ("one-shot", *(mode for _attr, mode in TEST_MODES), "tdc-auto", "td
 def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
     """For each of FORM_MODES whether the bus's adapter offers it, as far as it says: the
     modes its driver has (the status' link.detail.ctrlmode_supported: Linux 6.0 and later,
-    the simulated bus); True where nothing is known. Through python-can: a Kvaser
-    channel's caps (CANlib's modes; before it opened, the ones CANlib may have), none for
-    the other interfaces."""
+    the simulated bus); True where nothing is known, but TDC on a SocketCAN interface
+    that reports no TDC limits (link.detail.tdc_const: Linux 5.16 and later, a driver
+    with TDC). Through python-can: a Kvaser channel's caps (CANlib's modes; before it
+    opened, the ones CANlib may have), none for the other interfaces."""
     from ...can.backend import default_backend
     kind = default_backend() if bus.adapter.backend == "auto" else bus.adapter.backend
     if kind == "pythoncan":
@@ -110,10 +111,14 @@ def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
         caps = (st.get("adapter") or {}).get("caps")
         known = caps if isinstance(caps, list) and caps else KVASER_MODES
         return {mode: mode in known for mode in FORM_MODES}
-    modes = ((st.get("link") or {}).get("detail") or {}).get("ctrlmode_supported")
-    if not isinstance(modes, list):
-        return {mode: True for mode in FORM_MODES}
-    return {mode: mode in modes for mode in FORM_MODES}
+    detail = (st.get("link") or {}).get("detail") or {}
+    modes = detail.get("ctrlmode_supported")
+    if isinstance(modes, list):
+        return {mode: mode in modes for mode in FORM_MODES}
+    offered = {mode: True for mode in FORM_MODES}
+    if kind == "socketcan" and detail.get("kind") and "tdc_const" not in detail:
+        offered["tdc-auto"] = offered["tdc-manual"] = False
+    return offered
 
 
 def routes(ctx: Ctx) -> list[BaseRoute]:

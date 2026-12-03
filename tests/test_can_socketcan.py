@@ -379,6 +379,23 @@ def test_apply_refuses_up_front():
     assert len(cycled) == 2, cycled
     b.apply(BusSettings(fd=True, data_bitrate=2000000, tdc_mode="auto"))
     assert len(cycled) == 3, cycled
+    # no IFLA_CAN_TDC (a kernel before 5.16, or a driver without TDC), and a kernel that
+    # does not say which modes (before 6.0): TDC auto and manual refused before the
+    # interface goes down; off and the driver's choice taken
+    can.clear()
+    can.update(ctrlmode=sc.CAN_CTRLMODE_FD)
+    for s in (BusSettings(**fd, tdc_mode="auto", tdco=30), BusSettings(**fd, tdc_mode="auto"),
+              BusSettings(**fd, tdc_mode="manual", tdcv=5, tdco=30)):
+        try:
+            b.apply(s)
+            raise AssertionError(f"applied {s}")
+        except NotSupported as e:
+            assert "reports no transmitter delay compensation" in str(e) and \
+                f"in {s.tdc_mode} mode" in str(e), e
+    assert len(cycled) == 3, cycled
+    b.apply(BusSettings(**fd, tdc_mode="off"))
+    b.apply(BusSettings(**fd))
+    assert len(cycled) == 5, cycled
     print("apply: a mode or TDC the driver lacks, a TDC value out of its range refused "
           "before the interface goes down; a kernel that does not say: the driver's call  OK")
 
@@ -413,6 +430,9 @@ def test_tdc_left_to_the_kernel():
               BusSettings(fd=True, data_bitrate=500_000, tdc_mode="manual", tdcv=5, tdco=9),
               BusSettings(data_bitrate=500_000, tdc_mode="auto")):
         assert sc.tdc_problem(s, can) == "", s
+    # no TDC limits reported: no TDC at all
+    assert "reports no transmitter delay" in sc.tdc_problem(
+        BusSettings(**auto, data_bitrate=2_000_000, tdco=30), {"clock": 80_000_000})
     # the data sample point below the driver's smallest tdco
     low = {**can, "tdc_const": {**tdc, "tdco_min": 40}}
     assert "below the adapter's smallest tdco 40" in sc.tdc_problem(
@@ -564,6 +584,8 @@ def vcan_link_and_discovery():
     names = {a["name"]: a for a in sc.adapters()}
     assert {"vcan0", "vcan1"} <= set(names), names
     assert names["vcan1"]["kind"] == "vcan" and names["vcan1"]["fd"] and names["vcan1"]["up"]
+    # (no TDC limits from the kernel: no TDC, whatever it says of the other modes)
+    assert names["vcan1"]["lacks"] == ["tdc-auto", "tdc-manual"], names["vcan1"]
     assert "vcan0" in sc.can_interfaces()
     listed = {a["channel"]: a for a in sc.list_adapters()}
     assert listed["vcan0"]["backend"] == "socketcan" and listed["vcan0"]["available"]

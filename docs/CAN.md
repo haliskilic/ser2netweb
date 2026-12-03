@@ -166,7 +166,8 @@ both and says how to add a missing one to your install.
 
   An adapter that can't do one refuses it with the reason, before anything changes: the
   form and the Settings tab grey it out (from the modes the driver reports, Linux 6.0 and
-  later; through python-can a Kvaser channel's from CANlib, see
+  later; TDC also where the interface reports no TDC limits, as Linux 5.16 and later do
+  for a driver that has TDC; through python-can a Kvaser channel's from CANlib, see
   [Windows](#windows-kvaser-canlib-through-python-can), and none for the other
   interfaces), and a bus that asks for it anyway runs without it, with the reason as its
   status warning (`settings.warning`). The bus's status shows what the adapter really runs
