@@ -30,6 +30,7 @@ from ser2netweb.can.backend import NotPermitted, make_backend
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_TX,
                                   ORIGIN_BUS, TxRequest)
+from ser2netweb.can import hub as hub_mod
 from ser2netweb.can.hub import CanHub, CollectSink, HubError, LoopSink
 from ser2netweb.can.sim import SimBackend, SimBus, SimNode
 
@@ -271,6 +272,7 @@ def test_ring_buffer():
 
 
 def test_statistics_and_ids():
+    hub_mod.STEADY_MIN_NS = 1_000_000_000      # (10 s in use)
     name = "hub-stats"
     peer = SimNode(name, "peer", RATE)
     hub = _hub(name)
@@ -292,7 +294,8 @@ def test_statistics_and_ids():
     assert row["count"] == n and row["data"] == bytes([(n - 1) & 0xFF]).hex() * 8, row
     assert 15 <= row["period_avg_ms"] <= 40, row   # (20 ms; Windows' timers are coarse)
     assert row["period_min_ms"] <= row["period_avg_ms"] <= row["period_max_ms"]
-    assert row["timeout"], "nothing for > 3x the period"
+    assert row["timeout"], "nothing for > 3x the period, after 1.6 s of steady frames"
+    assert row["steady_s"] >= 1.0, row
     assert ids["18FF0000x"]["count"] == n // 5
     assert snap["totals"]["rx"] == n + n // 5 and snap["totals"]["tx"] == 0
     assert snap["totals"]["rx_bytes"] == 8 * n + n // 5 and snap["totals"]["tx_bytes"] == 0
@@ -302,8 +305,41 @@ def test_statistics_and_ids():
     assert _wait(lambda: hub.snapshot()["rates"]["rx_fps"] >= 0, 2)
     hub.stop()
     SimBus.discard(name)
+    hub_mod.STEADY_MIN_NS = 10_000_000_000
     print(f"statistics: totals, the per-identifier table (count, last data, period "
           f"{row['period_avg_ms']:.1f} ms, timeout flag)  OK")
+
+
+def test_only_steady_ids_go_silent():
+    """A request's answers or a short test run stop without anything going missing: an
+    identifier counts as silent only after it came steadily for STEADY_MIN_NS."""
+    hub_mod.STEADY_MIN_NS = 1_000_000_000
+    name = "hub-steady"
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name)
+    t0 = time.perf_counter()
+    while time.perf_counter() - t0 < 1.3:          # steady for 1.3 s
+        peer.send(0x123, b"\x01")
+        time.sleep(0.02)
+    for _ in range(30):                             # answers for 0.3 s ...
+        peer.send(0x7E8, b"\x06\x41")
+        time.sleep(0.01)
+    time.sleep(0.6)
+    peer.send(0x7E8, b"\x06\x41")                 # ... and one more after a pause
+    time.sleep(0.15)
+    for _ in range(20):                             # a short run of its own
+        peer.send(0x7DF, b"\x02")
+        time.sleep(0.01)
+    time.sleep(1.0)
+    rows = {r["id"]: r for r in hub.ids()}
+    assert rows["123"]["timeout"] and rows["123"]["steady_s"] >= 1.0, rows["123"]
+    assert not rows["7E8"]["timeout"] and rows["7E8"]["steady_s"] == 0, rows["7E8"]
+    assert not rows["7DF"]["timeout"] and rows["7DF"]["steady_s"] < 1.0, rows["7DF"]
+    hub.stop()
+    SimBus.discard(name)
+    hub_mod.STEADY_MIN_NS = 10_000_000_000
+    print("identifiers: only one that came steadily goes silent (not a request's answers, "
+          "not a short run)  OK")
 
 
 def test_load_percent():
@@ -505,6 +541,7 @@ def main():
     test_backend_drops_and_bad_sinks_counted()
     test_ring_buffer()
     test_statistics_and_ids()
+    test_only_steady_ids_go_silent()
     test_load_percent()
     test_adapter_missing_and_back()
     test_reopen_now_and_managed_setup()

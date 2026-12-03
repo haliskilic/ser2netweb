@@ -38,6 +38,10 @@ from .sim import settings_of
 ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
 LOCK_KINDS = ("tx", "config")
 IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer sends them all)
+# an identifier counts as gone silent only after it came steadily (no pause of more than 3
+# average periods) for this long: a request and its answer, or a short test run, stop
+# without anything going missing
+STEADY_MIN_NS = 10_000_000_000
 STATUS_S = 0.5            # link info this often
 JOB_USER = "periodic"     # the user of the hub's own periodic list
 IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
@@ -290,7 +294,7 @@ class CollectSink:
 # ---------------------------------------------------------------------------- statistics
 class _IdStat:
     __slots__ = ("count", "tx", "last_ts", "last_data", "length", "flags", "intervals",
-                 "iv_sum")
+                 "iv_sum", "steady_since")
 
     def __init__(self) -> None:
         self.count = 0
@@ -301,6 +305,7 @@ class _IdStat:
         self.flags = 0
         self.intervals: deque[int] = deque(maxlen=64)
         self.iv_sum = 0
+        self.steady_since = 0    # the first frame after the last pause (ns)
 
 
 class _Stats:
@@ -564,8 +569,9 @@ class CanHub:
     def ids(self, only: Optional[Collection[int]] = None) -> list[dict[str, Any]]:
         """The per-identifier table, by identifier (`only`: just these identifiers, with
         their flags, as far as they were seen). Times: last_ts in ns since the epoch (as
-        text, like the JSON frames), periods in ms; `timeout` when nothing came for more
-        than 3 times the average period."""
+        text, like the JSON frames), periods in ms; `steady_s`: how long it has come
+        without a pause of more than 3 average periods; `timeout` when nothing came for
+        more than 3 times the average period after it came steadily for STEADY_MIN_NS."""
         now = time.time_ns()
         with self._deliver_lock:
             if only is None:
@@ -585,7 +591,9 @@ class CanHub:
                     "period_min_ms": min(st.intervals) / 1e6 if n else None,
                     "period_avg_ms": avg / 1e6 if n else None,
                     "period_max_ms": max(st.intervals) / 1e6 if n else None,
-                    "timeout": bool(n >= 2 and now - st.last_ts > 3 * avg)})
+                    "steady_s": (st.last_ts - st.steady_since) / 1e9,
+                    "timeout": bool(n >= 2 and st.last_ts - st.steady_since >= STEADY_MIN_NS
+                                    and now - st.last_ts > 3 * avg)})
             return out
 
     # ------------------------------------------------------------------ transmission
@@ -1116,10 +1124,14 @@ class CanHub:
                 st.count += 1
                 if flags & F_TX:
                     st.tx += 1
-                if st.last_ts and raw.ts > st.last_ts:
+                if not st.last_ts:
+                    st.steady_since = raw.ts
+                elif raw.ts > st.last_ts:
+                    interval = raw.ts - st.last_ts
+                    if st.intervals and interval * len(st.intervals) > 3 * st.iv_sum:
+                        st.steady_since = raw.ts      # after a pause: a new steady run
                     if len(st.intervals) == 64:
                         st.iv_sum -= st.intervals[0]
-                    interval = raw.ts - st.last_ts
                     st.intervals.append(interval)
                     st.iv_sum += interval
                 st.last_ts = raw.ts

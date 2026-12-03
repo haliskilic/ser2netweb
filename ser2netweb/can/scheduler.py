@@ -555,6 +555,11 @@ class TxScheduler:
                     wait = self._wait_s(_now_ns())
                     if 0 < wait < _FINE_SLEEP_S:
                         fine = wait
+                    elif wait > _FINE_SLEEP_S > 0:
+                        # Windows: a timed wait wakes up to a timer tick (15.6 ms) late,
+                        # which a periodic beat would carry: wake that much early and
+                        # sleep the rest finely
+                        self._cv.wait(wait - _FINE_SLEEP_S)
                     else:
                         self._cv.wait(wait)
             if fine:

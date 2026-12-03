@@ -300,7 +300,7 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | Tab | Who | What |
 |---|---|---|
 | **Trace** | everybody | the frames live, newest at the bottom (the page keeps the newest 20 000): pause, clear, an identifier filter (`123, 7E0-7EF, 18DA00F1x, 100/700`), error frames and own frames on or off, the time as time of day, since the first frame, since the frame before or since the same identifier before; error frames in words; a click shows everything of a frame (and its signals). *Save what is shown* (candump, CSV) and *Download the bus's recent frames* (candump, Vector ASC, CSV, PEAK TRC, pcapng) |
-| **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when it is overdue |
+| **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when one that came steadily for 10 s or more is overdue (not the answers to a request, nor a short test run) |
 | **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots, sending a message by its signal values |
 | **Recording** | everybody (captures, deleting: operators; the continuous trace: admins) | the bus's files on the server (download, delete), the flight recorder's export of its recent frames, captures with their triggers, the continuous trace; see [Recording](#recording) |
 | **Transmit** | operators | one frame with its result in plain words; the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
