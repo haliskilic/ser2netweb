@@ -245,7 +245,18 @@ def default_sample_point(bitrate: int) -> float:
 
 
 def default_data_sample_point(bitrate: int) -> float:
-    return 0.8 if bitrate <= 4_000_000 else 0.7 if bitrate <= 5_000_000 else 0.6
+    """The CAN FD data phase sample point Linux picks for a Kvaser (kvaser_usb's limits at
+    80 MHz): 75 %, or the closest below it that the quanta allow (70 % at 8 Mbit/s)."""
+    t = linux_kvaser_timing(bitrate, data=True)
+    return round(t.sample_point, 4) if t is not None else default_sample_point(bitrate)
+
+
+def linux_kvaser_timing(bitrate: int, data: bool = False) -> Any:
+    """What Linux's kvaser_usb driver runs a Kvaser Leaf v3 at for a bit rate left to it
+    (can_calc_bittiming with the rt core's limits, 80 MHz; None when nothing fits)."""
+    from . import bittiming
+    return bittiming.linux_calc(bittiming.KVASER_RTD if data else bittiming.KVASER_RT,
+                                KVASER_FD_CLOCK, bitrate)
 
 
 def _default_sjw(phase_seg1: int, phase_seg2: int) -> int:
@@ -346,10 +357,11 @@ def kvaser_classic_quanta(bitrate: int, sample_point: float, sjw: int,
 
 
 def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str, Any]:
-    """python-can's KvaserBus arguments for the bit timing of the settings: the predefined
-    CANlib bit rates where they fit, else the bit rate with the quanta of each segment
-    (classic: kvaser_classic_quanta; python-can then calls canSetBusParams with them), or
-    a BitTimingFd at 80 MHz (CAN FD; canSetBusParams + canSetBusParamsFd). Triple sampling
+    """python-can's KvaserBus arguments for the bit timing of the settings: classic, the
+    predefined CANlib bit rates where they fit, else the bit rate with the quanta of each
+    segment (kvaser_classic_quanta; python-can then calls canSetBusParams with them); CAN
+    FD, a BitTimingFd at 80 MHz (canSetBusParams + canSetBusParamsFd), with the timing
+    Linux gives the same adapter when the settings leave it to the adapter. Triple sampling
     (classic) goes as canSetBusParams' noSamp 3, always with the quanta (not with a preset
     bit rate, whose timing CANlib chooses itself, with one sample). The quanta of the
     presets 62000 and 83000 are those of the rate they run (KVASER_PRESET_RATE)."""
@@ -371,9 +383,17 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
             f_clock or KVASER_CLASSIC_CLOCK)
         return {"bitrate": rate, "tseg1": tseg1, "tseg2": tseg2, "sjw": sjw,
                 "no_samp": samples}
-    if (not custom_timing(s) and s.bitrate in KVASER_FD_RATES
-            and s.data_bitrate in KVASER_FD_RATES):
-        return {"bitrate": s.bitrate, "fd": True, "data_bitrate": s.data_bitrate}
+    if not custom_timing(s) and not f_clock:
+        # CAN FD left to the adapter: Linux's timing for the same Kvaser, not CANlib's
+        # presets (500K_80P, 8M_60P …). The bit rate switches at the nominal sample point,
+        # so CAN FD nodes must sample there alike: a Leaf through CANlib at 80 % and one on
+        # Linux at 87.5 % lose 500k/2M frames (found on the two-Leaf bench)
+        nom, data = linux_kvaser_timing(s.bitrate), linux_kvaser_timing(s.data_bitrate, True)
+        if nom is not None and data is not None:
+            return {"fd": True, "timing": can.BitTimingFd(
+                f_clock=KVASER_FD_CLOCK, nom_brp=nom.brp, nom_tseg1=nom.tseg1,
+                nom_tseg2=nom.tseg2, nom_sjw=nom.sjw, data_brp=data.brp,
+                data_tseg1=data.tseg1, data_tseg2=data.tseg2, data_sjw=data.sjw)}
     return {"fd": True, "timing": bit_timing(s, can, f_clock or KVASER_FD_CLOCK)}
 
 

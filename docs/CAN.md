@@ -1085,10 +1085,24 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
 - **Modes.** Classic CAN 10 kbit/s – 1 Mbit/s, CAN FD up to 1 Mbit/s / 8 Mbit/s, listen-only
   and `cc-len8-dlc`. `kvaser_usb` has no one-shot, triple-sampling, presume-ack or loopback
   mode (refused with that reason); python-can has no one-shot mode either. Through CANlib
-  ser2netweb sets non-ISO CAN FD, cc-len8-dlc and triple sampling, and leaves TDC to the
-  adapter (see [Windows](#windows-kvaser-canlib-through-python-can)); loopback and
-  presume-ack are refused there too, and a bus stored with loopback sends nothing. Linux
-  reports no transmitter delay compensation values for it (so TDC is greyed out).
+  ser2netweb sets non-ISO CAN FD and cc-len8-dlc, and leaves TDC to the adapter (see
+  [Windows](#windows-kvaser-canlib-through-python-can)); the Leaf v3 does not take triple
+  sampling with the quanta of a bit rate (refused, with that reason), though CANlib's preset
+  bit rates report three samples; loopback and presume-ack are refused there too, and a bus
+  stored with loopback sends nothing. Linux reports no transmitter delay compensation values
+  for it (so TDC is greyed out).
+- **CAN FD timing.** The bit rate switches at the nominal sample point, so CAN FD nodes must
+  sample the arbitration phase at the same point. CANlib's presets do not do what Linux does
+  (500 kbit/s at 80 % against 87.5 %, 8 Mbit/s at 60 % against 70 %), and a Leaf on Windows
+  and one on Linux lost 500k/2M, 500k/4M, 500k/8M and 1M/8M frames with them. With the
+  sample points left to the adapter, ser2netweb therefore runs a Kvaser through CANlib at the
+  timing Linux's `kvaser_usb` gives it (the same quanta), so both nodes agree; sample points
+  that are given are used as they are on both.
+- **Sending rate through CANlib.** Each frame waits in the window (`tx.window`, 4) until
+  its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sends
+  about 450 frames/s, whatever the bit rate (about 900 with a window of 8). On Linux the
+  same Leaf sent 3300 frames/s at 1 Mbit/s. Rest-bus timing and a 100 frames/s soak are
+  well inside it; for a load test near the bus's limit, generate the load from Linux.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program

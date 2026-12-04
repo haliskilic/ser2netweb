@@ -231,9 +231,20 @@ def test_timing_kwargs():
         raise AssertionError("quanta of a clock too slow for the bit rate")
     except NotSupported as e:
         assert "1000000 Hz" in str(e), e
-    s = BusSettings(fd=True, bitrate=500_000, data_bitrate=2_000_000)
-    assert pc.kvaser_timing_kwargs(s, can) == {"bitrate": 500_000, "fd": True,
-                                               "data_bitrate": 2_000_000}
+    # CAN FD left to the adapter: what Linux's kvaser_usb runs the same Leaf at (the bit
+    # rate switches at the nominal sample point, so it must be the same on every node;
+    # CANlib's presets 500K_80P and 8M_60P are not), not CANlib's presets
+    for (n, d), want in (((500_000, 2_000_000), ((2, 69, 10, 5), (2, 14, 5, 2), 75)),
+                         ((1_000_000, 8_000_000), ((1, 59, 20, 10), (1, 6, 3, 1), 70))):
+        kw = pc.kvaser_timing_kwargs(BusSettings(fd=True, bitrate=n, data_bitrate=d), can)
+        t = kw["timing"]
+        assert isinstance(t, can.BitTimingFd) and t.f_clock == 80_000_000, kw
+        assert (t.nom_brp, t.nom_tseg1, t.nom_tseg2, t.nom_sjw) == want[0], t
+        assert (t.data_brp, t.data_tseg1, t.data_tseg2, t.data_sjw) == want[1], t
+        assert t.nom_bitrate == n and t.data_bitrate == d, t
+        assert round(t.data_sample_point) == want[2], t
+    assert pc.default_data_sample_point(8_000_000) == 0.7
+    assert pc.default_data_sample_point(2_000_000) == 0.75
     s = BusSettings(fd=True, bitrate=500_000, data_bitrate=5_000_000, data_sample_point=0.75)
     kw = pc.kvaser_timing_kwargs(s, can)
     t = kw["timing"]
