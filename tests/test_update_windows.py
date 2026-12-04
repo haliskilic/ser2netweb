@@ -50,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.request
 import uuid
 from types import SimpleNamespace
@@ -1018,6 +1019,11 @@ def test_exe_by_hand():
             assert read(exe) == NEW and read(exe + ".previous") == OLD
             assert reader._filename == exe + ".previous"
             assert install.read_json(install.file_path(data, install.OUTCOME_FILE)) is None
+            # one replacement per run: the next one after the restart
+            ok, why = by_hand.available()
+            assert not ok and "ser2netweb 3.3.0 is in place already" in why and "restart" in why
+            refused(lambda: by_hand.begin(data, request), "restart ser2netweb first")
+            windows._replaced.clear()
 
             windows.layout.kind = lambda: windows.layout.WINGET
             ok, why = by_hand.available()
@@ -1041,6 +1047,7 @@ def test_exe_by_hand():
             for obj, attr, value in saved:
                 setattr(obj, attr, value)
             windows.layout.kind = saved_kind
+            windows._replaced.clear()
             for k, v in kept.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
     assert windows.running_archive(sys.executable) is None, "not a one-file build: no reader"
@@ -1373,7 +1380,8 @@ def test_real_exe_by_hand():
         later = {k: v for k, v in out["later"].items() if k not in ("reader", "launcher")}
         assert later and all(v == "ok" for v in later.values()), out["later"]
         previous = exe + ".previous"
-        assert os.path.normcase(out["later"]["reader"]) == os.path.normcase(previous), out
+        # (the exe names its own path in full; the test's may have a short 8.3 part)
+        assert os.path.samefile(out["later"]["reader"], previous), out
         assert sorted(os.listdir(os.path.dirname(exe))) == [
             "data", "ser2netweb.exe", "ser2netweb.exe.previous"], os.listdir(os.path.dirname(exe))
         assert sha256(exe) == sha256(NEXT_BIN) and sha256(previous) == sha256(BIN)
@@ -1612,8 +1620,14 @@ def main():
     test_update_rolled_back()
     test_winservice_exe_upgrade()
     test_exe_by_hand()
-    test_real_exe_by_hand()
-    test_real_service()
+    failed = []
+    for test in (test_real_exe_by_hand, test_real_service):   # (each on its own machinery:
+        try:                                                  # one failing says nothing of
+            test()                                            # the other)
+        except Exception:
+            traceback.print_exc()
+            failed.append(test.__name__)
+    assert not failed, f"failed: {', '.join(failed)}"
     print("\nPASS: a Windows service and an exe run by hand install an update themselves")
 
 

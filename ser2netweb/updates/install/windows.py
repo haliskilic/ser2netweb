@@ -499,6 +499,9 @@ class ExeInstaller(Installer):
         if not _frozen() or layout.kind() != layout.STANDALONE:
             return False, ("only the standalone exe replaces itself; this installation is "
                            "updated with its own tool")
+        if _replaced:
+            return False, (f"ser2netweb {_replaced[0]} is in place already and runs from the "
+                           "next start: restart ser2netweb first")
         exe = _executable()
         if running_archive(exe) is None:
             return False, ("this build can't replace its program file while it runs: stop "
@@ -529,6 +532,7 @@ class ExeInstaller(Installer):
             raise InstallError("another update is being installed")
         try:
             swap_running_exe(staged, request["asset"]["sha256"], request["asset"]["size"])
+            _replaced.append(request["version"])
         finally:
             release_lock(lock)
 
@@ -544,6 +548,7 @@ def installer(service_name: str = "") -> Installer:
 # an exe run by hand: its own file replaced while it runs
 # --------------------------------------------------------------------------
 _probed: dict[str, tuple[float, str]] = {}   # folder -> (when, why it can't be written)
+_replaced: list[str] = []  # the version this process put in its exe's place (till it ends)
 PROBE_KEPT_S = 60.0
 REPLACE_RETRY_S = 20.0     # how long a rename is tried again while the file is in use
 
