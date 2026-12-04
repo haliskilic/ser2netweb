@@ -52,6 +52,8 @@ if TYPE_CHECKING:
 # stop_all: how long every hub together may take to stop (side by side). The engine stop
 # has SHUTDOWN_ENGINE_TIMEOUT_S (20 s, runtime.py), the mappings up to 15 s of it.
 STOP_TIMEOUT_S = 3.0
+# the file in <data>/can that says ser2netweb made the folder (prune_files deletes in it)
+CAN_DIR_MARK = ".ser2netweb"
 # how often a hub whose adapter is missing is asked to open it again (CanHub.reopen)
 WATCH_S = 2.0
 # how often the diagnosis's history of every running bus is sampled (BusObserver)
@@ -212,6 +214,16 @@ class CanManager:
     def can_dir(self) -> str:
         """<data>/can: a folder per bus (the hub's files)."""
         return os.path.join(self.state.data_dir, "can")
+
+    def _own_can_dir(self) -> None:
+        """Locks <data>/can down (the buses' traffic may be in it: the owner's only) and
+        marks it as ser2netweb's: prune_files deletes in it only then, never in a can/
+        folder that was there before (a data folder chosen with --config). Blocking."""
+        lock_down_dir(self.can_dir)
+        with suppress(OSError):
+            with open(os.path.join(self.can_dir, CAN_DIR_MARK), "a", encoding="utf-8"):
+                pass
+        self._dir_ready = True
 
     @property
     def logs_dir(self) -> str:
@@ -542,9 +554,8 @@ class CanManager:
         lg = self.bus_logger(bus)
         path = self.data_path(bus.id)
         os.makedirs(path, exist_ok=True)
-        if not self._dir_ready:  # (the bus's traffic may be in it: the owner's only)
-            lock_down_dir(self.can_dir)
-            self._dir_ready = True
+        if not self._dir_ready:
+            self._own_can_dir()
         made = self.backend_factory
 
         def backend_factory(b: CanBusConfig) -> CanBackend:
@@ -768,8 +779,7 @@ class CanManager:
         path = os.path.join(self.data_path(bus_id), "db")
         os.makedirs(path, exist_ok=True)
         if not self._dir_ready:
-            lock_down_dir(self.can_dir)
-            self._dir_ready = True
+            self._own_can_dir()
         return path
 
     # ---------------------------------------------------------------- diagnosis
@@ -865,12 +875,14 @@ class CanManager:
         self._forget_logger(bus_id)
         self._delete(bus_id)
 
-    def _delete(self, bus_id: str) -> int:
-        """Delete what belongs to `bus_id` in the CAN folders; how many entries went."""
+    def _delete(self, bus_id: str, can_folder: bool = True) -> int:
+        """Delete what belongs to `bus_id` in the CAN folders (in <data>/can too unless
+        `can_folder` is False); how many entries went."""
         if not valid_mapping_id(bus_id):
             return 0
         gone = 0
-        for path in (os.path.join(self.can_dir, bus_id), os.path.join(self.traces_dir, bus_id)):
+        folders = ((self.can_dir,) if can_folder else ()) + (self.traces_dir,)
+        for path in (os.path.join(folder, bus_id) for folder in folders):
             if os.path.isdir(path) and not os.path.islink(path):
                 shutil.rmtree(path, ignore_errors=True)
                 gone += not os.path.exists(path)
@@ -892,10 +904,12 @@ class CanManager:
         """At start-up: delete the files of CAN buses that no longer exist (left by a
         deleted config.json, a backup restore, a replace import, a hand edit): the folders
         in <data>/can, the logs in logs/can and the traces in traces/can that no configured
-        bus's id names. Logged when it deleted something."""
+        bus's id names. Logged when it deleted something. <data>/can only when ser2netweb
+        made it (CAN_DIR_MARK): a can/ folder of the user's own is never touched."""
         valid = {b.id for b in self.state.config.can_buses}
         ids: set[str] = set()
-        for directory in (self.can_dir, self.traces_dir):
+        own = os.path.isfile(os.path.join(self.can_dir, CAN_DIR_MARK))
+        for directory in ((self.can_dir, self.traces_dir) if own else (self.traces_dir,)):
             with suppress(OSError):
                 for fn in os.listdir(directory):
                     path = os.path.join(directory, fn)
@@ -905,7 +919,7 @@ class CanManager:
                         ids.add(fn.partition("-")[0])
         with suppress(OSError):
             ids |= {fn[:-4] for fn in os.listdir(self.logs_dir) if fn.endswith(".log")}
-        gone = [bid for bid in sorted(ids - valid) if self._delete(bid)]
+        gone = [bid for bid in sorted(ids - valid) if self._delete(bid, own)]
         if gone:
             self.log(f"removed the files of {len(gone)} CAN bus(es) that no longer exist")
 

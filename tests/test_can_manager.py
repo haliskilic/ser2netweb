@@ -483,6 +483,7 @@ def test_pruning():
                      os.path.join(d, "traces", "can", "README")]
         for p in ours + gone + strangers:
             _touch(p, age_days=40)
+        _touch(os.path.join(d, "can", can_manager.CAN_DIR_MARK))   # (as a hub leaves it)
         log_a = os.path.join(d, "logs", "can", "a.log")
         _touch(log_a, f"{old} OLD LINE\n{new} NEW LINE\n", age_days=40)
         _touch(os.path.join(d, "logs", "nomapping.log"))
@@ -506,6 +507,20 @@ def test_pruning():
             assert not os.path.exists(p), p
         assert not os.path.exists(os.path.join(d, "can", "gone"))
         assert "removed the files of 1 CAN bus(es) that no longer exist" in env.lines
+        # a can/ folder ser2netweb did not make (a data folder chosen with --config, with
+        # a project's can/ in it) is left alone; the CAN logs and traces still go
+        os.remove(os.path.join(d, "can", can_manager.CAN_DIR_MARK))
+        theirs = [os.path.join(d, "can", "dbc", "car.dbc"),
+                  os.path.join(d, "can", "project_x", "notes.txt")]
+        for p in theirs:
+            _touch(p)
+        _touch(os.path.join(d, "logs", "can", "dbc.log"))
+        st.can.prune_files()
+        for p in theirs:
+            assert os.path.exists(p), p
+        assert not os.path.exists(os.path.join(d, "logs", "can", "dbc.log"))
+        with open(os.path.join(d, "can", can_manager.CAN_DIR_MARK), "w"):
+            pass
         # a bus deleted: its files go
         st.can.delete_files("a")
         for p in ours + [log_a]:
