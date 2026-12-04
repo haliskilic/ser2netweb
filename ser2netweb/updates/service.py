@@ -828,6 +828,7 @@ class UpdateChecker:
         pending = await asyncio.to_thread(_install.read_pending, data_dir)
         self._pending = pending
         if pending is None:
+            await asyncio.to_thread(self._tidy)
             return
         if pending["to"] == __version__:
             self._set("installing", __version__)
@@ -847,6 +848,19 @@ class UpdateChecker:
         `keep_staged`)."""
         _install.clean_up(self.state.data_dir)
         _stage.remove_staged(self.state.data_dir, keep=keep_staged)
+
+    def _tidy(self) -> None:
+        """Blocking, at a start without an update under way: remove what an update before
+        could not (the staged exe a Windows installer still ran from) and what is of no
+        use any more (a staged release that is not newer than this version)."""
+        data_dir = self.state.data_dir
+        staged = _stage.read_staged(data_dir)
+        keep = staged["version"] if staged is not None and newer(
+            staged["version"], __version__) else ""
+        _stage.remove_staged(data_dir, keep=keep)
+        if _install.read_pending(data_dir) is None:
+            for name in (_install.RESULT_FILE, _install.OUTCOME_FILE):
+                _install.remove(_install.file_path(data_dir, name))
 
     async def _remember(self, pending: dict[str, Any], state: str, detail: str) -> None:
         """Keep an installation's outcome in the state file ("last"; a failed one's

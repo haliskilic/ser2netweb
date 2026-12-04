@@ -3620,9 +3620,11 @@ class UpdateWindow:
 class UpdateSettings:
     """Updates (ser2netweb/updates/): whether and where this node looks for a new release
     (notify, the default: once every check_every_h hours, shown to admins and sent as the
-    optional update_available notification; off: nothing at all), and the window automatic
-    installs keep to. A folder or URL source is checked against GitHub's files of the same
-    release while require_github_match (and GitHub can be reached)."""
+    optional update_available notification; download: its file for this installation is
+    also fetched and verified at once, to be installed when an admin says so; off: nothing
+    at all), and the window automatic installs keep to. A folder or URL source is checked
+    against GitHub's files of the same release while require_github_match (and GitHub can
+    be reached)."""
     mode: str = "notify"
     sources: list[UpdateSource] = field(default_factory=lambda: [UpdateSource()])
     check_every_h: int = UPDATE_CHECK_H_DEFAULT

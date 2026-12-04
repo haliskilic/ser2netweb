@@ -1058,6 +1058,31 @@ def test_after_a_restart():
                 assert c.install_status()["state"] == "idle" and st.notifier.sent == []
                 assert any("its files are removed" in x for x in st.lines)
                 await c.stop()
+
+                # ---- a start without an update under way: what the update before left
+                # goes (the staged file its installer still ran from); a release that
+                # waits to be installed stays
+                left = install.staged_dir(tmp, __version__)
+                os.makedirs(left)
+                with open(os.path.join(left, "ser2netweb-windows-x64.exe"), "wb") as fh:
+                    fh.write(b"MZ")
+                waits = install.staged_dir(tmp, MINOR)
+                os.makedirs(waits)
+                with open(os.path.join(waits, wheel(MINOR)), "wb") as fh:
+                    fh.write(b"abc")
+                install.write_json(os.path.join(waits, "staged.json"), {
+                    "version": MINOR, "asset": {"key": "wheel", "name": wheel(MINOR),
+                                                "sha256": "a" * 64, "size": 3},
+                    "source": {"kind": "github", "where": ""}, "verification": {},
+                    "state": "available", "approved_by": "", "staged_at": 1.0})
+                install.write_json(install.file_path(tmp, install.OUTCOME_FILE),
+                                   {"id": "0" * 16, "state": "installed"})
+                st = make_state(tmp, mode="off")
+                c = checker(st, gh)
+                await c.start()
+                assert not os.path.exists(left) and files_of(tmp) == []
+                assert stage.read_staged(tmp)["version"] == MINOR
+                await c.stop()
                 assert gh.requests == [], "none of this asks the sources"
             asyncio.run(scenario())
     finally:
