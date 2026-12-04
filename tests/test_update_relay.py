@@ -618,9 +618,16 @@ def test_two_nodes():
             stage.verify_staged(b.state.data_dir, staged)
             assert b.updates.status()["install"]["staged"]["source"] == "peer"
             assert any(f"sending {linux} of ser2netweb {MINOR}" in line for line in a.lines)
-            # ... by its id too
-            b.state.config.updates.sources = [UpdateSource("peer", node=A_ID)]
-            assert b.run(b.updates.check())["state"] == "available"
+            # ... by its id too, or the start of it that Settings -> LAN cluster shows
+            for node in (A_ID, A_ID[:relay.ID_SHOWN]):
+                b.state.config.updates.sources = [UpdateSource("peer", node=node)]
+                assert b.run(b.updates.check())["state"] == "available", node
+            for node in (A_ID[:relay.ID_SHOWN - 1], "plant-b", "nobody"):
+                b.state.config.updates.sources = [UpdateSource("peer", node=node)]
+                result = b.run(b.updates.check())
+                assert result["state"] == "failed" and "no cluster node with the ID or name" \
+                    in result["sources"][0]["error"], (node, result)
+            b.state.config.updates.sources = [UpdateSource("peer", node="relay-a")]
 
             # B needs a file A does not keep (yet): its check says so and comes again soon;
             # asking made A look at its peers again, so the file is there by then

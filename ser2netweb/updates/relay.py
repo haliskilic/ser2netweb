@@ -68,6 +68,7 @@ VOUCHES = ("attested", "match")
 SOURCE_KINDS = ("github", "folder", "url")   # the sources a relayed release may come from
 FILES_MAX = 32                         # names an offer may list
 PEER_TIMEOUT_S = 5.0                   # a peer's answer about its release
+ID_SHOWN = 8                           # the characters of a node's id Settings shows
 OFFER_PATH = "/api/cluster/update"
 FILE_PATH = "/api/cluster/update/file"
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
@@ -453,24 +454,31 @@ class Peers:
                     raise FetchError("no answer in time") from None
 
     async def _find(self, node: str) -> dict[str, Any]:
-        """The fetch target of the node with the id or name `node`. Raises FetchError."""
+        """The fetch target of the node `node` names: its id, the start of its id that
+        Settings -> LAN cluster shows (ID_SHOWN characters or more), or its name. Raises
+        FetchError."""
         if not self.cluster.cluster.active:
             raise FetchError("the LAN cluster is off on this node (Settings → LAN cluster)")
         targets = self.cluster.all_targets()
         answers = await asyncio.gather(*[self.cluster.fetch_peer(t, timeout=self.timeout)
                                          for t in targets], return_exceptions=True)
-        named = []
+        started, named = [], []
         for target, data in zip(targets, answers, strict=True):
             data = data if isinstance(data, dict) else {}
-            if node in (data.get("id"), target.get("id")):
+            ids = [i for i in (data.get("id"), target.get("id")) if isinstance(i, str) and i]
+            if node in ids:
                 return target
+            if len(node) >= ID_SHOWN and any(i.startswith(node) for i in ids):
+                started.append(target)
             name = data.get("name") or target.get("name")
             if isinstance(name, str) and name.casefold() == node.casefold():
                 named.append(target)
-        if len(named) == 1:
-            return named[0]
-        if named:
-            raise FetchError(f"several cluster nodes are named {node}: name it by its ID")
+        for found in (started, named):
+            if len(found) == 1:
+                return found[0]
+            if found:
+                raise FetchError(f"several cluster nodes answer to {node}: name it by its "
+                                 "whole ID")
         raise FetchError(f"no cluster node with the ID or name {node} answers")
 
     def info(self, node: str) -> dict[str, Any]:
