@@ -784,6 +784,19 @@ def test_rollback():
             assert out["detail"].count("\n") == 0
             assert any("going back to 3.2.0" in line for line in box.log) and any(
                 "rolled back" in line for line in box.log), box.log
+            # the answer is written once the version before is restarted: the new version,
+            # stopped by that restart, can't take it for its own
+            seen: list = []
+            kept_run = box.system.run
+
+            def watching(args, timeout):
+                if args[0] == "restart" and args[1] == linux.SERVICE:
+                    seen.append(install.read_outcome(box.data, box.request["id"]))
+                return box.systemctl(args, timeout)
+            box.ask()
+            rolled_back(box, "reports problems", run=watching)
+            assert seen == [None, None], seen
+            assert kept_run is box.system.run
             # the helper unit, restarted for the update, is restarted for the way back
             # too, whatever state the new version left it in
             box.helper = "active"

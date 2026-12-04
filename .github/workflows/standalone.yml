@@ -121,10 +121,11 @@ jobs:
   # The binary updating itself, on the runner's real systemd as root: the binary built
   # above (build A) installed by systemd/ser2netweb-install.sh with the updater's units,
   # the next version built here from the same tree, GitHub a stand-in on 127.0.0.1 that
-  # only root's trust file names. Requests are written as the service account writes them:
+  # only root's trust file names. Requests are handed over as the service hands them over:
   # a refused one changes nothing (not newer, unknown to GitHub, not attested, a staged
-  # file that was changed), a new version that reports problems or does not start is
-  # rolled back, the next build is installed and runs (tests/update_smoke.py)
+  # file that was changed), a new version whose own check of itself finds a problem, or
+  # that does not start, is rolled back, the next build is installed and runs, and
+  # ser2netweb records each (tests/update_smoke.py; the new version writes result.json)
   linux-update:
     name: self-update under systemd (binary)
     needs: linux
@@ -147,7 +148,7 @@ jobs:
           dist/ser2netweb --version | grep -qx "ser2netweb $next"
       - name: Install build A, update it through root's updater, roll back a broken update
         timeout-minutes: 20
-        run: sudo python3 tests/update_smoke.py build-a/ser2netweb dist/ser2netweb
+        run: sudo python3 tests/update_smoke.py build-a/ser2netweb dist/ser2netweb --result-by app
 
   linux-distros:
     name: linux ${{ matrix.arch }} on ${{ matrix.image }}

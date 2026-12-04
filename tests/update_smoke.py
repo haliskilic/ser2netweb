@@ -4,14 +4,16 @@ standalone.yml). It needs root, systemd as PID 1 and the network, as on GitHub's
 runners, and it installs a user, units, /usr/local/bin/ser2netweb and /var/lib/ser2netweb:
 run it only on a throwaway machine.
 
-    sudo python3 tests/update_smoke.py <build A> <next build> [--result-by test|app]
+    sudo python3 tests/update_smoke.py <build A> <next build> [--result-by app|test]
     python3 tests/update_smoke.py --next-version    # the version the next build must have
 
 Build A is installed with systemd/ser2netweb-install.sh from files laid out as a release
 has them; the next build is the same tree with the next patch version. GitHub is the
 stand-in of tests/_fake_github.py on 127.0.0.1, which only root's trust file can name;
-every request is written into the data folder by the account ser2netweb, as the service
-writes it, and ser2netweb-update.path starts root's updater on it:
+every request is handed over by the account ser2netweb with the service's own function
+(install.hand_over: pending.json, then request.json), and ser2netweb-update.path starts
+root's updater on it. Build A runs two mappings: one on a pseudo-terminal, one whose device
+is gone; pending.json names those that ran before, which the new version must run again:
 
  0. the script installs and enables the updater's units, writes the trust file of
     --update-source as the updater reads it; the account ser2netweb sees the updater as
@@ -21,19 +23,25 @@ writes it, and ser2netweb-update.path starts root's updater on it:
     one (GitHub not even asked); a release only the data folder knows; a source root does
     not list; a release without attestation; a staged file changed after it was verified;
     a link in its place;
- 2. the new version reports problems: rolled back at once, build A runs again;
+ 2. the new version reports problems (a mapping that ran before does not run again):
+    rolled back, build A runs again;
  3. a "next" that does not start, so no report comes: rolled back after the two minutes,
     build A runs again;
- 4. the next build: installed, the service and the helper run it, the build before is
-    ser2netweb.previous; then back by hand, as the guide says;
+ 4. the next build: installed, the service and the helper run it, the mapping that ran
+    before runs again, the build before is ser2netweb.previous; then back by hand, as the
+    guide says;
  5. the real GitHub, asked from inside the unit's sandbox for a release it does not have:
     its answer arrives (DNS, the CA certificates, HTTPS under the hardening);
  6. the path unit started the updater once per request; --no-self-update removes the
     units, --uninstall what the updater kept next to the binary.
 
-Who writes result.json is one parameter: --result-by test (now: this test, as the account
-ser2netweb, once the new binary is in place) or app (the new version's own check of
-itself; "the new version reports problems" then needs a build that does, and is skipped).
+Who writes result.json is one parameter: --result-by app (the default: the new version's
+own check of itself, ser2netweb/updates/selfcheck.py, which also records how the update
+ended in update-state.json, checked here, and removes the update's files) or test (this
+test, as the account ser2netweb, the moment the new binary is in place: for a build without
+that check; with it, both write, and the first the updater reads counts). What the
+updater answered is read from outcome.json, or, where ser2netweb took that away first,
+from the updater's own lines in the journal.
 
 A failed part is said with the units' journals, the machine is put back to build A, and
 the rest still runs: one run shows everything that is wrong.
@@ -46,6 +54,7 @@ import platform
 import pwd
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -57,8 +66,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 
-import _server  # noqa: F401  (the repo root on sys.path)
 from _fake_github import FakeGitHub, newer_than, release_files
+from _server import free_port  # (and the repo root on sys.path)
 
 from ser2netweb import __version__
 from ser2netweb.updates import MANIFEST, SUMS, install
@@ -78,6 +87,9 @@ SERVICE, HELPER = "ser2netweb.service", "ser2netweb-helper.service"
 UPDATER, WATCH = "ser2netweb-update.service", "ser2netweb-update.path"
 LISTEN = "127.0.0.1:18093"
 MIRROR = "/srv/ser2netweb-updates"   # a folder of root's (empty), for --update-source
+STATE_FILE = os.path.join(DATA, "update-state.json")   # how ser2netweb recorded an update
+DEVICES = "/run/update-smoke"        # the mappings' serial devices
+PTY_MAPPING, GONE_MAPPING = "updsmoke_pty", "updsmoke_gone"
 ARCH = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), "")
 KEY, ASSET = f"linux-{ARCH}", f"ser2netweb-linux-{ARCH}"
 BROKEN = b"#!/bin/sh\n# a release that does not start\nexit 3\n"
@@ -94,8 +106,10 @@ class State:
     a_version = next_version = ""
     a_sha = ""
     next_bytes = b""
-    result_by = "test"
+    result_by = "app"
     real_github = True
+    pty = -1                # the pseudo-terminal's master side (open for the whole test)
+    pty_port = 0            # where the pseudo-terminal's mapping listens
     pids: dict = {}         # the service's and the helper's main processes
     names: list = []        # what the program's folder holds of ser2netweb's
     runs = 0                # how often the updater must have been started
@@ -206,6 +220,76 @@ def as_service(fn) -> None:
         fail("the account ser2netweb could not do that (above)")
 
 
+def listens(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def mappings() -> None:
+    """Two mappings in build A's config.json: one on a pseudo-terminal (it runs), one on a
+    device that is gone (it waits for it); the service reads the file again."""
+    S.pty, slave = os.openpty()
+    device = os.ttyname(slave)
+    os.close(slave)
+    uid, gid = service_account()
+    os.chown(device, uid, gid)
+    os.chmod(device, 0o600)
+    os.makedirs(DEVICES, mode=0o755, exist_ok=True)
+    os.symlink(device, os.path.join(DEVICES, "pty"))
+    S.pty_port = free_port()
+
+    def mapping(mid: str, name: str, path: str, port: int) -> dict:
+        return {"id": mid, "name": name, "enabled": True, "kind": "net",
+                "serial": {"port": path, "baudrate": 115200},
+                "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
+                            "port": port}}
+    added = [mapping(PTY_MAPPING, "update smoke pty", os.path.join(DEVICES, "pty"),
+                     S.pty_port),
+             mapping(GONE_MAPPING, "update smoke gone", os.path.join(DEVICES, "gone"),
+                     free_port())]
+
+    def do() -> None:
+        path = os.path.join(DATA, "config.json")
+        with open(path, encoding="utf-8") as fh:
+            config = json.load(fh)
+        config["mappings"] = [m for m in config.get("mappings") or []
+                              if m.get("id") not in (PTY_MAPPING, GONE_MAPPING)] + added
+        with open(path + ".smoke", "w", encoding="utf-8") as fh:
+            json.dump(config, fh, indent=2)
+        os.replace(path + ".smoke", path)
+    as_service(do)
+    run("systemctl", "reload", SERVICE)
+    wait(f"build A runs the mapping on {device}", lambda: listens(S.pty_port), 60)
+
+
+def core_record(rid: str):
+    """How ser2netweb recorded the update `rid` (update-state.json's "last"), else None."""
+    try:
+        data = json.loads(read(STATE_FILE))
+    except (OSError, ValueError):
+        return None
+    last = data.get("last") if isinstance(data, dict) else None
+    return last if isinstance(last, dict) and last.get("id") == rid else None
+
+
+def recorded(request: dict, state: str) -> None:
+    """With --result-by app: ser2netweb recorded how the update ended, and took its files
+    away (the request, pending.json, result.json, outcome.json)."""
+    if S.result_by != "app":
+        return
+    rid = request["id"]
+    wait(f"ser2netweb records the update {rid} as {state}",
+         lambda: (core_record(rid) or {}).get("state") == state, 60)
+    names = (install.REQUEST_FILE, install.PENDING_FILE, install.RESULT_FILE,
+             install.OUTCOME_FILE)
+    wait("ser2netweb removes the update's files", lambda: not any(
+        os.path.lexists(os.path.join(UPDATES, n)) for n in names), 30)
+    say(f"   ser2netweb recorded it: {core_record(rid)}")
+
+
 # ---- the stand-in's releases, and what the service account stages and asks ----
 def a_release(version: str, binary: bytes) -> dict:
     """The files of a release whose Linux binary is `binary`: {name: bytes}, with the
@@ -259,18 +343,28 @@ def stage(version: str, every: dict, binary=None, link_to: str = "") -> dict:
     return asset
 
 
-def ask(version: str, asset: dict) -> dict:
-    """pending.json and request.json, as ser2netweb writes them when an admin installs."""
-    request = install.new_request(version, asset, "admin", running=S.a_version)
-    pending = install.new_pending(request, install.LINUX_SYSTEMD, {})
+def ask(version: str, asset: dict, ran=()) -> dict:
+    """The hand-over, as ser2netweb makes it when an admin installs (install.hand_over:
+    pending.json, naming the mappings `ran`, then request.json)."""
+    back, out = os.pipe()   # (the request's id, from the account's process)
 
     def do() -> None:
-        install.remove(OUTCOME)
-        install.write_json(install.file_path(DATA, install.PENDING_FILE), pending)
-        install.write_json(REQUEST, request)
-    as_service(do)
+        request = install.hand_over(DATA, {"version": version, "asset": asset},
+                                    install.LINUX_SYSTEMD, "admin", running=S.a_version,
+                                    snapshot={"mappings": list(ran)})
+        os.write(out, request["id"].encode())
+    try:
+        as_service(do)
+        os.close(out)
+        rid = os.read(back, 64).decode()
+    finally:
+        os.close(back)
+        try:
+            os.close(out)
+        except OSError:
+            pass
     S.runs += 1
-    return request
+    return {"id": rid, "version": version}
 
 
 def report(request: dict, problems: list) -> None:
@@ -280,11 +374,32 @@ def report(request: dict, problems: list) -> None:
         install.new_result(request["id"], request["version"], problems)))
 
 
+def answered(request: dict):
+    """What the updater answered to `request`, by its own lines in the journal (outcome.json
+    says the same): {"state", "detail"}, or None while it has not."""
+    head = f"update {request['version']} ({request['id']}): "
+    run("journalctl", "--sync", check=False)
+    log = run("journalctl", "-u", UPDATER, "--since", f"@{int(S.since)}", "-o", "cat",
+              "--no-pager", check=False).stdout
+    said = [line[len(head):] for line in log.splitlines() if line.startswith(head)]
+    why = next((t.split(": ", 1)[1] for t in said if t.startswith("going back to ")), "")
+    for text in said:
+        if text.startswith("installed: "):
+            return {"state": install.INSTALLED, "detail": text}
+        if text.startswith("rolled back: "):
+            return {"state": install.ROLLED_BACK, "detail": why}
+        if text.startswith("refused, nothing changed: "):
+            return {"state": install.FAILED, "detail": text.split(": ", 1)[1]}
+    return None
+
+
 def outcome(request: dict, seconds: float = 90.0, on_swap=None) -> dict:
-    """Wait for the updater's outcome.json of this request. `on_swap` runs once the
-    program file was replaced (the moment the new version would start)."""
+    """Wait for the updater's answer to this request: outcome.json, or its lines in the
+    journal where ser2netweb read outcome.json and took it away first. `on_swap` runs
+    once the program file was replaced (the moment the new version would start)."""
     inode = os.stat(BIN).st_ino
     end = time.monotonic() + seconds
+    journal_at = 0.0
     while time.monotonic() < end:
         out = install.read_json(OUTCOME)
         if out is not None and out.get("id") == request["id"]:
@@ -292,8 +407,13 @@ def outcome(request: dict, seconds: float = 90.0, on_swap=None) -> dict:
         if on_swap is not None and os.stat(BIN).st_ino != inode:
             on_swap()
             on_swap = None
-        time.sleep(0.2)
-    fail(f"no outcome.json of request {request['id']} within {seconds:.0f} s")
+        if time.monotonic() >= journal_at:
+            journal_at = time.monotonic() + 1.0
+            out = answered(request)
+            if out is not None:
+                return out
+        time.sleep(0.05)
+    fail(f"no answer to request {request['id']} within {seconds:.0f} s")
     return {}
 
 
@@ -526,6 +646,7 @@ def setup(build_a: str, build_next: str) -> None:
     run("systemctl", "daemon-reload")
     run("systemctl", "start", HELPER)
     wait("the helper runs", lambda: prop(HELPER, "ActiveState") == "active", 60)
+    mappings()
 
     # from here on GitHub is the stand-in: only root's file can say so
     trust({"sources": [{"kind": "github"}]})
@@ -548,9 +669,17 @@ def not_newer() -> None:
     asked = len(S.gh.requests)
     for version in (S.a_version, "1.0.0"):
         every = a_release(version, b"any file: the version decides")
-        expect(outcome(ask(version, stage(version, every))), "failed",
+        request = ask(version, stage(version, every))
+        expect(outcome(request), "failed",
                f"{re.escape(version)} is not newer than the installed")
         unchanged()
+        # root wrote it for the account ser2netweb: its owner, 0600 (a refusal's answer
+        # stays: nothing was restarted to read it)
+        wait("outcome.json", lambda: (install.read_json(OUTCOME) or {}).get(
+            "id") == request["id"], 30)
+        o = os.stat(OUTCOME)
+        if (o.st_uid, o.st_gid, o.st_mode & 0o777) != (*service_account(), 0o600):
+            fail(f"outcome.json: owner {o.st_uid}:{o.st_gid}, mode {o.st_mode & 0o777:o}")
     if len(S.gh.requests) != asked:
         fail(f"GitHub was asked: {S.gh.requests[asked:]}")
     runs()
@@ -612,18 +741,24 @@ def tampered() -> None:
 
 @part("2. the new version reports problems: rolled back")
 def reports_problems() -> None:
-    if S.result_by != "test":
-        say("SKIP: with --result-by app this needs a next build that reports problems")
-        return
     every = publish(S.next_version, S.next_bytes)
-    request = ask(S.next_version, stage(S.next_version, every))
-    out = outcome(request, 240, on_swap=lambda: report(request, ["mapping m1 does not run"]))
-    expect(out, "rolled-back", "the new version reports problems: mapping m1 does not run")
-    rolled_back()
+    # (pending.json says the mapping whose device is gone ran before: the new version's
+    # check waits SELF_CHECK_S for it, then reports it)
+    request = ask(S.next_version, stage(S.next_version, every), ran=[GONE_MAPPING])
+    if S.result_by == "test":
+        out = outcome(request, install.HEALTH_TIMEOUT_S + 240,
+                      on_swap=lambda: report(request, ["mapping m1 does not run"]))
+        expect(out, "rolled-back", "the new version reports problems: ")
+    else:
+        out = outcome(request, install.HEALTH_TIMEOUT_S + 240)
+        expect(out, "rolled-back", "the new version reports problems: the mapping "
+                                   "'update smoke gone' does not run")
+    rolled_back(request)
 
 
-def rolled_back() -> None:
-    """Build A is the binary again and runs; nothing of the update is left next to it."""
+def rolled_back(request: dict) -> None:
+    """Build A is the binary again and runs; nothing of the update is left next to it;
+    build A recorded the rollback."""
     runs()
     wait("build A answers again", healthy)
     if sha(BIN) != S.a_sha or program_names() != S.names:
@@ -635,6 +770,9 @@ def rolled_back() -> None:
         fail(f"the journal does not say the rollback:\n{log}")
     # ... and the helper, which was restarted with the new binary, runs build A again
     wait("the helper runs build A again", lambda: runs_binary(HELPER), 60)
+    wait("build A runs the mapping on the pseudo-terminal again",
+         lambda: listens(S.pty_port), 60)
+    recorded(request, install.ROLLED_BACK)
     baseline()
 
 
@@ -649,13 +787,14 @@ def does_not_start() -> None:
     waited = time.monotonic() - started
     if waited < install.HEALTH_TIMEOUT_S:
         fail(f"rolled back after {waited:.0f} s, before the {install.HEALTH_TIMEOUT_S:.0f} s")
-    rolled_back()
+    rolled_back(request)
 
 
 @part("4. the next version: installed, the service and the helper run it; back by hand")
 def installs() -> None:
     every = publish(S.next_version, S.next_bytes)
-    request = ask(S.next_version, stage(S.next_version, every))
+    # (the new version's check waits until the mapping on the pseudo-terminal runs again)
+    request = ask(S.next_version, stage(S.next_version, every), ran=[PTY_MAPPING])
     on_swap = (lambda: report(request, [])) if S.result_by == "test" else None
     expect(outcome(request, install.HEALTH_TIMEOUT_S + 240, on_swap=on_swap), "installed",
            re.escape(S.next_version))
@@ -673,9 +812,9 @@ def installs() -> None:
     for unit in (SERVICE, HELPER):
         if prop(unit, "MainPID") == S.pids[unit] or not runs_binary(unit):
             fail(f"{unit} does not run the next build ({prop(unit, 'ActiveState')})")
-    o = os.stat(OUTCOME)
-    if (o.st_uid, o.st_gid, o.st_mode & 0o777) != (*service_account(), 0o600):
-        fail(f"outcome.json: owner {o.st_uid}:{o.st_gid}, mode {o.st_mode & 0o777:o}")
+    wait("the next version runs the mapping on the pseudo-terminal", lambda: listens(
+        S.pty_port), 60)
+    recorded(request, install.INSTALLED)
     log = journal(UPDATER, 30)
     for step in ("GitHub has", "the staged file is the release's", "kept as", "restarted",
                  "installed:"):
@@ -732,8 +871,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("build_a", nargs="?", help="the binary to install first")
     ap.add_argument("build_next", nargs="?", help="the same tree's binary, one patch later")
-    ap.add_argument("--result-by", choices=("test", "app"), default="test",
-                    help="who writes result.json: this test, or the new version itself")
+    ap.add_argument("--result-by", choices=("app", "test"), default="app",
+                    help="who writes result.json: the new version itself (its check of "
+                         "itself), or this test")
     ap.add_argument("--no-real-github", action="store_true",
                     help="leave out the one request to the real GitHub (part 5)")
     ap.add_argument("--next-version", action="store_true",

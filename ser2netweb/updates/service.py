@@ -652,9 +652,10 @@ class UpdateChecker:
                 if inst.kind == _install.LINUX_SYSTEMD:
                     try:
                         from .install import linux
-                    except ImportError:  # (not on Linux: an installer a test stands in for)
-                        linux = None  # type: ignore[assignment]
-                    listed = getattr(linux, "trusted_sources", None)
+
+                        listed = getattr(linux, "trusted_sources", None)
+                    except ImportError:   # (as installer_for: linux.py off Linux, a test's)
+                        listed = None
                     trusted = [dict(s) for s in listed()] if listed is not None else None
             except Exception as e:  # (an installer's bug stops no page)
                 inst, ok, why = _install.Unavailable(), False, f"{type(e).__name__}: {e}"

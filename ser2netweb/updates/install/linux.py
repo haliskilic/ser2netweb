@@ -48,8 +48,10 @@ apply_update, step by step (each one in the journal of ser2netweb-update.service
   4. the running program is kept as ser2netweb.previous, the new one renamed into its
      place (atomic), the helper unit restarted when it runs, then ser2netweb.service;
   5. HEALTH_TIMEOUT_S for the new version's result.json (this request's id, ok) and the
-     unit active; else the program before is put back and the service restarted. The
-     .previous of the update before is dropped only once this one succeeded;
+     unit active; else the program before is put back and the service restarted, and
+     only then is outcome.json written (the new version, stopped by that restart, never
+     takes it for its own). The .previous of the update before is dropped only once this
+     one succeeded;
   6. outcome.json for ser2netweb: a new file made in the folder (never an existing one,
      never through a link), owned by the data folder's owner, renamed over it.
 
@@ -992,14 +994,15 @@ class _Run:
             self.outcome(FAILED, f"{why}; and {s.version} could not be put back ({_why(e)}): "
                                  f"it is {program.path}.previous")
             return 1
-        # (written before the restart: the version before finds it at its start)
-        self.outcome(ROLLED_BACK, why)
         # (the starts that failed were the new version's: they don't count against this one)
         for unit in (s.service, s.helper) if self.helper else (s.service,):
             self.systemctl("reset-failed", unit)
         again = self.restart()
-        if again:
-            self.outcome(ROLLED_BACK, f"{why}; and {s.version}, put back, did not start: {again}")
+        # written once the restart has stopped the new version: the answer is for the
+        # version before (which waits for it), not one the new version could take as
+        # its own and clear away
+        self.outcome(ROLLED_BACK, f"{why}; and {s.version}, put back, did not start: {again}"
+                     if again else why)
         self.say(f"rolled back: {program.path} is {s.version} again"
                  + (f" ({again})" if again else f", {s.service} restarted"))
         return 1
