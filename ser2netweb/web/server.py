@@ -61,8 +61,16 @@ PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")  # /auth/oidc/*: the SSO flow;
 # (checked in the handler), not a user session — so they skip the session gate.
 # (The *-peer / peer-* proxies are browser-facing and keep the normal session + CSRF.)
 _CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
-                       "/api/cluster/mapping-data", "/api/cluster/mapping-save"}
+                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
+                       "/api/cluster/update"}
+# ... and the files of the update relay, by their version and name (GET only)
+_CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | _CLUSTER_PEER_PATHS
+
+
+def _cluster_peer(path: str) -> bool:
+    """Whether `path` is a peer-facing cluster endpoint (the key is its check)."""
+    return path in _CLUSTER_PEER_PATHS or path.startswith(_CLUSTER_PEER_PREFIXES)
 
 # A request body larger than this is refused (413) before a handler reads it. A route can
 # set its own limit: the sign-in forms a smaller one, the configuration import a larger.
@@ -242,14 +250,15 @@ class GuardMiddleware(BaseHTTPMiddleware):
         request.state.csrf_token (csrf_cookie: the one the browser sent under this
         instance's name, or None; legacy_session: a 2.8 session cookie to move) and, for a
         signed-in request, request.state.user."""
-        is_public = path in PUBLIC_PATHS or any(path.startswith(p) for p in PUBLIC_PREFIXES)
+        is_public = path in PUBLIC_PATHS or any(path.startswith(p) for p in PUBLIC_PREFIXES) \
+            or _cluster_peer(path)
 
         # A state-changing request that a page of another site made the browser send is
         # refused before anything else (auth.cross_site): another port of this host or a
         # sibling subdomain can put a CSRF cookie of its own into the browser, so the token
         # alone doesn't prove the request came from this UI. Cluster peers call from their
         # server, not a browser, and are checked by the key.
-        if request.method not in auth.SAFE_METHODS and path not in _CLUSTER_PEER_PATHS:
+        if request.method not in auth.SAFE_METHODS and not _cluster_peer(path):
             if why := auth.cross_site(request.headers, also=proxy.published_origins(cfg.admin_ui)):
                 ip = request.client.host if request.client else "?"
                 self._cross_site_note(state)(f"refused {request.method} {path} from {ip}: "
@@ -280,7 +289,7 @@ class GuardMiddleware(BaseHTTPMiddleware):
         # here, since doing so in a BaseHTTPMiddleware drains the stream before the
         # route handler can parse the form.
         if request.method in ("POST", "PUT", "DELETE", "PATCH") and path.startswith("/api/") \
-                and path not in _CLUSTER_PEER_PATHS:  # peer-to-peer calls: key-authed, no cookie
+                and not _cluster_peer(path):  # peer-to-peer calls: key-authed, no cookie
             if not auth.csrf_token_matches(request, request.headers.get("x-csrf-token")):
                 return PlainTextResponse(i18n.gettext("CSRF validation failed. Reload the page."),
                                          status_code=403)
