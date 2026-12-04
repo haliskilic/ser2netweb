@@ -60,10 +60,13 @@ class Cache:
 
 @dataclasses.dataclass
 class Found:
-    """What a source has: its manifest and SHA256SUMS."""
+    """What a source has: its manifest and SHA256SUMS (and both as they were fetched: the
+    files a staged release keeps)."""
     manifest: Manifest
     sums: dict[str, str]
     files: dict[str, dict] = dataclasses.field(default_factory=dict)  # GitHub's list
+    raw_manifest: bytes = b""
+    raw_sums: bytes = b""
 
 
 def _problem(code: str, *args: object) -> dict[str, Any]:
@@ -123,7 +126,8 @@ def _read_file(path: str, max_bytes: int) -> bytes:
 
 def _parsed(raw_manifest: bytes, raw_sums: bytes, where: str) -> Found:
     try:
-        return Found(parse(raw_manifest), parse_sums(raw_sums))
+        return Found(parse(raw_manifest), parse_sums(raw_sums), raw_manifest=raw_manifest,
+                     raw_sums=raw_sums)
     except ManifestError as e:
         raise _Unusable(_problem("manifest-invalid", where, e)) from None
 
@@ -299,11 +303,13 @@ def _verify_elsewhere(run: _Run, found: Found, where: str, path: str,
 
 def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
               now: Optional[float] = None, *, api: Optional[str] = None,
-              site: Optional[str] = None) -> dict[str, Any]:
+              site: Optional[str] = None, keep: Optional[dict] = None) -> dict[str, Any]:
     """Check the sources of `settings` (UpdateSettings) for a release newer than `current`;
     `asset_key`: the manifest's key of the file this installation would need (None: no
     such file, Docker). `cache` is updated in place. `api` / `site`: GitHub's API and web
-    addresses (tests). Returns the result (module docstring)."""
+    addresses (tests). `keep`: a dict that gets what the source that answered has, for
+    the download that follows (stage.py): "source" (its UpdateSource) and "found" (Found,
+    None when it has nothing newer). Returns the result (module docstring)."""
     run = _Run(current, asset_key, cache, time.time() if now is None else now, api, site)
     out: dict[str, Any] = {"state": "failed", "checked_at": run.now, "source": None,
                            "latest": None, "verification": run.verification,
@@ -339,6 +345,8 @@ def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
         out["source"] = {"kind": s.kind, "where": s.where()}
         # the problems of the sources that did not answer are in `sources`
         del run.problems[:before]
+        if keep is not None:
+            keep.update(source=s, found=found)
         return _decide(run, out, s, found, settings)
     return out
 
