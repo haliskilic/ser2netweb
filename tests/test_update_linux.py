@@ -318,6 +318,7 @@ def test_request():
             for raw, why, rid in (
                     (b"{", "not a JSON object", ""),
                     (b"[1, 2]", "not a JSON object", ""),
+                    (b"[" * 30000 + b"]" * 30000, "not a JSON object", ""),
                     (json.dumps({**good, "pad": "x" * 70000}).encode(), "larger than 65536", ""),
                     (json.dumps({**good, "version": "3.2.1-rc.1"}).encode(), "what a request must",
                      good["id"]),
@@ -339,6 +340,7 @@ def test_request():
             refused(box, "is not a request (not a file)", request_id="")
             aside = [n for n in os.listdir(box.updates) if n.endswith(".refused")]
             assert len(aside) == 1 and aside[0].startswith("request.json."), os.listdir(box.updates)
+            # (a result nested too deep for the parser is none either: test_rollback)
             # the asset is this installation's, whatever the request names
             asset = box.stage()
             for change in ({"key": "windows-x64"}, {"name": "ser2netweb-linux-arm64"},
@@ -707,12 +709,14 @@ def test_staged_file():
         try:
             asset = box.stage()
             # another content of the same size, a byte more, a byte less
-            for data, why in ((b"x" * len(genuine), "the staged file's SHA-256 is"),
-                              (genuine[:-1] + b"!", "the staged file's SHA-256 is"),
+            for data, why in ((b"x" * len(genuine), "the staged file's SHA-256 is not"),
+                              (genuine[:-1] + b"!", "the staged file's SHA-256 is not"),
                               (genuine + b"x", "bytes"), (genuine[:-1], "bytes")):
                 box.ask(asset=asset)
                 write(staged, data)
-                refused(box, why)
+                out = refused(box, why)
+                assert sha(data) not in out["detail"] and not any(
+                    sha(data) in line for line in box.log), "what root read is not told"
                 assert not os.path.lexists(new), "the copy is not left behind"
             # no staged file; a folder in its place
             box.ask(asset=asset)
@@ -822,6 +826,11 @@ def test_rollback():
             box.ask()
             rolled_back(box, "did not report within", "no result.json")
             os.remove(box.path(install.RESULT_FILE))
+            # ... nor one that is nested too deep to be read
+            box.result = lambda b: write(b.path(install.RESULT_FILE),
+                                         b"[" * 30000 + b"]" * 30000)
+            box.ask()
+            rolled_back(box, "did not report within", "no result.json")
             # ... and "ok" as anything but true is not ok
             box.result = lambda b: b.write_result({**install.new_result(b.request["id"], NEW, []),
                                                    "ok": "yes"})

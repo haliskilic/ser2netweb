@@ -223,10 +223,10 @@ def _read_at(dir_fd: Optional[int], name: str, limit: int) -> bytes:
 def _read_json_at(dir_fd: int, name: str) -> Optional[dict[str, Any]]:
     """One of an update's JSON files in the folder `dir_fd` (install.read_json's rules):
     None when it is missing, a link, not a regular file, too large or not an object of this
-    format."""
+    format (nested too deep for the parser is not JSON either)."""
     try:
         data = json.loads(_read_at(dir_fd, name, JSON_MAX_BYTES).decode("utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) and data.get("format") == FORMAT else None
 
@@ -390,7 +390,7 @@ def read_trust(path: str = TRUST_FILE, owner: int = 0) -> Trust:
         os.close(dir_fd)
     try:
         data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
         return unusable(f"not JSON: {_line(e, 80)}")
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         return unusable(f'not a JSON object with "format": {FORMAT}')
@@ -447,7 +447,7 @@ def _checked(raw_manifest: bytes, raw_sums: bytes, version: str, key: str, where
     installation. Raises _No."""
     try:
         manifest, sums = parse(raw_manifest), parse_sums(raw_sums)
-    except ManifestError as e:
+    except (ManifestError, RecursionError) as e:
         raise _No(f"{where}: {_line(e)}") from None
     if manifest.version != version:
         raise _No(f"{where} holds {manifest.version}, not {version}")
@@ -519,7 +519,7 @@ def _same_as_github(manifest: Manifest, where: str, trust: Trust) -> None:
                       f"compare {where} with") from None
         raise _No(f"GitHub could not be reached to compare {where} with its release "
                   f"({_line(e, 80)})") from None
-    except ManifestError as e:
+    except (ManifestError, RecursionError) as e:
         raise _No(f"GitHub's manifest of {manifest.tag} can't be read ({_line(e, 80)})") from None
     if not manifest.same_release(theirs):
         raise _No(f"the files at {where} differ from GitHub's release {manifest.version}")
@@ -697,9 +697,8 @@ class _Program:
                 _write_all(out, chunk)
             if got != size:
                 raise _Refused(f"the staged file has {got} bytes, the release's has {size}")
-            if digest.hexdigest() != sha256:
-                raise _Refused(f"the staged file's SHA-256 is {digest.hexdigest()}, the "
-                               f"release's is {sha256}")
+            if digest.hexdigest() != sha256:   # (its own is not said: root read it)
+                raise _Refused(f"the staged file's SHA-256 is not the release's ({sha256})")
             os.fchown(out, os.geteuid(), os.getegid())   # (not a setgid folder's group)
             os.fchmod(out, 0o755)
             os.fsync(out)
@@ -843,7 +842,9 @@ class _Run:
         """A fault of the updater's own, before the program was replaced (install() takes
         a later one back): said with its traceback, and answered."""
         why = f"the updater failed ({type(e).__name__}: {_line(e, 300)})"
-        self.say(f"{why}\n{''.join(traceback.format_exception(e))}".rstrip())
+        self.say(why)
+        for part in "".join(traceback.format_exception(e)).splitlines():
+            self._say("  " + _line(part, 300))
         if self.program is not None:
             self.program.discard()
         if self.updates >= 0:
@@ -1076,9 +1077,10 @@ class _Run:
             if (wish["key"], wish["name"], wish["sha256"], wish["size"]) != (
                     asset.key, asset.name, asset.sha256, asset.size):
                 raise _Refused(
-                    f"the request is for {_line(wish['name'], 80)} ({wish['size']} bytes, "
-                    f"SHA-256 {_line(wish['sha256'], 64)}), and this installation's file of "
-                    f"the release is {asset.name} ({asset.size} bytes, SHA-256 {asset.sha256})")
+                    f"the request is for {_line(wish['name'], 80)} ({_line(wish['size'], 20)} "
+                    f"bytes, SHA-256 {_line(wish['sha256'], 64)}), and this installation's file "
+                    f"of the release is {asset.name} ({asset.size} bytes, SHA-256 "
+                    f"{asset.sha256})")
             src = self.staged(asset.name)
         except _Refused as e:
             return self.refuse(str(e))
