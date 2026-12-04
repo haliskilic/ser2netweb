@@ -170,7 +170,7 @@ def attestation(sha256: str, tag: str, api: Optional[str] = None) -> Attestation
         if built is None:
             continue
         repository, path, ref = built
-        if (repository.rstrip("/").lower().endswith("/" + REPO.lower()) and path == WORKFLOW
+        if (repository.rstrip("/").lower() == f"{SITE}/{REPO}".lower() and path == WORKFLOW
                 and ref == f"refs/tags/{tag}"):
             return Attestation("ok", f"{WORKFLOW} at {tag}")
         seen.append(f"{repository} {path} {ref}".strip())

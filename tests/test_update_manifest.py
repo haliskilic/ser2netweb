@@ -181,8 +181,11 @@ def test_parse():
     refused(changed(lambda d: d["assets"]["wheel"].update(name=".hidden")), "is not a file name")
     refused(changed(lambda d: d["assets"]["sdist"].update(name=d["assets"]["wheel"]["name"])),
             "named twice")
-    # a notes link that isn't https is dropped, not followed
-    assert parse(changed(lambda d: d.update(notes_url="javascript:alert(1)"))).notes_url == ""
+    # a notes link that isn't https, or leads to another site, is dropped, not followed
+    for link in ("javascript:alert(1)", "https://example.com/haliskilic/ser2netweb/notes",
+                 "https://github.com/someone/else/releases/tag/v3.3.0",
+                 "http://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0"):
+        assert parse(changed(lambda d, link=link: d.update(notes_url=link))).notes_url == "", link
     # what check_sums finds: a wrong hash, a missing line, the manifest's own line
     wrong = changed(lambda d: d["assets"]["wheel"].update(sha256="0" * 64))
     assert ("sums-differ", "ser2netweb-3.3.0-py3-none-any.whl") in check_sums(parse(wrong), sums)

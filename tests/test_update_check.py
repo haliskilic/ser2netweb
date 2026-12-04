@@ -136,6 +136,13 @@ def test_github_verification():
         for name, data in every.items():
             gh.attest(hashlib.sha256(data).hexdigest(), "v0.0.1")
         assert github_check(gh, Cache())["verification"]["attestation"] == "other"
+    with FakeGitHub() as gh:  # release.yml at the tag, of a repository whose name ends alike
+        every = gh.publish(PATCH, attest=False)
+        for name, data in every.items():
+            gh.attest(hashlib.sha256(data).hexdigest(), f"v{PATCH}",
+                      repo="someone/haliskilic/ser2netweb")
+        r = github_check(gh, Cache())
+        assert r["state"] == "unverified" and r["verification"]["attestation"] == "other", r
     with FakeGitHub() as gh:  # the API lists another SHA-256 for a file than the manifest
         every = gh.publish(PATCH)
         wheel = next(n for n in every if n.endswith(".whl"))

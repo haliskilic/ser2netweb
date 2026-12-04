@@ -8,7 +8,9 @@
     files there already, removes only the files of the release it replaces, refuses an
     unattested or altered file, a pre-release and a name with a path (nothing is written
     outside DIR, a bad download is not kept);
-  * --version alone still prints the version; X goes with --make-update-mirror only.
+  * --version alone still prints the version; X goes with --make-update-mirror only;
+  * both options give a standalone Linux binary the system's CA certificates first
+    (SSL_CERT_FILE), as the server gets them at its start.
 
 Run: python3 tests/test_update_cli.py
 """
@@ -139,10 +141,37 @@ def test_command_line():
     args = cli.parse_args(["--make-update-mirror", "d", "--version", "1.2.3"])
     assert (args.make_update_mirror, args.version, args.check_update) == ("d", "1.2.3", False)
     assert cli.parse_args(["--check-update"]).check_update is True
+    # a standalone Linux binary's requests get the system's CA certificates, as the server's
+    # do at its start: SSL_CERT_FILE set to the bundle found, unless the admin set their own
+    env: dict = {}
+    found = cli.system_ca_certificates(frozen=True, platform="linux", environ=env)
+    assert found == env.get("SSL_CERT_FILE") and (found is None or os.path.isfile(found)), env
+    own = {"SSL_CERT_FILE": "/x/ca.pem"}
+    assert cli.system_ca_certificates(frozen=True, platform="linux", environ=own) is None
+    assert own == {"SSL_CERT_FILE": "/x/ca.pem"}
+    for frozen, platform in ((False, "linux"), (True, "win32"), (True, "darwin")):
+        env = {}
+        assert cli.system_ca_certificates(frozen=frozen, platform=platform,
+                                          environ=env) is None and env == {}, (frozen, platform)
+    # ... and both options ask for them before they make a request
+    calls: list = []
+    kept = cli.system_ca_certificates, cli.check_update, cli.make_update_mirror
+    cli.system_ca_certificates = lambda: calls.append("ca")
+    cli.check_update = lambda config: calls.append("check") or 0
+    cli.make_update_mirror = lambda folder, version: calls.append("mirror") or 0
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            assert cli.main(["--check-update", "--data-dir", tmp]) == 0
+            assert cli.main(["--make-update-mirror", os.path.join(tmp, "m"),
+                             "--data-dir", tmp]) == 0
+    finally:
+        cli.system_ca_certificates, cli.check_update, cli.make_update_mirror = kept
+    assert calls == ["ca", "check", "ca", "mirror"], calls
     print("command line: --check-update (0 up to date, 2 newer, 1 failed or unreadable, the "
           "configured sources only); --make-update-mirror fills a folder verify accepts, "
           "keeps what is there, removes only the replaced release's files, refuses an "
-          "unattested or altered file, a pre-release and a name with a path; --version  OK")
+          "unattested or altered file, a pre-release and a name with a path; --version; the "
+          "system's CA certificates for a standalone Linux binary  OK")
 
 
 def _parse(argv):

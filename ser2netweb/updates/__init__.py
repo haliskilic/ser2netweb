@@ -9,8 +9,9 @@
                 redirect
   github.py     GitHub's releases API: the latest release (never a pre-release), its files,
                 the artifact attestations of a file's SHA-256
-  sources.py    the sources a check asks in turn (updates.sources): GitHub, a folder that
-                holds a release, a web server with the same files, a cluster node
+  check.py      one check: the sources of updates.sources asked in turn (GitHub, a folder
+                that holds a release, a web server with the same files, a cluster node),
+                and what the release found is for this node
   howto.py      how this kind of installation is updated (layout.kind(), Docker)
   service.py    the checker AppState runs: when to check, what was found, the state file
                 update-state.json in the data folder, notifications, the cluster summary

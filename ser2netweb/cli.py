@@ -207,6 +207,20 @@ def print_licenses() -> int:
     return 0
 
 
+def system_ca_certificates(frozen: bool | None = None, platform: str = sys.platform,
+                           environ=None) -> str | None:
+    """The system's CA certificates for the requests --check-update and --make-update-mirror
+    make from a standalone Linux binary, as the server gets them at its start
+    (standalone.prepare): the bundle SSL_CERT_FILE was set to, None when nothing was set
+    (not that binary, the admin's own SSL_CERT_FILE / SSL_CERT_DIR, no bundle found)."""
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    if not frozen or not platform.startswith("linux"):
+        return None
+    from ser2netweb import standalone
+
+    return standalone.use_system_ca_bundle(environ)
+
+
 def check_update(config_path: str, *, api: str | None = None, site: str | None = None) -> int:
     """--check-update: one check with config.json's update settings (read only; nothing is
     written, the running server's state file neither), what it found and how to update this
@@ -403,9 +417,10 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         return print_licenses()
     if args.uninstall_service:
         return _service_call(lambda ws: ws.uninstall(args.service_name))
-    if args.make_update_mirror:  # stdlib only: no bootstrap needed
-        return make_update_mirror(args.make_update_mirror, args.version)
-    if args.check_update:  # (likewise)
+    if args.make_update_mirror or args.check_update:  # stdlib only: no bootstrap needed
+        system_ca_certificates()
+        if args.make_update_mirror:
+            return make_update_mirror(args.make_update_mirror, args.version)
         return check_update(args.config or os.path.join(args.data_dir, "config.json"))
     if args.healthcheck:  # stdlib only: no bootstrap needed
         from ser2netweb import healthcheck

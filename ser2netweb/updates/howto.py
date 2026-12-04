@@ -10,6 +10,7 @@ import dataclasses
 import os
 import platform as _platform
 import posixpath
+import shlex
 import sys
 from typing import Optional
 
@@ -99,6 +100,14 @@ class HowTo:
         return dataclasses.asdict(self)
 
 
+def _word(path: str, platform: str = sys.platform) -> str:
+    """A path as one word of a command line: in quotes when a shell would split it (a
+    folder with a space in its name)."""
+    if platform == "win32":
+        return f'"{path}"' if any(c.isspace() for c in path) else path
+    return shlex.quote(path)
+
+
 def _label(kind: str) -> str:
     return {layout.SOURCE: _("source checkout"), DOCKER: _("Docker container"),
             layout.STANDALONE: _("standalone executable"),
@@ -135,7 +144,7 @@ def howto(version: str, kind: Optional[str] = None, *, platform: str = sys.platf
             steps = [_("Fetch the new release into ser2netweb’s folder ({0}), then restart "
                        "ser2netweb: its first start installs the new dependencies into "
                        "lib/.").format(folder)]
-            commands = [f"git -C {folder} pull --ff-only"]
+            commands = [f"git -C {_word(folder, platform)} pull --ff-only"]
         else:
             steps = [_("Unpack the source of {0} over ser2netweb’s folder ({1}), keeping its "
                        "data/ and lib/, then restart ser2netweb: its first start installs "
@@ -196,7 +205,7 @@ def howto(version: str, kind: Optional[str] = None, *, platform: str = sys.platf
         if "/pipx/venvs/" in where + "/":
             commands = ["pipx upgrade ser2netweb"]
         else:
-            commands = [f"{exe} -m pip install --upgrade ser2netweb"]
+            commands = [f"{_word(exe, platform)} -m pip install --upgrade ser2netweb"]
         return HowTo(k, _label(k), [_("Upgrade the package in the environment ser2netweb runs "
                                       "in.") + " " + restart], commands, f"{GUIDE}#pipx--pip")
     if k == layout.HOMEBREW:

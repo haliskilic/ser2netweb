@@ -303,6 +303,15 @@ def test_howto_per_kind():
              ["pipx upgrade ser2netweb"]),
             (layout.PIP, {"prefix": "/srv/venv", "executable": "/srv/venv/bin/python"},
              "Then restart", ["/srv/venv/bin/python -m pip install --upgrade ser2netweb"]),
+            # (a path with a space is one word of the command)
+            (layout.PIP, {"prefix": "/opt/my tools/venv", "platform": "linux",
+                          "executable": "/opt/my tools/venv/bin/python"}, "Then restart",
+             ["'/opt/my tools/venv/bin/python' -m pip install --upgrade ser2netweb"]),
+            (layout.PIP, {"prefix": "C:\\Program Files\\s2n", "platform": "win32",
+                          "executable": "C:\\Program Files\\s2n\\Scripts\\python.exe"},
+             "Then restart",
+             ['"C:\\Program Files\\s2n\\Scripts\\python.exe" -m pip install --upgrade '
+              'ser2netweb']),
             (layout.HOMEBREW, {}, "formula",
              ["brew upgrade ser2netweb", "brew services restart ser2netweb"]),
             (layout.SNAP, {}, "Snaps update themselves", ["sudo snap refresh ser2netweb"]),
