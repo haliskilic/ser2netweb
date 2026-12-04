@@ -9,8 +9,9 @@ name: Release
 # service, the .deb / .rpm packages of the Linux ones installed in clean containers) and
 # push the Docker image (amd64, arm64, arm/v7) to GHCR by digest only, without a tag, and
 # smoke-test that digest on each architecture (arm/v7 under QEMU). Only when all of it
-# passed publish: the release assets (the executables, the packages) with SHA256SUMS,
-# SBOMs, license texts and build provenance, then the tags of the tested image (X.Y.Z, X.Y
+# passed publish: the release assets (the executables, the packages, the PyPI package's
+# wheel and sdist, update-manifest.json for the update check) with SHA256SUMS, SBOMs,
+# license texts and build provenance, then the tags of the tested image (X.Y.Z, X.Y
 # and latest; a pre-release, vX.Y.Z-rc.N, only its own and marked as a pre-release) and the
 # PyPI package CI built and tested (trusted publishing, the environment pypi), the CAN
 # client package ser2netweb-can likewise (when its version is new; not for a pre-release),
@@ -254,8 +255,16 @@ jobs:
         with:
           name: packages-linux
           path: artifacts/packages
+      # the wheel and sdist CI built and tested, which go to PyPI too (a folder of updates
+      # installs a pip install's from the release's copy)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: pypi-dist
+          path: artifacts/pypi-dist
       # (ser2net-* up to 2.9.x; a release has no file under the old names)
-      - name: Name the release assets, SHA256SUMS
+      - name: Name the release assets, the update manifest, SHA256SUMS
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -e
           mkdir out
@@ -275,11 +284,18 @@ jobs:
           # ser2netweb_X.Y.Z_<arch>.deb, ser2netweb-X.Y.Z-1.<arch>.rpm (the guard below
           # checks they are exactly this version's four)
           cp artifacts/packages/* out/
+          cp artifacts/pypi-dist/* out/
+          # what the update check reads: each installable file's name, size and SHA-256,
+          # with the date of the version's CHANGELOG section (ser2netweb/updates/manifest.py,
+          # standard library only)
+          python3 -m ser2netweb.updates.manifest build out --version "$VERSION" --changelog CHANGELOG.md
           cd out
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
       - name: Exactly the release files, each in SHA256SUMS
         run: python3 tools/release_guard.py assets out
+      - name: The update manifest matches the files and SHA256SUMS
+        run: python3 -m ser2netweb.updates.manifest verify out
       - name: Every platform ships the same ser2netweb and supported CPython/OpenSSL
         run: python3 tools/release_guard.py sboms out/ser2netweb-*.cdx.json --min-openssl 3.5
       - name: Build provenance attestation (gh attestation verify <file> -R ${{ github.repository }})
@@ -292,6 +308,9 @@ jobs:
             out/ser2netweb-windows-x64.exe
             out/ser2netweb_*.deb
             out/ser2netweb-*.rpm
+            out/ser2netweb-*.whl
+            out/ser2netweb-*.tar.gz
+            out/update-manifest.json
       - name: SBOM attestation (Linux x64)
         if: github.event_name == 'push'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0

@@ -93,8 +93,9 @@ def _peer_older(version: object, than: tuple[int, int, int]) -> bool:
 CAPS = ("control", "edit")
 # what else its /api/cluster/local answer says it has: "can" - CAN buses (3.2.0), a short
 # row of each in "can_buses" (a key of its own: never in "mappings", which older nodes
-# would offer to start and stop)
-NODE_CAPS = ("can",)
+# would offer to start and stop); "updates" - its update checks (3.3.0): "updates" has the
+# mode, the state and the version found (UpdateChecker.summary)
+NODE_CAPS = ("can", "updates")
 
 
 class MappingRow(TypedDict):
@@ -115,6 +116,7 @@ class MappingRow(TypedDict):
 class _NodeExtras(TypedDict, total=False):
     """What a node's /api/cluster/local answer has only at times."""
     can_buses: list[dict[str, Any]]   # (3.2.0+, only while it has CAN buses)
+    updates: dict[str, Any]           # (3.3.0+) mode, state, latest, kind, checked_at
 
 
 class NodePayload(_NodeExtras):
@@ -146,6 +148,18 @@ def peer_caps(payload: object) -> frozenset[str]:
     if v is None or v < (2, 6, 0):
         return frozenset()
     return frozenset({"control"} if v < (2, 6, 1) else {"control", "edit"})
+
+
+def node_updates(value: object) -> dict[str, str]:
+    """A peer's "updates" (3.3.0+) as the fleet view shows it: its mode, state, the version
+    it found and what kind of release that is; {} from an older node (or nonsense)."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key in ("mode", "state", "latest", "kind"):
+        v = value.get(key)
+        out[key] = v[:40] if isinstance(v, str) else ""
+    return out
 
 
 def _version_label(version: object) -> str:
@@ -394,6 +408,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "mapping_count": len(maps), "running_count": running, "mappings": maps}
         if cfg.can_buses:  # (only with some: older nodes read no such key anyway)
             payload["can_buses"] = state.can.summary()
+        payload["updates"] = state.updates.summary()
         return payload
 
     async def _peer_auth(request: Request) -> tuple[PeerAuth | None, JSONResponse | None]:
@@ -455,7 +470,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return {**base, "online": False, "id": target.get("id", ""),
                     "name": target.get("name", base["addr"]),
                     "uptime": "", "version": "", "mapping_count": 0, "running_count": 0,
-                    "mappings": [], "caps": frozenset(), "age": ""}
+                    "mappings": [], "caps": frozenset(), "age": "", "updates": {}}
         maps = data.get("mappings")
         maps = [m for m in maps if isinstance(m, dict)] if isinstance(maps, list) else []
         own_ip, own_port = peer_host(data.get("ip", "")), peer_port(data.get("port"))
@@ -465,6 +480,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         buses = data.get("can_buses")
         base["can_buses"] = [b for b in buses if isinstance(b, dict)] if isinstance(
             buses, list) else []
+        base["updates"] = node_updates(data.get("updates"))
         return {**base, "online": True, "id": data.get("id", target.get("id", "")),
                 "name": data.get("name", base["addr"]),
                 "uptime": _fmt_uptime(data.get("uptime_s", 0)), "version": version,
@@ -483,7 +499,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         local = local_node_payload()
         nodes = [{**local, "self": True, "online": True, "source": "self",
                   "addr": peer_addr(local["ip"], local["port"]),
-                  "uptime": _fmt_uptime(local["uptime_s"])}]
+                  "uptime": _fmt_uptime(local["uptime_s"]),
+                  "updates": node_updates(local.get("updates"))}]
         # refreshed every 5 s: 204 while the fleet view is what the browser shows already,
         # only the In / Out counters when only they changed (see LiveTable)
         if is_anonymous(request):  # other nodes' data needs a real login here

@@ -79,6 +79,11 @@ götürür.
   veri gelmiyor, bağlantı koptu, düğüm çevrimdışı, sertifikanın süresi doluyor, saat atladı
   ve daha fazlası.
 
+**Güncellemeler (3.3)** · [ayrıntılar](docs/tr/REHBER.md#güncellemeler)
+- Günde bir kez yeni sürüm kontrolü; bulunan sürüm, bu kurulum türünün komutuyla birlikte
+  admin'lere gösterilir; kaynak GitHub ya da bir ağ klasörü / yerel ayna; varsayılan açık,
+  Ayarlar'dan kapatılır ([ne gönderdiği](docs/PRIVACY.md#host-dışına-neler-çıkar)).
+
 **Modbus ve MQTT** · [ayrıntılar](docs/tr/REHBER.md#modbus-ve-mqtt), [başvuru](docs/MODBUS-MQTT.md)
 - **Modbus ağ geçidi:** tek RTU hattında birden çok Modbus/TCP master, yanıt vermeyen
   slave için `0x0B` exception'ı, salt-okunur, birim yönlendirme.
@@ -288,6 +293,8 @@ katkı: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `--set-password KULLANICI` | yerel bir hesabın parolasını belirler (yoksa admin olarak açar), oturumlarını ve iki adımlı girişini kapatır |
 | `--sign-out-all` | web arayüzündeki bütün oturumları kapatır |
 | `--reload` | çalışan kopyanın `config.json`'u yeniden uygulamasını sağlar |
+| `--check-update` | yeni bir sürüm olup olmadığına hemen bakar ve bu kurulumun nasıl güncelleneceğini söyler (çıkış 0: güncel, 2: daha yenisi var) |
+| `--make-update-mirror DIR`, `--version X` | en son sürümü (ya da X'i) GitHub'dan kontrol ederek bir klasöre doldurur; düğümler oradan güncellenir |
 | `--install-service`, `--uninstall-service`, `--service-name AD`, `--allow-unsafe-location` | Windows servisi ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Ortam değişkenleri (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):

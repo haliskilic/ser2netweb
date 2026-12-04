@@ -7,6 +7,26 @@
   <script src="{{ base }}/static/xterm-addon-fit.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
+{% if update %}
+{#- a newer release, for admins (routes/updates.py banner()): how to update this kind of
+    installation, or why a release that was found is not offered #}
+{% set kinds = {'patch': _("a patch release"), 'minor': _("a minor release"), 'major': _("a major release")} %}
+<div class="banner {% if update.state == 'rejected' %}error{% elif update.state == 'unverified' %}warn{% else %}notice{% endif %}" id="update-banner">
+  {% if update.state == 'rejected' %}
+  <p>{{ _("ser2netweb %(version)s was found, but its files don’t match the release’s checksums: it is not offered.", version=update.version) }}</p>
+  {% else %}
+  <p><strong>{{ _("ser2netweb %(version)s is available", version=update.version) }}</strong>{% if update.kind in kinds %} ({{ kinds[update.kind] }}){% endif %}; {{ _("this node runs %(current)s.", current=update.current) }}
+    <a href="{{ update.notes_url }}" target="_blank" rel="noopener noreferrer">{{ _("Release notes") }}</a></p>
+  {% if update.state == 'unverified' %}<p>{{ _("It could not be verified completely:") }}</p>{% endif %}
+  {% endif %}
+  {% for problem in update.problems %}<p>{{ problem }}</p>{% endfor %}
+  {% if update.how %}
+  <p>{{ _("How to update this installation (%(kind)s):", kind=update.how.label) }} {{ update.how.steps|join(" ") }}</p>
+  {% for command in update.how.commands %}<div class="snippet-row mb-sm"><code class="mono token-box" id="update-cmd-{{ loop.index }}">{{ command }}</code><button type="button" class="btn sm" data-copy aria-describedby="update-cmd-{{ loop.index }}">{{ _("Copy") }}</button></div>{% endfor %}
+  {% endif %}
+  <p><a href="{{ base }}/settings#updates">{{ _("Settings → Updates") }}</a></p>
+</div>
+{% endif %}
 <section class="panel">
   <div class="panel-head">
     <h2>{{ _("Serial → Network mappings") }}</h2>

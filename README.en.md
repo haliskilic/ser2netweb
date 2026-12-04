@@ -74,6 +74,11 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - Webhook (JSON, Slack, Teams, Discord, Telegram) and e-mail: a device lost or back, no data,
   a link down, a node offline, a certificate about to expire, the clock stepped and more.
 
+**Updates (3.3)** · [details](docs/GUIDE.md#updates)
+- A daily check for a new release, shown to admins with the command for this kind of
+  install; from GitHub or a network folder / LAN mirror; on by default, switched off in
+  Settings ([what it sends](docs/PRIVACY.md#what-leaves-the-host)).
+
 **Modbus and MQTT** · [details](docs/GUIDE.md#modbus-and-mqtt), [reference](docs/MODBUS-MQTT.md)
 - **Modbus gateway:** several Modbus/TCP masters on one RTU bus, a `0x0B` exception for a
   slave that doesn't answer, read-only, a unit map.
@@ -280,6 +285,8 @@ Changes: [CHANGELOG.md](CHANGELOG.md) · contributing: [CONTRIBUTING.md](CONTRIB
 | `--set-password USER` | set a local account's password (an admin account if new), sign it out, turn its two-factor sign-in off |
 | `--sign-out-all` | end every web UI session |
 | `--reload` | have the running instance apply `config.json` again |
+| `--check-update` | look for a newer release now and say how to update this install (exit 0: up to date, 2: newer) |
+| `--make-update-mirror DIR`, `--version X` | fill a folder with the latest release (or X) from GitHub, checked, for nodes that update from it |
 | `--install-service`, `--uninstall-service`, `--service-name NAME`, `--allow-unsafe-location` | the Windows service ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Environment variables (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):

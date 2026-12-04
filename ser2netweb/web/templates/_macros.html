@@ -47,3 +47,18 @@
   {%- elif n is number and n >= 1000 -%}{{ '%g'|format(n / 1000) }} kbit/s
   {%- else -%}{{ n }} bit/s{%- endif -%}
 {%- endmacro %}
+
+{#- a node's update state (UpdateChecker.summary, the fleet view's node_updates): what its
+    check found, in the page's language #}
+{% macro update_state_label(u) -%}
+  {%- set kinds = {'patch': _("patch release"), 'minor': _("minor release"), 'major': _("major release")} -%}
+  {%- if not u or not u.state -%}<span class="muted">—</span>
+  {%- elif u.state == 'off' -%}<span class="muted">{{ _("checks off") }}</span>
+  {%- elif u.state == 'pending' -%}<span class="muted">{{ _("not checked yet") }}</span>
+  {%- elif u.state == 'current' -%}{{ _("up to date") }}
+  {%- elif u.state == 'available' -%}<span class="tag tag-warn">{{ _("%(version)s available", version=u.latest) }}</span>{% if u.kind in kinds %} <span class="muted">({{ kinds[u.kind] }})</span>{% endif %}
+  {%- elif u.state == 'unverified' -%}<span class="tag tag-warn">{{ _("%(version)s available, not verified", version=u.latest) }}</span>
+  {%- elif u.state == 'rejected' -%}<span class="state state-error">{{ _("%(version)s refused: its files don’t match", version=u.latest) }}</span>
+  {%- elif u.state == 'failed' -%}<span class="state state-error">{{ _("check failed") }}</span>
+  {%- else -%}{{ u.state }}{%- endif -%}
+{%- endmacro %}

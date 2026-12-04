@@ -5,6 +5,49 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+**Upgrading from 3.2.x:** ser2netweb now looks for a new release once a day by itself (the
+update check, on by default: mode *Notify*, from GitHub) and shows it to admins; nothing is
+downloaded or installed. The check asks GitHub's API for the latest release with
+`User-Agent: ser2netweb` and nothing about the installation (no version, no id, no host
+name); GitHub sees the server's address. [`docs/PRIVACY.md`](docs/PRIVACY.md#what-leaves-the-host)
+says exactly what is sent. To keep it off: Settings → *Updates* → *Mode*: *Off*, or
+`"updates": {"mode": "off"}` in `config.json` (then `ser2netweb --reload`): off, nothing at
+all is sent. A `config.json` without `updates` reads as the default, and the section is
+written only once it differs from it. The first check comes 15 to 45 minutes after the
+start.
+
+### Added
+- **Updates** (Settings → *Updates*, `updates` in `config.json`, [guide](docs/GUIDE.md#updates)):
+  a check for a new release every 24 hours (`check_every_h`, 1–168, with jitter, GitHub's
+  ETag and rate limit respected), from GitHub, a folder that holds a release (a network share
+  for machines without internet access), a web server with the same files, or, later, a
+  cluster node; the first that answers wins. A release is trusted through GitHub, without a
+  key of ser2netweb's own: its `update-manifest.json` must agree with `SHA256SUMS` and the
+  SHA-256 GitHub's API lists, and GitHub must attest that `release.yml` built it for that
+  tag; a folder's or web server's release is compared with GitHub's when GitHub can be
+  reached (`require_github_match`). A newer release is shown to admins on the dashboard
+  with its notes and the command for this kind of installation (the Windows exe or service,
+  the Linux binary, `.deb` / `.rpm` with or without the repository, AUR, pip / pipx,
+  Homebrew, snap, winget, Scoop, Chocolatey, a distribution's package, Docker, a source
+  checkout); a pre-release or an older version is never offered; one whose files don't
+  match is refused and logged as a warning. Modes *Off* and *Notify* (the default); the
+  maintenance window is kept for the automatic installs that come later.
+- `GET /api/v1/updates` (any token: the status, without folder paths or URLs) and
+  `POST /api/v1/updates` (an admin token: check now, at most once a minute); the REST API is
+  1.4.0 with the feature `updates`.
+- The notification events *New ser2netweb release* (`update_available`, once per release),
+  *ser2netweb updated* (`update_installed`, the first start of a newer version) and *Update
+  failed* (`update_failed`), off until ticked, like the others.
+- The LAN cluster's nodes say whether they check for updates and what they found (the cap
+  `updates`, `updates` in `/api/cluster/local`); the dashboard's cluster panel lists each
+  node's version and update state.
+- `ser2netweb --check-update` checks once and says how to update this installation (exit 0
+  up to date, 2 a newer release, 1 a failed or refused check); `ser2netweb
+  --make-update-mirror DIR [--version X]` fills a folder with a release from GitHub, every
+  file checked against `SHA256SUMS` and GitHub's attestations, for the folder source.
+- Every release also has `update-manifest.json` and the PyPI package's wheel and sdist,
+  listed in `SHA256SUMS` and attested like the executables
+  (`python -m ser2netweb.updates.manifest build` / `verify` in `release.yml`).
 
 ### Changed
 - **Documentation:** the READMEs are a short front page now (what ser2netweb is, every

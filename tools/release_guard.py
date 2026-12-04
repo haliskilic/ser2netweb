@@ -24,9 +24,10 @@ with an unsupported or mismatched crypto stack:
   assets OUT
       Run once release.yml has named the release files: OUT holds exactly the files a
       release has (release_assets(): the executables with their SBOMs and license texts,
-      the install script, the unit, the .deb / .rpm packages of this version, SHA256SUMS),
-      none under another name (the ser2net-* names of 2.9.x and older included), and
-      SHA256SUMS lists every other one of them.
+      the install script, the unit, the .deb / .rpm packages of this version, the PyPI
+      package's wheel and sdist, update-manifest.json, SHA256SUMS), none under another
+      name (the ser2net-* names of 2.9.x and older included), and SHA256SUMS lists every
+      other one of them.
 
 Standard library only.
 """
@@ -117,6 +118,8 @@ RELEASE_EXECUTABLES = ("ser2netweb-linux-x64", "ser2netweb-linux-arm64",
                        "ser2netweb-windows-x64.exe")
 RELEASE_FILES = ("ser2netweb-install.sh", "ser2netweb-standalone.service")
 CHECKSUMS = "SHA256SUMS"
+# what the update check reads (ser2netweb/updates/manifest.py builds it from the files)
+UPDATE_MANIFEST = "update-manifest.json"
 # The .deb / .rpm packages of the Linux executables (tools/build_packages.py), for each
 # executable's architecture: (Debian's name, RPM's name) of it
 PACKAGE_ARCHES = {"ser2netweb-linux-x64": ("amd64", "x86_64"),
@@ -135,10 +138,21 @@ def release_packages(version: str | None = None, root: str = ROOT) -> list[str]:
     return names
 
 
+def release_dist(version: str | None = None, root: str = ROOT) -> list[str]:
+    """The file names of the PyPI package of `version` (default: ser2netweb.__version__),
+    the wheel and the sdist, which a release has too (a folder of updates installs a pip
+    install's from it): the version as Python packaging writes it (3.0.0rc1 for 3.0.0-rc.1)."""
+    v = app_version(root) if version is None else version
+    p = re.sub(r"-rc\.(\d+)$", r"rc\1", v)
+    return [f"ser2netweb-{p}-py3-none-any.whl", f"ser2netweb-{p}.tar.gz"]
+
+
 def release_assets(version: str | None = None, root: str = ROOT) -> list[str]:
     """Every file a release has: each executable with its SBOM and license texts, the
-    other files, the packages of `version` (default: this tree's) and SHA256SUMS."""
-    names = [CHECKSUMS, *RELEASE_FILES, *release_packages(version, root)]
+    other files, the packages and the PyPI package of `version` (default: this tree's),
+    the update manifest and SHA256SUMS."""
+    names = [CHECKSUMS, UPDATE_MANIFEST, *RELEASE_FILES, *release_packages(version, root),
+             *release_dist(version, root)]
     for exe in RELEASE_EXECUTABLES:
         stem = exe[:-len(".exe")] if exe.endswith(".exe") else exe
         names += [exe, f"{stem}.cdx.json", f"{stem}.THIRD-PARTY-LICENSES.txt"]

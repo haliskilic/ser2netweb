@@ -48,6 +48,7 @@ from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
 from .signins import SignIns
+from .updates.service import UpdateChecker
 from .web.auth import LoginRateLimiter, RevokedSessions, SlowWork
 
 # Per-mapping log retention (automatic maintenance).
@@ -741,6 +742,8 @@ class AppState:
         self.notifier = Notifier(self)
         self.captures = Captures(self)  # timed captures (ser2netweb/capture.py)
         self.certwatch = CertWatch(self)  # TLS certificates about to end (certwatch.py)
+        # looking for a new release (ser2netweb/updates/service.py)
+        self.updates = UpdateChecker(self)
         # steps of the system clock while this runs (ser2netweb/clockwatch.py)
         self.clockwatch = clockwatch.ClockWatch(clockwatch.Reporter(self))
         self.config_lock = asyncio.Lock()
@@ -1471,6 +1474,7 @@ class AppState:
         await self.notifier.start()
         await self.captures.start()
         await self.clockwatch.start()
+        await self.updates.start()  # (nothing at all while updates.mode is off)
         # run an immediate pass, then hourly, to enforce log retention
         self._maint_task = asyncio.create_task(self._log_maintenance_loop(), name="log-maintenance")
         self._requests_task = asyncio.create_task(self._account_requests_loop(),
@@ -1486,6 +1490,7 @@ class AppState:
         self.failed_logins.flush()  # failed sign-ins counted but not recorded yet
         for records in (self.view_records, self.console_writes, self.api_auth_failures):
             records.flush()
+        await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()
         await self.notifier.stop()

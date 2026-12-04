@@ -24,7 +24,7 @@ from ...config import (ConfigError, MappingConfig, ModbusPoll, console_charset, 
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
-from . import ops
+from . import ops, updates
 from .common import (
     TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, notice, read_form,
     reason, sees_to_device, start_failed,
@@ -156,13 +156,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     current_user, require_role, can_edit = ctx.current_user, ctx.require_role, ctx.can_edit
 
     async def dashboard(request: Request) -> Response:
+        me = current_user(request)
         return render(
             request, "dashboard.html",
             mappings=state.config.mappings,
             statuses=state.supervisor.all_status(),
             admin=state.config.admin_ui,
             cluster_on=state.config.cluster.active,
-            me=current_user(request), can_edit=can_edit(request),
+            me=me, can_edit=can_edit(request),
+            # a newer release, for admins (routes/updates.py)
+            update=updates.banner(state) if me is not None and me.role == "admin" else None,
         )
 
     async def mapping_duplicate(request: Request) -> Response:

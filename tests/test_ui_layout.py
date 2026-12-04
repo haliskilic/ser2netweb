@@ -1369,7 +1369,9 @@ def settings_checks(browser, base, problems, config_path):
     del sent[:]
     page.reload()
     page.wait_for_load_state()
-    if sent != [("GET", "/settings")] or page.query_selector(".token-box") or token_hash() != stored:
+    # (the token's own box: other sections show commands to copy in boxes of that class)
+    if sent != [("GET", "/settings")] or page.query_selector("#api-token .token-box") \
+            or token_hash() != stored:
         bad(f"reloading the new token's page posted again or showed it again: {sent}")
 
     # TR / EN right after a save: the page in Turkish (it used to be a plain 405)

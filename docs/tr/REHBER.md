@@ -46,6 +46,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
   [2.9.x'ten yükseltme](#29xten-yükseltme) · [1024 altı portlar](#1024-altı-portlar) ·
   [aynı makinede birden çok kurulum](#aynı-makinede-birden-çok-kurulum) ·
   [saat senkronizasyonu](#saat-senkronizasyonu)
+- [Güncellemeler](#güncellemeler)
 - [Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları)
 - [Test](#test) · [Lisans](#lisans)
 
@@ -673,7 +674,9 @@ düzenlemeye gerek yok.
   sertifika yeniden bildirilmez; yenilenen sertifika baştan başlar), ser2netweb çalışırken **sistem saatinin değiştirilmesi** (bkz. *Saat
   senkronizasyonu*) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
   `safe_value` değerini yazdı: broker ya da Sparkplug primary host, `safe_after_s` süresince
-  yoktu). Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
+  yoktu), **yeni bir ser2netweb sürümü** (her sürüm için bir kez), **ser2netweb güncellendi**
+  (daha yeni bir sürümün ilk açılışı) ve **güncelleme başarısız** (bkz. *Güncellemeler*).
+  Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
   (ya da `(unknown user)`) ve IP adresini gönderir; *Kişisel verileri gönderme* seçeneği
@@ -822,9 +825,11 @@ Diğer platformlar — 32-bit ARM (32-bit Raspberry Pi OS, armv7 gateway'ler), m
 
 Her sürümde ayrıca `SHA256SUMS`, her binary için CycloneDX SBOM (`*.cdx.json`), lisans
 metinleri, Linux binary'leri için systemd unit'i `ser2netweb-standalone.service`, bir binary'yi
-onunla kuran `ser2netweb-install.sh` (bkz. *Servis olarak çalıştırma*) ve Linux binary'lerinin
-`.deb` / `.rpm` paketleri (bkz. *Linux paketleri*) yayımlanır; binary'ler ve paketler GitHub'ın
-derleme kaynağı imzasıyla (build provenance) doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
+onunla kuran `ser2netweb-install.sh` (bkz. *Servis olarak çalıştırma*), Linux binary'lerinin
+`.deb` / `.rpm` paketleri (bkz. *Linux paketleri*), PyPI paketinin wheel ve sdist dosyaları ve
+güncelleme kontrolünün okuduğu `update-manifest.json` (bkz. *Güncellemeler*) yayımlanır;
+binary'ler, paketler ve manifesto GitHub'ın derleme kaynağı imzasıyla (build provenance)
+doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. Windows exe'si **henüz
 imzalanmıyor** (bir imzalama servisi tanımlanınca imzalanacak —
 [`docs/SIGNING.md`](../SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
@@ -1098,10 +1103,13 @@ unit'ler ve script'ler değişiklik gerektirmez:
 | `--set-password KULLANICI` | yerel bir hesabın parolasını belirler (hesap yoksa admin olarak açar), oturumlarını kapatır ve iki adımlı girişini kapatır; ser2netweb çalışırken de |
 | `--sign-out-all` | web arayüzündeki bütün oturumları kapatır (yeni oturum anahtarı) |
 | `--reload` | bu veri klasörüyle çalışan ser2netweb'in `config.json`'u yeniden uygulamasını sağlar (SIGHUP ve `systemctl reload` da aynısını yapar) |
+| `--check-update` | `config.json`'daki kaynaklarla (varsayılan GitHub) daha yeni bir sürüm olup olmadığına hemen bakar ve bu kurulumun nasıl güncelleneceğini söyler; çıkış 0 güncel, 2 daha yeni bir sürüm var, 1 kontrol başarısız ya da reddedildi (bkz. *Güncellemeler*) |
+| `--make-update-mirror KLASÖR`, `--version X` | en son sürümü (ya da X'i) GitHub'dan `SHA256SUMS` ve GitHub onaylarıyla kontrol ederek KLASÖR'e doldurur; güncelleme kaynağı o klasör olan düğümler için (bkz. *Güncellemeler*); `--version` tek başına sürümü yazar |
 | `--install-service`, `--uninstall-service`, `--service-name AD`, `--allow-unsafe-location` | Windows servisi ([`docs/WINDOWS.md`](../WINDOWS.md)) |
 
-`--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version` ve
-`--healthcheck` işini yapıp çıkar; diğerleri ser2netweb'i başlatır.
+`--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version`,
+`--healthcheck`, `--check-update` ve `--make-update-mirror` işini yapıp çıkar; diğerleri
+ser2netweb'i başlatır.
 
 ### Ortam değişkenleri
 Bir konteynerin, servis unit'inin ya da bir script'in bir çalıştırma için verdiği ayarlar
@@ -2379,6 +2387,89 @@ da hazırda bekletmeden uyanma da: karşılaştırma saati uykuda geçen süreyi
 
 ---
 
+## Güncellemeler
+
+ser2netweb yeni bir sürüm çıkıp çıkmadığına kendisi bakar (Ayarlar → *Güncellemeler*;
+`config.json`'da `updates`) ve admin'lerine haber verir: panoda sürümü, sürüm notlarının
+bağlantısını ve bu tür kurulumun nasıl güncelleneceğini gösteren bir şerit, aynısı Ayarlar →
+*Güncellemeler*'de ve `GET /api/v1/updates`'te, isteğe bağlı *Yeni ser2netweb sürümü*
+(`update_available`) bildirimi olarak da her sürüm için bir kez. Hiçbir şey indirilmez ya da
+kurulmaz: şerit, bu kopyanın kuruluş biçimine uyan komutu verir (aşağıda). Daha yeni bir
+sürümün ilk açılışı isteğe bağlı *ser2netweb güncellendi* (`update_installed`) bildirimini
+gönderir.
+
+**Ne zaman, ne.** Varsayılan mod *Bildir*, açılıştan 15 ila 45 dakika sonra, sonra her 24
+saatte bir kontrol eder (*Kontrol aralığı*, 1–168 saat; üstüne rastgele en çok bir saat,
+böylece birçok düğüm aynı anda sormaz); bu, yeniden başlatmalardan sonra da sürer (sonraki
+zaman `update-state.json`'da tutulur). *Şimdi kontrol et* (Ayarlar, admin token'ıyla
+`POST /api/v1/updates`, en çok dakikada bir) hemen kontrol eder; `ser2netweb --check-update`
+komut satırından kontrol eder (çıkış 0: güncel, 2: daha yeni bir sürüm var, 1: kontrol
+başarısız ya da sürüm reddedildi), mod *Kapalı* iken ve ser2netweb çalışırken de. Bir kontrol
+GitHub'ın API'sine en son sürümü `User-Agent: ser2netweb` ve önceki yanıtın ETag'iyle sorar,
+bu kurulum hakkında hiçbir şey göndermez; GitHub'ın adres başına saatte 60 API isteği sınırına
+uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Tam olarak neyin
+gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
+(`"updates": {"mode": "off"}`): hiçbir şey kontrol edilmez, gönderilmez, dosya yazılmaz.
+Hiçbir zaman önerilmez: bir ön sürüm, daha yeni olmayan bir sürüm.
+
+**Gerçekten o sürüm mü?** ser2netweb'in kendine ait bir imza anahtarı yoktur; bir sürüme GitHub
+üzerinden güvenilir. Her sürümde `update-manifest.json` vardır (kurulabilir her dosyanın adı,
+boyutu ve SHA-256'sı); sürümün `SHA256SUMS`'u ve GitHub API'sinin her dosya için gösterdiği
+SHA-256 ile tutmalı, ayrıca GitHub'da manifestoyu o etiket için `release.yml`'nin derlediğine
+dair bir onay (attestation) bulunmalıdır (`gh attestation verify update-manifest.json -R
+haliskilic/ser2netweb` aynısını imzalarıyla birlikte kontrol eder). Dosyaları tutmayan bir sürüm
+*reddedilir*: öyle gösterilir, uyarı olarak loglanır, hiçbir zaman önerilmez. Onayı olmayan ya
+da başka bir iş akışını gösteren bir sürüm *doğrulanamadı* olarak gösterilir (nedeniyle);
+GitHub'ın API'sine sorulamazsa kontrol bunu söyler ve devam eder. Yama / ara / büyük sürüm
+ayrımı sürüm numarasından gelir (3.2.0 → 3.2.1 yama, → 3.3.0 ara, → 4.0.0 büyük sürüm).
+
+**Kaynaklar** (*Kaynaklar*, satır başına bir tane, bu sırayla sorulur; ilk yanıt veren
+geçerlidir):
+- `github` — GitHub'daki sürümler (varsayılan);
+- `folder <yol>` — bir sürümü tutan klasör: internet erişimi olmayan makineler için bir ağ
+  paylaşımı (`\\sunucu\paylasim\ser2netweb`, `/mnt/share/ser2netweb`). İnterneti olan bir
+  makinede `ser2netweb --make-update-mirror KLASÖR` ile doldurun (en son sürüm ya da
+  `--version X`): manifestoyu, `SHA256SUMS`'u ve kurulabilir her dosyayı indirir; manifestoyu
+  ikisiyle ve her dosyanın GitHub onayıyla, her dosyanın boyutunu ve SHA-256'sını kontrol eder;
+  zaten orada olanı korur, manifestoyu en son yazar ve yerini aldığı sürümün dosyalarını
+  kaldırır (klasördeki başka hiçbir şeyi değil). Sonraki sürüm için yeniden çalıştırın
+  (zamanlanmış bir görev ya da cron);
+- `url <adres>` — aynı dosyalar bir web sunucusunda (`https://mirror.lan/ser2netweb/`);
+- `peer <düğüm>` — indirdiğini aktaran bir küme düğümü (tek tıkla kurulumla gelecek; o
+  zamana kadar sıradaki kaynak sorulur).
+
+Bir klasörün ya da web sunucusunun dosyaları, *Bir klasörün ya da web sunucusunun dosyalarını
+GitHub'daki sürümle karşılaştır* işaretliyken (varsayılan) GitHub'daki aynı sürümün
+manifestosuyla karşılaştırılır: farklıysa reddedilir, GitHub'a ulaşılamazsa *doğrulanamadı*
+olarak kalır (bir admin karar verir). İnternet erişimi olmayan bir ağda işareti kaldırın:
+klasöre o zaman ayarlandığı gibi güvenilir ve GitHub'a hiçbir şey gönderilmez. *Bakım
+penceresi* (günler, başlangıç, süre) sonraki bir sürümün otomatik kurulumları içindir.
+
+**Her kurulum türü nasıl güncellenir** (şeridin gösterdiği; `ser2netweb --about` türünü
+söyler):
+
+| Kurulum | Güncelleme |
+|---|---|
+| Elle çalıştırılan Windows exe'si | `ser2netweb-windows-x64.exe`'yi indir, `SHA256SUMS` ile karşılaştır, exe'yi değiştir |
+| Windows servisi | yeni exe, yönetici komut isteminden: `ser2netweb-windows-x64.exe --install-service` (yerinde, veri kalır) |
+| `ser2netweb-install.sh` ile kurulan Linux binary'si | yeni binary, unit, betik ve `SHA256SUMS` tek klasöre, sonra `sudo sh ser2netweb-install.sh` |
+| Elle kurulan Linux binary'si | binary'yi değiştir, yeniden başlat |
+| Depodan `.deb` / `.rpm` | `sudo apt update && sudo apt install --only-upgrade ser2netweb`, `sudo dnf upgrade ser2netweb`, `sudo zypper update ser2netweb` |
+| Dosyasından `.deb` / `.rpm` | `sudo apt install ./ser2netweb_X.Y.Z_amd64.deb`, `sudo dnf install ./ser2netweb-X.Y.Z-1.x86_64.rpm` |
+| AUR | `yay -Syu ser2netweb-bin`, sonra `sudo systemctl try-restart ser2netweb` |
+| pip / pipx | `pipx upgrade ser2netweb` ya da `python -m pip install --upgrade ser2netweb`, sonra yeniden başlatma |
+| Homebrew | `brew upgrade ser2netweb && brew services restart ser2netweb` |
+| Snap | kendini günceller; hemen: `sudo snap refresh ser2netweb` |
+| winget / Scoop / Chocolatey | `winget upgrade haliskilic.ser2netweb`, `scoop update ser2netweb`, `choco upgrade ser2netweb` (servis: `--install-service` yeniden) |
+| bir dağıtımın paketi | dağıtımın paket yöneticisi (sürümü daha sonra gelebilir) |
+| Docker | `docker compose pull && docker compose up -d` |
+| kaynak kod kopyası | `git pull` (ya da yeni kaynak kodun üzerine açılması), sonra yeniden başlatma |
+
+**Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
+bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendisi kontrol eder.
+
+---
+
 ## Yapılandırma & durum dosyaları
 
 Tüm durum **veri dizininde** (varsayılan `data/`; `--data-dir`, `--config` verilirse config
@@ -2497,6 +2588,11 @@ klasörünü verin:
 - `cert-notices.json` — hangi *TLS sertifikasının süresi dolmak üzere* bildirimlerinin
   gönderildiği (sertifika dosyası başına: bitiş tarihi ve eşik); böylece yeniden başlatma
   bunları tekrar göndermez. Silinirse bir kez daha gönderilirler.
+- `update-state.json` — güncelleme kontrolünün dosyası: sonraki kontrolün zamanı, sonuncusunun
+  bulduğu, GitHub'ın ETag'i ve sürümün manifestosu ile `SHA256SUMS`'u, *Yeni ser2netweb
+  sürümü* bildiriminin gönderildiği sürümler ve en son çalışan sürüm. Yalnızca güncellemeler
+  açıkken yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila
+  45 dakika sonra yapılır.
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.

@@ -258,6 +258,11 @@ PORTABLE = [
     "test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
     "test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
+    "test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
+    "test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
+    "test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
+    "test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
+    "test_update_cli.py",       # --check-update, --make-update-mirror (a GitHub stand-in)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

@@ -17,7 +17,7 @@
     of its <section>; another one, at the top), which takes the keyboard focus (app.js);
     `submitted`: what a refused form had, shown again in it #}
 {% macro feedback(name) -%}
-{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups'] else 'account' -%}
+{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups'] else 'account' -%}
 {%- if where == name -%}
 {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
@@ -533,6 +533,9 @@
         'safe_values': _("Safe values written (a gateway’s points with a safe value: the broker or the Sparkplug primary host was away for their safe_after_s)"),
         'can_alert': _("CAN bus alert raised (a CAN bus’s alert rules: bus-off, error passive, a silent bus, a missing identifier, a signal’s value, the error frame rate)"),
         'can_alert_cleared': _("CAN bus alert over"),
+        'update_available': _("New ser2netweb release (found by the update check: Settings → Updates; once per release)"),
+        'update_installed': _("ser2netweb updated (the first start of a newer version on this node)"),
+        'update_failed': _("Update failed (an update this node installed itself did not work)"),
       } %}
       {% set event_hints = {
         'client_connected': _("sends the client’s IP address"),
@@ -594,6 +597,72 @@
     </div>
   </form>
   {% endwith %}
+</section>
+
+<section class="panel panel-narrow" id="updates">
+  <div class="panel-head"><h2>{{ _("Updates") }}</h2></div>
+  {{ feedback('updates') }}
+  {% set u = updates %}
+  <p class="muted mb-sm">{{ _("ser2netweb looks for a new release once a day and shows it here and, to admins, on the dashboard, with how to update this installation; nothing is downloaded or installed. Each check asks the sources below in turn; GitHub sees this server’s address and that a ser2netweb asks, nothing else (docs/PRIVACY.md). Off: nothing is checked and nothing is sent.") }}</p>
+  {% set kinds = {'patch': _("a patch release"), 'minor': _("a minor release"), 'major': _("a major release")} %}
+  {% set kind = kinds[u.latest.kind] if u.latest.kind in kinds else '' %}
+  <p id="update-status">
+  {%- if u.state == 'off' -%}{{ _("Checks are off.") }}
+  {%- elif u.state == 'pending' -%}{{ _("Not checked yet.") }}
+  {%- elif u.state == 'current' -%}{{ _("This node runs %(current)s, the latest release (checked %(checked)s).", current=u.current, checked=u.checked) }}
+  {%- elif u.state == 'available' -%}<strong>{{ _("ser2netweb %(version)s is available", version=u.version) }}</strong>{% if kind %} ({{ kind }}){% endif %}; {{ _("this node runs %(current)s (checked %(checked)s).", current=u.current, checked=u.checked) }}
+  {%- elif u.state == 'unverified' -%}<strong>{{ _("ser2netweb %(version)s is available", version=u.version) }}</strong>{% if kind %} ({{ kind }}){% endif %}, {{ _("but it could not be verified completely (checked %(checked)s).", checked=u.checked) }}
+  {%- elif u.state == 'rejected' -%}{{ _("ser2netweb %(version)s was found, but its files don’t match the release’s checksums: it is not offered (checked %(checked)s).", version=u.version, checked=u.checked) }}
+  {%- else -%}{{ _("No update source answered the last check (%(checked)s).", checked=u.checked) }}{%- endif -%}
+  {% if u.next %} {{ _("Next check: %(when)s.", when=u.next) }}{% endif %}</p>
+  {% if u.state in ['available', 'unverified', 'rejected'] %}
+  {% set words = {'ok': _("matches"), 'failed': _("differs"), 'other': _("names another workflow"), 'missing': _("missing"), 'listed': _("listed, not read"), 'unknown': _("could not be asked"), 'match': _("the same"), 'mismatch': _("different"), 'unreachable': _("could not be reached"), 'skipped': _("not compared"), 'unreadable': _("could not be read")} %}
+  <ul class="muted">
+    {% if u.verification.sums %}<li>{{ _("SHA256SUMS: %(result)s", result=words.get(u.verification.sums, u.verification.sums)) }}</li>{% endif %}
+    {% if u.verification.attestation %}<li>{{ _("GitHub’s attestation: %(result)s", result=words.get(u.verification.attestation, u.verification.attestation)) }}</li>{% endif %}
+    {% if u.verification.github %}<li>{{ _("Compared with GitHub’s release: %(result)s", result=words.get(u.verification.github, u.verification.github)) }}</li>{% endif %}
+  </ul>
+  {% endif %}
+  {% for problem in u.problems %}<div class="banner warn">{{ problem }}</div>{% endfor %}
+  {% if u.sources %}
+  <p class="muted">{{ _("Sources:") }} {% for x in u.sources %}<span class="mono">{{ x.kind }}{% if x.where %} {{ x.where }}{% endif %}</span> {% if x.state == 'answered' %}{{ _("answered") }}{% elif x.state == 'not-yet' %}{{ _("not available yet") }}{% else %}{{ _("failed: %(error)s", error=x.error or '?') }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  {% endif %}
+  <p>{{ _("This installation: %(kind)s.", kind=u.how.label) }} {{ u.how.steps|join(" ") }}</p>
+  {% for command in u.how.commands %}<div class="snippet-row mb-sm"><code class="mono token-box" id="updates-cmd-{{ loop.index }}">{{ command }}</code><button type="button" class="btn sm" data-copy aria-describedby="updates-cmd-{{ loop.index }}">{{ _("Copy") }}</button></div>{% endfor %}
+  {% if u.state != 'off' %}
+  <form method="post" action="{{ base }}/settings/updates/check" class="inline mt-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <button class="btn" type="submit">{{ _("Check now") }}</button>
+  </form>
+  {% endif %}
+  {% set uf = submitted.updates or u.form %}
+  <form method="post" action="{{ base }}/settings/updates" class="authform mt-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label>{{ _("Mode") }}
+      <select name="updates_mode">
+        <option value="off" {% if uf.mode == 'off' %}selected{% endif %}>{{ _("Off: don’t check") }}</option>
+        <option value="notify" {% if uf.mode == 'notify' %}selected{% endif %}>{{ _("Notify: check, show the new release and send its notification") }}</option>
+        {% if uf.mode == 'download' %}<option value="download" selected>{{ _("Download (works as Notify in this version)") }}</option>{% endif %}
+        {% if uf.mode == 'auto' %}<option value="auto" selected>{{ _("Automatic (works as Notify in this version)") }}</option>{% endif %}
+      </select></label>
+    <label>{{ _("Sources, one per line, asked in this order") }} <span class="muted">({{ _('<span class="mono">github</span>; <span class="mono">folder</span> and a path, such as a network share that <span class="mono">ser2netweb --make-update-mirror</span> fills; <span class="mono">url</span> and an address of a web server with the same files; <span class="mono">peer</span> and a cluster node') }})</span>
+      <textarea name="updates_sources" rows="3" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="github">{{ uf.sources }}</textarea></label>
+    <label class="chk"><input type="checkbox" name="updates_require_github_match" {% if uf.require_github_match %}checked{% endif %}> {{ _("Compare a folder’s or web server’s files with GitHub’s release (when GitHub can be reached; untick it for a network without internet access: nothing is then sent to GitHub)") }}</label>
+    <label>{{ _("Check every (hours)") }} <input type="number" name="updates_check_every_h" min="1" max="168" value="{{ uf.check_every_h }}"></label>
+    <fieldset>
+      <legend>{{ _("Maintenance window") }} <span class="muted">({{ _("for automatic installs, which come in a later version") }})</span></legend>
+      {% set day_names = {'mon': _("Mon"), 'tue': _("Tue"), 'wed': _("Wed"), 'thu': _("Thu"), 'fri': _("Fri"), 'sat': _("Sat"), 'sun': _("Sun")} %}
+      <div>{% for d in weekdays %}<label class="chk"><input type="checkbox" name="updates_day_{{ d }}" {% if d in uf.days %}checked{% endif %}> {{ day_names[d] }}</label> {% endfor %}</div>
+      <div class="grid2">
+        <label>{{ _("Starts at (the server’s time)") }} <input type="text" name="updates_start" value="{{ uf.start }}" placeholder="02:00" inputmode="numeric"></label>
+        <label>{{ _("Length (minutes)") }} <input type="number" name="updates_length_min" min="15" max="1440" value="{{ uf.length_min }}"></label>
+      </div>
+    </fieldset>
+    <div class="row-actions start">
+      <button class="btn primary" type="submit">{{ _("Save updates") }}</button>
+      <button class="btn" type="submit" name="then" value="check">{{ _("Save and check now") }}</button>
+    </div>
+  </form>
 </section>
 
 <section class="panel panel-narrow" id="tls">
