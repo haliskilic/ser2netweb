@@ -27,15 +27,19 @@ and SER2NETWEB_STANDALONE_NEXT_BIN, the same program built with a higher version
 `python tests/test_update_windows.py --build-next DIR`):
   * the exe run by hand replaces itself and keeps running, the next start is the new
     version with the same data;
-  * SER2NETWEB_SERVICE_TESTS=1, as Administrator: a service installed from the exe starts
-    the staged "next" exe as its installer and is updated by it; a "next" that does not
-    start, one that reports a problem, and one that reports nothing are rolled back, and
-    the old version runs again.
-Both run this lane's code inside the real exe through a module that
-SER2NETWEB_LIB_OVERRIDE puts first on its path (SHIM below): it calls the installer where
-ser2netweb's own update flow will, and makes the "next" version fail to start when told to.
-RESULT_BY says who writes the new version's result.json: "test" (this file, until the new
-version checks itself), or "app" (the new version: then this file writes none).
+  * SER2NETWEB_SERVICE_TESTS=1, as Administrator: a service installed from the exe is
+    updated through its REST API (POST /api/v1/updates/install with an admin token), from
+    a folder that holds the "next" release: ser2netweb stages it, keeps config.json in
+    backups/, hands it over and starts the staged exe as its installer; a "next" that does
+    not start, one whose check of itself finds a problem, and one that reports nothing are
+    rolled back, and the old version runs again; then the update that works.
+Both run test code inside the real exe through a module that SER2NETWEB_LIB_OVERRIDE puts
+first on its path (SHIM below): by hand it calls the installer (ser2netweb's flow hands the
+release over at a restart there); in the service it makes the "next" version fail to start,
+or its check of itself find a problem or write no result, when the test asks for that.
+RESULT_BY (SER2NETWEB_UPDATE_RESULT_BY) says who writes the new version's result.json:
+"app" (the default: its own check of itself, ser2netweb/updates/selfcheck.py) or "test"
+(this file; the new version then writes none).
 
 Run: python3 tests/test_update_windows.py
 """
@@ -51,6 +55,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 import uuid
 from types import SimpleNamespace
@@ -63,13 +68,14 @@ from ser2netweb.updates import install
 from ser2netweb.updates import manifest as manifests
 from ser2netweb.updates.install import windows
 from ser2netweb.updates.version import newer
-from ser2netweb.web.auth import hash_password
+from ser2netweb.web.auth import hash_password, hash_token
 
 WINDOWS = os.name == "nt"
 ASSET_NAME = "ser2netweb-windows-x64.exe"
 NEW, OLD, OLDER = b"MZ the new build " * 64, b"MZ the build that runs " * 64, b"MZ the one before"
-# who writes result.json in the tests with the real exe: "test" or "app" (see above)
-RESULT_BY = envvars.get("SER2NETWEB_UPDATE_RESULT_BY", "test")
+# who writes result.json in the tests with the real exe: "app" or "test" (see above)
+RESULT_BY = envvars.get("SER2NETWEB_UPDATE_RESULT_BY", "app")
+ADMIN_TOKEN = "s2n_admin_token_of_the_windows_update_test"
 
 
 def read(path, mode="rb"):
@@ -1163,10 +1169,27 @@ def _watch(version):
         time.sleep(0.3)
 
 
+def _steer_self_check(version):
+    """The new version's check of itself (ser2netweb/updates/selfcheck.py), as the test
+    asks: test-problem names this version: it finds a problem; test-no-result names it, or
+    test-result-by says "test" (the test writes result.json itself): it writes none."""
+    from ser2netweb.updates import selfcheck
+    if _read("test-problem") == version:
+        async def check(state, pending, **kw):
+            return ["mapping m1 does not run (the test says)"]
+        selfcheck.check = check
+    if _read("test-no-result") == version or _read("test-result-by") == "test":
+        def write_result(data_dir, pending, problems):
+            return {}
+        selfcheck.write_result = write_result
+
+
 if _DATA and os.path.isdir(_UPDATES):
     from ser2netweb import __version__ as _VERSION
     if _SERVICE and _read("test-fail-start") == _VERSION:
         raise SystemExit(3)             # this version does not start as a service
+    if _SERVICE:
+        _steer_self_check(_VERSION)
     try:
         _write("test-started.json", {"version": _VERSION, "pid": os.getpid(),
                                      "service": _SERVICE, "time": time.time()})
@@ -1278,13 +1301,63 @@ def served_version(port):
     return found.group(1) if status == 200 and found else None
 
 
-def write_config(data_dir, port):
+def write_config(data_dir, port, mirror=""):
+    """config.json of a test's data folder: the admin with PASSWORD; with `mirror`, updates
+    checked in that folder only (mode notify, nothing compared with GitHub's release) and an
+    admin API token (ADMIN_TOKEN); else updates off (the test hands the release over)."""
     os.makedirs(install.updates_dir(data_dir))
+    updates = {"mode": "off"}
+    tokens = []
+    if mirror:
+        updates = {"mode": "notify", "sources": [{"kind": "folder", "path": mirror}],
+                   "require_github_match": False}
+        tokens = [{"id": "00000000000000a1", "name": "update-test", "role": "admin",
+                   "sha256": hash_token(ADMIN_TOKEN), "created": 1700000000, "expires": 0}]
     with open(os.path.join(data_dir, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump({"admin_ui": {"bind_ip": "127.0.0.1", "port": port},
-                   "updates": {"mode": "off"},      # (the test hands the release over itself)
+        json.dump({"admin_ui": {"bind_ip": "127.0.0.1", "port": port}, "updates": updates,
+                   "api_tokens": tokens,
                    "users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
                               "role": "admin", "pwd_version": 1}]}, fh)
+
+
+def release_folder(folder, version, exe):
+    """A folder that holds a release, as --make-update-mirror leaves one (this platform's
+    file only): the exe, update-manifest.json and SHA256SUMS."""
+    data = read(exe)
+    sha = hashlib.sha256(data).hexdigest()
+    write(os.path.join(folder, ASSET_NAME), data)
+    raw = manifests.dumps({
+        "format": 1, "version": version, "tag": f"v{version}", "date": "2026-12-04",
+        "notes_url": f"https://github.com/haliskilic/ser2netweb/releases/tag/v{version}",
+        "min_from": "3.0.0",
+        "assets": {"windows-x64": {"name": ASSET_NAME, "sha256": sha, "size": len(data)}}})
+    write(os.path.join(folder, "update-manifest.json"), raw)
+    write(os.path.join(folder, "SHA256SUMS"),
+          (f"{sha}  {ASSET_NAME}\n{hashlib.sha256(raw).hexdigest()}  update-manifest.json\n")
+          .encode())
+
+
+def api(port, method, path, body=None):
+    """A REST API call with the admin token: (HTTP status, the JSON answer); (None, {})
+    while nothing answers."""
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Authorization": f"Bearer {ADMIN_TOKEN}"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=data, method=method,
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except OSError:
+        return None, {}
+    try:
+        answer = json.loads(raw or b"{}")
+    except ValueError:
+        answer = {"raw": raw[:300].decode("utf-8", "replace")}
+    return status, answer if isinstance(answer, dict) else {"answer": answer}
 
 
 def write_shim(folder):
@@ -1418,12 +1491,15 @@ def icacls(*args):
 
 def test_real_service():
     """Windows, as Administrator, the built exe and its "next" build: a service installed
-    from the exe starts the staged exe as its installer (through the shim: where
-    ser2netweb's update flow will call begin()), which outlives the service's stop,
+    from the exe is updated through its REST API (POST /api/v1/updates/install), as an admin
+    does it: ser2netweb checks a folder that holds the "next" release, stages it, hands it
+    over and starts the staged exe as its installer, which outlives the service's stop,
     replaces the exe and starts the service again. A "next" that does not start, one whose
-    result says it does not run as before, and one that reports nothing are rolled back and
-    the old version runs again; a second installer started meanwhile does nothing; then the
-    update that goes well: the new version runs with the same data, the old exe is kept."""
+    check of itself finds a problem, and one that reports nothing are rolled back, and the
+    old version runs again; a second installer started meanwhile does nothing; then the
+    update that goes well: the new version runs with the same data, the old exe is kept.
+    RESULT_BY: whether the new version's own check (ser2netweb/updates/selfcheck.py) writes
+    result.json ("app") or this test does ("test")."""
     if not (WINDOWS and BIN and NEXT_BIN and envvars.get("SER2NETWEB_SERVICE_TESTS") == "1"):
         print("SKIP a real service updating itself (Windows + Administrator + "
               "SER2NETWEB_SERVICE_TESTS=1, SER2NETWEB_STANDALONE_BIN and "
@@ -1434,95 +1510,124 @@ def test_real_service():
     w = winservice
     this, coming = exe_version(BIN), exe_version(NEXT_BIN)
     assert this == __version__ and newer(coming, this), (this, coming)
+    assert RESULT_BY in ("app", "test"), RESULT_BY
     name = "s2n-upd-" + uuid.uuid4().hex[:6]
     # in %ProgramData%, where a service's data is: no account but SYSTEM and Administrators
     # can rename a folder above it (the installer refuses a data folder where one can)
     base = os.path.join(w.program_data(), "s2n update test " + uuid.uuid4().hex[:6])
     data, shim = os.path.join(base, "data dir"), os.path.join(base, "shim")
+    mirror = os.path.join(base, "mirror")
     updates = install.updates_dir(data)
+    log_path = os.path.join(updates, windows.LOG_NAME)
     exe = w.installed_exe_path(name)
     port = free_port()
-    write_config(data, port)
+    write_config(data, port, mirror=mirror)
     write_shim(shim)
+    release_folder(mirror, coming, NEXT_BIN)
+    write(os.path.join(updates, "test-result-by"), RESULT_BY.encode())
     w._harden(base, users_read=True)     # (also: Administrators own what the test made)
 
     def as_admins():
         # what this (elevated) account writes there belongs to Administrators, as what the
-        # service itself stages belongs to SYSTEM: an account's own file is one its
-        # unelevated programs could change
+        # service writes belongs to SYSTEM: an account's own file is one its unelevated
+        # programs could change
         icacls(updates, "/setowner", f"*{w.ADMINS_SID}", "/T", "/C", "/Q")
 
     def running():
         return "RUNNING" in sc("query", name).stdout
 
-    def outcome_of(request):
-        found = install.read_json(install.file_path(data, install.OUTCOME_FILE))
-        return found if found and found.get("id") == request["id"] else None
-
     def log_text():
         try:
-            return read(os.path.join(updates, windows.LOG_NAME)).decode("utf-8", "replace")
+            return read(log_path).decode("utf-8", "replace")
         except OSError:
             return ""
 
-    def update(label, fail_start=False, result=None, second=False):
-        """One update to the "next" build through the service. `fail_start`: that build
-        does not start as a service; `result`: what its result.json says (True ok, a list
-        of problems, None: nothing is written) when RESULT_BY is "test". Returns the
-        outcome."""
-        mark = time.time()
-        fail = os.path.join(updates, "test-fail-start")
-        if fail_start:
-            write(fail, coming.encode())
+    def status():
+        st, out = api(port, "GET", "/api/v1/updates")
+        return out if st == 200 else {}
+
+    def flag(file, on):
+        path = os.path.join(updates, file)
+        if on:
+            write(path, coming.encode())
         else:
-            install.remove(fail)
-        request = ask(data, asset, version=coming, running=this, service=name)
+            install.remove(path)
+
+    def update(label, fail_start=False, problem=False, nothing=False, second=False):
+        """One update to the "next" build, asked for through the REST API. Returns how
+        the installer says it ended: (state, detail, request id)."""
+        flag("test-fail-start", fail_start)
+        flag("test-problem", problem)
+        flag("test-no-result", nothing)
         as_admins()
-        out = begin_inside(data)
-        assert out.get("began") and out["kind"] == "windows-service" and \
-            out["available"] == [True, ""] and out["version"] == this, out
+        if (status().get("latest") or {}).get("version") != coming:
+            st, out = api(port, "POST", "/api/v1/updates")    # Check now
+            assert st == 200 and (out.get("latest") or {}).get("version") == coming, (st, out)
+        before = len(log_text())
+        mark = time.time()
+        # (refused while the update before is still being followed: 409 busy)
+        answer = []
+
+        def asked():
+            st, out = api(port, "POST", "/api/v1/updates/install", {"version": coming})
+            answer[:] = [st, out]
+            return st == 202
+        assert wait_for(asked, 120), (label, answer)
+        # the request's id, as the installer logs it when it starts
+        found = wait_for(lambda: re.search(r"\[([0-9a-f]{16})\] update to ser2netweb "
+                                           + re.escape(coming), log_text()[before:]), 300)
+        assert found, (label, "the installer did not start", status().get("install"))
+        rid = found.group(1)
         if not fail_start:
             assert wait_for(lambda: started(data, coming, mark), 240), \
                 f"{label}: ser2netweb {coming} did not start as the service"
             if second:   # a second installer, while the first waits for the result
+                staged = os.path.join(install.staged_dir(data, coming), ASSET_NAME)
                 p = subprocess.run([staged, "--apply-update", "--data-dir", data,
                                     "--service-name", name], capture_output=True, text=True,
-                                   timeout=300, stdin=subprocess.DEVNULL,
-                                   env=windows.clean_environment())
+                                   encoding="utf-8", errors="replace", timeout=300,
+                                   stdin=subprocess.DEVNULL, env=windows.clean_environment())
                 assert p.returncode == 1, p.stdout + p.stderr
                 assert "another update is being installed here" in log_text(), log_text()
-                assert outcome_of(request) is None, "the second installer answered"
-            if RESULT_BY == "test" and result is not None:
+            if RESULT_BY == "test" and not nothing:
                 install.write_json(install.file_path(data, install.RESULT_FILE),
-                                   install.new_result(request["id"], coming,
-                                                      [] if result is True else result))
-        outcome = wait_for(lambda: outcome_of(request), install.HEALTH_TIMEOUT_S + 300)
-        assert outcome is not None, f"{label}: the installer wrote no outcome"
-        assert (outcome["from"], outcome["to"]) == (this, coming), outcome
+                                   install.new_result(rid, coming, [
+                                       "mapping m1 does not run (the test says)"]
+                                       if problem else []))
+        ended = wait_for(lambda: re.search(
+            rf"\[{rid}\] (installed|rolled-back|failed): (.*)", log_text()[before:]),
+            install.HEALTH_TIMEOUT_S + 300)
+        assert ended, (label, "the installer did not end", log_text()[before:][-3000:])
+        state, detail = ended.group(1), ended.group(2)
         assert wait_for(lambda: lock_is_free(data), 60), "the installer still holds the lock"
         assert not os.path.exists(exe + ".old") and not os.path.exists(exe + ".new")
-        assert not os.path.exists(install.file_path(data, install.REQUEST_FILE))
-        assert f"[{request['id']}]" in log_text()
-        return outcome, mark
+        # what the running ser2netweb makes of it (GET /api/v1/updates)
+        def told():
+            last = (status().get("install") or {}).get("last") or {}
+            return last if last.get("state") == state and (last.get("at") or 0) >= mark \
+                else None
+        seen = wait_for(told, 180)
+        assert seen and seen["version"] == coming, (label, state, status())
+        return state, detail, mark
 
-    def old_version_again(label, outcome, mark, *words):
-        assert outcome["state"] == install.ROLLED_BACK, (label, outcome)
+    def old_version_again(label, state, detail, mark, *words):
+        assert state == install.ROLLED_BACK, (label, state, detail)
         for word in words:
-            assert word in outcome["detail"], (label, word, outcome["detail"])
-        assert "the previous version is running again" in outcome["detail"], outcome
+            assert word in detail, (label, word, detail)
+        assert "the previous version is running again" in detail, detail
         assert wait_for(lambda: started(data, this, mark), 120), \
             f"{label}: ser2netweb {this} did not start again"
         assert wait_for(running, 60) and wait_for(lambda: served_version(port) == this, 60), \
             (label, sc("query", name).stdout, served_version(port))
         assert sha256(exe) == sha256(BIN), f"{label}: the previous exe is not back"
         assert not os.path.exists(exe + ".previous"), "no update has succeeded yet"
-        print(f"{label}: rolled back ({outcome['detail']}); ser2netweb {this} runs again, "
-              "with its accounts  OK")
+        print(f"{label}: rolled back ({detail}); ser2netweb {this} runs again, with its "
+              "accounts  OK")
 
     try:
         p = subprocess.run([BIN, "--install-service", "--service-name", name, "--data-dir",
-                            data], capture_output=True, text=True, timeout=300,
-                           stdin=subprocess.DEVNULL)
+                            data], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=300, stdin=subprocess.DEVNULL)
         assert p.returncode == 0 and "is running" in p.stdout, p.stdout + p.stderr
         # the shim, in the service's own environment (the SCM reads it at each start)
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
@@ -1537,48 +1642,47 @@ def test_real_service():
         assert sc("start", name).returncode == 0
         assert wait_for(lambda: started(data, this, since), 120), "the shim is not loaded"
         assert wait_for(lambda: served_version(port) == this, 120), served_version(port)
-        print(f"service '{name}' installed from the exe ({this}), data in {data}  OK")
+        inst = wait_for(lambda: status().get("install"), 60)
+        assert inst and inst["kind"] == "windows-service" and inst["available"] is True, inst
+        print(f"service '{name}' installed from the exe ({this}), data in {data}; it installs "
+              f"updates by itself ({inst['kind']}); the result is written by {RESULT_BY}  OK")
 
-        staged, asset = stage(data, version=coming, content=read(NEXT_BIN))
-        outcome, mark = update("a new version that does not start", fail_start=True)
-        old_version_again("a new version that does not start", outcome, mark,
+        state, detail, mark = update("a new version that does not start", fail_start=True)
+        old_version_again("a new version that does not start", state, detail, mark,
                           f"ser2netweb {coming} was not installed", "did not reach RUNNING")
-        if RESULT_BY == "test":
-            outcome, mark = update("a new version that reports a problem",
-                                   result=["mapping m1 does not run (the test says)"])
-            old_version_again("a new version that reports a problem", outcome, mark,
-                              "reports that it does not run as before",
-                              "mapping m1 does not run (the test says)")
-            began = time.time()
-            outcome, mark = update("a new version that reports nothing", second=True)
-            old_version_again("a new version that reports nothing", outcome, mark,
-                              f"did not report within {install.HEALTH_TIMEOUT_S:g} s")
-            assert time.time() - began >= install.HEALTH_TIMEOUT_S
-            print("a second installer started meanwhile did nothing (the lock)  OK")
-        else:
-            print("SKIP a new version that reports a problem / nothing: with RESULT_BY=app "
-                  "the new version writes its own result")
+        state, detail, mark = update("a new version that finds a problem", problem=True)
+        old_version_again("a new version that finds a problem", state, detail, mark,
+                          "reports that it does not run as before",
+                          "mapping m1 does not run (the test says)")
+        began = time.time()
+        state, detail, mark = update("a new version that reports nothing", nothing=True,
+                                     second=True)
+        old_version_again("a new version that reports nothing", state, detail, mark,
+                          f"did not report within {install.HEALTH_TIMEOUT_S:g} s")
+        assert time.time() - began >= install.HEALTH_TIMEOUT_S
+        print("a second installer started meanwhile did nothing (the lock)  OK")
 
-        outcome, mark = update("the update", result=True)
-        assert outcome["state"] == install.INSTALLED, outcome
+        state, detail, mark = update("the update")
+        assert state == install.INSTALLED, (state, detail)
         assert wait_for(running, 60) and wait_for(lambda: served_version(port) == coming, 60), \
             (sc("query", name).stdout, served_version(port))
         assert started(data, coming, mark)
         assert sha256(exe) == sha256(NEXT_BIN) and sha256(exe + ".previous") == sha256(BIN)
-        assert exe + ".previous" in outcome["detail"], outcome
+        assert exe + ".previous" in detail, detail
         q = sc("qc", name).stdout
         assert exe in q and data in q and "AUTO_START" in q, q
         with open(os.path.join(data, "config.json"), encoding="utf-8") as fh:
             assert [u["username"] for u in json.load(fh)["users"]] == ["admin"], "config lost"
+        with open(os.path.join(data, "all.log"), encoding="utf-8", errors="replace") as fh:
+            assert "config.json is kept as backups/" in fh.read(), "no backup before the update"
         print(f"the update: ser2netweb {coming} runs as the service with the same data "
-              f"({outcome['detail']})  OK")
+              f"({detail}); ser2netweb says so too: {status()['install']['last']}  OK")
         jobs = sorted(set(re.findall(r"in a job object: [a-z ]+", log_text())))
-        print(f"the installer outlived the service's stop each time ({'; '.join(jobs)}; the "
-              f"service itself: {out_of_job(data)})  OK")
-        show("the installer's log", os.path.join(updates, windows.LOG_NAME), tail=20000)
+        print(f"the installer outlived the service's stop each time ({'; '.join(jobs)})  OK")
+        show("the installer's log", log_path, tail=20000)
     except BaseException:
-        show("update.log", os.path.join(updates, windows.LOG_NAME), tail=12000)
-        for file in ("test-begin.out", "test-started.json", install.OUTCOME_FILE):
+        show("update.log", log_path, tail=12000)
+        for file in ("test-started.json", install.PENDING_FILE, install.OUTCOME_FILE):
             show(file, os.path.join(updates, file))
         show("all.log", os.path.join(data, "all.log"))
         show("service.log", os.path.join(data, w.SERVICE_LOG))
@@ -1588,7 +1692,8 @@ def test_real_service():
         raise
     finally:
         p = subprocess.run([BIN, "--uninstall-service", "--service-name", name],
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=300)
         print((p.stdout.strip() or p.stderr.strip()).splitlines()[-1:])
         gone = not os.path.exists(exe) and not os.path.exists(exe + ".previous")
         icacls(base, "/reset", "/T", "/C", "/Q")
@@ -1598,12 +1703,12 @@ def test_real_service():
     print("uninstalled: the exe and the kept previous exe are gone  OK")
 
 
-def out_of_job(data_dir):
-    said = read_json(os.path.join(install.updates_dir(data_dir), "test-begin.out")) or {}
-    return {True: "in a job object", False: "in no job object"}.get(said.get("in_job"), "?")
-
-
 def main():
+    # what the logs it shows hold ("3.2.0 → 3.2.1") must not stop it on a console of a
+    # legacy code page (Windows: cp1252): such a character is written escaped
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, ValueError):
+            stream.reconfigure(errors="backslashreplace")
     if sys.argv[1:2] == ["--build-next"]:   # the CI job's step before the tests with the exe
         version = sys.argv[sys.argv.index("--build-version") + 1] \
             if "--build-version" in sys.argv[:-1] else next_version()
