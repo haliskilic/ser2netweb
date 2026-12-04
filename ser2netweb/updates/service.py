@@ -575,7 +575,7 @@ class UpdateChecker:
         if not force and self._installer is not None and now - self._asked_at < ASK_AGAIN_S:
             return
 
-        def ask() -> tuple[_install.Installer, bool, str, Any, Any]:
+        def ask() -> tuple[_install.Installer, bool, str, Any, Any, Any]:
             trusted = None
             try:
                 inst = _install.installer_for(self.state)
@@ -587,11 +587,28 @@ class UpdateChecker:
                     trusted = [dict(s) for s in listed()] if listed is not None else None
             except Exception as e:  # (an installer's bug stops no page)
                 inst, ok, why = _install.Unavailable(), False, f"{type(e).__name__}: {e}"
-            return inst, bool(ok), str(why or ""), trusted, _stage.read_staged(
-                self.state.data_dir)
-        self._installer, ok, why, self._trusted, self._staged = await asyncio.to_thread(ask)
+            data_dir = self.state.data_dir
+            return (inst, bool(ok), str(why or ""), trusted, _stage.read_staged(data_dir),
+                    _install.read_pending(data_dir))
+        self._installer, ok, why, self._trusted, self._staged, pending = \
+            await asyncio.to_thread(ask)
         self._available = (ok, why)
         self._asked_at = time.monotonic()
+        self._adopt(pending)
+
+    def _adopt(self, pending: Optional[dict[str, Any]]) -> None:
+        """An update that another process handed over while this one runs
+        (`ser2netweb --update`) is followed like one of its own: its outcome is waited
+        for, or it waits for the restart."""
+        if pending is None or pending["from"] != __version__ or self._working() \
+                or self._after or self._install["state"] in (
+                    "downloading", "installing", "waiting-restart"):
+            return
+        if pending["installer"] in _install.RESTARTING:
+            self._set("installing", pending["to"])
+            self._later(self._watch(pending), "update-outcome")
+        else:
+            self._set("waiting-restart", pending["to"])
 
     async def install(self, version: str, *, by: str, force: bool = False,
                       approve_unverified: bool = False, ip: str = "local") -> dict[str, Any]:

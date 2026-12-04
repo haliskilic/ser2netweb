@@ -536,8 +536,9 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
             code = int(root_install(data_dir, new, stage.staged_file(stage_dir, staged),
                                     request_id=request["id"], say=say))
             outcome = install.read_outcome(data_dir, request["id"])
-            if code != 0 and (outcome is None or outcome["state"] == install.FAILED):
-                # nothing was changed and nothing restarted: no instance deals with these
+            if code != 0 and (outcome is None or outcome["state"] == install.FAILED) \
+                    and datalock.holder(data_dir) is None:
+                # nothing was changed, and no ser2netweb runs that would deal with these
                 with _as_owner_of(data_dir):
                     install.clean_up(data_dir)
             say(f"ser2netweb {new} is installed and runs" if code == 0 else
@@ -556,9 +557,13 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         try:
             installer.begin(data_dir, request)
         except install.InstallError as e:
-            install.clean_up(data_dir)
-            audit("update_failed", f"{__version__} → {new}: failed: {e} (request "
-                  f"{request['id']})")
+            if datalock.holder(data_dir) is None:
+                install.clean_up(data_dir)
+                audit("update_failed", f"{__version__} → {new}: failed: {e} (request "
+                      f"{request['id']})")
+            else:   # the ser2netweb that runs reports it, and removes the files
+                install.write_json(install.file_path(data_dir, install.OUTCOME_FILE),
+                                   install.new_outcome(request, install.FAILED, str(e)))
             return fail(f"ser2netweb {new} was not installed: {e}")
         if not installer.restarts:
             running = datalock.holder(data_dir)

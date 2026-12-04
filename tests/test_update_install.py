@@ -698,12 +698,13 @@ def test_install_refusals():
                 assert e.busy == ["A mappings import was uploaded and waits to be confirmed "
                                   "(op)."], e.busy
                 assert not fake.calls
-                # an update that is under way (another process's): not a second one
+                # an update that is under way (another process's): not a second one (one
+                # from this version is followed as its own: test_after_a_restart)
                 st.pending_imports = {}
                 os.makedirs(install.updates_dir(data_dir), exist_ok=True)
                 other = install.new_request(MINOR, {"key": "wheel", "name": wheel(MINOR),
                                                     "sha256": "a" * 64, "size": 1}, "cli",
-                                            running=__version__)
+                                            running=OLDER)
                 install.write_json(install.file_path(data_dir, install.PENDING_FILE),
                                    install.new_pending(other, install.PIP, {}))
                 await refused("busy", c.install(MINOR, by="admin"), "under way")
@@ -1066,6 +1067,35 @@ def test_after_a_restart():
                 assert c.install_status()["state"] == "idle" and st.notifier.sent == []
                 assert any("its files are removed" in x for x in st.lines)
                 await c.stop()
+
+                # ---- an update another process handed over while this one runs
+                # (ser2netweb --update): followed as one of its own
+                st = make_state(tmp)
+                c = checker(st, gh)
+                await c.start()
+                _pending(tmp, frm=__version__, to=MINOR, kind=install.PIP)
+                await c.refresh(force=True)
+                assert c.install_status()["state"] == "waiting-restart"
+                install.clean_up(tmp)
+                await c.stop()
+                st = make_state(tmp)
+                c = checker(st, gh)
+                await c.start()
+                pending = _pending(tmp, frm=__version__, to=MINOR, kind=install.LINUX_SYSTEMD)
+                await c.refresh(force=True)
+                assert c.install_status()["state"] == "installing"
+                install.write_json(install.file_path(tmp, install.OUTCOME_FILE),
+                                   install.new_outcome({"id": pending["id"], "from": __version__,
+                                                        "version": MINOR}, install.FAILED,
+                                                       "the release is not newer"))
+                await until(lambda: c.install_status()["state"] == "failed")
+                assert c.install_status()["detail"] == "the release is not newer"
+                assert len(st.notifier.of("update_failed")) == 1 and files_of(tmp) == []
+                await c.stop()
+                data = service.load_state(os.path.join(tmp, service.STATE_FILE))
+                data.pop("failed", None)
+                data.pop("last", None)
+                service.save_state(os.path.join(tmp, service.STATE_FILE), data)
 
                 # ---- a start without an update under way: what the update before left
                 # goes (the staged file its installer still ran from); a release that
