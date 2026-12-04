@@ -374,7 +374,7 @@ def _settings_dict(s: Optional[BusSettings]) -> Optional[dict[str, Any]]:
 
 
 _COMPARED = ("bitrate", "fd", "listen_only", "one_shot", "restart_ms", "berr_reporting",
-             "cc_len8_dlc", "loopback", "presume_ack", "triple_sampling")
+             "cc_len8_dlc", "loopback", "presume_ack")
 
 
 def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
@@ -383,6 +383,10 @@ def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
     if actual is None:
         return False
     if any(getattr(wanted, k) != getattr(actual, k) for k in _COMPARED):
+        return True
+    # triple sampling not asked for is the adapter's choice, like a sample point left 0
+    # (CANlib's preset bit rates sample three times on a Kvaser Leaf v3)
+    if wanted.triple_sampling and not actual.triple_sampling:
         return True
     if wanted.fd and (wanted.fd_non_iso != actual.fd_non_iso or _tdc_differs(wanted, actual)):
         return True

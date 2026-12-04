@@ -741,6 +741,27 @@ def test_kvaser_bus_off_held():
     print("Kvaser bus-off with restart_ms 0: kept off the bus until restarted by hand  OK")
 
 
+def test_kvaser_write_handle_receive_flags():
+    """Status read through python-can's write handle: its receive flags are of its own
+    queue, which nothing reads (on a Leaf it overruns within minutes while the reading
+    handle loses nothing), so they are not shown; the others are."""
+    with kvaser_fake() as (fake, kvmod):
+        fake.add_leaf()
+        fake.handle_level_status = True        # (a status handle off the bus says bus-off)
+        b = kvaser_backend()
+        b.open()
+        try:
+            fake.set_state(0, status=kv.canSTAT_ERROR_ACTIVE | kv.canSTAT_RX_PENDING
+                           | kv.canSTAT_SW_OVERRUN | kv.canSTAT_TX_PENDING)
+            info = b.link_info()
+            assert info.detail["status_from"] == "write-handle", info.detail
+            assert info.detail["status_flags"] == ["tx-pending"], info.detail
+            assert info.state == "error-active", info
+        finally:
+            b.close()
+    print("Kvaser status through the write handle: its unread queue's flags are not shown  OK")
+
+
 def test_kvaser_bus_off_held_shared():
     """restart_ms 0 while another program keeps the channel on bus: the Leaf leaves bus-off
     and the channel's status says error active again, but python-can's handles are off the
@@ -1895,6 +1916,7 @@ def main():
         test_kvaser_frames()
         test_kvaser_status()
         test_kvaser_bus_off_held()
+        test_kvaser_write_handle_receive_flags()
         test_kvaser_bus_off_held_shared()
         test_kvaser_failed_open_closes_handles()
         test_kvaser_status_handle_after_close()

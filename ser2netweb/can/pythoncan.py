@@ -1145,10 +1145,16 @@ class KvaserLink:
             link.bus_errors = int(stats.err_frame)
         if status is not None:
             state = kv.state_of(status)
+            # (read through python-can's write handle, the receive flags are of that
+            # handle's own queue, which nothing reads: it fills and overruns while the
+            # reading handle loses nothing, so they are left out)
+            receive = ((kv.canSTAT_RX_PENDING, "rx-pending"),
+                       (kv.canSTAT_SW_OVERRUN, "sw-overrun"))
             detail["status_flags"] = [name for bit, name in (
-                (kv.canSTAT_TX_PENDING, "tx-pending"), (kv.canSTAT_RX_PENDING, "rx-pending"),
+                (kv.canSTAT_TX_PENDING, "tx-pending"), *(
+                    () if self.status_target == "write-handle" else receive),
                 (kv.canSTAT_TXERR, "tx-error"), (kv.canSTAT_RXERR, "rx-error"),
-                (kv.canSTAT_HW_OVERRUN, "hw-overrun"), (kv.canSTAT_SW_OVERRUN, "sw-overrun"))
+                (kv.canSTAT_HW_OVERRUN, "hw-overrun"))
                 if status & bit]
             if self.held:
                 # python-can's handles are off the bus since the bus-off (restart_ms 0): the

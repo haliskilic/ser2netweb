@@ -481,6 +481,7 @@ def test_test_modes_and_tdc():
             (BusSettings(), BusSettings(presume_ack=True), True),
             (BusSettings(cc_len8_dlc=True), BusSettings(cc_len8_dlc=True), False),
             (BusSettings(triple_sampling=True), BusSettings(), True),
+            (BusSettings(), BusSettings(triple_sampling=True), False),   # (adapter's choice)
             (BusSettings(**fd, fd_non_iso=True), BusSettings(**fd), True),
             (BusSettings(fd_non_iso=True), BusSettings(), False),   # (classic: not compared)
             (BusSettings(**fd), BusSettings(**fd, tdc_mode="auto", tdco=30), False),
