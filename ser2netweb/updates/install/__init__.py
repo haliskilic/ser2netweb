@@ -262,33 +262,41 @@ def installer_for(state: Any, *, kind: Optional[str] = None,
     k = howto.install_kind() if kind is None else kind
     system = sys.platform if platform is None else platform
     made: Any = None
-    if k == layout.STANDALONE and system == "win32":
-        from . import windows
+    try:
+        if k == layout.STANDALONE and system == "win32":
+            from . import windows
 
-        make = getattr(windows, "installer", None)
-        made = make(str(getattr(state, "service_name", "") or "")) if make else Unavailable()
-    elif k == layout.STANDALONE and system.startswith("linux"):
-        from . import linux
+            make = getattr(windows, "installer", None)
+            made = make(str(getattr(state, "service_name", "") or "")) if make else None
+        elif k == layout.STANDALONE and system.startswith("linux"):
+            from . import linux
 
-        make = getattr(linux, "installer", None)
-        made = make() if make else Unavailable()
-    elif k == layout.PIP:
-        from .pip import PipInstaller
+            make = getattr(linux, "installer", None)
+            made = make() if make else None
+        elif k == layout.PIP:
+            from .pip import PipInstaller
 
-        made = PipInstaller()
-    else:
-        made = Installer()
+            made = PipInstaller()
+        else:
+            made = Installer()
+    except ImportError:   # (a platform's installer imported on another platform)
+        made = None
     return made if isinstance(made, Installer) else Unavailable()
 
 
 # ---- one update at a time ----
+# A Windows byte-range lock also keeps other processes from reading that range: the byte
+# locked is far past anything written to the file (as ser2netweb/datalock.py's).
+_LOCK_OFFSET = 1 << 30
+
+
 def _os_lock(fd: int) -> bool:
     """Lock `fd` without waiting: False when another process (or another file object of
     this one) holds it. Any other OSError: this file system can't lock."""
     if sys.platform == "win32":
         import msvcrt
 
-        os.lseek(fd, 0, os.SEEK_SET)
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
         except OSError as e:
@@ -305,52 +313,33 @@ def _os_lock(fd: int) -> bool:
     return True
 
 
-def _take_lock(path: str) -> int:
-    """The descriptor that holds the lock on `path`. InstallError: it is held already;
-    OSError: it can't be locked here."""
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    for _ in range(20):
-        fd = os.open(path, flags, 0o600)
-        try:
-            if not _os_lock(fd):
-                raise InstallError("another update is being prepared")
-            try:
-                if os.path.samestat(os.fstat(fd), os.stat(path)):
-                    return fd
-            except FileNotFoundError:
-                pass  # its last holder removed it meanwhile: lock the file that is there now
-        except BaseException:
-            os.close(fd)
-            raise
-        os.close(fd)
-    raise InstallError("another update is being prepared")
-
-
 @contextlib.contextmanager
 def locked(data_dir: str) -> Iterator[None]:
-    """Hold <data>/updates/update.lock inside the block, while this process prepares an
-    update (it downloads, verifies and writes the hand-over files): a second one that
-    tries the same is refused with InstallError. The operating system drops the lock when
-    the process ends, so a crash leaves none behind, and the file goes with the lock. In a
-    folder that can't be locked the block runs without it (pending.json still keeps two
-    installations apart)."""
+    """Hold the lock on <data>/updates/update.lock inside the block, while this process
+    prepares an update (it downloads, verifies and writes the hand-over files): a second
+    one that tries the same is refused with InstallError, and so is this one while an
+    installer process holds it. The lock is the operating system's (flock; on Windows the
+    byte at _LOCK_OFFSET), so it goes when the process ends, however it ends; the file
+    stays. In a folder that can't be locked the block runs without it (pending.json still
+    keeps two installations apart)."""
     folder = updates_dir(data_dir)
-    path = os.path.join(folder, LOCK_FILE)
+    fd = -1
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
-        fd = _take_lock(path)
+        fd = os.open(os.path.join(folder, LOCK_FILE), os.O_RDWR | os.O_CREAT
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+        if not _os_lock(fd):
+            os.close(fd)
+            raise InstallError("another update is being prepared or installed")
     except OSError:
+        if fd >= 0:
+            os.close(fd)
         fd = -1
     try:
         yield
     finally:
         if fd >= 0:
-            if sys.platform == "win32":   # (an open file can't be removed there)
-                os.close(fd)
-                remove(path)
-            else:
-                remove(path)
-                os.close(fd)
+            os.close(fd)   # (closing the file drops the lock)
 
 
 # ---- the hand-over ----

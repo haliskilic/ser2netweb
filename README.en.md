@@ -78,6 +78,9 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - A daily check for a new release, shown to admins with the command for this kind of
   install; from GitHub or a network folder / LAN mirror; on by default, switched off in
   Settings ([what it sends](docs/PRIVACY.md#what-leaves-the-host)).
+- One click installs it where the install can update itself (the Windows exe and service,
+  the Linux binary, pip): downloaded, checked against GitHub's checksums and attestations,
+  and, for a service, rolled back when the new version does not run as the one before.
 
 **Modbus and MQTT** · [details](docs/GUIDE.md#modbus-and-mqtt), [reference](docs/MODBUS-MQTT.md)
 - **Modbus gateway:** several Modbus/TCP masters on one RTU bus, a `0x0B` exception for a
@@ -287,6 +290,7 @@ Changes: [CHANGELOG.md](CHANGELOG.md) · contributing: [CONTRIBUTING.md](CONTRIB
 | `--reload` | have the running instance apply `config.json` again |
 | `--check-update` | look for a newer release now and say how to update this install (exit 0: up to date, 2: newer) |
 | `--make-update-mirror DIR`, `--version X` | fill a folder with the latest release (or X) from GitHub, checked, for nodes that update from it |
+| `--update`, `--version X`, `--from DIR`, `--yes` | download, verify and install a newer release where this install updates itself (the Windows exe and service, the Linux binary, pip); `--from DIR`: from a folder, `--yes`: without asking |
 | `--install-service`, `--uninstall-service`, `--service-name NAME`, `--allow-unsafe-location` | the Windows service ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Environment variables (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):
