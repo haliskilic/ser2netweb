@@ -431,7 +431,7 @@ The client package **`ser2netweb-can`** is in this repository,
 Kvaser bridge):
 
 ```bash
-pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"
+pip install "ser2netweb-can[python-can]"
 # or from a checkout: pip install "./clients/ser2netweb-can[python-can]"
 export SER2NETWEB_URL=https://lab-pc:8080 SER2NETWEB_TOKEN=s2n_...
 ```

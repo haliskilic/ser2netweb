@@ -57,7 +57,7 @@
       <div class="snippet-row"><code class="mono token-box" id="{{ id }}">{{ code }}</code><button type="button" class="btn sm" data-copy aria-describedby="{{ id }}">{{ _("Copy") }}</button></div></div>
     {%- endmacro %}
     {% set url = server_url %}
-    {{ snippet("sn-install", _("Install the client (Python 3.9 or later)"), 'pip install "ser2netweb-can[python-can] @ git+https://github.com/haliskilic/ser2netweb#subdirectory=clients/ser2netweb-can"') }}
+    {{ snippet("sn-install", _("Install the client (Python 3.9 or later)"), 'pip install "ser2netweb-can[python-can]"') }}
     {{ snippet("sn-env-win", _("Windows (PowerShell): the server and your token"), '$env:SER2NETWEB_URL = "' ~ url ~ '"; $env:SER2NETWEB_TOKEN = "s2n_…"') }}
     {{ snippet("sn-env-linux", _("Linux, macOS: the server and your token"), 'export SER2NETWEB_URL=' ~ url ~ ' SER2NETWEB_TOKEN=s2n_…') }}
     {{ snippet("sn-dump", _("Watch the frames (candump’s format)"), 'ser2netweb-can dump ' ~ shell_name) }}
