@@ -96,6 +96,17 @@ itself.
   names the Python version and the system. Who asked for an installation, and who approved
   a release that could not be verified, is in the audit log; the approval is also in
   `updates/staged/` in the data folder until the update has ended.
+- **Updates through the LAN cluster** (only with the LAN cluster on): a node whose *Mode*
+  is *Download* relays the release it verified to the other nodes. It downloads, as for
+  itself, the files the other nodes' installations take and asks GitHub for their
+  attestations, so GitHub then also sees which kinds of installation are behind this
+  address; it keeps them in `updates/relay/` in the data folder (only the newest release).
+  A node with another node as its source (`peer <node>`) asks that node instead of GitHub,
+  on the LAN only and signed with the cluster key: for the release's manifest,
+  `SHA256SUMS` and its own installation's file; the relaying node logs which file it sent to
+  which address. Every node's answer to the other nodes (with the key) now also says which
+  file of a release its installation takes and the kind of its installer. Nothing of this
+  goes beyond the LAN but the relaying node's requests to GitHub.
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -273,6 +284,17 @@ başka hiçbiri varsayılan olarak açık değildir.
   ve sistemi adlandıran pip User-Agent'ıyla. Bir kurulumu kimin istediği ve doğrulanamayan
   bir sürümü kimin onayladığı denetim kaydındadır; onay, güncelleme bitene kadar veri
   klasöründeki `updates/staged/` içinde de durur.
+- **LAN cluster üzerinden güncellemeler** (yalnızca LAN cluster açıkken): *Mod*'u *İndir*
+  olan bir düğüm, doğruladığı sürümü diğer düğümlere aktarır. Diğer düğümlerin kurulumlarının
+  aldığı dosyaları kendisi için olduğu gibi indirir ve GitHub'a onların onaylarını sorar;
+  yani GitHub o zaman bu adresin arkasında hangi tür kurulumlar olduğunu da görür. Bunları
+  veri klasöründe `updates/relay/` içinde saklar (yalnızca en yeni sürümü). Kaynağı başka bir
+  düğüm olan bir düğüm (`peer <düğüm>`) GitHub yerine o düğüme sorar; yalnızca yerel ağda ve
+  cluster anahtarıyla imzalı olarak: sürümün manifestosunu, `SHA256SUMS`'unu ve kendi
+  kurulumunun dosyasını. Aktaran düğüm hangi dosyayı hangi adrese gönderdiğini kaydeder. Her
+  düğümün diğer düğümlere (anahtarla) verdiği yanıt artık kurulumunun bir sürümün hangi
+  dosyasını aldığını ve kurulum programının türünü de söyler. Aktaran düğümün GitHub'a
+  istekleri dışında bunların hiçbiri yerel ağın dışına çıkmaz.
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,

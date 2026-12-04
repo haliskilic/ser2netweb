@@ -21,8 +21,8 @@ start.
 - **Updates** (Settings → *Updates*, `updates` in `config.json`, [guide](docs/GUIDE.md#updates)):
   a check for a new release every 24 hours (`check_every_h`, 1–168, with jitter, GitHub's
   ETag and rate limit respected), from GitHub, a folder that holds a release (a network share
-  for machines without internet access), a web server with the same files, or, later, a
-  cluster node; the first that answers wins. A release is trusted through GitHub, without a
+  for machines without internet access), a web server with the same files, or another
+  cluster node (below); the first that answers wins. A release is trusted through GitHub, without a
   key of ser2netweb's own: its `update-manifest.json` must agree with `SHA256SUMS` and the
   SHA-256 GitHub's API lists, and GitHub must attest that `release.yml` built it for that
   tag; a folder's or web server's release is compared with GitHub's when GitHub can be
@@ -63,6 +63,19 @@ start.
 - The LAN cluster's nodes say whether they check for updates and what they found (the cap
   `updates`, `updates` in `/api/cluster/local`); the dashboard's cluster panel lists each
   node's version and update state.
+- **Updates through the LAN cluster** ([guide](docs/GUIDE.md#updates): *From another cluster
+  node*): a node in the mode *Download* that reaches GitHub, a folder or a web server also
+  downloads the files of the release it verified that the other nodes' installations take
+  (each node now says in `/api/cluster/local` which file it takes and its installer's kind),
+  checks each against the manifest (from GitHub with its attestation) and keeps them in
+  `updates/relay/` (the newest release only, at most 1 GiB), for the other nodes alone:
+  `GET /api/cluster/update` and `/api/cluster/update/file/<version>/<name>`, behind the
+  cluster key like the other peer routes (no session, no API token). The source
+  `peer <node>` (its ID or name) takes the release from there: compared with GitHub's
+  manifest when GitHub can be reached; when it can't, the relaying node's check against
+  GitHub vouches for it, and without one it is *not verified* (an admin's approval). The
+  Linux binary's installer, which root runs, trusts no node: it installs such a release only
+  when a source it trusts has the same, and Settings → *Updates* says so.
 - `ser2netweb --check-update` checks once and says how to update this installation (exit 0
   up to date, 2 a newer release, 1 a failed or refused check); `ser2netweb
   --make-update-mirror DIR [--version X]` fills a folder with a release from GitHub, every
