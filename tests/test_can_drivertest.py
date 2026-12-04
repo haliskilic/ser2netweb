@@ -580,7 +580,10 @@ def test_responder():
     rules = st["result"]["rules"]
     assert st["state"] == "cancelled" and rules[0]["sent"] == 100, rules
     assert rules[1]["sent"] == 1 and rules[2]["sent"] == 3 and rules[2]["skipped"] == 1, rules
-    assert rules[2]["latency_us"]["min"] >= 5000, rules[2]
+    # (the latency is between two frames' time stamps; Windows' wall clock can be coarse,
+    # so there only the slowest answer must show the 5 ms delay)
+    lat = rules[2]["latency_us"]
+    assert lat["max"] >= 5000 and (sys.platform == "win32" or lat["min"] >= 5000), rules[2]
     _done(name, host_hub, dut_hub, tester)
     print("responder: plays canfdtest's DUT for the host on another hub, auto-replies to a "
           "remote request with its length, data match + delay + max_count  OK")
