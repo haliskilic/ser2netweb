@@ -989,6 +989,8 @@ class _Run:
             return 1
         # (written before the restart: the version before finds it at its start)
         self.outcome(ROLLED_BACK, why)
+        # (the starts that failed were the new version's: they don't count against this one)
+        self.systemctl("reset-failed", s.service)
         again = self.restart()
         if again:
             self.outcome(ROLLED_BACK, f"{why}; and {s.version}, put back, did not start: {again}")

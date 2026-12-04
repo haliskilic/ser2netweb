@@ -773,6 +773,7 @@ def test_rollback():
             assert time.monotonic() - t0 < 20, "no waiting for the timeout"
             assert box.calls == ["is-active ser2netweb-helper.service",
                                  "restart ser2netweb.service",
+                                 "reset-failed ser2netweb.service",
                                  "is-active ser2netweb-helper.service",
                                  "restart ser2netweb.service"], box.calls
             assert out["detail"].count("\n") == 0
