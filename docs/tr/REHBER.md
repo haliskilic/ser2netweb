@@ -2101,9 +2101,12 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     Dosyaları `SHA256SUMS`'a karşı ve binary'nin bu makinede çalıştığını denetler,
     `ser2netweb` kullanıcısını ve `/var/lib/ser2netweb`'i oluşturur, binary'yi
     `/usr/local/bin/ser2netweb`, unit'i `/etc/systemd/system/ser2netweb.service` olarak kurar,
-    servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Yükseltmek için yeni sürümle
-    yeniden çalıştırın (veri kalır); `--uninstall` servisi ve binary'yi kaldırır (veri ve
-    kullanıcı kalır). Başka bir `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
+    servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Bir admin'in Ayarlar →
+    *Güncellemeler*'de seçtiği yeni sürümü kuran güncelleyicinin unit'leri de onunla gelir
+    (*Güncellemeler*, *Linux binary'si: güncelleyici*; `--no-self-update` onları kurmaz).
+    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır); `--uninstall` servisi,
+    güncelleyiciyi ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
+    `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
     bir kaynak kurulumunkini) siz onu durdurup `--replace-unit` vermedikçe gizlemez; `/tmp`'nin
     `noexec` ile bağlı olduğu yerde binary'nin kendini `/var/cache/ser2netweb`'e açmasını
     sağlar (bir drop-in). `--root DIR` dosyaları yalnızca DIR altına hazırlar. Elle aynısı:

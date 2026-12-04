@@ -2024,9 +2024,12 @@ is no account at all; later starts ignore it.
     It checks the files against `SHA256SUMS` and that the binary runs on this machine,
     creates the `ser2netweb` user and `/var/lib/ser2netweb`, installs the binary as
     `/usr/local/bin/ser2netweb` and the unit as `/etc/systemd/system/ser2netweb.service`,
-    enables and starts the service and waits until it answers. Run it again with a newer
-    release to upgrade (the data stays); `--uninstall` removes the service and the binary
-    (the data and the user stay). It won't hide another `ser2netweb.service` (a package's, a
+    enables and starts the service and waits until it answers. With it come the units of the
+    updater, which installs a new release an admin chooses in Settings → *Updates*
+    (*Updates*, *Linux binary: the updater*; `--no-self-update` leaves them out). Run it again
+    with a newer release to upgrade (the data stays); `--uninstall` removes the service, the
+    updater and the binary (the data and the user stay). It won't hide another
+    `ser2netweb.service` (a package's, a
     source install in `/opt/ser2netweb`) unless you stop that one and pass
     `--replace-unit`; where `/tmp` is mounted `noexec` it has the binary unpack itself in
     `/var/cache/ser2netweb` instead (a drop-in). `--root DIR` only stages the files under DIR.
