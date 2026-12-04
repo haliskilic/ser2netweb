@@ -83,6 +83,9 @@ götürür.
 - Günde bir kez yeni sürüm kontrolü; bulunan sürüm, bu kurulum türünün komutuyla birlikte
   admin'lere gösterilir; kaynak GitHub ya da bir ağ klasörü / yerel ayna; varsayılan açık,
   Ayarlar'dan kapatılır ([ne gönderdiği](docs/PRIVACY.md#host-dışına-neler-çıkar)).
+- Kendini güncelleyebilen kurulumlarda (Windows exe'si ve servisi, Linux ikili dosyası, pip)
+  tek tıkla kurulur: indirilir, GitHub'ın sağlama değerleri ve onaylarıyla (attestation)
+  karşılaştırılır; bir serviste yeni sürüm önceki gibi çalışmazsa önceki sürüm geri konur.
 
 **Modbus ve MQTT** · [ayrıntılar](docs/tr/REHBER.md#modbus-ve-mqtt), [başvuru](docs/MODBUS-MQTT.md)
 - **Modbus ağ geçidi:** tek RTU hattında birden çok Modbus/TCP master, yanıt vermeyen
@@ -295,6 +298,7 @@ katkı: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `--reload` | çalışan kopyanın `config.json`'u yeniden uygulamasını sağlar |
 | `--check-update` | yeni bir sürüm olup olmadığına hemen bakar ve bu kurulumun nasıl güncelleneceğini söyler (çıkış 0: güncel, 2: daha yenisi var) |
 | `--make-update-mirror DIR`, `--version X` | en son sürümü (ya da X'i) GitHub'dan kontrol ederek bir klasöre doldurur; düğümler oradan güncellenir |
+| `--update`, `--version X`, `--from DIR`, `--yes` | bu kurulum kendini güncelleyebiliyorsa (Windows exe'si ve servisi, Linux ikili dosyası, pip) daha yeni sürümü indirir, doğrular ve kurar; `--from DIR`: bir klasörden, `--yes`: sormadan |
 | `--install-service`, `--uninstall-service`, `--service-name AD`, `--allow-unsafe-location` | Windows servisi ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Ortam değişkenleri (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):

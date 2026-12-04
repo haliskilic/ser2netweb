@@ -23,11 +23,20 @@ says (ser2netweb/updates/install/linux.py decides from sources root trusts).
   linux.py     the Linux binary under systemd (and one run by hand)
   pip.py       a pip / pipx environment
 
+installer_for() names the one this installation has. The running ser2netweb (or
+`ser2netweb --update`) prepares an update while it holds update.lock (locked(): one process
+at a time; the operating system drops it when the process ends), writes pending.json and
+then request.json (hand_over()) and calls the installer's begin(). From then on
+pending.json says that an update is under way, until the version that runs afterwards has
+dealt with it (ser2netweb/updates/selfcheck.py) and removed the files (clean_up()).
+
 Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import errno
 import json
 import os
 import re
@@ -35,6 +44,7 @@ import secrets
 import stat
 import sys
 import time
+from collections.abc import Iterator
 from typing import Any, Optional
 
 FORMAT = 1
@@ -59,6 +69,9 @@ LINUX_SYSTEMD = "linux-systemd"
 LINUX_EXE = "linux-exe"
 PIP = "pip"
 KINDS = (WINDOWS_SERVICE, WINDOWS_EXE, LINUX_SYSTEMD, LINUX_EXE, PIP)
+# the kinds whose installer is a process of its own that restarts ser2netweb and reports
+# in outcome.json; the others replace the program and leave the restart to the admin
+RESTARTING = (WINDOWS_SERVICE, LINUX_SYSTEMD)
 
 INSTALLED, ROLLED_BACK, FAILED = "installed", "rolled-back", "failed"
 OUTCOMES = (INSTALLED, ROLLED_BACK, FAILED)
@@ -223,6 +236,185 @@ class Installer:
         pending.json are written): hand over to the installer process, or replace the
         program in place. Returns once that is done or under way; raises InstallError."""
         raise InstallError(self.available()[1])
+
+
+@dataclasses.dataclass
+class Unavailable(Installer):
+    """An installation of a kind that updates itself, but not with this build: `why` says
+    it (English)."""
+    why: str = "this build cannot install an update by itself"
+
+    def available(self) -> tuple[bool, str]:
+        return False, self.why
+
+
+def installer_for(state: Any, *, kind: Optional[str] = None,
+                  platform: Optional[str] = None) -> Installer:
+    """How this installation installs a staged release: the standalone binary through
+    windows.py or linux.py, a pip / pipx environment through pip.py; any other kind (a
+    package manager's, a container, a source tree) not at all: Installer(), and the
+    command the update check shows stays. `state`: the AppState, or anything with its
+    service_name (the Windows service's name when ser2netweb runs as one). `kind` /
+    `platform`: howto.install_kind() and sys.platform (tests)."""
+    from ... import layout
+    from .. import howto
+
+    k = howto.install_kind() if kind is None else kind
+    system = sys.platform if platform is None else platform
+    made: Any = None
+    try:
+        if k == layout.STANDALONE and system == "win32":
+            from . import windows
+
+            make = getattr(windows, "installer", None)
+            made = make(str(getattr(state, "service_name", "") or "")) if make else None
+        elif k == layout.STANDALONE and system.startswith("linux"):
+            from . import linux
+
+            make = getattr(linux, "installer", None)
+            made = make() if make else None
+        elif k == layout.PIP:
+            from .pip import PipInstaller
+
+            made = PipInstaller()
+        else:
+            made = Installer()
+    except ImportError:   # (a platform's installer imported on another platform)
+        made = None
+    return made if isinstance(made, Installer) else Unavailable()
+
+
+# ---- one update at a time ----
+# A Windows byte-range lock also keeps other processes from reading that range: the byte
+# locked is far past anything written to the file (as ser2netweb/datalock.py's).
+_LOCK_OFFSET = 1 << 30
+
+
+def _os_lock(fd: int) -> bool:
+    """Lock `fd` without waiting: False when another process (or another file object of
+    this one) holds it. Any other OSError: this file system can't lock."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(fd, _LOCK_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError as e:
+            if e.errno in (errno.EACCES, errno.EDEADLK):
+                return False
+            raise
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+@contextlib.contextmanager
+def locked(data_dir: str) -> Iterator[None]:
+    """Hold the lock on <data>/updates/update.lock inside the block, while this process
+    prepares an update (it downloads, verifies and writes the hand-over files): a second
+    one that tries the same is refused with InstallError, and so is this one while an
+    installer process holds it. The lock is the operating system's (flock; on Windows the
+    byte at _LOCK_OFFSET), so it goes when the process ends, however it ends; the file
+    stays. In a folder that can't be locked the block runs without it (pending.json still
+    keeps two installations apart)."""
+    folder = updates_dir(data_dir)
+    fd = -1
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(folder, LOCK_FILE), os.O_RDWR | os.O_CREAT
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)
+        if not _os_lock(fd):
+            os.close(fd)
+            raise InstallError("another update is being prepared or installed")
+    except OSError:
+        if fd >= 0:
+            os.close(fd)
+        fd = -1
+    try:
+        yield
+    finally:
+        if fd >= 0:
+            os.close(fd)   # (closing the file drops the lock)
+
+
+# ---- the hand-over ----
+def valid_pending(data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """A pending.json that says what one must (else None): the request's id, the version
+    that ran and the one to come, the installer's kind, when, and what ran."""
+    if not isinstance(data, dict):
+        return None
+    snap = data.get("snapshot")
+    started = data.get("started_at")
+    if (not isinstance(data.get("id"), str) or not _ID.fullmatch(data["id"])
+            or not all(isinstance(data.get(k), str) and len(data[k]) <= 64
+                       for k in ("from", "to", "installer"))
+            or not _VERSION.fullmatch(data["to"])
+            or not isinstance(started, (int, float)) or isinstance(started, bool)
+            or not isinstance(snap, dict)
+            or not all(isinstance(snap.get(k), list)
+                       and all(isinstance(x, str) for x in snap[k])
+                       for k in ("mappings", "can_buses"))):
+        return None
+    return data
+
+
+def read_pending(data_dir: str) -> Optional[dict[str, Any]]:
+    """pending.json of this data folder: the update that is under way (or waits for a
+    restart); None when there is none."""
+    return valid_pending(read_json(file_path(data_dir, PENDING_FILE)))
+
+
+def stale(pending: dict[str, Any], now: Optional[float] = None) -> bool:
+    """Whether the installer of `pending` has had its time: PENDING_STALE_S since the
+    hand-over (or a time that far in the future: a clock that was set back)."""
+    age = (time.time() if now is None else now) - float(pending["started_at"])
+    return abs(age) > PENDING_STALE_S
+
+
+def read_outcome(data_dir: str, request_id: str) -> Optional[dict[str, Any]]:
+    """outcome.json when it is about the request `request_id` and names one of OUTCOMES."""
+    data = read_json(file_path(data_dir, OUTCOME_FILE))
+    if data is None or data.get("id") != request_id or data.get("state") not in OUTCOMES:
+        return None
+    return data
+
+
+def read_result(data_dir: str, request_id: str) -> Optional[dict[str, Any]]:
+    """result.json when it is about the request `request_id`."""
+    data = read_json(file_path(data_dir, RESULT_FILE))
+    if data is None or data.get("id") != request_id or not isinstance(data.get("ok"), bool):
+        return None
+    return data
+
+
+def hand_over(data_dir: str, staged: dict[str, Any], installer: str, by: str, *,
+              running: str, service: str = "",
+              snapshot: Optional[dict[str, list[str]]] = None) -> dict[str, Any]:
+    """Write what Installer.begin() is called with, for the staged release `staged` (its
+    staged.json): pending.json first, then request.json, since on Linux root's installer
+    starts as soon as request.json is there. What the update before left (its request,
+    result and outcome) goes first. Returns the request. Raises OSError."""
+    request = new_request(staged["version"], staged["asset"], by, running=running,
+                          service=service)
+    os.makedirs(updates_dir(data_dir), mode=0o700, exist_ok=True)
+    for name in (REQUEST_FILE, RESULT_FILE, OUTCOME_FILE):
+        remove(file_path(data_dir, name))
+    write_json(file_path(data_dir, PENDING_FILE),
+               new_pending(request, installer, snapshot or {}))
+    write_json(file_path(data_dir, REQUEST_FILE), request)
+    return request
+
+
+def clean_up(data_dir: str) -> None:
+    """Remove the files of an update that has ended (request, pending, result, outcome).
+    The staged release is stage.py's to remove."""
+    for name in (REQUEST_FILE, PENDING_FILE, RESULT_FILE, OUTCOME_FILE):
+        remove(file_path(data_dir, name))
 
 
 def apply_update(data_dir: str, service_name: str = "") -> int:
