@@ -622,11 +622,12 @@
     {% if u.verification.sums %}<li>{{ _("SHA256SUMS: %(result)s", result=words.get(u.verification.sums, u.verification.sums)) }}</li>{% endif %}
     {% if u.verification.attestation %}<li>{{ _("GitHub’s attestation: %(result)s", result=words.get(u.verification.attestation, u.verification.attestation)) }}</li>{% endif %}
     {% if u.verification.github %}<li>{{ _("Compared with GitHub’s release: %(result)s", result=words.get(u.verification.github, u.verification.github)) }}</li>{% endif %}
+    {% if u.verification.relay %}<li>{{ _("Compared with GitHub by the cluster node that relays it: %(result)s", result={'vouched': _("yes"), 'none': _("no")}.get(u.verification.relay, u.verification.relay)) }}</li>{% endif %}
   </ul>
   {% endif %}
   {% for problem in u.problems %}<div class="banner warn">{{ problem }}</div>{% endfor %}
   {% if u.sources %}
-  <p class="muted">{{ _("Sources:") }} {% for x in u.sources %}<span class="mono">{{ x.kind }}{% if x.where %} {{ x.where }}{% endif %}</span> {% if x.state == 'answered' %}{{ _("answered") }}{% elif x.state == 'not-yet' %}{{ _("not available yet") }}{% else %}{{ _("failed: %(error)s", error=x.error or '?') }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  <p class="muted">{{ _("Sources:") }} {% for x in u.sources %}<span class="mono">{{ x.kind }}{% if x.where %} {{ x.where }}{% endif %}</span> {% if x.state == 'answered' %}{{ _("answered") }}{% else %}{{ _("failed: %(error)s", error=x.error or '?') }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
   {% endif %}
   {% if install_preview %}
   {#- the step before an installation (?install=<version>, routes/updates.py confirm()):
@@ -669,6 +670,7 @@
   {#- the Linux binary under systemd: root's installer decides from its own list #}
   <p class="muted" id="update-trusted">{{ _("The installer, which root runs, takes an update only from a source it trusts:") }} {% for t in u.trusted %}<span class="mono">{{ t }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
   {% if u.untrusted %}<div class="banner warn">{{ _("Not among them: %(sources)s. The installer refuses an update from there; the guide (Updates) says how a source is added to its list.", sources=u.untrusted|join(', ')) }}</div>{% endif %}
+  {% if u.peers_untrusted %}<div class="banner warn" id="update-peer-untrusted">{{ _("The installer trusts no cluster node: a release from %(sources)s is downloaded and shown here, but installed only when one of the sources the installer trusts has the same release (it checks the file against that source’s manifest).", sources=u.peers_untrusted|join(', ')) }}</div>{% endif %}
   {% endif %}
   {% if u.state != 'off' %}
   <form method="post" action="{{ base }}/settings/updates/check" class="inline mt-sm">

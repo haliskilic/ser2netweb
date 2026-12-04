@@ -2356,8 +2356,8 @@ asked, the check says so and goes on. The patch / minor / major kind comes from 
   replaces (nothing else in the folder). Run it again for the next release (a scheduled task
   or a cron job);
 - `url <address>` — the same files on a web server (`https://mirror.lan/ser2netweb/`);
-- `peer <node>` — a cluster node that relays what it downloaded (not available yet: the
-  next source is asked).
+- `peer <node>` — another node of the LAN cluster (its ID or its name) that relays a
+  release it verified (*From another cluster node* below).
 
 A folder's or web server's files are compared with GitHub's manifest of the same release
 while *Compare a folder's or web server's files with GitHub's release* is ticked (the
@@ -2365,6 +2365,31 @@ default): another one refuses them, GitHub out of reach leaves them *not verifie
 decides). Untick it on a network without internet access: the folder is then trusted as
 configured and nothing is sent to GitHub. The *Maintenance window* (days, start, length) is
 for the automatic installs of a later version.
+
+**From another cluster node.** In a LAN cluster (Settings → *LAN cluster*, the same key on
+every node), a node whose *Mode* is *Download* and that reaches GitHub, a folder or a web
+server relays what it verified to the other nodes, so that machines without internet access,
+or that should not each go to GitHub, update from it. Once its check has found a release, it
+also downloads the files its peers need — each node tells the cluster which file of a
+release its installation takes and whether it installs updates by itself — checks each
+against the release's manifest (from GitHub with its attestation, as its own file) and keeps
+them in `updates/relay/<version>/` in its data folder: only the newest release, at most
+1 GiB, removed when a newer one comes, when the mode is no longer *Download* or the cluster is
+off. On the other nodes, set the source `peer <node>` (the relaying node's ID from Settings →
+*LAN cluster*, or its name). Their check asks that node for the release's manifest and
+`SHA256SUMS`, and the file is downloaded from it and kept only with the manifest's size and
+SHA-256. While GitHub can be reached and the comparison is ticked, the manifest must be
+GitHub's, as for a folder. When GitHub can't be reached, the relaying node vouches for the
+release — it took it from GitHub with its attestations, or compared a folder's with GitHub's
+— and it counts as verified; a node that did not compare it (a folder with the comparison
+unticked) leaves it *not verified*, for an admin's approval. Only nodes with the cluster key
+can ask (their requests and the answers are signed with it); a sign-in or an API token gets
+nothing. A node that asks before the relaying one has its file is told so; the relaying node
+fetches it then, and the asking node checks again five minutes later. **The Linux binary
+under systemd** does not take a release from another node on its word: root's installer
+installs it only when one of the sources it trusts (GitHub, unless
+`/etc/ser2netweb/update-trust.json` names others) has the same release, and checks the file
+from the node against that source's manifest; Settings → *Updates* says so.
 
 **Installing a release.** Where the installation can replace its own program, an admin
 installs the release the check found with one click: *Install X.Y.Z…* in the dashboard's
@@ -2395,8 +2420,9 @@ installed), the page says why and shows the command instead. What happens after 
    what they have now. From GitHub, the attestations of the manifest *and* of that file are
    required: one that is missing or names another workflow or tag refuses the release, and
    an API that can't be asked (out of reach, its rate limit) means "try again later", never
-   "fine". A folder's or web server's release that could not be compared with GitHub (*not
-   verified*) is installed only after an admin ticks the approval for that version
+   "fine". A folder's, web server's or cluster node's release that could not be compared
+   with GitHub (*not verified*) is installed only after an admin ticks the approval for that
+   version
    (`"approve_unverified": true`); who approved it is kept in `staged.json` and in the audit
    log (`update_approve`).
 3. **The hand-over.** `config.json` is kept in `backups/`, the mappings that run and the CAN
@@ -2494,7 +2520,8 @@ own file when its folder can be written: the running exe is renamed to
 version until it is restarted; to go back, stop it and give the two files their names back.
 
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
-check found (nodes before 3.3.0: a dash); each node checks for itself.
+check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources
+(another node among them: *From another cluster node* above).
 
 ### Linux binary: the updater
 

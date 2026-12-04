@@ -2440,8 +2440,8 @@ geçerlidir):
   kaldırır (klasördeki başka hiçbir şeyi değil). Sonraki sürüm için yeniden çalıştırın
   (zamanlanmış bir görev ya da cron);
 - `url <adres>` — aynı dosyalar bir web sunucusunda (`https://mirror.lan/ser2netweb/`);
-- `peer <düğüm>` — indirdiğini aktaran bir küme düğümü (henüz yok: sıradaki kaynak
-  sorulur).
+- `peer <düğüm>` — LAN cluster'ın doğruladığı bir sürümü aktaran başka bir düğümü (kimliği
+  ya da adı; aşağıda *Başka bir küme düğümünden*).
 
 Bir klasörün ya da web sunucusunun dosyaları, *Bir klasörün ya da web sunucusunun dosyalarını
 GitHub'daki sürümle karşılaştır* işaretliyken (varsayılan) GitHub'daki aynı sürümün
@@ -2449,6 +2449,31 @@ manifestosuyla karşılaştırılır: farklıysa reddedilir, GitHub'a ulaşılam
 olarak kalır (bir admin karar verir). İnternet erişimi olmayan bir ağda işareti kaldırın:
 klasöre o zaman ayarlandığı gibi güvenilir ve GitHub'a hiçbir şey gönderilmez. *Bakım
 penceresi* (günler, başlangıç, süre) sonraki bir sürümün otomatik kurulumları içindir.
+
+**Başka bir küme düğümünden.** Bir LAN cluster'da (Ayarlar → *LAN cluster*, her düğümde aynı
+anahtar), *Mod*'u *İndir* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
+düğüm, doğruladığını diğer düğümlere aktarır; böylece internet erişimi olmayan ya da her biri
+GitHub'a gitmemesi gereken makineler ondan güncellenir. Kontrolü bir sürüm bulunca, eşlerinin
+ihtiyaç duyduğu dosyaları da indirir — her düğüm, kurulumunun bir sürümün hangi dosyasını
+aldığını ve güncellemeyi kendisi kurup kurmadığını cluster'a söyler —, her birini sürümün
+manifestosuyla karşılaştırır (GitHub'dan, kendi dosyası gibi onayıyla) ve veri klasöründe
+`updates/relay/<sürüm>/` içinde saklar: yalnızca en yeni sürüm, en çok 1 GiB; daha yeni bir
+sürüm geldiğinde, mod artık *İndir* olmadığında ya da cluster kapandığında silinir. Diğer
+düğümlere `peer <düğüm>` kaynağını verin (aktaran düğümün Ayarlar → *LAN cluster*'da görünen
+kimliği ya da adı). Onların kontrolü o düğüme sürümün manifestosunu ve `SHA256SUMS`'unu sorar;
+dosya ondan indirilir ve yalnızca manifestodaki boyut ve SHA-256 ile tutarsa saklanır. GitHub'a
+ulaşılabildiği ve karşılaştırma işaretli olduğu sürece manifesto, bir klasördeki gibi,
+GitHub'ınkiyle aynı olmalıdır. GitHub'a ulaşılamadığında sürüme aktaran düğüm kefil olur — onu
+onaylarıyla GitHub'dan almış ya da bir klasörünkini GitHub'ınkiyle karşılaştırmıştır — ve sürüm
+doğrulanmış sayılır; karşılaştırmamış bir düğüm (karşılaştırması kapalı bir klasör) onu
+*doğrulanamadı* olarak bırakır, bir admin'in onayına. Yalnızca cluster anahtarı olan düğümler
+sorabilir (istekleri ve yanıtlar onunla imzalanır); bir oturum ya da API token'ı hiçbir şey
+alamaz. Aktaran düğüm dosyasını edinmeden soran bir düğüme bu söylenir; aktaran düğüm dosyayı o
+zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder. **systemd altındaki Linux
+ikili dosyası** başka bir düğümden gelen sürümü sözüne güvenerek almaz: root'un kurulum
+programı onu ancak güvendiği kaynaklardan birinde (`/etc/ser2netweb/update-trust.json` başka
+kaynak saymıyorsa GitHub) aynı sürüm varsa kurar ve düğümden gelen dosyayı o kaynağın
+manifestosuyla karşılaştırır; Ayarlar → *Güncellemeler* bunu söyler.
 
 **Bir sürümü kurmak.** Kurulum kendi programını değiştirebiliyorsa, kontrolün bulduğu sürümü
 bir admin tek tıkla kurar: panodaki şeritte ya da Ayarlar → *Güncellemeler*'de *X.Y.Z sürümünü
@@ -2479,7 +2504,8 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
    hem manifestonun *hem de* o dosyanın onayı (attestation) şarttır: eksik olan ya da başka
    bir iş akışını veya etiketi gösteren bir onay sürümü reddettirir; sorulamayan bir API
    (ulaşılamıyor, istek sınırı) "sonra yeniden dene" demektir, asla "sorun yok" değil.
-   GitHub ile karşılaştırılamayan (*doğrulanamadı*) bir klasör ya da web sunucusu sürümü,
+   GitHub ile karşılaştırılamayan (*doğrulanamadı*) bir klasör, web sunucusu ya da küme
+   düğümü sürümü,
    ancak bir admin o sürüm için onay kutusunu işaretledikten sonra kurulur
    (`"approve_unverified": true`); kimin onayladığı `staged.json`'da ve denetim kaydında
    (`update_approve`) saklanır.
@@ -2580,7 +2606,9 @@ ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdü
 onu durdurup iki dosyaya eski adlarını verin.
 
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
-bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendisi kontrol eder.
+bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından
+kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir küme
+düğümünden*).
 
 ### Linux binary'si: güncelleyici
 

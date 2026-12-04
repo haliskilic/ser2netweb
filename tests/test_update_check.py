@@ -17,8 +17,9 @@ a temporary folder: the real GitHub is never asked.
   * a folder that holds a release: compared with GitHub's manifest of the release (the
     same: available; another: rejected; GitHub out of reach: unverified; no such release:
     rejected), or not at all with require_github_match off (not one request to GitHub);
-    the URL source likewise from a local web server; a peer source is "not yet", the next
-    source answers; the first source that answers wins;
+    the URL source likewise from a local web server; a peer source is not asked without
+    the cluster (tests/test_update_relay.py asks one), the next source answers; the first
+    source that answers wins;
   * the checker (UpdateChecker): nothing at all while the mode is off (no request, no state
     file), the first check after the start delay, at most one scheduled check per
     check_every_h (plus jitter), "Check now" at most once a minute, the state file keeps
@@ -324,26 +325,28 @@ def test_folder_and_url():
                                          require_github_match=False),
                           __version__, "wheel", Cache())
             assert r["state"] == "available" and r["source"]["kind"] == "url", r
-            # the order: a peer (not yet), a folder that is not there, then the URL
+            # the order: a peer (not asked without the cluster: tests/test_update_relay.py
+            # asks one), a folder that is not there, then the URL
             r = run_check(UpdateSettings(sources=[
                 UpdateSource("peer", node="abcd1234"),
                 UpdateSource("folder", path=os.path.join(tmp, "nothing")),
                 UpdateSource("url", url=url.rstrip("/"))], require_github_match=False),
                 __version__, "wheel", Cache())
             assert r["state"] == "available" and r["source"]["kind"] == "url", r
-            assert [e["state"] for e in r["sources"]] == ["not-yet", "failed", "answered"], r
+            assert [e["state"] for e in r["sources"]] == ["failed", "failed", "answered"], r
             assert r["problems"] == [], "the sources that did not answer are in `sources`"
         finally:
             httpd.shutdown()
             httpd.server_close()
         r = run_check(UpdateSettings(sources=[UpdateSource("peer", node="abcd1234")]),
                       __version__, "wheel", Cache())
-        assert r["state"] == "failed" and r["problems"][0]["code"] == "peer-not-yet", r
+        assert r["state"] == "failed" and r["problems"][0]["code"] == "peer-elsewhere", r
         r = run_check(UpdateSettings(sources=[]), __version__, "wheel", Cache())
         assert r["state"] == "failed" and r["problems"][0]["code"] == "no-source", r
     print("folder / URL: GitHub's manifest the same -> available, another -> rejected, out "
           "of reach -> unverified, no such release -> rejected; not asked without "
-          "require_github_match; a peer is not yet; the first source that answers wins  OK")
+          "require_github_match; a peer only with the cluster; the first source that answers "
+          "wins  OK")
 
 
 class _Notifier:

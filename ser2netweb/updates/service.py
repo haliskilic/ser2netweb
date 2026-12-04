@@ -40,6 +40,14 @@ An instance that finds pending.json at its start deals with it, whatever the mod
 the installer's outcome. A version whose installation failed is kept in the state file
 ("failed") and never downloaded by itself again; an admin may still install it. The last
 installation's outcome is kept too ("last").
+
+The cluster relay (relay.py): in the modes download and auto, with the LAN cluster on, a
+check that found a verified release from GitHub, a folder or a web server keeps the files
+of it the other nodes need (they say which in /api/cluster/local: summary()), once the
+check is done and again every RELAY_EVERY_S while it runs (or soon when a node asks for
+the release), for /api/cluster/update. Another mode, or the cluster off: nothing is kept.
+A node whose `peer` source answered without its file (or that relays nothing yet) checks
+again PEER_RETRY_S later.
 """
 from __future__ import annotations
 
@@ -61,9 +69,11 @@ from . import check as _check
 from . import guards as _guards
 from . import howto as _howto
 from . import install as _install
+from . import relay as _relay
 from . import selfcheck as _selfcheck
 from . import stage as _stage
 from .check import Cache
+from .manifest import parse_sums
 from .version import classify, newer
 
 STATE_FILE = "update-state.json"
@@ -80,7 +90,18 @@ WATCH_S = 2.0                            # how often the installer's outcome is 
 INSTALL_STATES = ("idle", "downloading", "staged", "installing", "waiting-restart",
                   "installed", "failed", "rolled-back")
 DOWNLOAD_MODES = ("download", "auto")    # a newer release is downloaded when it is found
+PEER_RETRY_S = 300.0     # a `peer` source without this node's file: checked again this soon
+SAID_KEPT = 100          # the relay's log lines remembered (each is said once)
 _lock = threading.Lock()
+
+
+def _waits_for_peer(result: dict[str, Any]) -> bool:
+    """Whether a check waits for a cluster node: the one that answered does not have this
+    installation's file yet, or no source answered and a node relays nothing yet."""
+    codes = {p.get("code") for p in result.get("problems") or [] if isinstance(p, dict)}
+    if (result.get("source") or {}).get("kind") == "peer":
+        return "asset-missing" in codes
+    return result.get("state") == "failed" and "peer-nothing" in codes
 
 
 class InstallRefused(Exception):
@@ -227,6 +248,13 @@ class UpdateChecker:
         # (version, the check's time) a download was started for by itself
         self._download_tried: tuple[str, Any] = ("", None)
         self._stopping = False
+        # ---- the cluster relay (the module docstring) ----
+        # (source, Found, verification, when) of the verified release the last check found
+        self._relay_from: Optional[tuple[Any, _check.Found, dict[str, Any], float]] = None
+        self._relaying: Optional[asyncio.Task] = None
+        self._relay_at: Optional[float] = None         # time.monotonic() of the last pass
+        self._relay_skip: dict[str, set[str]] = {}     # version -> files GitHub won't attest
+        self._relay_said: set[str] = set()
 
     # ---- what the others read ----
     @property
@@ -281,7 +309,9 @@ class UpdateChecker:
 
     def summary(self) -> dict[str, Any]:
         """What other cluster nodes are told (/api/cluster/local): the mode, the state, the
-        version found. Nothing about the sources."""
+        version found; the manifest's key of this installation's file ("asset") and the
+        kind of its installer ("installer", "" for one that installs nothing by itself),
+        which a node that relays releases keeps a file for. Nothing about the sources."""
         s = self.settings
         if not s.active:
             return {"mode": s.mode, "state": "off"}
@@ -289,7 +319,8 @@ class UpdateChecker:
         latest = r.get("latest") or {}
         return {"mode": s.mode, "state": r.get("state", "pending"),
                 "latest": latest.get("version", ""), "kind": latest.get("kind") or "",
-                "checked_at": r.get("checked_at")}
+                "checked_at": r.get("checked_at"), "asset": self.asset_key() or "",
+                "installer": self.installer.kind}
 
     # ---- installing: what the others read ----
     @property
@@ -365,8 +396,9 @@ class UpdateChecker:
 
     async def stop(self) -> None:
         self._stopping = True
-        tasks = [t for t in (self._task, self._work, *self._after) if t is not None]
-        self._task = self._work = None
+        tasks = [t for t in (self._task, self._work, self._relaying, *self._after)
+                 if t is not None]
+        self._task = self._work = self._relaying = None
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -385,6 +417,7 @@ class UpdateChecker:
             self._wake.set()
             with contextlib.suppress(RuntimeError):   # (no event loop: nothing runs yet)
                 self._download_found()   # (the mode may be "download" now)
+                self._relay_found(0.0)   # (... or the cluster off)
 
     async def _load(self) -> None:
         """Read the state file once (the first time the mode is on), note an update that
@@ -435,9 +468,13 @@ class UpdateChecker:
             try:
                 if not self.settings.active:
                     self.next_at = None
+                    self._relay_found()   # (what a mode before relayed goes)
                     await self._sleep(IDLE_S)
                     continue
                 await self._load()
+                if self._installer is None:   # (its kind: other nodes are told it)
+                    await self.refresh()
+                self._relay_found()
                 now = time.time()
                 if self.next_at is None:
                     self._plan(now)
@@ -495,17 +532,42 @@ class UpdateChecker:
             settings = self.settings
             cache = cache_from(self._data)
             key = self.asset_key()
+            kept: dict[str, Any] = {}
             try:
                 result = await asyncio.to_thread(_check.run_check, settings, __version__, key,
-                                                 cache, api=self.api, site=self.site)
+                                                 cache, api=self.api, site=self.site,
+                                                 keep=kept, peers=self._peers())
             except Exception as e:  # a bug: said, and the next check comes as planned
                 result = {"state": "failed", "checked_at": time.time(), "source": None,
                           "latest": None, "verification": {}, "sources": [],
                           "problems": [{"code": "source-failed",
                                         "args": ["ser2netweb", f"{type(e).__name__}: {e}"]}]}
             await self._took(result, cache)
+            await self._found(result, kept.get("source"), kept.get("found"))
         self._download_found()
+        self._relay_found(0.0)
         return result
+
+    def _peers(self) -> Optional[_relay.Peers]:
+        """How this node asks the cluster nodes of `peer` sources (on this event loop)."""
+        cluster = getattr(self.state, "cluster", None)
+        return _relay.Peers(cluster, asyncio.get_running_loop()) if cluster is not None else None
+
+    async def _found(self, result: dict[str, Any], source: Any,
+                     found: Optional[_check.Found]) -> None:
+        """Note the release a check verified, for the relay; a release refused now is no
+        longer relayed."""
+        state = result.get("state")
+        if state == "available" and found is not None and source is not None \
+                and source.kind in _relay.SOURCE_KINDS:
+            self._relay_from = (source, found, dict(result.get("verification") or {}),
+                                float(result.get("checked_at") or time.time()))
+        elif state == "rejected" and found is not None:
+            version = found.manifest.version
+            if self._relay_from is not None and \
+                    self._relay_from[1].manifest.version == version:
+                self._relay_from = None
+            await asyncio.to_thread(_relay.drop, self.state.data_dir, version)
 
     async def _took(self, result: dict[str, Any], cache: Cache) -> None:
         """Keep what a check found: the state file, the log, a notification."""
@@ -513,6 +575,8 @@ class UpdateChecker:
         self._data.update(cache_to(cache))
         self._data["result"] = result
         self._plan(time.time(), result.get("checked_at"))
+        if _waits_for_peer(result) and self.next_at is not None:
+            self.next_at = min(self.next_at, time.time() + PEER_RETRY_S)
         self._data["next_at"] = self.next_at
         self._report(previous, result)
         await self._save()
@@ -690,6 +754,7 @@ class UpdateChecker:
         data_dir = self.state.data_dir
         cache = cache_from(self._data)
         log = self.state.log
+        peers = self._peers()
 
         def progress(done: int, total: int) -> None:
             if self._stopping:   # (ends the download: a stop does not wait for it)
@@ -700,7 +765,8 @@ class UpdateChecker:
             with _install.locked(data_dir):
                 return _stage.stage(data_dir, self.settings, __version__, self.asset_key(),
                                     cache, version=version, api=self.api, site=self.site,
-                                    progress=progress, say=lambda line: log(f"updates: {line}"))
+                                    progress=progress, say=lambda line: log(f"updates: {line}"),
+                                    peers=peers)
         async with self._check_lock:
             try:
                 staged, result = await asyncio.to_thread(work)
@@ -854,6 +920,105 @@ class UpdateChecker:
         self._set("idle")   # (staged: install_status() says so)
         self.state.log(f"updates: ser2netweb {version} is downloaded and verified: install "
                        "it in Settings → Updates")
+
+    # ---- the cluster relay (relay.py) ----
+    def _relays(self) -> bool:
+        """Whether this node relays releases to its cluster peers now."""
+        cluster = getattr(self.state, "cluster", None)
+        s = self.settings
+        return cluster is not None and s.active and s.mode in DOWNLOAD_MODES and \
+            bool(cluster.cluster.active)
+
+    def _relay_found(self, every: float = _relay.RELAY_EVERY_S) -> None:
+        """Start a pass of the relay, unless one runs or the last one began less than
+        `every` seconds ago; where this node relays nothing, only when there is something
+        to remove. Raises RuntimeError without a running event loop."""
+        if self._relaying is not None and not self._relaying.done():
+            return
+        if not self._relays():
+            if not os.path.isdir(_relay.relay_root(self.state.data_dir)):
+                return
+        elif self._relay_at is not None and time.monotonic() - self._relay_at < every:
+            return
+        self._relay_at = time.monotonic()
+        self._relaying = asyncio.create_task(self._relay(), name="update-relay")
+
+    def relay_asked(self) -> None:
+        """A cluster node asked what this one relays: the files its peers need are looked
+        at again soon (at most every RELAY_ASKED_S)."""
+        with contextlib.suppress(RuntimeError):
+            self._relay_found(_relay.RELAY_ASKED_S)
+
+    async def wait_relaying(self) -> None:
+        """Wait for the relay's pass under way (tests)."""
+        task = self._relaying
+        if task is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    def _say_once(self, line: str) -> None:
+        if line not in self._relay_said:
+            if len(self._relay_said) >= SAID_KEPT:
+                self._relay_said.clear()
+            self._relay_said.add(line)
+            self.state.log(line)
+
+    def _relay_kept(self) -> Optional[tuple[Any, _check.Found, dict[str, Any], float]]:
+        """Blocking: the release relayed before (a run before this one, or a check that
+        found nothing newer since: this node runs it already), as the relay goes on with
+        it: from the source it came from, while that is still one of the sources."""
+        k = _relay.kept(self.state.data_dir)
+        if k is None:
+            return None
+        where = (k.relay["source"]["kind"], k.relay["source"]["where"])
+        source = next((s for s in self.settings.sources if (s.kind, s.where()) == where), None)
+        if source is None:
+            return None
+        found = _check.Found(k.manifest, parse_sums(k.raw_sums),
+                             raw_manifest=k.raw_manifest, raw_sums=k.raw_sums)
+        vouch = k.relay["vouch"]
+        verification = {"attested": {"attestation": "ok"},
+                        "match": {"github": "match"}}.get(vouch["github"], {})
+        return source, found, verification, float(vouch["at"])
+
+    async def _relay(self) -> None:
+        """One pass of the relay: keep the files the cluster's peers need of the release
+        this node verified (relay.keep), or remove what is relayed when this node relays
+        nothing."""
+        data_dir = self.state.data_dir
+        if not self._relays():
+            await asyncio.to_thread(_relay.remove_all, data_dir)
+            return
+        work = self._work
+        if work is not None and not work.done():   # (this node's own download first)
+            await asyncio.wait([work])
+        what = self._relay_from or await asyncio.to_thread(self._relay_kept)
+        if what is None:
+            return
+        source, found, verification, at = what
+        version = found.manifest.version
+        need = await _relay.wanted(self.state.cluster, version)
+        own = self._staged
+        local = {own["asset"]["name"]: _stage.staged_file(data_dir, own)} \
+            if own is not None and own.get("version") == version else {}
+        skip = self._relay_skip.setdefault(version, set())
+        said: list[str] = []
+        if self._check_lock is None:
+            self._check_lock = asyncio.Lock()
+        async with self._check_lock:   # (GitHub's cache is the checks' too)
+            cache = cache_from(self._data)
+            try:
+                await asyncio.to_thread(
+                    _relay.keep, data_dir, source, found, verification, need, cache, at=at,
+                    local=local, api=self.api, site=self.site, say=said.append, skip=skip)
+            except (_relay.RelayError, OSError, ValueError) as e:
+                why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
+                said.append(f"ser2netweb {version} is not relayed to other cluster nodes: "
+                            f"{why}")
+            self._data.update(cache_to(cache))
+            await self._save()
+        for line in said:
+            self._say_once(f"updates: relay: {line}")
 
     # ---- after a hand-over, after a restart ----
     async def _resume(self) -> None:
