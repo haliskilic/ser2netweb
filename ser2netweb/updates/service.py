@@ -221,7 +221,8 @@ class UpdateChecker:
         self._pending: Optional[dict[str, Any]] = None  # pending.json found at the start
         self._starting: Optional[asyncio.Lock] = None  # one install() decides at a time
         self._work: Optional[asyncio.Task] = None      # the download or hand-over under way
-        self._after: Optional[asyncio.Task] = None     # what follows a restart or hand-over
+        # what follows a hand-over or a restart: waiting for the outcome, the self-check
+        self._after: set[asyncio.Task] = set()
         self._download_said: tuple[str, str] = ("", "")  # (version, why) logged last
         # (version, the check's time) a download was started for by itself
         self._download_tried: tuple[str, Any] = ("", None)
@@ -364,13 +365,19 @@ class UpdateChecker:
 
     async def stop(self) -> None:
         self._stopping = True
-        for name in ("_task", "_work", "_after"):
-            task = getattr(self, name)
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-                setattr(self, name, None)
+        tasks = [t for t in (self._task, self._work, *self._after) if t is not None]
+        self._task = self._work = None
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    def _later(self, coro: Any, name: str) -> None:
+        """Run `coro` beside everything else until it ends, or until stop()."""
+        task = asyncio.create_task(coro, name=name)
+        self._after.add(task)
+        task.add_done_callback(self._after.discard)
 
     def settings_changed(self) -> None:
         """Settings -> Updates was saved, or config.json reloaded: look again now."""
@@ -772,7 +779,7 @@ class UpdateChecker:
         if installer.restarts:
             log(f"updates: request {request['id']}: handed over to the installer, which "
                 "restarts ser2netweb")
-            self._after = asyncio.create_task(self._watch(pending), name="update-outcome")
+            self._later(self._watch(pending), "update-outcome")
         else:
             self._set("waiting-restart", version)
             log(f"updates: request {request['id']}: ser2netweb {version} is in place; restart "
@@ -837,11 +844,10 @@ class UpdateChecker:
             return
         if pending["to"] == __version__:
             self._set("installing", __version__)
-            self._after = asyncio.create_task(self._check_itself(pending),
-                                              name="update-self-check")
+            self._later(self._check_itself(pending), "update-self-check")
         elif pending["from"] == __version__:
             self._set("installing", pending["to"])
-            self._after = asyncio.create_task(self._watch(pending), name="update-outcome")
+            self._later(self._watch(pending), "update-outcome")
         else:
             self.state.log(f"updates: request {pending['id']}: an update from "
                            f"{pending['from']} to {pending['to']} was under way, but "
@@ -859,13 +865,19 @@ class UpdateChecker:
         could not (the staged exe a Windows installer still ran from) and what is of no
         use any more (a staged release that is not newer than this version)."""
         data_dir = self.state.data_dir
-        staged = _stage.read_staged(data_dir)
-        keep = staged["version"] if staged is not None and newer(
-            staged["version"], __version__) else ""
-        _stage.remove_staged(data_dir, keep=keep)
-        if _install.read_pending(data_dir) is None:
-            for name in (_install.RESULT_FILE, _install.OUTCOME_FILE):
-                _install.remove(_install.file_path(data_dir, name))
+        if not os.path.isdir(os.path.join(_install.updates_dir(data_dir), _install.STAGED_DIR)):
+            return   # (nothing was ever staged here: nothing is touched, or made)
+        try:
+            with _install.locked(data_dir):
+                staged = _stage.read_staged(data_dir)
+                keep = staged["version"] if staged is not None and newer(
+                    staged["version"], __version__) else ""
+                _stage.remove_staged(data_dir, keep=keep)
+                if _install.read_pending(data_dir) is None:
+                    for name in (_install.RESULT_FILE, _install.OUTCOME_FILE):
+                        _install.remove(_install.file_path(data_dir, name))
+        except _install.InstallError:
+            pass   # (another process prepares an update right now: these are its files)
 
     async def _remember(self, pending: dict[str, Any], state: str, detail: str) -> None:
         """Keep an installation's outcome in the state file ("last"; a failed one's

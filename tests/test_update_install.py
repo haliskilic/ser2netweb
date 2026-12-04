@@ -929,6 +929,14 @@ def test_after_a_restart():
     try:
         with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
             async def scenario():
+                # ---- no update under way, the mode off: a start makes and asks nothing
+                st = make_state(tmp, mode="off")
+                c = checker(st, gh)
+                await c.start()
+                await asyncio.sleep(0.2)
+                await c.stop()
+                assert os.listdir(tmp) == [] and st.lines == [] and gh.requests == []
+
                 # ---- the new version's first start, the mode off (the command line's
                 # update): result.json is written, and nothing is asked of anybody
                 st = make_state(tmp, mode="off")
