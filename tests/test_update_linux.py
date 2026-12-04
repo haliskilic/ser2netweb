@@ -860,13 +860,15 @@ def test_rollback():
             assert started == [every[NAME]], "the new program was in place when it was started"
 
             # asked to stop while it waits (systemd stops the unit, a shutdown): back
+            # (the handler before: the default, or coverage's under tests/coverage_run.py)
+            handler = signal.getsignal(signal.SIGTERM)
             box.result = lambda b: os.kill(os.getpid(), signal.SIGTERM)
             box.ask()
             t0 = time.monotonic()
             rolled_back(box, "the updater was stopped before the new version reported",
                         health_timeout=30.0)
             assert time.monotonic() - t0 < 10
-            assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL, "the handler is put back"
+            assert signal.getsignal(signal.SIGTERM) is handler, "the handler is put back"
         finally:
             box.close()
     print("rollback: problems reported, no report in time (a stale, foreign or linked "
