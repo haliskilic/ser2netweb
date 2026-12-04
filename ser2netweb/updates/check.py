@@ -12,8 +12,11 @@ wins; read its manifest and SHA256SUMS, and decide what the release it has is fo
   url     there with its size. A web server with the same files (url). Either is compared
           with GitHub's manifest of the same release while updates.require_github_match: a
           difference rejects it, GitHub out of reach leaves it unverified (an admin decides).
-  peer    a cluster node that relays what it downloaded: not available yet, the next source
-          is asked.
+  peer    a cluster node that relays what it downloaded (relay.py): its manifest and
+          SHA256SUMS, asked with the cluster key (only by the running ser2netweb). Compared
+          with GitHub's manifest of the release as a folder's is; GitHub out of reach, the
+          node's vouch decides: it checked the release against GitHub itself (available,
+          verification "relay": "vouched"), or it did not (unverified).
 
 The result (a dict, as GET /api/v1/updates shows it; `problems` as codes with their values,
 put into words by problem_text in the reader's language):
@@ -67,6 +70,8 @@ class Found:
     files: dict[str, dict] = dataclasses.field(default_factory=dict)  # GitHub's list
     raw_manifest: bytes = b""
     raw_sums: bytes = b""
+    # a cluster node's (relay.read_offer): {"files": [the names it has], "vouch": {...}}
+    relay: dict[str, Any] = dataclasses.field(default_factory=dict)
 
 
 def _problem(code: str, *args: object) -> dict[str, Any]:
@@ -81,8 +86,12 @@ def problem_text(code: str, args: list[str]) -> str:
         "source-failed": lambda: f"{a[0]}: {a[1]}",
         "rate-limited": lambda: _("GitHub’s limit of requests from this address is reached; "
                                   "asked again after {0} UTC.").format(a[0]),
-        "peer-not-yet": lambda: _("Updates through the cluster node {0} are not available yet.")
-        .format(a[0]),
+        "peer-elsewhere": lambda: _("The cluster node {0} is asked by the running ser2netweb "
+                                    "only.").format(a[0]),
+        "peer-nothing": lambda: _("The cluster node {0} relays no release now.").format(a[0]),
+        "peer-vouched": lambda: _("GitHub could not be reached to check the files of {0} "
+                                  "({1}); that node checked them against GitHub before it "
+                                  "relayed them.").format(a[0], a[1]),
         "manifest-invalid": lambda: _("The update manifest of {0} can’t be read: {1}").format(
             a[0], a[1]),
         "sums-missing": lambda: _("SHA256SUMS does not list {0}.").format(a[0]),
@@ -149,6 +158,7 @@ class _Run:
     now: float
     api: Optional[str]
     site: Optional[str]
+    peers: Any = None   # relay.Peers: how cluster nodes are asked (None: they are not)
     problems: list = dataclasses.field(default_factory=list)
     sources: list = dataclasses.field(default_factory=list)
     verification: dict = dataclasses.field(default_factory=dict)
@@ -223,6 +233,20 @@ def _from_url(url: str) -> Found:
     return _parsed(manifest, sums, url)
 
 
+def _from_peer(run: _Run, node: str) -> Found:
+    """What the cluster node `node` relays (relay.py)."""
+    if run.peers is None:
+        raise _Unusable(_problem("peer-elsewhere", node))
+    offer = run.peers.info(node)
+    if not offer["version"]:
+        raise _Unusable(_problem("peer-nothing", node))
+    found = _parsed(offer["manifest"], offer["sums"], f"peer {node}")
+    if found.manifest.version != offer["version"]:
+        raise _Unusable(_problem("version-differs", found.manifest.version, offer["version"]))
+    found.relay = {"files": offer["files"], "vouch": offer["vouch"]}
+    return found
+
+
 def _attest(run: _Run, sha256: str, name: str, tag: str) -> str:
     """GitHub's attestation of one file (cached once it is "ok"); its problem added."""
     if run.cache.attested.get(sha256) == "ok":
@@ -277,6 +301,12 @@ def _verify_elsewhere(run: _Run, found: Found, where: str, path: str,
     if not require_github:
         run.verification["github"] = "skipped"
         return False, False
+    return _compare_github(run, m, where)
+
+
+def _compare_github(run: _Run, m: Manifest, where: str) -> tuple[bool, bool]:
+    """(rejected, unverified) by GitHub's manifest of the release `m` is (verification
+    "github" says how it went)."""
     try:
         raw = github.manifest_of(m.tag, site=run.site)
     except FetchError as e:
@@ -301,16 +331,44 @@ def _verify_elsewhere(run: _Run, found: Found, where: str, path: str,
     return False, False
 
 
+def _verify_peer(run: _Run, found: Found, where: str,
+                 require_github: bool) -> tuple[bool, bool]:
+    """(rejected, unverified) of a release a cluster node relays: this installation's
+    file there; GitHub's manifest of the release the same, as for a folder; GitHub out of
+    reach, the node's vouch: it compared the release with GitHub itself (verification
+    "relay": "vouched"), or it did not ("none": unverified)."""
+    m = found.manifest
+    vouched = (found.relay.get("vouch") or {}).get("github") in ("attested", "match")
+    asset = m.asset(run.asset_key) if run.asset_key else None
+    if asset is not None and asset.name not in (found.relay.get("files") or []):
+        run.problems.append(_problem("asset-missing", where, asset.name))
+    run.verification["relay"] = "vouched" if vouched else "none"
+    if not require_github:
+        run.verification["github"] = "skipped"
+        return False, False
+    before = len(run.problems)
+    rejected, unverified = _compare_github(run, m, where)
+    if run.verification["github"] == "unreachable" and vouched:
+        why = run.problems.pop(before)["args"][1:]   # (the node vouches: no admin decides)
+        run.problems.append(_problem("peer-vouched", where, *why))
+        return False, False
+    return rejected, unverified
+
+
 def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
               now: Optional[float] = None, *, api: Optional[str] = None,
-              site: Optional[str] = None, keep: Optional[dict] = None) -> dict[str, Any]:
+              site: Optional[str] = None, keep: Optional[dict] = None,
+              peers: Any = None) -> dict[str, Any]:
     """Check the sources of `settings` (UpdateSettings) for a release newer than `current`;
     `asset_key`: the manifest's key of the file this installation would need (None: no
     such file, Docker). `cache` is updated in place. `api` / `site`: GitHub's API and web
     addresses (tests). `keep`: a dict that gets what the source that answered has, for
     the download that follows (stage.py): "source" (its UpdateSource) and "found" (Found,
-    None when it has nothing newer). Returns the result (module docstring)."""
-    run = _Run(current, asset_key, cache, time.time() if now is None else now, api, site)
+    None when it has nothing newer). `peers`: how the cluster nodes of `peer` sources are
+    asked (relay.Peers; None, as on the command line: they are not). Returns the result
+    (module docstring)."""
+    run = _Run(current, asset_key, cache, time.time() if now is None else now, api, site,
+               peers)
     out: dict[str, Any] = {"state": "failed", "checked_at": run.now, "source": None,
                            "latest": None, "verification": run.verification,
                            "problems": run.problems, "sources": run.sources}
@@ -321,13 +379,11 @@ def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
         before = len(run.problems)  # (those of the sources that did not answer)
         entry: dict[str, Any] = {"kind": s.kind, "where": s.where(), "state": "failed"}
         run.sources.append(entry)
-        if s.kind == "peer":
-            entry["state"] = "not-yet"
-            run.problems.append(_problem("peer-not-yet", s.node))
-            continue
         try:
             if s.kind == "github":
                 found = _from_github(run)
+            elif s.kind == "peer":
+                found = _from_peer(run, s.node)
             elif s.kind == "folder":
                 found = _settled(lambda path=s.path: _from_folder(path))
             else:
@@ -372,6 +428,9 @@ def _decide(run: _Run, out: dict, source, found: Optional[Found], settings) -> d
     run.verification["sums"] = "failed" if sums else "ok"
     if source.kind == "github":
         rejected, unverified = _verify_github(run, found)
+    elif source.kind == "peer":
+        rejected, unverified = _verify_peer(run, found, source.label(),
+                                            settings.require_github_match)
     else:
         rejected, unverified = _verify_elsewhere(
             run, found, source.label(), source.path if source.kind == "folder" else "",

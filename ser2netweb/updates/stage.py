@@ -19,6 +19,8 @@ and the SHA-256 of the manifest. On top of the check:
                GitHub out of reach, "unverified": staged, and installed only once an admin
                approved that version (approve()). With require_github_match off they are
                trusted as configured.
+  peer         likewise, the file downloaded from that cluster node (relay.Peers); GitHub out
+               of reach, the node's vouch makes it "available" (check.py).
 
 Never staged: the version that runs, an older one, a pre-release, a release whose files
 don't agree, one whose min_from is newer than the version that runs. One staged release is
@@ -283,11 +285,16 @@ def _of(progress: Optional[Callable[[int, int], None]],
 
 
 def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
-           progress: Optional[Callable[[int], None]]) -> None:
-    """This installation's file from the source that answered, at `dest`. Raises
-    StageError."""
+           progress: Optional[Callable[[int], None]], peers: Any = None) -> None:
+    """This installation's file from the source that answered, at `dest` (a cluster node's
+    through `peers`, relay.Peers). Raises StageError."""
     try:
-        if source.kind == "github":
+        if source.kind == "peer":
+            if peers is None:
+                raise StageError("io", f"the cluster node {source.node} is asked by the "
+                                       "running ser2netweb only")
+            peers.download(source.node, tag.removeprefix("v"), asset, dest, progress)
+        elif source.kind == "github":
             download(github.file_url(tag, asset.name, site), dest, size=asset.size,
                      sha256=asset.sha256, progress=progress)
         elif source.kind == "url":
@@ -301,27 +308,30 @@ def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
     except FetchError as e:
         raise StageError("io", f"{asset.name} could not be downloaded: {e}") from None
     except OSError as e:
-        raise StageError("io", f"{asset.name} could not be copied: {e.strerror or e}") from None
+        how = "copied" if source.kind == "folder" else "downloaded"
+        raise StageError("io", f"{asset.name} could not be {how}: {e.strerror or e}") from None
 
 
 def stage(data_dir: str, settings: Any, current: str, asset_key: Optional[str],
           cache: check.Cache, *, version: Optional[str] = None, api: Optional[str] = None,
           site: Optional[str] = None, progress: Optional[Callable[[int, int], None]] = None,
-          say: Optional[Callable[[str], None]] = None
+          say: Optional[Callable[[str], None]] = None, peers: Any = None
           ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage the release the sources of `settings` (UpdateSettings) have for an
     installation that runs `current` and needs the manifest's file `asset_key`; with
     `version`, only that version. `cache` is the check's (updated in place); `api` /
     `site`: GitHub's addresses (tests); `progress(done, total)`: bytes of the file so far;
-    `say(line)`: what is being done (the log). Returns (the staged.json written, the
+    `say(line)`: what is being done (the log); `peers`: how cluster nodes are asked
+    (relay.Peers; None: a `peer` source is not). Returns (the staged.json written, the
     check's result it was decided from). Raises StageError; the caller holds
     install.locked()."""
     kept: dict[str, Any] = {}
-    result = check.run_check(settings, current, asset_key, cache, api=api, site=site, keep=kept)
+    result = check.run_check(settings, current, asset_key, cache, api=api, site=site, keep=kept,
+                             peers=peers)
     try:
         staged = _stage(data_dir, current, asset_key, cache, result, kept.get("source"),
                         kept.get("found"), version, api, site, progress,
-                        say or (lambda _line: None))
+                        say or (lambda _line: None), peers)
     except StageError as e:
         e.result = result
         raise
@@ -332,7 +342,7 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
            result: dict[str, Any], source: Any, found: Optional[check.Found],
            version: Optional[str], api: Optional[str], site: Optional[str],
            progress: Optional[Callable[[int, int], None]],
-           say: Callable[[str], None]) -> dict[str, Any]:
+           say: Callable[[str], None], peers: Any = None) -> dict[str, Any]:
     """stage(), once the sources were asked: `result` is what the check found, `source`
     the one that answered and `found` what it has."""
     state = result.get("state")
@@ -392,7 +402,7 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
             say(f"ser2netweb {m.version}: fetching {asset.name} ({asset.size} bytes) from "
                 f"{source.kind}")
             remove(path)
-            _fetch(source, m.tag, asset, path, site, _of(progress, asset.size))
+            _fetch(source, m.tag, asset, path, site, _of(progress, asset.size), peers)
         _write(os.path.join(folder, MANIFEST), found.raw_manifest)
         _write(os.path.join(folder, SUMS), found.raw_sums)
         staged = {"version": m.version, "asset": wanted,
