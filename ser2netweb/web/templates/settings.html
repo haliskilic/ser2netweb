@@ -533,6 +533,9 @@
         'safe_values': _("Safe values written (a gateway’s points with a safe value: the broker or the Sparkplug primary host was away for their safe_after_s)"),
         'can_alert': _("CAN bus alert raised (a CAN bus’s alert rules: bus-off, error passive, a silent bus, a missing identifier, a signal’s value, the error frame rate)"),
         'can_alert_cleared': _("CAN bus alert over"),
+        'update_available': _("New ser2netweb release (found by the update check: Settings → Updates; once per release)"),
+        'update_installed': _("ser2netweb updated (the first start of a newer version on this node)"),
+        'update_failed': _("Update failed (an update this node installed itself did not work)"),
       } %}
       {% set event_hints = {
         'client_connected': _("sends the client’s IP address"),

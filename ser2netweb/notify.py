@@ -2,7 +2,8 @@
 a mapping fails to start, clients come and go, a sign-in fails, the data disk is almost
 full, a device sends nothing, a cluster node goes offline, a Modbus unit that a gateway
 polls stops answering or answers again, a TLS certificate is about to end, the system
-clock is stepped (clockwatch.py reports that itself), or ser2netweb has started.
+clock is stepped (clockwatch.py reports that itself), ser2netweb has started, or a new
+release is out or this node was updated (ser2netweb/updates/service.py reports those).
 
 The Notifier watches the supervisor's status snapshot (every POLL_S seconds) and
 turns state changes into events; the login route reports failed sign-ins itself. Every
@@ -92,6 +93,9 @@ def title(event: str) -> str:
         "safe_values": _("safe values written"),
         "can_alert": _("CAN bus alert"),
         "can_alert_cleared": _("CAN bus alert over"),
+        "update_available": _("new ser2netweb release"),
+        "update_installed": _("ser2netweb updated"),
+        "update_failed": _("ser2netweb update failed"),
         "test": _("test notification"),
     }.get(event, event)
 

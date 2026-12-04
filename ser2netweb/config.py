@@ -228,10 +228,11 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "ser2net.lock", "setup-code.txt", "sparkplug-bdseq.json", "hang.log",
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
+                       "update-state.json",  # (ser2netweb/updates/service.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
-                       r"cert-notices\.json\.tmp")
+                       r"cert-notices\.json\.tmp|update-state\.json\.tmp")
 
 
 def foreign_entries(directory: str, config_name: str = "config.json") -> Optional[list[str]]:
@@ -3393,7 +3394,9 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "client_connected", "client_disconnected", "login_failed", "disk_low",
                  "no_data", "data_back", "peer_offline", "peer_back", "service_started",
                  "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values",
-                 "can_alert", "can_alert_cleared")
+                 "can_alert", "can_alert_cleared",
+                 # a new release (ser2netweb/updates/), this node updated, an update that failed
+                 "update_available", "update_installed", "update_failed")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
@@ -3468,6 +3471,308 @@ class NotificationSettings:
                 raise ConfigError(_("Each e-mail recipient needs an @."))
         if not _is_int(self.repeat_s) or not (0 <= self.repeat_s <= 86400):
             raise ConfigError(_("The repeat interval must be between 0 and 86400 seconds."))
+
+
+# ---------------------------------------------------------------------------
+# Updates (ser2netweb/updates/): telling the admins about a new release
+# ---------------------------------------------------------------------------
+# off: nothing is checked; notify (the default): check, show, notify; download / auto: as
+# notify until installing is available
+UPDATE_MODES = ("off", "notify", "download", "auto")
+UPDATE_SOURCE_KINDS = ("github", "folder", "url", "peer")
+UPDATE_SOURCES_MAX = 8
+UPDATE_CHECK_H_DEFAULT = 24
+UPDATE_CHECK_H_RANGE = (1, 168)          # how often: every hour .. once a week
+UPDATE_WINDOW_MIN_RANGE = (15, 1440)     # the maintenance window's length in minutes
+UPDATE_PATH_MAX = 1024
+UPDATE_URL_MAX = 2048
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# a cluster node's id (instance_id) or name, as a peer source names it
+_UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+_HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+
+
+def update_folder_problem(path: Any) -> Optional[str]:
+    """Why `path` can't be an update folder (None when it can): an absolute path of this
+    system (a Windows share \\\\server\\share\\... too), without control characters."""
+    if not isinstance(path, str) or not path.strip():
+        return _("An update folder needs a path.")
+    path = path.strip()
+    if len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
+        return _("The update folder {0} is not a usable path.").format(_shown(path))
+    if not (os.path.isabs(path) or ntpath.isabs(path) or posixpath.isabs(path)):
+        return _("The update folder {0} is not an absolute path.").format(_shown(path))
+    return None
+
+
+def update_url_problem(url: Any) -> Optional[str]:
+    """Why `url` can't be an update URL (None when it can): http:// or https:// with a
+    host, no user name or password in it, no spaces."""
+    if not isinstance(url, str) or not url.strip():
+        return _("An update URL is needed.")
+    url = url.strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+    except ValueError:
+        parts, host = None, None
+    if (parts is None or parts.scheme.lower() not in ("http", "https") or not host
+            or len(url) > UPDATE_URL_MAX or any(c.isspace() or ord(c) < 32 for c in url)):
+        return _("The update URL {0} is not an http:// or https:// address.").format(_shown(url))
+    if parts.username is not None or parts.password is not None:
+        return _("The update URL {0} has a user name or password in it: leave them out.").format(
+            _shown(url))
+    return None
+
+
+@dataclass
+class UpdateSource:
+    """Where updates are looked for (UpdateSettings.sources): GitHub's releases, a folder
+    that holds a release (ser2netweb --make-update-mirror fills one), a web server with
+    the same files, or another cluster node."""
+    kind: str = "github"
+    path: str = ""    # folder
+    url: str = ""     # url
+    node: str = ""    # peer: the node's id or name
+
+    def to_dict(self) -> dict[str, str]:
+        out = {"kind": self.kind}
+        key = {"folder": "path", "url": "url", "peer": "node"}.get(self.kind)
+        if key:
+            out[key] = getattr(self, key)
+        return out
+
+    def where(self) -> str:
+        """The folder, URL or node ("" for GitHub)."""
+        return {"folder": self.path, "url": self.url, "peer": self.node}.get(self.kind, "")
+
+    def label(self) -> str:
+        """As Settings -> Updates writes it, one line: "github", "folder <path>" ..."""
+        where = self.where()
+        return f"{self.kind} {where}" if where else self.kind
+
+    def problem(self) -> Optional[str]:
+        if self.kind == "github":
+            return None
+        if self.kind == "folder":
+            return update_folder_problem(self.path)
+        if self.kind == "url":
+            return update_url_problem(self.url)
+        if self.kind == "peer":
+            if not _UPDATE_NODE.fullmatch(self.node or ""):
+                return _("A cluster node as update source needs its ID or name.")
+            return None
+        return _("{0} is not an update source: use github, folder, url or peer.").format(
+            _shown(self.kind))
+
+
+def update_source_from_line(line: str) -> UpdateSource:
+    """One line of Settings -> Updates -> Sources: "github", "folder <path>", "url <URL>",
+    "peer <node>"; a bare http(s):// address is a URL, a bare absolute path a folder.
+    Raises ConfigError for anything else (or a source that is not usable)."""
+    text = line.strip()
+    word, _sep, rest = text.partition(" ")
+    kind = word.lower()
+    if kind in UPDATE_SOURCE_KINDS:
+        rest = rest.strip()
+    elif text.lower().startswith(("http://", "https://")):
+        kind, rest = "url", text
+    elif update_folder_problem(text) is None:
+        kind, rest = "folder", text
+    else:
+        raise ConfigError(_("{0} is not an update source: use github, folder <path>, url "
+                            "<address> or peer <node>.").format(_shown(text)))
+    source = UpdateSource(kind=kind, **({"folder": {"path": rest}, "url": {"url": rest},
+                                          "peer": {"node": rest}}.get(kind, {})))
+    if kind == "github" and rest:
+        raise ConfigError(_("{0} is not an update source: use github, folder <path>, url "
+                            "<address> or peer <node>.").format(_shown(text)))
+    if problem := source.problem():
+        raise ConfigError(problem)
+    return source
+
+
+@dataclass
+class UpdateWindow:
+    """When automatic installs may run (the auto mode): these days, from `start` (the
+    server's local time) for `length_min` minutes."""
+    days: list[str] = field(default_factory=lambda: list(WEEKDAYS))
+    start: str = "02:00"
+    length_min: int = 60
+
+    def validate(self) -> None:
+        if not self.days or any(d not in WEEKDAYS for d in self.days):
+            raise ConfigError(_("The maintenance window needs one or more days of {0}.").format(
+                _choices(WEEKDAYS)))
+        if not isinstance(self.start, str) or not _HHMM.fullmatch(self.start):
+            raise ConfigError(_("The maintenance window's start must be a time such as 02:00."))
+        low, high = UPDATE_WINDOW_MIN_RANGE
+        if not _is_int(self.length_min) or not low <= self.length_min <= high:
+            raise ConfigError(_("The maintenance window must last {0} to {1} minutes.").format(
+                low, high))
+
+
+@dataclass
+class UpdateSettings:
+    """Updates (ser2netweb/updates/): whether and where this node looks for a new release
+    (notify, the default: once every check_every_h hours, shown to admins and sent as the
+    optional update_available notification; off: nothing at all), and the window automatic
+    installs keep to. A folder or URL source is checked against GitHub's files of the same
+    release while require_github_match (and GitHub can be reached)."""
+    mode: str = "notify"
+    sources: list[UpdateSource] = field(default_factory=lambda: [UpdateSource()])
+    check_every_h: int = UPDATE_CHECK_H_DEFAULT
+    window: UpdateWindow = field(default_factory=UpdateWindow)
+    # (protective: text in a hand-edited one keeps it on)
+    require_github_match: bool = field(default=True, metadata=_PROTECTIVE)
+
+    @property
+    def active(self) -> bool:
+        return self.mode != "off"
+
+    @staticmethod
+    def from_dict(d: Any, notes: Optional[list[FieldNote]] = None, path: str = "",
+                  said: Optional[list[str]] = None) -> "UpdateSettings":
+        """The section as config.json has it. A value that can't be used gets its default
+        and a note (in `said`, English, for the log): a config.json is never refused for
+        it. Without the section (3.2 and older): notify, from GitHub."""
+        notes = [] if notes is None else notes
+        said = [] if said is None else said
+        if d is None:
+            return UpdateSettings()
+        if not isinstance(d, dict):
+            said.append(f"{path.rstrip('.') or 'updates'} {_shown(d)} is not a JSON object: "
+                        "the default (notify, from GitHub) is used")
+            return UpdateSettings()
+        d = dict(d)
+        raw_sources, raw_window = d.get("sources"), d.get("window")
+        u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
+                                          skip=("sources", "window")))
+        mode = u.mode.strip().lower()
+        if mode not in UPDATE_MODES:
+            said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
+                        "notify is used")
+            mode = "notify"
+        u.mode = mode
+        low, high = UPDATE_CHECK_H_RANGE
+        if not low <= u.check_every_h <= high or not _is_int(u.check_every_h):
+            used = UPDATE_CHECK_H_DEFAULT if not _is_number(u.check_every_h) else int(
+                min(max(u.check_every_h, low), high))
+            said.append(f"{path}check_every_h {_shown(u.check_every_h)} is not {low}..{high} "
+                        f"hours: {used} is used")
+            u.check_every_h = used
+        if "sources" in d:
+            u.sources = _update_sources(raw_sources, path, notes, said)
+        if "window" in d:
+            u.window = _update_window(raw_window, path, notes, said)
+        return u
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
+                "check_every_h": self.check_every_h, "window": asdict(self.window),
+                "require_github_match": self.require_github_match}
+
+    def validate(self) -> None:
+        if self.mode not in UPDATE_MODES:
+            raise ConfigError(_("The update mode must be one of {0}.").format(
+                _choices(UPDATE_MODES)))
+        low, high = UPDATE_CHECK_H_RANGE
+        if not _is_int(self.check_every_h) or not low <= self.check_every_h <= high:
+            raise ConfigError(_("Check for updates every {0} to {1} hours.").format(low, high))
+        if self.active and not self.sources:
+            raise ConfigError(_("Updates need a source (github, a folder, a URL or a cluster "
+                                "node), or the mode off."))
+        if len(self.sources) > UPDATE_SOURCES_MAX:
+            raise ConfigError(_("At most {0} update sources.").format(UPDATE_SOURCES_MAX))
+        seen = set()
+        for s in self.sources:
+            if problem := s.problem():
+                raise ConfigError(problem)
+            key = (s.kind, s.where())
+            if key in seen:
+                raise ConfigError(_("The update source {0} is listed twice.").format(s.label()))
+            seen.add(key)
+        if not isinstance(self.require_github_match, bool):
+            raise ConfigError(_("{0}: use true or false (JSON booleans), not a string.").format(
+                "updates.require_github_match"))
+        self.window.validate()
+
+
+def _update_sources(raw: Any, path: str, notes: list[FieldNote],
+                    said: list[str]) -> list[UpdateSource]:
+    """updates.sources from config.json: the usable entries, in order; a note for each one
+    left out. Unreadable as a whole: none (nothing is contacted then; Settings -> Updates
+    says so), never GitHub in its place."""
+    where = f"{path}sources"
+    if isinstance(raw, (str, dict)):
+        raw = [raw]
+    if not isinstance(raw, list):
+        said.append(f"{where} {_shown(raw)} is not a JSON list: no update source is used")
+        return []
+    out: list[UpdateSource] = []
+    for i, item in enumerate(raw):
+        at = f"{where}[{i}]"
+        if isinstance(item, str):
+            item = {"kind": item}
+        if not isinstance(item, dict):
+            said.append(f"{at} {_shown(item)} is not an object: left out")
+            continue
+        kind = item.get("kind")
+        kind = kind.strip().lower() if isinstance(kind, str) else kind
+        if kind not in UPDATE_SOURCE_KINDS:
+            said.append(f"{at}.kind {_shown(item.get('kind'))} is not one of "
+                        f"{_choices(UPDATE_SOURCE_KINDS)}: left out")
+            continue
+        own = {"folder": "path", "url": "url", "peer": "node"}.get(kind)
+        for key, value in item.items():
+            if key != "kind" and key != own:
+                notes.append(FieldNote(f"{at}.{key}", "unknown", value))
+        value = item.get(own) if own else ""
+        source = UpdateSource(kind=kind, **({own: value.strip() if isinstance(value, str)
+                                              else ""} if own else {}))
+        with i18n.english():  # (the log's language)
+            problem = source.problem()
+        if problem:
+            said.append(f"{at}: {problem.rstrip('.')}: left out")
+            continue
+        if any((s.kind, s.where()) == (source.kind, source.where()) for s in out):
+            said.append(f"{at}: {source.label()} is listed already: left out")
+            continue
+        if len(out) == UPDATE_SOURCES_MAX:
+            said.append(f"{at}: more than {UPDATE_SOURCES_MAX} update sources: left out")
+            continue
+        out.append(source)
+    return out
+
+
+def _update_window(raw: Any, path: str, notes: list[FieldNote],
+                   said: list[str]) -> UpdateWindow:
+    """updates.window from config.json; a value that can't be used gets its default."""
+    where = f"{path}window"
+    if not isinstance(raw, dict):
+        if raw is not None:
+            said.append(f"{where} {_shown(raw)} is not a JSON object: the default is used")
+        return UpdateWindow()
+    w = UpdateWindow(**_read_fields(UpdateWindow, raw, notes, where + "."))
+    days = [d.strip().lower()[:3] for d in w.days if isinstance(d, str)]
+    kept = [d for d in WEEKDAYS if d in days]
+    if not kept or len(set(days)) != len(kept):
+        said.append(f"{where}.days {_shown(w.days)} are not days of {_choices(WEEKDAYS)}: "
+                    f"{_shown(kept or list(WEEKDAYS))} {'is' if kept else 'are'} used")
+    w.days = kept or list(WEEKDAYS)
+    m = _HHMM.fullmatch(w.start.strip())
+    if m is None:
+        said.append(f"{where}.start {_shown(w.start)} is not a time such as 02:00: 02:00 is used")
+        w.start = "02:00"
+    else:
+        w.start = f"{int(m.group(1)):02d}:{m.group(2)}"
+    low, high = UPDATE_WINDOW_MIN_RANGE
+    if not _is_int(w.length_min) or not low <= w.length_min <= high:
+        used = 60 if not _is_number(w.length_min) else int(min(max(w.length_min, low), high))
+        said.append(f"{where}.length_min {_shown(w.length_min)} is not {low}..{high} minutes: "
+                    f"{used} is used")
+        w.length_min = used
+    return w
 
 
 class AccountNameError(ValueError):
@@ -3872,6 +4177,9 @@ class AppConfig:
     oidc: OidcSettings = field(default_factory=OidcSettings)
     cluster: ClusterSettings = field(default_factory=ClusterSettings)
     notifications: NotificationSettings = field(default_factory=NotificationSettings)
+    # looking for a new release (written only when it differs from the default: notify,
+    # from GitHub, which is also what a config.json without it reads as)
+    updates: UpdateSettings = field(default_factory=UpdateSettings)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -3906,8 +4214,8 @@ class AppConfig:
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
                "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
-               "notifications", "mappings", "can_buses", "load_notes", "ids_created",
-               "tolerated", "unknown_keys", "newer_writer")
+               "notifications", "updates", "mappings", "can_buses", "load_notes",
+               "ids_created", "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
         admin = dict(_section(d, "admin_ui"))
@@ -3926,6 +4234,8 @@ class AppConfig:
         api_tokens, token_notes = _api_tokens(d.get("api_tokens"))
         personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"))
         pools, pool_notes = _pools(d.get("pools"))
+        update_notes: list[str] = []
+        updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
@@ -3940,6 +4250,7 @@ class AppConfig:
             cluster=ClusterSettings.from_dict(_section(d, "cluster"), notes, "cluster."),
             notifications=NotificationSettings.from_dict(_section(d, "notifications"), notes,
                                                          "notifications."),
+            updates=updates,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -4009,6 +4320,7 @@ class AppConfig:
                 f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
                 "removed: " + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
+        cfg.load_notes += update_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
                 "LDAP: the directory server's certificate is now checked (LDAPS / StartTLS): "
@@ -4162,6 +4474,9 @@ class AppConfig:
             "oidc": asdict(self.oidc),
             "cluster": asdict(self.cluster),
             "notifications": asdict(self.notifications),
+            # only when it is not the default (a release without it drops the key, and
+            # checks nothing)
+            **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
@@ -4586,7 +4901,7 @@ class AppConfig:
         yield ("admin_ui", "admin UI", lambda: (asdict(self.admin_ui), self.session_timeout_s),
                self._validate_admin_ui)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
-                           ("notifications", "notifications")):
+                           ("notifications", "notifications"), ("updates", "updates")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:

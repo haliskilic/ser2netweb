@@ -1,0 +1,219 @@
+"""config.json's `updates` section (ser2netweb/config.py: UpdateSettings).
+
+  * a config without it (3.2 and older) reads as mode notify with the GitHub source, and
+    a save leaves it out of config.json as long as it is the default (an older release then
+    finds nothing it doesn't know); a changed one is written and read back the same;
+  * a value that can't be used gets its default and a load note, never a refusal: a mode or
+    a source kind that doesn't exist, a relative folder, an ftp:// or credentialed URL, a
+    duplicate, too many sources, a check interval out of 1..168 hours, window days, start
+    and length that make no sense, a section that is no object; unknown keys are noted as
+    such; an unreadable source list means no source (never GitHub in its place);
+  * validate() (what a save enforces) refuses the same values in the UI's words, in
+    Turkish too;
+  * Settings -> Updates' source lines: "github", "folder <path>", "url <address>",
+    "peer <node>", a bare address or absolute path; anything else is refused;
+  * the three update events are notification events, none of them on by default.
+
+Run: python3 tests/test_update_config.py
+"""
+import json
+import os
+import tempfile
+
+import _server  # noqa: F401  (the repo root on sys.path)
+
+from ser2netweb import i18n
+from ser2netweb.config import (
+    NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, UPDATE_SOURCES_MAX, AppConfig, ConfigError,
+    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, update_source_from_line,
+)
+
+ABS = "C:\\updates" if os.name == "nt" else "/srv/updates"
+
+
+def test_defaults_and_old_configs():
+    for raw in ({}, {"updates": None}, {"updates": {}}):
+        cfg = AppConfig.from_dict(raw)
+        u = cfg.updates
+        assert u.mode == "notify" and [s.kind for s in u.sources] == ["github"], raw
+        assert u.check_every_h == 24 and u.require_github_match is True, raw
+        assert u.window.days == ["mon", "tue", "wed", "thu", "fri", "sat", "sun"], raw
+        assert (u.window.start, u.window.length_min) == ("02:00", 60), raw
+        assert not cfg.load_notes, (raw, cfg.load_notes)
+        assert "updates" not in cfg.to_dict(), "the default is not written"
+    assert UpdateSettings().active and not UpdateSettings(mode="off").active
+    AppConfig().validate()
+    print("no updates section (3.2): notify from GitHub, every 24 h; the default is not "
+          "written  OK")
+
+
+def test_written_when_changed():
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ConfigStore(os.path.join(tmp, "config.json"))
+        cfg = AppConfig()
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            assert "updates" not in json.load(fh), "a 3.2 release must not meet it"
+        cfg.updates = UpdateSettings(
+            mode="off", sources=[UpdateSource("folder", path=ABS),
+                                 UpdateSource("url", url="https://mirror.example/s2n/"),
+                                 UpdateSource("github"), UpdateSource("peer", node="0123abcd")],
+            check_every_h=6, window=UpdateWindow(["sat", "sun"], "03:30", 90),
+            require_github_match=False)
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            saved = json.load(fh)["updates"]
+        assert saved == {"mode": "off", "check_every_h": 6, "require_github_match": False,
+                         "sources": [{"kind": "folder", "path": ABS},
+                                     {"kind": "url", "url": "https://mirror.example/s2n/"},
+                                     {"kind": "github"}, {"kind": "peer", "node": "0123abcd"}],
+                         "window": {"days": ["sat", "sun"], "start": "03:30",
+                                    "length_min": 90}}, saved
+        back = AppConfig.from_dict(json.load(open(store.path, encoding="utf-8")))
+        assert back.updates == cfg.updates and not back.load_notes, back.load_notes
+        cfg.updates = UpdateSettings()  # back to the default: out of the file again
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            assert "updates" not in json.load(fh)
+    print("a changed section is written and read back the same; back at the default it "
+          "is left out again  OK")
+
+
+def test_notes_never_a_refusal():
+    raw = {"updates": {
+        "mode": "Sometimes", "check_every_h": 500, "require_github_match": "yes",
+        "sources": [{"kind": "folder", "path": "relative/dir"}, "github",
+                    {"kind": "url", "url": "ftp://mirror.example/"},
+                    {"kind": "url", "url": "https://user:pw@mirror.example/"},
+                    {"kind": "teleport"}, {"kind": "github", "colour": "red"}, 42,
+                    {"kind": "peer"}, {"kind": "folder", "path": ABS}],
+        "window": {"days": ["Mon", "funday"], "start": "25:61", "length_min": 5},
+        "colour": "blue"}}
+    cfg = AppConfig.from_dict(raw)
+    u = cfg.updates
+    notes = "\n".join(cfg.load_notes)
+    assert u.mode == "notify" and "updates.mode \"Sometimes\" is not one of" in notes, notes
+    assert u.check_every_h == 168 and "check_every_h 500 is not 1..168 hours: 168" in notes
+    assert u.require_github_match is True, "a protective switch: text keeps it on"
+    assert [(s.kind, s.where()) for s in u.sources] == [("github", ""), ("folder", ABS)], u
+    for part in ("sources[0]: The update folder \"relative/dir\" is not an absolute path",
+                 "sources[2]: The update URL \"ftp://mirror.example/\" is not an http",
+                 "sources[3]: The update URL", "user name or password",
+                 "sources[4].kind \"teleport\" is not one of",
+                 "sources[5]: github is listed already",
+                 "sources[6] 42 is not an object", "sources[7]: A cluster node"):
+        assert part in notes, (part, notes)
+    assert u.window.days == ["mon"] and u.window.start == "02:00" and u.window.length_min == 15
+    assert {"updates.colour", "updates.sources[5].colour"} <= set(cfg.unknown_keys), \
+        cfg.unknown_keys
+    u.validate()   # what it reads as is valid
+    # a section or a list that is nothing like one
+    for bad, says in (({"updates": "everything"}, "is not a JSON object: the default"),
+                      ({"updates": {"sources": 7}}, "is not a JSON list: no update source"),
+                      ({"updates": {"window": [1]}}, "updates.window [1] is not a JSON object")):
+        cfg = AppConfig.from_dict(bad)
+        assert any(says in n for n in cfg.load_notes), (bad, cfg.load_notes)
+    cfg = AppConfig.from_dict({"updates": {"sources": 7}})
+    assert cfg.updates.sources == [], "never GitHub in place of what can't be read"
+    cfg = AppConfig.from_dict({"updates": {"sources": [{"kind": "folder", "path": ABS}] * 2
+                                           + [{"kind": "url", "url": f"https://m{i}.example/"}
+                                              for i in range(UPDATE_SOURCES_MAX + 2)]}})
+    assert len(cfg.updates.sources) == UPDATE_SOURCES_MAX, cfg.updates.sources
+    assert any(f"more than {UPDATE_SOURCES_MAX} update sources" in n for n in cfg.load_notes)
+    # a string source list and a single source object are taken as one entry
+    assert [s.kind for s in AppConfig.from_dict({"updates": {"sources": "github"}})
+            .updates.sources] == ["github"]
+    cfg = AppConfig.from_dict({"updates": {"check_every_h": "12", "mode": " OFF "}})
+    assert (cfg.updates.check_every_h, cfg.updates.mode) == (12, "off"), cfg.updates
+    print("values that can't be used: their defaults and a load note each, never a "
+          "refusal; unknown keys noted; an unreadable source list is no source  OK")
+
+
+def test_validate():
+    def refused(u, words, lang="en"):
+        token = i18n.set_language(lang)
+        try:
+            u.validate()
+        except ConfigError as e:
+            assert words in str(e), (words, str(e))
+            return
+        finally:
+            i18n.reset(token)
+        raise AssertionError(f"accepted: {u}")
+    refused(UpdateSettings(mode="sometimes"), "The update mode must be one of")
+    refused(UpdateSettings(check_every_h=0), "Check for updates every 1 to 168 hours.")
+    refused(UpdateSettings(check_every_h=169), "1 to 168")
+    refused(UpdateSettings(sources=[]), "Updates need a source")
+    UpdateSettings(mode="off", sources=[]).validate()  # off needs none
+    refused(UpdateSettings(sources=[UpdateSource("folder", path="x/y")]), "not an absolute path")
+    refused(UpdateSettings(sources=[UpdateSource("folder", path=ABS + "\x00")]),
+            "not a usable path")
+    refused(UpdateSettings(sources=[UpdateSource("url", url="file:///etc/passwd")]),
+            "is not an http:// or https:// address")
+    refused(UpdateSettings(sources=[UpdateSource("url", url="https://a:b@m.example/")]),
+            "user name or password")
+    refused(UpdateSettings(sources=[UpdateSource("peer", node="no spaces please")]),
+            "needs its ID or name")
+    refused(UpdateSettings(sources=[UpdateSource("github"), UpdateSource("github")]),
+            "is listed twice")
+    refused(UpdateSettings(sources=[UpdateSource("url", url=f"https://m{i}.example/")
+                                    for i in range(UPDATE_SOURCES_MAX + 1)]), "At most")
+    refused(UpdateSettings(window=UpdateWindow([], "02:00", 60)), "one or more days")
+    refused(UpdateSettings(window=UpdateWindow(["mon"], "2am", 60)), "such as 02:00")
+    refused(UpdateSettings(window=UpdateWindow(["mon"], "02:00", 10)), "15 to 1440 minutes")
+    refused(UpdateSettings(sources=[]), "Güncellemeler için bir kaynak", lang="tr")
+    # the whole config: its part is named
+    cfg = AppConfig(updates=UpdateSettings(check_every_h=0))
+    assert any(p.startswith("updates:") for p in cfg.problems()), cfg.problems()
+    print("validate(): modes, the interval, sources (absolute folders, http(s) URLs without "
+          "credentials, node names, no duplicates, at most 8), the window; in Turkish too  OK")
+
+
+def test_source_lines():
+    for line, want in (("github", ("github", "")), ("  GitHub ", ("github", "")),
+                       (f"folder {ABS}", ("folder", ABS)), (ABS, ("folder", ABS)),
+                       ("url https://mirror.example/s2n/", ("url", "https://mirror.example/s2n/")),
+                       ("http://10.0.0.5/updates", ("url", "http://10.0.0.5/updates")),
+                       ("peer 0123abcd", ("peer", "0123abcd"))):
+        s = update_source_from_line(line)
+        assert (s.kind, s.where()) == want, (line, s)
+        assert update_source_from_line(s.label()) == s, "a label reads back as itself"
+    for line in ("github please", "folder", "folder relative/path", "url ftp://x/",
+                 "peer", "somewhere", "../../etc"):
+        try:
+            update_source_from_line(line)
+        except ConfigError:
+            continue
+        raise AssertionError(f"accepted {line!r}")
+    print("Settings -> Updates source lines: github / folder / url / peer, bare addresses "
+          "and absolute paths; the rest refused  OK")
+
+
+def test_events():
+    events = ("update_available", "update_installed", "update_failed")
+    assert set(events) <= set(NOTIFY_EVENTS), NOTIFY_EVENTS
+    assert not set(events) & set(NOTIFY_DEFAULT_EVENTS), "opt-in, like the others"
+    assert not set(events) & set(AppConfig().notifications.events)
+    from ser2netweb import notify
+    assert notify.title("update_available") == "new ser2netweb release"
+    token = i18n.set_language("tr")
+    try:
+        assert notify.title("update_installed") != "ser2netweb updated"
+    finally:
+        i18n.reset(token)
+    print("update_available / update_installed / update_failed: notification events, off "
+          "by default, with titles in both languages  OK")
+
+
+def main():
+    test_defaults_and_old_configs()
+    test_written_when_changed()
+    test_notes_never_a_refusal()
+    test_validate()
+    test_source_lines()
+    test_events()
+    print("\nPASS: the updates section of config.json")
+
+
+if __name__ == "__main__":
+    main()
