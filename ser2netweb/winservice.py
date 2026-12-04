@@ -1468,7 +1468,11 @@ def previous_exe_path(name: str) -> str:
 
 
 def _same_path(a: str, b: str) -> bool:
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    """One file or folder under two spellings (a short 8.3 name, another letter case)."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # (one is missing: by their names then)
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 @contextlib.contextmanager
