@@ -983,7 +983,9 @@ def test_exe_by_hand():
                     raise PermissionError(13, "The process cannot access the file", src)
                 return real(src, dst)
             os.replace = replace
-            windows.REPLACE_RETRY_S, windows._sleep = 0.05, lambda s: time.sleep(0.06)
+            # (the wait far longer than the retry time: Windows' monotonic clock moves in
+            # steps of ~16 ms, so a wait just past it may not count as past it)
+            windows.REPLACE_RETRY_S, windows._sleep = 0.05, lambda s: time.sleep(0.25)
             refused(lambda: windows.swap_running_exe(staged, asset["sha256"], asset["size"],
                                                      exe=exe, reader=reader),
                     "could not be replaced", "Access is denied")
