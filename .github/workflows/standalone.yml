@@ -340,6 +340,19 @@ jobs:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
           SER2NETWEB_SERVICE_TESTS: "1"
         run: python tests/test_windows_service.py
+      # The update the exe installs itself (tests/test_update_windows.py). It needs a newer
+      # version to update to: the same sources built once more with the next version number
+      # (copied, the number raised, PyInstaller run by the build's own Python) into
+      # dist-next/; dist/ser2netweb.exe, the file that is uploaded below, is not touched.
+      - name: Build the "next" version of the exe (what the update test updates to)
+        run: python tests/test_update_windows.py --build-next dist-next
+      - name: Windows service — updates itself, rolls back; the exe run by hand replaces itself
+        timeout-minutes: 30
+        env:
+          SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
+          SER2NETWEB_STANDALONE_NEXT_BIN: dist-next/ser2netweb.exe
+          SER2NETWEB_SERVICE_TESTS: "1"
+        run: python tests/test_update_windows.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ser2netweb-windows-x64
