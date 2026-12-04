@@ -1,0 +1,20 @@
+[Unit]
+# Starts the updater of the standalone Linux binary (ser2netweb-update.service) when
+# ser2netweb asks for an update: an admin chose "Install" in Settings -> Updates, and
+# ser2netweb, which runs unprivileged and can't replace its own program, wrote
+# updates/request.json into its data folder. ser2netweb-install.sh installs and enables
+# both units (--no-self-update leaves them out). By hand, next to
+# ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
+#   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
+# To switch self-update off (Settings -> Updates then says so, and how to update by hand):
+#   sudo systemctl disable --now ser2netweb-update.path
+Description=ser2netweb update — waits for an update request
+Documentation=https://github.com/haliskilic/ser2netweb
+
+[Path]
+PathExists=/var/lib/ser2netweb/updates/request.json
+Unit=ser2netweb-update.service
+
+[Install]
+WantedBy=paths.target
