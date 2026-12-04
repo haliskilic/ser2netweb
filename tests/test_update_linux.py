@@ -32,7 +32,6 @@ the new version's self-check.
 Run: python3 tests/test_update_linux.py   (Linux)
 """
 import dataclasses
-import fcntl
 import hashlib
 import json
 import os
@@ -47,6 +46,8 @@ import time
 if not sys.platform.startswith("linux"):
     print("SKIP: the updater of the Linux binary runs on Linux")
     raise SystemExit(0)
+
+import fcntl  # (POSIX only: after the check above)
 
 import _server  # noqa: F401  (the repo root on sys.path)
 from _fake_github import FakeGitHub, release_files
