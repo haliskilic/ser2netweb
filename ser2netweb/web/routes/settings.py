@@ -43,9 +43,10 @@ from ...i18n import _, ngettext
 from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
+from ...updates.service import InstallRefused
 from . import ops
 from . import updates as updates_view
-from .common import Ctx, client_ip, csrf_failed, has_role, read_form
+from .common import Ctx, client_ip, csrf_failed, has_role, read_form, unchanged_or
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
 )
@@ -161,9 +162,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                            new_api_token: str | None = None, import_preview: dict | None = None,
                            new_cluster_key: str | None = None,
                            restore_preview: dict | None = None, section: str | None = None,
-                           status_code: int = 200, submitted: dict | None = None) -> Response:
+                           status_code: int = 200, submitted: dict | None = None,
+                           install_preview: dict | None = None) -> Response:
         """The Settings page. `section`: the id of the part whose form `ok` / `error` is
-        about (shown there); `submitted`: what a refused form had, shown again in it."""
+        about (shown there); `submitted`: what a refused form had, shown again in it;
+        `install_preview`: the step before an update is installed (updates.confirm)."""
         me = current_user(request)
         new_personal_token = None
         if request.method == "GET" and (done := flash.take(_browser(request), _who(request))):
@@ -172,6 +175,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             new_personal_token = done.get("new_personal_token")
             new_cluster_key = done.get("new_cluster_key")
         admin = me is not None and me.role == "admin"
+        if admin and state.config.updates.active:
+            await state.updates.refresh()  # (what this installation installs by itself)
         # the list reads the backup files: not on the event loop (ConfigStore.backups)
         backups = await asyncio.to_thread(state.store.backups) if admin else []
         # names in a backup that are no account now (deleted since): Settings can take
@@ -255,6 +260,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
                       webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY,
                       updates=updates_view.view(state) if admin else None,
+                      install_preview=install_preview if admin else None,
                       weekdays=WEEKDAYS)
         if new_api_token or new_cluster_key or new_personal_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
@@ -296,6 +302,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return await settings_get(request, section="import", error=_(
                     "This import preview has expired. Upload the file again."))
             return await settings_get(request, import_preview=_preview_of(pending, item))
+        if (version := request.query_params.get("install")) is not None \
+                and not require_role(request, "admin") and state.config.updates.active:
+            # the step before an update is installed: what it interrupts, the approval
+            await state.updates.refresh(force=True)
+            return await settings_get(request, install_preview=updates_view.confirm(
+                state, version.strip()[:32]))
         name = request.query_params.get("restore")
         if name is None or require_role(request, "admin"):
             return await settings_get(request)
@@ -1780,6 +1792,43 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         text, failed = await _check_now(request)
         return _done(request, "updates", **({"error": text} if failed else {"ok": text}))
 
+    async def settings_updates_install(request: Request) -> Response:
+        """Settings -> Updates -> Install <version>, confirmed: download (unless it is
+        there), verify and install the release the check found."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        version = (form.get("version") or "").strip()[:32]
+        try:
+            await state.updates.install(
+                version, by=ctx.actor(request), ip=client_ip(request),
+                force=_checkbox(form, "force"),
+                approve_unverified=_checkbox(form, "approve_unverified"))
+        except InstallRefused as e:
+            text = updates_view.refusal_text(e, version)
+            if e.busy or e.code == "approval-needed":   # the step again, with what it lacks
+                return await settings_get(
+                    request, error=text, section="updates", status_code=400,
+                    install_preview=updates_view.confirm(state, version))
+            return _done(request, "updates", error=text)
+        return _done(request, "updates", ok=_(
+            "The installation of ser2netweb {0} has started: its progress is shown "
+            "here.").format(version))
+
+    async def updates_install_progress(request: Request) -> Response:
+        """How far an installation is, for Settings -> Updates, which asks every 2 s while
+        one is under way: 204 while nothing changed, and 286 once it has ended (htmx then
+        stops asking)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        await state.updates.refresh()
+        ui = updates_view.install_view(state)
+        resp = render(request, "_update_install.html", ui=ui,
+                      status_code=200 if ui["running"] else 286)
+        return unchanged_or(request, resp) if ui["running"] else resp
+
     # ---------------- audit log viewer (admin) ----------------
     AUDIT_PAGE = 100
 
@@ -2263,6 +2312,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/notifications", settings_notifications_post, methods=["POST"]),
         Route("/settings/updates", settings_updates_post, methods=["POST"]),
         Route("/settings/updates/check", settings_updates_check, methods=["POST"]),
+        Route("/settings/updates/install", settings_updates_install, methods=["POST"]),
+        Route("/api/updates/install", updates_install_progress),
         Route("/settings/audit", audit_page),
         Route("/settings/audit.csv", audit_csv),
         Route("/settings/backups/restore", backup_restore, methods=["POST"]),

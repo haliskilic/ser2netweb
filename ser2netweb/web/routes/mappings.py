@@ -157,6 +157,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
     async def dashboard(request: Request) -> Response:
         me = current_user(request)
+        is_admin = me is not None and me.role == "admin"
+        if is_admin and state.config.updates.active:
+            await state.updates.refresh()  # (what this installation installs by itself)
         return render(
             request, "dashboard.html",
             mappings=state.config.mappings,
@@ -164,8 +167,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             admin=state.config.admin_ui,
             cluster_on=state.config.cluster.active,
             me=me, can_edit=can_edit(request),
-            # a newer release, for admins (routes/updates.py)
-            update=updates.banner(state) if me is not None and me.role == "admin" else None,
+            # a newer release and how the last installation ended, for admins
+            # (routes/updates.py)
+            update=updates.banner(state) if is_admin else None,
+            update_result=updates.result_banner(state) if is_admin else None,
         )
 
     async def mapping_duplicate(request: Request) -> Response:

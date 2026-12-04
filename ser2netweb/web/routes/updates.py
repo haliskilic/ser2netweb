@@ -1,14 +1,18 @@
 """Updates in the web UI and the REST API (ser2netweb/updates/):
 
-  the dashboard's banner for admins   a newer release (its version, notes, how to update
-                                      this kind of installation), or one that was refused
-  Settings -> Updates                 the view of it (banner(), view()); its forms are in
-                                      settings.py (/settings/updates, .../check)
+  the dashboard's banner for admins   a newer release (its version, notes, "Install", or how
+                                      to update this kind of installation), one that was
+                                      refused, and how the last installation ended
+  Settings -> Updates                 the view of it (banner(), view(), install_view(),
+                                      confirm()); its forms are in settings.py
+                                      (/settings/updates, .../check, .../install)
   GET  /api/v1/updates                the status (any token: no folder path or URL in it)
   POST /api/v1/updates                check now (an admin token), the status after it
+  POST /api/v1/updates/install        install the release found (an admin token)
 """
 from __future__ import annotations
 
+import os
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -17,10 +21,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import __version__
+from ...i18n import _, ngettext
 from ...updates import REPO
+from ...updates import guards as _guards
 from ...updates import howto as _howto
+from ...updates import install as _install
 from ...updates.check import problem_text
-from ...updates.service import MANUAL_MIN_S, recheck
+from ...updates.service import MANUAL_MIN_S, InstallRefused, recheck
 from ..starlette_compat import Route
 
 if TYPE_CHECKING:
@@ -28,6 +35,10 @@ if TYPE_CHECKING:
     from ...state import AppState
 
 PATH = "/updates"
+INSTALL_PATH = PATH + "/install"
+RESULT_SHOWN_S = 86400.0   # how long the dashboard tells how the last installation ended
+# the installation's states in which something is under way (the pages poll then)
+RUNNING = ("downloading", "installing", "waiting-restart")
 
 
 def _when(t: Any) -> str:
@@ -46,6 +57,29 @@ def _how(state: AppState, version: str) -> dict[str, Any]:
     return _howto.howto(version, service_name=getattr(state, "service_name", "")).view()
 
 
+def install_view(state: AppState) -> dict[str, Any]:
+    """What the pages show of installing: the checker's install status (whole: admins
+    only), and
+      offer          the version "Install" is offered for ("": none, or one is under way)
+      unverified     that release could not be verified completely (an approval is asked)
+      failed_before  why installing that version failed before ("": it did not)
+      running        an installation is under way or waits for a restart
+      last_when      when the last installation ended"""
+    checker = state.updates
+    st = checker.install_status(public=False)
+    offered = checker.offered()
+    version = str(((offered or {}).get("latest") or {}).get("version") or "")
+    can = (offered is not None and offered.get("state") in ("available", "unverified")
+           and st["available"] and st["state"] not in RUNNING
+           and not any(p["code"] == "min-from" for p in offered.get("problems") or []))
+    failed = checker.failed_before(version) if version else None
+    return {**st, "offer": version if can else "",
+            "unverified": offered is not None and offered.get("state") == "unverified",
+            "failed_before": str(failed.get("reason") or "") if failed else "",
+            "running": st["state"] in RUNNING,
+            "last_when": _when((st["last"] or {}).get("at"))}
+
+
 def banner(state: AppState) -> Optional[dict[str, Any]]:
     """What the dashboard tells an admin about a newer release (None: nothing), in the
     page's language."""
@@ -60,7 +94,22 @@ def banner(state: AppState) -> Optional[dict[str, Any]]:
             "current": __version__,
             "source": (r.get("source") or {}).get("kind", ""),
             "problems": [problem_text(p["code"], p["args"]) for p in r.get("problems") or []],
-            "how": _how(state, version) if r["state"] != "rejected" else None}
+            "how": _how(state, version) if r["state"] != "rejected" else None,
+            "install": install_view(state)}
+
+
+def result_banner(state: AppState, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """What the dashboard tells an admin about the last installation, for a day after it
+    ended: {"state": installed / rolled-back / failed, "version", "old" (the version it
+    replaced, or was to), "detail", "when"}; None when there is nothing (recent) to tell."""
+    last = state.updates.last()
+    at = (last or {}).get("at")
+    if last is None or not isinstance(at, (int, float)) or \
+            (time.time() if now is None else now) - at > RESULT_SHOWN_S:
+        return None
+    return {"state": last.get("state", ""), "version": last["to"],
+            "old": last.get("from", ""), "detail": str(last.get("detail") or ""),
+            "when": _when(at)}
 
 
 def form_values(s: UpdateSettings) -> dict[str, Any]:
@@ -72,14 +121,40 @@ def form_values(s: UpdateSettings) -> dict[str, Any]:
             "length_min": s.window.length_min}
 
 
+def _source_label(entry: dict[str, Any]) -> str:
+    """A source root's installer trusts, as Settings -> Updates writes a source."""
+    where = str(entry.get("path") or entry.get("url") or "")
+    return f"{entry.get('kind')} {where}".strip()
+
+
+def _same_place(a: str, b: str) -> bool:
+    return a.rstrip("/\\") == b.rstrip("/\\") or (
+        os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)))
+
+
+def untrusted_sources(s: UpdateSettings, trusted: list[dict[str, str]]) -> list[str]:
+    """The configured sources (GitHub, folders, web servers) root's installer does not
+    accept, as their lines in Settings -> Updates."""
+    out = []
+    for source in s.sources:
+        if source.kind not in ("github", "folder", "url"):
+            continue
+        if not any(t.get("kind") == source.kind and _same_place(
+                str(t.get("path") or t.get("url") or ""), source.where()) for t in trusted):
+            out.append(source.label())
+    return out
+
+
 def view(state: AppState) -> dict[str, Any]:
     """Settings -> Updates: the settings, what the last check found and when the next one
-    comes, how this installation is updated (admins only: it names the folders and URLs)."""
+    comes, how this installation is updated and what it installs by itself (admins only:
+    it names the folders and URLs)."""
     checker = state.updates
     s = checker.settings
     r = recheck(checker.result) if s.active and checker.result else {}
     latest = r.get("latest") or {}
     version = str(latest.get("version") or "")
+    trusted = checker.trusted
     return {"form": form_values(s),
             "state": r.get("state", "pending") if s.active else "off",
             "checked": _when(r.get("checked_at")), "next": _when(checker.next_at),
@@ -89,7 +164,45 @@ def view(state: AppState) -> dict[str, Any]:
             "problems": [problem_text(p["code"], p["args"]) for p in r.get("problems") or []],
             "sources": r.get("sources") or [],
             "how": _how(state, version or __version__),
-            "kind": _howto.install_kind(), "manual_min_s": int(MANUAL_MIN_S)}
+            "kind": _howto.install_kind(), "manual_min_s": int(MANUAL_MIN_S),
+            "install": install_view(state),
+            # the Linux binary under systemd: what root's installer accepts
+            "trusted": [_source_label(t) for t in trusted] if trusted is not None else None,
+            "untrusted": untrusted_sources(s, trusted) if trusted is not None else []}
+
+
+def confirm(state: AppState, version: str) -> dict[str, Any]:
+    """The step before an installation (Settings -> Updates, ?install=<version>): whether
+    `version` is what can be installed now, what installing it interrupts, the clients it
+    disconnects, and whether the release needs an approval."""
+    iv = install_view(state)
+    counts = _guards.counts(state)
+    clients = counts["clients"] + counts["can_clients"]
+    return {"version": version, "valid": bool(version) and iv["offer"] == version,
+            "busy": _guards.busy(state), "clients": clients,
+            "clients_text": ngettext("{0} connected client will be disconnected.",
+                                     "{0} connected clients will be disconnected.",
+                                     clients).format(clients) if clients else "",
+            "unverified": iv["unverified"], "restarts": iv["restarts"], "kind": iv["kind"]}
+
+
+def refusal_text(e: InstallRefused, version: str) -> str:
+    """Why an installation was not started, for the page (its language)."""
+    if e.code == "off":
+        return _("Updates are off: nothing is installed.")
+    if e.code == "busy" and e.busy:
+        return _("Installing now would interrupt what is listed below: tick “Install anyway” "
+                 "to go on.")
+    if e.code == "busy":
+        return _("An update is being downloaded or installed already, or waits for a "
+                 "restart of ser2netweb.")
+    if e.code == "not-found":
+        return _("ser2netweb {0} is not the release the update check offers now: see the "
+                 "status below.").format(version)
+    if e.code == "approval-needed":
+        return _("ser2netweb {0} could not be verified completely: tick the approval to "
+                 "install it.").format(version)
+    return _("This installation can’t install the update by itself: {0}").format(e)
 
 
 def _admin_token(request: Request, state: AppState) -> bool:
@@ -103,37 +216,54 @@ def _caller(request: Request) -> str:
     return token.audit_label if token is not None else "api-token"
 
 
+async def _json_object(request: Request,
+                       required: bool) -> tuple[Optional[dict], Optional[Response]]:
+    """(the request's JSON object, None), or (None, the 400 answer): a body that is no
+    JSON object; an empty one is {} unless `required`."""
+    raw = await request.body()
+    if not raw.strip() and not required:
+        return {}, None
+    try:
+        body = await request.json()
+    except HTTPException:
+        raise
+    except Exception:
+        return None, JSONResponse({"error": "invalid_json"}, status_code=400)
+    if not isinstance(body, dict):
+        return None, JSONResponse({"error": "invalid_json", "detail": "object expected"},
+                                  status_code=400)
+    return body, None
+
+
 def api_routes(state: AppState) -> list[Route]:
-    """GET / POST /api/v1/updates (they read `state` only when called)."""
+    """GET / POST /api/v1/updates and POST .../install (they read `state` only when
+    called)."""
     from ..api import API_PREFIX
     from .common import client_ip
 
-    async def get_updates(request: Request) -> JSONResponse:
-        out = state.updates.status()
-        if out["state"] not in ("off",):
+    def answer(out: dict[str, Any]) -> dict[str, Any]:
+        """The status with how this installation is updated to the release found."""
+        if out["state"] != "off":
             offered = state.updates.offered()
             if offered is not None and offered.get("state") != "rejected":
                 version = str((offered.get("latest") or {}).get("version") or "")
                 out["how"] = _howto.howto(version, service_name=getattr(
                     state, "service_name", "")).view()
-        return JSONResponse(out)
+        return out
+
+    async def get_updates(request: Request) -> JSONResponse:
+        if state.config.updates.active:
+            await state.updates.refresh()
+        return JSONResponse(answer(state.updates.status()))
 
     async def check_updates(request: Request) -> Response:
         if not _admin_token(request, state):
             return JSONResponse({"error": "forbidden",
                                  "detail": "checking for updates needs an admin token"},
                                 status_code=403)
-        raw = await request.body()
-        if raw.strip():
-            try:
-                body = await request.json()
-            except HTTPException:
-                raise
-            except Exception:
-                return JSONResponse({"error": "invalid_json"}, status_code=400)
-            if not isinstance(body, dict):
-                return JSONResponse({"error": "invalid_json", "detail": "object expected"},
-                                    status_code=400)
+        _body, bad = await _json_object(request, required=False)
+        if bad is not None:
+            return bad
         if not state.config.updates.active:
             return JSONResponse({"error": "updates_off",
                                  "detail": "updates.mode is off: nothing is checked"},
@@ -142,19 +272,92 @@ def api_routes(state: AppState) -> list[Route]:
         if asked:
             state.audit(client_ip(request), "update_check", out.get("state", ""),
                         user=_caller(request))
-        return JSONResponse({**out, "checked": asked})
+        return JSONResponse({**answer(out), "checked": asked})
+
+    async def install_update(request: Request) -> Response:
+        if not _admin_token(request, state):
+            return JSONResponse({"error": "forbidden",
+                                 "detail": "installing an update needs an admin token"},
+                                status_code=403)
+        body, bad = await _json_object(request, required=True)
+        if bad is not None or body is None:
+            return bad or JSONResponse({"error": "invalid_json"}, status_code=400)
+        version = body.get("version")
+        flags = {k: body.get(k, False) for k in ("force", "approve_unverified")}
+        unknown = sorted(set(body) - {"version", "force", "approve_unverified"})
+        if not isinstance(version, str) or not version.strip() or unknown \
+                or not all(isinstance(v, bool) for v in flags.values()):
+            return JSONResponse({"error": "invalid_request", "detail": (
+                f"unknown field(s): {', '.join(unknown)}" if unknown else
+                "version: the release to install (text); force, approve_unverified: true "
+                "or false")}, status_code=400)
+        try:
+            await state.updates.install(version.strip(), by=_caller(request),
+                                        ip=client_ip(request), **flags)
+        except InstallRefused as e:
+            error = {"off": "updates_off", "busy": "busy", "not-found": "not_found",
+                     "approval-needed": "approval_needed"}.get(e.code, "not_installable")
+            return JSONResponse({"error": error, "detail": str(e),
+                                 **({"busy": e.busy} if e.busy else {})}, status_code=409)
+        return JSONResponse(answer(state.updates.status(public=False)), status_code=202)
 
     return [Route(API_PREFIX + PATH, get_updates, methods=["GET"]),
-            Route(API_PREFIX + PATH, check_updates, methods=["POST"])]
+            Route(API_PREFIX + PATH, check_updates, methods=["POST"]),
+            Route(API_PREFIX + INSTALL_PATH, install_update, methods=["POST"])]
 
 
 def openapi_schemas() -> dict[str, Any]:
     problem = {"type": "object", "properties": {
         "code": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
         "text": {"type": "string", "description": "the problem in words (English)"}}}
+    install = {
+        "type": "object",
+        "description": "Installing the release found by this installation itself "
+                       "(Settings → Updates → Install).",
+        "properties": {
+            "available": {"type": "boolean", "description": "this installation can install "
+                                                            "an update by itself"},
+            "why": {"type": "string", "description": "why not (empty when it can)"},
+            "kind": {"type": "string", "enum": ["", *_install.KINDS],
+                     "description": "how it installs: the Windows service's or the Linux "
+                                    "service's installer, the program file replaced in "
+                                    "place (windows-exe, linux-exe), pip; empty: this kind "
+                                    "of installation is updated with its own tool (`how`)"},
+            "restarts": {"type": "boolean", "description": "the installer restarts "
+                                                           "ser2netweb itself; false: it has "
+                                                           "to be restarted afterwards"},
+            "state": {"type": "string",
+                      "enum": ["idle", "downloading", "staged", "installing",
+                               "waiting-restart", "installed", "failed", "rolled-back"],
+                      "description": "downloading: the release's file is fetched and "
+                                     "verified; staged: it waits to be installed; "
+                                     "installing: handed over to the installer, or the new "
+                                     "version checks itself; waiting-restart: restart "
+                                     "ser2netweb to finish; installed / failed / "
+                                     "rolled-back: how the installation of `version` ended"},
+            "version": {"type": "string", "description": "the version `state` is about"},
+            "detail": {"type": "string", "description": "why it failed (English)"},
+            "progress": {"type": "integer", "nullable": True,
+                         "description": "per cent of the download (while downloading)"},
+            "staged": {"type": "object", "nullable": True, "properties": {
+                "version": {"type": "string"},
+                "state": {"type": "string", "enum": ["available", "unverified"]},
+                "source": {"type": "string"},
+                "approved": {"type": "boolean", "description": "an admin approved this "
+                                                               "unverified release"},
+                "staged_at": {"type": "number"}}},
+            "last": {"type": "object", "nullable": True,
+                     "description": "the last installation",
+                     "properties": {
+                         "version": {"type": "string"}, "from": {"type": "string"},
+                         "state": {"type": "string",
+                                   "enum": ["installed", "failed", "rolled-back"]},
+                         "detail": {"type": "string"}, "at": {"type": "number"}}}}}
     return {"UpdateStatus": {
         "type": "object",
-        "description": "What this node's update check found (Settings → Updates).",
+        "description": "What this node's update check found (Settings → Updates). A folder, "
+                       "an address or any other path is never named in the answer to a "
+                       "GET, which any token may read: … stands in its place.",
         "properties": {
             "mode": {"type": "string", "enum": ["off", "notify", "download", "auto"]},
             "current": {"type": "string", "description": "the version this node runs"},
@@ -184,6 +387,7 @@ def openapi_schemas() -> dict[str, Any]:
             "sources": {"type": "array", "items": {"type": "object", "properties": {
                 "kind": {"type": "string"},
                 "state": {"type": "string", "enum": ["answered", "failed", "not-yet"]}}}},
+            "install": install,
             "how": {"type": "object", "description": "how this installation is updated to "
                                                      "the release found",
                     "properties": {"kind": {"type": "string"}, "label": {"type": "string"},
@@ -212,4 +416,36 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "sooner, the last status, `checked`: false). 409 updates_off "
                                "while updates.mode is off, 403 for an operator or viewer "
                                "token."),
+    }, INSTALL_PATH: {
+        "post": op("Install the release the update check found (an admin token)",
+                   ("202", "UpdateStatus", "the installation has started: `install.state` "
+                                           "says how far it is"),
+                   "BadRequest", "Conflict", write=True,
+                   body={"required": True, "content": {"application/json": {"schema": {
+                       "type": "object", "required": ["version"], "properties": {
+                           "version": {"type": "string",
+                                       "description": "the release to install: the one the "
+                                                      "check offers (`latest.version`)"},
+                           "force": {"type": "boolean", "default": False,
+                                     "description": "also when it interrupts something "
+                                                    "(409 busy lists what)"},
+                           "approve_unverified": {
+                               "type": "boolean", "default": False,
+                               "description": "the admin's approval of this version when "
+                                              "its state is unverified (kept in the audit "
+                                              "log)"}}}}}},
+                   description="Downloads and verifies this installation's file of the "
+                               "release (unless it is staged already), keeps config.json in "
+                               "backups/ and hands over to the installer; `install` of "
+                               "GET /updates then tells the progress and, after the "
+                               "restart, how it ended (installed, failed, rolled-back). "
+                               "Only where `install.available` is true. 409 `busy`: one is "
+                               "under way, or it would interrupt what `busy` lists (a lent "
+                               "CAN adapter, a capture, a replay, an import that waits) and "
+                               "`force` is not set; `not_found`: not the release that is "
+                               "offered (never an older or the same version, a pre-release "
+                               "or a refused release); `not_installable`: this installation "
+                               "or release can't (`detail` says why); `approval_needed`: an "
+                               "unverified release without `approve_unverified`; "
+                               "`updates_off`. 403 for an operator or viewer token."),
     }}

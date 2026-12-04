@@ -128,6 +128,9 @@ ROUTES = {
     ("POST", "/settings/notifications"): (ADMIN, FORM),
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
+    ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found
+    # the installation's progress, which Settings -> Updates asks for while one runs
+    ("GET", "/api/updates/install"): (ADMIN, NONE),
     ("GET", "/settings/audit"): (ADMIN, NONE),
     ("GET", "/settings/audit.csv"): (ADMIN, NONE),
     ("POST", "/settings/backups/restore"): (ADMIN, FORM),
@@ -160,9 +163,11 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
-    # ---- routes/updates.py: the update check (a check asks the sources: admins) ----
+    # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
+    # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/install"): (TOKEN_ADMIN, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),

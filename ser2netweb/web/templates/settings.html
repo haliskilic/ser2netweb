@@ -603,7 +603,8 @@
   <div class="panel-head"><h2>{{ _("Updates") }}</h2></div>
   {{ feedback('updates') }}
   {% set u = updates %}
-  <p class="muted mb-sm">{{ _("ser2netweb looks for a new release once a day and shows it here and, to admins, on the dashboard, with how to update this installation; nothing is downloaded or installed. Each check asks the sources below in turn; GitHub sees this server’s address and that a ser2netweb asks, nothing else (docs/PRIVACY.md). Off: nothing is checked and nothing is sent.") }}</p>
+  {% set ui = u.install %}
+  <p class="muted mb-sm">{{ _("ser2netweb looks for a new release once a day and shows it here and, to admins, on the dashboard. Where this installation can install it by itself (the Windows exe and service, the Linux binary, a pip environment), an admin installs it with a click: it is downloaded, checked against the release’s checksums and GitHub’s attestations, and installed; a service’s installer puts the version before back when the new one does not run as it did. Elsewhere the command for this kind of installation is shown. Each check asks the sources below in turn; GitHub sees this server’s address and that a ser2netweb asks, and, once a release is downloaded, which of its files (docs/PRIVACY.md). Off: nothing is checked and nothing is sent.") }}</p>
   {% set kinds = {'patch': _("a patch release"), 'minor': _("a minor release"), 'major': _("a major release")} %}
   {% set kind = kinds[u.latest.kind] if u.latest.kind in kinds else '' %}
   <p id="update-status">
@@ -627,8 +628,48 @@
   {% if u.sources %}
   <p class="muted">{{ _("Sources:") }} {% for x in u.sources %}<span class="mono">{{ x.kind }}{% if x.where %} {{ x.where }}{% endif %}</span> {% if x.state == 'answered' %}{{ _("answered") }}{% elif x.state == 'not-yet' %}{{ _("not available yet") }}{% else %}{{ _("failed: %(error)s", error=x.error or '?') }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
   {% endif %}
-  <p>{{ _("This installation: %(kind)s.", kind=u.how.label) }} {{ u.how.steps|join(" ") }}</p>
+  {% if install_preview %}
+  {#- the step before an installation (?install=<version>, routes/updates.py confirm()):
+      what it interrupts, and the approval of a release that could not be verified #}
+  {% set ip = install_preview %}
+  <div id="update-confirm">
+  <h3 class="mt-sm">{{ _("Install ser2netweb %(version)s", version=ip.version) }}</h3>
+  {% if not ip.valid %}
+  <p>{{ _("ser2netweb %(version)s can’t be installed now: it is not the release that is offered, an installation is under way, or this installation does not install updates by itself.", version=ip.version) }}</p>
+  {% else %}
+  <p>{% if ip.restarts %}{{ _("The release is downloaded and verified (unless it is here already), config.json is kept in the backups, and the installer replaces the program and restarts ser2netweb. The new version then checks that the mappings and CAN buses that run now run again; when they don’t, the installer puts this version back.") }}{% else %}{{ _("The release is downloaded and verified (unless it is here already), config.json is kept in the backups, and the program is replaced. ser2netweb then has to be restarted; the new version checks that the mappings and CAN buses that run now run again.") }}{% endif %}{% if ip.clients_text %} {{ ip.clients_text }}{% endif %}</p>
+  <form method="post" action="{{ base }}/settings/updates/install" class="authform mb-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="version" value="{{ ip.version }}">
+    {% if ip.busy %}
+    <p class="mb-sm">{{ _("Installing now interrupts:") }}</p>
+    <ul>{% for line in ip.busy %}<li>{{ line }}</li>{% endfor %}</ul>
+    <label class="chk"><input type="checkbox" name="force" required> {{ _("Install anyway") }}</label>
+    {% endif %}
+    {% if ip.unverified %}
+    <label class="chk"><input type="checkbox" name="approve_unverified" required> {{ _("This release could not be verified completely (see above). I approve installing ser2netweb %(version)s all the same; the approval is kept in the audit log.", version=ip.version) }}</label>
+    {% endif %}
+    <div class="row-actions start">
+      <button class="btn primary" type="submit">{{ _("Install now") }}</button>
+      <a class="btn" href="{{ base }}/settings#updates">{{ _("Cancel") }}</a>
+    </div>
+  </form>
+  {% endif %}
+  </div>
+  {% endif %}
+  {#- an installation's progress and outcome, and "Install": asked for again every 2 s
+      while one is under way (286 from the server ends that) #}
+  {% set hide_offer = install_preview and install_preview.valid %}
+  <div id="update-install"{% if ui.running %} hx-get="{{ base }}/api/updates/install" hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
+  {% include "_update_install.html" %}
+  </div>
+  <p>{{ _("This installation: %(kind)s.", kind=u.how.label) }}{% if ui.available and ui.restarts %} {{ _("It installs an update by itself (Install, above) and restarts ser2netweb; when the new version does not run as this one does, this one is put back.") }} {{ _("By hand:") }}{% elif ui.available %} {{ _("It installs an update by itself (Install, above); ser2netweb then has to be restarted.") }} {{ _("By hand:") }}{% elif ui.kind %} {{ _("It can’t install an update by itself now: %(why)s", why=ui.why) }} {{ _("By hand:") }}{% endif %} {{ u.how.steps|join(" ") }}</p>
   {% for command in u.how.commands %}<div class="snippet-row mb-sm"><code class="mono token-box" id="updates-cmd-{{ loop.index }}">{{ command }}</code><button type="button" class="btn sm" data-copy aria-describedby="updates-cmd-{{ loop.index }}">{{ _("Copy") }}</button></div>{% endfor %}
+  {% if u.trusted is not none %}
+  {#- the Linux binary under systemd: root's installer decides from its own list #}
+  <p class="muted" id="update-trusted">{{ _("The installer, which root runs, takes an update only from a source it trusts:") }} {% for t in u.trusted %}<span class="mono">{{ t }}</span>{% if not loop.last %} · {% endif %}{% endfor %}</p>
+  {% if u.untrusted %}<div class="banner warn">{{ _("Not among them: %(sources)s. The installer refuses an update from there; the guide (Updates) says how a source is added to its list.", sources=u.untrusted|join(', ')) }}</div>{% endif %}
+  {% endif %}
   {% if u.state != 'off' %}
   <form method="post" action="{{ base }}/settings/updates/check" class="inline mt-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -642,8 +683,8 @@
       <select name="updates_mode">
         <option value="off" {% if uf.mode == 'off' %}selected{% endif %}>{{ _("Off: don’t check") }}</option>
         <option value="notify" {% if uf.mode == 'notify' %}selected{% endif %}>{{ _("Notify: check, show the new release and send its notification") }}</option>
-        {% if uf.mode == 'download' %}<option value="download" selected>{{ _("Download (works as Notify in this version)") }}</option>{% endif %}
-        {% if uf.mode == 'auto' %}<option value="auto" selected>{{ _("Automatic (works as Notify in this version)") }}</option>{% endif %}
+        <option value="download" {% if uf.mode == 'download' %}selected{% endif %}>{{ _("Download: also download and verify a new release at once, ready to be installed") }}</option>
+        {% if uf.mode == 'auto' %}<option value="auto" selected>{{ _("Automatic (works as Download in this version)") }}</option>{% endif %}
       </select></label>
     <label>{{ _("Sources, one per line, asked in this order") }} <span class="muted">({{ _('<span class="mono">github</span>; <span class="mono">folder</span> and a path, such as a network share that <span class="mono">ser2netweb --make-update-mirror</span> fills; <span class="mono">url</span> and an address of a web server with the same files; <span class="mono">peer</span> and a cluster node') }})</span>
       <textarea name="updates_sources" rows="3" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="github">{{ uf.sources }}</textarea></label>

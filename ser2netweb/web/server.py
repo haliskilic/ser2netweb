@@ -71,7 +71,9 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 # High-frequency automatic UI refreshes — not logged to all.log to avoid flooding
 # the audit trail (the user actions that drive them ARE logged).
 QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
-               "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico"}
+               "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico",
+               # Settings -> Updates while an update is installed (every 2 s)
+               "/api/updates/install"}
 # ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
 # header, clients, lending and identifier table, its frames, and what its tabs of tools
 # poll: the diagnosis, the signals and a plot's history, the simulation, the jobs, the
