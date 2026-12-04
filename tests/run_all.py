@@ -263,6 +263,7 @@ PORTABLE = [
     "test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
     "test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
     "test_update_cli.py",       # --check-update, --make-update-mirror (a GitHub stand-in)
+    "test_update_files.py",     # the files an update's processes hand to each other; --apply-update
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

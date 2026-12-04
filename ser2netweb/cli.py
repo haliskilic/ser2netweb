@@ -141,6 +141,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "checked against the checksums and GitHub's attestations, then "
                           "exit. Other nodes take their updates from that folder (or a web "
                           "server that serves it): Settings -> Updates -> Sources.")
+    # (an update's own installer process: ser2netweb/updates/install/)
+    upd.add_argument("--apply-update", action="store_true", help=argparse.SUPPRESS)
     run = p.add_argument_group("a running ser2netweb")
     run.add_argument("--reload", action="store_true",
                      help="Have the ser2netweb running with this data directory read config.json "
@@ -417,6 +419,11 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         return print_licenses()
     if args.uninstall_service:
         return _service_call(lambda ws: ws.uninstall(args.service_name))
+    if args.apply_update:  # stdlib only; it reads <data>/updates/request.json
+        from ser2netweb.updates import install
+
+        system_ca_certificates()
+        return install.apply_update(args.data_dir, args.service_name)
     if args.make_update_mirror or args.check_update:  # stdlib only: no bootstrap needed
         system_ca_certificates()
         if args.make_update_mirror:
