@@ -2546,6 +2546,36 @@ verir.
 | Docker | `docker compose pull && docker compose up -d` |
 | kaynak kod kopyası | `git pull` (ya da yeni kaynak kodun üzerine açılması), sonra yeniden başlatma |
 
+**Windows: exe güncellemeyi kendisi kurduğunda.** Bir servis çalıştırdığı exe'yi
+değiştiremez; bu yüzden indirilen exe'yi kendi kurucusu olarak başlatır
+(`<veri>\updates\staged\<sürüm>\ser2netweb-windows-x64.exe --apply-update`); bu süreç servis
+durduğunda da çalışmayı sürdürür. Dosyayı sürümün manifestosu ve `SHA256SUMS` ile bir kez
+daha karşılaştırır ve şunları reddeder: SYSTEM ve Administrators dışında bir hesabın
+değiştirebildiği bir yer (veri klasörü, onun üstünde böyle bir hesabın yeniden
+adlandırabildiği bir klasör, `%ProgramFiles%\ser2netweb`), kurulu olandan daha yeni olmayan
+bir sürüm, bir güncelleme sürerken ikincisi. Sonra servisi durdurur, yeni exe'yi
+`%ProgramFiles%\ser2netweb\ser2netweb.exe`'nin (adlandırılmış bir serviste `<ad>.exe`) yerine
+koyar, servisi başlatır ve yeni sürümün eskisi gibi çalıştığını bildirmesini en çok iki dakika
+bekler. Yeni sürüm başlamazsa, bir sorun bildirirse ya da hiçbir şey bildirmezse yerine
+geçtiği exe geri konur ve yeniden başlatılır (*geri alındı*). Her adım
+`<veri>\updates\update.log` dosyasındadır. Başarılı bir güncellemeden sonra yerine geçilen exe,
+bir sonraki güncelleme başarılı olana kadar `ser2netweb.exe.previous` olarak kalır; ona elle
+dönmek için yönetici komut isteminden:
+
+```
+sc stop ser2netweb
+move /y "%ProgramFiles%\ser2netweb\ser2netweb.exe.previous" "%ProgramFiles%\ser2netweb\ser2netweb.exe"
+sc start ser2netweb
+```
+
+(`move` komutunu `sc query ser2netweb` STOPPED dedikten sonra verin; eski bir sürümün daha
+yeni bir `config.json` ile ne yaptığı:
+[Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
+dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi dosyasını değiştirir:
+çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
+ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
+onu durdurup iki dosyaya eski adlarını verin.
+
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendisi kontrol eder.
 

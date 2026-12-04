@@ -266,6 +266,7 @@ PORTABLE = [
     "test_update_files.py",     # the files an update's processes hand to each other; --apply-update
     "test_update_stage.py",     # staging a release: download, verify, staged.json; the update lock
     "test_update_install.py",   # installing one: the flow, the check of itself, REST, pages, --update
+    "test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
