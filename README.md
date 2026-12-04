@@ -79,6 +79,11 @@ götürür.
   veri gelmiyor, bağlantı koptu, düğüm çevrimdışı, sertifikanın süresi doluyor, saat atladı
   ve daha fazlası.
 
+**Güncellemeler (3.3)** · [ayrıntılar](docs/tr/REHBER.md#güncellemeler)
+- Günde bir kez yeni sürüm kontrolü; bulunan sürüm, bu kurulum türünün komutuyla birlikte
+  admin'lere gösterilir; kaynak GitHub ya da bir ağ klasörü / yerel ayna; varsayılan açık,
+  Ayarlar'dan kapatılır ([ne gönderdiği](docs/PRIVACY.md#host-dışına-neler-çıkar)).
+
 **Modbus ve MQTT** · [ayrıntılar](docs/tr/REHBER.md#modbus-ve-mqtt), [başvuru](docs/MODBUS-MQTT.md)
 - **Modbus ağ geçidi:** tek RTU hattında birden çok Modbus/TCP master, yanıt vermeyen
   slave için `0x0B` exception'ı, salt-okunur, birim yönlendirme.

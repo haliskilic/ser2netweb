@@ -3,7 +3,9 @@
 The page lists how long each store keeps data and the settings that keep less, in English
 and in Turkish. This checks its numbers against the constants they come from, that the
 settings it names exist under those names in the UI (both languages), and that what it calls
-off by default is. Change the code and this fails until the page says the same.
+off by default is. The update check is the one thing on by default that sends something: the
+page says so, what it sends (User-Agent, when) and how it is switched off. Change the code
+and this fails until the page says the same.
 
 Run: python3 tests/test_privacy_doc.py
 """
@@ -18,6 +20,7 @@ from ser2netweb.config import (
     BACKUPS_KEPT, SESSION_TIMEOUT_DEFAULT_S, AppConfig, MappingOptions, MqttSettings,
 )
 from ser2netweb.state import LOG_STDOUT_ENV
+from ser2netweb.updates import USER_AGENT, service
 
 DOC = os.path.join(ROOT, "docs", "PRIVACY.md")
 MB = 1024 * 1024
@@ -58,8 +61,17 @@ def test_numbers():
     with open(os.path.join(ROOT, "ser2netweb", "web", "routes", "login.py"), encoding="utf-8") as fh:
         assert "max_age=600" in fh.read(), "the SSO state cookie's lifetime"
     assert "its state (10 minutes)" in en and "durumu (10 dakika)" in tr
-    print("PRIVACY.md: rotation sizes, backups kept, log and trace limits, cookie lifetimes "
-          "and the failed sign-in limit match the code (EN + TR)  OK")
+    from ser2netweb.config import UPDATE_CHECK_H_DEFAULT
+    assert UPDATE_CHECK_H_DEFAULT == 24 and service.FIRST_DELAY_S == (900.0, 2700.0)
+    assert service.JITTER_MAX_S == 3600.0
+    assert "15 to 45 minutes after a start, then once every 24 hours" in en
+    assert "plus up to an hour at random" in en and "rastgele en çok bir saat" in tr
+    assert "açılıştan 15 ila 45 dakika sonra, sonra her 24 saatte bir" in tr
+    assert USER_AGENT == "ser2netweb"
+    assert "`User-Agent: ser2netweb`" in en and "`User-Agent: ser2netweb`" in tr
+    print("PRIVACY.md: rotation sizes, backups kept, log and trace limits, cookie lifetimes, "
+          "the failed sign-in limit and when the update check asks what match the code "
+          "(EN + TR)  OK")
 
 
 def test_settings_named():
@@ -83,6 +95,18 @@ def test_settings_named():
     for event in ("Client connected", "Failed sign-in to this UI",
                   "Serial device lost", "Mapping failed to start"):
         assert event in en, event
+    # the update check's settings, as Settings -> Updates names them
+    assert '_("Updates")' in page and "*Updates*" in en and f"*{catalog['Updates']}*" in tr
+    for label in ("Off: don’t check", "Mode"):
+        assert f'_("{label}")' in page, label
+        assert f"*{label}*" in en and f"*{catalog[label]}*" in tr, label
+    compare = next(k for k in catalog if k.startswith("Compare a folder’s or web server’s"))
+    assert f'_("{compare}")' in page
+    assert f"*{compare.split(' (')[0]}*" in en, compare
+    assert f"*{catalog[compare].split(' (')[0]}*" in tr, catalog[compare]
+    new_release = next(k for k in catalog if k.startswith("New ser2netweb release ("))
+    assert "*New ser2netweb release*" in en and \
+        f"*{catalog[new_release].split(' (')[0]}*" in tr
     print("PRIVACY.md: the settings it names exist under those names (EN + TR)  OK")
 
 
@@ -96,8 +120,16 @@ def test_off_by_default():
     en, tr = _text()
     assert re.search(r"Notifications\*\* \(Settings → \*Notifications\*, off by default\)", en)
     assert "LAN cluster** (off by default)" in en and "LAN cluster** (varsayılan kapalı)" in tr
+    # the one exception, named as such: the update check is on (notify, from GitHub)
+    assert cfg.updates.mode == "notify" and [s.kind for s in cfg.updates.sources] == ["github"]
+    assert "Only what you set up, and the update check; nothing else is on by default" in en
+    assert "**Update check** (Settings → *Updates*, on by default since 3.3.0)" in en
+    assert "**Güncelleme kontrolü** (Ayarlar → *Güncellemeler*, 3.3.0'dan beri varsayılan açık)" in tr
+    assert '`"updates": {"mode": "off"}`' in en and '`"updates": {"mode": "off"}`' in tr
+    assert "off, nothing at all is sent" in en and "kapalıyken hiçbir şey gönderilmez" in tr
+    assert "no update\n  check" not in en and "no update check, no usage" not in en
     print("PRIVACY.md: notifications, the cluster, MQTT and the new settings are off by "
-          "default, as it says  OK")
+          "default, as it says; the update check is on, said so, with how to turn it off  OK")
 
 
 def main():

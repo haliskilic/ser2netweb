@@ -43,6 +43,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [ports below 1024](#ports-below-1024) ·
   [several instances on one machine](#several-instances-on-one-machine) ·
   [time synchronisation](#time-synchronisation)
+- [Updates](#updates)
 - [Configuration & state files](#configuration--state-files)
 - [Testing](#testing) · [License](#license)
 
@@ -656,9 +657,11 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   reach (the mail server down, say) gets it at the next daily check, and only that one;
   a certificate whose mapping is disabled or the admin UI's TLS off for a while is not
   told again; a renewed certificate starts afresh),
-  the **system clock stepped** while ser2netweb runs (see *Time synchronisation*), and
+  the **system clock stepped** while ser2netweb runs (see *Time synchronisation*),
   **safe values written** (a gateway wrote points to their `safe_value`: the broker or the
-  Sparkplug primary host was away for their `safe_after_s`).
+  Sparkplug primary host was away for their `safe_after_s`), a **new ser2netweb release**
+  (once per release), **ser2netweb updated** (the first start of a newer version) and an
+  **update failed** (see *Updates*).
   Repeats are suppressed, and a test message can be sent. The same events are logged in all.log whether or not they are
   sent.
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
@@ -805,9 +808,10 @@ Windows 11 on ARM also runs the x64 exe (emulated).
 
 Every release also publishes `SHA256SUMS`, a CycloneDX SBOM per binary (`*.cdx.json`), the
 license texts, `ser2netweb-standalone.service`, the systemd unit for the Linux binaries,
-`ser2netweb-install.sh`, which installs a binary with it (see *Run as a service*), and the
-Linux binaries as `.deb` / `.rpm` packages (see *Linux packages*); the binaries and the
-packages carry GitHub build provenance:
+`ser2netweb-install.sh`, which installs a binary with it (see *Run as a service*), the
+Linux binaries as `.deb` / `.rpm` packages (see *Linux packages*), the PyPI package's wheel
+and sdist, and `update-manifest.json`, which the update check reads (see *Updates*); the
+binaries, the packages and the manifest carry GitHub build provenance:
 `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. The Windows exe is **not
 code-signed yet** (it will be once a signing service is configured —
@@ -1071,10 +1075,13 @@ works and runs the same, so units and scripts that name it need no change:
 | `--set-password USER` | set a local account's password (making it an admin account if it doesn't exist), sign its sessions out and turn its two-factor sign-in off; also while ser2netweb runs |
 | `--sign-out-all` | end every web UI session (a new session key) |
 | `--reload` | have the running ser2netweb of this data directory apply `config.json` again (SIGHUP and `systemctl reload` do the same) |
+| `--check-update` | look for a newer release now, with the sources of `config.json` (default GitHub), and say how to update this installation; exit 0 up to date, 2 a newer release, 1 a failed or refused check (see *Updates*) |
+| `--make-update-mirror DIR`, `--version X` | fill DIR with the latest release from GitHub (or X), checked against `SHA256SUMS` and GitHub's attestations, for nodes whose update source is that folder (see *Updates*); `--version` alone prints the version |
 | `--install-service`, `--uninstall-service`, `--service-name NAME`, `--allow-unsafe-location` | the Windows service ([`docs/WINDOWS.md`](WINDOWS.md)) |
 
-`--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version` and
-`--healthcheck` do their work and exit; the others start ser2netweb.
+`--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version`,
+`--healthcheck`, `--check-update` and `--make-update-mirror` do their work and exit; the
+others start ser2netweb.
 
 ### Environment variables
 What a container, a service unit or a script sets for a run (each is explained with its
@@ -2298,6 +2305,86 @@ Windows).
 
 ---
 
+## Updates
+
+ser2netweb looks for a new release by itself (Settings → *Updates*; `updates` in
+`config.json`) and tells its admins: a banner on the dashboard with the version, a link to
+its release notes and how to update this kind of installation, the same in Settings →
+*Updates*, `GET /api/v1/updates` and, as the optional notification *New ser2netweb release*
+(`update_available`), once per release. Nothing is downloaded or installed: the banner gives
+the command for the way this copy was installed (below). The first start of a newer version
+sends the optional *ser2netweb updated* (`update_installed`).
+
+**When and what.** The default mode, *Notify*, checks 15 to 45 minutes after a start and
+then once every 24 hours (*Check every*, 1–168 hours, plus up to an hour at random, so many
+nodes don't ask at once), also across restarts (the next time is kept in
+`update-state.json`). *Check now* (Settings, `POST /api/v1/updates` with an admin token,
+at most once a minute) checks at once; `ser2netweb --check-update` checks from the command
+line (exit 0: up to date, 2: a newer release, 1: the check failed or the release was
+refused), also while the mode is *Off* and while ser2netweb runs. A check asks GitHub's API
+for the latest release with `User-Agent: ser2netweb` and the previous answer's ETag, and
+nothing about this installation; GitHub's limit of 60 API requests an hour per address is
+respected (a check that hit it waits until GitHub's time). [PRIVACY.md](PRIVACY.md#what-leaves-the-host)
+lists exactly what is sent. *Off* (`"updates": {"mode": "off"}`): nothing is checked, nothing
+sent, no file written. Never offered: a pre-release, a version that is not newer.
+
+**Is it the real release?** ser2netweb has no signing key of its own; a release is trusted
+through GitHub. Every release has `update-manifest.json` (each installable file's name, size
+and SHA-256), which must agree with the release's `SHA256SUMS` and with the SHA-256 GitHub's
+API lists for each file, and GitHub must have an attestation that `release.yml` built the
+manifest for that tag (`gh attestation verify update-manifest.json -R haliskilic/ser2netweb`
+checks the same, signatures included). A release whose files don't agree is *refused*:
+shown as such, logged as a warning, never offered. One whose attestation is missing or names
+another workflow is *not verified* (shown with the reason); when GitHub's API can't be
+asked, the check says so and goes on. The patch / minor / major kind comes from the version
+(3.2.0 → 3.2.1 a patch, → 3.3.0 a minor, → 4.0.0 a major release).
+
+**Sources** (*Sources*, one per line, asked in that order; the first that answers wins):
+- `github` — GitHub's releases (the default);
+- `folder <path>` — a folder that holds a release: a network share (`\\server\share\ser2netweb`,
+  `/mnt/share/ser2netweb`) for machines without internet access. Fill it on a machine that
+  has it, with `ser2netweb --make-update-mirror DIR` (the latest release, or `--version X`):
+  it downloads the manifest, `SHA256SUMS` and every installable file, checks the manifest
+  against both and GitHub's attestations of each file, each file's size and SHA-256, keeps
+  what is there already, writes the manifest last and removes the files of the release it
+  replaces (nothing else in the folder). Run it again for the next release (a scheduled task
+  or a cron job);
+- `url <address>` — the same files on a web server (`https://mirror.lan/ser2netweb/`);
+- `peer <node>` — a cluster node that relays what it downloaded (comes with the one-click
+  install; until then the next source is asked).
+
+A folder's or web server's files are compared with GitHub's manifest of the same release
+while *Compare a folder's or web server's files with GitHub's release* is ticked (the
+default): another one refuses them, GitHub out of reach leaves them *not verified* (an admin
+decides). Untick it on a network without internet access: the folder is then trusted as
+configured and nothing is sent to GitHub. The *Maintenance window* (days, start, length) is
+for the automatic installs of a later version.
+
+**How each kind of installation is updated** (what the banner shows; `ser2netweb --about`
+names the kind):
+
+| Installation | Update |
+|---|---|
+| Windows exe, run by hand | download `ser2netweb-windows-x64.exe`, check it against `SHA256SUMS`, replace the exe |
+| Windows service | the new exe, from an elevated prompt: `ser2netweb-windows-x64.exe --install-service` (in place, the data stays) |
+| Linux binary with `ser2netweb-install.sh` | the new binary, unit, script and `SHA256SUMS` in one folder, then `sudo sh ser2netweb-install.sh` |
+| Linux binary by hand | replace the binary, restart |
+| `.deb` / `.rpm` from the repository | `sudo apt update && sudo apt install --only-upgrade ser2netweb`, `sudo dnf upgrade ser2netweb`, `sudo zypper update ser2netweb` |
+| `.deb` / `.rpm` from its file | `sudo apt install ./ser2netweb_X.Y.Z_amd64.deb`, `sudo dnf install ./ser2netweb-X.Y.Z-1.x86_64.rpm` |
+| AUR | `yay -Syu ser2netweb-bin`, then `sudo systemctl try-restart ser2netweb` |
+| pip / pipx | `pipx upgrade ser2netweb` or `python -m pip install --upgrade ser2netweb`, then a restart |
+| Homebrew | `brew upgrade ser2netweb && brew services restart ser2netweb` |
+| Snap | updates itself; now: `sudo snap refresh ser2netweb` |
+| winget / Scoop / Chocolatey | `winget upgrade haliskilic.ser2netweb`, `scoop update ser2netweb`, `choco upgrade ser2netweb` (a service: `--install-service` again) |
+| a distribution's package | the distribution's package manager (its version may come later) |
+| Docker | `docker compose pull && docker compose up -d` |
+| source checkout | `git pull` (or the new source unpacked over it), then a restart |
+
+**A cluster:** the dashboard's cluster panel lists each node's version and what its update
+check found (nodes before 3.3.0: a dash); each node checks for itself.
+
+---
+
 ## Configuration & state files
 
 All state lives in the **data dir** (default `data/`; `--data-dir`, or with `--config` the
@@ -2408,6 +2495,11 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `cert-notices.json` — which *TLS certificate about to expire* notifications were sent
   (per certificate file: its end date and the threshold), so a restart does not send them
   again. Deleted, they are sent once more.
+- `update-state.json` — the update check's: when the next check is due, what the last one
+  found, GitHub's ETag with the release's manifest and `SHA256SUMS`, the versions a *New
+  ser2netweb release* notification went out for and the version that ran last. Written only
+  while updates are on (see *Updates*). Deleted, the next check comes 15 to 45 minutes after
+  the next start.
 - `sparkplug-bdseq.json` — the `bdSeq` of each Sparkplug B edge node's (group/node) last
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.

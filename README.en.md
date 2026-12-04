@@ -74,6 +74,11 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - Webhook (JSON, Slack, Teams, Discord, Telegram) and e-mail: a device lost or back, no data,
   a link down, a node offline, a certificate about to expire, the clock stepped and more.
 
+**Updates (3.3)** · [details](docs/GUIDE.md#updates)
+- A daily check for a new release, shown to admins with the command for this kind of
+  install; from GitHub or a network folder / LAN mirror; on by default, switched off in
+  Settings ([what it sends](docs/PRIVACY.md#what-leaves-the-host)).
+
 **Modbus and MQTT** · [details](docs/GUIDE.md#modbus-and-mqtt), [reference](docs/MODBUS-MQTT.md)
 - **Modbus gateway:** several Modbus/TCP masters on one RTU bus, a `0x0B` exception for a
   slave that doesn't answer, read-only, a unit map.

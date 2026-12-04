@@ -60,7 +60,27 @@ proxy's, unless it is listed under Settings → *Reverse proxy* → *Trusted pro
 
 ### What leaves the host
 
-Only what you set up; nothing is on by default but the web UI itself.
+Only what you set up, and the update check; nothing else is on by default but the web UI
+itself.
+
+- **Update check** (Settings → *Updates*, on by default since 3.3.0): 15 to 45 minutes
+  after a start, then once every 24 hours (*Check every*, plus up to an hour at random),
+  one HTTPS request to GitHub's API (`api.github.com`) for ser2netweb's latest release. It
+  carries `User-Agent: ser2netweb`, the ETag of the previous answer (`If-None-Match`) and
+  GitHub's API headers, nothing else: no version, no instance id, no host name, nothing of
+  the configuration or the use. Only when that release is newer than this one: its
+  `update-manifest.json` and `SHA256SUMS` from `github.com` (served from GitHub's file
+  storage) and one more API request for the manifest's attestation, the same for every
+  installation, so nothing says which kind of installation asks. A folder or web server
+  set as the source (Settings → *Updates* → *Sources*) is read instead, and compared with
+  GitHub's manifest of the same release (one request to `github.com`) unless *Compare a
+  folder's or web server's files with GitHub's release* is unticked. GitHub (and a proxy in
+  between, `HTTPS_PROXY`) sees this server's IP address and the time, as for any visit;
+  GitHub's privacy statement applies. Nothing is downloaded or installed. To switch it off:
+  Settings → *Updates* → *Mode*: *Off: don’t check*, or `"updates": {"mode": "off"}` in
+  `config.json` (then `ser2netweb --reload`); off, nothing at all is sent.
+  `ser2netweb --check-update` checks once when you run it, also while it is off. The
+  optional *New ser2netweb release* notification goes out like any other (below).
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -81,9 +101,10 @@ Only what you set up; nothing is on by default but the web UI itself.
   addresses, a boot id and the time); nodes with the key see each other's mappings and client
   counts, not client addresses, and the audit log of a node a peer changed names the peer and
   its user (`cluster-peer:NODE/USER`).
-- **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no update
-  check, no usage statistics. The web UI loads only its own files (no fonts, CDNs or
-  analytics; its Content-Security-Policy allows nothing else).
+- **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no usage
+  statistics, no crash reports, and the update check says nothing about this installation.
+  The web UI loads only its own files (no fonts, CDNs or analytics; its
+  Content-Security-Policy allows nothing else).
 
 ### Settings that keep less
 
@@ -96,6 +117,8 @@ Only what you set up; nothing is on by default but the web UI itself.
 | Settings → *Retention* | no log record, backup or trace older than that many days | off |
 | Settings → *Users* → *Remove LDAP / OIDC accounts not signed in for (days)* | unused directory accounts removed (never an admin, a local account or the last accounts) | off |
 | Settings → *Web UI access* → *Sign-in notice* | a notice (e.g. a privacy notice) on the sign-in page, with a link | none |
+| Settings → *Updates* → *Mode*: *Off: don’t check* | no update check: nothing is sent to GitHub | on (*Notify*: once a day) |
+| Settings → *Updates* → *Compare a folder’s or web server’s files with GitHub’s release* unticked | with a folder or web server as the source, nothing is sent to GitHub | ticked |
 
 ### Access requests
 
@@ -199,8 +222,28 @@ proxy'ler*'de listelenmedikçe her yerde kaydedilen adres proxy'ninkidir.
 
 ### Host dışına neler çıkar
 
-Yalnızca sizin kurduğunuz şeyler; web arayüzünün kendisi dışında hiçbiri varsayılan olarak
-açık değildir.
+Yalnızca sizin kurduğunuz şeyler ve güncelleme kontrolü; web arayüzünün kendisi dışında
+başka hiçbiri varsayılan olarak açık değildir.
+
+- **Güncelleme kontrolü** (Ayarlar → *Güncellemeler*, 3.3.0'dan beri varsayılan açık):
+  açılıştan 15 ila 45 dakika sonra, sonra her 24 saatte bir (*Kontrol aralığı*, üstüne
+  rastgele en çok bir saat) GitHub'ın API'sine (`api.github.com`) ser2netweb'in en son sürümü
+  için tek bir HTTPS isteği. İstekte `User-Agent: ser2netweb`, önceki yanıtın ETag'i
+  (`If-None-Match`) ve GitHub'ın API başlıkları vardır, başka hiçbir şey yoktur: sürüm yok,
+  kurulum kimliği yok, host adı yok, yapılandırmadan ya da kullanımdan hiçbir şey yok.
+  Yalnızca o sürüm bu sürümden yeniyse: `github.com`'dan (GitHub'ın dosya deposundan sunulur)
+  onun `update-manifest.json` ve `SHA256SUMS` dosyaları ve manifestonun onayı (attestation)
+  için bir API isteği daha; bu istek her kurulum için aynıdır, yani hangi tür kurulumun
+  sorduğunu söylemez. Kaynak olarak bir klasör ya da web sunucusu ayarlanınca (Ayarlar →
+  *Güncellemeler* → *Kaynaklar*) onun yerine o okunur ve *Bir klasörün ya da web sunucusunun
+  dosyalarını GitHub'daki sürümle karşılaştır* işareti kaldırılmadıkça GitHub'daki aynı
+  sürümün manifestosuyla karşılaştırılır (`github.com`'a bir istek). GitHub (ve aradaki bir
+  proxy, `HTTPS_PROXY`) her ziyarette olduğu gibi bu sunucunun IP adresini ve zamanı görür;
+  GitHub'ın gizlilik bildirimi geçerlidir. Hiçbir şey indirilmez ya da kurulmaz. Kapatmak
+  için: Ayarlar → *Güncellemeler* → *Mod*: *Kapalı: kontrol etme*, ya da `config.json`'da
+  `"updates": {"mode": "off"}` (ardından `ser2netweb --reload`); kapalıyken hiçbir şey
+  gönderilmez. `ser2netweb --check-update` çalıştırdığınızda bir kez kontrol eder, kapalıyken
+  de. İsteğe bağlı *Yeni ser2netweb sürümü* bildirimi diğerleri gibi gider (aşağıda).
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
@@ -221,9 +264,10 @@ açık değildir.
   açılış kimliği ve zaman); anahtarı olan düğümler birbirinin eşlemelerini ve istemci
   sayılarını görür, istemci adreslerini görmez; bir eşin değiştirdiği düğümün denetim kaydı
   o eşi ve kullanıcısını adlandırır (`cluster-peer:DÜĞÜM/KULLANICI`).
-- **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: güncelleme
-  denetimi yok, kullanım istatistiği yok. Web arayüzü yalnızca kendi dosyalarını yükler
-  (font, CDN ya da analitik yok; Content-Security-Policy başka bir şeye izin vermez).
+- **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: kullanım
+  istatistiği yok, çökme raporu yok; güncelleme kontrolü de bu kurulum hakkında hiçbir şey
+  söylemez. Web arayüzü yalnızca kendi dosyalarını yükler (font, CDN ya da analitik yok;
+  Content-Security-Policy başka bir şeye izin vermez).
 
 ### Daha az tutan ayarlar
 
@@ -236,6 +280,8 @@ açık değildir.
 | Ayarlar → *Saklama süresi* | o kadar günden eski log kaydı, yedek ya da trace kalmaz | kapalı |
 | Ayarlar → *Kullanıcılar* → *Giriş yapılmayan LDAP / OIDC hesaplarını kaldırma süresi* | kullanılmayan dizin hesapları kaldırılır (bir admin, yerel bir hesap ya da son hesaplar hiçbir zaman) | kapalı |
 | Ayarlar → *Web arayüzü erişimi* → *Giriş bilgilendirmesi* | giriş sayfasında bir bildirim (ör. aydınlatma metni) ve bağlantısı | yok |
+| Ayarlar → *Güncellemeler* → *Mod*: *Kapalı: kontrol etme* | güncelleme kontrolü yok: GitHub'a hiçbir şey gönderilmez | açık (*Bildir*: günde bir kez) |
+| Ayarlar → *Güncellemeler* → *Bir klasörün ya da web sunucusunun dosyalarını GitHub'daki sürümle karşılaştır* işaretsiz | kaynak bir klasör ya da web sunucusuyken GitHub'a hiçbir şey gönderilmez | işaretli |
 
 ### Erişim talepleri
 
