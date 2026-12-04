@@ -249,6 +249,19 @@ def test_release_files_named():
     download = next(st for st in steps(attest) if "name: packages-linux" in st)
     assert "path: artifacts/packages\n" in download, download
     assert "name: packages-linux\n" in jobs(read("standalone.yml"))["packages"]
+    # the wheel and sdist: CI's pypi-dist artifact (what goes to PyPI), whole
+    assert "\n          cp artifacts/pypi-dist/* out/\n" in name_step, name_step
+    made |= set(release_guard.release_dist())
+    dist = next(st for st in steps(attest) if "name: pypi-dist" in st)
+    assert "path: artifacts/pypi-dist\n" in dist, dist
+    # the update manifest, built from those files (with the CHANGELOG's date) before
+    # SHA256SUMS, which lists it too
+    build = ('python3 -m ser2netweb.updates.manifest build out --version "$VERSION" '
+             '--changelog CHANGELOG.md')
+    assert build in name_step and \
+        name_step.index(build) < name_step.index("sha256sum * > SHA256SUMS"), name_step
+    assert "VERSION: ${{ needs.verify.outputs.version }}" in name_step, name_step
+    made.add(release_guard.UPDATE_MANIFEST)
     want = set(release_guard.release_assets())
     assert made | {"SHA256SUMS"} == want, sorted(made ^ want)
     assert "sha256sum * > SHA256SUMS" in name_step, name_step
@@ -258,16 +271,21 @@ def test_release_files_named():
                  if "release_guard.py sboms out/ser2netweb-*.cdx.json" in st)
     first_attest = next(i for i, st in enumerate(order) if "uses: actions/attest-" in st)
     assert order.index(name_step) < guard < first_attest and sboms < first_attest
+    manifest = next(i for i, st in enumerate(order)
+                    if "python3 -m ser2netweb.updates.manifest verify out" in st)
+    assert guard < manifest < first_attest, "the manifest is checked before it is attested"
     provenance = next(st for st in order if "actions/attest-build-provenance@" in st)
     for exe in release_guard.RELEASE_EXECUTABLES:
         assert f"            out/{exe}\n" in provenance, exe
-    for pattern in ("out/ser2netweb_*.deb", "out/ser2netweb-*.rpm"):
+    for pattern in ("out/ser2netweb_*.deb", "out/ser2netweb-*.rpm", "out/ser2netweb-*.whl",
+                    "out/ser2netweb-*.tar.gz", "out/update-manifest.json"):
         assert f"            {pattern}\n" in provenance, pattern
         stem = exe.removesuffix(".exe")
         assert any(f"subject-path: out/{exe}\n          sbom-path: out/{stem}.cdx.json\n" in st
                    for st in order), f"no SBOM attestation for {exe}"
     print(f"the release files are release_guard's {len(want)} names, checked before they are "
-          "attested; every executable has both attestations, every package its provenance  OK")
+          "attested; every executable has both attestations, every package, the wheel, the "
+          "sdist and the update manifest their provenance  OK")
 
 
 def test_pypi_published_last():

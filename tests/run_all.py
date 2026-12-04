@@ -259,6 +259,7 @@ PORTABLE = [
     "test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
     "test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
     "test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
+    "test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

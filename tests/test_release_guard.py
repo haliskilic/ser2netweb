@@ -144,21 +144,30 @@ def _assets(folder):
 
 def test_release_assets():
     want = release_guard.release_assets()
-    assert "SHA256SUMS" in want and len(want) == 16, want
+    assert "SHA256SUMS" in want and len(want) == 19, want
     version = release_guard.app_version(release_guard.ROOT)
     for name in ("ser2netweb-linux-x64", "ser2netweb-linux-arm64.cdx.json",
                  "ser2netweb-windows-x64.exe", "ser2netweb-windows-x64.THIRD-PARTY-LICENSES.txt",
                  "ser2netweb-install.sh", "ser2netweb-standalone.service",
-                 f"ser2netweb_{version}_amd64.deb", f"ser2netweb-{version}-1.aarch64.rpm"):
+                 f"ser2netweb_{version}_amd64.deb", f"ser2netweb-{version}-1.aarch64.rpm",
+                 "update-manifest.json", f"ser2netweb-{version}-py3-none-any.whl",
+                 f"ser2netweb-{version}.tar.gz"):
         assert name in want, name
+    # the update manifest names the same files (ser2netweb/updates/manifest.py)
+    sys.path.insert(0, ROOT)
+    from ser2netweb.updates.manifest import asset_names
+    for v in (version, "3.0.0-rc.1"):
+        assert set(asset_names(v).values()) <= set(release_guard.release_assets(v)), v
     # the packages carry the version: another one's are not this release's files
     other = release_guard.release_assets("3.0.0-rc.1")
     assert "ser2netweb_3.0.0-rc.1_arm64.deb" in other and \
         "ser2netweb-3.0.0-rc.1-1.x86_64.rpm" in other, other
+    # (Python's packaging writes a pre-release's version its own way)
+    assert {"ser2netweb-3.0.0rc1-py3-none-any.whl", "ser2netweb-3.0.0rc1.tar.gz"} <= set(other)
     files = [n for n in want if n != "SHA256SUMS"]
     with tempfile.TemporaryDirectory() as tmp:
         rc, text = _assets(_release_folder(tmp, files))
-        assert rc == 0 and "16 release files" in text, text
+        assert rc == 0 and "19 release files" in text, text
     for change, words in (
             (lambda f: f[1:], ("missing: ",)),
             (lambda f: f + ["ser2net-linux-x64"], ("not a release file: ser2net-linux-x64",)),
@@ -176,8 +185,9 @@ def test_release_assets():
             fh.write("".join(f"{'0' * 64} *{n}\n" for n in files[1:]))
         rc, text = _assets(out)
         assert rc == 1 and "SHA256SUMS lists" in text, text
-    print("release_guard.py assets: exactly the ser2netweb-* files and this version's "
-          "packages, each in SHA256SUMS; a missing one, an old ser2net-* name, another "
+    print("release_guard.py assets: exactly the ser2netweb-* files, this version's "
+          "packages, wheel and sdist and the update manifest, each in SHA256SUMS; a "
+          "missing one, an old ser2net-* name, another "
           "version's package or an incomplete SHA256SUMS fails  OK")
 
 
