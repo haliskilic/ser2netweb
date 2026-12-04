@@ -2468,6 +2468,43 @@ söyler):
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendisi kontrol eder.
 
+### Linux binary'si: güncelleyici
+
+`ser2netweb-install.sh` ile kurulan binary'de ser2netweb yetkisiz bir kullanıcıyla çalışır,
+programı `/usr/local/bin/ser2netweb` ise root'undur: yeni sürümü yerine root'un ayrı bir
+servisi koyar. Betik bunun için iki unit kurar. `ser2netweb-update.path`, ser2netweb'in
+isteğini (veri klasöründeki `updates/request.json`) görür ve `ser2netweb-update.service`'i
+başlatır; bu servis kurulu binary'yi root olarak, bir sandbox içinde bir kez çalıştırır.
+Servis hesabına ait olan veri klasöründeki hiçbir şeye güvenmez: sürümün manifestosunu,
+sağlama toplamlarını ve onaylarını (manifestonun ve binary'nin; ikisi de şart) GitHub'a
+kendisi sorar, yalnızca kurulu olandan daha yeni bir sürümü kurar, hazırlanan dosyayı
+kopyalarken SHA-256'sını kontrol eder, `ser2netweb`'i (çalışıyorsa `ser2netweb-helper`'ı da)
+yeniden başlatır ve yeni sürümün raporunu iki dakika bekler; rapor gelmezse önceki binary'yi
+geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile görülür.
+
+- **Neyi kabul eder:** GitHub'ı ve root'a ait `/etc/ser2netweb/update-trust.json` dosyasında
+  yazanları (sahibi root olmalı, başkası yazamamalı; dosya yoksa yalnızca GitHub).
+  `sudo sh ser2netweb-install.sh --update-source /mnt/updates/ser2netweb` (bir klasör ya da
+  `https://` adresi; birden çok kez verilebilir) dosyayı yazar:
+  ```json
+  {"format": 1, "require_github_match": true,
+   "sources": [{"kind": "github"}, {"kind": "folder", "path": "/mnt/updates/ser2netweb"}]}
+  ```
+  Klasör ya da web sunucusu GitHub'daki aynı sürümle karşılaştırılır. İnternet erişimi
+  olmayan bir ağda `"require_github_match": false` yapın: o zaman güvenilecek tek şey
+  klasördür; bu yüzden root'a ait olmalıdır (ser2netweb hesabının olmamalı, herkes
+  yazamamalı), web sunucusu da `https://` olmalıdır.
+- **Önceki binary** bir sonraki başarılı güncellemeye kadar
+  `/usr/local/bin/ser2netweb.previous` olarak kalır. Elle geri dönmek için:
+  `sudo install -m 0755 /usr/local/bin/ser2netweb.previous /usr/local/bin/ser2netweb &&
+  sudo systemctl restart ser2netweb` (helper çalışıyorsa:
+  `sudo systemctl try-restart ser2netweb-helper`).
+- **Proxy:** `sudo systemctl edit ser2netweb-update`, ardından `[Service]` ve
+  `Environment=HTTPS_PROXY=http://proxy.example:3128`.
+- **Kapatmak:** `sudo systemctl disable --now ser2netweb-update.path` (yeniden açmak:
+  `enable --now`) ya da betiğin `--no-self-update` seçeneği. Güncellemeler o zaman eskisi
+  gibi betikle yapılır.
+
 ---
 
 ## Yapılandırma & durum dosyaları

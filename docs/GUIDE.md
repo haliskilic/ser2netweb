@@ -2383,6 +2383,41 @@ names the kind):
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself.
 
+### Linux binary: the updater
+
+Where `ser2netweb-install.sh` installed the binary, ser2netweb runs unprivileged and its
+program, `/usr/local/bin/ser2netweb`, is root's: a root service of its own puts a new release
+in place. The script installs two units for it. `ser2netweb-update.path` sees ser2netweb's
+request (`updates/request.json` in the data folder) and starts `ser2netweb-update.service`,
+which runs the installed binary once, as root, in a sandbox. It believes nothing in the data
+folder, which is the service account's: it asks GitHub itself for the release's manifest,
+checksums and attestations (of the manifest and of the binary, both required), installs only
+a release newer than the one installed, checks the SHA-256 of the staged file while it copies
+it, restarts `ser2netweb` (and `ser2netweb-helper` when it runs), and waits two minutes for
+the new version's report; without it the binary before is put back and started again.
+`journalctl -u ser2netweb-update` tells each step.
+
+- **What it accepts:** GitHub, and what root's `/etc/ser2netweb/update-trust.json` lists
+  (owned by root, writable by nobody else; missing: GitHub only).
+  `sudo sh ser2netweb-install.sh --update-source /mnt/updates/ser2netweb` (a folder or an
+  `https://` address; more than once) writes it:
+  ```json
+  {"format": 1, "require_github_match": true,
+   "sources": [{"kind": "github"}, {"kind": "folder", "path": "/mnt/updates/ser2netweb"}]}
+  ```
+  A folder or web server is compared with GitHub's release of that version. On a network
+  without internet access set `"require_github_match": false`: the folder is then all there
+  is to trust, so it must be root's (not the account ser2netweb's, not writable by
+  everyone), and a web server `https://`.
+- **The binary before** stays as `/usr/local/bin/ser2netweb.previous` until the next update
+  that holds. Back by hand: `sudo install -m 0755 /usr/local/bin/ser2netweb.previous
+  /usr/local/bin/ser2netweb && sudo systemctl restart ser2netweb` (with the helper:
+  `sudo systemctl try-restart ser2netweb-helper`).
+- **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
+  `Environment=HTTPS_PROXY=http://proxy.example:3128`.
+- **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),
+  or the script's `--no-self-update`. Updates then go through the script, as before.
+
 ---
 
 ## Configuration & state files
