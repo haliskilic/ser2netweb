@@ -2025,9 +2025,12 @@ is no account at all; later starts ignore it.
     It checks the files against `SHA256SUMS` and that the binary runs on this machine,
     creates the `ser2netweb` user and `/var/lib/ser2netweb`, installs the binary as
     `/usr/local/bin/ser2netweb` and the unit as `/etc/systemd/system/ser2netweb.service`,
-    enables and starts the service and waits until it answers. Run it again with a newer
-    release to upgrade (the data stays); `--uninstall` removes the service and the binary
-    (the data and the user stay). It won't hide another `ser2netweb.service` (a package's, a
+    enables and starts the service and waits until it answers. With it come the units of the
+    updater, which installs a new release an admin chooses in Settings → *Updates*
+    (*Updates*, *Linux binary: the updater*; `--no-self-update` leaves them out). Run it again
+    with a newer release to upgrade (the data stays); `--uninstall` removes the service, the
+    updater and the binary (the data and the user stay). It won't hide another
+    `ser2netweb.service` (a package's, a
     source install in `/opt/ser2netweb`) unless you stop that one and pass
     `--replace-unit`; where `/tmp` is mounted `noexec` it has the binary unpack itself in
     `/var/cache/ser2netweb` instead (a drop-in). `--root DIR` only stages the files under DIR.
@@ -2492,6 +2495,41 @@ version until it is restarted; to go back, stop it and give the two files their 
 
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself.
+
+### Linux binary: the updater
+
+Where `ser2netweb-install.sh` installed the binary, ser2netweb runs unprivileged and its
+program, `/usr/local/bin/ser2netweb`, is root's: a root service of its own puts a new release
+in place. The script installs two units for it. `ser2netweb-update.path` sees ser2netweb's
+request (`updates/request.json` in the data folder) and starts `ser2netweb-update.service`,
+which runs the installed binary once, as root, in a sandbox. It believes nothing in the data
+folder, which is the service account's: it asks GitHub itself for the release's manifest,
+checksums and attestations (of the manifest and of the binary, both required), installs only
+a release newer than the one installed, checks the SHA-256 of the staged file while it copies
+it, restarts `ser2netweb` (and `ser2netweb-helper` when it runs), and waits two minutes for
+the new version's report; without it the binary before is put back and started again.
+`journalctl -u ser2netweb-update` tells each step.
+
+- **What it accepts:** GitHub, and what root's `/etc/ser2netweb/update-trust.json` lists
+  (owned by root, writable by nobody else; missing: GitHub only).
+  `sudo sh ser2netweb-install.sh --update-source /mnt/updates/ser2netweb` (a folder or an
+  `https://` address; more than once) writes it:
+  ```json
+  {"format": 1, "require_github_match": true,
+   "sources": [{"kind": "github"}, {"kind": "folder", "path": "/mnt/updates/ser2netweb"}]}
+  ```
+  A folder or web server is compared with GitHub's release of that version. On a network
+  without internet access set `"require_github_match": false`: the folder is then all there
+  is to trust, so it must be root's (not the account ser2netweb's, not writable by
+  everyone), and a web server `https://`.
+- **The binary before** stays as `/usr/local/bin/ser2netweb.previous` until the next update
+  that holds. Back by hand: `sudo install -m 0755 /usr/local/bin/ser2netweb.previous
+  /usr/local/bin/ser2netweb && sudo systemctl restart ser2netweb` (with the helper:
+  `sudo systemctl try-restart ser2netweb-helper`).
+- **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
+  `Environment=HTTPS_PROXY=http://proxy.example:3128`.
+- **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),
+  or the script's `--no-self-update`. Updates then go through the script, as before.
 
 ---
 

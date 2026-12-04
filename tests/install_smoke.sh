@@ -11,13 +11,15 @@
 # 1. ser2netweb-install.sh without options moves it over: ser2net.service, its binary and
 #    /var/lib/ser2net gone, /var/lib/ser2netweb (0700, ser2netweb's) with the same
 #    config.json, the address and the user's drop-in kept, active without restarts, /healthz
-#    on that address; the user ser2net stays;
+#    on that address; the user ser2net stays; the updater's units are installed, its path
+#    unit enabled and waiting;
 # 2. run again (an upgrade): still active, config.json kept;
 # 3. a file that doesn't match SHA256SUMS: refused, the running service untouched;
-# 4. --uninstall --remove-old-user: the service, its unit and the binary gone, the data and
-#    the user ser2netweb kept, 2.9.x's user ser2net removed;
+# 4. --uninstall --remove-old-user: the service, its unit, the updater and the binary gone,
+#    the data and the user ser2netweb kept, 2.9.x's user ser2net removed;
 # 5. a fresh install with /tmp mounted noexec (hardened hosts): the user and a 0700 data
 #    directory made, the binary unpacks itself in its cache directory, and the service runs;
+#    the updater, started with nothing to do, runs there too (its own cache directory);
 # 6. a ser2net.service that isn't 2.9.x's (a stand-in for the classic ser2net daemon's) runs
 #    beside it: an install and --uninstall leave it running and unchanged.
 set -euo pipefail
@@ -36,7 +38,18 @@ fail() {
     echo "FAIL: $*"
     sudo systemctl status ser2netweb ser2net --no-pager || true
     sudo journalctl -u ser2netweb -u ser2net --no-pager -o cat -n 60 || true
+    sudo journalctl -u ser2netweb-update --no-pager -o cat -n 30 || true
     exit 1
+}
+UPDATE_UNITS=/etc/systemd/system/ser2netweb-update
+updater_installed() {  # the updater's units as the release has them, the path unit waiting
+    for u in path service; do
+        sudo cmp -s "$REPO/systemd/ser2netweb-update.$u" "$UPDATE_UNITS.$u" \
+            || fail "$UPDATE_UNITS.$u is not systemd/ser2netweb-update.$u"
+    done
+    [ "$(systemctl is-enabled ser2netweb-update.path)" = enabled ] \
+        && [ "$(prop ActiveState ser2netweb-update.path)" = active ] \
+        || fail "ser2netweb-update.path is not enabled and waiting: $(prop ActiveState ser2netweb-update.path)"
 }
 prop() { systemctl show -p "$1" --value "${2:-ser2netweb}"; }
 healthy() { curl -fsS "$UI/healthz" 2>/dev/null | grep -q ok; }
@@ -90,7 +103,8 @@ grep -q "^Environment=TZ=UTC$" "$UNIT.d/override.conf" || fail "the user's drop-
 healthy || fail "no /healthz on $UI, the address kept from 2.9.0"
 getent passwd ser2net >/dev/null || fail "the user ser2net went without --remove-old-user"
 grep -q "the user ser2net stays" "$rel/out" || fail "no word about the user ser2net"
-echo "moved over: 2.9.0's unit, binary and data folder gone, the data, address and drop-in kept  OK"
+updater_installed
+echo "moved over: 2.9.0's unit, binary and data folder gone, the data, address and drop-in kept; the updater installed  OK"
 
 echo "== 2. run again (an upgrade)"
 before=$(sudo stat -c '%i %Y' "$DATA/config.json")
@@ -98,6 +112,7 @@ sudo sh "$rel/ser2netweb-install.sh" --listen 127.0.0.1:18092 || fail "the secon
 [ "$(prop ActiveState)" = active ] && [ "$(prop NRestarts)" = 0 ] || fail "not running after the upgrade"
 healthy || fail "no /healthz after the upgrade"
 [ "$(sudo stat -c '%i %Y' "$DATA/config.json")" = "$before" ] || fail "config.json was rewritten"
+updater_installed
 echo "upgrade: restarted, the data kept  OK"
 
 echo "== 3. a file that doesn't match SHA256SUMS"
@@ -112,6 +127,8 @@ echo "a changed file: refused, the service left running  OK"
 echo "== 4. --uninstall --remove-old-user"
 sudo sh "$rel/ser2netweb-install.sh" --uninstall --remove-old-user || fail "--uninstall failed"
 [ ! -e "$UNIT" ] && [ ! -e /usr/local/bin/ser2netweb ] || fail "the unit or the binary is still there"
+[ ! -e "$UPDATE_UNITS.path" ] && [ ! -e "$UPDATE_UNITS.service" ] || fail "the updater's units are still there"
+[ "$(prop ActiveState ser2netweb-update.path)" != active ] || fail "the updater's path unit still waits"
 [ "$(prop ActiveState)" != active ] || fail "still running"
 sudo test -f "$DATA/config.json" || fail "the data went too"
 getent passwd ser2netweb >/dev/null || fail "the user ser2netweb went too"
@@ -132,9 +149,16 @@ grep -q "^Environment=TMPDIR=/var/cache/ser2netweb$" "$UNIT.d/tmpdir.conf" || fa
 [ "$(prop ActiveState)" = active ] && [ "$(prop NRestarts)" = 0 ] || fail "not running with a noexec /tmp"
 healthy || fail "no /healthz with a noexec /tmp"
 sudo test -f "$DATA/config.json" || fail "no config.json"
+# the updater in its sandbox, with nothing to do: it starts (unpacked in a cache directory
+# of its own), finds no request and ends well
+updater_installed
+grep -q "^Environment=TMPDIR=/var/cache/ser2netweb-update$" "$UPDATE_UNITS.service.d/tmpdir.conf" \
+    || fail "no tmpdir drop-in for the updater"
+sudo systemctl start ser2netweb-update.service || fail "the updater did not run with a noexec /tmp"
+[ "$(prop Result ser2netweb-update.service)" = success ] || fail "the updater: $(prop Result ser2netweb-update.service)"
 sudo umount /tmp
 trap - EXIT
-echo "fresh install: user, unit, 0700 data directory; noexec /tmp: unpacks in /var/cache/ser2netweb  OK"
+echo "fresh install: user, unit, 0700 data directory; noexec /tmp: unpacks in /var/cache/ser2netweb, the updater in its own  OK"
 
 echo "== 6. a ser2net.service that isn't 2.9.x's"
 printf '%s\n' "[Unit]" "Description=Serial port to network proxy (a stand-in)" "[Service]" \

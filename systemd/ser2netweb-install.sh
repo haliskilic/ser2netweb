@@ -8,12 +8,22 @@
 # then installs (the same names as the manual steps in the README and docs/GUIDE.md):
 #   /usr/local/bin/ser2netweb                   the binary
 #   /etc/systemd/system/ser2netweb.service      ser2netweb-standalone.service
+#   /etc/systemd/system/ser2netweb-update.path, ser2netweb-update.service
+#                                               the updater (below; this script carries them)
 #   /var/lib/ser2netweb                         the data directory (0700, user ser2netweb)
 # and the system user ser2netweb (its own group; the unit adds dialout for the serial
 # ports), enables the service, (re)starts it and waits until it answers. Run again with a
 # newer release to upgrade: the data directory and the user stay as they are. It refuses to
 # hide another ser2netweb.service (a package's, or a source install in /opt/ser2netweb)
 # unless --replace-unit is given.
+#
+# The updater: ser2netweb runs unprivileged and can't replace its own binary. When an admin
+# chooses "Install" for a new release in Settings -> Updates, ser2netweb asks for it;
+# ser2netweb-update.path sees that and starts ser2netweb-update.service, which as root
+# checks the release itself (GitHub's checksums and attestations), installs the binary,
+# restarts the service, and goes back to the binary before (kept as
+# /usr/local/bin/ser2netweb.previous) when the new version doesn't come up
+# (docs/GUIDE.md: Updates). With --no-self-update, updates go through this script only.
 #
 # Up to 2.9.x the binary was called ser2net, and ser2net-install.sh installed it as
 # ser2net.service (/usr/local/bin/ser2net, /var/lib/ser2net, the user ser2net). This script
@@ -30,12 +40,18 @@
 #   --listen IP:PORT  the web UI's address (a drop-in setting SER2NETWEB_BIND_IP /
 #                     SER2NETWEB_PORT; use TLS on a network address, docs/GUIDE.md: Security)
 #   --no-start        install and enable, but don't start
+#   --no-self-update  don't install the updater (and remove one installed before)
+#   --update-source DIR|URL
+#                     a folder (/mnt/updates/ser2netweb) or a web server (https://...) the
+#                     updater accepts releases from besides GitHub; may be given more than
+#                     once. Written to /etc/ser2netweb/update-trust.json, root's own file,
+#                     which you can edit (docs/GUIDE.md: Updates)
 #   --replace-unit    install over another ser2netweb.service (stop and disable it first)
 #   --remove-old-user also remove 2.9.x's user ser2net, unless something may still use it
 #                     (the classic ser2net daemon is installed, or a process runs as it)
-#   --uninstall       stop, disable and remove the service and the binary, and a 2.9.x
-#                     install of ser2net-install.sh not moved over yet (the data
-#                     directories and the users stay)
+#   --uninstall       stop, disable and remove the service, the updater and the binary,
+#                     and a 2.9.x install of ser2net-install.sh not moved over yet (the
+#                     data directories and the users stay)
 #   --root DIR        put the files under DIR only (a staged tree: no user is created and
 #                     systemd is left alone; the commands to finish are printed)
 set -eu
@@ -47,6 +63,13 @@ DROPIN_DIR=/etc/systemd/system/$NAME.service.d
 DATA=/var/lib/$NAME
 CACHE=/var/cache/$NAME
 USER_NAME=$NAME
+# the updater (ser2netweb/updates/install/linux.py): its two units, what it accepts
+UPDATE=$NAME-update
+UPDATE_PATH_DEST=/etc/systemd/system/$UPDATE.path
+UPDATE_SERVICE_DEST=/etc/systemd/system/$UPDATE.service
+UPDATE_DROPIN_DIR=/etc/systemd/system/$UPDATE.service.d
+UPDATE_CACHE=/var/cache/$UPDATE
+TRUST=/etc/$NAME/update-trust.json
 # what ser2net-install.sh of 2.9.x installed
 OLD=ser2net
 OLD_BIN=/usr/local/bin/$OLD
@@ -68,13 +91,41 @@ die() {
 }
 usage() { sed -n '2,/^set -eu$/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
-binary="" unit="" listen="" start=1 replace=0 uninstall=0 root="" remove_old_user=0
+# --update-source: one more source for the trust file (JSON, so nothing that would need
+# escaping there)
+sources="" sources_said=""
+add_update_source() {
+    case $1 in
+        *'"'*|*'\'*) die "--update-source $1: a folder or an address without quotes and backslashes" ;;
+    esac
+    if [ "$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\037\177' | wc -c)" != "$(printf '%s' "$1" | wc -c)" ]; then
+        die "--update-source: a folder or an address without control characters"
+    fi
+    case $1 in
+        http://?*|https://?*)
+            host=${1#*://}
+            host=${host%%/*}
+            case $1 in *[[:space:]]*) die "--update-source $1: an address has no spaces" ;; esac
+            case $host in *@*) die "--update-source: an address without a user name or password" ;; esac
+            sources="$sources,
+    {\"kind\": \"url\", \"url\": \"$1\"}" ;;
+        /*)
+            sources="$sources,
+    {\"kind\": \"folder\", \"path\": \"$1\"}" ;;
+        *) die "--update-source $1: give an absolute folder (/mnt/updates/$NAME) or an http(s):// address" ;;
+    esac
+    sources_said="$sources_said, $1"
+}
+
+binary="" unit="" listen="" start=1 replace=0 uninstall=0 root="" remove_old_user=0 self_update=1
 while [ $# -gt 0 ]; do
     case $1 in
         --binary) [ $# -ge 2 ] || die "--binary needs a file"; binary=$2; shift ;;
         --unit) [ $# -ge 2 ] || die "--unit needs a file"; unit=$2; shift ;;
         --listen) [ $# -ge 2 ] || die "--listen needs IP:PORT"; listen=$2; shift ;;
         --no-start) start=0 ;;
+        --no-self-update) self_update=0 ;;
+        --update-source) [ $# -ge 2 ] || die "--update-source needs a folder or an http(s):// address"; add_update_source "$2"; shift ;;
         --replace-unit) replace=1 ;;
         --remove-old-user) remove_old_user=1 ;;
         --uninstall) uninstall=1 ;;
@@ -103,6 +154,9 @@ if [ -n "$listen" ]; then
 fi
 listen_given=0
 [ -z "$listen" ] || listen_given=1
+if [ "$self_update" = 0 ] && [ -n "$sources" ]; then
+    die "--update-source is for the updater, which --no-self-update leaves out"
+fi
 
 if [ -n "$root" ]; then
     [ -d "$root" ] || die "--root $root is not a folder"
@@ -202,6 +256,151 @@ drop_old_user() {  # --remove-old-user: 2.9.x's account, when nothing else may u
     say "removed the user $OLD_USER"
 }
 
+# --- the updater's units ------------------------------------------------------------
+# systemd/ser2netweb-update.path and systemd/ser2netweb-update.service as this release has
+# them, carried here so that a release's four files stay all there is to download
+# (tests/test_install_script.py keeps the copies the same)
+update_path_unit() {
+    cat <<'UNIT'
+[Unit]
+# Starts the updater of the standalone Linux binary (ser2netweb-update.service) when
+# ser2netweb asks for an update: an admin chose "Install" in Settings -> Updates, and
+# ser2netweb, which runs unprivileged and can't replace its own program, wrote
+# updates/request.json into its data folder. ser2netweb-install.sh installs and enables
+# both units (--no-self-update leaves them out). By hand, next to
+# ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
+#   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
+# To switch self-update off (Settings -> Updates then says so, and how to update by hand):
+#   sudo systemctl disable --now ser2netweb-update.path
+Description=ser2netweb update — waits for an update request
+Documentation=https://github.com/haliskilic/ser2netweb
+
+[Path]
+PathExists=/var/lib/ser2netweb/updates/request.json
+Unit=ser2netweb-update.service
+
+[Install]
+WantedBy=paths.target
+UNIT
+}
+update_service_unit() {
+    cat <<'UNIT'
+[Unit]
+# The updater of the standalone Linux binary in /usr/local/bin/ser2netweb, which
+# ser2netweb-install.sh installs with ser2netweb-update.path. ser2netweb runs unprivileged
+# and can't replace its own program, which is root's. When an admin chooses "Install" in
+# Settings -> Updates it writes updates/request.json into its data folder, the path unit
+# sees that, and this unit runs once: as root, the INSTALLED binary (never the staged
+# file) with --apply-update. It believes nothing in the data folder, which is the service
+# account's: it asks GitHub itself for the release's manifest, checksums and attestations
+# (or a folder / web server that root's /etc/ser2netweb/update-trust.json lists), installs
+# only a release newer than the binary, copies the staged file while it checks its
+# SHA-256, keeps the binary before as /usr/local/bin/ser2netweb.previous, restarts
+# ser2netweb (and the helper unit when it runs), and puts the binary before back when the
+# new version does not report within two minutes that it runs as before
+# (ser2netweb/updates/install/linux.py; docs/GUIDE.md: "Updates").
+#   journalctl -u ser2netweb-update      what it did and why, step by step
+# A proxy for its requests to GitHub: sudo systemctl edit ser2netweb-update, and add
+#   [Service]
+#   Environment=HTTPS_PROXY=http://proxy.example:3128
+Description=ser2netweb update — installs a verified release of the binary (root)
+Documentation=https://github.com/haliskilic/ser2netweb
+After=network-online.target
+Wants=network-online.target
+# a request comes once per update: a dozen starts a minute is a loop, which stops here
+StartLimitIntervalSec=60
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb
+# the checks, the restart, two minutes for the new version's report, a rollback; an
+# update that finds another in progress waits up to five minutes for it
+TimeoutStartSec=20min
+# a root process loads its code from the binary only, never from a folder a variable names
+UnsetEnvironment=SER2NETWEB_LIB_OVERRIDE SER2NET_LIB_OVERRIDE
+
+# --- Hardening (a root service: only what replacing the binary needs) ---
+# root (no User=): the binary's folder is root's. Of root's capabilities only
+#   CAP_DAC_OVERRIDE  read the request and the staged file in the data folder, which is
+#                     the account ser2netweb's (0700), and write outcome.json there
+#   CAP_CHOWN         hand outcome.json to that account, so that ser2netweb can read it
+#   CAP_FOWNER        take the request away also from a folder its owner made sticky
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+NoNewPrivileges=true
+# everything read-only but the binary's folder and the data folder. The data folder as a
+# whole, not its updates/ subfolder: that name is the service account's to replace with a
+# link, which systemd would follow, making whatever it points at writable here
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /var/lib/ser2netweb
+ProtectHome=true
+# (the binary unpacks itself into its own /tmp)
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+# AF_INET / AF_INET6: HTTPS to GitHub (or the web server root trusts) and DNS; AF_UNIX:
+# systemctl's connection to systemd, the resolver's socket
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+# as ser2netweb's other units, and the chown calls back (outcome.json, above)
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+UMask=0077
+UNIT
+}
+install_update_units() {
+    update_path_unit > "$root$UPDATE_PATH_DEST.new"
+    update_service_unit > "$root$UPDATE_SERVICE_DEST.new"
+    chmod 0644 "$root$UPDATE_PATH_DEST.new" "$root$UPDATE_SERVICE_DEST.new"
+    mv -f "$root$UPDATE_PATH_DEST.new" "$root$UPDATE_PATH_DEST"
+    mv -f "$root$UPDATE_SERVICE_DEST.new" "$root$UPDATE_SERVICE_DEST"
+    say "installed $UPDATE_PATH_DEST and $UPDATE_SERVICE_DEST (the updater)"
+    if [ "$noexec_tmp" = 1 ]; then
+        mkdir -p "$root$UPDATE_DROPIN_DIR"
+        printf '%s\n' "# written by $NAME-install.sh: /tmp is mounted noexec here, and the binary" \
+            "# unpacks itself on every start (into its cache directory instead)" \
+            "[Service]" "CacheDirectory=$UPDATE" "CacheDirectoryMode=0700" \
+            "Environment=TMPDIR=$UPDATE_CACHE" > "$root$UPDATE_DROPIN_DIR/tmpdir.conf"
+        chmod 0644 "$root$UPDATE_DROPIN_DIR/tmpdir.conf"
+    fi
+}
+remove_update_units() {  # succeeds when there was something of the updater's to remove
+    [ -e "$root$UPDATE_PATH_DEST" ] || [ -e "$root$UPDATE_SERVICE_DEST" ] || return 1
+    if [ "$live" = 1 ]; then systemctl disable --now "$UPDATE.path" 2>/dev/null || true; fi
+    rm -f "$root$UPDATE_PATH_DEST" "$root$UPDATE_SERVICE_DEST" "$root$UPDATE_DROPIN_DIR/tmpdir.conf"
+    rmdir "$root$UPDATE_DROPIN_DIR" 2>/dev/null || true
+    return 0
+}
+write_trust() {  # --update-source: what root's updater accepts besides GitHub
+    [ -n "$sources" ] || return 0
+    [ -d "$root$(dirname "$TRUST")" ] || install -d -m 0755 "$root$(dirname "$TRUST")"
+    printf '%s\n' '{' '  "format": 1,' '  "sources": [' "    {\"kind\": \"github\"}$sources" \
+        '  ],' '  "require_github_match": true' '}' > "$root$TRUST.new"
+    chmod 0644 "$root$TRUST.new"
+    if [ -f "$root$TRUST" ] && ! cmp -s "$root$TRUST.new" "$root$TRUST"; then
+        keep=$root$TRUST.$(date +%Y%m%d%H%M%S)
+        cp -p "$root$TRUST" "$keep"
+        say "$TRUST is written anew: the one before is kept as ${keep#"$root"}"
+    fi
+    mv -f "$root$TRUST.new" "$root$TRUST"
+    say "the updater accepts releases from GitHub$sources_said ($TRUST; a folder or web server is compared with GitHub's release unless you set require_github_match to false there)"
+}
+
 if [ "$uninstall" = 1 ]; then
     if [ -e "$root$UNIT_DEST" ] && ! ours; then
         die "$UNIT_DEST is not the binary's unit (it doesn't run $BIN_DEST): not removing it"
@@ -216,6 +415,10 @@ if [ "$uninstall" = 1 ]; then
     fi
     rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$DROPIN_DIR/tmpdir.conf" "$root$BIN_DEST"
     rmdir "$root$DROPIN_DIR" 2>/dev/null || true
+    # the updater, and what it keeps next to the binary (the binary before, its lock)
+    if remove_update_units; then say "removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST)"; fi
+    bin_dir=$root$(dirname "$BIN_DEST")
+    rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock"
     removed="$BIN_DEST and $UNIT_DEST"
     kept="$DATA and the user $USER_NAME"
     if [ "$old_install" = 1 ]; then  # 2.9.x's, never moved over: it goes as well
@@ -239,6 +442,9 @@ if [ "$uninstall" = 1 ]; then
     if [ "$old_install" = 1 ] && [ "$old_user_removed" = 0 ]; then kept="$kept and the user $OLD_USER"; fi
     say "removed $removed; kept $kept"
     say "(to remove them too: sudo userdel $USER_NAME && sudo rm -rf $DATA)"
+    if [ -e "$root$TRUST" ]; then
+        say "kept $TRUST as well (what the updater accepts; to remove it: sudo rm $TRUST)"
+    fi
     exit 0
 fi
 
@@ -395,6 +601,16 @@ if [ "$noexec_tmp" = 1 ]; then
     say "/tmp is mounted noexec: the service unpacks into $CACHE ($DROPIN_DIR/tmpdir.conf)"
 fi
 
+# --- the updater ----------------------------------------------------------------------
+if [ "$self_update" = 1 ]; then
+    install_update_units
+    write_trust
+elif remove_update_units; then
+    say "--no-self-update: removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST); update with this script"
+else
+    say "--no-self-update: no updater; update with this script (docs/GUIDE.md: Updates)"
+fi
+
 # --- moving 2.9.x's install over: its service, data and drop-ins --------------------
 moved=0
 if [ "$migrate" = 1 ]; then
@@ -501,17 +717,26 @@ if [ "$live" = 0 ]; then
     else
         echo "  chown $USER_NAME:$USER_NAME $DATA"
     fi
-    echo "  systemctl daemon-reload && systemctl enable --now $NAME"
+    if [ "$self_update" = 1 ]; then
+        echo "  systemctl daemon-reload && systemctl enable --now $NAME $UPDATE.path"
+    else
+        echo "  systemctl daemon-reload && systemctl enable --now $NAME"
+    fi
     exit 0
 fi
 
 # --- systemd ------------------------------------------------------------------------
 systemctl daemon-reload
 systemctl enable "$NAME.service"
+if [ "$self_update" = 1 ]; then systemctl enable "$UPDATE.path"; fi
 if [ "$start" = 0 ]; then
     finish_migration
     old_user_only
-    say "enabled; (re)start it with: sudo systemctl restart $NAME"
+    if [ "$self_update" = 1 ]; then
+        say "enabled; (re)start it with: sudo systemctl restart $NAME $UPDATE.path"
+    else
+        say "enabled; (re)start it with: sudo systemctl restart $NAME"
+    fi
     exit 0
 fi
 systemctl restart "$NAME.service"
@@ -535,6 +760,11 @@ if [ -z "$answer" ]; then
     die "the service runs but doesn't answer (journalctl -u $NAME)"
 fi
 say "running: $answer"
+if [ "$self_update" = 1 ]; then
+    # (restart: a path unit that ran already takes the new file's settings)
+    systemctl restart "$UPDATE.path"
+    say "updates: an admin installs a new release in Settings -> Updates ($UPDATE.service does it as root; to switch that off: sudo systemctl disable --now $UPDATE.path)"
+fi
 finish_migration
 old_user_only
 say "set the first password in the browser, or: sudo -u $USER_NAME $BIN_DEST --data-dir $DATA --set-password admin"
