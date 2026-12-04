@@ -12,6 +12,14 @@ stand-in binary. tests/install_smoke.sh runs it for real on CI's throwaway runne
 - --listen writes the address drop-in; a bad address installs nothing;
 - running it again upgrades: the binary is replaced, the data stays, a unit changed in place
   is kept aside;
+- the updater (ser2netweb-update.path and ser2netweb-update.service, which the script
+  carries: the same text as the files in systemd/) is installed with the service, also by
+  an upgrade of an install that had none; --no-self-update leaves it out and removes one
+  that is there; --update-source DIR|URL (more than once) writes root's
+  /etc/ser2netweb/update-trust.json, which the updater reads back as given (GitHub first,
+  the comparison with GitHub on), keeps an edited one aside, and refuses what it can't
+  write as it is (a relative path, another scheme, quotes, a user name in an address);
+  --uninstall removes the units and what the updater keeps next to the binary;
 - it refuses to hide another ser2netweb.service (a package's, a source install in
   /opt/ser2netweb) unless --replace-unit; --uninstall removes only its own files;
 - release.yml attaches it to every release, covered by SHA256SUMS;
@@ -29,6 +37,7 @@ stand-in binary. tests/install_smoke.sh runs it for real on CI's throwaway runne
 Run: python3 tests/test_install_script.py   (POSIX)
 """
 import hashlib
+import json
 import os
 import platform
 import re
@@ -49,6 +58,14 @@ OLD_DATA, OLD_DROPIN = "var/lib/ser2net", "etc/systemd/system/ser2net.service.d"
 UNIT = os.path.join(ROOT, "systemd", "ser2netweb-standalone.service")
 BIN, UNIT_DEST = "usr/local/bin/ser2netweb", "etc/systemd/system/ser2netweb.service"
 DATA, DROPIN = "var/lib/ser2netweb", "etc/systemd/system/ser2netweb.service.d"
+# the updater's units, which the script carries, and root's file of what it accepts
+UPDATE_PATH = "etc/systemd/system/ser2netweb-update.path"
+UPDATE_SERVICE = "etc/systemd/system/ser2netweb-update.service"
+UPDATER = [UPDATE_PATH, UPDATE_SERVICE]
+UPDATE_UNITS = {UPDATE_PATH: os.path.join(ROOT, "systemd", "ser2netweb-update.path"),
+                UPDATE_SERVICE: os.path.join(ROOT, "systemd", "ser2netweb-update.service")}
+TRUST = "etc/ser2netweb/update-trust.json"
+ENABLE = "systemctl daemon-reload && systemctl enable --now ser2netweb"
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(
     platform.machine().lower())
 
@@ -144,7 +161,28 @@ def test_names_match_the_unit():
         assert "/etc/systemd/system/ser2netweb.service" in text and "ser2netweb-install.sh" in text
     mode = os.stat(SCRIPT).st_mode
     assert mode & stat.S_IXUSR, "systemd/ser2netweb-install.sh is not executable"
-    print("the script installs what the unit and the README name  OK")
+    # the updater's units: carried in the script, the same text as the files in systemd/
+    raw = read(SCRIPT)
+    carried = re.findall(r"(?ms)^    cat <<'UNIT'\n(.*?\n)UNIT\n", raw)
+    assert carried == [read(UPDATE_UNITS[UPDATE_PATH]), read(UPDATE_UNITS[UPDATE_SERVICE])], (
+        "systemd/ser2netweb-install.sh carries another ser2netweb-update.path / .service "
+        "than systemd/ has: copy each file between its cat <<'UNIT' and UNIT lines")
+    updater = read(UPDATE_UNITS[UPDATE_SERVICE])
+    assert f"\nExecStart={exec_start.group(1)} --apply-update --data-dir " \
+           f"{exec_start.group(2)}\n" in updater
+    assert f"\nPathExists={exec_start.group(2)}/updates/request.json\n" in read(
+        UPDATE_UNITS[UPDATE_PATH])
+    for dest in (UPDATE_PATH, UPDATE_SERVICE, TRUST):
+        assert f"=/{dest}\n" in script.replace("$UPDATE", "ser2netweb-update"), dest
+    if sys.platform.startswith("linux"):
+        sys.path.insert(0, ROOT)
+        from ser2netweb.updates.install import linux
+
+        assert linux.TRUST_FILE == "/" + TRUST and linux.INSTALL_SCRIPT == os.path.basename(SCRIPT)
+        assert (linux.UPDATE_PATH_UNIT, linux.UPDATE_SERVICE_UNIT) == tuple(
+            os.path.basename(u) for u in UPDATER)
+    print("the script installs what the unit and the README name, and carries the updater's "
+          "units as systemd/ has them  OK")
 
 
 def test_release_attaches_it():
@@ -159,7 +197,10 @@ def test_fresh_install(shell: str):
     rel = Release(shell)
     try:
         out = ok(rel.run())
-        assert rel.files() == sorted([BIN, UNIT_DEST]), rel.files()
+        assert rel.files() == sorted([BIN, UNIT_DEST, *UPDATER]), rel.files()
+        for dest, source in UPDATE_UNITS.items():
+            assert read(rel.path(dest)) == read(source), dest
+            assert stat.S_IMODE(os.stat(rel.path(dest)).st_mode) == 0o644, dest
         assert read(rel.path(BIN)) == read(rel.binary)
         assert stat.S_IMODE(os.stat(rel.path(BIN)).st_mode) == 0o755
         assert read(rel.path(UNIT_DEST)) == read(UNIT)
@@ -170,8 +211,11 @@ def test_fresh_install(shell: str):
         assert f"{name}: sha256 matches SHA256SUMS" in out, out
         assert "ser2netweb-standalone.service: sha256 matches" in out, out
         assert "binary: ser2netweb 3.0.0" in out, out
-        assert "systemctl daemon-reload && systemctl enable --now ser2netweb" in out, out
+        assert f"  {ENABLE} ser2netweb-update.path\n" in out, out
+        assert "installed /etc/systemd/system/ser2netweb-update.path and " \
+               "/etc/systemd/system/ser2netweb-update.service (the updater)" in out, out
         assert not os.path.exists(rel.path(BIN + ".new"))
+        assert not os.path.exists(rel.path(TRUST)), "no trust file unless asked: GitHub only"
     finally:
         rel.close()
     print(f"{shell}: a staged install puts the binary, the unit and a 0700 data directory "
@@ -245,6 +289,11 @@ def test_upgrade(shell: str):
         assert "3.0.1" in read(rel.path(BIN))
         assert read(rel.path(DATA + "/config.json")) == '{"kept": true}'
         assert "differs" not in out, "an unchanged unit is not kept aside"
+        # an install from before the updater (or one made with --no-self-update) gets it
+        for dest in UPDATER:
+            os.remove(rel.path(dest))
+        ok(rel.run())
+        assert all(read(rel.path(d)) == read(s) for d, s in UPDATE_UNITS.items()), rel.files()
 
         with open(rel.path(UNIT_DEST), "a", encoding="utf-8") as fh:
             fh.write("# edited in place\n")
@@ -297,9 +346,17 @@ def test_uninstall(shell: str):
         other = rel.path(DROPIN + "/override.conf")  # (the user's own: stays)
         with open(other, "w", encoding="utf-8") as fh:
             fh.write("[Service]\n")
+        # what the updater keeps next to the binary goes with it
+        for left in (BIN + ".previous", "usr/local/bin/.ser2netweb.lock",
+                     "usr/local/bin/.ser2netweb.new", "usr/local/bin/.ser2netweb.previous.old"):
+            write(rel.path(left), "the updater's")
+        assert set(UPDATER) <= set(rel.files())
         out = ok(rel.run("--uninstall"))
         assert rel.files() == [DROPIN + "/override.conf", DATA + "/config.json"], rel.files()
         assert "kept /var/lib/ser2netweb and the user ser2netweb" in out, out
+        assert "removed the updater (/etc/systemd/system/ser2netweb-update.path, " \
+               "/etc/systemd/system/ser2netweb-update.service)" in out, out
+        assert "update-trust.json" not in out, out
         os.remove(other)
         ok(rel.run("--uninstall"))  # nothing left: still fine
         assert rel.files() == [DATA + "/config.json"], rel.files()
@@ -307,6 +364,95 @@ def test_uninstall(shell: str):
         rel.close()
     print(f"{shell}: --uninstall removes the binary, the unit and its drop-ins, keeps the "
           "data and other drop-ins  OK")
+
+
+def test_self_update(shell: str):
+    """The updater's units and root's trust file."""
+    rel = Release(shell)
+    try:
+        # --no-self-update: no updater, and none left of an install that had one
+        out = ok(rel.run("--no-self-update"))
+        assert rel.files() == sorted([BIN, UNIT_DEST]), rel.files()
+        assert "--no-self-update: no updater; update with this script" in out, out
+        assert f"  {ENABLE}\n" in out and "ser2netweb-update" not in out.split("finish with")[1]
+        ok(rel.run())
+        assert set(UPDATER) <= set(rel.files())
+        out = ok(rel.run("--no-self-update"))
+        assert rel.files() == sorted([BIN, UNIT_DEST]), rel.files()
+        assert "--no-self-update: removed the updater" in out, out
+
+        # --update-source: root's trust file, GitHub first, the comparison with GitHub on
+        folder, url = "/mnt/updates/ser2netweb", "https://mirror.example/ser2netweb/"
+        out = ok(rel.run("--update-source", folder, "--update-source", url))
+        assert rel.files() == sorted([BIN, UNIT_DEST, *UPDATER, TRUST]), rel.files()
+        want = {"format": 1, "require_github_match": True,
+                "sources": [{"kind": "github"}, {"kind": "folder", "path": folder},
+                            {"kind": "url", "url": url}]}
+        assert json.loads(read(rel.path(TRUST))) == want, read(rel.path(TRUST))
+        assert stat.S_IMODE(os.stat(rel.path(TRUST)).st_mode) == 0o644
+        assert stat.S_IMODE(os.stat(os.path.dirname(rel.path(TRUST))).st_mode) == 0o755
+        assert f"the updater accepts releases from GitHub, {folder}, {url} " \
+               "(/etc/ser2netweb/update-trust.json" in out, out
+        if sys.platform.startswith("linux"):   # ... and the updater reads it as given
+            sys.path.insert(0, ROOT)
+            from ser2netweb.updates.install import linux
+
+            trust = linux.read_trust(rel.path(TRUST), os.getuid())
+            assert (trust.sources, trust.require_github_match, trust.problem, trust.notes) == (
+                want["sources"], True, "", []), trust
+            assert (trust.api, trust.site) == (None, None)
+        # without the option an edited file stays as it is
+        edited = read(rel.path(TRUST)).replace("true", "false")
+        write(rel.path(TRUST), edited)
+        out = ok(rel.run())
+        assert read(rel.path(TRUST)) == edited and "update-trust.json" not in out, out
+        # with it the file is written anew, the one before kept beside it
+        out = ok(rel.run("--update-source", "/srv/mirror with spaces/güncelleme"))
+        kept = [f for f in rel.files() if re.fullmatch(re.escape(TRUST) + r"\.\d{14}", f)]
+        assert len(kept) == 1 and read(rel.path(kept[0])) == edited, rel.files()
+        assert "the one before is kept as /" + kept[0] in out, out
+        assert json.loads(read(rel.path(TRUST)))["sources"] == [
+            {"kind": "github"}, {"kind": "folder", "path": "/srv/mirror with spaces/güncelleme"}]
+        # --uninstall removes the updater and keeps root's file, saying so
+        out = ok(rel.run("--uninstall"))
+        assert not set(UPDATER) & set(rel.files()) and TRUST in rel.files(), rel.files()
+        assert "kept /etc/ser2netweb/update-trust.json as well" in out and \
+            "sudo rm /etc/ser2netweb/update-trust.json" in out, out
+    finally:
+        rel.close()
+
+    # what can't be written as it is, or is no folder or address: nothing is installed
+    for bad, why in (("mirror/folder", "give an absolute folder"),
+                     ("ftp://mirror.example/x", "give an absolute folder"),
+                     ("https://", "give an absolute folder"),
+                     ('/mnt/a"b', "without quotes and backslashes"),
+                     ("/mnt/a\\b", "without quotes and backslashes"),
+                     ("/mnt/a\nb", "without control characters"),
+                     ("https://mirror.example/a b", "has no spaces"),
+                     ("https://user:pw@mirror.example/x", "without a user name or password")):
+        rel = Release(shell)
+        try:
+            refused(rel.run("--update-source", bad), "--update-source", why)
+            assert rel.files() == [], (bad, rel.files())
+        finally:
+            rel.close()
+    rel = Release(shell)
+    try:
+        refused(rel.run("--update-source"), "--update-source needs a folder or an http(s)://")
+        refused(rel.run("--no-self-update", "--update-source", "/mnt/updates"),
+                "--update-source is for the updater, which --no-self-update leaves out")
+        assert rel.files() == [], rel.files()
+        # --help names both options, and the updater
+        p = rel.run("--help", root=False)
+        assert p.returncode == 0 and "--no-self-update" in p.stdout \
+            and "--update-source DIR|URL" in p.stdout and "ser2netweb-update.path" in p.stdout \
+            and "/usr/local/bin/ser2netweb.previous" in p.stdout, p.stdout
+        assert not p.stdout.startswith("#") and "set -eu" not in p.stdout, p.stdout[:200]
+    finally:
+        rel.close()
+    print(f"{shell}: the updater's units are installed (also by an upgrade), left out and "
+          "removed by --no-self-update; --update-source writes root's trust file as the "
+          "updater reads it, keeps an edited one aside, refuses what it can't write  OK")
 
 
 def write(path: str, text: str, mode: int = 0o644) -> None:
@@ -366,7 +512,7 @@ def test_migration(shell: str):
         assert read(rel.path(DROPIN + "/override.conf")) == "[Service]\nSupplementaryGroups=uucp\n"
         assert not os.path.exists(rel.path(DROPIN + "/tmpdir.conf")), "2.9.x's noexec drop-in"
         assert sorted(f for f in files if f.startswith("etc/")) == sorted(
-            [UNIT_DEST, DROPIN + "/listen.conf", DROPIN + "/override.conf"]), files
+            [UNIT_DEST, *UPDATER, DROPIN + "/listen.conf", DROPIN + "/override.conf"]), files
         for said in ("found 2.9.x's install (/etc/systemd/system/ser2net.service, /var/lib/ser2net)",
                      "the web UI listens on 0.0.0.0:8080, as 2.9.x's service did",
                      "moved /var/lib/ser2net to /var/lib/ser2netweb",
@@ -524,6 +670,7 @@ def main():
         test_checks_before_installing(shell)
         test_listen(shell)
         test_upgrade(shell)
+        test_self_update(shell)
         test_other_units(shell)
         test_uninstall(shell)
         test_migration(shell)
