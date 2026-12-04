@@ -33,6 +33,7 @@ from logging.handlers import RotatingFileHandler
 from typing import Any
 
 from . import accounts, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
@@ -694,6 +695,8 @@ class AppState:
                                      lookup=lambda mid: self.config.get_mapping(mid))
         # a serial port that appears wakes the mappings waiting to reopen theirs
         self.ports = PortWatcher(interval=2.0, on_change=self.supervisor.ports_changed)
+        # the hubs of the CAN buses (ser2netweb/can/manager.py); none runs while there is no bus
+        self.can = CanManager(self)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
@@ -1141,35 +1144,37 @@ class AppState:
                     os.remove(os.path.join(self.logs_dir, fn))
 
     async def run_log_maintenance(self) -> None:
-        """Trim every per-mapping log: drop entries older than LOG_MAX_AGE_DAYS (or the
-        shorter log_max_age_days), and cap each file at LOG_MAX_BYTES (keeping the most
-        recent portion), in a worker thread (_trim_log_file). With the default 15 days the
-        age trim keeps the last LOG_VIEW_LINES (what its Log panel shows: a clock that
-        jumps ahead, or a date corrected after lines were stamped with a wrong one, must
-        not empty it); a retention period set in Settings keeps nothing older. Ages are
-        measured from storage.now(). The mapping's log handler stays attached: what it
-        writes meanwhile is kept."""
+        """Trim every per-mapping log, and every CAN bus's (logs/can): drop entries older
+        than LOG_MAX_AGE_DAYS (or the shorter log_max_age_days), and cap each file at
+        LOG_MAX_BYTES (keeping the most recent portion), in a worker thread
+        (_trim_log_file). With the default 15 days the age trim keeps the last
+        LOG_VIEW_LINES (what its Log panel shows: a clock that jumps ahead, or a date
+        corrected after lines were stamped with a wrong one, must not empty it); a retention
+        period set in Settings keeps nothing older. Ages are measured from storage.now().
+        The log handler stays attached: what it writes meanwhile is kept."""
         set_days = self.config.log_max_age_days
         days = min(LOG_MAX_AGE_DAYS, set_days) if set_days else LOG_MAX_AGE_DAYS
         keep_lines = 0 if set_days else LOG_VIEW_LINES
         cutoff = storage.now() - days * 86400
-        try:
-            files = [f for f in os.listdir(self.logs_dir) if f.endswith(".log")]
-        except OSError:
-            return
-        for fn in files:
-            lg = self._mapping_loggers.get(fn[:-4])
-            handlers = [h for h in lg.handlers if isinstance(h, logging.FileHandler)] \
-                if lg is not None else []
+        for directory, loggers, shown in ((self.logs_dir, self._mapping_loggers, ""),
+                                          (self.can.logs_dir, self.can.loggers, "can/")):
             try:
-                changed = await asyncio.to_thread(
-                    _trim_log_file, os.path.join(self.logs_dir, fn), cutoff, LOG_MAX_BYTES,
-                    keep_lines=keep_lines, handlers=handlers)
-                if changed:
-                    self.log(f"log maintenance: trimmed {fn} (>{days}d / "
-                             f">{LOG_MAX_BYTES // 1048576}MB)")
-            except Exception as e:  # never let maintenance crash the loop
-                self.log(f"log maintenance error on {fn}: {e}")
+                files = [f for f in os.listdir(directory) if f.endswith(".log")]
+            except OSError:
+                continue
+            for fn in files:
+                lg = loggers.get(fn[:-4])
+                handlers = [h for h in lg.handlers if isinstance(h, logging.FileHandler)] \
+                    if lg is not None else []
+                try:
+                    changed = await asyncio.to_thread(
+                        _trim_log_file, os.path.join(directory, fn), cutoff, LOG_MAX_BYTES,
+                        keep_lines=keep_lines, handlers=handlers)
+                    if changed:
+                        self.log(f"log maintenance: trimmed {shown}{fn} (>{days}d / "
+                                 f">{LOG_MAX_BYTES // 1048576}MB)")
+                except Exception as e:  # never let maintenance crash the loop
+                    self.log(f"log maintenance error on {shown}{fn}: {e}")
 
     def _all_log_handler(self) -> RetainingFileHandler | None:
         return next((h for h in self._logger.handlers if isinstance(h, RetainingFileHandler)),
@@ -1229,6 +1234,10 @@ class AppState:
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"trace maintenance failed: {e}")
             try:
+                await self.can.run_trace_maintenance()
+            except Exception as e:  # never let maintenance crash the loop
+                self.log(f"CAN trace maintenance failed: {e}")
+            try:
                 await self.expire_external_accounts()
             except Exception as e:  # never let maintenance crash the loop
                 self.log(f"removing unused LDAP/OIDC accounts failed: {e}")
@@ -1252,12 +1261,13 @@ class AppState:
             gone = self.signins.expired(self.config.users, days)
             if not gone:
                 return []
-            before = self.config.users
+            before, tokens = self.config.users, self.config.personal_tokens
             self.config.users = [u for u in before if not any(u is g for g in gone)]
+            self.config.prune_personal_tokens()  # (their access tokens go with them)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await asyncio.to_thread(self.store.save, self.config, validate=False)
             except OSError as e:
-                self.config.users = before
+                self.config.users, self.config.personal_tokens = before, tokens
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
         for u in gone:
@@ -1429,6 +1439,9 @@ class AppState:
             edit = ConfigEdit()
             try:
                 yield edit
+                # an account deleted (or given another sign-in method): its access tokens go
+                # with it, in the same save
+                self.config.prune_personal_tokens()
             except BaseException:
                 _restore(snapshot)
                 raise
@@ -1446,12 +1459,14 @@ class AppState:
                 raise asyncio.CancelledError
 
     async def start_engine(self) -> None:
-        # drop the logs and traces of mappings that no longer exist
+        # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()
+        self.can.prune_files()
         await self.captures.end_overdue()  # (before any of them is traced again)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
+        await self.can.start_all()
         await self.cluster.start()  # no-op unless the LAN cluster is enabled + keyed
         await self.notifier.start()
         await self.captures.start()
@@ -1475,5 +1490,6 @@ class AppState:
         await self.clockwatch.stop()
         await self.notifier.stop()
         await self.cluster.stop()
+        await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
         await self.supervisor.stop_all()
         await self.ports.stop()

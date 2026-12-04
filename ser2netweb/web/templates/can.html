@@ -1,0 +1,22 @@
+{% extends "_shell.html" %}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("CAN buses") }} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+{% include "_can_texts.html" %}
+<section class="panel" data-can-page="list">
+  <div class="panel-head">
+    <h2>{{ _("CAN buses") }}</h2>
+    <div class="actions">
+      <a class="btn sm" id="can-bittiming" href="{{ base }}/can/bittiming">{{ _("Bit-timing calculator") }}</a>
+      {% if can_operate %}<a class="btn sm" id="can-timeline" href="{{ base }}/can/timeline">{{ _("Serial + CAN timeline") }}</a>{% endif %}
+      {% if is_admin and room %}<a class="btn primary" id="add-can-bus" href="{{ base }}/can/new">{{ _("+ Add CAN bus") }}</a>{% endif %}
+    </div>
+  </div>
+  {#- the table polls every 2 s (204 while unchanged); an action asks for it at once #}
+  <div id="can-buses" hx-get="{{ base }}/api/can/table" hx-trigger="load, every 2s, refreshCan from:body" hx-swap="innerHTML">
+    <p class="muted">{{ _("Loading…") }}</p>
+  </div>
+</section>
+{% endblock %}

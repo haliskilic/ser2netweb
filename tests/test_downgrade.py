@@ -9,7 +9,9 @@ backups, and saves at once in Docker). Checks:
   * after every save the newest backup is config.json itself, so when an older release
     then overwrites config.json without a backup (2.7.x), backups/ still has the newer
     file to restore; the backups list shows which release wrote each one and which is
-    in use.
+    in use;
+  * the CAN buses (can_buses, 3.2) are written only when there are any, and a release
+    before them that drops the key leaves them in the newest backup.
 
 Run: python3 tests/test_downgrade.py
 """
@@ -108,6 +110,32 @@ def test_backups_survive_a_release_without_them():
           "can't lose the newer file  OK")
 
 
+def test_can_buses_survive_an_older_release():
+    """3.1.x doesn't know can_buses: it drops them at its first save. This release writes
+    the key only when there are buses (a file without them is what 3.1.x wrote), and the
+    newest backup still has them for a restore after upgrading again."""
+    d = tempfile.mkdtemp(prefix="s2n_down_")
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        cfg = AppConfig.from_dict({"can_buses": [{"id": "lab", "name": "lab-can", "adapter": {
+            "backend": "sim", "channel": "sim0"}}]})
+        assert cfg.load_notes == [] and cfg.unknown_keys == []
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            current = fh.read()
+        old = {k: v for k, v in json.loads(current).items()
+               if k not in ("can_buses", "written_by")}
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(old, fh)   # what 3.1.x leaves
+        assert store.matches(AppConfig.from_dict(old)), "no can_buses: no change"
+        kept = AppConfig.from_dict(json.loads(store.read_backup(store.backup_names()[0])))
+        assert [b.name for b in kept.can_buses] == ["lab-can"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("can_buses: dropped by 3.1.x, still in the newest backup; written only when there "
+          "are buses  OK")
+
+
 def test_settings_page():
     users = [{"username": "admin", "password_hash": hash_password(PW), "role": "admin",
               "pwd_version": 1}]
@@ -145,6 +173,7 @@ def main():
     test_written_by()
     test_newer_writer_and_unknown_keys()
     test_backups_survive_a_release_without_them()
+    test_can_buses_survive_an_older_release()
     test_settings_page()
     print("\nPASS: going back to an older release")
 

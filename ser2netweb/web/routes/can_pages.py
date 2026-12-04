@@ -1,0 +1,282 @@
+"""The CAN buses' pages of the web UI, and the fragments they refresh themselves with.
+
+  /can                  the buses (a table the page polls: /api/can/table)
+  /can/new              the form of a new bus (admins)
+  /can/bittiming        the bit-timing calculator, without a bus
+  /can/{bid}            one bus: its header (polled: .../header, with the diagnosis's worst
+                        finding), the live trace (the stream of can_stream.py), identifiers,
+                        signals, transmission, the rest-bus simulation, the tools (jobs),
+                        the diagnosis and health report, bit timing, live settings, clients
+                        (polled: .../clients), lending
+  /can/{bid}/edit       the form of a bus (admins)
+
+The pages call the bus's JSON calls (routes/can.py, /api/can/...) from static/can.js and
+static/can-trace.js; here are only what the server renders: the pages, the polled
+fragments (204 while unchanged, as the dashboard's), and a download of the frames the
+bus's ring buffer holds, in one of the CAN log formats (ser2netweb/can/formats)."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import io
+import re
+import time
+from typing import TYPE_CHECKING, Any, Optional, TypedDict
+
+from starlette.responses import PlainTextResponse, Response
+from starlette.routing import BaseRoute, Route
+
+from ...can.backend import TEST_MODES
+from ...can.config import CAN_BUSES_MAX, RING_MAX, SERVICE_PORTS, CanBusConfig, bus_settings
+from ...config import WILDCARDS, valid_mapping_id
+from ...i18n import _
+from .common import Ctx, current_user, has_role, unchanged_or
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+    from ...state import AppState
+
+# what the trace's download offers (formats.FORMATS: the ones written without python-can)
+EXPORT_FORMATS = ("candump", "asc", "csv", "trc", "pcapng")
+# the bit rates the form offers (others: "Custom…")
+BITRATES = (10000, 20000, 50000, 83333, 100000, 125000, 250000, 500000, 800000, 1000000)
+DATA_BITRATES = (1000000, 2000000, 4000000, 5000000, 8000000)
+_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
+_SHELL_WORD = re.compile(r"[A-Za-z0-9._-]+")
+
+
+class Roles(TypedDict):
+    """What the pages show by the user's role (templates: can_operate, is_admin)."""
+    can_operate: bool
+    is_admin: bool
+
+
+def may_configure(request: Request, bus: CanBusConfig) -> bool:
+    """Whether the session's user may change the bus's bit timing and modes live (the
+    hub's rule, CAN_SPEC 4.5: admins; operators where the bus lets them). A settings lock
+    held by somebody else is the hub's to refuse."""
+    user = current_user(request)
+    return has_role(user, "admin") or (has_role(user, "operator")
+                                       and bus.tx.operators_may_configure is True)
+
+
+def service_host(request: Request, bind_ip: str) -> str:
+    """The address a PC reaches a service of this server at: its own bind address, else
+    the host name the page came to."""
+    if bind_ip not in WILDCARDS:
+        return f"[{bind_ip}]" if ":" in bind_ip else bind_ip
+    host = request.url.hostname or "localhost"
+    return f"[{host}]" if ":" in host else host
+
+
+def form_choices() -> dict[str, Any]:
+    """The choices of the bus form's alert and checksum rules, in the page's language."""
+    from ...can.config import CHECKSUM_METHODS
+    return {
+        "checksum_methods": CHECKSUM_METHODS,
+        "alert_kinds": [("bus_off", _("the adapter goes bus-off")),
+                        ("error_passive", _("the adapter goes error passive")),
+                        ("silent", _("nothing comes for a while")),
+                        ("id_missing", _("an identifier stops coming")),
+                        ("signal", _("a signal’s value")),
+                        ("error_rate", _("error frames come often"))],
+        "signal_ops": [("above", _("is above")), ("below", _("is below")),
+                       ("outside", _("is outside")), ("inside", _("is inside")),
+                       ("change", _("changes")), ("equal", _("equals"))],
+    }
+
+
+def _status(state: AppState, bus: CanBusConfig) -> dict[str, Any]:
+    return state.can.status(bus.id) or {}
+
+
+# the modes the forms grey out where the adapter lacks them (LinkInfo.caps' names)
+FORM_MODES = ("one-shot", *(mode for _attr, mode in TEST_MODES), "tdc-auto", "tdc-manual")
+
+
+def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
+    """For each of FORM_MODES whether the bus's adapter offers it, as far as it says: the
+    modes its driver has (the status' link.detail.ctrlmode_supported: Linux 6.0 and later,
+    the simulated bus); True where nothing is known, but TDC on a SocketCAN interface
+    that reports no TDC limits (link.detail.tdc_const: Linux 5.16 and later, a driver
+    with TDC). Through python-can: a Kvaser channel's caps (CANlib's modes; before it
+    opened, the ones CANlib may have), none for the other interfaces."""
+    from ...can.backend import default_backend
+    kind = default_backend() if bus.adapter.backend == "auto" else bus.adapter.backend
+    if kind == "pythoncan":
+        from ...can.pythoncan import KVASER_MODES
+        if (bus.adapter.pythoncan.interface or "kvaser").strip().lower() != "kvaser":
+            return {mode: False for mode in FORM_MODES}
+        caps = (st.get("adapter") or {}).get("caps")
+        known = caps if isinstance(caps, list) and caps else KVASER_MODES
+        return {mode: mode in known for mode in FORM_MODES}
+    detail = (st.get("link") or {}).get("detail") or {}
+    modes = detail.get("ctrlmode_supported")
+    if isinstance(modes, list):
+        return {mode: mode in modes for mode in FORM_MODES}
+    offered = {mode: True for mode in FORM_MODES}
+    if kind == "socketcan" and detail.get("kind") and "tdc_const" not in detail:
+        offered["tdc-auto"] = offered["tdc-manual"] = False
+    return offered
+
+
+def routes(ctx: Ctx) -> list[BaseRoute]:
+    """The pages and their fragments (they read `state` only when called)."""
+    state = ctx.state
+
+    def bus_of(request: Request) -> Optional[CanBusConfig]:
+        bid = request.path_params["bid"]
+        return state.config.get_can_bus(bid) if valid_mapping_id(bid) else None
+
+    def roles(request: Request) -> Roles:
+        user = current_user(request)
+        return Roles(can_operate=has_role(user, "operator"), is_admin=has_role(user, "admin"))
+
+    def gone(request: Request) -> Response:
+        return ctx.render(request, "can_missing.html", status_code=404)
+
+    async def can_page(request: Request) -> Response:
+        return ctx.render(request, "can.html", **roles(request),
+                          room=len(state.config.can_buses) < CAN_BUSES_MAX)
+
+    async def can_table(request: Request) -> Response:
+        # polled every 2 s: 204 while the table the browser has is the same
+        buses = list(state.config.can_buses)
+        statuses = {b.id: _status(state, b) for b in buses}
+        resp = await ctx.arender(request, "_can_buses_body.html", buses=buses,
+                                 statuses=statuses, **roles(request))
+        return unchanged_or(request, resp)
+
+    def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
+        from ...can.backend import default_backend
+        offered = modes_offered({} if is_new else _status(state, bus), bus)
+        return ctx.render(request, "can_form.html", bus=bus, is_new=is_new,
+                          auto_is=default_backend(), offered=offered,
+                          bitrates=BITRATES, data_bitrates=DATA_BITRATES,
+                          service_names=tuple(SERVICE_PORTS), **form_choices(),
+                          **roles(request))
+
+    async def bittiming_page(request: Request) -> Response:
+        from ...can.bittiming import CONTROLLERS
+        return ctx.render(request, "can_bittiming.html", controllers=list(CONTROLLERS.values()),
+                          may_configure=False, **roles(request))
+
+    async def new_page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        if len(state.config.can_buses) >= CAN_BUSES_MAX:
+            return PlainTextResponse(_("At most {0} CAN buses can be set up.").format(
+                CAN_BUSES_MAX), status_code=409)
+        return form(request, CanBusConfig(), True)
+
+    async def edit_page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        bus = bus_of(request)
+        return form(request, bus, False) if bus is not None else gone(request)
+
+    async def bus_page(request: Request) -> Response:
+        bus = bus_of(request)
+        if bus is None:
+            return gone(request)
+        st = _status(state, bus)
+        wanted = (st.get("settings") or {}).get("wanted") or {}
+        live = {**dataclasses.asdict(bus_settings(bus.bus)), **wanted}
+        services = [(name, getattr(bus.services, name)) for name in SERVICE_PORTS]
+        # what the command lines name the bus by: its name when a shell takes it as it
+        # is, else its id (the client finds a bus by either)
+        shell_name = bus.name if _SHELL_WORD.fullmatch(bus.name or "") else bus.id
+        from ...can.bittiming import CONTROLLERS
+        from .can import caller_of_session
+        from .can_toolspec import choice_labels, tool_forms
+        caller = caller_of_session(request)
+        return ctx.render(
+            request, "can_bus.html", bus=bus, st=st, live=live, shell_name=shell_name,
+            offered=modes_offered(st, bus),
+            server_url=str(request.base_url).rstrip("/"),
+            may_configure=may_configure(request, bus), services=services,
+            service_host=lambda ip: service_host(request, ip),
+            bitrates=BITRATES, data_bitrates=DATA_BITRATES, export_formats=EXPORT_FORMATS,
+            controllers=list(CONTROLLERS.values()), tools=tool_forms(),
+            scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(),
+            me=caller.user if caller is not None else "",
+            mappings=list(state.config.mappings), **roles(request))
+
+    async def header(request: Request) -> Response:
+        bus = bus_of(request)
+        if bus is None:
+            return gone_fragment()
+        st = _status(state, bus)
+        findings: list[dict[str, Any]] = []
+        if st.get("state") == "running":   # (the others' banners say it already)
+            try:
+                findings = [f for f in await asyncio.to_thread(state.can.diagnosis, bus.id)
+                            if f.get("severity") in ("error", "warning")]
+            except Exception as e:  # (the header shows the state without it)
+                state.log(f"[{bus.label()}] ERROR: the diagnosis failed: {e!r}")
+        resp = await ctx.arender(request, "_can_header.html", bus=bus, st=st,
+                                 findings=findings, **roles(request))
+        return unchanged_or(request, resp)
+
+    async def clients(request: Request) -> Response:
+        bus = bus_of(request)
+        if bus is None:
+            return gone_fragment()
+        resp = await ctx.arender(request, "_can_clients.html", bus=bus,
+                                 st=_status(state, bus), **roles(request))
+        return unchanged_or(request, resp)
+
+    def gone_fragment() -> Response:
+        return PlainTextResponse(_("No such CAN bus (it may have been deleted)."),
+                                 status_code=404)
+
+    async def export(request: Request) -> Response:
+        """A file of the frames the bus's ring buffer holds (after=SEQ: newer than that;
+        limit=N: at most that many, the oldest of them), in one of EXPORT_FORMATS."""
+        bus = bus_of(request)
+        if bus is None:
+            return gone_fragment()
+        fmt = request.query_params.get("format", "candump")
+        try:
+            after = int(request.query_params.get("after", "0"))
+            limit = int(request.query_params.get("limit", str(RING_MAX)))
+        except ValueError:
+            after = limit = -1
+        if fmt not in EXPORT_FORMATS or after < 0 or not 1 <= limit <= RING_MAX:
+            return PlainTextResponse(_("Pick one of the formats offered."), status_code=400)
+        hub = state.can.hub(bus.id)
+        if hub is None:
+            return PlainTextResponse(_("The CAN bus is not running."), status_code=409)
+        from ...can import formats
+
+        name = "".join(c for c in bus.label() if not c.isspace()) or bus.id
+
+        def work() -> bytes:
+            frames = hub.recent(after, limit)
+            out = io.BytesIO()
+            with formats.open_writer(fmt, out, buses=[name]) as w:
+                w.write(frames, name)
+            return out.getvalue()
+
+        body = await asyncio.to_thread(work)
+        info = formats.FORMATS[fmt]
+        stem = _FILE_NAME.sub("_", bus.label()).strip("._") or bus.id
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        ctx.audit(request, "can_export", f"{bus.label()}: {fmt}")
+        return Response(body, media_type=info.media_type, headers={
+            "Content-Disposition": f'attachment; filename="{stem}-{stamp}{info.extension}"'})
+
+    from .can_lend import ui_routes as lend_routes
+    return [
+        Route("/can", can_page),
+        Route("/can/new", new_page),
+        Route("/can/bittiming", bittiming_page),
+        Route("/can/{bid}", bus_page),
+        Route("/can/{bid}/edit", edit_page),
+        Route("/api/can/table", can_table),
+        Route("/api/can/buses/{bid}/header", header),
+        Route("/api/can/buses/{bid}/clients", clients),
+        Route("/api/can/buses/{bid}/export", export),
+        *lend_routes(ctx),
+    ]

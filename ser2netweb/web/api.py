@@ -21,9 +21,10 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, importer
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
-from . import proxy
+from . import can_openapi, proxy
 from .starlette_compat import Route
-from .routes import ops
+from .routes import can as can_routes
+from .routes import can_lend, ops
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
 from .routes.system import METRICS_TYPE, metrics_text
@@ -38,8 +39,9 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.2.0"
-API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools")
+API_VERSION = "1.3.0"
+API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
+                "can-lend", "can-record")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -48,12 +50,16 @@ def _caller(request: Request) -> str:
     return token.audit_label if token is not None else "api-token"
 
 
+def _token_role(request: Request, state: AppState) -> str:
+    """The role of the calling token (a named token's, else api_token_role)."""
+    token = getattr(request.state, "api_token", None)
+    return token.role if token is not None else state.config.api_token_role
+
+
 def _operator_token(request: Request, state: AppState) -> bool:
     """Is the calling token an operator's or an admin's? (GuardMiddleware refuses a viewer
     token's POST, PUT, PATCH and DELETE itself; a GET that only they may make asks here.)"""
-    token = getattr(request.state, "api_token", None)
-    role = token.role if token is not None else state.config.api_token_role
-    return ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]
+    return ROLE_RANK.get(_token_role(request, state), 0) >= ROLE_RANK["operator"]
 
 
 _NOT_FOUND = {"error": "not_found"}
@@ -491,8 +497,12 @@ def build_api_routes(state: AppState) -> list[Route]:
             plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "")
         except ConfigError as e:
             return JSONResponse({"error": "invalid_import", "detail": str(e)}, status_code=400)
+        if _token_role(request, state) != "admin":  # (as creating a CAN bus)
+            importer.without_can_buses(plan)
         answer = {"mode": mode, "dry_run": _BOOLEANS[dry], "source": plan.source,
                   "count": len(plan.mappings), "warnings": plan.warnings}
+        if plan.can_buses is not None:
+            answer["can_buses"] = len(plan.can_buses)
         if plan.pools:  # a classic ser2net file's rotators (added unless the name exists)
             answer["pools"] = [dataclasses.asdict(p) for p in plan.pools]
         if _BOOLEANS[dry]:
@@ -561,7 +571,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         return JSONResponse({"ports": await state.ports.current()})
 
     async def health(request: Request) -> JSONResponse:
-        return JSONResponse({"status": "ok", "mappings": len(state.config.mappings)})
+        out: dict[str, Any] = {"status": "ok", "mappings": len(state.config.mappings)}
+        if state.config.can_buses:  # (only with some: the answer of 3.1 otherwise)
+            out["can_buses"] = len(state.config.can_buses)
+        return JSONResponse(out)
 
     async def info(request: Request) -> JSONResponse:
         return JSONResponse({"version": __version__, "api": API_VERSION,
@@ -596,6 +609,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", start_capture, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", stop_capture, methods=["DELETE"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
+        # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
+        *can_routes.api_routes(state),
+        # lending a CAN bus's USB adapter over USB/IP (exclusive mode)
+        *can_lend.api_routes(state),
     ]
 
 
@@ -696,6 +713,8 @@ _NOTES = {
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
 }
+_ENUMS.update(can_openapi.ENUMS)
+_NOTES.update(can_openapi.NOTES)
 # fields the server sets: what a request body has for them is ignored
 _READ_ONLY = {("MappingOptions", "trace_until")}
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
@@ -739,7 +758,8 @@ def _field_schema(cls: type, f: dataclasses.Field, hint: Any) -> dict:
 
 
 def _schema_name(cls: object) -> str:
-    return next(name for name, c in _MAPPING_CLASSES.items() if c is cls)
+    return next(name for name, c in {**_MAPPING_CLASSES, **can_openapi.CAN_CLASSES}.items()
+                if c is cls)
 
 
 def mapping_schemas() -> dict:
@@ -790,6 +810,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     build_api_routes is in it (tests/test_rest_patch.py checks). `base`: the path prefix
     the request came under (ser2netweb/web/proxy.py)."""
     schemas = mapping_schemas()
+    schemas.update(can_openapi.schemas(_field_schema))
+    schemas.update(can_lend.openapi_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
             "state": {"type": "string",
@@ -955,6 +977,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "dry_run": {"type": "boolean"},
             "source": {"type": "string", "description": "what the body was"},
             "count": {"type": "integer", "description": "mappings in the body"},
+            "can_buses": {"type": "integer", "description": "CAN buses in the body (only "
+                          "when it has can_buses; an admin token's import only)"},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "pools": {"type": "array", "items": {"$ref": "#/components/schemas/PortPool"},
                       "description": "the port pools a classic ser2net file's rotators "
@@ -963,7 +987,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "rows": {"type": "array", "items": {"type": "object", "properties": {
                 "name": {"type": "string"}, "kind": {"type": "string"},
                 "action": {"type": "string", "enum": ["add", "update", "same", "remove"]},
-                "target": {"type": "string", "description": "the mapping it updates"}}}},
+                "target": {"type": "string", "description": "the mapping it updates"},
+                "can": {"type": "boolean", "description": "the row is a CAN bus's"}}}},
             "summary": {"type": "object", "additionalProperties": {"type": "integer"}},
             "valid": {"type": "boolean", "description": "the result can be saved"},
             "problem": {"type": "string", "nullable": True,
@@ -987,11 +1012,17 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "Unauthorized": _json("Error", "No token, a wrong or expired one (unauthorized), or no API "
                                        "token configured (api_token_not_configured)."),
         "Forbidden": _json("Error", "The token's role may only read (forbidden); trace files "
-                                    "are for operator and admin tokens only."),
+                                    "and the CAN timelines are for operator and admin tokens "
+                                    "only; a CAN job, capture, replay or timeline is changed "
+                                    "by its owner's or an admin token."),
         "Conflict": _json("Error", "Not possible as things are (conflict): a timed capture "
                                    "of a mapping that is traced already; a trace file that "
-                                   "can't be deleted now."),
-        "NotFound": _json("Error", "No mapping has this id (not_found)."),
+                                   "can't be deleted now; a CAN bus that is not running, "
+                                   "a lock somebody else holds, an adapter that can't do "
+                                   "it (`reason`: the CAN code); a CAN bus's adapter that "
+                                   "is lent to someone else or can't be lent now."),
+        "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
+                                   "(not_found)."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1046,7 +1077,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "info": {
             "title": "ser2netweb REST API",
             "version": API_VERSION,
-            "description": "Manage serial<->network mappings, status and ports. "
+            "description": "Manage serial<->network mappings, CAN buses, status and ports. "
                            "Authenticate with `Authorization: Bearer <token>` "
                            "(generate the token in Settings). A token with the viewer role "
                            "may only read; operator and admin tokens may also change. "
@@ -1077,7 +1108,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "create / update / action answers, `if-match` on "
                                             "PUT / DELETE, `traces`: the trace file calls, "
                                             "`capture`: timed capture, `pools`: the port "
-                                            "pool calls).")},
+                                            "pool calls, `can-lend`: lending a CAN bus's "
+                                            "USB adapter over USB/IP, `can-record`: a CAN "
+                                            "bus's recordings, captures, replays and the "
+                                            "serial + CAN timelines).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1111,7 +1145,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                             "or a classic ser2net.yaml / ser2net.conf. One save and one "
                             "backup; refused as a whole (400, nothing changed) when the "
                             "result is not valid. In merge mode, a mapping updated keeps the "
-                            "settings the body doesn't have.",
+                            "settings the body doesn't have. The body's can_buses (an export "
+                            "or a config.json that has CAN buses) are imported with an admin "
+                            "token only, else left out with a warning; a body without them "
+                            "leaves the CAN buses as they are.",
                 body={"required": True, "content": {
                     "application/json": {"schema": {"type": "object"}},
                     "text/plain": {"schema": {"type": "string"}}}},
@@ -1231,5 +1268,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                        "`warning` says it starts again at the next start of "
                                        "ser2netweb."),
             },
+            **can_openapi.paths(op, mapping_body),
+            **can_lend.openapi_paths(op),
         },
     }

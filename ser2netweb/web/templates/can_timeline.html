@@ -1,0 +1,143 @@
+{% extends "_shell.html" %}
+{#- The serial + CAN timeline (operators; static/can-record.js, /api/can/timelines): start one
+    with its sources and cross triggers, the timelines kept, the one shown as a merged list
+    (polled), a window of it as a file. #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Serial + CAN timeline") }} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-record.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+{% include "_can_texts.html" %}
+{% include "_can_record_texts.html" %}
+<section class="panel can-tl" data-can-page="timeline" data-user="{{ me }}" data-is-admin="{{ '1' if is_admin else '0' }}" data-can-operate="1">
+  <div class="panel-head">
+    <h2>{{ _("Serial + CAN timeline") }}</h2>
+    <div class="actions"><a class="btn sm" id="tl-all" href="{{ base }}/can">{{ _("All CAN buses") }}</a></div>
+  </div>
+  <p class="muted mb-sm">{{ _("The frames of CAN buses and the traffic of serial mappings on one time line, each row with its source. A trigger on one side marks the other: a text on a serial console (“HardFault”) can start a capture of a bus with the seconds before it; a CAN frame, error or bus state marks the serial side and, if you like, its trace file. A timeline runs on the server until it is stopped (at most a day) and keeps its newest items.") }}</p>
+
+  <form class="mform can-box" id="tl-form" data-tl-form>
+    <h3 class="mb-sm">{{ _("New timeline") }}</h3>
+    <div class="tl-sources">
+      <fieldset>
+        <legend>{{ _("CAN buses") }}</legend>
+        {% for b in buses %}
+        <label class="chk"><input type="checkbox" name="bus" id="tl-bus-{{ b.id }}" value="{{ b.id }}"{% if loop.first %} checked{% endif %}> {{ b.label() }}</label>
+        {% else %}<p class="sub">{{ _("No CAN bus is set up.") }}</p>{% endfor %}
+      </fieldset>
+      <fieldset>
+        <legend>{{ _("Serial mappings") }}</legend>
+        {% for m in mappings %}
+        <label class="chk"><input type="checkbox" name="mapping" id="tl-map-{{ m.id }}" value="{{ m.id }}"> {{ m.name }}</label>
+        {% else %}<p class="sub">{{ _("No mapping is set up.") }}</p>{% endfor %}
+      </fieldset>
+    </div>
+    <div class="send-grid">
+      <label>{{ _("Name") }} <input type="text" name="label" id="tl-label" value="timeline" maxlength="64" spellcheck="false"></label>
+      <label class="narrow">{{ _("Order delay (ms)") }} <input type="number" name="hold_ms" id="tl-hold" min="0" max="10000" step="any" value="250" title="{{ _('How long an item waits for slower sources before it is placed.') }}"></label>
+    </div>
+    <h4 class="mb-sm">{{ _("Cross triggers") }}</h4>
+    <div class="list-editor" data-tl-rules></div>
+    <div class="send-flags">
+      <button type="button" class="btn sm" id="tl-add-rule" data-tl-add-rule>{{ _("+ Add a trigger") }}</button>
+      <button type="submit" class="btn primary" id="tl-go">{{ _("Start the timeline") }}</button>
+    </div>
+    <p class="sub mb-sm" data-tl-msg role="status" aria-live="polite"></p>
+  </form>
+
+  {#- a trigger's fields, copied for each one added (can-record.js) #}
+  <div hidden data-tl-rule-template>
+    <div class="list-row" data-rule>
+      <div class="send-grid">
+        <label>{{ _("When") }}
+          <select data-rk="kind">
+            <option value="serial">{{ _("a text on a serial console") }}</option>
+            <option value="can">{{ _("something on a CAN bus") }}</option>
+          </select></label>
+        <label data-when-kind="serial">{{ _("Mapping") }}
+          <select data-rk="mapping">{% for m in mappings %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}</select></label>
+        <label class="wide" data-when-kind="serial">{{ _("Text") }} <input type="text" data-rk="pattern" maxlength="500" placeholder="HardFault" spellcheck="false"></label>
+        <label class="narrow" data-when-kind="serial">{{ _("Look in") }}
+          <select data-rk="direction">
+            <option value="rx">{{ _("what the device sends") }}</option>
+            <option value="tx">{{ _("what is sent to it") }}</option>
+            <option value="both">{{ _("both") }}</option>
+          </select></label>
+        <label data-when-kind="can">{{ _("CAN bus") }}
+          <select data-rk="bus">{% for b in buses %}<option value="{{ b.id }}">{{ b.label() }}</option>{% endfor %}</select></label>
+        <label data-when-kind="can">{{ _("Trigger") }}
+          <select data-rk="trigger">
+            <option value="frame">{{ _("a frame (identifier, data)") }}</option>
+            <option value="error">{{ _("an error frame") }}</option>
+            <option value="state">{{ _("the bus state changes") }}</option>
+          </select></label>
+        <label class="narrow" data-when-kind="can" data-when-trigger="frame">ID <span class="muted">(hex)</span> <input type="text" data-rk="can_id" maxlength="9" placeholder="123 / 18DAF110x" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label class="wide" data-when-kind="can" data-when-trigger="frame">{{ _("Data begins with") }} <span class="muted">(hex)</span> <input type="text" data-rk="data" placeholder="02 10" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label class="narrow" data-when-kind="can" data-when-trigger="state">{{ _("State") }}
+          <select data-rk="state">
+            <option value="">{{ _("any change") }}</option>
+            <option value="error-warning">{{ _("error warning") }}</option>
+            <option value="error-passive">{{ _("error passive") }}</option>
+            <option value="bus-off">{{ _("bus-off") }}</option>
+            <option value="error-active">{{ _("error active again") }}</option>
+          </select></label>
+      </div>
+      <div class="send-flags">
+        <label class="chk" data-when-kind="serial"><input type="checkbox" data-rk="regex"> {{ _("a regular expression") }}</label>
+        <label class="chk"><input type="checkbox" data-rk="annotate"> {{ _("also a note in the mappings’ trace files") }}</label>
+        <label class="chk"><input type="checkbox" data-rk="capture"> {{ _("start a capture") }}</label>
+      </div>
+      <div class="send-grid" data-when-capture="on">
+        <label>{{ _("Capture of") }}
+          <select data-rk="capture_bus"><option value="">{{ _("every bus of the timeline") }}</option>{% for b in buses %}<option value="{{ b.id }}">{{ b.label() }}</option>{% endfor %}</select></label>
+        <label class="narrow">{{ _("Seconds before") }} <input type="number" data-rk="cap_pre" min="0" max="3600" step="any" value="5"></label>
+        <label class="narrow">{{ _("Seconds after") }} <input type="number" data-rk="cap_post" min="0" max="604800" step="any" value="10"></label>
+        <label class="narrow">{{ _("Format") }}
+          <select data-rk="cap_format">{% for f, label in [('candump', 'candump (.log)'), ('asc', 'Vector ASC (.asc)'), ('csv', 'CSV (.csv)'), ('trc', 'PEAK TRC (.trc)'), ('pcapng', 'Wireshark pcapng'), ('blf', 'Vector BLF (.blf)')] %}<option value="{{ f }}">{{ label }}</option>{% endfor %}</select></label>
+      </div>
+      <div class="send-grid">
+        <label>{{ _("Name") }} <input type="text" data-rk="label" maxlength="64" spellcheck="false"></label>
+        <label class="narrow">{{ _("At most once per (ms)") }} <input type="number" data-rk="holdoff_ms" min="0" max="3600000" step="any" value="1000"></label>
+      </div>
+      <div class="send-flags"><button type="button" class="btn sm danger" data-rule-remove>{{ _("Remove") }}</button></div>
+    </div>
+  </div>
+
+  <div class="can-box">
+    <h3 class="mb-sm">{{ _("Timelines") }}</h3>
+    <div data-tl-list role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+  </div>
+
+  <div class="can-box" data-tl-view hidden>
+    <h3 class="mb-sm" data-tl-title></h3>
+    <div class="toolbar trace-tools">
+      <button class="btn sm" type="button" id="tl-pause" data-tl-pause aria-pressed="false">{{ _("Pause") }}</button>
+      <label class="chk"><input type="checkbox" id="tl-follow" data-tl-follow checked> {{ _("follow the newest") }}</label>
+      <label class="inline-label">{{ _("Source") }} <select id="tl-source" data-tl-source></select></label>
+    </div>
+    <div class="trace-status" data-tl-status role="status" aria-live="polite"></div>
+    <div class="tl-scroll" data-tl-scroll tabindex="0" role="region" aria-label="{{ _('Items, newest at the bottom') }}">
+      <table class="grid stackable tl-table">
+        <thead><tr><th>{{ _("Time") }}</th><th>{{ _("Source") }}</th><th>{{ _("Dir") }}</th><th>{{ _("What") }}</th></tr></thead>
+        <tbody data-tl-rows></tbody>
+      </table>
+    </div>
+    <form class="mform mt-sm" id="tl-export" data-tl-export>
+      <div class="send-flags">
+        <label class="inline-label">{{ _("Save as") }}
+          <select name="format" id="tl-x-format">
+            <option value="text">{{ _("text") }} (.txt)</option>
+            <option value="csv">CSV (.csv)</option>
+            <option value="json">JSON (.json)</option>
+          </select></label>
+        <label class="inline-label">{{ _("from") }} <input type="time" name="start" id="tl-x-start" step="1"></label>
+        <label class="inline-label">{{ _("to") }} <input type="time" name="end" id="tl-x-end" step="1"></label>
+        <button type="submit" class="btn sm" id="tl-x-go">{{ _("Save") }}</button>
+      </div>
+      <p class="sub" data-tl-x-msg role="status" aria-live="polite"></p>
+      <p class="sub">{{ _("Times are this browser’s, today; empty: everything the timeline keeps. The source chosen above is what is saved.") }}</p>
+    </form>
+  </div>
+</section>
+{% endblock %}

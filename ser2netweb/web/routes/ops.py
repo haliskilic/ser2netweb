@@ -18,6 +18,7 @@ from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9
 from .forms import mapping_from_form
 
 if TYPE_CHECKING:
+    from ...can.config import CanBusConfig
     from ...config import AppConfig, PortPool
     from ...state import AppState
     from .forms import Form
@@ -334,15 +335,25 @@ def import_preview(state: AppState, plan: importer.ImportPlan,
     _general, notes = plan.split_warnings()
     rows = importer.plan_rows(current, plan.mappings, mode, classic=plan.classic, notes=notes,
                               absent=plan.absent)
+    rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
     candidate, touched = importer.apply_import(current, plan.mappings, mode,
                                                classic=plan.classic, absent=plan.absent)
-    result = dataclasses.replace(state.config, mappings=candidate)
+    buses, touched_buses = importer.apply_can_import(state.config.can_buses, plan.can_buses,
+                                                     mode)
+    result = dataclasses.replace(state.config, mappings=candidate, can_buses=buses)
     try:
         result.validate_for_save()
     except ConfigError as e:
         return rows, str(e)
     return rows, (import_conflict(state.config, touched, candidate)
-                  or _pools_conflict(result, plan) or None)
+                  or _pools_conflict(result, plan) or _can_conflict(result, touched_buses)
+                  or None)
+
+
+def _can_conflict(result: AppConfig, buses: list[CanBusConfig]) -> str:
+    """Why a CAN bus an import adds or changes can't be in ``result``, the configuration
+    after the import (AppConfig.can_bus_problem; "" when they all can)."""
+    return next((p for b in buses if (p := result.can_bus_problem(b))), "")
 
 
 def _pools_conflict(result: AppConfig, plan: importer.ImportPlan) -> str:
@@ -366,14 +377,21 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan,
         before = {m.id for m in state.config.mappings}
         rows = importer.plan_rows(state.config.mappings, plan.mappings, mode,
                                   classic=plan.classic, absent=plan.absent)
+        rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
         new_maps, touched = importer.apply_import(state.config.mappings, plan.mappings, mode,
                                                   classic=plan.classic, absent=plan.absent)
+        buses, touched_buses = importer.apply_can_import(state.config.can_buses,
+                                                         plan.can_buses, mode)
         if conflict := import_conflict(state.config, touched, new_maps):  # the UI's port, ...
             raise ConfigError(conflict)
         state.config.mappings = new_maps
-        if conflict := _pools_conflict(state.config, plan):
+        state.config.can_buses = buses
+        if conflict := _pools_conflict(state.config, plan) or _can_conflict(state.config,
+                                                                             touched_buses):
             raise ConfigError(conflict)
         state.config.pools[:] = importer.merged_pools(state.config.pools, plan.pools)
+    if plan.can_buses is not None:  # (the CAN buses: side by side with the mappings)
+        await state.can.apply(state.config.can_buses)
     if mode == "replace":
         await state.supervisor.stop_all()
         await state.forget_mappings(before - {m.id for m in new_maps})

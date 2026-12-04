@@ -1,0 +1,307 @@
+"""PEAK-System TRC (PCAN-View, PCAN-Explorer, PCAN-Basic tracer). Written as version 2.1:
+
+    ;$FILEVERSION=2.1
+    ;$STARTTIME=46355.4166678241          days since 1899-12-30 (UTC)
+    ;$COLUMNS=N,O,T,B,I,d,R,L,D
+    ;   ...comments, the bus table...
+          1      1059.900 DT  1     0300 Rx -  8    00 11 22 33 44 55 66 77
+          2      1060.012 FB  1 18DAF110 Tx -  15   00 01 ... (64 bytes)
+          3      1061.000 RR  1     0123 Rx -  4
+          4      1062.000 ER  1          Rx -  5    04 01 00 00 80
+
+Time offsets are ms since the start with 3 decimals (µs). Types: DT classic data, RR
+remote request, FD CAN FD, FB with bit rate switch, FE with error state indicator, BI with
+both, ER error frame (data: error type 1 bit / 2 form / 4 stuff / 8 other, direction 0 sent /
+1 received, position, receive and transmit error counters). The L column is the DLC, so a
+classic frame keeps a raw DLC 9..15. Read: versions 1.0 to 2.1."""
+from __future__ import annotations
+
+import datetime as dt
+from decimal import Decimal
+from typing import Iterable, Iterator
+
+from ..frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame
+from ._base import (TIME_MAX, Channels, Encoder, Reader, Record, Source, dlc_code, dlc_length,
+                    id_text, make_frame, ns_text, parse_decimal)
+
+_EPOCH_DAYS = 25569                   # 1899-12-30 .. 1970-01-01
+_DAY = 86_400_000_000_000             # ns
+_MS = 1_000_000
+_START_NOTE = ";   ser2netweb start "  # + seconds since the epoch, 9 decimals
+_BUS_NOTE = ";   ser2netweb bus "      # + number = name: a bus that came after the header
+# linux/can/error.h, as far as an ER row can say it
+CAN_ERR_PROT, CAN_ERR_CNT = 0x00000008, 0x00000200
+ERR_PROT_BIT, ERR_PROT_FORM, ERR_PROT_STUFF, ERR_PROT_BIT0, ERR_PROT_BIT1 = 0x01, 0x02, 0x04, 0x08, 0x10
+ERR_PROT_TX = 0x80
+TRC_BIT, TRC_FORM, TRC_STUFF, TRC_OTHER = 0x01, 0x02, 0x04, 0x08
+_FD_TYPES = {"FD": (False, False), "FB": (True, False), "FE": (False, True), "BI": (True, True)}
+
+
+def ole_days(ns: int) -> str:
+    """$STARTTIME: days since 1899-12-30 as a decimal (12 decimals, ~0.1 µs)."""
+    days = Decimal(_EPOCH_DAYS) + Decimal(ns) / Decimal(_DAY)
+    return f"{days:.12f}"
+
+
+def start_time(text: str) -> int:
+    """ns since the epoch of a $STARTTIME (days since 1899-12-30), to the µs: a day count
+    as a float has no more (and offsets neither). ValueError (or ArithmeticError) for one
+    that is no number or more than TIME_MAX ns from the epoch: checked before it becomes an
+    int, as 1e999000 is a Decimal still (whose int would have millions of bits)."""
+    ns = (Decimal(text.strip()) - _EPOCH_DAYS) * _DAY
+    if not ns.is_finite() or abs(ns) >= TIME_MAX:
+        raise ValueError(f"$STARTTIME out of range: {text.strip()[:40]}")
+    return int((ns / 1000).to_integral_value()) * 1000
+
+
+def _ms_text(ns: int) -> str:
+    ns = max(0, ns)
+    return f"{ns // _MS}.{ns % _MS // 1000:03d}"
+
+
+def error_row(frame: Frame) -> tuple[str, int]:
+    """(data of an ER row, direction 0 sent / 1 received) of a linux error frame."""
+    d = frame.data.ljust(8, b"\x00")
+    kind = d[2]
+    if kind & (ERR_PROT_BIT | ERR_PROT_BIT0 | ERR_PROT_BIT1):
+        etype = TRC_BIT
+    elif kind & ERR_PROT_FORM:
+        etype = TRC_FORM
+    elif kind & ERR_PROT_STUFF:
+        etype = TRC_STUFF
+    else:
+        etype = TRC_OTHER
+    rx = 0 if kind & ERR_PROT_TX else 1
+    return f"{etype:02X} {rx:02X} {d[3]:02X} {d[7]:02X} {d[6]:02X}", rx
+
+
+def error_frame(values: list[int]) -> tuple[int, bytes]:
+    """(can_id, data) of the linux error frame for the data of an ER row."""
+    v = (values + [0] * 5)[:5]
+    kind = {TRC_BIT: ERR_PROT_BIT, TRC_FORM: ERR_PROT_FORM, TRC_STUFF: ERR_PROT_STUFF}.get(v[0], 0)
+    if v[1] == 0:
+        kind |= ERR_PROT_TX
+    return CAN_ERR_FLAG | CAN_ERR_PROT | CAN_ERR_CNT, bytes([0, 0, kind, v[2] & 0xFF, 0, 0,
+                                                             v[4] & 0xFF, v[3] & 0xFF])
+
+
+class TrcEncoder(Encoder):
+    name = "trc"
+    extension = ".trc"
+    media_type = "text/plain; charset=utf-8"
+
+    def __init__(self, *, start_ns: int | None = None, buses: Iterable[str] = (),
+                 tz: dt.tzinfo | None = None) -> None:
+        super().__init__(start_ns=start_ns, buses=list(buses))
+        self.channels = Channels(self.buses, 1, 16)
+        self.tz = tz
+        self._noted: set[int] = set()
+
+    def _start_for(self, ts: int) -> int:
+        return ts - ts % 1000            # offsets have µs
+
+    def _head(self) -> bytes:
+        s = self.t0
+        t = dt.datetime.fromtimestamp(s // 1_000_000_000, self.tz) if self.tz else \
+            dt.datetime.fromtimestamp(s // 1_000_000_000)
+        lines = [";$FILEVERSION=2.1", f";$STARTTIME={ole_days(s)}", ";$COLUMNS=N,O,T,B,I,d,R,L,D",
+                 ";", f";   Start time: {t:%d.%m.%Y %H:%M:%S}.{s // _MS % 1000:03d}.{s // 1000 % 1000}",
+                 ";   Generated by ser2netweb", f"{_START_NOTE}{ns_text(s, 9)}",
+                 ";" + "-" * 79, ";   Bus  Name            Connection               Protocol"]
+        for n, name in self.channels.items():
+            lines.append(f";   {n:<4} {name:<15} {name:<24} CAN")
+            self._noted.add(n)
+        lines += [";" + "-" * 79,
+                  ";   Message   Time    Type    ID     Rx/Tx",
+                  ";   Number    Offset  |  Bus  [hex]  |  Reserved",
+                  ";   |         [ms]    |  |    |      |  |  Data Length Code",
+                  ";   |         |       |  |    |      |  |  |    Data [hex] ...",
+                  ";   |         |       |  |    |      |  |  |    |",
+                  ";---+-- ------+------ +- +- --+----- +- +- +--- +- -- -- -- -- -- -- --"]
+        return ("\r\n".join(lines) + "\r\n").encode()
+
+    notes = True
+
+    def _note(self, text: str) -> bytes:
+        return f";   {text}\r\n".encode()
+
+    def _frame(self, frame: Frame, bus: str) -> bytes:
+        n = self.count + 1
+        ch = self.channels.number(bus or "1")
+        note = b""
+        if ch not in self._noted:
+            self._noted.add(ch)
+            note = f"{_BUS_NOTE}{ch} = {bus or '1'}\r\n".encode()
+        return note + self._row(frame, n, ch)
+
+    def _row(self, frame: Frame, n: int, ch: int) -> bytes:
+        offset = _ms_text(frame.ts - self.t0)
+        direction = "Tx" if frame.flags & F_TX else "Rx"
+        if frame.can_id & CAN_ERR_FLAG:
+            data, _ = error_row(frame)
+            return f"{n:>7} {offset:>13} ER {ch:>2} {'':>8} {direction} -  5    {data}\r\n".encode()
+        if frame.can_id & CAN_RTR_FLAG:
+            kind, data = "RR", ""
+        elif frame.flags & F_FD:
+            brs, esi = bool(frame.flags & F_BRS), bool(frame.flags & F_ESI)
+            kind = "BI" if brs and esi else "FB" if brs else "FE" if esi else "FD"
+            data = frame.data.hex(" ").upper()
+        else:
+            kind, data = "DT", frame.data.hex(" ").upper()
+        ident = id_text(frame.can_id, 4, 8)
+        line = f"{n:>7} {offset:>13} {kind} {ch:>2} {ident:>8} {direction} -  {dlc_code(frame):<4} {data}"
+        return (line.rstrip() + "\r\n").encode()
+
+
+class TrcReader(Reader):
+    name = "trc"
+
+    def __init__(self, source: Source) -> None:
+        super().__init__(source)
+        self.version = ""
+        self.start_ns = 0
+        self.columns: dict[str, int] = {}
+        self.bus_names: dict[str, str] = {}
+
+    def _records(self) -> Iterator[Record]:
+        exact = False
+        in_bus_table = False
+        for n, line in self._lines():
+            text = line.strip()
+            if not text:
+                continue
+            if text.startswith(";"):
+                if text.startswith(";$FILEVERSION="):
+                    self.version = text.split("=", 1)[1].strip()
+                elif text.startswith(";$STARTTIME=") and not exact:
+                    try:
+                        self.start_ns = start_time(text.split("=", 1)[1])
+                    except (ArithmeticError, ValueError):
+                        self._skip(f"line {n}", "unreadable $STARTTIME")
+                elif text.startswith(";$COLUMNS="):
+                    names = [c.strip() for c in text.split("=", 1)[1].split(",")]
+                    self.columns = {c: i for i, c in enumerate(names)}
+                elif line.startswith(_START_NOTE):
+                    try:
+                        self.start_ns = parse_decimal(line[len(_START_NOTE):])
+                        exact = True
+                    except ValueError:
+                        pass
+                elif line.startswith(_BUS_NOTE):
+                    num, _, name = line[len(_BUS_NOTE):].partition("=")
+                    if num.strip().isdigit() and name.strip():
+                        self.bus_names[num.strip()] = name.strip()
+                elif "Bus" in text and "Name" in text and "Connection" in text:
+                    in_bus_table = True
+                elif text.startswith(";---"):
+                    in_bus_table = in_bus_table and not self.bus_names
+                elif in_bus_table:
+                    words = text[1:].split()
+                    if len(words) >= 2 and words[0].isdigit():
+                        self.bus_names[words[0]] = words[1]
+                continue
+            try:
+                rec = self._row(text.split())
+            except KeyError as e:
+                self._skip(f"line {n}", f"no column {e.args[0]} in $COLUMNS")
+                continue
+            except (ValueError, IndexError) as e:
+                self._skip(f"line {n}", str(e) or "unreadable row")
+                continue
+            if rec is not None:
+                yield rec
+
+    def _bus(self, number: str) -> str:
+        return self.bus_names.get(number, number)
+
+    def _row(self, words: list[str]) -> Record | None:
+        if self.version.startswith("2"):
+            return self._row2(words)
+        return self._row1(words)
+
+    def _row2(self, words: list[str]) -> Record | None:
+        col = self.columns or {c: i for i, c in enumerate("N,O,T,B,I,d,R,L,D".split(","))}
+        kind = words[col["T"]]
+        ts = self.start_ns + parse_decimal(words[col["O"]], _MS)
+        if kind == "ER":
+            # the ID column of an error row may be empty: find the direction
+            d = next((i for i, w in enumerate(words) if w in ("Rx", "Tx")), None)
+            if d is None:
+                raise ValueError("an ER row without Rx or Tx")
+            bus = words[col["B"]] if "B" in col and col["B"] < d else "1"
+            rest = [w for w in words[d + 1:] if w != "-"]
+            values = [int(w, 16) for w in rest[1:]] if rest else []
+            can_id, data = error_frame(values)
+            frame = make_frame(self._next_seq(), ts, can_id, data=data,
+                               tx=bool(data[2] & ERR_PROT_TX))
+            return Record(frame, self._bus(bus))
+        if kind not in ("DT", "RR") and kind not in _FD_TYPES:
+            return None                    # status, error counter, event rows
+        ident = words[col["I"]]
+        value = int(ident, 16)
+        ext = len(ident) > 4
+        if value > (0x1FFFFFFF if ext else 0x7FF):
+            raise ValueError(f"identifier out of range: {ident}")
+        can_id = value | (CAN_EFF_FLAG if ext else 0)
+        bus = words[col["B"]] if "B" in col else "1"
+        tx = words[col["d"]] == "Tx" if "d" in col else False
+        fd = kind in _FD_TYPES
+        if "L" in col:
+            dlc = int(words[col["L"]])
+            if not 0 <= dlc <= 15:
+                raise ValueError(f"bad DLC {dlc}")
+            length = dlc_length(dlc, fd)
+        else:
+            length = int(words[col["l"]])
+            dlc = 0
+        if kind == "RR":
+            frame = make_frame(self._next_seq(), ts, can_id | CAN_RTR_FLAG, tx=tx,
+                               length=min(length, 8), dlc=dlc)
+            return Record(frame, self._bus(bus))
+        first = col.get("D", len(col) - 1)
+        data = bytes(int(w, 16) for w in words[first:first + length])
+        if len(data) < length:
+            raise ValueError(f"{len(data)} data bytes for length {length}")
+        brs, esi = _FD_TYPES.get(kind, (False, False))
+        frame = make_frame(self._next_seq(), ts, can_id, fd=fd, brs=brs, esi=esi, tx=tx,
+                           data=data, dlc=dlc if not fd else 0)
+        return Record(frame, self._bus(bus))
+
+    def _row1(self, words: list[str]) -> Record | None:
+        # 1.0: N) O ID DLC data; 1.1: N) O d ID DLC data; 1.2/1.3: N) O B d ID [-] DLC data
+        if not words[0].endswith(")"):
+            return None
+        ts = self.start_ns + parse_decimal(words[1], _MS)
+        rest = words[2:]
+        bus, tx = "1", False
+        if rest and rest[0].isdigit() and len(rest) > 1 and rest[1] in ("Rx", "Tx", "Warng", "Error"):
+            bus, rest = rest[0], rest[1:]
+        if rest and rest[0] in ("Rx", "Tx", "Warng", "Error"):
+            if rest[0] not in ("Rx", "Tx"):
+                return None
+            tx, rest = rest[0] == "Tx", rest[1:]
+        ident = rest[0]
+        if ident == "FFFFFFFF":
+            return None                     # bus information of version 1.0
+        value = int(ident, 16)
+        ext = len(ident) > 4
+        if value > (0x1FFFFFFF if ext else 0x7FF):
+            raise ValueError(f"identifier out of range: {ident}")
+        can_id = value | (CAN_EFF_FLAG if ext else 0)
+        rest = rest[1:]
+        if rest and rest[0] == "-":
+            rest = rest[1:]
+        dlc = int(rest[0])
+        if not 0 <= dlc <= 15:
+            raise ValueError(f"bad DLC {dlc}")
+        if len(rest) > 1 and rest[1] == "RTR":
+            frame = make_frame(self._next_seq(), ts, can_id | CAN_RTR_FLAG, tx=tx,
+                               length=dlc_length(dlc, False), dlc=dlc)
+            return Record(frame, self._bus(bus))
+        length = dlc_length(dlc, False)
+        data = bytes(int(w, 16) for w in rest[1:1 + length])
+        if len(data) < length:
+            raise ValueError(f"{len(data)} data bytes for DLC {dlc}")
+        return Record(make_frame(self._next_seq(), ts, can_id, tx=tx, data=data, dlc=dlc),
+                      self._bus(bus))
+

@@ -56,8 +56,9 @@ class App:
 
     def __exit__(self, *exc) -> None:
         # the mappings a test saved, and their bind retries (a port that was taken), end
-        # on this loop instead of being destroyed with it
+        # on this loop instead of being destroyed with it; so do the CAN buses' hubs
         self.loop.run_until_complete(self.state.supervisor.stop_all())
+        self.loop.run_until_complete(self.state.can.stop_all())
         self.loop.close()
         _close_loggers()
         shutil.rmtree(self.tmp, ignore_errors=True)

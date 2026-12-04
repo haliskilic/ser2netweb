@@ -1,0 +1,87 @@
+{% from "_macros.html" import can_state_label, link_state_label, bitrate %}
+{#- The CAN buses table of /can, polled every 2 s. The buttons act through static/can.js
+    (the JSON calls of routes/can.py), which asks for this table again when they did. #}
+{%- set t = {
+  'state': _('State'), 'adapter': _('Adapter'), 'bitrate': _('Bit rate'),
+  'traffic': _('Traffic'), 'errors': _('Errors'), 'clients': _('Clients'),
+  'disabled': _('disabled'), 'listen_only': _('listens only'), 'takes_part': _('takes part'),
+  'tx_on': _('may send'), 'fps': _('frames/s'), 'load': _('bus load'),
+  'start': _('Start'), 'stop': _('Stop'), 'restart': _('Restart'), 'open': _('Open'),
+  'edit': _('Edit'), 'delete': _('Delete'), 'lent_title': _('the adapter is lent to a PC over USB/IP: the bus is not shared meanwhile'),
+} %}
+<div class="table-scroll">
+<table class="grid list stackable can-list">
+  <thead>
+    <tr>
+      <th>{{ _("Name") }}</th><th>{{ t.state }}</th><th>{{ t.adapter }}</th><th>{{ t.bitrate }}</th>
+      <th>{{ t.traffic }}</th><th>{{ t.errors }}</th><th>{{ t.clients }}</th><th class="col-actions"></th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for b in buses %}
+    {% set st = statuses.get(b.id) or {} %}
+    {% set state = st.state or 'stopped' %}
+    {% set link = st.link or {} %}
+    {% set rates = st.rates or {} %}
+    {% set wanted = (st.settings or {}).wanted or {} %}
+    {% set rid = 'cb-' ~ b.id %}
+    {% set n = (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length %}
+    <tr data-bid="{{ b.id }}" data-name="{{ b.name }}" data-state="{{ state }}">
+      <td class="col-name"><a href="{{ base }}/can/{{ b.id }}" id="{{ rid }}-name">{{ b.label()|softbreak }}</a>{% if not b.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}</td>
+      <td data-label="{{ t.state }}">
+        <span class="state state-{{ state }}">{{ can_state_label(state) }}</span>
+        {% if st.error and state in ('error', 'adapter-missing') %}<div class="err-small" title="{{ st.error }}">{{ st.error|softbreak }}</div>{% endif %}
+        {% if st.lend and st.lend.text %}<div class="warn-small" title="{{ t.lent_title }}">{{ st.lend.text|softbreak }}</div>{% endif %}
+      </td>
+      <td data-label="{{ t.adapter }}">
+        <div class="mono">{{ ((st.adapter or {}).name or b.adapter.channel or b.adapter.pythoncan.interface ~ ' ' ~ b.adapter.pythoncan.channel)|softbreak }}</div>
+        <div class="sub">{% if b.adapter.backend == 'sim' %}{{ _("simulated bus") }}{% elif (st.adapter or {}).hardware %}{{ st.adapter.hardware|softbreak }}{% else %}{{ b.adapter.backend }}{% endif %}</div>
+      </td>
+      <td data-label="{{ t.bitrate }}">
+        {%- set fd = wanted.fd if 'fd' in wanted else b.bus.fd %}
+        {%- set listening = wanted.listen_only if 'listen_only' in wanted else b.bus.listen_only %}
+        {{ bitrate(wanted.bitrate or b.bus.bitrate) }}{% if fd %} <span class="tag">FD {{ bitrate(wanted.data_bitrate or b.bus.data_bitrate) }}</span>{% endif %}
+        <div class="sub">{{ t.listen_only if listening else t.takes_part }}{% if b.tx.enabled %} · {{ t.tx_on }}{% endif %}</div>
+      </td>
+      <td data-label="{{ t.traffic }}">
+        <span class="mono nowrap">{{ '%g'|format(rates.rx_fps or 0) }} / {{ '%g'|format(rates.tx_fps or 0) }}</span> <span class="muted nowrap">{{ t.fps }}</span>
+        <div class="sub">{{ t.load }} <span class="nowrap">{{ '%.1f'|format(rates.load_percent or 0) }} %</span></div>
+      </td>
+      <td data-label="{{ t.errors }}">
+        {% if state == 'running' %}<span class="state state-link-{{ link.state or 'unknown' }}">{{ link_state_label(link.state) }}</span>
+        {% if link.tec is not none or link.rec is not none %}<div class="sub mono"><span class="nowrap">TEC {{ link.tec if link.tec is not none else '–' }}</span> · <span class="nowrap">REC {{ link.rec if link.rec is not none else '–' }}</span></div>{% endif %}
+        {% else %}<span class="muted">–</span>{% endif %}
+      </td>
+      <td data-label="{{ t.clients }}">{{ n }}</td>
+      <td class="col-actions">
+        <div class="row-actions">
+          {% if can_operate %}
+          <div class="btn-group">
+            {% if b.enabled %}
+            <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="stop" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.stop }}</button>
+            <button class="btn sm" type="button" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" data-can-action="restart" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.restart }}</button>
+            {% else %}
+            <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="start" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.start }}</button>
+            {% endif %}
+          </div>
+          {% endif %}
+          <div class="btn-group">
+            <a class="btn sm" id="{{ rid }}-open" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}">{{ t.open }}</a>
+            {% if is_admin %}
+            <a class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}/edit">{{ t.edit }}</a>
+            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.delete }}</button>
+            {% endif %}
+          </div>
+        </div>
+      </td>
+    </tr>
+  {% else %}
+    <tr class="empty"><td colspan="8">
+      <p class="mb-sm">{{ _("No CAN buses yet.") }}</p>
+      <p class="muted mb-sm">{{ _("A CAN bus here is a CAN adapter plugged into this computer (a USB-CAN adapter such as a Kvaser, PEAK or CANable, or a CAN interface of the board) that ser2netweb shares: watch its frames in the browser, send frames, and reach it from your own PC over the network as if it were plugged in there. The simulated bus inside ser2netweb works without an adapter, to try it out.") }}</p>
+      <p class="muted">{{ _("Plug the adapter in first: it is offered in the form once this computer sees it.") if is_admin else _("An admin adds the buses: plug the adapter in and ask them.") }}</p>
+    </td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>

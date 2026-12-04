@@ -27,7 +27,8 @@ from ...config import (
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
     NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
-    LOGIN_NOTICE_URL_MAX, ApiToken, AppConfig, ClusterSettings, ConfigError,
+    LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
+    AppConfig, ClusterSettings, ConfigError, PersonalToken,
     NotificationSettings, User, backup_time, clean_login_notice, data_path, host_port,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
     node_name_from_env, node_name_problem, normalize_public_url, parse_cluster_peer,
@@ -42,7 +43,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from . import ops
-from .common import Ctx, client_ip, csrf_failed, read_form
+from .common import Ctx, client_ip, csrf_failed, has_role, read_form
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
 )
@@ -162,9 +163,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         """The Settings page. `section`: the id of the part whose form `ok` / `error` is
         about (shown there); `submitted`: what a refused form had, shown again in it."""
         me = current_user(request)
+        new_personal_token = None
         if request.method == "GET" and (done := flash.take(_browser(request), _who(request))):
             ok, error, section = done["ok"], done["error"], done["section"]
             new_api_token = done.get("new_api_token")
+            new_personal_token = done.get("new_personal_token")
             new_cluster_key = done.get("new_cluster_key")
         admin = me is not None and me.role == "admin"
         # the list reads the backup files: not on the event loop (ConfigStore.backups)
@@ -225,6 +228,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       api_token_role=state.config.api_token_role,
                       api_token_last_used=_used(""), api_token_rows=_api_token_rows(),
                       api_token_max=API_TOKENS_MAX, api_token_days_max=API_TOKEN_DAYS_MAX,
+                      personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
+                      new_personal_token=new_personal_token,
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
                       last_sign_in={u.username: _sign_in_time(u) for u in state.config.users},
@@ -247,7 +252,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       session_minutes=state.config.session_timeout_s // 60,
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
                       webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY)
-        if new_api_token or new_cluster_key:
+        if new_api_token or new_cluster_key or new_personal_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
         return resp
 
@@ -915,6 +920,112 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "api_token_revoke", gone.name)
         return _done(request, "api-token", ok=_("API token '{0}' revoked.").format(gone.name))
 
+    # ---------------- personal access tokens (Settings -> Access tokens) ----------------
+    def _personal_rows(me: User | None) -> tuple[list[dict], list[dict]]:
+        """(the signed-in account's own tokens, every other account's - for an admin)."""
+        def day(when: float) -> str:
+            return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
+
+        mine: list[dict] = []
+        others: list[dict] = []
+        if me is None or me.source == "anonymous":
+            return mine, others
+        for t in state.config.personal_tokens:
+            owner = state.config.token_owner(t)
+            row = {"id": t.id, "name": t.name, "user": t.user, "role": t.role,
+                   "acts_as": auth.lower_role(owner.role, t.role) if owner else "",
+                   "created": day(t.created) or "—", "expires": day(t.expires),
+                   "expired": t.expired(), "last_used": _used(t.id)}
+            if t.user == me.username and t.source == me.source:
+                mine.append(row)
+            elif me.role == "admin":
+                others.append(row)
+        return mine, others
+
+    async def settings_access_tokens_create(request: Request) -> Response:
+        """A personal access token: the signed-in account's own, acting with its role
+        (at most the one chosen), shown once."""
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        me = current_user(request)
+        if me is None or me.source == "anonymous":
+            return await _failed(request, "account",   # (no Access tokens section for it)
+                                 _("Sign in to manage your access tokens."))
+        name = str(form.get("name") or "").strip()
+        role = str(form.get("role") or "viewer").strip().lower()
+        raw_days = str(form.get("expires_days") or "").strip()
+        try:
+            days = int(raw_days) if raw_days else 0
+        except ValueError:
+            days = -1
+        shown = {"name": name, "role": role, "expires_days": raw_days}
+        if not API_TOKEN_NAME.fullmatch(name):
+            return await _failed(request, "access-tokens", _(
+                "A token name is 1-64 characters: English letters, digits, '.', '_' or '-'."),
+                new_personal=shown)
+        if role not in ROLES or ROLE_RANK[role] > ROLE_RANK.get(me.role, 0):
+            return await _failed(request, "access-tokens", _(
+                "A token can have your role or a lower one."), new_personal=shown)
+        if not 0 <= days <= API_TOKEN_DAYS_MAX:
+            return await _failed(request, "access-tokens", _(
+                "Enter 0 (never) or a number of days from 1 to {0}.").format(API_TOKEN_DAYS_MAX),
+                new_personal=shown)
+        token = auth.new_api_token()
+        now = time.time()
+        try:
+            async with state.edit_config():
+                tokens = state.config.personal_tokens
+                own = [t for t in tokens if t.user == me.username and t.source == me.source]
+                if any(t.name.casefold() == name.casefold() for t in own):
+                    raise ConfigError(_("You have a token named '{0}' already.").format(name))
+                if len(own) >= PERSONAL_TOKENS_PER_USER:
+                    raise ConfigError(_("You have {0} tokens already, the most there can be: "
+                                        "revoke one first.").format(PERSONAL_TOKENS_PER_USER))
+                if len(tokens) >= PERSONAL_TOKENS_MAX:
+                    raise ConfigError(_("There are {0} access tokens already, the most there "
+                                        "can be.").format(PERSONAL_TOKENS_MAX))
+                tokens.append(PersonalToken(id=new_api_token_id(), name=name,
+                                            sha256=auth.hash_token(token), role=role,
+                                            created=now,
+                                            expires=now + days * 86400 if days else 0.0,
+                                            user=me.username, source=me.source))
+        except ConfigError as e:  # not saved: no token (this one is never shown)
+            return await _failed(request, "access-tokens", str(e), new_personal=shown)
+        state.log(f"access token {name!r} of {me.username!r} created (role: {role}"
+                  + (f", expires in {days} days)" if days else ")"))
+        ctx.audit(request, "access_token_create", f"{name}:{role}" + (f":{days}d" if days else ""))
+        return _done(request, "access-tokens", new_personal_token=token, ok=_(
+            "New access token '{0}' (role: at most {1}). Copy it now — it is not shown "
+            "again.").format(name, role))
+
+    async def settings_access_tokens_revoke(request: Request) -> Response:
+        """Revoke a personal access token: one's own; an admin's: anybody's."""
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        me = current_user(request)
+        if me is None or me.source == "anonymous":
+            return await _failed(request, "account",   # (no Access tokens section for it)
+                                 _("Sign in to manage your access tokens."))
+        token_id = str(form.get("id") or "")
+        try:
+            async with state.edit_config():
+                tokens = state.config.personal_tokens
+                gone = next((t for t in tokens if t.id == token_id and (
+                    (t.user == me.username and t.source == me.source)
+                    or me.role == "admin")), None)
+                if gone is None:
+                    raise ConfigError(_("No such token (it may have been revoked already)."))
+                tokens.remove(gone)
+        except ConfigError as e:  # not saved: the token still works
+            return await _failed(request, "access-tokens", str(e))
+        state.api_token_used.pop(gone.id, None)
+        state.log(f"access token {gone.name!r} of {gone.user!r} revoked")
+        ctx.audit(request, "access_token_revoke", gone.audit_label)
+        return _done(request, "access-tokens", ok=_("Access token '{0}' revoked.").format(
+            gone.name))
+
     # ---------------- LDAP / AD settings (admin only) ----------------
     def _directory_off_problem(before: int, name: str) -> str | None:
         """Switching LDAP/OIDC off signs its accounts out (auth.session_user): refuse
@@ -1366,12 +1477,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # possibly an anonymous one, must not read them).
         if deny := require_role(request, "operator"):
             return deny
-        mappings = state.config.mappings
-        # non-ASCII text as it is (mapping and point names, topics), like config.json
-        data = {"version": 1, "mappings": [m.to_dict() for m in mappings]}
+        mappings, buses = state.config.mappings, state.config.can_buses
+        # non-ASCII text as it is (mapping and point names, topics), like config.json; the
+        # CAN buses only when there are any (an import of an older version wants mappings)
+        data = {"version": 1, "mappings": [m.to_dict() for m in mappings],
+                **({"can_buses": [b.to_dict() for b in buses]} if buses else {})}
         secrets_in = sum(1 for m in mappings if m.mqtt.password or m.mqtt.client_key_password
                          or m.network.tls_key_password)
         ctx.audit(request, "config_export", f"{len(mappings)} mappings"
+                  + (f", {len(buses)} CAN buses" if buses else "")
                   + (f", {secrets_in} with a stored password (MQTT, MQTT or TLS key)"
                      if secrets_in else ""))
         return Response(
@@ -1423,6 +1537,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if legacy:   # answered as before
                 return await settings_get(request, section="import", error=error)
             return await _failed(request, "import", error)
+        if not has_role(current_user(request), "admin"):  # (as creating a CAN bus)
+            importer.without_can_buses(plan)
         mode = form.get("mode", "merge")
         if not legacy:
             if mode not in importer.MODES:
@@ -1694,7 +1810,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
                 "unknown_keys", "newer_writer"}
         if not with_accounts:
-            keep |= {"users", "api_token_hash", "api_token_role", "api_tokens"}
+            keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",
+                     "personal_tokens"}
         notes: list[str] = []
         moved: list[str] = []
         cur = state.config
@@ -1707,10 +1824,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 for f in dataclasses.fields(AppConfig):
                     if f.name not in keep:
                         setattr(cur, f.name, getattr(restored, f.name))
-                # a mapping the backup has as it is keeps its object (its runner's)
+                # a mapping the backup has as it is keeps its object (its runner's), and so
+                # does a CAN bus
                 kept = {m.id: m for m in previous["mappings"]}
                 cur.mappings = [kept[m.id] if m.id in kept and kept[m.id].to_dict() == m.to_dict()
                                 else m for m in cur.mappings]
+                buses = {b.id: b for b in previous["can_buses"]}
+                cur.can_buses = [buses[b.id] if b.id in buses
+                                 and buses[b.id].to_dict() == b.to_dict() else b
+                                 for b in cur.can_buses]
                 reload.keep_env_address(cur.admin_ui)
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
@@ -1742,7 +1864,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway
         # as a reload applies config.json: an unchanged mapping keeps running with its
         # clients, a changed one restarts, a removed one goes, the cluster restarts only
-        # when its settings changed
+        # when its settings changed (and the CAN buses: CanManager.apply)
         await reload.apply_changes(state, applied_from)
         if state.admin_guard is not None:
             state.admin_guard.use_limits(cur.admin_ui)
@@ -2023,6 +2145,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/api-token/revoke", settings_api_token_revoke, methods=["POST"]),
         Route("/settings/api-tokens", settings_api_tokens_create, methods=["POST"]),
         Route("/settings/api-tokens/revoke", settings_api_tokens_revoke, methods=["POST"]),
+        Route("/settings/access-tokens", settings_access_tokens_create, methods=["POST"]),
+        Route("/settings/access-tokens/revoke", settings_access_tokens_revoke,
+              methods=["POST"]),
         Route("/settings/users", settings_users_create, methods=["POST"]),
         Route("/settings/users/password", settings_users_password, methods=["POST"]),
         Route("/settings/users/role", settings_users_role, methods=["POST"]),
@@ -2167,6 +2292,9 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
             != {(t.sha256, t.role, t.expires) for t in new.api_tokens}):
         out.append(_("The other REST API tokens as they were then: {0}").format(
             ", ".join(t.name for t in new.api_tokens) or _("none")))
+    if ({(t.sha256, t.role, t.expires, t.user) for t in getattr(old, "personal_tokens", [])}
+            != {(t.sha256, t.role, t.expires, t.user) for t in new.personal_tokens}):
+        out.append(_("The accounts’ access tokens as they were then"))
     if (old.cluster.key, old.cluster.previous_key) != (new.cluster.key, new.cluster.previous_key):
         out.append(_("The cluster key as it was then"))
     return out

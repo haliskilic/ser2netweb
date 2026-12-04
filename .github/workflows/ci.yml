@@ -193,8 +193,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         # The py3.12 legs (the binaries' and the image's Python) also install the pinned
-        # optional packages, so the LDAP / OIDC / MQTT code paths run with ldap3, authlib
-        # and paho-mqtt; the other legs keep testing ser2netweb without them.
+        # optional packages, so the LDAP / OIDC / MQTT / CAN code paths run with ldap3, authlib,
+        # paho-mqtt, python-can and cantools; the other legs keep testing ser2netweb without
+        # them.
         include:
           - python-version: "3.12"
             optional: true
@@ -234,12 +235,33 @@ jobs:
           rm -rf lib
       - name: Install dependencies (+ cryptography for the in-process certificate tests)
         run: pip install -r requirements.txt cryptography
-      - name: Install the optional packages (MQTT / LDAP / OIDC; py3.12 legs)
+      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN; py3.12 legs)
         if: matrix.optional
         run: pip install -r requirements-optional.txt
       - name: Install socat (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y socat
+      # tests/test_can_socketcan.py: two virtual CAN interfaces with the CAN FD MTU. Where
+      # the runner's kernel can't have them (no vcan module), the test skips that part
+      # with a warning here; where they were made, SER2NETWEB_VCAN_TESTS=1 makes a
+      # missing one fail it instead.
+      - name: Virtual CAN interfaces vcan0 / vcan1 (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if ! sudo modprobe vcan 2>/dev/null; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan || true
+          fi
+          ok=1
+          for i in 0 1; do
+            { sudo ip link add "vcan$i" type vcan && sudo ip link set "vcan$i" mtu 72 &&
+              sudo ip link set "vcan$i" up; } || ok=0
+          done
+          if [ "$ok" = 1 ]; then
+            echo "SER2NETWEB_VCAN_TESTS=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no vcan on this runner (kernel $(uname -r)): the SocketCAN tests on vcan skip"
+          fi
       - name: Install pydivert (Windows dead-peer test)
         if: runner.os == 'Windows'
         run: pip install pydivert==4.0.1
@@ -368,6 +390,23 @@ jobs:
       # with the optional packages, so the LDAP / OIDC / MQTT code is measured too
       - run: pip install -r requirements.txt -r requirements-optional.txt coverage==7.17.1
       - run: sudo apt-get update && sudo apt-get install -y socat
+      # vcan0 / vcan1 as in the test job, so the SocketCAN backend is measured too
+      - name: Virtual CAN interfaces vcan0 / vcan1
+        shell: bash
+        run: |
+          if ! sudo modprobe vcan 2>/dev/null; then
+            sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe vcan || true
+          fi
+          ok=1
+          for i in 0 1; do
+            { sudo ip link add "vcan$i" type vcan && sudo ip link set "vcan$i" mtu 72 &&
+              sudo ip link set "vcan$i" up; } || ok=0
+          done
+          if [ "$ok" = 1 ]; then
+            echo "SER2NETWEB_VCAN_TESTS=1" >> "$GITHUB_ENV"
+          else
+            echo "::warning::no vcan on this runner (kernel $(uname -r)): the SocketCAN tests on vcan skip"
+          fi
       - name: Run the suite under coverage (servers the tests spawn are measured too)
         run: python tests/coverage_run.py
       - name: Report
@@ -570,6 +609,41 @@ jobs:
         timeout-minutes: 15
         run: python tests/pypi_smoke.py pypi-dist
 
+  # The CAN client package (clients/ser2netweb-can, its own MIT-licensed distribution
+  # ser2netweb-can) the same way: the sdist, then the wheel from it, with the same
+  # hash-locked build and setuptools; twine check; their files
+  # (tests/test_can_client_package.py --dist: the package byte for byte as this tree has it,
+  # so its stream.py is the server's ser2netweb/can/stream.py, the MIT LICENSE, METADATA,
+  # the command and the python-can entry point; nothing else of the tree). Its own tests
+  # run in the test legs (tests/test_can_client_package.py). Called from release.yml, its
+  # artifact pypi-client-dist is what goes to PyPI as ser2netweb-can.
+  pypi-client-build:
+    name: pypi package ser2netweb-can (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: build and setuptools, hash-locked
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+      - name: python -m build (the sdist, then the wheel from it)
+        run: python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can
+      - name: twine check, as PyPI's upload checks them
+        run: |
+          pip install twine==7.0.0
+          twine check --strict pypi-client-dist/*
+      - name: The files in the sdist and the wheel (stream.py is the server's)
+        run: python tests/test_can_client_package.py --dist pypi-client-dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pypi-client-dist
+          path: pypi-client-dist/
+          if-no-files-found: error
+
   # The one check for branch protection to require (with license/cla): it passes only when
   # every job above passed, so jobs added to or renamed in this workflow need no settings
   # change. A needed job that failed, was cancelled or was skipped fails it (GitHub would
@@ -578,7 +652,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install]
+    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed

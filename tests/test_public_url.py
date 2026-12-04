@@ -451,7 +451,16 @@ def test_no_root_relative_addresses() -> None:
         js = fh.read()
     for m in literal.finditer(js):
         assert js[max(0, m.start() - 13):m.start()] == "basePath() + ", js[m.start() - 40:m.end()]
-    print("templates, redirects and app.js write no root-relative address  OK")
+    # the CAN pages' scripts: under CAN.base() (the same prefix), the CAN pages too
+    can_literal = re.compile(r"""['"]/(?:api|auth|settings|login|logout|setup|static|lang|can)\b""")
+    for name in ("can.js", "can-trace.js", "can-signals.js", "can-tools.js", "can-record.js"):
+        with open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8") as fh:
+            js = fh.read()
+        for m in can_literal.finditer(js):
+            if js[:m.start()].rstrip().endswith(") +"):   # (a part of an address: ".../settings")
+                continue
+            assert js[max(0, m.start() - 9):m.start()] == "base() + ", (name, js[m.start() - 40:m.end()])
+    print("templates, redirects and the scripts write no root-relative address  OK")
 
 
 def main() -> None:

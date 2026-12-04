@@ -29,6 +29,10 @@ web arayüzünden yönetilen, çapraz-platform (Windows + Linux) saf-Python köp
 
 ![Cluster](docs/screenshots/tr/06-cluster.png)
 
+**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması sekmelerde:**
+
+![CAN hattı](docs/screenshots/tr/can-02-trace.png)
+
 | Eşleme ekleme (tüm seri/ağ seçenekleri) | Tarayıcı-içi seri konsol, hex görünümü |
 |---|---|
 | ![Eşleme formu](docs/screenshots/tr/03-add-mapping.png) | ![Konsol](docs/screenshots/tr/05-console.png) |
@@ -54,10 +58,13 @@ düzenlemeye gerek yok.
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
 - Uzak baud/parity değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
+- Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
+  geliştiricilerin bilgisayarlarına açmak
 
 **Rehberler** (`docs/` altında, İngilizce): [Docker](docs/DOCKER.md) ·
 [Linux paket depoları](docs/PACKAGES.md) ·
 [Windows](docs/WINDOWS.md) · [Linux seri portları](docs/LINUX-SERIAL.md) ·
+[CAN hatları](docs/CAN.md) ·
 [reverse proxy](docs/REVERSE-PROXY.md) ·
 [MQTT, Modbus noktaları ve Sparkplug B](docs/MODBUS-MQTT.md) ·
 [LDAP / AD ve OIDC ile giriş](docs/SSO.md) ·
@@ -670,6 +677,14 @@ düzenlemeye gerek yok.
   Bildirimler varsayılan dille gider; log'lar, audit log ve REST API İngilizce kalır.
 - **Tamamen offline:** gerekli bağımlılıklar wheel olarak birlikte gelir, internet gerekmez
   (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
+- **CAN hatları:** ağa açılan USB-CAN adaptörleri (Linux'ta SocketCAN, Windows'ta Kvaser
+  CANlib): canlı trace, kimlikler, gönderme politikası ve kilitlerle gönderme, teşhis, bit
+  zamanlaması, sürücü testleri, DBC sinyalleri, rest-bus simülasyonu, alarmlar, MQTT,
+  kayıtlar (tetikleyiciyle yakalama, kara kutu, sürekli iz kaydı), kayıt dosyalarını
+  yeniden oynatma ve seri + CAN zaman çizelgesi;
+  python-can arayüzü ve vcan / Kvaser köprüleriyle `ser2netweb-can` istemcisi (MIT);
+  socketcand, SLCAN, cannelloni ve pcapng servisleri; adaptörü USB/IP ile ödünç verme.
+  Aşağıda *CAN hatları* ve [`docs/CAN.md`](docs/CAN.md).
 
 ---
 
@@ -854,6 +869,10 @@ dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini de `/usr/share/doc/ser
 altına kurar. Kurulum servisi ne etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
 dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
+`/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını
+ayarlayan isteğe bağlı root yardımcısı `ser2netweb-helper.service`'i de kurar; o da kapalıdır
+(`sudo systemctl enable --now ser2netweb-helper`; o dosyanın ve systemd-networkd'nin CAN
+ayarlarının örnekleri `/usr/share/doc/ser2netweb/examples`'tadır).
 `--data-dir` verilmezse paketteki `ser2netweb` bu veri dizinini kullanır:
 `sudo -u ser2netweb ser2netweb --set-password admin` ilk parolayı belirler. Daha yeni bir
 paket (dosyasıyla `apt install` / `dnf install`) çalışan servisi yeniden başlatır; paketi
@@ -913,7 +932,9 @@ pipx upgrade ser2netweb
 pip bağımlılıkları PyPI'den kurar (`requirements.txt`'teki sürümlerin çevresinde aralıklar),
 bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındaki wheel'ler kaynak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
-süreç içinde kendinden imzalı sertifika) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
+süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
+adaptörleri), `dbc` (cantools: ARXML, KCD ve SYM veritabanları; DBC dosyaları için
+gerekmez) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
 `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
@@ -977,6 +998,7 @@ açana kadar kapalıdır:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB seri adaptörler (kendiliğinden bağlanmaz)
 sudo snap connect ser2netweb:hardware-observe   # port listesinin ayrıntıları (isteğe bağlı)
+sudo snap connect ser2netweb:can-bus            # CAN hatları: SocketCAN adaptörleri (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # web arayüzü 127.0.0.1:8080'de
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # web arayüzü ağda (orada TLS kullanın)
@@ -987,9 +1009,13 @@ snapd'nin her Ubuntu'da kendisinin sağladığı ve sizin elle bağladığınız
 adlarıyla da. `serial-port` için bir gadget snap'inin (Ubuntu Core) ya da snapd'nin deneysel
 hotplug özelliğinin sağladığı bir slot gerekir. Dahili UART'lara (`/dev/ttyS*`, Raspberry Pi'nin
 `/dev/ttyAMA0` / `serial0`'ı) normal bir Ubuntu'da snap'ten erişilemez: onlar için `.deb`'i,
-binary'yi ya da Docker'ı kullanın. Servis confinement içinde root olarak çalışır (snap
-servisleri böyle çalışır); verisi `/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove
---purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
+binary'yi ya da Docker'ı kullanın. SocketCAN adaptöründeki (`can0` ...) bir CAN hattı için
+`can-bus` arayüzü gerekir; o da kendiliğinden bağlanmaz (`sudo snap connect
+ser2netweb:can-bus`). Snap bir arayüzün bit hızını değiştiremez (root yardımcısı
+`ser2netweb-helper.service` snap'te yoktur): onu host'ta systemd-networkd
+(`packaging/can/80-can.network`) ya da `ip link` ile ayarlayın. Servis confinement içinde
+root olarak çalışır (snap servisleri böyle çalışır); verisi
+`/var/snap/ser2netweb/common/data`'dadır ve `sudo snap remove --purge ser2netweb` onu siler; log'unu `sudo snap logs ser2netweb.daemon` gösterir. Tek başına
 `snap set ser2netweb port=8090`, `127.0.0.1` üzerinde o port demektir; `snap unset
 ser2netweb bind-ip port` `config.json`'daki adrese döner. Classic confinement'lı (sandbox'sız)
 bir snap için bakımcının isteyeceği bir Snap Store incelemesi gerekirdi; böyle bir snap yoktur.
@@ -1091,7 +1117,7 @@ komutunu kullanın (hazır imaj, `--restart unless-stopped`, `--init`, eşleme p
 `/dev/serial/by-id` cihaz yolu, log sınırı).
 Hazır imaj (her sürümde; amd64, arm64 ve 32-bit Raspberry Pi OS gibi 32-bit ARM için
 arm/v7): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
-(ya da `:3.1`, `:3.1.1`); `docker-compose.yml` bunu kullanır. 2.9.x'e kadar imaj
+(ya da `:3.2`, `:3.2.0`); `docker-compose.yml` bunu kullanır. 2.9.x'e kadar imaj
 `ghcr.io/haliskilic/ser2net` idi: o imaj artık yok (2026-11-13'ten beri `docker pull`
 başarısız olur, 2.x imajları da GHCR'da değildir); imajı `ghcr.io/haliskilic/ser2netweb`
 olarak değiştirin.
@@ -1273,6 +1299,46 @@ kimliği), portu kimin tuttuğu (`fuser`, `lsof`, `LCK..` dosyaları), ModemMana
 mini UART'ı parity desteklemez, Modbus RTU 8E1 için `dtoverlay=disable-bt` ile PL011
 gerekir).
 
+## 🚌 CAN hatları
+
+ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
+ya da başka bir SocketCAN adaptörü; Windows'ta CANlib üzerinden bir Kvaser ya da python-can'in
+tanıdığı başka bir adaptör) ağa bir **CAN hattı** olarak açılabilir: üst çubukta **CAN**. Her
+hattın bir sayfası var: canlı trace, kimlikler ve periyotları, gönderme (tek ve periyodik
+çerçeveler, gönderme ve ayar kilitleri), bit zamanlamasını canlı değiştirme, istemciler, bu
+bilgisayarın CAN sağlık raporuyla birlikte sade bir dille teşhis, bit zamanlaması
+hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar,
+MQTT / Sparkplug B, kayıtlar (bir çerçeve, hata, hat durumu, sinyal ya da seri konsoldaki
+bir metinle, öncesindeki saniyelerle başlayan yakalamalar; son çerçeveler bir kayıt dosyası
+olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma ve CAN hatlarıyla seri
+konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi. Bir admin hat
+eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
+açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
+onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
+tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler.
+
+Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
+kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
+araçlar için socketcand, SLCAN, cannelloni ve pcapng servisleriyle ulaşır. İstemcide bir
+komut (candump gibi `dump`, cansend gibi `send`, `| wireshark -k -i -` için `pcap`, bit
+hızı, kilitler), bir python-can arayüzü (`can.Bus(interface="ser2netweb", ...)`: Zephyr'in
+twister'ı ve `west flash --runner canopen`, pytest, canopen, udsoncan) ve yerel bir `vcan`'e
+(Linux: can-utils, Wireshark, ISO-TP) ya da bir Kvaser sanal kanalına (Windows: CanKing)
+köprüler var.
+**Özel modda** (deneysel, Linux sunucu) bir operatör USB adaptörün kendisini USB/IP
+üzerinden bir süreliğine tek bir bilgisayara ödünç verir (Linux'ta `usbip`, Windows'ta
+usbip-win2); oradaki üretici araçları adaptörü o bilgisayara takılıymış gibi kullanır.
+
+İstemci **MIT lisanslı** ayrı bir pakettir:
+[`clients/ser2netweb-can`](clients/ser2netweb-can/README.md) (Python 3.9+, yalnızca
+`websockets` gerekir; README'si İngilizce; bir checkout'tan:
+`pip install "./clients/ser2netweb-can[python-can]"`). Böylece her test yazılımı onu içe
+aktarabilir. Leaf v3 için Linux 6.9 ya da sonrası gerekir; bir SocketCAN arayüzünün bit
+hızını değiştirmek için isteğe bağlı root yardımcısı `ser2netweb-helper.service` (ya da
+systemd-networkd) gerekir. Gereklilikler, kurulum, iki mod ve her birinin neyi yapıp neyi
+yapamadığı, istemci tarifleri, adım adım ödünç verme ve sorun giderme:
+**[`docs/CAN.md`](docs/CAN.md)** (İngilizce).
+
 ---
 
 ## 🔌 REST API
@@ -1280,6 +1346,12 @@ gerekir).
 Tarayıcı arayüzünün yanında, otomasyon için JSON bir API (`/api/v1`). Kimlik doğrulama
 `Authorization: Bearer <token>` ile yapılır; token'ı **Ayarlar → REST API token'ı** bölümünden
 üretin (yalnızca bir kez gösterilir). Tam tanım: `GET /api/v1/openapi.json`.
+**Kendi token'larınız:** **Ayarlar → Erişim token'ları** bölümünde giriş yapmış her hesap
+kendine token üretir (bir betik, `ser2netweb-can` istemcisi için): böyle bir token sizin
+adınıza, şu anki rolünüzle ve en fazla ona verdiğiniz rolle çalışır; denetim kaydı sizi ve
+token'ı gösterir (`alice (token:laptop)`). İptali oradan yapılır; hesabı silmek token'larını
+da siler, bu token'ları tanımayan bir sürüm (3.1 ve öncesi) onları atar. Bir admin
+herkesinkini görür ve iptal edebilir.
 
 ```bash
 TOKEN="s2n_..."   # Ayarlar'dan üretilen token
@@ -1308,7 +1380,43 @@ Uç noktalar: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET/PUT /pools` (port havuzları ve durumları; `PUT` hepsinin yerine geçer:
 `{"pools": [{"name": "lab", "port": 3000}]}`, ayrıca `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb'in sürümü, API'nin sürümü ve sunduğu `features`),
-`GET /health` ve `GET /openapi.json` (ikisi de kimlik doğrulamasız). Web arayüzünün kendi uç
+`GET /health` ve `GET /openapi.json` (ikisi de kimlik doğrulamasız).
+**CAN hatları** (`features` içinde `can`): `GET /can/adapters`, `GET/POST /can/buses` (bir
+hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
+/can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`,
+`.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
+bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
+bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings`
+(bit zamanlaması ve modlar hemen, kaydedilmeden), `POST .../flush`, `POST .../busrestart`,
+`POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
+(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
+hattın USB adaptörünü ödünç verme (özel mod): `GET/POST/DELETE /can/buses/{id}/lend`
+(`features` içinde `can-lend`); CAN rehberi: [`docs/CAN.md`](docs/CAN.md).
+Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
+olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
+bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da
+yazılır); hat gerektirmeyen bit zamanlaması hesaplayıcı
+`GET /can/bittiming?controller=mcp2515&clock=8000000&bitrate=125000` (geçerli her ayar,
+yazmaçlar, Linux'un seçeceği; Kvaser, STM32 bxCAN/FDCAN, FlexCAN, MCP2515, SJA1000, ESP32
+TWAI) ve `GET /can/bittiming/registers?controller=bxcan&BTR=0x001E0003`; token'ın kullanıcısı
+adına, hattın gönderme kurallarından geçerek çalışan işler: `POST .../jobs {"kind":
+"canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
+`timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs`
+parametrelerini listeler), `GET .../jobs/{job}`, `DELETE` iptal eder,
+`.../result?format=json|csv`; veritabanları: `PUT .../databases/{ad}` (gövde olarak bir DBC,
+ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı), `GET .../signals` (çözülen
+değerler), `.../signals/history`, `.../signals/decode?id=123&data=0102`, `POST
+.../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki
+sayaçlar ve sağlama toplamları doldurulur); rest-bus simülasyonu: `GET .../restbus`, `POST
+.../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT .../restbus/values {"message",
+"signal", "value"}`; kayıtlar (`features` içinde `can-record`): `GET .../recordings`,
+`GET/DELETE .../recordings/{ad}`, `GET .../ring?format=pcapng&last_s=60` (son çerçeveler
+dosya olarak), `POST .../captures {"start": {"kind": "frame", "can_id": "1A5"}, "pre_s": 5,
+"post_s": 10}`, `POST .../replays` (`{"file": ...}` ya da gövde olarak kayıt dosyası),
+`/can/timelines` (operatör token'ları); canlı pcapng akışı: `GET .../pcap`; `POST
+.../identify` adaptörün LED'ini yakıp söndürür. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
+/can/buses/{id}`); MQTT parolaları hiçbir yanıtta yer almaz (`********`), boş ya da maskeli
+geri gönderilen parola kayıtlı olanı korur (`null` siler). Web arayüzünün kendi uç
 noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen sayfaya `204`
 ya da yalnızca değişen sayaçlarla yanıt verir) tarayıcı içindir: script'ler `/api/v1`
 kullanır.
@@ -1375,7 +1483,10 @@ yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`
 günceller (güncellenen bir eşleme gövdede olmayan ayarlarını korur), diğerlerini ekler;
 `?mode=replace` mevcut eşlemelerin hepsini gövdedekilerle
 değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan bir sonuç (aynı portta
-iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. `?dry_run=true` hiçbir
+iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
+da `config.json`'un CAN hatları (`can_buses`) aynı şekilde, yalnızca yönetici token'ıyla içe
+aktarılır (başka bir token'ın içe aktarması onları bir uyarıyla dışarıda bırakır); onları
+içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. `?dry_run=true` hiçbir
 şeyi değiştirmeden ne olacağını döndürür: her eşleme eklenecek mi, güncellenecek mi, aynı mı
 kalacak, kaldırılacak mı; sonuç reddedilecekse de nedeni:
 ```bash
@@ -2223,7 +2334,7 @@ klasörünü verin:
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
   kullanıcı hesapları ve parolaları, REST API token'ları ve cluster anahtarı, onları da geri
   yüklemek için kutu işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin
-  oturumu da kapanır). *Yalnızca eşlemeleri* içe aktarma önizlemesinden geçer. Geri yükleme,
+  oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -2299,6 +2410,9 @@ klasörünü verin:
   Bir eşleme silinince trace'leri de silinir; değiştirerek içe aktarma (replace) ya da geri yüklemeyle kaldırılan
   eşlemelerinkiler sonraki açılışa kadar kalır (geri alınan bir geri yükleme onları bulur),
   açılış onları siler ve kaç dosya olduğunu log'a yazar.
+- `can/<hat kimliği>/`, `logs/can/<hat kimliği>.log`, `traces/can/` — bir CAN hattının kendi
+  dosyaları, log'u (bir eşlemeninki gibi kırpılır) ve trace'leri. Yalnızca bir CAN hattı
+  kurulunca oluşurlar; artık olmayan bir hattınkileri sonraki açılış siler ve log'a yazar.
 - `tls/` — self-signed üretilirse sertifika/anahtar ve tarayıcıdan yüklenen TLS dosyaları
   (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`; göreli `tls/uploaded-…` yollarıyla
   ayarlanır). Göreli bir TLS yolu (yönetim arayüzü,

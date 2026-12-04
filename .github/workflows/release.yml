@@ -12,8 +12,9 @@ name: Release
 # passed publish: the release assets (the executables, the packages) with SHA256SUMS,
 # SBOMs, license texts and build provenance, then the tags of the tested image (X.Y.Z, X.Y
 # and latest; a pre-release, vX.Y.Z-rc.N, only its own and marked as a pre-release) and the
-# PyPI package CI built and tested (trusted publishing, the environment pypi), the image's
-# copy on Docker Hub (docker-hub.yml, when its secrets are set), and (not for a
+# PyPI package CI built and tested (trusted publishing, the environment pypi), the CAN
+# client package ser2netweb-can likewise (when its version is new; not for a pre-release),
+# the image's copy on Docker Hub (docker-hub.yml, when its secrets are set), and (not for a
 # pre-release) the release channels are started: package-repo.yml, winget.yml,
 # chocolatey.yml, aur.yml, snap.yml. The
 # image is ghcr.io/<owner>/ser2netweb and nothing else: its name up to 2.9.x,
@@ -428,6 +429,36 @@ jobs:
           name: pypi-dist
           path: dist
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+
+  # The CAN client package the same way: the sdist and wheel of clients/ser2netweb-can that
+  # ci.yml's job "pypi package ser2netweb-can (build)" built and checked (artifact
+  # pypi-client-dist) go to PyPI as ser2netweb-can, in the same environment pypi (a pending
+  # publisher of its own for that project, CONTRIBUTING.md "Releases"). The client has a
+  # version of its own (ser2netweb_can/_version.py): a release that leaves it as it was finds
+  # both files on PyPI already and skips them (skip-existing), so a release of the server
+  # alone doesn't fail here, and a re-run after a partial upload sends only what is missing;
+  # a changed client needs a new version to go up. Not for a pre-release, which would put
+  # that version on PyPI as a final release (pip installs it without --pre): an rc's client
+  # comes from its tag (git+...@vX.Y.Z-rc.N#subdirectory=clients/ser2netweb-can). Nothing
+  # waits for this job either; only GitHub's download-artifact and PyPI's own action run here.
+  pypi-client:
+    name: publish ser2netweb-can to PyPI
+    needs: [verify, publish]
+    if: github.event_name == 'push' && needs.verify.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/ser2netweb-can/
+    permissions:
+      id-token: write        # trusted publishing (and the attestations)
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: pypi-client-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true
 
   # GitHub starts no workflow for the events of GITHUB_TOKEN but workflow_dispatch, so the
   # release the publish job created doesn't start the workflows that follow releases: they

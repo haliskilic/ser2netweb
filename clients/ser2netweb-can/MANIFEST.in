@@ -1,0 +1,5 @@
+# The PyPI sdist (pyproject.toml): the ser2netweb_can package, README.md, LICENSE and
+# pyproject.toml. setuptools would add tests/test*.py by itself, without the helpers they
+# import (support.py, fakeserver.py); the tests run from the ser2netweb repository
+# (tests/test_can_client_package.py), whose release tarball has them.
+prune tests

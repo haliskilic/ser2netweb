@@ -1,0 +1,86 @@
+{#- The bit-timing calculator (static/can-tools.js; GET /api/can/bittiming...): on its own
+    page (/can/bittiming, no bus) and in a bus's Bit timing tab (bt_bus: that bus, its
+    adapter's own limits, "apply to this bus" for who may, the bit-rate scan). #}
+{% from "_can_toolform.html" import tool_form with context %}
+<div class="can-bt" data-bt{% if bt_bus %} data-bid="{{ bt_bus.id }}"{% endif %}>
+<form class="mform can-box bt-form" id="bt-form" data-bt-form>
+  <h3 class="mb-sm">{{ _("Bit-timing calculator") }}</h3>
+  <p class="sub mb-sm">{{ _("Every valid setting of a CAN controller for a bit rate: its prescaler and segments, the sample point, the register values, and what Linux itself picks. Pick the controller of the other node (an MCU) to set it up to match this bus.") }}</p>
+  <div class="grid3">
+    <label>{{ _("Controller") }}
+      <select id="bt-controller" name="controller" data-bt-controller>
+        {% if bt_bus %}<option value="adapter" data-adapter hidden disabled>{{ _("this bus’s adapter (the limits it reports)") }}</option>{% endif %}
+        {% for c in controllers %}<option value="{{ c.name }}" data-clock="{{ c.clock }}" data-fd="{{ '1' if c.data else '0' }}">{{ c.title }}</option>{% endfor %}
+      </select></label>
+    <label>{{ _("Clock (MHz)") }} <input type="number" id="bt-clock" data-bt-clock min="0.1" max="1000" step="any" value="80" required></label>
+    <label>{{ _("Bit rate (bit/s)") }} <input type="number" id="bt-bitrate" data-bt-bitrate min="1000" max="1000000" step="1" value="{{ bt_bus.bus.bitrate if bt_bus else 500000 }}" required></label>
+  </div>
+  <div class="grid3">
+    <label>{{ _("Sample point (in percent)") }} <span class="muted">({{ _("blank: the usual one for the bit rate") }})</span> <input type="number" id="bt-sp" data-bt-sp min="50" max="95" step="any"></label>
+    <label>{{ _("Jump width (SJW)") }} <span class="muted">({{ _("blank: the usual") }})</span> <input type="number" id="bt-sjw" data-bt-sjw min="0" max="256" step="1"></label>
+    <label>{{ _("CAN FD data bit rate (bit/s)") }} <span class="muted">({{ _("blank: classic CAN") }})</span> <input type="number" id="bt-dbitrate" data-bt-dbitrate min="0" max="15000000" step="1" value="{{ bt_bus.bus.data_bitrate if bt_bus and bt_bus.bus.fd else '' }}"></label>
+  </div>
+  <div class="grid3" data-bt-fd-only>
+    <label>{{ _("Data sample point (in percent)") }} <input type="number" id="bt-dsp" data-bt-dsp min="50" max="95" step="any"></label>
+  </div>
+  <div class="send-flags">
+    <button type="submit" class="btn primary" id="bt-go">{{ _("Calculate") }}</button>
+  </div>
+  <p class="sub" data-bt-note></p>
+</form>
+
+<div class="can-box" data-bt-result hidden>
+  <div data-bt-best></div>
+  <ul class="cell-list" data-bt-notes></ul>
+  <h4 class="mb-sm">{{ _("Every setting") }} <span class="muted" data-bt-count></span></h4>
+  <div class="table-scroll">
+    <table class="grid stackable th-wrap can-bt-table">
+      <thead><tr><th>{{ _("Use") }}</th><th>brp</th><th>{{ _("Segments") }}</th><th>SJW</th><th>{{ _("Quanta") }}</th><th>tq (ns)</th><th>{{ _("Bit rate") }}</th><th>{{ _("Sample point") }}</th><th>{{ _("Registers") }}</th></tr></thead>
+      <tbody data-bt-rows></tbody>
+    </table>
+  </div>
+  <div data-bt-data hidden>
+    <h4 class="mb-sm">{{ _("CAN FD data phase") }} <span class="muted" data-bt-dcount></span></h4>
+    <div class="table-scroll">
+      <table class="grid stackable th-wrap can-bt-table">
+        <thead><tr><th>{{ _("Use") }}</th><th>brp</th><th>{{ _("Segments") }}</th><th>SJW</th><th>{{ _("Quanta") }}</th><th>tq (ns)</th><th>{{ _("Bit rate") }}</th><th>{{ _("Sample point") }}</th><th>{{ _("Registers") }}</th></tr></thead>
+        <tbody data-bt-drows></tbody>
+      </table>
+    </div>
+  </div>
+  {% if bt_bus and (may_configure or is_admin) %}
+  <div class="send-flags mt-sm">
+    <label class="chk"><input type="checkbox" id="bt-exact" data-bt-exact> {{ _("with exactly these segments (else the adapter works them out for the bit rate and sample point)") }}</label>
+  </div>
+  <div class="send-flags" data-bt-tdc-box hidden>
+    <label class="chk"><input type="checkbox" id="bt-tdc" data-bt-tdc> {{ _("with transmitter delay compensation in auto mode, tdco at the data sample point (else the driver decides)") }}</label>
+  </div>
+  <div class="send-flags">
+    {% if may_configure %}<button class="btn" type="button" id="bt-apply" data-bt-apply>{{ _("Apply to this bus now") }}</button>{% endif %}
+    {% if is_admin %}<button class="btn" type="button" id="bt-save" data-bt-save>{{ _("Save in the bus’s settings") }}</button>{% endif %}
+  </div>
+  <div data-bt-applied role="status" aria-live="polite"></div>
+  {% endif %}
+</div>
+
+<form class="mform can-box" id="bt-regs" data-bt-regs>
+  <h3 class="mb-sm">{{ _("Registers → bit rate") }}</h3>
+  <p class="sub mb-sm">{{ _("The values of the controller’s bit timing registers (BTR=0x001E0003; CNF1=0x01 CNF2=0xB5 CNF3=0x01; NBTP=…), or brp, tseg1, tseg2 and sjw, for the controller and clock above.") }}</p>
+  <div class="send-grid">
+    <label class="wide">{{ _("Register values") }} <input type="text" id="bt-regs-text" data-bt-regs-text placeholder="BTR=0x001E0003" required autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+  </div>
+  <div class="send-flags">
+    <label class="chk"><input type="checkbox" id="bt-regs-data" data-bt-regs-data> {{ _("the CAN FD data phase’s registers") }}</label>
+    <button type="submit" class="btn" id="bt-regs-go">{{ _("Read") }}</button>
+  </div>
+  <div data-bt-regs-out role="status" aria-live="polite"></div>
+</form>
+
+{% if bt_bus and may_configure and scan %}
+<div class="can-box" data-bt-scan>
+  <h3 class="mb-sm">{{ scan[0].title }}</h3>
+  {{ tool_form(scan[0], false) }}
+  <div data-scan-job role="status" aria-live="polite"></div>
+</div>
+{% endif %}
+</div>

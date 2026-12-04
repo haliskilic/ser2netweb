@@ -40,7 +40,7 @@
         <span class="peer mono">{{ n.addr }}</span>
         {% if n.reported %}<span class="muted">({{ _("its own address: %(addr)s", addr=n.reported) }})</span>{% endif %}
         {% if n.online %}
-          <span class="muted"> · {{ _("up %(uptime)s", uptime=n.uptime) }}{% if n.version %} · v{{ n.version }}{% endif %} · {{ _("%(running)s/%(total)s running", running=n.running_count, total=n.mapping_count) }}</span>
+          <span class="muted"> · {{ _("up %(uptime)s", uptime=n.uptime) }}{% if n.version %} · v{{ n.version }}{% endif %} · {{ _("%(running)s/%(total)s running", running=n.running_count, total=n.mapping_count) }}{% if n.can_buses %} · {{ _("CAN: %(running)s/%(total)s running", running=n.can_buses|selectattr("state", "equalto", "running")|list|length, total=n.can_buses|length) }}{% endif %}</span>
           {% if n.age == 'older' %}<span class="tag tag-warn">{{ _("older version") }}</span>{% elif n.age == 'newer' %}<span class="tag tag-warn">{{ _("newer version") }}</span>{% endif %}
           {% if not n.self and 'control' not in n.caps %}<span class="tag" title="{{ _('This node runs a version before 2.6.0, which can’t be managed from another node. Upgrade it.') }}">{{ _("view only") }}</span>
           {% elif not n.self and 'edit' not in n.caps %}<span class="tag" title="{{ _('This node runs a version that can’t be edited from another node (2.6.0). Upgrade it.') }}">{{ _("no remote edit") }}</span>{% endif %}

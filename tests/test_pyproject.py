@@ -4,7 +4,7 @@
     Python (3.10 to 3.14) and OS, each package ser2netweb imports has one: a floor (the
     oldest release ser2netweb works with, docs/PACKAGING.md) at or below the pin, and an
     upper bound only where a release is known to break it; the extras bring
-    requirements-optional.txt's packages (mqtt, ldap, oidc, tls, all), as the hints of
+    requirements-optional.txt's packages (mqtt, ldap, oidc, tls, can, dbc, all), as the hints of
     ser2netweb/optional.py name them, their pins inside their ranges too;
   * requirements-min.pins (what CI's job "minimum dependencies" installs) has every floor
     exactly, but pyserial-asyncio-fast's (left out: that job runs on the built-in copy of
@@ -15,7 +15,8 @@
     files, translations), the licence files are those the /licenses page shows, MANIFEST.in
     keeps the tests and README.md out of the sdist;
   * the build backend (setuptools) and the build frontend (build) are in the hash-locked
-    requirements-build.txt, at a version the backend line allows.
+    requirements-build.txt, at a version the backend line allows, the backend line of the
+    CAN client package (clients/ser2netweb-can/pyproject.toml, built the same way) too.
 What a build shows (the files in the sdist and the wheel, an install) is CI's job "pypi
 package" (tests/pypi_smoke.py).
 
@@ -101,7 +102,8 @@ def _floor(name, spec):
 
 # requirements-min.pins: the dependencies of the floors (no floor of ser2netweb's own)
 MIN_ONLY = {"anyio", "sniffio", "idna", "click", "typing-extensions", "colorama", "pyasn1",
-            "cffi", "pycparser"}
+            "cffi", "pycparser", "wrapt", "packaging", "bitstruct", "textparser", "crccheck",
+            "argparse-addons", "diskcache"}
 # its floor is its pin, which the other jobs run with; the minimum job runs without it
 MIN_LEFT_OUT = {"pyserial-asyncio-fast"}
 
@@ -139,8 +141,8 @@ def test_min_pins():
 def test_extras():
     _M, Requirement, _S, Version = rl._packaging()
     extras = project()["project"]["optional-dependencies"]
-    assert set(extras) == {"mqtt", "ldap", "oidc", "tls", "all"}, sorted(extras)
-    assert extras["all"] == ["ser2netweb[mqtt,ldap,oidc,tls]"], extras["all"]
+    assert set(extras) == {"mqtt", "ldap", "oidc", "tls", "can", "dbc", "all"}, sorted(extras)
+    assert extras["all"] == ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc]"], extras["all"]
     pins = {rl.canonical(n): v for n, v, _m in
             rw.read_requirements(os.path.join(ROOT, "requirements-optional.txt"))}
     for dist, extra in optional.EXTRAS.items():
@@ -150,7 +152,8 @@ def test_extras():
         assert Version(_floor(dist, reqs[0].specifier)) <= Version(pins[dist]), reqs[0]
     # paho-mqtt from 1.6 (as requirements.txt says for a source install, CI's paho1 job)
     assert Requirement(extras["mqtt"][0]).specifier.contains(Version("1.6.1"))
-    print("extras mqtt / ldap / oidc / tls / all hold requirements-optional.txt's pins  OK")
+    print("extras mqtt / ldap / oidc / tls / can / dbc / all hold requirements-optional.txt's "
+          "pins  OK")
 
 
 def test_metadata():
@@ -210,16 +213,21 @@ def test_files():
 
 def test_build_tools():
     _M, Requirement, _S, Version = rl._packaging()
-    system = project()["build-system"]
-    assert system["build-backend"] == "setuptools.build_meta", system
     build = rl.read_lock(os.path.join(ROOT, rl.BUILD))
-    for spec in system["requires"]:
-        req = Requirement(spec)
-        locked = build[rl.canonical(req.name)][0]
-        assert req.specifier.contains(Version(locked)), (spec, locked)
+    # the server's package, and the CAN client's (CI's job "pypi package ser2netweb-can
+    # (build)" builds it with the same tools)
+    with open(os.path.join(ROOT, "clients", "ser2netweb-can", "pyproject.toml"), "rb") as fh:
+        client = tomllib.load(fh)
+    for system in (project()["build-system"], client["build-system"]):
+        assert system["build-backend"] == "setuptools.build_meta", system
+        for spec in system["requires"]:
+            req = Requirement(spec)
+            locked = build[rl.canonical(req.name)][0]
+            assert req.specifier.contains(Version(locked)), (spec, locked)
     assert "build" in build and set(rl.BUILD_TOOLS) <= set(build), sorted(build)
     print(f"build backend setuptools {build['setuptools'][0]} and build {build['build'][0]}, "
-          "hash-locked in requirements-build.txt  OK")
+          "hash-locked in requirements-build.txt, for the server's and the CAN client's "
+          "package  OK")
 
 
 if __name__ == "__main__":

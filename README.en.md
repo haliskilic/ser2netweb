@@ -28,6 +28,10 @@ with low latency.
 
 ![Cluster](docs/screenshots/06-cluster.png)
 
+**CAN bus — live trace, error counters and bus load; identifiers, signals, diagnosis and bit timing in tabs:**
+
+![CAN bus](docs/screenshots/can-02-trace.png)
+
 | Add mapping (all serial/network options) | In-browser serial console, hex view |
 |---|---|
 | ![Mapping form](docs/screenshots/03-add-mapping.png) | ![Console](docs/screenshots/05-console.png) |
@@ -51,10 +55,12 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 - Network access to device consoles (switches, routers, embedded boards)
 - RFC2217 for devices that need remote baud/parity changes
 - Bridge two serial ports together (serial↔serial)
+- Share a lab's CAN bus (a USB-CAN adapter such as a Kvaser Leaf v3) with developers' PCs
 
 **Guides** (in `docs/`): [Docker](docs/DOCKER.md) · [Windows](docs/WINDOWS.md) ·
 [Linux package repositories](docs/PACKAGES.md) ·
-[Linux serial ports](docs/LINUX-SERIAL.md) · [reverse proxy](docs/REVERSE-PROXY.md) ·
+[Linux serial ports](docs/LINUX-SERIAL.md) · [CAN buses](docs/CAN.md) ·
+[reverse proxy](docs/REVERSE-PROXY.md) ·
 [MQTT, Modbus points and Sparkplug B](docs/MODBUS-MQTT.md) ·
 [LDAP / AD and OIDC sign-in](docs/SSO.md) ·
 [moving from the classic ser2net](docs/MIGRATING-FROM-SER2NET.md) ·
@@ -658,6 +664,14 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   notifications use as well. Logs, the audit log and the REST API stay English.
 - **Fully offline:** the required dependencies are bundled as wheels, so no internet is
   needed (the optional ones: see *Offline install*; the standalone binary has them all).
+- **CAN buses:** USB-CAN adapters (SocketCAN on Linux, Kvaser CANlib on Windows) shared over
+  the network: a live trace, the identifiers, sending under a transmit policy and locks, a
+  diagnosis, bit timing, driver tests, DBC signals, a rest-bus simulation, alerts, MQTT,
+  recordings (captures on triggers, a flight recorder, a continuous trace), replay of log
+  files and a serial + CAN timeline; the
+  `ser2netweb-can` client (MIT) with a python-can interface and vcan / Kvaser bridges;
+  socketcand, SLCAN, cannelloni and pcapng services; lending the adapter over USB/IP. See
+  *CAN buses* below and [`docs/CAN.md`](docs/CAN.md).
 
 ---
 
@@ -835,7 +849,11 @@ the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser
 (0700), and the licence texts in `/usr/share/doc/ser2netweb`. Installing it neither enables
 nor starts the service; `sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
-a service*). Without `--data-dir` the packaged `ser2netweb` works on that data directory:
+a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets
+the bit rate and modes of the CAN interfaces `/etc/ser2netweb/helper.json` names, off as well
+(`sudo systemctl enable --now ser2netweb-helper`; examples of that file and of
+systemd-networkd's CAN settings in `/usr/share/doc/ser2netweb/examples`).
+Without `--data-dir` the packaged `ser2netweb` works on that data directory:
 `sudo -u ser2netweb ser2netweb --set-password admin` sets the first password. A newer
 package (`apt install` / `dnf install` of its file) restarts a running service; removing it
 (`sudo apt remove ser2netweb`, `sudo dnf remove ser2netweb`) stops and disables the service
@@ -892,9 +910,10 @@ pipx upgrade ser2netweb
 pip installs the dependencies from PyPI (ranges around the pins of `requirements.txt`), so it
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
-(cryptography: self-signed certificates in-process) and `all` add the optional packages
-(later: `pipx inject ser2netweb paho-mqtt`). A pip / pipx install keeps its data in the
-user's data folder, never next to the package:
+(cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
+a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing)
+and `all` add the optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
+pipx install keeps its data in the user's data folder, never next to the package:
 
 | OS | Data folder |
 |---|---|
@@ -955,6 +974,7 @@ service that is off until you enable it:
 sudo snap install ser2netweb
 sudo snap connect ser2netweb:raw-usb            # USB serial adapters (not connected by itself)
 sudo snap connect ser2netweb:hardware-observe   # the port list's details (optional)
+sudo snap connect ser2netweb:can-bus            # CAN buses: SocketCAN adapters (can0 ...)
 sudo snap start --enable ser2netweb.daemon      # the web UI on 127.0.0.1:8080
 sudo ser2netweb --data-dir /var/snap/ser2netweb/common/data --set-password admin
 sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # the web UI on the network (use TLS there)
@@ -965,6 +985,10 @@ and `/dev/ttyACM*`: USB serial adapters, also by their `/dev/serial/by-id` names
 `serial-port` needs a slot that a gadget snap (Ubuntu Core) or snapd's experimental hotplug
 provides. Built-in UARTs (`/dev/ttyS*`, a Raspberry Pi's `/dev/ttyAMA0` / `serial0`) can't
 be reached from the snap on a regular Ubuntu: use the `.deb`, the binary or Docker for them.
+A CAN bus on a SocketCAN adapter (`can0` ...) needs the `can-bus` interface, which is not
+connected by itself either (`sudo snap connect ser2netweb:can-bus`). The snap can't change an
+interface's bit rate (the root helper, `ser2netweb-helper.service`, isn't part of it): set it
+on the host, with systemd-networkd (`packaging/can/80-can.network`) or `ip link`.
 The service runs as root inside the confinement (as snap services do), with its data in
 `/var/snap/ser2netweb/common/data`, which `sudo snap remove --purge ser2netweb` deletes;
 `sudo snap logs ser2netweb.daemon` shows its log. `snap set ser2netweb port=8090` alone is
@@ -1068,7 +1092,7 @@ Without compose, use the `docker run` command in
 limits).
 Published image (every release; amd64, arm64, and arm/v7 for 32-bit ARM such as 32-bit
 Raspberry Pi OS): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
-(or `:3.1`, `:3.1.1`); `docker-compose.yml` uses it. Up to 2.9.x the image was
+(or `:3.2`, `:3.2.0`); `docker-compose.yml` uses it. Up to 2.9.x the image was
 `ghcr.io/haliskilic/ser2net`: that image no longer exists (since 2026-11-13 a pull of it
 fails, and the 2.x images are no longer on GHCR), so change the image to
 `ghcr.io/haliskilic/ser2netweb`;
@@ -1231,6 +1255,44 @@ device names, finding who holds a port, brltty and the Raspberry Pi UARTs (the P
 UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 [`docs/LINUX-SERIAL.md`](docs/LINUX-SERIAL.md).
 
+## 🚌 CAN buses
+
+A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
+other SocketCAN adapter; on Windows a Kvaser through CANlib, or another adapter python-can
+knows) can be shared over the network as a **CAN bus**: **CAN** in the top bar. Each bus has
+a page with a live trace, its identifiers with their periods, sending (single and periodic
+frames, transmit and settings locks), live bit-timing changes, its clients, a diagnosis in
+plain words with this computer's CAN health report, a bit-timing calculator, driver test
+tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B, recordings
+(captures started by a frame, an error, a bus state, a signal or a serial console's text,
+with the seconds before it; the recent frames as a log file; a continuous trace), replaying
+a log file into the bus, and a timeline of CAN buses and serial consoles together with
+cross triggers. Nothing runs
+until an admin adds a bus; sending and the network services are off until switched on. The
+form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
+**takes part in the bus**: on a bench with one target, that decides whether the target's
+frames are acknowledged at all.
+
+From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
+log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
+cansend-like `send`, `pcap` for `| wireshark -k -i -`, the bit rate, locks), a python-can
+interface (`can.Bus(interface="ser2netweb", ...)`: Zephyr's twister and
+`west flash --runner canopen`, pytest, canopen, udsoncan) and bridges to a local `vcan`
+(Linux: can-utils, Wireshark, ISO-TP) or a Kvaser virtual channel (Windows: CanKing); and
+socketcand, SLCAN, cannelloni and pcapng services for existing tools. In **exclusive mode**
+(experimental, Linux server) an operator lends the USB adapter itself to one PC for a while
+over USB/IP (Linux `usbip`, Windows usbip-win2), and the vendor's tools there use it as if it
+were plugged in.
+
+The client is a separate package under the **MIT licence**,
+[`clients/ser2netweb-can`](clients/ser2netweb-can/README.md) (Python 3.9+, needs only
+`websockets`; from a checkout: `pip install "./clients/ser2netweb-can[python-can]"`), so
+that any test software may import it. A Leaf v3 needs Linux 6.9 or later; changing a
+SocketCAN interface's bit rate needs the optional root helper `ser2netweb-helper.service`
+(or systemd-networkd). The requirements, the set-up, the two modes with what each can and
+can't do, the client recipes, lending step by step and troubleshooting:
+**[`docs/CAN.md`](docs/CAN.md)**.
+
 ---
 
 ## 🔌 REST API
@@ -1238,6 +1300,11 @@ UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate with
 `Authorization: Bearer <token>`; generate the token under **Settings → REST API token**
 (shown only once). Full description: `GET /api/v1/openapi.json`.
+**Your own tokens:** under **Settings → Access tokens** every signed-in account makes tokens
+for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
+as it is now and at most the role you give it, and the audit log names you and the token
+(`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings
@@ -1266,7 +1333,41 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET/PUT /pools` (the port pools with their state; `PUT` replaces them all:
 `{"pools": [{"name": "lab", "port": 3000}]}`, also `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb's version, the API's version and its `features`),
-`GET /health` and `GET /openapi.json` (both unauthenticated). The web UI's own endpoints
+`GET /health` and `GET /openapi.json` (both unauthenticated).
+**CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
+changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
+`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`, `.../ids`,
+`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second),
+`GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
+modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
+live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
+`ser2netweb.can.v1`) with the same token, or the web UI's sign-in. Lending a bus's USB
+adapter (exclusive mode): `GET/POST/DELETE /can/buses/{id}/lend` (`can-lend` in `features`);
+the CAN guide: [`docs/CAN.md`](docs/CAN.md).
+A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
+worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,
+modules, USB adapters, the helper; also logged at start-up); the bit-timing calculator, which
+needs no bus, `GET /can/bittiming?controller=mcp2515&clock=8000000&bitrate=125000` (every
+valid setting, the registers, what Linux picks; Kvaser, STM32 bxCAN/FDCAN, FlexCAN, MCP2515,
+SJA1000, ESP32 TWAI) and `GET /can/bittiming/registers?controller=bxcan&BTR=0x001E0003`;
+jobs, run as the token's user through the bus's transmit policy: `POST .../jobs
+{"kind": "canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
+`timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs` lists their
+parameters), `GET .../jobs/{job}`, `DELETE` cancels it, `.../result?format=json|csv`;
+databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to
+16 MB, admin token), `GET .../signals` (the decoded values), `.../signals/history`,
+`.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
+{"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
+`GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT
+.../restbus/values {"message", "signal", "value"}`; recordings (`can-record` in
+`features`): `GET .../recordings`, `GET/DELETE .../recordings/{name}`, `GET .../ring?format=
+pcapng&last_s=60` (the recent frames as a file), `POST .../captures {"start": {"kind":
+"frame", "can_id": "1A5"}, "pre_s": 5, "post_s": 10}`, `POST .../replays` (`{"file": ...}`
+or the log file as the body), `/can/timelines` (operator tokens); a live pcapng stream:
+`GET .../pcap`; `POST .../identify` blinks the adapter's LED. A bus's `alerts` and `mqtt` sections are
+settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
+and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 
@@ -1324,9 +1425,11 @@ updates a mapping with the same id, else the same name, and adds the others (a m
 updates keeps the settings the body doesn't have);
 `?mode=replace` makes the body's mappings the only ones. It is one save — one backup, all
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
-(HTTP 400) and nothing changes. `?dry_run=true` answers what it would do (each mapping
-added, updated, unchanged or removed, and why it would be refused) without changing
-anything:
+(HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
+are imported the same way with an admin token only (another token's import leaves them out,
+with a warning); a body without them leaves the CAN buses as they are. `?dry_run=true`
+answers what it would do (each mapping added, updated, unchanged or removed, and why it
+would be refused) without changing anything:
 ```bash
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   --data-binary @ser2netweb-mappings.json "http://HOST:8080/api/v1/import?mode=merge&dry_run=true"
@@ -2151,8 +2254,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   for sign-in and access, then brings back the mappings and settings; the user accounts
   and passwords, the REST API tokens and the cluster key stay as they are unless you tick
   the box to restore them too (that also signs everyone else out). *Only its mappings*
-  goes through the import preview. A restore is applied like a reload of `config.json`
-  (see below): mappings it leaves as they are keep running with their clients, its admin
+  (and its CAN buses) goes through the import preview. A restore is applied like a reload of
+  `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address
   at the next start. A restore can be undone too; a downloaded backup leaves out the
   session key. The list names each backup's accounts; an admin can delete
@@ -2220,6 +2323,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   too, that many days after its last write). Deleting a
   mapping deletes its traces; those of mappings a replace import or a restore removed stay until
   the next start (an undone restore finds them), which deletes them and logs how many.
+- `can/<bus id>/`, `logs/can/<bus id>.log`, `traces/can/` — a CAN bus's own files, its log
+  (trimmed like a mapping's) and its traces. They exist only once a CAN bus is set up; those
+  of a bus that is gone are deleted at the next start, which logs it.
 - `tls/` — certificate/key if self-signed is generated, and the TLS files uploaded in the
   browser (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`, set as the relative paths
   `tls/uploaded-…`). A relative TLS path (admin UI, a

@@ -15,7 +15,11 @@ serves instead, is refused) and fails when a dependency isn't locked:
   requirements-build.txt  the build tools (BUILD_TOOLS; their versions are kept from this
                           file) and their dependencies: PyInstaller for the standalone
                           builds, build and setuptools (pyproject.toml's backend) for the
-                          PyPI package (python -m build --no-isolation).
+                          PyPI package (python -m build --no-isolation). It installs on its
+                          own (the PyPI package's build): a dependency the runtime pins too
+                          (packaging, which python-can needs) is in both, at the runtime's
+                          version and with the same hashes, which pip takes once when both
+                          files are installed together.
 
 requirements.txt stays hash-free (``pip install -r requirements.txt <extra>`` keeps working).
 Each lock line lists the sha256 of every file PyPI publishes for that release, as
@@ -309,9 +313,7 @@ def refresh(pyinstaller: str | None = None) -> int:
             runtime_on.setdefault(n, set()).add(target)
         tools = closure(tool_roots, {**flat, **build_versions}, target, choose=True,
                         prefer=kept)
-        for n, v in tools.items():
-            if n in {canonical(k) for k in flat}:
-                continue
+        for n, v in tools.items():  # (one the runtime pins has the runtime's version here)
             build_versions[n] = v
             build_on.setdefault(n, set()).add(target)
     names = {canonical(n): n for n in runtime}
@@ -353,7 +355,9 @@ def check(root: str = ROOT) -> list[str]:
                             f"pinned as {v} {m!r}")
     problems += [f"{LOCK}: {n} is locked but not pinned" for n in sorted(set(lock) - set(want))]
     problems += [f"{BUILD}: no {t}" for t in BUILD_TOOLS if t not in build]
-    problems += [f"{BUILD}: {n} is also in {LOCK}" for n in sorted(set(build) & set(lock))]
+    problems += [f"{BUILD}: {n} is {build[n][0]}, {LOCK} has {lock[n][0]} (both files are "
+                 "installed together: one version, the same hashes)"
+                 for n in sorted(set(build) & set(lock)) if build[n] != lock[n]]
     for fn, entries in ((LOCK, lock), (BUILD, build)):
         problems += [f"{fn}: {n} has no --hash" for n, (_v, _m, h) in entries.items() if not h]
     return problems

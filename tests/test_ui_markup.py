@@ -16,7 +16,12 @@ portable test guards the template side of the contract on every platform:
   * every password field says what it is (autocomplete), and the fields of a third-party
     secret (MQTT, LDAP, OIDC, SMTP, webhook, cluster key) are not taken for a sign-in
     form: new-password, the password managers' opt-outs, their user name fields off;
-  * the mapping form does not offer a Modbus gateway the options it doesn't use.
+  * the mapping form does not offer a Modbus gateway the options it doesn't use;
+  * the CAN pages: the buses' table and the clients tab keep the tables' contract, with
+    each role's buttons; the bus header names locks, a stuck transmit path and settings
+    that differ; the bus page's tabs are an ARIA tablist by role; its scripts' texts are on
+    the page; the bus form is sent by can.js with a required listen-only / take-part
+    choice; the CAN scripts put no server HTML into the page.
 
 Run: python3 tests/test_ui_markup.py
 """
@@ -27,6 +32,7 @@ import json
 import os
 import re
 import sys
+import types
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -1226,6 +1232,284 @@ def test_mapping_form_unit_warnings():
           "1-247  OK")
 
 
+# ---------------------------------------------------------------- the CAN pages
+def can_buses():
+    from ser2netweb.can.config import CanBusConfig
+    return [CanBusConfig.from_dict({"id": "b1", "name": "PRODUCTION_LINE_3_CAN_BUS_" + "X" * 30,
+                                    "adapter": {"backend": "socketcan", "channel": "can0"},
+                                    "bus": {"listen_only": False, "fd": True},
+                                    "tx": {"enabled": True}}),
+            CanBusConfig.from_dict({"id": "b2", "name": EVIL, "enabled": False,
+                                    "adapter": {"backend": "sim", "channel": EVIL}})]
+
+
+def can_statuses(buses):
+    from ser2netweb.can.manager import placeholder_snapshot
+    running = dict(placeholder_snapshot(buses[0], "running"),
+                   adapter={"name": "can0", "hardware": "Kvaser Leaf v3, serial " + EVIL, "caps": []},
+                   link={"state": "error-passive", "up": True, "tec": 136, "rec": 0},
+                   sessions=[{"id": 1, "kind": "web", "user": EVIL, "role": "viewer",
+                              "peer": "127.0.0.1:5000", "may_tx": False, "rx_frames": 10,
+                              "rx_lost": 2, "tx_ok": 0, "tx_refused": 0, "tx_expired": 0,
+                              "tx_failed": 0}],
+                   locks=[{"kinds": ["tx"], "user": EVIL, "until": 9e9, "note": EVIL}],
+                   tx={"enabled": True, "queued": 3, "in_flight": 4, "stuck": True,
+                       "stuck_frame": {"id": "123"}, "window": 4},
+                   services={"socketcand": {"enabled": True, "state": "listening",
+                                            "listen": "127.0.0.1:29536", "max_clients": 8,
+                                            "connections": 1, "clients": [{"peer": "10.0.0.5:4000"}],
+                                            "frames_in": 1, "frames_out": 2, "refused": 0,
+                                            "lost": 0, "tx": False, "error": ""},
+                             "slcan": {"enabled": False, "state": "stopped"}})
+    running["settings"] = dict(running["settings"], differs=True,
+                               actual=dict(running["settings"]["wanted"], bitrate=250000))
+    return {"b1": running, "b2": placeholder_snapshot(buses[1])}
+
+
+def can_page(name, **ctx):
+    return make_templates().env.get_template(name).render(request=Page, **ctx)
+
+
+def test_can_tables():
+    """The CAN buses' table and the bus page's clients tab keep the tables' contract (a
+    .table-scroll wrapper, phone cards with labels, buttons in their cell); names, adapters,
+    errors and lock notes are escaped; a role gets its buttons only; an empty list says what
+    a CAN bus is; the polled table's controls keep stable, unique ids."""
+    buses = can_buses()
+    statuses = can_statuses(buses)
+    tpl = make_templates().env.get_template("_can_buses_body.html")
+    for role, n_buttons, n_links in (("viewer", 0, 2), ("operator", 3, 2), ("admin", 5, 4)):
+        ctx = dict(buses=buses, statuses=statuses, can_operate=role != "viewer",
+                   is_admin=role == "admin")
+        out = tpl.render(request=Page, **ctx)
+        root = check_table_contract(out, f"CAN buses table ({role})")
+        assert "<img" not in out and "&lt;img" in out, "names and adapters are escaped"
+        buttons = [n for n in root.walk() if n.tag == "button"]
+        links = [n for n in root.walk() if n.tag == "a" and "btn" in n.classes()]
+        assert len(buttons) == n_buttons and len(links) == n_links, (role, len(buttons), len(links))
+        for b in buttons + links:
+            assert b.attrs.get("id") and b.attrs.get("aria-describedby", "").endswith("-name"), b.attrs
+        assert out == tpl.render(request=Page, **ctx), "the same table renders the same"
+        assert "FD 2 Mbit/s" in out and "error passive" in out and "TEC 136" in out
+    for admin in (True, False):
+        empty = tpl.render(request=Page, buses=[], statuses={}, can_operate=admin, is_admin=admin)
+        check_table_contract(empty, "empty CAN buses table")
+        assert "A CAN bus here is a CAN adapter plugged into this computer" in empty
+        assert ("Plug the adapter in first" in empty) == admin, admin
+    clients = can_page("_can_clients.html", bus=buses[0], st=statuses["b1"])
+    check_table_contract(clients, "CAN clients tab")
+    assert "<img" not in clients and "10.0.0.5:4000" in clients
+    print("CAN buses table, clients tab: wrapper, card labels, buttons by role, escaping  OK")
+
+
+def test_can_header():
+    """The bus page's header strip says what is wrong: a lock and its holder's note, a stuck
+    transmit path, an adapter in error passive, settings that differ from the wanted ones
+    (all escaped)."""
+    buses = can_buses()
+    head = can_page("_can_header.html", bus=buses[0], st=can_statuses(buses)["b1"])
+    assert "<img" not in head and "&lt;img" in head
+    for text in ("holds the transmit lock", "Transmission is stuck", "error passive",
+                 "The adapter runs other settings than wanted", "250 kbit/s", "TEC 136"):
+        assert text in head, text
+    stopped = can_page("_can_header.html", bus=buses[1], st=can_statuses(buses)["b2"])
+    assert 'data-bus-state="stopped"' in stopped and "banner" not in stopped
+    print("CAN bus header: locks, a stuck transmit path, error states, differing settings  OK")
+
+
+CAN_SCRIPTS = ("can.js", "can-trace.js", "can-signals.js", "can-tools.js", "can-record.js")
+
+
+def bus_page_ctx(bus, can_operate, is_admin, may_configure):
+    import dataclasses
+
+    from ser2netweb.can.config import SERVICE_PORTS, bus_settings
+    from ser2netweb.web.routes.can_pages import (BITRATES, DATA_BITRATES, EXPORT_FORMATS,
+                                                 modes_offered)
+    from ser2netweb.can.bittiming import CONTROLLERS
+    from ser2netweb.web.routes.can_toolspec import choice_labels, tool_forms
+    st = can_statuses(can_buses())["b1"]
+    return dict(bus=bus, st=st, shell_name=bus.id, offered=modes_offered(st, bus),
+                controllers=list(CONTROLLERS.values()), tools=tool_forms(),
+                scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(), me="me",
+                live=dataclasses.asdict(bus_settings(bus.bus)), server_url="http://h:8000",
+                may_configure=may_configure, services=[(n, getattr(bus.services, n))
+                                                       for n in SERVICE_PORTS],
+                service_host=lambda ip: ip, bitrates=BITRATES, data_bitrates=DATA_BITRATES,
+                export_formats=EXPORT_FORMATS, can_operate=can_operate, is_admin=is_admin,
+                mappings=[types.SimpleNamespace(id="m1", name=EVIL)])
+
+
+def test_can_bus_page():
+    """The bus page's tabs are a tablist: each tab names its panel, which names it back; the
+    first is selected and the others' panels are hidden; a viewer gets no transmit tab and
+    no settings, lending only where the bus lends. Its scripts come from /static with the
+    cache-buster, none inline; the scripts' texts are on the page, every one they use."""
+    from ser2netweb.can.config import CanBusConfig
+    lends = CanBusConfig.from_dict({"id": "b3", "name": "lab", "lend": {"enabled": True},
+                                    "adapter": {"backend": "socketcan", "channel": "can0"}})
+    viewer = ["trace", "ids", "signals", "recording", "diagnosis", "bittiming"]
+    operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
+                "tools", "diagnosis", "bittiming"]
+    for bus, args, want in (
+            (can_buses()[0], (False, False, False), viewer + ["clients"]),
+            (can_buses()[0], (True, False, False), operator + ["clients"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "lending"])):
+        root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
+        tabs = [n for n in root.walk() if n.attrs.get("role") == "tab"]
+        assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
+        panels = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("role") == "tabpanel"}
+        assert len(panels) == len(tabs), (len(panels), len(tabs))
+        for i, t in enumerate(tabs):
+            p = panels[t.attrs["aria-controls"]]
+            assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
+            assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
+            assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
+        scripts = [n for n in root.walk() if n.tag == "script"]
+        assert all(n.attrs.get("src") for n in scripts), "no inline script (CSP)"
+        srcs = [n.attrs["src"] for n in scripts]
+        version = asset_version()
+        for name in CAN_SCRIPTS:
+            assert f"/static/{name}?v={version}" in srcs, name
+        ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+        assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    texts: dict = {}   # (can.js merges every [data-can-i18n] element of the page)
+    for n in root.walk():
+        if "data-can-i18n" in n.attrs:
+            texts.update(json.loads(n.attrs["data-can-i18n"]))
+    used = set()
+    for name in CAN_SCRIPTS:
+        src = open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8").read()
+        used |= set(re.findall(r'\b(?:CAN\.)?tn?\(\s*"([a-z0-9_-]+)"', src))
+        if "var RESULTS" in src:   # (the plain words of a send's results: "res_" + code)
+            part = src[src.index("var RESULTS"):src.index("function resultText")]
+            used |= {"res_" + k for k in re.findall(r'^\s*"?([a-z-]+)"?: "', part, re.M)}
+    missing = sorted(k for k in used if k not in texts and not k.endswith("_")   # ("res_" + code)
+                     and k not in ("offline", "session_ended",
+                                                                     "sign_in", "failed", "server_error", "stale"))
+    assert not missing, f"texts the CAN scripts use but the page lacks: {missing}"
+    print("CAN bus page: a tablist by role, scripts from /static only, every script text there  OK")
+
+
+def test_can_form():
+    """The bus form: sent by can.js only (no action, no htmx), every field it sends inside a
+    label; each data-show-when names a select of the form; the listen-only / take-part choice
+    is a required radio pair, open for a new bus and ticked for an existing one."""
+    from ser2netweb.can.config import SERVICE_PORTS, CanBusConfig
+    from ser2netweb.web.routes.can_pages import (BITRATES, DATA_BITRATES, form_choices,
+                                                 modes_offered)
+    rules = CanBusConfig.from_dict({
+        "id": "b5", "name": "rules", "adapter": {"backend": "sim", "channel": "x"},
+        "bus": {"listen_only": False},
+        "signals": {"e2e": [{"message": EVIL, "counter": "C", "checksum": "S"}]},
+        "alerts": {"enabled": True, "rules": [{"kind": "signal", "message": EVIL,
+                                               "signal": "S", "op": "inside"},
+                                              {"kind": "silent"}]},
+        "mqtt": {"password": "pw-never-shown", "client_key_password": "key-never-shown"}})
+    for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0]), (False, rules)):
+        out = can_page("can_form.html", bus=bus, is_new=is_new, auto_is="socketcan",
+                       offered=modes_offered({}, bus),
+                       bitrates=BITRATES, data_bitrates=DATA_BITRATES,
+                       service_names=tuple(SERVICE_PORTS), can_operate=True, is_admin=True,
+                       **form_choices())
+        root = parse(out)
+        form = next(n for n in root.walk() if n.tag == "form" and "data-can-form" in n.attrs)
+        assert not ({"action", "hx-post", "hx-put", "method"} & set(form.attrs)), form.attrs
+        names = {n.attrs.get("name") for n in form.walk() if n.tag == "select"}
+        for n in form.walk():
+            if "data-k" in n.attrs:
+                assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+            if "data-show-when" in n.attrs:
+                assert n.attrs["data-show-when"].split("=")[0] in names, n.attrs
+        radios = [n for n in form.walk() if n.attrs.get("name") == "bus.listen_only"]
+        assert [r.attrs.get("value") for r in radios] == ["true", "false"]
+        assert all("required" in r.attrs for r in radios)
+        ticked = [r.attrs.get("value") for r in radios if "checked" in r.attrs]
+        assert ticked == ([] if is_new else ["false"]), ticked
+        assert "<img" not in out
+        # the list editors: each row's fields labelled, a template row for new ones
+        for n in form.walk():
+            if "data-rk" in n.attrs and n.attrs.get("type") != "hidden":
+                assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+        lists = [n.attrs["data-list"] for n in form.walk() if "data-list" in n.attrs]
+        assert lists == ["signals.e2e", "alerts.rules"], lists
+        # write-only secrets: never in the page; blank keeps them
+        assert "pw-never-shown" not in out and "key-never-shown" not in out
+        secrets = [n.attrs["data-k"] for n in form.walk() if "data-secret" in n.attrs]
+        assert secrets == ["mqtt.password", "mqtt.client_key_password"], secrets
+        clear = [n.attrs["data-secret-clear"] for n in form.walk() if "data-secret-clear" in n.attrs]
+        assert clear == (["mqtt.password", "mqtt.client_key_password"] if bus is rules else []), clear
+    rows = [n for n in parse(out).walk() if "data-row" in n.attrs]
+    assert len(rows) == 2 + 3, "two e2e / alert template rows and three stored rules"
+    print("CAN bus form: sent by can.js, labelled fields, the take-part choice required, list "
+          "editors, write-only MQTT secrets  OK")
+
+
+def test_can_recording():
+    """The Recording and Replay tabs and the timeline's page: every field the scripts read
+    inside a label, each data-when of a trigger names a kind its select offers, mapping and
+    bus names escaped, ids unique, the timeline page's scripts from /static only; a viewer
+    gets no capture form, no deleting and no trace settings."""
+    bus = can_buses()[0]
+    for args in ((False, False, False), (True, True, True)):
+        out = can_page("can_bus.html", **bus_page_ctx(bus, *args))
+        assert "<img" not in out and "&lt;img" in out
+        root = parse(out)
+        panel = next(n for n in root.walk() if n.attrs.get("id") == "panel-recording")
+        ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+        assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+        for n in panel.walk():
+            if n.tag in ("input", "select") and n.attrs.get("type") != "hidden":
+                assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+        for fs in (n for n in panel.walk() if "data-trigger" in n.attrs):
+            kinds = {o.attrs.get("value") for o in fs.walk() if o.tag == "option"
+                     and any("data-trig-kind" in a.attrs for a in o.ancestors())}
+            for n in fs.walk():
+                if "data-when" in n.attrs:
+                    assert set(n.attrs["data-when"].split()) <= kinds, (n.attrs, kinds)
+        operator = args[0]
+        for part in ('id="rec-capture"', 'id="rec-delete-all"', 'id="rec-x-save"',
+                     'id="panel-replay"', 'id="rp-form"'):
+            assert (part in out) == operator, (part, operator)
+        assert ('id="rec-trace"' in out) == args[1]
+        if operator:
+            assert 'value="m1"' in out, "the mappings for a serial trigger"
+    out = can_page("can_timeline.html", buses=can_buses(), me="me", is_admin=False,
+                   mappings=[types.SimpleNamespace(id="m1", name=EVIL)], can_operate=True)
+    assert "<img" not in out and "&lt;img" in out
+    root = parse(out)
+    scripts = [n for n in root.walk() if n.tag == "script"]
+    srcs = [n.attrs.get("src") or "" for n in scripts]
+    assert all(srcs), "no inline script (CSP)"
+    assert {f"/static/{name}?v={asset_version()}" for name in ("can.js", "can-record.js")} <= \
+        set(srcs), srcs
+    ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+    assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    for n in root.walk():
+        if n.tag in ("input", "select") and n.attrs.get("type") != "hidden":
+            assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+    template = next(n for n in root.walk() if "data-tl-rule-template" in n.attrs)
+    assert "hidden" in template.attrs and not any(n.attrs.get("id") for n in template.walk()
+                                                  if n is not template)
+    print("CAN recording, replay and timeline: labelled fields, trigger fields of the kinds "
+          "offered, escaping, unique ids, by role  OK")
+
+
+def test_can_js_inserts_no_server_html():
+    """The CAN scripts put server texts into the page with textContent only: no innerHTML
+    (but emptying), no other HTML sinks, no eval."""
+    for name in CAN_SCRIPTS:
+        src = open(os.path.join(ROOT, "ser2netweb", "web", "static", name), encoding="utf-8").read()
+        writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+        assert all(w.strip() == '""' for w in writes), (name, writes)
+        for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                     "new Function"):
+            assert sink not in src, (name, sink)
+        assert "textContent" in src
+    print("CAN scripts: server texts as textContent, no HTML sinks  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -1260,6 +1544,12 @@ def main():
     test_units_not_answering()
     test_mqtt_not_connected()
     test_safe_values_written()
+    test_can_tables()
+    test_can_header()
+    test_can_bus_page()
+    test_can_form()
+    test_can_recording()
+    test_can_js_inserts_no_server_html()
     print("\nPASS: UI markup contract")
 
 

@@ -2,7 +2,7 @@
 
     pip install playwright && python -m playwright install chromium
     python tools/_capture_screenshots.py [--lang en tr] [--out docs/screenshots]
-                                         [--as-version X.Y.Z]
+                                         [--pages main can] [--as-version X.Y.Z]
 
 Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN cluster panel
 shows a real multi-host view, with demo mappings and accounts only (no real names,
@@ -15,6 +15,17 @@ and keep the repository small. --as-version shows that version in the UI (screen
 taken before the release commit bumps ser2netweb/__init__.py). Needs socat on PATH for the
 console (else that one is skipped). Run it where nothing else uses the network, e.g. a
 throwaway network namespace. Not part of the app or the test suite.
+
+The CAN pages (can-*.png, for docs/CAN.md and the READMEs) come from three CAN buses of
+the first node on the simulated adapter (backend "sim", no hardware). "vehicle-bench" and
+"peer-node" share one simulated bus and acknowledge each other's frames: vehicle-bench
+plays the node BODY of a made-up DBC (the rest-bus simulation: a rolling counter and
+checksum, a speed, a drive mode with value names, a climate message) while the script
+moves the speed, and peer-node sends two periodic frames. "hil-rig" is alone on a
+simulated bus of its own and runs only for its Diagnosis tab: nobody acknowledges its
+frames. The shots: the CAN list, a bus's header with the Trace tab, its Identifiers,
+Signals, Diagnosis and Bit timing tabs, and the bus form with the advanced bit timing (the
+driver-test modes and TDC). --pages main or --pages can takes only those.
 """
 from __future__ import annotations
 
@@ -28,6 +39,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
@@ -81,6 +93,75 @@ def demo_mappings(gps_device: str, mapping_port: int) -> list[dict]:
     ]
 
 
+# three CAN buses of node a on the simulated adapter (fixed ids: the pages' addresses)
+CAN_A, CAN_B, CAN_C = "c4a1e0b27f53", "8b1d5e62c9a0", "5e07d3a9b1f2"
+CAN_DB = "body-demo.dbc"
+# a made-up database: node BODY sends VehicleStatus (a rolling counter and a checksum, the
+# speed, the drive mode with value names) and Climate; GATEWAY sends GatewayStatus
+DEMO_DBC = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: BODY GATEWAY
+
+BO_ 256 VehicleStatus: 8 BODY
+ SG_ Counter : 0|4@1+ (1,0) [0|15] "" GATEWAY
+ SG_ Speed : 8|16@1+ (0.01,0) [0|300] "km/h" GATEWAY
+ SG_ Mode : 24|3@1+ (1,0) [0|4] "" GATEWAY
+ SG_ Crc : 56|8@1+ (1,0) [0|255] "" GATEWAY
+
+BO_ 288 Climate: 4 BODY
+ SG_ CabinTemp : 0|8@1+ (0.5,-40) [-40|87.5] "degC" GATEWAY
+ SG_ Fan : 8|4@1+ (1,0) [0|15] "" GATEWAY
+
+BO_ 801 GatewayStatus: 2 GATEWAY
+ SG_ State : 0|2@1+ (1,0) [0|3] "" BODY
+ SG_ Load : 8|8@1+ (0.5,0) [0|100] "%" BODY
+
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 256 50;
+BA_ "GenMsgCycleTime" BO_ 288 200;
+BA_ "GenMsgCycleTime" BO_ 801 250;
+VAL_ 256 Mode 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" 4 "Sport" ;
+VAL_ 801 State 0 "Off" 1 "Starting" 2 "Online" 3 "Fault" ;
+"""
+
+
+def demo_can_buses() -> list[dict]:
+    fd = {"bitrate": 500000, "fd": True, "data_bitrate": 2000000, "listen_only": False}
+    return [
+        {"id": CAN_A, "name": "vehicle-bench", "adapter": {"backend": "sim", "channel": "demo"},
+         "bus": fd, "tx": {"enabled": True},
+         "signals": {"databases": [CAN_DB], "simulate": ["BODY"], "autostart": True,
+                     "start_values": {"VehicleStatus.Speed": 48.5, "VehicleStatus.Mode": "Drive",
+                                      "Climate.CabinTemp": 18.5, "Climate.Fan": 3},
+                     "e2e": [{"message": "VehicleStatus", "counter": "Counter",
+                              "checksum": "Crc", "method": "crc8_sae_j1850"}]}},
+        {"id": CAN_B, "name": "peer-node", "adapter": {"backend": "sim", "channel": "demo"},
+         "bus": fd, "tx": {"enabled": True, "periodic": [
+             {"id": "gwstatus", "can_id": "321", "data": "024A", "period_ms": 250},
+             {"id": "gwclock", "can_id": "18FF50E5x", "data": "1F4000000A000000",
+              "period_ms": 1000}]}},
+        {"id": CAN_C, "name": "hil-rig", "enabled": False,
+         "adapter": {"backend": "sim", "channel": "rig"},
+         "bus": {"bitrate": 125000, "listen_only": False},
+         "tx": {"enabled": True, "periodic": [
+             {"id": "tester", "can_id": "7E0", "data": "0210030000000000", "period_ms": 100}]}},
+    ]
+
+
+def write_can_db(folder: str) -> None:
+    """The demo database in the first bus's folder (<data>/can/<id>/db/) before the node
+    starts: the config attaches it, so it is read at start."""
+    path = os.path.join(folder, "can", CAN_A, "db")
+    os.makedirs(path)
+    with open(os.path.join(path, CAN_DB), "w", encoding="utf-8") as fh:
+        fh.write(DEMO_DBC)
+
+
 DEMO_MAPPINGS_B = [
     {"name": "Robot-arm", "enabled": False, "serial": {"port": "/dev/ttyACM0", "baudrate": 115200},
      "network": {"mode": "server", "protocol": "raw", "bind_ip": "0.0.0.0", "port": 4001}},
@@ -102,9 +183,12 @@ def wait_port(port: int, timeout: float = 30) -> bool:
     return False
 
 
-def start_node(tmp: str, name: str, cfg: dict, version: str):
+def start_node(tmp: str, name: str, cfg: dict, version: str,
+               prepare: Callable[[str], None] | None = None):
     folder = os.path.join(tmp, name)
     os.makedirs(folder)
+    if prepare is not None:   # (files the node reads at start)
+        prepare(folder)
     path = os.path.join(folder, "config.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(cfg, fh)
@@ -153,24 +237,43 @@ def start_gps(tmp: str):
     return proc, stop, "ttyGPS0"  # (relative to the nodes' folder: start_node)
 
 
-def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bool) -> None:
+def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bool,
+            pages: list[str]) -> None:
     os.makedirs(out, exist_ok=True)
 
-    def shot(name: str, element: str | None = None) -> None:
+    def shot(name: str, element: str | None = None, hide: str = "", css: str = "") -> None:
+        """`hide`: a CSS selector of what to leave out of this shot; `css`: more style for
+        it (both only meanwhile)."""
         path = os.path.join(out, name)
+        if hide:
+            css += f" {hide} {{ display: none !important; }}"
+        style = page.add_style_tag(content=css) if css else None
         if element:
             page.locator(element).first.screenshot(path=path)
         else:
             page.screenshot(path=path)
+        if style is not None:
+            style.evaluate("e => e.remove()")
         print(f"  {os.path.relpath(path, ROOT)}")
 
     page.goto(f"{base}/lang/{lang}?next=/login")
     page.wait_for_selector("input[name=username]")
-    shot("01-login.png")
+    if "main" in pages:
+        shot("01-login.png")
     page.fill("input[name=username]", "admin")
     page.fill("input[name=password]", PASSWORD)
     page.click("form[action$='/login'] button[type=submit]")
     page.wait_for_url(f"{base}/")
+    if "main" in pages:
+        capture_main(page, base, shot, cluster_port, console)
+    if "can" in pages:
+        capture_can(page, base, shot)
+    page.click("form[action$='/logout'] button")
+    page.wait_for_url(f"{base}/login")
+
+
+def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> None:
+    """The dashboard, the cluster panel, the console, a mapping's form, Settings."""
     page.wait_for_selector("table.grid")
     try:
         page.wait_for_function(
@@ -200,27 +303,133 @@ def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bo
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
     shot("04-settings.png", "#notifications")
-    page.click("form[action$='/logout'] button")
-    page.wait_for_url(f"{base}/login")
+
+
+def ui_call(page, method: str, path: str, body: dict | None = None) -> int:
+    """A call of the web UI's JSON API as the signed-in user (the page's CSRF token, the
+    session cookie); its HTTP status."""
+    return page.evaluate(
+        """async ([method, path, body]) => {
+          const token = document.querySelector('meta[name="csrf-token"]').content;
+          const r = await fetch(path, {method, body: body === null ? undefined : JSON.stringify(body),
+            headers: {"Content-Type": "application/json", "Accept": "application/json",
+                      "X-CSRF-Token": token}});
+          return r.status;
+        }""", [method, path, body])
+
+
+# moves the simulated speed (the drive mode with it) and warms the cabin for about 30 s, a
+# value every 200 ms, in the page (not awaited): the Signals tab then plots curves
+SIGNALS_RUN = """path => {
+  const token = document.querySelector('meta[name="csrf-token"]').content;
+  const put = values => fetch(path, {method: "PUT", body: JSON.stringify({values}),
+    headers: {"Content-Type": "application/json", "Accept": "application/json",
+              "X-CSRF-Token": token}});
+  let i = 0;
+  const step = () => {
+    const v = 52 + 20 * Math.sin(i / 9) + 5 * Math.sin(i / 2.3);
+    put([{message: "VehicleStatus", signal: "Speed", value: Math.round(v * 100) / 100},
+         {message: "VehicleStatus", signal: "Mode", value: v > 66 ? "Sport" : "Drive"},
+         {message: "Climate", signal: "CabinTemp", value: 18.5 + Math.min(i, 60) / 15}]);
+    if (++i < 150) setTimeout(step, 200);
+  };
+  step();
+}"""
+
+
+def capture_can(page, base: str, shot) -> None:
+    """The CAN pages (see the module's text)."""
+    bus = f"{base}/can/{CAN_A}"
+    # the list: vehicle-bench and peer-node running, hil-rig stopped. vehicle-bench starts
+    # again first, so each language's shots begin alike (its counters, the signals' plots)
+    page.goto(f"{base}/can")
+    running = "#can-buses tr[data-bid='{0}'][data-state='running']"
+    page.wait_for_selector(running.format(CAN_A))
+    page.wait_for_selector(running.format(CAN_B))
+    assert ui_call(page, "POST", f"/api/can/buses/{CAN_A}/restart") == 200, \
+        "vehicle-bench did not start again"
+    page.wait_for_timeout(500)
+    page.wait_for_selector(running.format(CAN_A))
+    page.wait_for_timeout(3000)   # (a poll with the rates of a few seconds)
+    shot("can-01-buses.png", "section[data-can-page=list]")
+    # a bus: the header and the Trace tab
+    page.goto(bus)
+    page.wait_for_selector("[data-trace-scroll] .trace-row")
+    page.evaluate(SIGNALS_RUN, f"/api/can/buses/{CAN_A}/restbus/values")
+    page.wait_for_timeout(3000)
+    shot("can-02-trace.png", "section.can-bus")
+    # the other tabs: the bus's title and the tabs above each (not the header)
+    only_tab = "#can-header, #connect"
+    page.click("#tab-ids")
+    page.wait_for_selector("[data-ids-body] tr:not(.empty)")
+    page.wait_for_timeout(2500)
+    shot("can-03-identifiers.png", "section.can-bus", hide=only_tab)
+    page.click("#tab-signals")
+    speed = page.locator("[data-sig-body] tr", has_text="Speed")
+    speed.wait_for()
+    speed.locator("input[type=checkbox]").check()
+    page.locator("[data-sig-body] tr", has_text="CabinTemp").locator(
+        "input[type=checkbox]").check()
+    page.wait_for_timeout(6000)
+    shot("can-04-signals.png", "section.can-bus", hide=only_tab)
+    page.click("#tab-bittiming")
+    page.click("#bt-go")
+    page.wait_for_selector("[data-bt-result]:not([hidden]) [data-bt-rows] tr")
+    page.wait_for_timeout(500)
+    # the calculator and its result, the long tables as scroll boxes of a few rows; not
+    # the register reader and the bit-rate scan below them
+    shot("can-06-bit-timing.png", "section.can-bus",
+         hide=f"{only_tab}, #panel-bittiming [data-bt-regs], #panel-bittiming [data-bt-scan]",
+         css="#panel-bittiming .table-scroll { max-height: 250px; overflow: hidden; }")
+    # hil-rig, alone on its simulated bus: nobody acknowledges its frames (for a while)
+    page.goto(f"{base}/can")
+    assert ui_call(page, "POST", f"/api/can/buses/{CAN_C}/start") == 200, "hil-rig did not start"
+    try:
+        page.goto(f"{base}/can/{CAN_C}#diagnosis")
+        page.wait_for_selector("[data-diag-list] .diag-error", timeout=20000)
+        page.wait_for_timeout(3500)   # (the header's next poll names the finding too)
+        shot("can-05-diagnosis.png", "section.can-bus")
+    finally:
+        ui_call(page, "POST", f"/api/can/buses/{CAN_C}/stop")
+    # the form: the adapter and the bit timing, the advanced part open with TDC (tdco as
+    # the Bit timing tab suggests it for 2 Mbit/s)
+    page.goto(f"{bus}/edit")
+    form = page.locator("#can-form")
+    form.wait_for()
+    advanced = form.locator("details", has=page.locator("select[name='bus.tdc_mode']"))
+    if advanced.get_attribute("open") is None:
+        advanced.locator("summary").click()
+    form.locator("select[name='bus.tdc_mode']").select_option("auto")
+    form.locator("input[name='bus.tdco']").fill("30")
+    form.locator("input[name='bus.tdco']").blur()
+    page.wait_for_timeout(300)
+    shot("can-07-bus-form.png", "section.can-form-page",
+         hide="#can-form > fieldset:nth-of-type(n+3)")
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--lang", nargs="+", default=["en", "tr"], choices=["en", "tr"])
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "screenshots"))
+    ap.add_argument("--pages", nargs="+", default=["main", "can"], choices=["main", "can"],
+                    help="main: the sign-in, dashboard, cluster, console, mapping form and "
+                         "Settings shots; can: the CAN pages")
     ap.add_argument("--as-version", default="", help="the version the UI shows")
     args = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="ser2net_shots_")
     ui_a, ui_b, mapping_port = free_port(), free_port(), free_port()
     cluster = {"enabled": True, "key": CLUSTER_KEY,
                "discovery_port": free_port(socket.SOCK_DGRAM)}
-    socat, stop, gps = start_gps(tmp)
+    can = "can" in args.pages
+    socat, stop, gps = start_gps(tmp) if "main" in args.pages else (None, None, "")
     nodes = []
     try:
         nodes.append(start_node(tmp, "a", {
             "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_a, "node_name": "gateway-a"},
             "users": users(),
-            "cluster": cluster, "mappings": demo_mappings(gps, mapping_port)}, args.as_version))
+            "cluster": cluster, "mappings": demo_mappings(gps, mapping_port),
+            "can_buses": demo_can_buses() if can else []}, args.as_version,
+            prepare=write_can_db if can else None))
         nodes.append(start_node(tmp, "b", {
             "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_b, "node_name": "gateway-b"},
             "users": users()[:1],
@@ -234,7 +443,7 @@ def main() -> int:
                                           device_scale_factor=1)
                 capture(ctx.new_page(), base, lang,
                         args.out if lang == "en" else os.path.join(args.out, lang),
-                        ui_b, console=bool(gps))
+                        ui_b, console=bool(gps), pages=args.pages)
                 ctx.close()
             browser.close()
     finally:

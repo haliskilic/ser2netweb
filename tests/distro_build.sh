@@ -122,7 +122,9 @@ build_debian() {
     dpkg -s ser2netweb | sed -n 's/^\(Version\|Depends\|Recommends\): /\1: /p'
     smoke
     say "autopkgtest (debian/tests, on this container)"
-    autopkgtest --no-built-binaries "$WORK"/ser2netweb_*_all.deb "$tree" -- null
+    # (the .deb is installed above; autopkgtest 6.6 tests local binaries only on a testbed
+    # it can revert, which null is not: it tests the installed package)
+    autopkgtest --no-built-binaries "$tree" -- null
     say "debian/watch"
     runuser -u builder -- uscan --report-status --verbose || echo "(uscan: exit $?)"
 }

@@ -262,6 +262,23 @@ and session key. README, *Several instances on one machine*, has the whole check
 - A port that won't open, a host service on the same device (ModemManager, brltty, a login
   prompt), a Raspberry Pi UART: [`LINUX-SERIAL.md`](LINUX-SERIAL.md).
 
+## CAN buses
+
+A SocketCAN adapter (`can0`, `vcan0`, …) is a network interface of the host, not a device
+file: the container sees it only on the host's network (`--network host`, compose
+`network_mode: host`; *Ports and networking* says what else that changes). The image has
+the optional CAN packages inside (python-can, and cantools for DBC files). The privileged
+helper (`ser2netweb-helper.service`) is not used in Docker, and the server runs as an
+unprivileged account: set the interface's bit rate and modes on the host, with
+systemd-networkd ([`packaging/can/80-can.network`](../packaging/can/80-can.network)) or
+`sudo ip link set can0 type can bitrate 500000 restart-ms 100 && sudo ip link set can0 up`;
+ser2netweb in the container reads and shows them. Give the bus the same settings in its form,
+or untick *Set the adapter's bit timing and modes*, so that it doesn't try to change them.
+With the host's network a bus's network services (socketcand, SLCAN, cannelloni, pcapng)
+listen on the host's addresses directly. Lending the USB adapter over USB/IP needs the
+helper and is not available from a container. Everything else about CAN buses:
+[`CAN.md`](CAN.md).
+
 ## Notes
 
 - **Health.** The image has a `HEALTHCHECK` (`ser2netweb --healthcheck` asks `/healthz`,

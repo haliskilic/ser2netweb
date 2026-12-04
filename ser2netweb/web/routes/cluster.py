@@ -91,6 +91,10 @@ def _peer_older(version: object, than: tuple[int, int, int]) -> bool:
 # What other nodes may ask this one to do with its mappings: its /api/cluster/local and
 # mapping-data answers list them as "caps" (nodes before 2.9.0 send none, see peer_caps).
 CAPS = ("control", "edit")
+# what else its /api/cluster/local answer says it has: "can" - CAN buses (3.2.0), a short
+# row of each in "can_buses" (a key of its own: never in "mappings", which older nodes
+# would offer to start and stop)
+NODE_CAPS = ("can",)
 
 
 class MappingRow(TypedDict):
@@ -108,7 +112,12 @@ class MappingRow(TypedDict):
     bytes_out: int
 
 
-class NodePayload(TypedDict):
+class _NodeExtras(TypedDict, total=False):
+    """What a node's /api/cluster/local answer has only at times."""
+    can_buses: list[dict[str, Any]]   # (3.2.0+, only while it has CAN buses)
+
+
+class NodePayload(_NodeExtras):
     """A node's /api/cluster/local answer, which the fleet view of every other node reads
     (_node_from: a peer of any version may leave keys out or send others)."""
     id: str
@@ -377,11 +386,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "client_count": st.get("client_count", 0),
                 "bytes_in": st.get("bytes_in", 0), "bytes_out": st.get("bytes_out", 0),
             })
-        return {"id": cfg.instance_id, "name": node_label(cfg.admin_ui),
-                "ip": ip, "port": port, "scheme": scheme,
-                "version": __version__, "caps": list(CAPS),
-                "uptime_s": int(time.monotonic() - state.started_mono),
-                "mapping_count": len(maps), "running_count": running, "mappings": maps}
+        payload: NodePayload = {
+            "id": cfg.instance_id, "name": node_label(cfg.admin_ui),
+            "ip": ip, "port": port, "scheme": scheme,
+            "version": __version__, "caps": [*CAPS, *NODE_CAPS],
+            "uptime_s": int(time.monotonic() - state.started_mono),
+            "mapping_count": len(maps), "running_count": running, "mappings": maps}
+        if cfg.can_buses:  # (only with some: older nodes read no such key anyway)
+            payload["can_buses"] = state.can.summary()
+        return payload
 
     async def _peer_auth(request: Request) -> tuple[PeerAuth | None, JSONResponse | None]:
         """The one check every key-guarded endpoint makes: (auth, None) when the request
@@ -449,6 +462,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if own_ip and own_port and peer_addr(own_ip, own_port) != base["addr"]:
             base["reported"] = peer_addr(own_ip, own_port)
         version = data.get("version", "")
+        buses = data.get("can_buses")
+        base["can_buses"] = [b for b in buses if isinstance(b, dict)] if isinstance(
+            buses, list) else []
         return {**base, "online": True, "id": data.get("id", target.get("id", "")),
                 "name": data.get("name", base["addr"]),
                 "uptime": _fmt_uptime(data.get("uptime_s", 0)), "version": version,

@@ -32,11 +32,14 @@ binaries = []
 hiddenimports = ["ser2netweb", "ser2netweb.runtime"]
 
 # uvicorn/starlette load submodules dynamically; the optional deps (paho/ldap3/
-# authlib/cryptography) are bundled so the binary supports MQTT/LDAP/OIDC out of
-# the box. Missing optional packages are skipped.
+# authlib/cryptography; python-can, whose adapters' modules are loaded by name, and
+# cantools with theirs) are bundled so the binary supports MQTT/LDAP/OIDC and the CAN buses
+# out of the box. Missing optional packages are skipped.
 for pkg in ["uvicorn", "starlette", "jinja2", "serial", "serial_asyncio_fast",
             "websockets", "multipart", "anyio", "h11", "click", "psutil",
-            "paho", "ldap3", "authlib", "pyasn1", "cryptography"]:
+            "paho", "ldap3", "authlib", "pyasn1", "cryptography",
+            "can", "wrapt", "packaging", "cantools", "bitstruct", "textparser", "crccheck",
+            "argparse_addons"]:
     try:
         d, b, h = collect_all(pkg)
         datas += d
@@ -53,9 +56,10 @@ a = Analysis(
     hiddenimports=hiddenimports,
     excludes=["bootstrap"],  # the frozen build skips the offline bootstrap (deps are inside)
     noarchive=False,
-    # LGPL: ldap3 goes in as plain .py files (not into the archive), so a user can load a
-    # modified version instead with SER2NETWEB_LIB_OVERRIDE=<dir> (see THIRD-PARTY-NOTICES.md)
-    module_collection_mode={"ldap3": "py"},
+    # LGPL: ldap3 and python-can (the package `can`) go in as plain .py files (not into the
+    # archive), so a user can load a modified version instead with
+    # SER2NETWEB_LIB_OVERRIDE=<dir> (see THIRD-PARTY-NOTICES.md)
+    module_collection_mode={"ldap3": "py", "can": "py"},
 )
 # libgcc_s (wanted by cryptography's Rust module) is part of every glibc system, and
 # manylinux wheels expect the system's copy; bundling the build machine's would only

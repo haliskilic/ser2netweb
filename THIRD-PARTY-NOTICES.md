@@ -53,6 +53,11 @@ Docker image. Used unmodified, through their public APIs.
 | joserfc (Authlib dependency) | OIDC single sign-on | BSD-3-Clause |
 | cryptography (links its own OpenSSL, Apache-2.0, into its module) | OIDC, self-signed certificates | Apache-2.0 OR BSD-3-Clause |
 | cffi, pycparser (cryptography dependencies) | | MIT-0 / BSD-3-Clause |
+| python-can | CAN buses (adapters without a Linux driver) | **LGPL-3.0-only** — see below |
+| wrapt (python-can dependency) | CAN buses | BSD-2-Clause |
+| packaging (python-can dependency) | CAN buses | Apache-2.0 OR BSD-2-Clause |
+| cantools | CAN buses: ARXML, KCD and SYM databases | MIT |
+| bitstruct, textparser, crccheck, argparse-addons (cantools dependencies) | CAN buses: ARXML, KCD and SYM databases | MIT |
 
 ## Inside the standalone executables
 
@@ -95,17 +100,19 @@ code; Copyright (c) Microsoft Corporation), under the same MIT license.
 
 ## LGPL components
 
-ldap3 is an LGPL library. ser2netweb uses it unmodified through its public API. The LGPL
-lets you run the program with a modified version of the library; that right holds for
-every distribution of ser2netweb — AGPL or commercial:
+ldap3 and python-can are LGPL libraries. ser2netweb uses them unmodified through their
+public APIs. The LGPL lets you run the program with a modified version of a library; that
+right holds for every distribution of ser2netweb — AGPL or commercial:
 
-- **Source and Docker installs:** ldap3 is a normal Python package; install another
-  version with `pip`.
-- **Standalone executables:** ldap3 is stored as plain source files (`.py`), not inside
-  the executable's compressed archive. Point `SER2NETWEB_LIB_OVERRIDE` at a directory that
-  contains your version (`<dir>/ldap3/...`) and ser2netweb loads it instead of the bundled
-  copy; `ser2netweb --about` shows which one is in use. The bundled source is the
-  Corresponding Source of the library; the project is at https://github.com/cannatag/ldap3.
+- **Source and Docker installs:** ldap3 and python-can are normal Python packages; install
+  another version with `pip`.
+- **Standalone executables:** ldap3 and python-can (its package `can`) are stored as plain
+  source files (`.py`), not inside the executable's compressed archive. Point
+  `SER2NETWEB_LIB_OVERRIDE` at a directory that contains your version (`<dir>/ldap3/...`,
+  `<dir>/can/...`) and ser2netweb loads it instead of the bundled copy;
+  `ser2netweb --about` shows which one is in use. The bundled source is the Corresponding
+  Source of the library; the projects are at https://github.com/cannatag/ldap3 and
+  https://github.com/hardbyte/python-can.
 
 ---
 

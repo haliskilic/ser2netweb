@@ -1,0 +1,80 @@
+# The client side of ser2netweb's CAN buses, as its own small distribution: a team installs
+# it into its own tools and test benches without the server (pip install ser2netweb-can, or
+# pip install ./clients/ser2netweb-can from a checkout).
+# MIT licensed (the server is AGPL-3.0 or commercial), so it can be imported by any test
+# software. Its one dependency is websockets; python-can is needed for the python-can
+# interface and the Kvaser virtual channel bridge (the extra "python-can").
+#
+# Built like the server's PyPI package, by CI's job "pypi package ser2netweb-can (build)"
+# (python -m build --no-isolation, with the hash-locked build and setuptools of
+# requirements-build.txt); release.yml publishes what it built and checked (not for a
+# pre-release), once per version of ser2netweb_can/_version.py: a release that leaves the
+# version as it was uploads nothing.
+[build-system]
+requires = ["setuptools>=77"]  # (license expressions, PEP 639)
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ser2netweb-can"
+dynamic = ["version"]  # ser2netweb_can/_version.py
+description = "Client for the CAN buses of a ser2netweb server: library, CLI (candump-like dump, send, pcapng for Wireshark), python-can interface, vcan and Kvaser virtual channel bridges"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Halis KILIÇ", email = "mail@haliskilic.com.tr" }]
+keywords = ["can", "can-bus", "canfd", "python-can", "socketcan", "vcan", "kvaser",
+            "wireshark", "pcapng", "ser2netweb"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Embedded Systems",
+    "Topic :: System :: Hardware",
+    "Topic :: System :: Networking",
+    "Typing :: Typed",
+]
+# the asyncio client this package uses is websockets 13's; 14.2 is the oldest release tested
+# (the server's floor: its "minimum dependencies" CI job runs these tests with it)
+dependencies = ["websockets>=14.2"]
+
+[project.optional-dependencies]
+# the python-can interface (entry point below; can.CanProtocol came with 4.3) and attach
+# --kvaser-virtual
+python-can = ["python-can>=4.3"]
+
+[project.scripts]
+ser2netweb-can = "ser2netweb_can.cli:main"
+
+# can.Bus(interface="ser2netweb", ...)
+[project.entry-points."can.interface"]
+ser2netweb = "ser2netweb_can.plugin:Ser2netwebBus"
+
+[project.urls]
+Homepage = "https://github.com/haliskilic/ser2netweb"
+Documentation = "https://github.com/haliskilic/ser2netweb/blob/main/clients/ser2netweb-can/README.md"
+Changelog = "https://github.com/haliskilic/ser2netweb/blob/main/CHANGELOG.md"
+Issues = "https://github.com/haliskilic/ser2netweb/issues"
+Source = "https://github.com/haliskilic/ser2netweb/tree/main/clients/ser2netweb-can"
+
+[tool.setuptools]
+include-package-data = false
+packages = ["ser2netweb_can"]
+
+[tool.setuptools.package-data]
+ser2netweb_can = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = { attr = "ser2netweb_can._version.__version__" }

@@ -3,6 +3,7 @@
     python3 tools/build_packages.py fetch-nfpm DIR      # the pinned nfpm into DIR, checked
     python3 tools/build_packages.py build --nfpm NFPM --out OUT ARTIFACTS
     python3 tools/build_packages.py unit                # the unit the packages install
+    python3 tools/build_packages.py helper-unit         # and the helper's
     python3 tools/build_packages.py names [--arch A] [--format deb|rpm]
                                                         # the file names of this version
     python3 tools/build_packages.py version             # that version
@@ -16,15 +17,23 @@ tools/release_guard.py lists them for ser2netweb/__init__.py's version:
   /usr/bin/ser2netweb                         the executable, unchanged
   /usr/lib/systemd/system/ser2netweb.service  systemd/ser2netweb-standalone.service with
                                               ExecStart=/usr/bin/ser2netweb (unit())
+  /usr/lib/systemd/system/ser2netweb-helper.service
+                                              the privileged helper (CAN interfaces; root):
+                                              systemd/ser2netweb-helper-standalone.service
+                                              with /usr/bin/ser2netweb (helper_unit())
   /usr/lib/sysusers.d/ser2netweb.conf         the account ser2netweb, home /var/lib/ser2netweb
   /usr/lib/tmpfiles.d/ser2netweb.conf         /var/lib/ser2netweb, 0700, the account's
   /usr/share/doc/ser2netweb/                  LICENSE, NOTICE, COMMERCIAL_LICENSE.md,
                                               THIRD-PARTY-NOTICES.md, the executable's
-                                              THIRD-PARTY-LICENSES.txt (+ copyright, .deb)
+                                              THIRD-PARTY-LICENSES.txt (+ copyright, .deb),
+                                              examples/: the helper's allow-list,
+                                              systemd-networkd's settings of a CAN interface
+                                              and the helper's drop-in for USB/IP lending
+                                              (packaging/can/)
 
 with the scripts in packaging/ (the account and the folder where systemd-sysusers /
-systemd-tmpfiles are missing, daemon-reload, a removal stops the service; nothing enables
-or starts it). The packages' files get the time of the commit (SOURCE_DATE_EPOCH, unless
+systemd-tmpfiles are missing, daemon-reload, a removal stops the services; nothing enables
+or starts them). The packages' files get the time of the commit (SOURCE_DATE_EPOCH, unless
 set), so a rebuild of the same commit and executables is the same.
 
 nfpm is a single Go executable: `fetch-nfpm` downloads the release NFPM_VERSION names for
@@ -52,6 +61,7 @@ import release_guard  # tools/ is not a package
 ROOT = release_guard.ROOT
 CONFIG = os.path.join("packaging", "nfpm.yaml")
 STANDALONE_UNIT = os.path.join(ROOT, "systemd", "ser2netweb-standalone.service")
+HELPER_UNIT = os.path.join(ROOT, "systemd", "ser2netweb-helper-standalone.service")
 PACKAGE_EXECUTABLE = "/usr/bin/ser2netweb"  # (ser2netweb/layout.py knows it too)
 STANDALONE_EXECUTABLE = "/usr/local/bin/ser2netweb"
 # the release's executable name -> nfpm's name of its architecture
@@ -75,22 +85,49 @@ PACKAGE_HEADER = """\
 # (sudo systemctl edit ser2netweb), which stays. Made from
 # systemd/ser2netweb-standalone.service by tools/build_packages.py.
 """
+PACKAGE_HELPER_HEADER = """\
+# The ser2netweb package's privileged helper (.deb / .rpm): /usr/bin/ser2netweb helper as
+# root, with CAP_NET_ADMIN only, for ser2netweb's CAN buses: the bit timing and modes, a
+# restart after bus-off, a flush of the interfaces /etc/ser2netweb/helper.json names (root's
+# file, which it never writes; missing: none; /usr/share/doc/ser2netweb/examples/helper.json
+# is an example). Optional: installing the package neither enables nor starts it; to run
+# it now and at boot:
+#   sudo systemctl enable --now ser2netweb-helper
+# Without it ser2netweb only reads a CAN interface's settings (systemd-networkd can set them:
+# /usr/share/doc/ser2netweb/examples/80-can.network). Lending a USB adapter over USB/IP
+# also needs the drop-in /usr/share/doc/ser2netweb/examples/helper-usbip.conf. It listens on
+# /run/ser2netweb/helper.sock (0660, group ser2netweb) for root and the account ser2netweb.
+# An upgrade of the package replaces this file: put changes into a drop-in (sudo systemctl
+# edit ser2netweb-helper), which stays. Made from
+# systemd/ser2netweb-helper-standalone.service by tools/build_packages.py.
+"""
 
 
-def unit(text: str | None = None) -> str:
-    """The unit the packages install: the standalone unit with its leading comment
-    replaced by PACKAGE_HEADER and /usr/local/bin/ser2netweb by /usr/bin/ser2netweb;
-    everything else (user, StateDirectory, the sandbox) as it is."""
+def _packaged(source: str, header: str, text: str | None) -> str:
+    """A unit of systemd/ as the packages install it: its leading comment replaced by
+    `header` and /usr/local/bin/ser2netweb by /usr/bin/ser2netweb; everything else (user,
+    StateDirectory, the sandbox) as it is."""
     if text is None:
-        with open(STANDALONE_UNIT, encoding="utf-8") as fh:
+        with open(source, encoding="utf-8") as fh:
             text = fh.read()
     m = re.match(r"\[Unit\]\n((?:#.*\n)+)(?=Description=)", text)
     if not m:
-        raise SystemExit(f"{STANDALONE_UNIT}: no comment between [Unit] and Description=")
-    out = "[Unit]\n" + PACKAGE_HEADER + text[m.end():]
+        raise SystemExit(f"{source}: no comment between [Unit] and Description=")
+    out = "[Unit]\n" + header + text[m.end():]
     if STANDALONE_EXECUTABLE + " " not in out:
-        raise SystemExit(f"{STANDALONE_UNIT} doesn't run {STANDALONE_EXECUTABLE}")
+        raise SystemExit(f"{source} doesn't run {STANDALONE_EXECUTABLE}")
     return out.replace(STANDALONE_EXECUTABLE + " ", PACKAGE_EXECUTABLE + " ")
+
+
+def unit(text: str | None = None) -> str:
+    """The unit the packages install: the standalone unit (PACKAGE_HEADER)."""
+    return _packaged(STANDALONE_UNIT, PACKAGE_HEADER, text)
+
+
+def helper_unit(text: str | None = None) -> str:
+    """The helper's unit the packages install, ser2netweb-helper.service: the standalone
+    binary's (PACKAGE_HELPER_HEADER)."""
+    return _packaged(HELPER_UNIT, PACKAGE_HELPER_HEADER, text)
 
 
 def package_names(version: str) -> dict[str, tuple[str, str]]:
@@ -152,6 +189,9 @@ def build(nfpm: str, artifacts: str, out: str, arches: list[str] | None = None) 
         unit_path = os.path.join(tmp, "ser2netweb.service")
         with open(unit_path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(unit())
+        helper_path = os.path.join(tmp, "ser2netweb-helper.service")
+        with open(helper_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(helper_unit())
         for arch in wanted:
             binary = os.path.join(artifacts, f"ser2netweb-linux-{arch}", "ser2netweb")
             licences = os.path.join(artifacts, f"meta-linux-{arch}", "THIRD-PARTY-LICENSES.txt")
@@ -160,6 +200,7 @@ def build(nfpm: str, artifacts: str, out: str, arches: list[str] | None = None) 
                     raise SystemExit(f"missing: {path}")
             env = dict(os.environ, SER2NETWEB_ARCH=ARCHES[arch], SER2NETWEB_VERSION=version,
                        SER2NETWEB_BINARY=os.path.abspath(binary), SER2NETWEB_UNIT=unit_path,
+                       SER2NETWEB_HELPER_UNIT=helper_path,
                        SER2NETWEB_LICENSES=os.path.abspath(licences))
             if "SOURCE_DATE_EPOCH" not in env and (stamp := _commit_time()):
                 env["SOURCE_DATE_EPOCH"] = stamp
@@ -187,6 +228,7 @@ def main(argv: list[str]) -> int:
     b.add_argument("--arch", action="append", choices=sorted(ARCHES),
                    help="only this architecture (repeatable; default: every one there)")
     sub.add_parser("unit", help="print the unit the packages install")
+    sub.add_parser("helper-unit", help="print the privileged helper's unit they install")
     n = sub.add_parser("names", help="print the package file names of this version")
     n.add_argument("--arch", choices=sorted(ARCHES))
     n.add_argument("--format", choices=("deb", "rpm"))
@@ -198,6 +240,8 @@ def main(argv: list[str]) -> int:
         build(args.nfpm, args.artifacts, args.out, args.arch)
     elif args.cmd == "unit":
         sys.stdout.write(unit())
+    elif args.cmd == "helper-unit":
+        sys.stdout.write(helper_unit())
     elif args.cmd == "version":
         print(release_guard.app_version(ROOT))
     else:

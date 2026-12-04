@@ -1,0 +1,247 @@
+{#- A bus page's Recording tab (everybody: the files, the flight recorder; operators: captures,
+    deleting; admins: the continuous trace) and Replay tab (operators), included by
+    can_bus.html. static/can-record.js calls /api/can/buses/{id}/recordings, .../ring,
+    .../captures, .../replays (routes/can_record.py). #}
+{% set formats = [('candump', 'candump (.log)'), ('asc', 'Vector ASC (.asc)'), ('csv', 'CSV (.csv)'),
+                  ('trc', 'PEAK TRC (.trc)'), ('pcapng', 'Wireshark pcapng'), ('blf', 'Vector BLF (.blf)')] %}
+{% macro format_select(id, name, picked) -%}
+<select name="{{ name }}" id="{{ id }}" data-rec-format>
+  {% for f, label in formats %}<option value="{{ f }}"{% if f == picked %} selected{% endif %}>{{ label }}</option>{% endfor %}
+</select>
+{%- endmacro %}
+{% macro trigger(which) %}
+<fieldset class="rec-trigger" data-trigger="{{ which }}">
+  <legend>{{ _("What starts it") if which == 'start' else _("What ends it") }}</legend>
+  <div class="send-grid">
+    <label>{{ _("Trigger") }}
+      <select id="cap-{{ which }}-kind" data-trig-kind>
+        <option value="">{{ _("nothing: it starts at once") if which == 'start' else _("nothing: its time after the start, or Stop") }}</option>
+        <option value="frame">{{ _("a frame (identifier, data)") }}</option>
+        <option value="error">{{ _("an error frame") }}</option>
+        <option value="state">{{ _("the bus state changes") }}</option>
+        {% if bus.signals.databases %}<option value="signal">{{ _("a signal’s value") }}</option>{% endif %}
+        {% if mappings %}<option value="serial">{{ _("a text on a serial console") }}</option>{% endif %}
+        <option value="external">{{ _("by hand (Trigger now)") }}</option>
+      </select></label>
+    <label class="narrow" data-when="frame">ID <span class="muted">(hex)</span> <input type="text" id="cap-{{ which }}-id" data-tk="can_id" maxlength="9" placeholder="123 / 18DAF110x" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="narrow" data-when="frame">{{ _("ID mask") }} <span class="muted">(hex)</span> <input type="text" id="cap-{{ which }}-mask" data-tk="mask" maxlength="9" placeholder="7FF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="wide" data-when="frame">{{ _("Data begins with") }} <span class="muted">(hex)</span> <input type="text" id="cap-{{ which }}-data" data-tk="data" placeholder="02 10" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="wide" data-when="frame">{{ _("Data mask") }} <span class="muted">(hex)</span> <input type="text" id="cap-{{ which }}-dmask" data-tk="data_mask" placeholder="FF F0" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    {% if bus.signals.databases %}
+    <label data-when="signal">{{ _("Message") }} <input type="text" id="cap-{{ which }}-msg" data-tk="message" maxlength="200" spellcheck="false"></label>
+    <label data-when="signal">{{ _("Signal") }} <input type="text" id="cap-{{ which }}-sig" data-tk="signal" maxlength="200" spellcheck="false"></label>
+    <label class="narrow" data-when="signal">{{ _("Condition") }}
+      <select id="cap-{{ which }}-op" data-tk="op">
+        {% for op, label in [('>', _('is above')), ('>=', _('is at least')), ('<', _('is below')), ('<=', _('is at most')), ('==', _('equals')), ('!=', _('is not')), ('inside', _('is inside')), ('outside', _('is outside')), ('change', _('changes by more than'))] %}<option value="{{ op }}">{{ label }}</option>{% endfor %}
+      </select></label>
+    <label class="narrow" data-when="signal" data-when-op="value">{{ _("Value") }} <input type="number" id="cap-{{ which }}-value" data-tk="value" step="any" value="0"></label>
+    <label class="narrow" data-when="signal" data-when-op="range">{{ _("Lower bound") }} <input type="number" id="cap-{{ which }}-low" data-tk="low" step="any" value="0"></label>
+    <label class="narrow" data-when="signal" data-when-op="range">{{ _("Upper bound") }} <input type="number" id="cap-{{ which }}-high" data-tk="high" step="any" value="0"></label>
+    {% endif %}
+    {% if mappings %}
+    <label data-when="serial">{{ _("Mapping") }}
+      <select id="cap-{{ which }}-mapping" data-tk="mapping">
+        {% for m in mappings %}<option value="{{ m.id }}">{{ m.name }}</option>{% endfor %}
+      </select></label>
+    <label class="wide" data-when="serial">{{ _("Text") }} <input type="text" id="cap-{{ which }}-pattern" data-tk="pattern" maxlength="500" placeholder="HardFault" spellcheck="false"></label>
+    <label class="narrow" data-when="serial">{{ _("Look in") }}
+      <select id="cap-{{ which }}-dir" data-tk="direction">
+        <option value="rx">{{ _("what the device sends") }}</option>
+        <option value="tx">{{ _("what is sent to it") }}</option>
+        <option value="both">{{ _("both") }}</option>
+      </select></label>
+    {% endif %}
+  </div>
+  <div class="send-flags" data-when="frame">
+    <label class="chk"><input type="checkbox" id="cap-{{ which }}-ext" data-tk="ext"> {{ _("29-bit ID") }}</label>
+  </div>
+  <div class="send-flags" data-when="error">
+    {% for c, label in [('no-ack', _('no acknowledgement')), ('bus-off', _('bus-off')), ('controller', _('controller problem')), ('protocol', _('protocol error')), ('bus-error', _('bus error')), ('transceiver', _('transceiver problem')), ('lost-arbitration', _('lost arbitration')), ('tx-timeout', _('transmit timeout')), ('restarted', _('restarted'))] %}
+    <label class="chk"><input type="checkbox" id="cap-{{ which }}-cls-{{ c }}" data-tk="classes" value="{{ c }}"> {{ label }}</label>
+    {% endfor %}
+    <span class="sub">{{ _("none ticked: any error frame") }}</span>
+  </div>
+  <div class="send-flags" data-when="state">
+    {% for st, label in [('error-warning', _('error warning')), ('error-passive', _('error passive')), ('bus-off', _('bus-off')), ('error-active', _('error active again'))] %}
+    <label class="chk"><input type="checkbox" id="cap-{{ which }}-st-{{ st }}" data-tk="states" value="{{ st }}"> {{ label }}</label>
+    {% endfor %}
+    <span class="sub">{{ _("none ticked: any change") }}</span>
+  </div>
+  {% if mappings %}
+  <div class="send-flags" data-when="serial">
+    <label class="chk"><input type="checkbox" id="cap-{{ which }}-regex" data-tk="regex"> {{ _("a regular expression") }}</label>
+  </div>
+  {% endif %}
+</fieldset>
+{% endmacro %}
+
+{# ------------------------------------------------------------ Recording #}
+<div class="tab-panel" role="tabpanel" id="panel-recording" aria-labelledby="tab-recording" data-tab-panel="recording" hidden>
+  <p class="muted mb-sm">{{ _("Recordings of this bus kept on the server: the continuous trace, captures and exports, in candump, Vector ASC, CSV, PEAK TRC, pcapng or BLF.") }}
+    {% if can_operate %}<a href="{{ base }}/can/timeline" id="rec-timeline">{{ _("Serial + CAN timeline") }}</a>{% endif %}</p>
+  <div class="can-box">
+    <h3 class="mb-sm">{{ _("Files") }}</h3>
+    <p class="sub mb-sm" data-rec-trace-state role="status" aria-live="polite"></p>
+    <div data-rec-files-msg></div>
+    <div class="table-scroll">
+      <table class="grid stackable th-wrap can-rec-files">
+        <thead><tr><th>{{ _("File") }}</th><th>{{ _("Format") }}</th><th>{{ _("Size") }}</th><th>{{ _("Last written") }}</th><th class="col-actions"></th></tr></thead>
+        <tbody data-rec-files><tr class="empty"><td colspan="5" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+      </table>
+    </div>
+    <p class="sub mb-sm" data-rec-keep></p>
+    {% if can_operate %}<div class="row-actions start mb-sm"><button type="button" class="btn sm danger" id="rec-delete-all" data-rec-delete-all>{{ _("Delete all") }}</button></div>{% endif %}
+  </div>
+
+  <form class="mform can-box" id="rec-export" data-rec-export>
+    <h3 class="mb-sm">{{ _("Flight recorder") }}</h3>
+    <p class="sub mb-sm">{{ _("The frames the server keeps of this bus (the bus’s recent frames setting) as a log file: all of them, the last seconds, or a range of sequence numbers, filtered.") }}</p>
+    <div class="send-grid">
+      <label>{{ _("Format") }} {{ format_select("rec-x-format", "format", "candump") }}</label>
+      <label>{{ _("Window") }}
+        <select name="window" id="rec-x-window">
+          <option value="all">{{ _("everything kept") }}</option>
+          <option value="last" selected>{{ _("the last seconds") }}</option>
+          <option value="seq">{{ _("sequence numbers") }}</option>
+        </select></label>
+      <label class="narrow" data-when-window="last">{{ _("Seconds") }} <input type="number" name="last_s" id="rec-x-last" min="0.001" max="2592000" step="any" value="60"></label>
+      <label class="narrow" data-when-window="seq">{{ _("After sequence number") }} <input type="number" name="after_seq" id="rec-x-after" min="0" value="0"></label>
+      <label class="narrow" data-when-window="seq">{{ _("Up to sequence number") }} <input type="number" name="until_seq" id="rec-x-until" min="0" value="0"></label>
+      <label class="wide">{{ _("Identifiers") }} <input type="text" name="ids" id="rec-x-ids" placeholder="100-1FF, 7DF, 18DA0000x-18DAFFFFx" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    </div>
+    <div class="send-flags">
+      <label class="chk"><input type="checkbox" name="exclude" id="rec-x-exclude"> {{ _("all but these identifiers") }}</label>
+      <label class="chk"><input type="checkbox" name="errors" id="rec-x-errors" checked> {{ _("error frames") }}</label>
+      <label class="chk"><input type="checkbox" name="rx" id="rec-x-rx" checked> {{ _("received") }}</label>
+      <label class="chk"><input type="checkbox" name="tx" id="rec-x-tx" checked> {{ _("frames this adapter sent") }}</label>
+      <label class="chk"><input type="checkbox" name="gzip" id="rec-x-gzip"> gzip</label>
+      <label class="chk" title="{{ _('candump without raw DLC and comments, python-can’s CSV columns') }}"><input type="checkbox" name="python_can" id="rec-x-pycan"> {{ _("for python-can") }}</label>
+    </div>
+    <div class="send-flags">
+      <button type="submit" class="btn primary" id="rec-x-download">{{ _("Download") }}</button>
+      {% if can_operate %}<button type="button" class="btn" id="rec-x-save" data-rec-save>{{ _("Keep as a file on the server") }}</button>{% endif %}
+    </div>
+    <p class="sub mb-sm" data-rec-x-msg role="status" aria-live="polite"></p>
+  </form>
+
+  {% if can_operate %}
+  <form class="mform can-box" id="rec-capture" data-rec-capture>
+    <h3 class="mb-sm">{{ _("New capture") }}</h3>
+    <p class="sub mb-sm">{{ _("A capture waits for its trigger, then records the bus into a file of its own: from the seconds before the trigger (taken from the frames the server keeps) to the seconds after it, or until what ends it. It runs on the server as you, also when this page is closed.") }}</p>
+    <div class="send-grid">
+      <label>{{ _("Name") }} <input type="text" name="label" id="cap-label" value="capture" maxlength="40" spellcheck="false"></label>
+      <label>{{ _("Format") }} {{ format_select("cap-format", "format", "candump") }}</label>
+      <label class="narrow">{{ _("Seconds before") }} <input type="number" name="pre_s" id="cap-pre" min="0" max="3600" step="any" value="5"></label>
+      <label class="narrow">{{ _("Seconds after") }} <input type="number" name="post_s" id="cap-post" min="0" max="604800" step="any" value="10" placeholder="{{ _('until stopped') }}"></label>
+    </div>
+    {{ trigger("start") }}
+    {{ trigger("stop") }}
+    <details class="mb-sm rec-more">
+      <summary>{{ _("Limits, files and filter") }}</summary>
+      <div class="send-grid mt-sm">
+        <label class="narrow">{{ _("At most (s)") }} <input type="number" name="max_s" id="cap-max-s" min="0" max="604800" step="any" placeholder="86400"></label>
+        <label class="narrow">{{ _("At most (MB)") }} <input type="number" name="max_mb" id="cap-max-mb" min="0" step="any" placeholder="1024"></label>
+        <label class="narrow">{{ _("Wait for the trigger (s)") }} <input type="number" name="arm_timeout_s" id="cap-arm" min="0" max="604800" step="any" placeholder="{{ _('no limit') }}"></label>
+        <label class="narrow">{{ _("New file after (MB)") }} <input type="number" name="rotate_mb" id="cap-rot-mb" min="0" max="4096" step="any" placeholder="{{ _('never') }}"></label>
+        <label class="narrow">{{ _("New file after (min)") }} <input type="number" name="rotate_minutes" id="cap-rot-min" min="0" max="10080" step="any" placeholder="{{ _('never') }}"></label>
+        <label class="wide">{{ _("Identifiers") }} <input type="text" name="f_ids" id="cap-f-ids" placeholder="100-1FF, 7DF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      </div>
+      <div class="send-flags">
+        <label class="chk"><input type="checkbox" name="f_exclude" id="cap-f-exclude"> {{ _("all but these identifiers") }}</label>
+        <label class="chk"><input type="checkbox" name="f_errors" id="cap-f-errors" checked> {{ _("error frames") }}</label>
+        <label class="chk"><input type="checkbox" name="f_rx" id="cap-f-rx" checked> {{ _("received") }}</label>
+        <label class="chk"><input type="checkbox" name="f_tx" id="cap-f-tx" checked> {{ _("frames this adapter sent") }}</label>
+        <label class="chk"><input type="checkbox" name="gzip" id="cap-gzip"> gzip</label>
+        <label class="chk"><input type="checkbox" name="python_can" id="cap-pycan"> {{ _("for python-can") }}</label>
+      </div>
+    </details>
+    <div class="send-flags">
+      <button type="submit" class="btn primary" id="cap-go">{{ _("Arm the capture") }}</button>
+    </div>
+    <p class="sub mb-sm" data-cap-msg role="status" aria-live="polite"></p>
+  </form>
+  {% endif %}
+
+  <div class="can-box">
+    <h3 class="mb-sm">{{ _("Captures") }}</h3>
+    <div data-rec-captures role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+  </div>
+
+  {% if is_admin %}
+  {% set r = bus.record %}
+  <form class="mform can-box" id="rec-trace" data-rec-trace-form>
+    <h3 class="mb-sm">{{ _("Continuous trace") }}</h3>
+    <p class="sub mb-sm">{{ _("Every frame of the bus into files while it runs, a new file after the size or the minutes below; files older than the days and beyond the megabytes below go (all recordings of the bus). Saved in the bus’s settings; switching it does not restart the bus.") }}</p>
+    <div class="send-flags">
+      <label class="chk"><input type="checkbox" name="trace" id="trc-on"{% if r.trace is sameas true %} checked{% endif %}> {{ _("Record every frame of this bus") }}</label>
+      <label class="chk"><input type="checkbox" name="gzip" id="trc-gzip"{% if r.gzip is sameas true %} checked{% endif %}> gzip</label>
+    </div>
+    <div class="send-grid">
+      <label>{{ _("Format") }} {{ format_select("trc-format", "format", r.format) }}</label>
+      <label class="narrow">{{ _("New file after (MB)") }} <input type="number" name="rotate_mb" id="trc-rot-mb" min="0.01" max="4096" step="any" value="{{ '%g' % r.rotate_mb }}"></label>
+      <label class="narrow">{{ _("New file after (min)") }} <input type="number" name="rotate_minutes" id="trc-rot-min" min="0" max="10080" step="any" value="{{ '%g' % r.rotate_minutes }}"></label>
+      <label class="narrow">{{ _("Keep (days)") }} <input type="number" name="keep_days" id="trc-keep-days" min="0" step="any" value="{{ '%g' % r.keep_days }}" title="{{ _('0: the trace age of Settings') }}"></label>
+      <label class="narrow">{{ _("Keep at most (MB)") }} <input type="number" name="keep_mb" id="trc-keep-mb" min="0" step="any" value="{{ '%g' % r.keep_mb }}" title="{{ _('0: no limit') }}"></label>
+    </div>
+    <div class="send-flags"><button type="submit" class="btn" id="trc-save">{{ _("Save") }}</button></div>
+    <p class="sub mb-sm" data-trc-msg role="status" aria-live="polite"></p>
+  </form>
+  {% endif %}
+</div>
+
+{# ------------------------------------------------------------ Replay #}
+{% if can_operate %}
+<div class="tab-panel" role="tabpanel" id="panel-replay" aria-labelledby="tab-replay" data-tab-panel="replay" hidden>
+  {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: it can’t send. An admin changes that in the bus’s form (Take part in the bus).") }}</div>
+  {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus. An admin switches it on in the bus’s form.") }}</div>{% endif %}
+  <form class="mform can-box" id="rp-form" data-rp-form>
+    <h3 class="mb-sm">{{ _("Play a log file into the bus") }}</h3>
+    <p class="sub mb-sm">{{ _("A recording of this bus or a log file of yours (candump, ASC, CSV, TRC, pcapng, pcap, BLF, also .gz), sent with its own timing as you, through the bus’s transmit policy and locks. Error frames of the file are never sent.") }}</p>
+    <div class="send-flags">
+      <label class="chk"><input type="radio" name="source" id="rp-src-file" value="file" checked> {{ _("a recording of this bus") }}</label>
+      <label class="chk"><input type="radio" name="source" id="rp-src-upload" value="upload"> {{ _("a file from this computer") }}</label>
+    </div>
+    <div class="send-grid">
+      <label class="wide" data-src="file">{{ _("Recording") }} <select name="file" id="rp-file" data-rp-files><option value="">{{ _("Loading…") }}</option></select></label>
+      <label class="wide" data-src="upload">{{ _("Log file") }} <span class="muted">({{ _("at most %(n)s MB", n=256) }})</span> <input type="file" id="rp-upload" accept=".log,.asc,.csv,.trc,.pcapng,.pcap,.cap,.blf,.gz"></label>
+      <label class="narrow">{{ _("Speed") }} <input type="number" name="speed" id="rp-speed" min="0.01" max="1000" step="any" value="1"></label>
+      <label class="narrow">{{ _("Loops") }} <input type="number" name="loops" id="rp-loops" min="0" max="1000000" value="1" title="{{ _('0: until stopped') }}"></label>
+      <label class="narrow">{{ _("From (s)") }} <input type="number" name="start_s" id="rp-start" min="0" step="any" value="0"></label>
+      <label class="narrow">{{ _("To (s)") }} <input type="number" name="end_s" id="rp-end" min="0" step="any" value="0" title="{{ _('0: to its end') }}"></label>
+    </div>
+    <div class="send-grid">
+      <label class="wide">{{ _("Identifiers") }} <input type="text" name="ids" id="rp-ids" placeholder="100-1FF, 7DF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label class="wide">{{ _("Send under another ID") }} <input type="text" name="remap" id="rp-remap" placeholder="123=456, 18DAF110x=7E0" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label class="narrow">{{ _("Frames") }}
+        <select name="direction" id="rp-direction">
+          <option value="all">{{ _("all") }}</option>
+          <option value="rx">{{ _("received ones") }}</option>
+          <option value="tx">{{ _("sent ones") }}</option>
+        </select></label>
+    </div>
+    <div class="send-flags">
+      <label class="chk"><input type="checkbox" name="exclude" id="rp-exclude"> {{ _("all but these identifiers") }}</label>
+      <label class="chk"><input type="checkbox" name="step" id="rp-step"> {{ _("step mode: a frame only when I click Next frame") }}</label>
+    </div>
+    <details class="mb-sm rec-more">
+      <summary>{{ _("More settings") }}</summary>
+      <div class="send-grid mt-sm">
+        <label class="narrow">{{ _("Fixed gap (ms)") }} <input type="number" name="gap_ms" id="rp-gap" min="0" step="any" placeholder="{{ _('the file’s times') }}"></label>
+        <label class="narrow">{{ _("Gap between loops (ms)") }} <input type="number" name="loop_gap_ms" id="rp-loop-gap" min="0" step="any" value="0"></label>
+        <label class="narrow">{{ _("Bus of the file") }} <input type="text" name="bus" id="rp-bus" maxlength="200" placeholder="{{ _('all') }}" spellcheck="false"></label>
+        <label class="narrow">{{ _("Late after (ms)") }} <input type="number" name="late_ms" id="rp-late" min="0" step="any" value="5"></label>
+        <label class="narrow">{{ _("Give a frame up after (ms)") }} <input type="number" name="max_age_ms" id="rp-max-age" min="0" max="600000" placeholder="{{ _('the bus’s') }}"></label>
+      </div>
+    </details>
+    <div class="send-flags">
+      <button type="submit" class="btn primary" id="rp-go">{{ _("Start the replay") }}</button>
+      <progress class="job-progress" data-rp-upload max="100" value="0" hidden aria-label="{{ _('Upload') }}"></progress>
+    </div>
+    <p class="sub mb-sm" data-rp-msg role="status" aria-live="polite"></p>
+  </form>
+  <div class="can-box">
+    <h3 class="mb-sm">{{ _("Replays") }}</h3>
+    <div data-rp-list role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
+  </div>
+</div>
+{% endif %}

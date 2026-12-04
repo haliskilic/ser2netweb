@@ -112,8 +112,9 @@ def test_dependencies():
     assert run.pop("python") == ">=${{ python_min }}", run
     assert run == {name: f">={floor}" for name, floor in floors.items()}, run
     extras = {}
+    # (not the CAN buses' extras, which no recipe here carries: optional.NOT_PACKAGED)
     for extra, reqs_ in project["project"]["optional-dependencies"].items():
-        if extra != "all":
+        if extra not in ("all", "can", "dbc"):
             for req in reqs_:
                 name, floor, _m = _requirement(req)
                 extras[name] = f">={floor}"

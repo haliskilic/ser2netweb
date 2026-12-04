@@ -3,18 +3,23 @@
   * the unit they install is systemd/ser2netweb-standalone.service running
     /usr/bin/ser2netweb --data-dir /var/lib/ser2netweb, nothing else changed (the user, the
     StateDirectory, the sandbox), and systemd-analyze verify accepts it (Linux, where
-    systemd-analyze is installed);
-  * packaging/nfpm.yaml installs exactly the executable, that unit, the sysusers.d and
+    systemd-analyze is installed); the privileged helper's unit (CAN buses) is
+    systemd/ser2netweb-helper-standalone.service running /usr/bin/ser2netweb helper, as
+    root with CAP_NET_ADMIN only, nothing else changed;
+  * packaging/nfpm.yaml installs exactly the executable, those units, the sysusers.d and
     tmpfiles.d entries (the account ser2netweb with its home /var/lib/ser2netweb, the folder
-    0700 and the account's) and the licences in /usr/share/doc/ser2netweb, takes its version
+    0700 and the account's), the licences in /usr/share/doc/ser2netweb and the examples of
+    packaging/can/ in its examples/ (the helper's allow-list, systemd-networkd's settings of
+    a CAN interface), takes its version
     from ser2netweb/__init__.py, and names no other package (no Provides, Conflicts,
     Replaces, Breaks: the classic ser2net daemon's package is unrelated);
   * the file names are the formats' own, with the version as tagged (no "~");
-  * the scripts (POSIX sh) never enable or start the service: on an install and an upgrade
+  * the scripts (POSIX sh) never enable or start a service: on an install and an upgrade
     they make the account (systemd-sysusers, else groupadd / useradd) and the folder
     (systemd-tmpfiles, else mkdir / chown / chmod) and reload systemd, an upgrade restarts
-    it only when it runs (try-restart), a removal disables and stops it and leaves the data
-    and the account; as dpkg and rpm call them (configure <old>, remove, upgrade; 1, 2, 0),
+    ser2netweb and its helper only when they run (try-restart), a removal disables and stops
+    both and leaves the data and the account; as dpkg and rpm call them (configure <old>,
+    remove, upgrade; 1, 2, 0),
     run with stand-ins for those programs (Linux);
   * with SER2NETWEB_NFPM=<nfpm> (and dpkg-deb for a look inside), the packages of a stand-in
     executable: their files, version and dependencies.
@@ -42,6 +47,10 @@ PKG = os.path.join(ROOT, "packaging")
 SCRIPTS = ("postinstall.sh", "preremove.sh", "postremove.sh")
 WANT_FILES = {
     "/usr/bin/ser2netweb", "/usr/lib/systemd/system/ser2netweb.service",
+    "/usr/lib/systemd/system/ser2netweb-helper.service",
+    "/usr/share/doc/ser2netweb/examples/helper.json",
+    "/usr/share/doc/ser2netweb/examples/80-can.network",
+    "/usr/share/doc/ser2netweb/examples/helper-usbip.conf",
     "/usr/lib/sysusers.d/ser2netweb.conf", "/usr/lib/tmpfiles.d/ser2netweb.conf",
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
@@ -73,6 +82,29 @@ def test_unit():
           "/var/lib/ser2netweb, nothing else changed  OK")
 
 
+def test_helper_unit():
+    text = build_packages.helper_unit()
+    unit = parse_text(text)
+    standalone = parse(build_packages.HELPER_UNIT)
+    service = dict(unit["Service"])
+    assert service["ExecStart"] == "/usr/bin/ser2netweb helper", service["ExecStart"]
+    assert "User" not in service and service["Group"] == "ser2netweb", service
+    assert service["CapabilityBoundingSet"] == "CAP_NET_ADMIN", service
+    assert "/usr/local/" not in text, "nothing of the install script's paths"
+    swapped = [(k, v.replace("/usr/local/bin/", "/usr/bin/")) for k, v in standalone["Service"]]
+    assert unit["Service"] == swapped and unit["Unit"] == standalone["Unit"] and \
+        unit["Install"] == standalone["Install"], "only the executable's path differs"
+    assert "sudo systemctl enable --now ser2netweb-helper" in text
+    assert "/usr/share/doc/ser2netweb/examples/helper.json" in text
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "ser2netweb-helper.service")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        _verify(path)
+    print("packaged helper unit: systemd/ser2netweb-helper-standalone.service with "
+          "ExecStart=/usr/bin/ser2netweb helper, root with CAP_NET_ADMIN only  OK")
+
+
 def parse_text(text):
     with tempfile.NamedTemporaryFile("w", suffix=".service", delete=False,
                                      encoding="utf-8") as fh:
@@ -96,9 +128,10 @@ def _verify(path):
         fh.write(text)
     p = subprocess.run([exe, "verify", "--man=no", path], capture_output=True, text=True,
                        timeout=60)
-    own = [ln for ln in (p.stdout + p.stderr).splitlines() if "ser2netweb.service" in ln]
+    name = os.path.basename(path)
+    own = [ln for ln in (p.stdout + p.stderr).splitlines() if name in ln]
     assert p.returncode == 0 and not own, p.stdout + p.stderr
-    print("packaged unit: systemd-analyze verify  OK")
+    print(f"packaged {name}: systemd-analyze verify  OK")
 
 
 def _config():
@@ -129,7 +162,8 @@ def test_config():
         src = e["src"]
         if src.startswith("${"):
             assert e.get("expand") == "true", e
-            assert src[2:-1] in ("SER2NETWEB_BINARY", "SER2NETWEB_UNIT", "SER2NETWEB_LICENSES")
+            assert src[2:-1] in ("SER2NETWEB_BINARY", "SER2NETWEB_UNIT", "SER2NETWEB_HELPER_UNIT",
+                                 "SER2NETWEB_LICENSES")
         else:
             assert os.path.isfile(os.path.join(ROOT, src)), src
     assert {e["dst"]: e.get("packager") for e in entries}[
@@ -141,8 +175,11 @@ def test_config():
         'u ser2netweb - "ser2netweb serial-to-network bridge" /var/lib/ser2netweb'
     assert read(PKG, "tmpfiles.conf").splitlines()[-1] == \
         "d /var/lib/ser2netweb 0700 ser2netweb ser2netweb -"
-    print("nfpm.yaml: the executable, the unit, sysusers.d / tmpfiles.d, the licences; no "
-          "other package named  OK")
+    assert {e["src"] for e in entries if "/examples/" in e["dst"]} == {
+        "packaging/can/helper.json", "packaging/can/80-can.network",
+        "packaging/can/helper-usbip.conf"}
+    print("nfpm.yaml: the executable, the units, sysusers.d / tmpfiles.d, the licences, the "
+          "CAN examples; no other package named  OK")
 
 
 def test_names():
@@ -206,7 +243,8 @@ def test_scripts():
         subprocess.run(["/bin/sh", "-n", os.path.join(PKG, name)], check=True, timeout=30)
     running = os.path.isdir("/run/systemd/system")  # (the scripts check it)
     reload_ = ["systemctl daemon-reload"] if running else []
-    restart = ["systemctl try-restart ser2netweb.service"] if running else []
+    restart = (["systemctl try-restart ser2netweb.service ser2netweb-helper.service"]
+               if running else [])
     sysusers = ["systemd-sysusers /usr/lib/sysusers.d/ser2netweb.conf",
                 "systemd-tmpfiles --create /usr/lib/tmpfiles.d/ser2netweb.conf"]
     by_hand = ["groupadd --system ser2netweb",
@@ -227,8 +265,9 @@ def test_scripts():
     assert _run_script("postinstall.sh", ["1"], known=["group:ser2netweb"])[0].startswith(
         "useradd "), "an existing group is used"
     # removal stops and disables; an upgrade (the old package's scripts) touches nothing
-    stop = (["systemctl --no-reload disable --now ser2netweb.service"] if running else
-            ["systemctl --no-reload disable ser2netweb.service"])
+    both = "ser2netweb.service ser2netweb-helper.service"
+    stop = ([f"systemctl --no-reload disable --now {both}"] if running else
+            [f"systemctl --no-reload disable {both}"])
     for args in (["remove"], ["0"]):
         assert _run_script("preremove.sh", args, have) == stop, args
         assert _run_script("postremove.sh", args, have) == reload_, args
@@ -279,6 +318,7 @@ def test_build_with_nfpm():
 
 if __name__ == "__main__":
     test_unit()
+    test_helper_unit()
     test_config()
     test_names()
     test_scripts()

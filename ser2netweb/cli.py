@@ -142,8 +142,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def apply_lib_override() -> None:
     """SER2NETWEB_LIB_OVERRIDE=<dir> (or SER2NET_LIB_OVERRIDE, its 2.9.x name): import Python
-    modules from <dir> before the bundled ones. The standalone executable keeps the LGPL-licensed ldap3 as plain source files
-    for this, so it can be replaced by another (e.g. modified) version without
+    modules from <dir> before the bundled ones. The standalone executable keeps the
+    LGPL-licensed ldap3 and python-can (`can`) as plain source files
+    for this, so they can be replaced by other (e.g. modified) versions without
     rebuilding ser2netweb. Only an explicitly set variable is honoured — a directory is
     never picked up just because it exists next to the executable."""
     d = envvars.text(LIB_OVERRIDE_ENV)
@@ -242,7 +243,8 @@ def print_about() -> int:
     components = (("pyserial", "serial"), ("pyserial-asyncio-fast", "serial_asyncio_fast"),
                   ("starlette", "starlette"), ("uvicorn", "uvicorn"), ("anyio", "anyio"),
                   ("psutil", "psutil"), ("paho-mqtt", "paho.mqtt"), ("ldap3", "ldap3"), ("pyasn1", "pyasn1"),
-                  ("authlib", "authlib"), ("cryptography", "cryptography"))
+                  ("authlib", "authlib"), ("cryptography", "cryptography"),
+                  ("python-can", "can"), ("cantools", "cantools"))
     width = max(len(dist) for dist, _module in components)
     for dist, module in components:
         mod, problem = optional.load(module, dist, module)
@@ -278,9 +280,27 @@ OLD_SCRIPT_NOTE = ("{script} is the old name of ser2netweb.py (up to 2.9.x) and 
                    "new set-ups use ser2netweb.py")
 
 
+def run_helper(argv: list[str]) -> int:
+    """`ser2netweb helper [...]`: the privileged helper (ser2netweb/helper/), as root from
+    ser2netweb-helper.service. Before anything else of the command line, and never with
+    SER2NETWEB_LIB_OVERRIDE (nothing but this program's own code runs as root)."""
+    if not sys.platform.startswith("linux"):
+        print("ser2netweb helper: a Linux service (CAN interfaces)", file=sys.stderr)
+        return 2
+    from ser2netweb.helper.daemon import main as helper_main
+
+    return helper_main(argv)
+
+
 def main(argv: list[str] | None = None, started_as: str = "") -> int:
     """The command line. ``started_as``: the name of the start script the user ran when it
     is not ser2netweb.py (the old ser2net.py), for one line in the start-up log."""
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--can-database-worker"]:  # a frozen build's CAN database parser process
+        from .can.decode import dbc
+        return dbc.worker_main()
+    if argv[:1] == ["helper"]:
+        return run_helper(argv[1:])
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:

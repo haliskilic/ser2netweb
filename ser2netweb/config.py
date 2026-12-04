@@ -217,14 +217,16 @@ def _icacls_private(path: str, grants: list[str]) -> None:
 
 # What ser2netweb itself puts in its data directory (the folder of config.json, which may have
 # another name with --config): all.log and audit.log with their rotated copies, logs/,
-# traces/, backups/, tls/ (a generated certificate), admin-requests/ (ser2netweb/accounts.py), the
-# instance lock (ser2netweb/datalock.py), setup-code.txt (ser2netweb/state.py), the Sparkplug B bdSeq
+# traces/, backups/, tls/ (a generated certificate), admin-requests/ (ser2netweb/accounts.py),
+# can/ (the CAN buses' own files: ser2netweb/can/manager.py), the instance lock
+# (ser2netweb/datalock.py), setup-code.txt (ser2netweb/state.py), the Sparkplug B bdSeq
 # file (ser2netweb/engine/sparkplug_node.py), hang.log of the loop watchdog (ser2netweb/watchdog.py), the
 # Windows service's service.log (ser2netweb/winservice.py), each with a kept older copy, and the
 # temporary files of its atomic writes and log trims; and what a file system or a desktop
 # adds to any folder.
-OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ser2net.lock",
-                       "setup-code.txt", "sparkplug-bdseq.json", "hang.log", "service.log",
+OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "can",
+                       "ser2net.lock", "setup-code.txt", "sparkplug-bdseq.json", "hang.log",
+                       "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
@@ -357,14 +359,14 @@ class FieldNote:
 
 # what a field of each kind must be (FieldNote.expected), for the log ...
 _EXPECTED = {"bool": "true or false", "int": "a whole number", "number": "a finite number",
-             "str": "text", "object": "a JSON object"}
+             "str": "text", "object": "a JSON object", "list": "a JSON list"}
 
 
 def _expected(kind: str) -> str:
     """... and in the UI's language."""
     return {"bool": _("true or false"), "int": _("a whole number"),
             "number": _("a finite number"), "str": _("text"),
-            "object": _("a JSON object")}[kind]
+            "object": _("a JSON object"), "list": _("a JSON list")}[kind]
 
 
 def _shown(value: Any, limit: int = 60) -> str:
@@ -3004,8 +3006,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "favicon.ico", "healthz", "lang", "licenses",
-                            "login", "logout", "metrics", "settings", "setup", "static"})
+RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "healthz", "lang",
+                            "licenses", "login", "logout", "metrics", "settings", "setup",
+                            "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3389,7 +3392,8 @@ class ClusterSettings:
 NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back",
                  "client_connected", "client_disconnected", "login_failed", "disk_low",
                  "no_data", "data_back", "peer_offline", "peer_back", "service_started",
-                 "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values")
+                 "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values",
+                 "can_alert", "can_alert_cleared")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
@@ -3486,8 +3490,12 @@ def external_name_problem(name: str) -> Optional[str]:
     / # ? % — because the Users panel sends names in form fields, not in URLs. But every
     character must be visible: a control, format (such as a right-to-left override or a
     zero-width space) or line-separator character would hide the real name in the Users
-    panel, the logs and the audit log. A name in parentheses is how the audit log marks
-    who acted without an account ("(no login)", "(command line)")."""
+    panel, the logs and the audit log. Nor can it be a name that stands for who acts
+    without an account, since the CAN buses' locks, leases and jobs belong to such names
+    (routes/can.Caller.user): one that starts in parentheses ("(no login)", "(command
+    line)", an open-access visitor's "(no login) 10.0.0.5") or an admin-issued REST
+    token's ("api-token", "api-token:NAME", letter case aside). Local account names can't
+    hold parentheses or ':'."""
     if not name:
         return "it is empty"
     if len(name) > EXTERNAL_NAME_MAX:
@@ -3500,6 +3508,13 @@ def external_name_problem(name: str) -> Optional[str]:
     if name.startswith("(") and name.endswith(")"):
         return ("a name in parentheses is how the audit log marks who acted without an "
                 "account, such as '(no login)'")
+    if name.startswith("(") and ")" in name:
+        return ("a name that starts in parentheses is how the CAN buses name who acts "
+                "without an account, such as '(no login) 10.0.0.5'")
+    folded = name.casefold()
+    if folded == "api-token" or folded.startswith("api-token:"):
+        return ("'api-token' and 'api-token:NAME' are the names of the REST API's tokens "
+                "(in the audit log and as the holder of a CAN lock)")
     return None
 
 
@@ -3586,6 +3601,72 @@ class ApiToken:
 
     def expired(self, now: Optional[float] = None) -> bool:
         return bool(self.expires) and (time.time() if now is None else now) >= self.expires
+
+
+# personal access tokens (Settings → Access tokens): per account, and in all
+PERSONAL_TOKENS_PER_USER = 20
+PERSONAL_TOKENS_MAX = 500
+
+
+@dataclass
+class PersonalToken(ApiToken):
+    """A REST API token a signed-in account made for itself (Settings → Access tokens): it
+    acts as that account, with the account's role as it is now, at most `role` (the token's
+    own cap). Only its SHA-256 is stored, as for ApiToken. A token whose account is gone,
+    or signs in through LDAP/OIDC while that is switched off, works no more
+    (AppConfig.token_owner); deleting the account deletes its tokens
+    (AppConfig.prune_personal_tokens). Kept in config.json's personal_tokens, which an older
+    release drops: its tokens then stop working (never act without their account's role)."""
+    user: str = ""
+    source: str = "local"   # the account's sign-in method when the token was made
+
+    @property
+    def audit_label(self) -> str:
+        return f"{self.user} (token:{self.name})"
+
+
+def _personal_tokens(raw: Any) -> tuple[list[PersonalToken], list[str]]:
+    """personal_tokens from a config file, and notes on what was left out: an entry
+    without a valid SHA-256 or account, a role that is not one, a name the account uses
+    twice (the later one), entries past PERSONAL_TOKENS_MAX. Never more than it was."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["Access tokens: personal_tokens is not a list, so it was ignored: those "
+                    "tokens no longer work"]
+    tokens: list[PersonalToken] = []
+    notes: list[str] = []
+    for i, item in enumerate(raw, 1):
+        if not isinstance(item, dict):
+            notes.append(f"Access tokens: personal_tokens entry #{i} is not an object, so it "
+                         "was ignored")
+            continue
+        digest, user, name = item.get("sha256"), item.get("user"), item.get("name")
+        role, source, tid = item.get("role"), item.get("source", "local"), item.get("id")
+        if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
+                and isinstance(user, str) and user and isinstance(name, str)
+                and API_TOKEN_NAME.fullmatch(name.strip()) and role in ROLES
+                and source in ("local", "ldap", "oidc")):
+            notes.append(f"Access tokens: personal_tokens entry #{i} is not a token of an "
+                         "account (sha256, user, name, role, source), so it was ignored: "
+                         "it no longer works")
+            continue
+        if any(t.user == user and t.name.casefold() == name.strip().casefold() for t in tokens):
+            notes.append(f"Access tokens: {user!r} has two tokens named {name.strip()!r}: the "
+                         "second was ignored and no longer works")
+            continue
+        if len(tokens) >= PERSONAL_TOKENS_MAX:
+            notes.append(f"Access tokens: more than {PERSONAL_TOKENS_MAX} personal tokens: "
+                         "the rest were ignored and no longer work")
+            break
+        if not (isinstance(tid, str) and _API_TOKEN_ID.fullmatch(tid)) or any(
+                t.id == tid for t in tokens):
+            tid = new_api_token_id()
+        tokens.append(PersonalToken(id=tid, name=name.strip(), sha256=digest.strip().lower(),
+                                    role=role, created=_epoch(item.get("created")),
+                                    expires=_epoch(item.get("expires")), user=user,
+                                    source=source))
+    return tokens, notes
 
 
 POOLS_MAX = 64
@@ -3767,6 +3848,9 @@ class AppConfig:
     api_token_role: str = "admin"  # noqa: S105 - role granted by the API token (viewer = read-only)
     # named API tokens besides that one (optional; written only when there are any)
     api_tokens: list[ApiToken] = field(default_factory=list)
+    # the tokens accounts made for themselves (Settings -> Access tokens; optional, written
+    # only when there are any)
+    personal_tokens: list[PersonalToken] = field(default_factory=list)
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -3792,6 +3876,8 @@ class AppConfig:
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
     mappings: list[MappingConfig] = field(default_factory=list)
+    # CAN buses (optional; written only when there are any): ser2netweb/can/config.py
+    can_buses: list[_can.CanBusConfig] = field(default_factory=list)
     # What loading changed in an older config (logged at startup; never persisted).
     load_notes: list[str] = field(default_factory=list, repr=False, compare=False)
     # Loading had to create secret_key / instance_id (config.json lacked them); the
@@ -3817,10 +3903,11 @@ class AppConfig:
         d = dict(d or {})
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
-        own = ("admin_ui", "api_token_role", "api_tokens", "pools", "session_timeout_s",
+        own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
+               "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
-               "notifications", "mappings", "load_notes", "ids_created", "tolerated",
-               "unknown_keys", "newer_writer")
+               "notifications", "mappings", "can_buses", "load_notes", "ids_created",
+               "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
         admin = dict(_section(d, "admin_ui"))
@@ -3837,11 +3924,13 @@ class AppConfig:
                           role="admin", pwd_version=int(d.get("pwd_version", 0)))]
         token_role, token_note = _api_token_role(d)
         api_tokens, token_notes = _api_tokens(d.get("api_tokens"))
+        personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"))
         pools, pool_notes = _pools(d.get("pools"))
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
             api_tokens=api_tokens,
+            personal_tokens=personal_tokens,
             pools=pools,
             session_timeout_s=_session_timeout(d.get("session_timeout_s")),
             external_users_expire_days=_expire_days(d.get("external_users_expire_days")),
@@ -3869,6 +3958,7 @@ class AppConfig:
             cfg._note_fields(f"mapping '{m.name}'", m.input_notes)
             cfg.unknown_keys += [f"mappings[{i}].{n.path}" for n in m.input_notes
                                  if n.kind == "unknown"]
+        cfg._read_can_buses(d)
         cfg.unknown_keys[:0] = [n.path for n in notes if n.kind == "unknown"]
         _normalize_admin_limits(cfg.admin_ui, cfg.load_notes)
         _normalize_proxy_settings(cfg.admin_ui, cfg.load_notes)
@@ -3913,6 +4003,11 @@ class AppConfig:
         if token_note:
             cfg.load_notes.append(token_note)
         cfg.load_notes += token_notes
+        cfg.load_notes += personal_notes
+        if gone := cfg.prune_personal_tokens():
+            cfg.load_notes.append(
+                f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
+                "removed: " + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
@@ -4000,6 +4095,35 @@ class AppConfig:
     def serial_conflict(self, m: MappingConfig) -> str:
         """serial_conflict of ``m`` next to this config's mappings."""
         return serial_conflict(m, self.mappings)
+
+    def _read_can_buses(self, d: dict[str, Any]) -> None:
+        """can_buses of config.json (CanBusConfig.from_dict), with their load notes, as for
+        the mappings. An id that is not valid, or that a bus before it has, is replaced by
+        one derived from it: the same at every load, so the bus keeps its files even when
+        config.json is not saved again."""
+        for i, item in enumerate(_objects(d, "can_buses")):
+            bus = _can.CanBusConfig.from_dict(item)
+            label = f"CAN bus '{bus.label()}'"
+            old_id = item.get("id")
+            if old_id and old_id != bus.id:
+                self.load_notes.append(
+                    f"{label}: its id {_shown(old_id)} is not a valid id (1-64 letters, digits "
+                    f"or '_'), so it is now {bus.id}: its log and files start afresh under it")
+            if any(b.id == bus.id for b in self.can_buses):
+                new_id = _mapping_id_from(f"can_buses[{i}] {bus.id}")
+                self.load_notes.append(
+                    f"{label}: its id {bus.id} is the id of a CAN bus before it, so it is now "
+                    f"{new_id}: its log and files start afresh under it")
+                bus.id = new_id
+            self._note_fields(label, bus.input_notes)
+            self.unknown_keys += [f"can_buses[{i}].{n.path}" for n in bus.input_notes
+                                  if n.kind == "unknown"]
+            self.can_buses.append(bus)
+        if len(self.can_buses) > _can.CAN_BUSES_MAX:
+            self.load_notes.append(
+                f"config.json has {len(self.can_buses)} CAN buses: all of them are used, but "
+                f"no more can be added (at most {_can.CAN_BUSES_MAX} are set up here)")
+
     def _note_fields(self, where: str, notes: list[FieldNote]) -> None:
         """Add what reading `where` did (FieldNote) to the load notes."""
         self.load_notes.extend(f"{where}: {n.text()}" for n in notes if n.kind != "unknown")
@@ -4023,6 +4147,10 @@ class AppConfig:
             "api_token_role": self.api_token_role,
             # only when there are any: a config.json without named tokens stays as it was
             **({"api_tokens": [asdict(t) for t in self.api_tokens]} if self.api_tokens else {}),
+            # the same for the accounts' own tokens (a release without them drops the key,
+            # and the tokens stop working there)
+            **({"personal_tokens": [asdict(t) for t in self.personal_tokens]}
+               if self.personal_tokens else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -4037,6 +4165,8 @@ class AppConfig:
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
+            # only when there are any (a release without CAN buses drops the key)
+            **({"can_buses": [b.to_dict() for b in self.can_buses]} if self.can_buses else {}),
         }
 
     # ----- helpers -----
@@ -4046,6 +4176,27 @@ class AppConfig:
 
     def get_user(self, username: str) -> Optional[User]:
         return next((u for u in self.users if u.username == username), None)
+
+    def token_owner(self, token: PersonalToken) -> Optional[User]:
+        """The account a personal token acts as: None when it is gone, has another sign-in
+        method now, or can't sign in (LDAP/OIDC switched off)."""
+        user = self.get_user(token.user)
+        if user is None or user.source != token.source or not self.source_enabled(user):
+            return None
+        return user
+
+    def prune_personal_tokens(self) -> list[PersonalToken]:
+        """Drop the personal tokens whose account no longer exists (or has another sign-in
+        method now), so an account made again under the same name never gets them; returns
+        them. state.edit_config() calls it with every change."""
+        kept: list[PersonalToken] = []
+        gone: list[PersonalToken] = []
+        for t in self.personal_tokens:
+            user = self.get_user(t.user)
+            (kept if user is not None and user.source == t.source else gone).append(t)
+        if gone:
+            self.personal_tokens = kept
+        return gone
 
     def named(self, name: str, source: Optional[str] = None) -> list[User]:
         """The accounts (of `source`, if given) whose name is `name` apart from letter
@@ -4120,6 +4271,9 @@ class AppConfig:
 
     def get_mapping(self, mapping_id: str) -> Optional[MappingConfig]:
         return next((m for m in self.mappings if m.id == mapping_id), None)
+
+    def get_can_bus(self, bus_id: str) -> Optional[_can.CanBusConfig]:
+        return next((b for b in self.can_buses if b.id == bus_id), None)
 
     def find_moved_tls_files(self, data_dir: Optional[str] = None) -> list[str]:
         """TLS files that are not where the config says, because the data directory was
@@ -4275,7 +4429,9 @@ class AppConfig:
                 return _("Mapping '{0}': TCP port {1} on {2} is the admin UI's port ({3}:{4}), "
                          "so the mapping could not listen there. Pick another port.").format(
                     m.name, net.port, net.bind_shown, shown_host(admin.bind_ip), admin.port)
-            return self.pool_port_conflict(m)
+            return self.pool_port_conflict(m) or self.can_port_conflict(m)
+        if clash := self.can_port_conflict(m):
+            return clash
         cluster = self.cluster
         try:
             discovery = int(cluster.discovery_port)
@@ -4290,10 +4446,110 @@ class AppConfig:
                 m.name, net.port)
         return ""
 
+    def can_port_conflict(self, m: MappingConfig) -> str:
+        """Why mapping ``m`` can't listen where it is set to next to the network services of
+        the CAN buses ("" when it can). Checked where own_port_conflict is (validate()
+        checks it too: _clashes)."""
+        net = m.network
+        if m.kind != "net" or not net.listens:
+            return ""
+        proto = "udp" if net.mode == "udp" else "tcp"
+        for bus in self.can_buses:
+            for sproto, ip, port, service in bus.listeners():
+                if sproto == proto and port == net.port and _ip_overlaps(
+                        ip, net.bind_ip, b_both=net.both_families):
+                    return _("Mapping '{0}': {1} port {2} is the port of the {3} service of CAN "
+                             "bus '{4}'. Pick another port.").format(
+                        m.name, proto.upper(), net.port, service, bus.label())
+        return ""
+
+    def can_bus_problem(self, bus: _can.CanBusConfig) -> str:
+        """Why the CAN bus ``bus`` can't be saved next to the rest of this configuration (""
+        when it can): a new bus beyond CAN_BUSES_MAX, or a port its network services listen
+        on that another of them, another bus, a mapping, a port pool, the admin UI or the
+        LAN cluster's discovery uses (_can_clashes). ``bus`` takes the place of the bus of
+        its id, if there is one. Checked where a bus is created or changed (the REST API,
+        the UI, an import); bus.validate_input() checks the bus itself."""
+        others = [b for b in self.can_buses if b.id != bus.id]
+        if len(others) == len(self.can_buses) and len(others) >= _can.CAN_BUSES_MAX:
+            return _("At most {0} CAN buses can be set up.").format(_can.CAN_BUSES_MAX)
+        trial = dataclasses.replace(self, can_buses=[*others, bus])
+        return next((str(error) for _key, error, ids in trial._can_clashes() if bus.id in ids),
+                    "")
+
+    def _can_clashes(self) -> list[tuple[str, ConfigError, tuple[str, ...]]]:
+        """Every listening port of a CAN bus's network services (CanBusConfig.listeners)
+        that another service of it or of another bus, a listening mapping, a port pool, the
+        admin UI or the LAN cluster's discovery uses: (key, error, the ids of the buses in
+        it). Disabled buses count, as disabled mappings do. Buses that lend their adapters
+        over USB/IP on the same address and port share that listener: no clash."""
+        found: list[tuple[str, ConfigError, tuple[str, ...]]] = []
+        admin = self.admin_ui
+        admin_ips = {"": ["0.0.0.0", "::"], "localhost": ["127.0.0.1", "::1"]}.get(
+            admin.bind_ip, [admin.bind_ip])
+        cluster = self.cluster
+        try:
+            discovery = (int(cluster.discovery_port)
+                         if cluster.active and cluster.discovery else None)
+        except (TypeError, ValueError):
+            discovery = None
+        seen: list[tuple[str, str, int, str, Any]] = []   # (proto, ip, port, service, bus)
+        for bus in self.can_buses:
+            for proto, ip, port, service in bus.listeners():
+                for oproto, oip, oport, oservice, other in seen:
+                    if oproto != proto or oport != port or not _ip_overlaps(oip, ip):
+                        continue
+                    if (other is not bus and service == oservice == "usbip"
+                            and canonical_ip(oip) == canonical_ip(ip)):
+                        continue  # buses that lend on one address and port share a listener
+                    if other is bus:
+                        found.append((f"can {proto} {port} {bus.id} {oservice} {service}",
+                                      ConfigError(_(
+                                          "CAN bus '{0}': its {1} and {2} services both use "
+                                          "{3} port {4}.").format(
+                                          bus.label(), oservice, service, proto.upper(), port)),
+                                      (bus.id,)))
+                    else:
+                        found.append((f"can {proto} {port} {other.id} {bus.id}", ConfigError(_(
+                            "CAN buses '{0}' and '{1}' both use {2} port {3} on overlapping "
+                            "addresses ({4} / {5}).").format(other.label(), bus.label(),
+                                                             proto.upper(), port, oip, ip)),
+                            (other.id, bus.id)))
+                seen.append((proto, ip, port, service, bus))
+                for m in self.mappings:
+                    net = m.network
+                    if (m.kind == "net" and net.listens and net.port == port
+                            and ("udp" if net.mode == "udp" else "tcp") == proto
+                            and _ip_overlaps(net.bind_ip, ip, a_both=net.both_families)):
+                        found.append((f"can {proto} {port} {m.id} {bus.id}", ConfigError(_(
+                            "Mapping '{0}' and the {1} service of CAN bus '{2}' both use {3} "
+                            "port {4} on overlapping addresses ({5} / {6}).").format(
+                            m.name, service, bus.label(), proto.upper(), port, net.bind_ip,
+                            ip)), (bus.id,)))
+                if proto == "tcp":
+                    for pool in self.pools:
+                        if pool.port == port and _ip_overlaps(pool.bind_ip, ip):
+                            found.append((f"can pool {port} {pool.name} {bus.id}", ConfigError(_(
+                                "CAN bus '{0}': TCP port {1} of its {2} service is the port of "
+                                "the port pool {3}. Pick another port.").format(
+                                bus.label(), port, service, _shown(pool.name))), (bus.id,)))
+                    if port == admin.port and any(_ip_overlaps(a, ip) for a in admin_ips):
+                        found.append((f"can admin {port} {bus.id} {service}", ConfigError(_(
+                            "CAN bus '{0}': TCP port {1} of its {2} service is the admin UI's "
+                            "port. Pick another port.").format(bus.label(), port, service)),
+                            (bus.id,)))
+                elif port == discovery and _ip_overlaps("0.0.0.0", ip):
+                    found.append((f"can discovery {port} {bus.id} {service}", ConfigError(_(
+                        "CAN bus '{0}': UDP port {1} of its {2} service is the LAN cluster's "
+                        "discovery port. Pick another port (or another discovery port under "
+                        "Settings → LAN cluster).").format(bus.label(), port, service)),
+                        (bus.id,)))
+        return found
+
     def validate(self) -> None:
-        """Validate every part (the admin UI settings, each section, each mapping) and the
-        cross-mapping invariants (unique IP:port, one mapping per serial port); raises
-        the first problem as ConfigError."""
+        """Validate every part (the admin UI settings, each section, each mapping, each
+        CAN bus) and the cross-part invariants (unique IP:port, one mapping per serial
+        port); raises the first problem as ConfigError."""
         for _key, _label, _content, check in self._parts():
             check()
         for _key, error in self._clashes():
@@ -4336,10 +4592,14 @@ class AppConfig:
         for m in self.mappings:
             yield (f"mapping {m.id}", f"mapping '{m.name or m.id}'",
                    functools.partial(_mapping_content, m), m.validate)
+        for b in self.can_buses:
+            yield (f"can bus {b.id}", f"CAN bus '{b.label()}'",
+                   functools.partial(_mapping_content, b), b.validate)
 
     def _clashes(self) -> list[tuple[str, ConfigError]]:
         """Every pair of mappings that would share a serial port or a listening port, keyed
-        by the resource and both mapping ids."""
+        by the resource and both mapping ids, and every listening port of a CAN bus's
+        services that something else uses too (_can_clashes)."""
         found = []
         serial_users: list[tuple[str, MappingConfig]] = []          # (device, mapping)
         listeners: list[tuple[str, int, MappingConfig]] = []   # (proto, port, mapping)
@@ -4378,6 +4638,7 @@ class AppConfig:
                         _("Mappings '{0}' and '{1}' both use {2} port {3} on overlapping "
                           "addresses ({4} / {5}).").format(other.name, m.name, proto.upper(), net.port, onet.bind_ip, net.bind_ip))))
             listeners.append((proto, net.port, m))
+        found += [(key, error) for key, error, _ids in self._can_clashes()]
         return found
 
     def _broken(self) -> list[tuple[str, str, Any]]:
@@ -4467,7 +4728,9 @@ def mapping_revision(secret_key: str, m: "MappingConfig") -> str:
     return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()[:24]
 
 
-def _mapping_content(m: "MappingConfig") -> dict[str, Any]:
+def _mapping_content(m: MappingConfig | _can.CanBusConfig) -> dict[str, Any]:
+    """What tells whether a save changed a mapping or a CAN bus (AppConfig._parts): its
+    settings but its enabled flag."""
     content = m.to_dict()
     content.pop("enabled", None)
     return content
@@ -5030,6 +5293,12 @@ def _drop_backup_account(doc: dict, username: str) -> bool:
         if len(kept) == len(users):
             return False
         doc["users"] = kept
+        tokens = doc.get("personal_tokens")
+        if isinstance(tokens, list):  # (the account's own access tokens go with it)
+            doc["personal_tokens"] = [t for t in tokens if not (
+                isinstance(t, dict) and t.get("user") == username)]
+            if not doc["personal_tokens"]:
+                del doc["personal_tokens"]
         return True
     if username == "admin" and doc.get("password_hash"):
         doc.pop("password_hash", None)
@@ -5103,3 +5372,8 @@ def replace_when_free(src: str, dst: str,
             if time.monotonic() >= end:
                 raise
             time.sleep(0.05)
+
+
+# CanBusConfig (AppConfig.can_buses) is read with this module's helpers, so its module comes
+# last: whichever of the two is imported first, the other finds what it needs
+from .can import config as _can

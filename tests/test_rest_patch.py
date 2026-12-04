@@ -91,9 +91,11 @@ def test_spec():
                 assert o["security"] == [], rel
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
-            # (the trace files are the GETs a viewer token may not make)
+            # (the trace files and the CAN timelines are the GETs a viewer token may not
+            # make)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
-                                        or rel.startswith("/mappings/{mid}/traces")), (method, rel)
+                                        or rel.startswith("/mappings/{mid}/traces")
+                                        or rel.startswith("/can/timelines")), (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":
                     assert r["$ref"].startswith("#/components/responses/"), (method, rel, code)
@@ -108,6 +110,21 @@ def test_spec():
         assert schema == {"$ref": "#/components/schemas/Error"}, name
     print(f"openapi.json: all {len(registered)} routes described, with 401/503 (403 for "
           "changes) through the Error schema; every $ref resolves  OK")
+
+    # a schema name is one thing: the CAN bus's `locks` is its config class, the answer of
+    # POST / DELETE .../lock a schema of its own (it once took the config's name over)
+    sc = spec["components"]["schemas"]
+    assert sc["CanBus"]["properties"]["locks"] == {"$ref": "#/components/schemas/CanLocks"}
+    assert set(sc["CanLocks"]["properties"]) == {"max_minutes"}, sc["CanLocks"]
+    for method in ("post", "delete"):
+        answer = paths["/can/buses/{bid}/lock"][method]["responses"]["200"]["content"][
+            "application/json"]["schema"]
+        assert answer == {"$ref": "#/components/schemas/CanLockState"}, (method, answer)
+    assert {"lock", "locks", "released"} <= set(sc["CanLockState"]["properties"])
+    row = sc["CanIds"]["properties"]["ids"]["items"]["properties"]
+    assert "10 s" in row["timeout"]["description"] and "steady_s" in row, row
+    print("openapi.json: a CAN bus's locks are its config's (max_minutes), the lock answer "
+          "is CanLockState; the identifier rows name steady_s and timeout  OK")
 
     schemas = mapping_schemas()
     classes = {"Mapping": config.MappingConfig, "SerialSettings": config.SerialSettings,

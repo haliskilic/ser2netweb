@@ -7,13 +7,16 @@
 #   sudo snap install ser2netweb
 #   sudo snap connect ser2netweb:raw-usb            # USB serial ports: /dev/ttyUSB*, /dev/ttyACM*
 #   sudo snap connect ser2netweb:hardware-observe   # (the port list's details)
+#   sudo snap connect ser2netweb:can-bus            # CAN buses: SocketCAN adapters (can0 ...)
 #   sudo snap start --enable ser2netweb.daemon      # the web UI on 127.0.0.1:8080
 #   sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080   # or on the network
 #
 # A strictly confined snap reaches a serial device only through an interface: raw-usb
 # (connected by hand) covers USB serial adapters on any Ubuntu; serial-port needs a slot of a
 # gadget snap (Ubuntu Core) or of snapd's experimental hotplug; built-in UARTs (/dev/ttyS*,
-# /dev/ttyAMA*) stay out of reach on a classic system (README: Snap).
+# /dev/ttyAMA*) stay out of reach on a classic system (README: Snap). can-bus (connected by
+# hand) lets it open SocketCAN interfaces; it can't change their bit rate (no root helper in
+# a snap): set that on the host (systemd-networkd, ip link).
 name: ser2netweb
 title: ser2netweb
 summary: Serial-to-network bridge with a web UI (TCP, telnet, RFC 2217, Modbus, MQTT)
@@ -25,6 +28,8 @@ description: |
 
   USB serial adapters (/dev/ttyUSB*, /dev/ttyACM*, also by /dev/serial/by-id) need the
   raw-usb interface: sudo snap connect ser2netweb:raw-usb
+  CAN buses (SocketCAN adapters, can0 ...) need the can-bus interface:
+  sudo snap connect ser2netweb:can-bus (their bit rate is set on the host).
   The service is off after installing: sudo snap start --enable ser2netweb.daemon
   Its web UI then listens on 127.0.0.1:8080; for the network:
   sudo snap set ser2netweb bind-ip=0.0.0.0 port=8080
@@ -54,6 +59,7 @@ apps:
       - raw-usb             # USB serial adapters (/dev/ttyUSB*, /dev/ttyACM*)
       - hardware-observe    # the serial port list's details (/sys/class/tty, udev)
       - serial-port         # Ubuntu Core: one port of the gadget's (no slot on a classic system)
+      - can-bus             # CAN buses: SocketCAN interfaces (AF_CAN; connected by hand)
   daemon:
     command: bin/daemon
     daemon: simple

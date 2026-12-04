@@ -187,8 +187,17 @@ class Server:
             return fh.read().decode("utf-8", "replace")
 
     def saved_config(self) -> dict:
-        with open(self.config_path, encoding="utf-8") as fh:
-            return json.load(fh)
+        # (Windows: while the server swaps config.json in with os.replace, opening it can
+        # fail with "Permission denied" for a moment)
+        for attempt in range(50):
+            try:
+                with open(self.config_path, encoding="utf-8") as fh:
+                    return json.load(fh)
+            except PermissionError:
+                if attempt == 49:
+                    raise
+                time.sleep(0.02)
+        raise AssertionError("unreachable")
 
     def stop(self) -> None:
         if getattr(self, "proc", None) is None:

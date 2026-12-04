@@ -54,6 +54,7 @@ LICENSE_OVERRIDES = {
     "jinja2": ("3.1.6", "BSD-3-Clause"),            # classifier "BSD License" only
     "ldap3": ("2.9.1", "LGPL-3.0-or-later"),        # "LGPL v3"; its sources say "or later"
     "pyserial": ("3.5", "BSD-3-Clause"),            # "BSD"
+    "wrapt": ("1.17.3", "BSD-2-Clause"),            # "BSD"; its LICENSE has two clauses
     # the bootloader and the pyimod modules: GPL with the bootloader exception (any
     # license for the program it builds); the runtime hooks: Apache-2.0
     "pyinstaller": ("6.22.3", "GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0"),
@@ -62,7 +63,8 @@ LICENSE_OVERRIDES = {
 }
 # the SPDX ids a License field may consist of to count as an expression
 _SPDX_IDS = {"0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "EPL-2.0", "ISC",
-             "LGPL-2.1-or-later", "LGPL-3.0-or-later", "GPL-2.0-or-later", "MIT", "MIT-0",
+             "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-3.0-or-later", "GPL-2.0-or-later",
+             "MIT", "MIT-0",
              "MPL-2.0", "PSF-2.0", "Unlicense", "Zlib", "Bootloader-exception"}
 
 

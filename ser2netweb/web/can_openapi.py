@@ -1,0 +1,884 @@
+"""The CAN part of the REST API's OpenAPI description (api.openapi_spec): the paths of
+routes/can.py's calls under /can and their schemas, the bus's made from its config
+dataclasses (ser2netweb/can/config.py) as the mapping's are."""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from ..can import config as can_config
+from ..can import stream
+from ..can.backend import TDC_MAX, TDC_MODES, BusSettings
+
+# the config classes a CAN bus is made of, by their schema name in the spec
+CAN_CLASSES: dict[str, type] = {
+    "CanBus": can_config.CanBusConfig, "CanAdapter": can_config.CanAdapter,
+    "CanMatch": can_config.CanMatch, "PythonCanSettings": can_config.PythonCanSettings,
+    "CanBusSettings": can_config.CanBusSection, "CanTxPolicy": can_config.CanTxPolicy,
+    "CanPeriodicJob": can_config.PeriodicJob, "CanServices": can_config.CanServices,
+    "CanService": can_config.CanService, "CanLend": can_config.CanLend,
+    "CanRecord": can_config.CanRecord,
+    "CanLocks": can_config.CanLocks, "BusSettings": BusSettings,
+    "CanSignals": can_config.CanSignalsConfig, "CanE2eRule": can_config.E2eRule,
+    "CanAlerts": can_config.CanAlerts, "CanAlertRule": can_config.AlertRule,
+    "CanMqtt": can_config.CanMqtt,
+}
+ENUMS = {("CanAdapter", "backend"): can_config.BACKENDS,
+         ("E2eRule", "method"): can_config.CHECKSUM_METHODS,
+         ("AlertRule", "kind"): can_config.ALERT_KINDS,
+         ("AlertRule", "op"): can_config.SIGNAL_OPS,
+         ("CanMqtt", "frames"): can_config.MQTT_FRAMES,
+         ("CanMqtt", "payload_format"): can_config.MQTT_PAYLOADS,
+         ("CanMqtt", "value_format"): can_config.MQTT_VALUES,
+         ("BusSettings", "tdc_mode"): TDC_MODES, ("CanBusSection", "tdc_mode"): TDC_MODES}
+# the bus settings of driver tests: the same note in the stored bus (CanBusSection) and in
+# PUT .../settings (BusSettings)
+_MODE_NOTES = {
+    "fd_non_iso": "CAN FD frames in the format before ISO 11898-1:2015 (Bosch's non-ISO "
+                  "CAN FD, no stuff count in the CRC); needs fd. Linux: fd-non-iso; a "
+                  "Kvaser through CANlib: its non-ISO mode (canOPEN_CAN_FD_NONISO).",
+    "cc_len8_dlc": "Classic frames of 8 bytes may carry a DLC of 9 to 15, received and sent "
+                   "so (POST .../send: \"dlc\"); else a frame with one is refused "
+                   "(raw-dlc-off). Linux: cc-len8-dlc; a Kvaser through CANlib: sent with "
+                   "canOPEN_ACCEPT_LARGE_DLC (a received one always shows).",
+    "loopback": "The adapter's own frames come back to it and none go onto the bus (a test "
+                "of the adapter alone). Linux: loopback; not through CANlib.",
+    "presume_ack": "A frame nobody acknowledges counts as sent (a lone node keeps going). "
+                   "Linux: presume-ack; not through CANlib.",
+    "triple_sampling": "Three samples per bit (classic CAN at low bit rates). Linux: "
+                       "triple-sampling; a Kvaser through CANlib: noSamp 3 (classic only, "
+                       "read back).",
+    "tdc_mode": "Transmitter delay compensation of the CAN FD data phase: \"\" leaves it to "
+                "the driver (Linux turns it on in auto mode where the data phase allows "
+                "it), auto (the controller measures tdcv), manual (tdcv as given), off. "
+                "Needs fd. A Kvaser through CANlib compensates the delay itself: \"\" or "
+                "auto (its own tdco; CANlib takes no TDC values).",
+    "tdcv": f"Manual TDC: the transmitter delay, in CAN clock periods (0 to {TDC_MAX}, or "
+            "what the adapter reports).",
+    "tdco": "TDC auto and manual: the offset of the secondary sample point, in CAN clock "
+            "periods (the bit-timing calculator suggests it: the data sample point). Auto "
+            "without it (0): the driver computes it (Linux: the data sample point, where "
+            "the data prescaler is 1 or 2; refused where it is not).",
+    "tdcf": "TDC: the filter window, in CAN clock periods (0: not set; with tdco; adapters "
+            "that have one).",
+}
+NOTES = {
+    **{(cls, name): text for name, text in _MODE_NOTES.items()
+       for cls in ("BusSettings", "CanBusSection")},
+    ("CanBusConfig", "enabled"): "Run the bus. Left out of a POST or PUT: true.",
+    ("CanBusSection", "listen_only"): "true: the adapter never acknowledges a frame and "
+                                      "never sends (the default); false: it takes part in "
+                                      "the bus.",
+    ("CanBusSection", "manage"): "false: ser2netweb never changes the adapter's settings, "
+                                 "it only reports them.",
+    ("CanTxPolicy", "enabled"): "Transmission at all (off by default).",
+    ("CanTxPolicy", "allow_ids"): "The identifiers that may be sent: hex ids and ranges, "
+                                  "x for 29-bit (100-1FF, 7DF, 18DA0000x-18DAFFFFx); empty "
+                                  "= any.",
+    ("CanTxPolicy", "operators_may_configure"): "Operators may change the bit timing and "
+                                                "modes live (PUT .../settings).",
+    ("CanTxPolicy", "periodic"): "The bus's periodic list (POST / DELETE .../periodic "
+                                 "change it).",
+    ("PeriodicJob", "can_id"): "\"123\", or \"18DAF110x\" for a 29-bit identifier.",
+    ("PeriodicJob", "data"): "The payload in hex.",
+    ("CanSignalsConfig", "databases"): "The database files attached, in order (PUT / "
+                                       "DELETE .../databases/{name} store and remove them).",
+    ("CanSignalsConfig", "simulate"): "The nodes the rest-bus simulation plays by default.",
+    ("CanSignalsConfig", "start_values"): "\"Message.Signal\": a number or a value's name "
+                                          "(else the database's start value, else 0).",
+    ("CanSignalsConfig", "autostart"): "The rest-bus simulation of `simulate` starts with "
+                                       "the bus while it may transmit.",
+    ("CanMqtt", "password"): "Never shown: ******** when set. In a PUT or PATCH, blank or "
+                             "******** keeps the stored password; null removes it.",
+    ("CanMqtt", "client_key_password"): "As password: never shown; blank or ******** keeps "
+                                        "it, null removes it.",
+    ("CanMqtt", "commands"): "<base>/send (and Sparkplug B DCMD) send frames through the "
+                             "transmit policy.",
+}
+
+_FRAME = {"type": "object", "properties": {
+    "seq": {"type": "integer", "description": "one per frame and bus, from 1"},
+    "ts": {"type": "string", "description": "ns since the epoch (as text): received, or "
+                                            "for an echo when its transmission completed"},
+    "hw": {"type": "string", "description": "ns on the adapter's clock (as text; 0: none)"},
+    "id": {"type": "string", "description": "\"123\" (11-bit), \"18DAF110x\" (29-bit)"},
+    "rtr": {"type": "boolean"}, "fd": {"type": "boolean"}, "brs": {"type": "boolean"},
+    "esi": {"type": "boolean"},
+    "err": {"type": "boolean", "description": "an error frame (linux/can/error.h)"},
+    "tx": {"type": "boolean", "description": "an echo of a frame sent through this adapter"},
+    "origin": {"type": "integer", "description": "0 from the bus, the session id of the "
+                                                 "sender for an echo, -1 another program "
+                                                 "of the server's computer"},
+    "len": {"type": "integer"},
+    "dlc": {"type": "integer", "description": "the data length code it carried: a classic "
+                                              "frame's 9 to 15 (8 bytes, cc-len8-dlc) or "
+                                              "its length, a CAN FD frame's code (0-15)"},
+    "data": {"type": "string", "description": "hex"},
+    "classes": {"type": "array", "items": {"type": "string"},
+                "description": "an error frame's classes"}}}
+_OUTGOING = {"type": "object", "required": ["id"], "properties": {
+    "id": {"type": "string", "description": "\"123\", or \"18DAF110x\" for 29 bits"},
+    "data": {"type": "string", "description": "hex; none for a remote request",
+             "default": ""},
+    "len": {"type": "integer", "description": "a remote request's DLC (else the data's "
+                                              "length)"},
+    "dlc": {"type": "integer", "minimum": 0, "maximum": 15,
+            "description": "9 to 15: a classic frame of 8 data bytes that carries this DLC "
+                           "(the bus must run cc_len8_dlc, else the result is raw-dlc-off); "
+                           "0 to 8 (or a CAN FD frame's code) must be the one its length "
+                           "has"},
+    "rtr": {"type": "boolean", "default": False}, "fd": {"type": "boolean", "default": False},
+    "brs": {"type": "boolean", "default": False},
+    "ref": {"type": "integer", "description": "your own number, given back in its result"},
+    "gap_us": {"type": "integer", "default": 0,
+               "description": "not before this long after the previous frame of the call"},
+    "max_age_ms": {"type": "integer", "default": 0,
+                   "description": "given up when not sent within this long (0: the bus's "
+                                  "tx.max_age_ms)"}}}
+_OPEN = {"type": "object", "additionalProperties": True}
+_CAN_ID_ROW = {**_OPEN, "properties": {
+    "id": {"type": "string"}, "can_id": {"type": "integer"},
+    "count": {"type": "integer"}, "tx": {"type": "integer", "description": "of them sent "
+                                                                          "by this adapter"},
+    "len": {"type": "integer"}, "data": {"type": "string", "description": "the last, hex"},
+    "fd": {"type": "boolean"}, "brs": {"type": "boolean"}, "rtr": {"type": "boolean"},
+    "last_ts": {"type": "string", "description": "ns since the epoch (as text)"},
+    "age_ms": {"type": "number"},
+    "period_min_ms": {"type": "number", "nullable": True},
+    "period_avg_ms": {"type": "number", "nullable": True},
+    "period_max_ms": {"type": "number", "nullable": True},
+    "steady_s": {"type": "number", "description": "how long it has come without a pause of "
+                                                  "more than 3 average periods"},
+    "timeout": {"type": "boolean", "description": "nothing came for more than 3 average "
+                                                  "periods, after it came steadily for at "
+                                                  "least 10 s (a request and its answer, or "
+                                                  "a short test run, stop without a "
+                                                  "timeout)"}}}
+
+
+def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
+    """The CAN schemas; `field_schema`: api._field_schema (one dataclass field)."""
+    import dataclasses
+    import typing
+
+    out: dict[str, Any] = {}
+    for name, cls in CAN_CLASSES.items():
+        hints = typing.get_type_hints(cls)
+        props = {f.name: field_schema(cls, f, hints[f.name]) for f in dataclasses.fields(cls)
+                 if not (cls is can_config.CanBusConfig and f.name in ("id", "input_notes"))}
+        if cls is can_config.CanBusConfig:
+            props["id"] = {"type": "string", "readOnly": True,
+                           "description": "Assigned by the server; ignored in a request body."}
+            props["status"] = {"allOf": [{"$ref": "#/components/schemas/CanBusStatus"}],
+                               "readOnly": True}
+            props["warnings"] = {"type": "array", "items": {"type": "string"},
+                                 "readOnly": True, "description": "In the answer to a "
+                                 "create / update, when there are any."}
+        out[name] = {"type": "object", "properties": props, "additionalProperties": True}
+    out["CanBus"]["description"] = (
+        "A CAN bus: its adapter, bit timing and modes, transmit policy, network services, "
+        "ring buffer and locks. Every field left out gets the default shown (PUT replaces "
+        "the whole bus; PATCH changes only what it names). A change of adapter, bus or "
+        "record starts its engine afresh (its clients are closed); the rest applies live.")
+    out["BusSettings"]["description"] = (
+        "The adapter's bit timing and modes: a number that is 0 is the adapter's choice.")
+    out.update({
+        "CanBusStatus": {**_OPEN, "description": "The bus's live state (CAN_SPEC 4.6): "
+                         "id, name, state (stopped, starting, running, adapter-missing, "
+                         "error), error, adapter, link (state, tec, rec, ..., detail), "
+                         "settings (wanted, actual, differs), rates, totals, tx, sessions, "
+                         "locks, periodic, ring (frames, first_seq, last_seq), since (when "
+                         "this run of the bus started: a new run numbers its frames from 1 "
+                         "again). link.detail.reported_state: what the driver still "
+                         "reports when ser2netweb takes error passive or warning as over "
+                         "(a driver without error counters that reports the way in but not "
+                         "the way out); link.state is then error-active."},
+        "CanBusList": {"type": "object", "properties": {
+            "buses": {"type": "array", "items": {"$ref": "#/components/schemas/CanBus"}}}},
+        "CanAdapters": {"type": "object", "properties": {"adapters": {
+            "type": "array", "items": {"type": "object", "additionalProperties": True,
+                                       "properties": {
+                                           "backend": {"type": "string"},
+                                           "channel": {"type": "string"},
+                                           "name": {"type": "string"},
+                                           "hardware": {"type": "string"},
+                                           "caps": {"type": "array",
+                                                    "items": {"type": "string"}},
+                                           "available": {"type": "boolean"},
+                                           "used_by": {"type": "array",
+                                                       "items": {"type": "string"}}}}}}},
+        "CanFrame": _FRAME,
+        "CanFrames": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "frames": {"type": "array", "items": {"$ref": "#/components/schemas/CanFrame"}},
+            "first_seq": {"type": "integer"}, "last_seq": {"type": "integer"},
+            "missed": {"type": "integer", "description": "frames after `after` the ring no "
+                                                         "longer has"},
+            "next": {"type": "integer", "description": "the `after` to ask for next"}}},
+        "CanIds": {"type": "object", "properties": {
+            "id": {"type": "string"}, "ids": {"type": "array", "items": _CAN_ID_ROW,
+                                              "description": "one row per identifier"}}},
+        "CanOutgoing": _OUTGOING,
+        "CanSendBody": {"oneOf": [{"$ref": "#/components/schemas/CanOutgoing"},
+                                  {"type": "array", "maxItems": stream.MAX_BATCH,
+                                   "items": {"$ref": "#/components/schemas/CanOutgoing"}}]},
+        "CanSendResult": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "results": {"type": "array", "items": {"type": "object", "properties": {
+                "ref": {"type": "integer"},
+                "result": {"type": "string", "description": "sent, queued (not out within "
+                           "the second waited), expired, flushed, failed, or a refusal: "
+                           "stopped, listen-only, tx-disabled, not-allowed, locked, "
+                           "id-not-allowed, fd-on-classic-bus, raw-dlc-off, bad-frame, "
+                           "bad-length, rate-limit, queue-full"},
+                "seq": {"type": "integer"}, "ts": {"type": "string"},
+                "hw": {"type": "string"}, "error": {"type": "string"}}}},
+            "summary": {"type": "object", "additionalProperties": {"type": "integer"}}}},
+        "CanPeriodicList": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "periodic": {"type": "array", "items": _OPEN,
+                         "description": "the stored list, each with running, sent, "
+                                        "skipped, failed, measured_period_ms"},
+            "session_jobs": {"type": "array", "items": _OPEN,
+                             "description": "periodic frames of stream clients"},
+            "job": {"$ref": "#/components/schemas/CanPeriodicJob"},
+            "deleted": {"type": "string"},
+            "warnings": {"type": "array", "items": {"type": "string"}}}},
+        "CanLockBody": {"type": "object", "properties": {
+            "kinds": {"type": "array", "items": {"type": "string", "enum": ["tx", "config"]},
+                      "default": ["tx"]},
+            "minutes": {"type": "number", "description": "how long (or seconds); 10 "
+                                                         "minutes when neither"},
+            "seconds": {"type": "number"},
+            "note": {"type": "string"},
+            "force": {"type": "boolean", "default": False,
+                      "description": "an admin breaks another user's lock"}}},
+        "CanLockState": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "lock": {"type": "object", "properties": {
+                "kinds": {"type": "array", "items": {"type": "string"}},
+                "user": {"type": "string"},
+                "until": {"type": "number", "description": "Unix time"},
+                "note": {"type": "string"}, "since": {"type": "number"}}},
+            "released": {"type": "array", "items": {"type": "string"}},
+            "locks": {"type": "array", "items": _OPEN}}},
+        "CanAction": {**_OPEN, "properties": {
+            "id": {"type": "string"},
+            "action": {"type": "string"},
+            "changed": {"type": "boolean"},
+            "status": {"$ref": "#/components/schemas/CanBusStatus"},
+            "warning": {"type": "string"},
+            "ok": {"type": "boolean"},
+            "flushed": {"type": "integer"},
+            "seconds": {"type": "integer"},
+            "settings": _OPEN}},
+        "CanDeleted": {"type": "object", "properties": {"deleted": {"type": "string"}}},
+    })
+    out.update(tool_schemas())
+    out.update(record_schemas())
+    return out
+
+
+def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any]:
+    """The CAN paths (relative to /api/v1); `op`: api.openapi_spec's operation maker,
+    `body(schema)`: a JSON request body of that schema."""
+    bid = {"name": "bid", "in": "path", "required": True, "schema": {"type": "string"},
+           "description": "the bus's id"}
+    lifecycle = ("start: switch the bus on (saved as enabled) and start it; stop: stop it "
+                 "and switch it off; restart: start its engine afresh (its clients are "
+                 "closed). `changed`: false when it was so already.")
+    return {
+        "/can/adapters": {"get": op(
+            "CAN adapters a bus can use", ("200", "CanAdapters", "adapters"),
+            description="The CAN interfaces of the server (Linux), what python-can finds, "
+                        "and the simulated bus; `used_by`: the buses that use one; `modes`: "
+                        "the modes for driver tests and TDC its driver has (null: it does "
+                        "not say), `lacks`: those it is known to lack all the same (a Linux "
+                        "interface without TDC limits: tdc-auto, tdc-manual).")},
+        "/can/buses": {
+            "get": op("List CAN buses (config + status)", ("200", "CanBusList", "buses"),
+                      description="The live stream of a bus is a WebSocket at "
+                                  "/can/buses/{bid}/stream (subprotocol "
+                                  f"{stream.SUBPROTOCOL}, the native protocol of "
+                                  "ser2netweb/can/stream.py), with the same bearer token."),
+            "post": op("Create a CAN bus (admin token)", ("201", "CanBus", "created "
+                                                         "(Location: its URL)"),
+                       "BadRequest", "TooLarge", "SaveFailed", write=True,
+                       body=body("CanBus"), description="Fields left out get their "
+                       "defaults; the server assigns the id. Admin tokens only (403)."),
+        },
+        "/can/buses/{bid}": {
+            "parameters": [bid],
+            "get": op("Get a CAN bus", ("200", "CanBus", "the bus"), "NotFound"),
+            "put": op("Replace a CAN bus (admin token)", ("200", "CanBus", "updated"),
+                      "BadRequest", "NotFound", "TooLarge", "SaveFailed", write=True,
+                      body=body("CanBus")),
+            "patch": op("Change some fields of a CAN bus (JSON merge patch, admin token)",
+                        ("200", "CanBus", "updated"), "BadRequest", "NotFound", "TooLarge",
+                        "SaveFailed", write=True, body=body("MergePatch")),
+            "delete": op("Delete a CAN bus (admin token)", ("200", "CanDeleted", "deleted"),
+                         "NotFound", "SaveFailed", write=True),
+        },
+        **{f"/can/buses/{{bid}}/{action}": {
+            "parameters": [bid],
+            "post": op(f"{action.capitalize()} a CAN bus", ("200", "CanAction", "done"),
+                       "BadRequest", "NotFound", "Conflict", "SaveFailed", write=True,
+                       description=lifecycle)} for action in ("start", "stop", "restart")},
+        "/can/buses/{bid}/status": {"parameters": [bid], "get": op(
+            "A CAN bus's live status", ("200", "CanBusStatus", "status"), "NotFound")},
+        "/can/buses/{bid}/ids": {"parameters": [bid], "get": op(
+            "The identifiers seen on a CAN bus", ("200", "CanIds", "one row per id"),
+            "NotFound")},
+        "/can/buses/{bid}/frames": {"parameters": [bid], "get": op(
+            "Frames of the ring buffer", ("200", "CanFrames", "frames after `after`"),
+            "BadRequest", "NotFound", parameters=[
+                {"name": "after", "in": "query", "schema": {"type": "integer", "default": 0},
+                 "description": "a sequence number: the frames after it"},
+                {"name": "limit", "in": "query", "schema": {"type": "integer",
+                                                            "default": 1000,
+                                                            "maximum": 10000}}])},
+        "/can/buses/{bid}/pcap": {"parameters": [bid], "get": _pcap(op(
+            "A live pcapng stream of a CAN bus", ("200", "CanAction", "pcapng"),
+            "NotFound", "Conflict",
+            description="The bus's frames from now on (both directions, error frames too) "
+                        "as pcapng with LINKTYPE_CAN_SOCKETCAN, until the bus stops or the "
+                        "client goes: `curl -sN -H \"Authorization: Bearer TOKEN\" URL | "
+                        "wireshark -k -i -`. Read only; any token. 409 when the bus is not "
+                        "running, or too many streams are open (reason busy)."))},
+        "/can/buses/{bid}/send": {"parameters": [bid], "post": op(
+            "Send frames", ("200", "CanSendResult", "the result of each frame"),
+            "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+            body=body("CanSendBody"),
+            description="One frame or a list (or {\"frames\": [...]}). Waits up to a "
+                        "second for the frames' echoes: each result is sent (with seq, ts, "
+                        "hw of its echo), a refusal code, expired, failed, or queued (not "
+                        "out yet).")},
+        "/can/buses/{bid}/periodic": {
+            "parameters": [bid],
+            "get": op("The periodic list", ("200", "CanPeriodicList", "periodic frames"),
+                      "NotFound"),
+            "post": op("Add a periodic frame", ("201", "CanPeriodicList", "added (job)"),
+                       "BadRequest", "NotFound", "Conflict", "TooLarge", "SaveFailed",
+                       write=True, body=body("CanPeriodicJob"),
+                       description="Saved in the bus's tx.periodic; sent while "
+                                   "transmission is allowed."),
+        },
+        "/can/buses/{bid}/periodic/{job}": {
+            "parameters": [bid, {"name": "job", "in": "path", "required": True,
+                                 "schema": {"type": "string"}}],
+            "delete": op("Remove a periodic frame", ("200", "CanPeriodicList", "removed"),
+                         "NotFound", "SaveFailed", write=True,
+                         description="A frame of the stored list; an admin token also "
+                                     "ends a stream client's periodic frame."),
+        },
+        "/can/buses/{bid}/settings": {"parameters": [bid], "put": op(
+            "Change the adapter's bit timing and modes now", ("200", "CanAction",
+                                                              "settings: wanted, actual, "
+                                                              "differs, ok, warning"),
+            "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+            body=body("BusSettings"),
+            description="Fields left out stay as wanted now (switching fd off also takes "
+                        "fd_non_iso and the TDC settings back to not asked for, and a "
+                        "tdc_mode the values it can't have to 0: tdcv, tdco and tdcf for "
+                        "\"\" and off, tdcv for auto; unless named; a PATCH of the bus and "
+                        "the stream's settings op do the same). Applied at once, not saved "
+                        "(PUT /can/buses/{bid} changes the stored ones). Admin tokens; "
+                        "operator tokens where the bus has "
+                        "tx.operators_may_configure and nobody else holds its settings "
+                        "lock. An adapter that can't be changed from here, or can't do a "
+                        "mode asked for (its status' adapter.caps: fd-non-iso, "
+                        "cc-len8-dlc, loopback, presume-ack, triple-sampling, tdc-auto, "
+                        "tdc-manual), answers ok: false with the warning that says why.")},
+        "/can/buses/{bid}/flush": {"parameters": [bid], "post": op(
+            "Drop what is not on the wire yet", ("200", "CanAction", "flushed"),
+            "NotFound", "Conflict", write=True,
+            description="The adapter's queue and every client's queued frames. `flushed` "
+                        "counts the frames dropped, the beats of periodic frames that were "
+                        "in the adapter too (a periodic frame itself goes on). `ok` false "
+                        "with `error` when the adapter's queue could not be dropped.")},
+        "/can/buses/{bid}/busrestart": {"parameters": [bid], "post": op(
+            "Leave bus-off now", ("200", "CanAction", "restarted"), "NotFound", "Conflict",
+            write=True)},
+        "/can/buses/{bid}/identify": {"parameters": [bid], "post": op(
+            "Blink the adapter's LED", ("200", "CanAction", "blinking (seconds)"),
+            "BadRequest", "NotFound", "Conflict", write=True,
+            body={"required": False, "content": {"application/json": {"schema": {
+                "type": "object", "properties": {"seconds": {
+                    "type": "integer", "minimum": 1, "maximum": 60, "default": 5}}}}}},
+            description="To find the adapter among others: adapters whose status has "
+                        "\"identify\" in adapter.caps (a Kvaser: on Linux through the "
+                        "ser2netweb helper, ethtool --identify; with python-can through "
+                        "CANlib). Operator and admin tokens; audited. 409 with reason "
+                        "not-supported, not-permitted (no helper) or failed.")},
+        **tool_paths(op, body, bid),
+        **record_paths(op, body, bid),
+        "/can/buses/{bid}/lock": {
+            "parameters": [bid],
+            "post": op("Take the transmit and/or settings lock", ("200", "CanLockState",
+                                                                   "taken"),
+                       "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+                       body=body("CanLockBody")),
+            "delete": op("Release locks", ("200", "CanLockState", "released"), "NotFound",
+                         "Conflict", write=True, parameters=[
+                             {"name": "kinds", "in": "query",
+                              "schema": {"type": "string", "default": "tx,config"}},
+                             {"name": "force", "in": "query",
+                              "schema": {"type": "boolean", "default": False},
+                              "description": "an admin token: anybody's"}]),
+        },
+    }
+
+
+def _pcap(operation: dict[str, Any]) -> dict[str, Any]:
+    """`operation` with a pcapng body as its 200 answer."""
+    operation["responses"]["200"] = {
+        "description": "a pcapng stream that goes on while the bus runs",
+        "content": {"application/x-pcapng": {"schema": {"type": "string",
+                                                        "format": "binary"}}}}
+    return operation
+
+
+def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],
+               bid: dict[str, Any]) -> dict[str, Any]:
+    """The tools' paths (routes/can_tools.py): diagnosis, health report, bit-timing
+    calculator, jobs, databases, signals, rest-bus simulation."""
+    job = {"name": "job", "in": "path", "required": True, "schema": {"type": "string"}}
+    name = {"name": "name", "in": "path", "required": True, "schema": {"type": "string"},
+            "description": "a file name: letters, digits, '._ -'; .dbc, .arxml, .xml, .kcd "
+                           "or .sym"}
+
+    def q(key: str, kind: str = "string", text: str = "", **extra: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": key, "in": "query", "schema": {"type": kind, **extra}}
+        if text:
+            out["description"] = text
+        return out
+
+    timing = [q("controller", text="kvaser-kcan, kvaser-rt, kvaser-flexc, bxcan, fdcan, "
+                                   "flexcan, flexcan-fd, mcp2515, sja1000, twai, twai-v2; "
+                                   "adapter (with bus): the limits a bus's adapter reports"),
+              q("clock", "integer", "Hz (0: the controller's usual one)"),
+              q("bus", text="a bus's id (controller=adapter)")]
+    raw_file = {"required": True, "content": {"application/octet-stream": {
+        "schema": {"type": "string", "format": "binary"}}}}
+    restbus = "CanRestbus"
+    return {
+        "/can/health": {"get": op(
+            "This computer's CAN side", ("200", "CanHealth", "the health report"),
+            parameters=[q("refresh", "boolean", "make it again now")],
+            description="Kernel and CAN modules, blacklists, USB adapters and their "
+                        "drivers, CAN sockets, the helper; with findings.")},
+        "/can/bittiming": {"get": op(
+            "Bit-timing calculator", ("200", "CanBitTiming", "the settings"), "BadRequest",
+            "NotFound", "Conflict", parameters=[
+                *timing, q("bitrate", "number"), q("sample_point", "number", "0.5-0.95"),
+                q("sjw", "integer"), q("data_bitrate", "number", "CAN FD data phase"),
+                q("data_sample_point", "number"), q("max_error", "number", "default 0.005"),
+                q("limit", "integer", "rows at most")],
+            description="Every valid setting of a controller for a bit rate, best first, "
+                        "with registers, what Linux picks, and the CAN FD data phase. "
+                        "Needs no bus.")},
+        "/can/bittiming/controllers": {"get": op(
+            "The controllers the calculator knows", ("200", "CanControllers", "controllers"),
+            parameters=[q("bus", text="also the limits this bus's adapter reports")])},
+        "/can/bittiming/registers": {"get": op(
+            "Register values to bit rate", ("200", "CanBitTiming", "the setting"),
+            "BadRequest", "NotFound", "Conflict", parameters=[
+                *timing, q("data", "boolean", "the CAN FD data phase's registers")],
+            description="Any other query parameter is a register (BTR=0x001E0003, "
+                        "CNF1/CNF2/CNF3, NBTP, ...) or brp, tseg1, tseg2, sjw.")},
+        "/can/frames-from-log": {"post": op(
+            "Frames of a CAN log file", ("200", "CanLogFrames", "the frames"), "BadRequest",
+            "TooLarge", write=True, body=raw_file,
+            parameters=[q("name", text="the file's name (its extension tells the format)"),
+                        q("timing", "boolean", "with the times after the first frame")],
+            description="candump, ASC, CSV, TRC, pcapng, pcap, BLF: the frames as the "
+                        "expected frames of an expect job (error frames left out).")},
+        "/can/buses/{bid}/diagnosis": {"parameters": [bid], "get": op(
+            "What is most likely wrong on a CAN bus", ("200", "CanDiagnosis", "findings"),
+            "NotFound", description="Findings worst first, each with title, explanation, "
+                                    "evidence and suggestions; the health report's at the "
+                                    "end.")},
+        "/can/buses/{bid}/jobs": {
+            "parameters": [bid],
+            "get": op("The jobs of a bus", ("200", "CanJobs", "jobs and kinds"), "NotFound"),
+            "post": op("Start a job", ("201", "CanJob", "started"), "BadRequest", "NotFound",
+                       "Conflict", "TooLarge", write=True, body=body("CanJobStart"),
+                       description="Driver test tools (canfdtest, sequence, id-sweep, "
+                                   "generator, timing-matrix, latency, expect, responder) "
+                                   "and the bit-rate scan, as the token's user: through "
+                                   "the bus's transmit policy and locks. 409 with reason: "
+                                   "busy, locked, stopped, listen-only, tx-disabled, ..."),
+        },
+        "/can/buses/{bid}/jobs/{job}": {
+            "parameters": [bid, job],
+            "get": op("A job's progress and result", ("200", "CanJob", "the job"),
+                      "NotFound"),
+            "delete": op("Cancel a job", ("200", "CanJob", "cancelled"), "NotFound",
+                         write=True, description="One's own; an admin token any."),
+        },
+        "/can/buses/{bid}/jobs/{job}/result": {"parameters": [bid, job], "get": op(
+            "A job's result as a file", ("200", "CanJob", "JSON, or CSV with format=csv"),
+            "BadRequest", "NotFound", parameters=[q("format", enum=["json", "csv"])])},
+        "/can/buses/{bid}/databases": {"parameters": [bid], "get": op(
+            "The database files of a bus", ("200", "CanDatabases", "files"), "NotFound")},
+        "/can/buses/{bid}/databases/{name}": {
+            "parameters": [bid, name],
+            "put": op("Store a database file (admin token)", ("201", "CanDatabases",
+                                                              "stored (200: replaced)"),
+                      "BadRequest", "NotFound", "TooLarge", "SaveFailed", write=True,
+                      body=raw_file, parameters=[q("attach", "boolean", "default true")],
+                      description="Parsed first in a separate process (a file that is no "
+                                  "database is refused, nothing written); up to 16 MB; "
+                                  "attached to the bus unless attach=false."),
+            "delete": op("Remove a database file (admin token)", ("200", "CanDatabases",
+                                                                 "removed"),
+                         "NotFound", "SaveFailed", write=True),
+        },
+        "/can/buses/{bid}/signals": {"parameters": [bid], "get": op(
+            "Decoded signals, latest values", ("200", "CanSignalValues", "values"),
+            "NotFound", parameters=[q("messages", text="comma-separated message names")])},
+        "/can/buses/{bid}/signals/messages": {"parameters": [bid], "get": op(
+            "The messages and signals of the attached databases",
+            ("200", "CanSignalMessages", "definitions"), "NotFound")},
+        "/can/buses/{bid}/signals/history": {"parameters": [bid], "get": op(
+            "A signal's recent values", ("200", "CanSignalHistory", "values"), "BadRequest",
+            "NotFound", "Conflict", parameters=[q("message"), q("signal"),
+                                                 q("since", "integer", "ns since the epoch")])},
+        "/can/buses/{bid}/signals/decode": {"parameters": [bid], "get": op(
+            "Decode one frame", ("200", "CanDecoded", "its signals"), "BadRequest",
+            "NotFound", parameters=[q("id", text="\"123\" or \"18DAF110x\""),
+                                    q("data", text="hex")])},
+        "/can/buses/{bid}/signals/send": {"parameters": [bid], "post": op(
+            "Send a frame by signal values", ("200", "CanSignalSent", "its result"),
+            "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+            body=body("CanSignalSend"),
+            description="The other signals at their start values (base start) or as the "
+                        "bus last carried them (base last); the message's counter and "
+                        "checksum filled in.")},
+        "/can/buses/{bid}/restbus": {"parameters": [bid], "get": op(
+            "The rest-bus simulation", ("200", restbus, "its state"), "NotFound")},
+        **{f"/can/buses/{{bid}}/restbus/{what}": {"parameters": [bid], "post": op(
+            text, ("200", restbus, "its state"), "BadRequest", "NotFound", "Conflict",
+            "TooLarge", write=True, **({"body": body(schema)} if schema else {}))}
+           for what, text, schema in (
+               ("start", "Start the rest-bus simulation", "CanRestbusStart"),
+               ("stop", "Stop the rest-bus simulation", ""),
+               ("reset", "Simulated signals back to their start values", ""),
+               ("send", "Send a simulated message once now", "CanRestbusSend"))},
+        "/can/buses/{bid}/restbus/values": {"parameters": [bid], "put": op(
+            "Set simulated signals' values", ("200", restbus, "its state"), "BadRequest",
+            "NotFound", "Conflict", "TooLarge", write=True, body=body("CanRestbusValues"))},
+    }
+
+
+def tool_schemas() -> dict[str, Any]:
+    """The schemas of the tools' answers and bodies (open: they grow)."""
+    def obj(text: str, **props: Any) -> dict[str, Any]:
+        return {**_OPEN, "description": text, **({"properties": props} if props else {})}
+
+    s, i, b, arr = ({"type": "string"}, {"type": "integer"}, {"type": "boolean"},
+                    {"type": "array", "items": _OPEN})
+    return {
+        "CanHealth": obj("platform, kernel, modules, blacklist, usb, interfaces, helper, "
+                         "python_can, findings."),
+        "CanBitTiming": obj("controller, clock, bitrate, sample_point, best, timings "
+                            "[brp, tseg1, prop_seg, phase_seg1, tseg2, sjw, quanta, tq_ns, "
+                            "bitrate, error_percent, sample_point, registers, settings], "
+                            "count, linux, data, notes; or one setting (registers)."),
+        "CanControllers": obj("controllers: name, title, nominal and data limits, clock.",
+                              controllers=arr),
+        "CanLogFrames": obj("frames: {id, rtr, fd, brs, len, data, t_ms}.", frames=arr,
+                            count=i, truncated=b),
+        "CanDiagnosis": obj("findings: {code, severity (error, warning, info), title, "
+                            "explanation, evidence, suggestions, data}. Among the codes: "
+                            "repeats-unacked (warning: the adapter only listens and one "
+                            "frame repeats back to back, as its sender gets no "
+                            "acknowledgement; data.ids), earlier-trouble (info: the last "
+                            "minute is clean, the minutes before it had bus-offs or error "
+                            "frames; data.bus_offs, errors, ago_s).", id=s, state=s,
+                            findings=arr),
+        "CanJobs": obj("jobs (newest first) and kinds {kind, transmits, configures, "
+                       "params}.", id=s, jobs=arr, kinds=arr),
+        "CanJob": obj("id, kind, bus, user, state (starting, running, done, cancelled, "
+                      "error), verdict (pass, fail, null), progress {done, total, percent}, "
+                      "params, result, summary, error."),
+        "CanJobStart": {"type": "object", "required": ["kind"], "properties": {
+            "kind": {"type": "string", "enum": ["canfdtest", "sequence", "id-sweep",
+                                                "generator", "timing-matrix", "latency",
+                                                "expect", "responder", "bitrate-scan"]},
+            "params": {**_OPEN, "description": "the kind's parameters (GET .../jobs: "
+                                               "kinds[].params has their defaults)"}}},
+        "CanDatabases": obj("databases {name, attached, loaded, size, format, messages, "
+                            "signals, nodes, error}, max_bytes, max_files.", id=s,
+                            databases=arr),
+        "CanSignalValues": obj("messages {name, id, count, ts, data, signals [name, value, "
+                               "raw, text, unit, ts, min, max]}, databases, dropped, "
+                               "decoding."),
+        "CanSignalMessages": obj("messages with their signals (unit, minimum, maximum, "
+                                 "choices, start value, e2e role), nodes."),
+        "CanSignalHistory": obj("message, signal, unit, t_ms (ms since the epoch), "
+                                "values."),
+        "CanDecoded": obj("message (null: no database defines it), signals [name, value, "
+                          "raw, text, unit]."),
+        "CanSignalSend": {"type": "object", "required": ["message"], "properties": {
+            "message": s, "values": {"type": "object", "additionalProperties": True},
+            "base": {"type": "string", "enum": ["start", "last"], "default": "start"},
+            "e2e": {"type": "boolean", "default": True}}},
+        "CanSignalSent": obj("message, can_id, data, result (sent, queued, a refusal), "
+                             "seq, ts."),
+        "CanRestbus": obj("running, user, nodes, since, messages {name, id, cycle_ms, sent, "
+                          "skipped, data, signals}, skipped, error, autostart, available."),
+        "CanRestbusStart": {"type": "object", "properties": {
+            "nodes": {"type": "array", "items": s, "description": "default: "
+                                                                  "signals.simulate"}}},
+        "CanRestbusSend": {"type": "object", "required": ["message"],
+                           "properties": {"message": s}},
+        "CanRestbusValues": {"type": "object", "properties": {
+            "message": s, "signal": s, "value": {"description": "a number or a value's "
+                                                                "name"},
+            "values": arr}},
+    }
+
+
+def record_paths(op: Callable[..., dict], body: Callable[[str], dict],
+                 bid: dict[str, Any]) -> dict[str, Any]:
+    """The recordings' paths (routes/can_record.py): a bus's trace files, the flight
+    recorder, captures, replays; the serial + CAN timelines."""
+    from ..can.config import RECORD_FORMATS
+    job = {"name": "job", "in": "path", "required": True, "schema": {"type": "string"}}
+    name = {"name": "name", "in": "path", "required": True, "schema": {"type": "string"},
+            "description": "a name of the bus's own list (GET .../recordings)"}
+
+    def q(key: str, kind: str = "string", text: str = "", **extra: Any) -> dict[str, Any]:
+        out: dict[str, Any] = {"name": key, "in": "query", "schema": {"type": kind, **extra}}
+        if text:
+            out["description"] = text
+        return out
+
+    def download(summary: str, media: str, text: str, *errors: str,
+                 parameters: list[dict[str, Any]] | None = None,
+                 operator: bool = False) -> dict[str, Any]:
+        """A GET that answers a file (not JSON): op()'s errors, its own 200."""
+        out = op(summary, ("200", "CanDeleted", text), *errors, operator=operator,
+                 parameters=parameters)
+        out["responses"]["200"] = {"description": text, "content": {media: {
+            "schema": {"type": "string", "format": "binary"}}}}
+        return out
+
+    window = [q("format", enum=list(RECORD_FORMATS), text="default candump (blf needs "
+                                                           "python-can)"),
+              q("gzip", "boolean", "compress the file (.gz; not blf)"),
+              q("start_ns", text="ns since the epoch (the frames' ts)"),
+              q("end_ns", text="ns since the epoch"),
+              q("last_s", "number", "the last this many seconds (instead of start_ns)"),
+              q("after_seq", "integer", "the frames after this sequence number"),
+              q("until_seq", "integer", "up to this sequence number"),
+              q("ids", text="identifiers and ranges as tx.allow_ids (100-1FF, 7DF, "
+                            "18DA0000x-18DAFFFFx)"),
+              q("exclude", "boolean", "every identifier but those"),
+              q("errors", "boolean", "error frames (default true)"),
+              q("rx", "boolean", "frames received (default true)"),
+              q("tx", "boolean", "frames this adapter sent (default true)"),
+              q("python_can", "boolean", "a file python-can 4.6 reads (candump without raw "
+                                         "DLC and comments, its CSV)"),
+              q("notes", "boolean", "comments where frames are missing (default true)"),
+              q("label", text="a part of the file name")]
+    capture_errors = ("BadRequest", "NotFound", "Conflict", "TooLarge")
+    replay_ops = {
+        "pause": ("Pause a replay", "", "Step sends frames while it is paused."),
+        "resume": ("Resume a replay", "", "From here, with the file's times again."),
+        "step": ("Send the next frames of a replay", "CanReplayStep",
+                 "In step mode or while it is paused."),
+        "step-mode": ("Switch a replay's step mode", "CanReplayStepMode",
+                      "On: frames only on step; off: the file's times again from the next "
+                      "frame."),
+        "stop": ("Stop a replay", "", "What is not sent yet is dropped."),
+    }
+    timeline = {"description": "operator and admin tokens (a timeline shows what is sent to "
+                               "a serial device too)"}
+    return {
+        "/can/buses/{bid}/recordings": {
+            "parameters": [bid],
+            "get": op("A bus's recordings", ("200", "CanRecordings", "files and settings"),
+                      "NotFound", description="The files of traces/can (the continuous "
+                      "trace, captures, exports), newest first (`writing`: being written "
+                      "now), the continuous trace's state, the record settings, the "
+                      "retention and the formats this server writes."),
+            "post": op("Keep the ring as a file of the bus", ("201", "CanJob",
+                                                              "the export job, ended (202: "
+                                                              "still running)"),
+                       *capture_errors, write=True, body=body("CanExport"),
+                       description="An export job of the token's user into a new file of "
+                                   "traces/can."),
+            "delete": op("Delete every recording of a bus", ("200", "CanFilesDeleted",
+                                                             "deleted, and what was not"),
+                         "NotFound", write=True,
+                         description="Files being written are left (failed)."),
+        },
+        "/can/buses/{bid}/recordings/{name}": {
+            "parameters": [bid, name],
+            "get": download("Download a recording", "application/octet-stream",
+                            "the file as it is now (one being written: what it has so far)",
+                            "NotFound"),
+            "delete": op("Delete a recording", ("200", "CanFilesDeleted", "deleted"),
+                         "NotFound", "Conflict", write=True,
+                         description="409 for a file being written (stop its recording "
+                                     "first)."),
+        },
+        "/can/buses/{bid}/ring": {"parameters": [bid], "get": download(
+            "The ring buffer as a log file (flight recorder)", "application/octet-stream",
+            "the log file; X-Frames, X-First-Seq, X-Last-Seq, X-Missing tell what it has",
+            "BadRequest", "NotFound", "Conflict", parameters=window)},
+        "/can/buses/{bid}/captures": {
+            "parameters": [bid],
+            "get": op("A bus's captures", ("200", "CanCaptures", "captures, newest first"),
+                      "NotFound"),
+            "post": op("Arm or start a capture", ("201", "CanJob", "armed (result.phase "
+                                                             "armed) or recording"),
+                       *capture_errors, write=True, body=body("CanCapture"),
+                       description="As the token's user, into traces/can: a start trigger "
+                                   "(none: at once), pre_s from the ring, post_s or a stop "
+                                   "trigger, limits, rotation, a filter. Counts toward the "
+                                   "bus's jobs (4 at a time)."),
+        },
+        "/can/buses/{bid}/captures/{job}": {"parameters": [bid, job], "get": op(
+            "A capture's state", ("200", "CanJob", "result: phase, trigger, frames, lost, "
+                                               "files, end_reason"), "NotFound")},
+        "/can/buses/{bid}/captures/{job}/stop": {"parameters": [bid, job], "post": op(
+            "Stop a capture", ("200", "CanJob", "ended (done)"), "NotFound", write=True,
+            description="Its owner's or an admin token; the files stay.")},
+        "/can/buses/{bid}/captures/{job}/fire": {"parameters": [bid, job], "post": op(
+            "Trigger a capture", ("200", "CanJob", "its state"), "BadRequest", "NotFound",
+            "TooLarge", write=True, body=body("CanFire"),
+            description="Starts an armed capture (whatever its start trigger), or ends a "
+                        "recording one that has a stop trigger, after its post_s.")},
+        "/can/buses/{bid}/replays": {
+            "parameters": [bid],
+            "get": op("A bus's replays", ("200", "CanReplays", "replays, newest first"),
+                      "NotFound"),
+            "post": op("Replay a log file into the bus", ("201", "CanJob", "started"),
+                       *capture_errors, write=True,
+                       body={"required": True, "content": {
+                           "application/json": {"schema": {
+                               "$ref": "#/components/schemas/CanReplay"}},
+                           "application/octet-stream": {"schema": {
+                               "type": "string", "format": "binary"}}}},
+                       parameters=[q("name", text="an uploaded file's name (its extension "
+                                                  "and .gz tell the format)"),
+                                   q("speed", "number"), q("loops", "integer", "0: endless"),
+                                   q("start_s", "number"), q("end_s", "number"), q("ids"),
+                                   q("exclude", "boolean"),
+                                   q("remap", text="123=456, 18DAF110x=7E0"), q("bus"),
+                                   q("direction", enum=["all", "rx", "tx"]),
+                                   q("gap_ms", "number"), q("loop_gap_ms", "number"),
+                                   q("step", "boolean"), q("late_ms", "number"),
+                                   q("format"), q("max_age_ms", "integer")],
+                       description="As the token's user, through the bus's transmit policy "
+                                   "and locks. JSON {\"file\": a recording of the bus, "
+                                   "...the replay's settings}; or the log file itself as the "
+                                   "body (candump, ASC, CSV, TRC, pcapng, pcap, BLF, also "
+                                   ".gz; up to 256 MB, kept while it plays) with the "
+                                   "settings as query parameters. 409 with reason: stopped, "
+                                   "listen-only, tx-disabled, locked, busy."),
+        },
+        "/can/buses/{bid}/replays/{job}": {"parameters": [bid, job], "get": op(
+            "A replay's progress", ("200", "CanJob", "result: frames, sent, late, lag, "
+                                                 "position_s, paused, step_mode"),
+            "NotFound")},
+        **{f"/can/buses/{{bid}}/replays/{{job}}/{what}": {"parameters": [bid, job], "post": op(
+            text, ("200", "CanJob", "its state"), "BadRequest", "NotFound", "TooLarge",
+            write=True, description=f"{more} Its owner's or an admin token.",
+            **({"body": body(schema)} if schema else {}))}
+           for what, (text, schema, more) in replay_ops.items()},
+        "/can/timelines": {
+            "get": op("Serial + CAN timelines", ("200", "CanTimelines", "timelines and "
+                                                                     "the sources"),
+                      operator=True, **timeline),
+            "post": op("Start a timeline", ("201", "CanTimeline", "started"),
+                       "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
+                       body=body("CanTimelineStart"),
+                       description="CAN buses and serial mappings on one time line, with "
+                                   "cross triggers (rules): a serial text marks the CAN "
+                                   "side and can start a capture with its history; a CAN "
+                                   "condition marks the serial side (and its trace)."),
+        },
+        "/can/timelines/{job}": {
+            "parameters": [job],
+            "get": op("A timeline's state", ("200", "CanTimeline", "the timeline"),
+                      "NotFound", operator=True, **timeline),
+            "delete": op("Remove a timeline", ("200", "CanDeleted", "removed"), "NotFound",
+                         write=True, description="Ends it and lets go of what it holds; "
+                                                 "its owner's or an admin token."),
+        },
+        "/can/timelines/{job}/stop": {"parameters": [job], "post": op(
+            "Stop a timeline", ("200", "CanTimeline", "ended; its items stay readable"),
+            "NotFound", write=True)},
+        "/can/timelines/{job}/items": {"parameters": [job], "get": op(
+            "A timeline's items", ("200", "CanTimelineItems", "items after `after`"),
+            "BadRequest", "NotFound", operator=True, parameters=[
+                q("after", "integer", "a sequence number: the items after it"),
+                q("limit", "integer", "default 500, at most 5000"),
+                q("sources", text="comma-separated: can:<bus id>, serial:<mapping id>")],
+            **timeline)},
+        "/can/timelines/{job}/export": {"parameters": [job], "get": download(
+            "Export a timeline's window", "text/plain", "text, CSV or JSON", "BadRequest",
+            "NotFound", "Conflict", operator=True, parameters=[
+                q("format", enum=["text", "csv", "json"]),
+                q("start_ns", text="ns since the epoch"), q("end_ns", text="ns since the epoch"),
+                q("sources", text="comma-separated: can:<bus id>, serial:<mapping id>")])},
+    }
+
+
+def record_schemas() -> dict[str, Any]:
+    """The schemas of the recordings' answers and bodies (open: they grow)."""
+    def obj(text: str, **props: Any) -> dict[str, Any]:
+        return {**_OPEN, "description": text, **({"properties": props} if props else {})}
+
+    s, n, b, arr = ({"type": "string"}, {"type": "number"}, {"type": "boolean"},
+                    {"type": "array", "items": _OPEN})
+    trigger = obj("kind: frame (can_id, mask, data, data_mask: hex), error (classes), state "
+                  "(states: error-active, error-warning, error-passive, bus-off), signal "
+                  "(signal: {message, signal, op, value, low, high}), serial (mapping, "
+                  "pattern, regex, direction rx|tx|both), external (POST .../fire); note.",
+                  kind={"type": "string", "enum": ["frame", "error", "state", "signal",
+                                                   "serial", "external"]})
+    filt = obj("ids (as tx.allow_ids), exclude, errors, rx, tx.")
+    return {
+        "CanRecordings": obj("files [name, size, time (s since the epoch), format, gzip, "
+                             "writing], bytes, trace (the continuous trace's state or null), "
+                             "record (the settings), keep {max_age_days, max_mb}, formats "
+                             "{format: writable here}, upload_max.", id=s, files=arr),
+        "CanFilesDeleted": obj("deleted (names), failed [{name, detail}].", deleted=arr,
+                               failed=arr),
+        "CanExport": obj("label, format, gzip, notes, python_can, start_ns, end_ns (ns as "
+                         "text or numbers), last_s, after_seq, until_seq, filter.",
+                         filter=filt),
+        "CanCapture": obj("label, format (candump, asc, csv, trc, pcapng, blf), gzip, notes, "
+                          "python_can, start (a trigger; null: at once), stop (a trigger), "
+                          "pre_s, post_s (null: until stopped), max_s, max_mb, "
+                          "arm_timeout_s, rotate_mb, rotate_minutes, filter.",
+                          start=trigger, stop=trigger, filter=filt, pre_s=n,
+                          post_s={"type": "number", "nullable": True}),
+        "CanCaptures": obj("captures (CanJob, newest first).", id=s, captures=arr),
+        "CanFire": obj("detail: a text for the file's note.", detail=s),
+        "CanReplay": obj("file (a recording of the bus), speed, loops (0 endless), start_s, "
+                         "end_s, ids, exclude, remap {id: id}, bus, direction (all, rx, tx), "
+                         "gap_ms, loop_gap_ms, step, late_ms, format, max_age_ms.",
+                         file=s, speed=n, step=b),
+        "CanReplays": obj("replays (CanJob, newest first), upload_max.", id=s, replays=arr),
+        "CanReplayStep": obj("count: frames, 1 to 10000.", count={"type": "integer"}),
+        "CanReplayStepMode": {"type": "object", "required": ["on"], "properties": {"on": b}},
+        "CanTimelines": obj("timelines (CanTimeline, newest first), sources {buses [id, "
+                            "name, running], mappings [id, name, enabled]}.",
+                            timelines=arr),
+        "CanTimeline": obj("As CanJob (kind timeline), with buses, mappings, labels {source: "
+                           "name}, result {sources, counts, lost, items, first_seq, "
+                           "last_seq, dropped, late, end_reason}."),
+        "CanTimelineStart": obj("buses, mappings (ids), rules [{kind serial|can, label, "
+                                "mapping, pattern, regex, direction, bus, trigger (frame, "
+                                "error or state), mark, annotate, capture (a capture without "
+                                "start), capture_bus, holdoff_ms}], max_items, max_mb, "
+                                "hold_ms, max_s, label.", buses=arr, mappings=arr, rules=arr),
+        "CanTimelineItems": obj("items [seq, ts, source, kind (frame, data, mark, lost), dir, "
+                                "id, len, data, fd, brs, rtr, err, bus_seq, text, decoded], "
+                                "first_seq, last_seq, dropped, state.", items=arr),
+    }

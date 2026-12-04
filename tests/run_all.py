@@ -58,6 +58,10 @@ PORTABLE = [
     "test_rbac.py",
     "test_route_access.py",   # every route and WebSocket against the access matrix
     "test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
+    "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
+    "test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
+    "test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "test_mqtt_pub.py",
     "test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
@@ -195,6 +199,7 @@ PORTABLE = [
     "test_privacy_doc.py",     # docs/PRIVACY.md's numbers and settings match the code
     "test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
     "test_licenses_page.py",   # footer: licence + source link (SER2NETWEB_SOURCE_URL); /licenses
+    "test_can_client_package.py",  # clients/ser2netweb-can: its tests, packaging, stream.py copy
     "test_clock_ages.py",     # ages and client order by the monotonic clock (no wall clock)
     "test_time_stamps.py",    # log/audit times with their UTC offset; old lines still read
     "test_clock_check.py",    # a clock that reads earlier than it can: start-up log, Settings
@@ -219,6 +224,13 @@ PORTABLE = [
     "test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
     "test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
+    "test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
+    "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
+    "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
+    "test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
+    "test_can_tools.py",       # CAN tools via REST and pages: diagnosis, health, bit timing, jobs
+    "test_can_signals_api.py",  # CAN databases, signals, rest-bus, alerts, MQTT secrets via REST
     "test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
     "test_release_pipeline.py",  # release.yml gates, SHA-pinned actions
@@ -226,6 +238,26 @@ PORTABLE = [
     "test_dependency_snapshot.py",  # the Python 3.10 pins go to the dependency graph
     "test_pin_workflows.py",    # a pin bump fails one job; Dependabot branches get wheels
     "test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
+    "test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
+    "test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
+    "test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
+    "test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
+    "test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
+    "test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
+    "test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
+    "test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
+    "test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
+    "test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
+    "test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
+    "test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
+    "test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
+    "test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
+    "test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
+    "test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

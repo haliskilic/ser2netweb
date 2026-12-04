@@ -14,7 +14,7 @@ the version the tag's requirements-lock.txt pins. A resource is the package's so
 (sdist) as PyPI's JSON API lists it, url and sha256; that sha256 must be one the lock file
 records for the package. The packages a Homebrew formula provides (PROVIDED: cryptography,
 which needs Rust to build, with cffi and pycparser, which it brings) become a depends_on of
-that formula instead.
+that formula instead. The CAN buses' optional packages (LEFT_OUT) are not in the formula.
 
 The tap's workflow "bump" runs this file from the new release's tag when one comes out (it
 needs nothing but the standard library and the network: github.com and pypi.org) and opens a
@@ -42,6 +42,13 @@ PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
 PYTHON = "3.14"
 # PyPI package -> the Homebrew formula that provides it (a depends_on, not a resource)
 PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser": "cryptography"}
+# requirements-optional.txt's pins the formula leaves out: the CAN buses' python-can and
+# cantools with what only they need (macOS has no SocketCAN; ser2netweb/optional.py's
+# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" instead)
+LEFT_OUT = {"python-can", "wrapt", "packaging", "cantools", "bitstruct", "textparser",
+            "crccheck", "argparse-addons"}
+# how `ser2netweb --about` (ser2netweb/cli.py print_about) names those of them it lists
+ABOUT_NAMES = ("python-can", "cantools")
 # Where the formula is used: macOS and Linux (Intel and ARM), CPython PYTHON. A package any of
 # them needs is a resource (pip installs every resource on each).
 ENVIRONMENTS = [
@@ -282,7 +289,8 @@ def resolve(requirements: str, optional: str, lock: str,
     for source, text in (("requirements.txt", requirements),
                          ("requirements-optional.txt", optional)):
         for name, version, marker in pins(text):
-            if needed(marker):
+            if needed(marker) and not (source == "requirements-optional.txt"
+                                       and name in LEFT_OUT):
                 todo.append((name, version, source))
     formulae: set[str] = set()
     found: dict[str, dict[str, str]] = {}
@@ -409,7 +417,9 @@ class Ser2netweb < Formula
     assert_equal "ser2netweb {version}", shell_output("#{{bin}}/ser2netweb --version").strip
     about = shell_output("#{{bin}}/ser2netweb --about")
     assert_match "Build: {build_line}", about
-    refute_match(/not installed|failed to import/, about)
+    refute_match(/failed to import/, about)
+    # every component is there, but the CAN buses' (LEFT_OUT)
+    refute_match(/^  (?!(?:{"|".join(ABOUT_NAMES)}) )\\S+ +not installed/, about)
 
     port = free_port
     env = {{ "SER2NETWEB_BIND_IP" => "127.0.0.1", "SER2NETWEB_PORT" => port.to_s }}
