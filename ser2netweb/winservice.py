@@ -11,7 +11,9 @@ after it dies or exits with an error, and starts it. A standalone exe copies its
 else may change what the service runs. A source checkout (python + ser2netweb.py) can't
 move, so it is refused where another account could change it. Run again on an existing
 service, it upgrades it in place: stops it, keeps its data directory, puts the current
-build in place, starts it — and on a failure puts the previous version back.
+build in place, starts it — and on a failure puts the previous version back. An update the
+service installs by itself (ser2netweb/updates/install/windows.py) replaces the exe with the
+same steps (upgrade_exe) and keeps the one it replaced as <exe>.previous.
 
 Up to 2.9.x the product was ser2net: the default service had that name, the exe lived in
 %ProgramFiles%\\ser2net and the data in %ProgramData%\\ser2net (a named service's in a
@@ -1441,6 +1443,187 @@ def _start_and_wait(api, svc, name: str, data_dir: str, log: Callable[[str], Non
     log(f"service '{name}' is running")
 
 
+# --------------------------------------------------------------------------
+# An update's part of an upgrade (ser2netweb/updates/install/windows.py): the exe alone.
+# install() registers the service again and restricts its folders; an update that installs
+# itself changes nothing but the program file, and refuses where install() would repair.
+# --------------------------------------------------------------------------
+# the exe of the version before the last update, next to the installed one: what the update
+# went back to had it failed, kept for going back by hand until the next update succeeds
+PREVIOUS_SUFFIX = ".previous"
+
+
+class UpgradeError(ServiceError):
+    """upgrade_exe() failed after it had asked the service to stop, and undid what it had
+    done. `running`: the service runs (again) now."""
+
+    def __init__(self, message: str, running: bool) -> None:
+        super().__init__(message)
+        self.running = running
+
+
+def previous_exe_path(name: str) -> str:
+    """Where the exe an update replaced is kept once the update has succeeded."""
+    return installed_exe_path(name) + PREVIOUS_SUFFIX
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+@contextlib.contextmanager
+def _opened(name: str, access: int):
+    """(api, handle) of the service `name`, opened with `access`. ServiceError when there
+    is no such service or it can't be opened."""
+    api = _advapi()
+    scm = api.dll.OpenSCManagerW(None, None, SC_MANAGER_CONNECT)
+    if not scm:
+        raise _fail("Opening the Service Control Manager")
+    try:
+        svc = api.dll.OpenServiceW(scm, check_name(name), access)
+        if not svc:
+            if _win.get_last_error() == ERROR_SERVICE_DOES_NOT_EXIST:
+                raise ServiceError(f"There is no service named '{name}'.")
+            raise _fail("Opening the service")
+        try:
+            yield api, svc
+        finally:
+            api.dll.CloseServiceHandle(svc)
+    finally:
+        api.dll.CloseServiceHandle(scm)
+
+
+def registration(name: str) -> dict:
+    """What the service `name` is registered to run (parse_service_command). ServiceError
+    when there is no such service, or it is not one --install-service registered."""
+    with _opened(name, SERVICE_QUERY_CONFIG) as (api, svc):
+        command = _query_registration(api, svc).binary_path
+    registered = parse_service_command(command)
+    if registered is None or not is_ours(registered, name):
+        raise ServiceError(f"The service '{name}' doesn't run ser2netweb ({command}).")
+    return registered
+
+
+def service_running(name: str) -> bool:
+    """Whether the service `name` is RUNNING now (ServiceError when it can't be asked)."""
+    with _opened(name, SERVICE_QUERY_STATUS) as (api, svc):
+        return _wait_state(api, svc, SERVICE_RUNNING, -1) == SERVICE_RUNNING
+
+
+def _ensure_started(api, svc, timeout: Optional[float] = None) -> bool:
+    """Leave a service running: wait while it starts or stops, and start it (twice at
+    most) when it is stopped. True when it runs."""
+    end = time.monotonic() + (START_TIMEOUT_S if timeout is None else timeout)
+    starts = 0
+    while True:
+        state, _code = _wait_started(api, svc, max(0.0, end - time.monotonic()))
+        if state == SERVICE_RUNNING:
+            return True
+        if state != SERVICE_STOPPED or starts == 2 or time.monotonic() >= end:
+            return False
+        starts += 1
+        api.dll.StartServiceW(svc, 0, None)  # (refused while the SCM starts it already)
+
+
+def _put_back(api, svc, name: str, exe: str, placed: bool,
+              backup: Optional[str]) -> tuple[bool, bool, str]:
+    """Undo an exe upgrade (_roll_back) and leave the service running, whatever state it
+    is in: (the previous exe is in place, the service runs, what happened). A service that
+    failed may be started again by the SCM between our stop and the rename, which then
+    finds the exe in use: tried three times."""
+    note = ""
+    if placed or backup:
+        for _attempt in range(3):
+            _wait_started(api, svc, 60.0)  # (a start or stop under way takes no stop request)
+            done = SimpleNamespace(stopped=True, placed=exe, backup=backup, reconfigured=False,
+                                   moved=None)
+            note = _roll_back(api, svc, None, done, name)
+            if not backup or not os.path.exists(backup):
+                break
+    restored = not (placed or backup) or bool(backup and not os.path.exists(backup))
+    running = _ensure_started(api, svc)
+    if restored:
+        return True, running, ("the previous version is running again" if running else
+                               "the previous version is in place but did not start; see "
+                               "its all.log")
+    if not backup:
+        note = "there was no previous exe to put back"
+    return False, running, note + ("; the service runs the new version" if running else "")
+
+
+def upgrade_exe(name: str, data_dir: str, *, verify: Optional[Callable[[str], None]] = None,
+                log: Callable[[str], None] = print) -> Optional[str]:
+    """What an update does to the service `name` (installed from the standalone exe, its
+    data in `data_dir`): stop it, put this process's exe in place of the one it runs and
+    start it again, as install() does it; nothing else about the service changes. Refused
+    (ServiceError, nothing touched) when the service is not such a one or another account
+    can change its program folder. `verify(path)` sees the exe in its place before it is
+    started, and stops the upgrade by raising. On a failure after the stop the previous exe
+    is put back and started: UpgradeError. Returns where the exe it replaced is kept
+    (<exe>.old) until keep_previous() or restore_previous() decides about it."""
+    name = check_name(name)
+    exe = installed_exe_path(name)
+    with _opened(name, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START
+                 | SERVICE_STOP) as (api, svc):
+        command = _query_registration(api, svc).binary_path
+        registered = parse_service_command(command)
+        if registered is None or not is_ours(registered, name) \
+                or not _same_path(registered["executable"], exe) or not os.path.isfile(exe):
+            raise ServiceError(f"The service '{name}' doesn't run the copy --install-service "
+                               f"keeps in {install_dir()} ({command}).")
+        state = state_dir(registered["data_dir"], registered["config"])
+        if not _same_path(state, data_dir):
+            raise ServiceError(f"The service '{name}' keeps its data in {state}, not in "
+                               f"{data_dir}.")
+        _require_protected([install_dir(), exe], "The program folder")  # before the stop
+        placed, backup = False, None
+        try:
+            _stop_and_wait(api, svc, name, log)
+            _wait_lock_free(state, 30)
+            backup = _place_exe(exe, log)
+            placed = True
+            if verify is not None:
+                verify(exe)
+            _require_protected([install_dir(), exe], "The program folder")
+            _start_and_wait(api, svc, name, state, log)
+        except BaseException as e:
+            if not placed and not os.path.exists(exe) and os.path.exists(exe + ".old"):
+                backup = exe + ".old"  # (_place_exe stopped between its two renames)
+            _restored, running, note = _put_back(api, svc, name, exe, placed, backup)
+            if isinstance(e, (SystemExit, KeyboardInterrupt)):
+                log(note)
+                raise
+            message = str(e) if isinstance(e, ServiceError) else f"{type(e).__name__}: {e}"
+            raise UpgradeError(f"{message} ({note})", running) from e
+    return backup
+
+
+def restore_previous(name: str) -> tuple[bool, bool, str]:
+    """Take an update back after the new version ran: stop the service, put the exe
+    upgrade_exe() kept (<exe>.old) in its place again and start it. Returns (the previous
+    exe is in place, the service runs, what happened); the service is left running also
+    where the exe could not be put back. ServiceError when the service can't be opened."""
+    name = check_name(name)
+    exe = installed_exe_path(name)
+    backup = exe + ".old"
+    with _opened(name, SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP) as (api, svc):
+        if not os.path.exists(backup):
+            return False, _ensure_started(api, svc), f"{backup} is not there to put back"
+        return _put_back(api, svc, name, exe, True, backup)
+
+
+def keep_previous(name: str) -> Optional[str]:
+    """After an update that went well: the exe it replaced (<exe>.old) becomes
+    <exe>.previous, in place of the one kept there before. Returns its path (None: there
+    was none to keep)."""
+    exe = installed_exe_path(check_name(name))
+    backup, kept = exe + ".old", previous_exe_path(name)
+    if not os.path.exists(backup):
+        return None
+    _retry(lambda: os.replace(backup, kept), f"Keeping the previous exe as {kept}", timeout=10)
+    return kept
+
+
 def kept_data_note(name: str, data_dir: Optional[str]) -> str:
     """What --uninstall-service says it leaves: the data directory and what is in it."""
     where = f" {data_dir}" if data_dir else ""
@@ -1539,7 +1722,8 @@ def uninstall(name: str, log: Callable[[str], None] = print) -> None:
     finally:
         api.dll.CloseServiceHandle(scm)
     # drop the copy this service's install put into %ProgramFiles%\ser2netweb (or 2.x's
-    # %ProgramFiles%\ser2net), and what an interrupted upgrade left next to it; best effort
+    # %ProgramFiles%\ser2net), what an interrupted upgrade left next to it and the exe an
+    # update kept (PREVIOUS_SUFFIX); best effort
     copies = [installed_exe_path(name), old_installed_exe_path(name)]
     exe = registered.get("executable") if registered else None
     if exe and exe.lower().endswith(".exe") and (_inside(exe, install_dir())
@@ -1550,7 +1734,7 @@ def uninstall(name: str, log: Callable[[str], None] = print) -> None:
         if os.path.normcase(dest) in seen:
             continue
         seen.add(os.path.normcase(dest))
-        for path in (dest, dest + ".old", dest + ".new"):
+        for path in (dest, dest + ".old", dest + ".new", dest + PREVIOUS_SUFFIX):
             if os.path.lexists(path):
                 try:
                     _retry(functools.partial(os.remove, path), f"Removing {path}", timeout=10)
