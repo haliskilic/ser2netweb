@@ -52,6 +52,20 @@ start.
   release; a version whose installation failed is not downloaded again by itself. The mode
   *Download* fetches and verifies a release as soon as it is found; other kinds of
   installation keep the command for their own tool.
+- **The Windows service updates itself** ([guide](docs/GUIDE.md#updates)):
+  the staged exe runs as a separate installer that stops the service, puts itself in place
+  of the service's exe in `%ProgramFiles%\ser2netweb`, starts the service and waits up to
+  two minutes for the new version's check of itself; a version that does not start or
+  reports a problem is replaced by the one before, which is kept as
+  `ser2netweb.exe.previous`. Its log is `updates\update.log` in the data folder. An exe run
+  by hand replaces its own file and runs the new version from its next start.
+- **The Linux binary updates itself** ([guide](docs/GUIDE.md#linux-binary-the-updater)):
+  `ser2netweb-install.sh` adds `ser2netweb-update.path` and `ser2netweb-update.service`, a
+  root updater the service account can only ask: it takes nothing from the data folder on
+  trust, verifies the release itself from GitHub (or from a folder or web server named in
+  root's `/etc/ser2netweb/update-trust.json`, written with `--update-source`), keeps
+  `/usr/local/bin/ser2netweb.previous`, restarts the service and its helper and goes back
+  when the new version does not check out. `--no-self-update` leaves the updater out.
 - `GET /api/v1/updates` (any token: the status, without folder paths, URLs or other paths)
   and `POST /api/v1/updates` (an admin token: check now, at most once a minute);
   `install` in that status and `POST /api/v1/updates/install` (an admin token: 202, or 409
