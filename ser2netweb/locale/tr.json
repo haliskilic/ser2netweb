@@ -3331,5 +3331,7 @@
   "ser2netweb {0} is not the release the update check offers now: see the status below.": "ser2netweb {0}, güncelleme kontrolünün şu an önerdiği sürüm değil: aşağıdaki duruma bak.",
   "ser2netweb {0} could not be verified completely: tick the approval to install it.": "ser2netweb {0} tam olarak doğrulanamadı: kurmak için onay kutusunu işaretle.",
   "The installation of ser2netweb {0} has started: its progress is shown here.": "ser2netweb {0} kurulumu başladı: ilerlemesi burada gösterilir.",
-  "ser2netweb %(version)s is being downloaded and verified: %(percent)s per cent so far.": "ser2netweb %(version)s indiriliyor ve doğrulanıyor: şu ana kadar yüzde %(percent)s."
+  "ser2netweb %(version)s is being downloaded and verified: %(percent)s per cent so far.": "ser2netweb %(version)s indiriliyor ve doğrulanıyor: şu ana kadar yüzde %(percent)s.",
+  "ser2netweb %(version)s could not be downloaded: %(reason)s": "ser2netweb %(version)s indirilemedi: %(reason)s",
+  "This version is not downloaded or installed by itself again. You can try again.": "Bu sürüm kendiliğinden yeniden indirilmez ya da kurulmaz. Yeniden deneyebilirsin."
 }

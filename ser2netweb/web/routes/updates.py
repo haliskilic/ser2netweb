@@ -336,7 +336,9 @@ def openapi_schemas() -> dict[str, Any]:
                                      "ser2netweb to finish; installed / failed / "
                                      "rolled-back: how the installation of `version` ended"},
             "version": {"type": "string", "description": "the version `state` is about"},
-            "detail": {"type": "string", "description": "why it failed (English)"},
+            "detail": {"type": "string",
+                       "description": "why it failed; with idle: why the download of "
+                                      "`version` did not work (English)"},
             "progress": {"type": "integer", "nullable": True,
                          "description": "per cent of the download (while downloading)"},
             "staged": {"type": "object", "nullable": True, "properties": {

@@ -326,7 +326,12 @@ class UpdateChecker:
         by itself (and why not), the installation under way or the last one."""
         ok, why = self._available
         inst = self.installer
+        offered = self.offered()
+        wanted = ((offered or {}).get("latest") or {}).get("version") \
+            if offered is not None and offered.get("state") != "rejected" else None
         staged = self.staged()
+        if staged is not None and staged["version"] != wanted:
+            staged = None   # (not the release that is offered now: the next download's)
         state, version, detail = (self._install[k] for k in ("state", "version", "detail"))
         if state == "idle" and staged is not None:
             state, version = "staged", staged["version"]
@@ -809,7 +814,7 @@ class UpdateChecker:
         except Exception as e:  # StageError, InstallError; a bug must not leave it there
             why = str(e) if isinstance(e, (_stage.StageError, _install.InstallError)) \
                 else f"{type(e).__name__}: {e}"
-            self._set("idle", "", f"ser2netweb {version} could not be downloaded: {why}")
+            self._set("idle", version, why)   # (idle, with why its download did not work)
             if self._download_said != (version, why):
                 self._download_said = (version, why)
                 self.state.log(f"updates: ser2netweb {version} could not be downloaded: {why}")

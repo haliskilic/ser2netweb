@@ -895,8 +895,8 @@ def test_download_mode():
                     await c.check()
                     await c.wait_installing()
                 status = c.install_status()
-                assert status["state"] == "idle" and "could not be downloaded" in \
-                    status["detail"], status
+                assert status["state"] == "idle" and "SHA-256" in status["detail"] and \
+                    status["version"] == f"{V.major + 2}.0.0" and status["staged"] is None, status
                 assert len([x for x in st.lines if "could not be downloaded" in x]) == 1
                 assert len(fetched()) - len(set(fetched())) >= 1, "tried again at the next check"
                 c._wake = asyncio.Event()
@@ -1452,7 +1452,9 @@ def test_pages():
                 assert st == 286, st
                 assert (f"The update to {MINOR} failed and was rolled back: &lt;b&gt;the "
                         "service&lt;/b&gt; did not start") in part, part
-                assert f"Installing {MINOR} failed before" in part and link in part, part
+                assert "This version is not downloaded or installed by itself again" in part \
+                    and link in part, part
+                assert f"Installing {MINOR} failed before" not in part, "the reason: said above"
                 st, _h, page = a.call("GET", "/settings", headers={"Cookie": admin})
                 assert "hx-get" not in _section(page).split('id="update-install"', 1)[1].split(
                     ">", 1)[0]
@@ -1460,13 +1462,24 @@ def test_pages():
                 result = page.split('id="update-result"', 1)[1].split("</div>", 1)[0]
                 assert "banner error" in page.split('id="update-result"', 1)[0][-60:]
                 assert f"The update to {MINOR} failed and was rolled back (" in result
-                assert "Installing it failed before:" in page and link in page
+                assert "Installing it failed before:" not in page and link in page
                 st, _h, page = a.call("GET", "/", headers={"Cookie": op})
                 assert 'id="update-result"' not in page
                 # in Turkish
                 st, _h, page = a.call("GET", "/settings", headers={
                     "Cookie": admin + "; ser2net_lang=tr"})
                 assert f"{MINOR} sürümünü kur…" in page and "geri alındı" in page
+                # later (another start, another day): why it failed is still told where
+                # the version is offered, and the last installation in Settings
+                a.state.updates._set("idle")
+                a.state.updates._data["last"]["at"] -= 2 * 86400
+                st, _h, part = a.call("GET", "/api/updates/install", headers={"Cookie": admin})
+                assert st == 286 and (f"Installing {MINOR} failed before (&lt;b&gt;the service"
+                                      "&lt;/b&gt; did not start)") in part, part
+                assert f"Last installation: {MINOR} failed and was rolled back, " in part
+                st, _h, page = a.call("GET", "/", headers={"Cookie": admin})
+                assert 'id="update-result"' not in page and link in page
+                assert "Installing it failed before: &lt;b&gt;the service" in page
                 _stop(a)
 
             # ---- unverified: the approval is asked for, and kept
