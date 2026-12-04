@@ -58,7 +58,7 @@ def test_allow_list():
 
 def test_allow_list_families():
     v4, v6, mapped, link = "203.0.113.9", "2001:db8::7", "::ffff:198.51.100.4", "fe80::1%eth0"
-    # a bare wildcard is "any client" (README), whichever family it is written in
+    # a bare wildcard is "any client" (docs/GUIDE.md), whichever family it is written in
     for bare in ("0.0.0.0", "::", " :: ", "0:0:0:0:0:0:0:0"):
         p = policy(allowed_client_ips=[bare], priority_client_ips=[bare])
         assert all(p.allowed(ip) and p.is_priority(ip) for ip in (v4, v6, mapped, link)), bare

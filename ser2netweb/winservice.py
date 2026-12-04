@@ -495,7 +495,7 @@ def require_windows() -> None:
                            "systemd/ser2netweb.service for a source checkout, "
                            "ser2netweb-standalone.service for the binary, which "
                            "ser2netweb-install.sh installs, both attached to every release; "
-                           "README: Run as a service).")
+                           "docs/GUIDE.md: Run as a service).")
 
 
 def _advapi():

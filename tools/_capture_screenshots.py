@@ -8,13 +8,13 @@ Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN clu
 shows a real multi-host view, with demo mappings and accounts only (no real names,
 addresses or devices: one mapping reads a socat PTY fed with made-up NMEA sentences, the
 others are stopped). For each language (the English images in --out, the Turkish ones in
---out/tr for README.md) it captures the sign-in page, the dashboard, the LAN cluster
-panel, a new mapping's form, the console in its hex view and Settings → Notifications — at
-1280 px and device scale 1, panels as single elements, so they can be read at README size
-and keep the repository small. --as-version shows that version in the UI (screenshots
-taken before the release commit bumps ser2netweb/__init__.py). Needs socat on PATH for the
-console (else that one is skipped). Run it where nothing else uses the network, e.g. a
-throwaway network namespace. Not part of the app or the test suite.
+--out/tr for README.md and docs/tr/REHBER.md) it captures the sign-in page, the dashboard,
+the LAN cluster panel, a new mapping's form, the console in its hex view and Settings →
+Notifications — at 1280 px and device scale 1, panels as single elements, so they can be
+read at README size and keep the repository small. --as-version shows that version in
+the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
+socat on PATH for the console (else that one is skipped). Run it where nothing else uses
+the network, e.g. a throwaway network namespace. Not part of the app or the test suite.
 
 The CAN pages (can-*.png, for docs/CAN.md and the READMEs) come from three CAN buses of
 the first node on the simulated adapter (backend "sim", no hardware). "vehicle-bench" and

@@ -21,7 +21,7 @@ if sys.version_info < (3, 10):
     sys.exit("ser2netweb needs Python 3.10 or newer; this is Python {} ({}). Run it with a "
              "newer one (e.g. python3.11 ser2netweb.py; RHEL / AlmaLinux / Rocky: sudo dnf "
              "install python3.11), or use the standalone binary or the Docker image "
-             "(README.md > Install & run).".format(sys.version.split()[0], sys.executable))
+             "(docs/GUIDE.md > Install & run).".format(sys.version.split()[0], sys.executable))
 
 # The script's own directory is on sys.path, so the ser2netweb package (the folder next to
 # this file, not this script) imports here, and PyInstaller bundles it in frozen builds.

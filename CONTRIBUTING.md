@@ -51,7 +51,7 @@ and `tests/test_release_pipeline.py` fail on a tag reference.
 machine whose firewall matters. The standalone executable checks need a build
 (`SER2NETWEB_STANDALONE_BIN=dist/ser2netweb python tests/test_standalone.py`).
 `tests/systemd_smoke.sh` (CI jobs `systemd unit` and `systemd unit (binary)`) installs the
-systemd units as the README says and runs them on the runner's systemd: it adds a `ser2netweb`
+systemd units as docs/GUIDE.md says and runs them on the runner's systemd: it adds a `ser2netweb`
 user, `/opt/ser2netweb` and the service, so run it only on a throwaway VM. A change to a unit in
 `systemd/` goes into every unit there (`tests/test_systemd_units.py` checks them all).
 `systemd/ser2netweb-install.sh` is tested staged under a scratch folder (`--root`,
@@ -211,9 +211,10 @@ Short imperative subjects with a prefix: `feat:`, `fix:`, `test:`, `docs:`, `ci:
 `deps:`, `refactor:` (optionally a scope, e.g. `fix(modbus): …`). Keep a pull request to
 one topic and describe in it what changes for users. A pull request that changes the UI
 shows it (before / after screenshots) and keeps `tr.json` complete; one that changes
-documented behaviour updates both READMEs and the guide in `docs/` it touches
-(`tests/test_docs.py` checks the CLI options and the links). Releases are cut by the
-maintainer (below).
+documented behaviour updates both guides (`docs/GUIDE.md`, `docs/tr/REHBER.md`), the topic
+guide in `docs/` it touches, and both READMEs when their short overview changes (a new
+feature, a new way to install; `tests/test_docs.py` checks the CLI options and the links).
+Releases are cut by the maintainer (below).
 
 ### Releases
 The version goes into `ser2netweb/__init__.py` and a dated `## [X.Y.Z] — YYYY-MM-DD` section into
@@ -271,7 +272,8 @@ pipeline on any branch: it attests, releases, tags and uploads nothing (it leave
 version on GHCR).
 
 The release commit also updates the version lines of `ROADMAP.md` (its header and the
-Shipped entry) and the image tag examples in both READMEs (`:X.Y`, `:X.Y.Z`); when the UI
+Shipped entry) and the image tag examples in both READMEs and both guides (`:X.Y`,
+`:X.Y.Z`); when the UI
 changed, the screenshots are taken again (`tools/_capture_screenshots.py`, both languages).
 
 After a release is tagged, freeze what it writes: add the settings it introduced to
@@ -328,7 +330,7 @@ Dependabot günceller, tag ile verilen bir referansta zizmor ve
 `SER2NETWEB_BLACKHOLE_TESTS=1` ile yalnızca silinebilir bir ağ ad alanında (network namespace)
 ya da sanal makinede çalıştırın. Standalone binary denetimleri bir derleme ister
 (`SER2NETWEB_STANDALONE_BIN=dist/ser2netweb python tests/test_standalone.py`). `tests/systemd_smoke.sh` (CI'daki `systemd unit` ve
-`systemd unit (binary)` işleri) systemd unit'lerini README'deki gibi kurar ve runner'ın
+`systemd unit (binary)` işleri) systemd unit'lerini docs/GUIDE.md'deki gibi kurar ve runner'ın
 systemd'sinde çalıştırır: bir `ser2netweb` kullanıcısı, `/opt/ser2netweb` ve servisi ekler; bu
 yüzden yalnızca silinebilir bir sanal makinede çalıştırın. `systemd/` altındaki bir unit'te
 yapılan değişiklik oradaki her unit'e uygulanır (`tests/test_systemd_units.py` hepsini denetler).
@@ -491,8 +493,10 @@ Kısa, emir kipinde ve önekli başlıklar: `feat:`, `fix:`, `test:`, `docs:`, `
 `deps:`, `refactor:` (isteğe bağlı bir kapsamla, ör. `fix(modbus): …`). Bir pull request tek
 konu içersin ve kullanıcılar için neyin değiştiğini anlatsın. Arayüzü değiştiren bir pull
 request bunu gösterir (önce / sonra ekran görüntüleri) ve `tr.json`'u eksiksiz tutar;
-belgelenmiş bir davranışı değiştiren her iki README'yi ve dokunduğu `docs/` rehberini
-günceller (`tests/test_docs.py` komut satırı seçeneklerini ve bağlantıları denetler). Sürümleri proje sahibi çıkarır (aşağıda).
+belgelenmiş bir davranışı değiştiren iki rehberi (`docs/GUIDE.md`, `docs/tr/REHBER.md`),
+dokunduğu `docs/` konu rehberini ve kısa özetleri değişiyorsa (yeni bir özellik, yeni bir
+kurulum yolu) iki README'yi günceller (`tests/test_docs.py` komut satırı seçeneklerini ve
+bağlantıları denetler). Sürümleri proje sahibi çıkarır (aşağıda).
 
 ### Sürümler
 Sürüm `ser2netweb/__init__.py`'ye, tarihli bir `## [X.Y.Z] — YYYY-MM-DD` bölümü `CHANGELOG.md`'ye
@@ -552,7 +556,8 @@ deneme olarak çalıştırır: hiçbir şeyi attest etmez, yayımlamaz, tag'leme
 tag'siz bir imaj sürümü bırakır).
 
 Sürüm commit'i `ROADMAP.md`'nin sürüm satırlarını (başlığı ve Shipped girdisini) ve iki
-README'deki imaj tag örneklerini (`:X.Y`, `:X.Y.Z`) de günceller; arayüz değiştiyse ekran
+README'deki ve iki rehberdeki imaj tag örneklerini (`:X.Y`, `:X.Y.Z`) de günceller; arayüz
+değiştiyse ekran
 görüntüleri yeniden alınır (`tools/_capture_screenshots.py`, iki dilde).
 
 Bir sürüm tag'lendikten sonra yazdıkları dondurulur: getirdiği ayarlar

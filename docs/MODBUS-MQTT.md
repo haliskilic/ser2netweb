@@ -1,8 +1,9 @@
 # MQTT, Modbus points and Sparkplug B: reference
 
 What a mapping publishes and takes on its MQTT broker, how Modbus points are read and
-written, and how a Modbus gateway looks as a Sparkplug B edge node. The README's
-*Features* list explains the behaviour around it (unit health, write queue, limits on
+written, and how a Modbus gateway looks as a Sparkplug B edge node. The guide's
+[*Modbus and MQTT*](GUIDE.md#modbus-and-mqtt) features explain the behaviour around it
+(unit health, write queue, limits on
 writes); this page is the lookup table. MQTT needs the optional `paho-mqtt` package
 (bundled in the standalone executables and the Docker image).
 
@@ -218,7 +219,7 @@ nobody can command it any more:
 - What it can't see: a broker that is connected while the application behind it is not
   (plain MQTT has no such signal; Sparkplug's primary host does), and ser2netweb itself
   being stopped or without power. For those, keep a heartbeat register and the PLC's own
-  watchdog (README → *MQTT commands*).
+  watchdog (the guide's *MQTT commands* under [*Modbus and MQTT*](GUIDE.md#modbus-and-mqtt)).
 
 ## Sparkplug B
 
@@ -287,7 +288,8 @@ the MQTT connection's state and the safe values' (`safe`).
   precision (`1.2000000000000002`): round it in the consumer, or use an unscaled point.
 - A safe value is written only for a point that has one (*Safe values*), and only while
   ser2netweb runs: for anything that must hold when the gateway itself is gone, use a
-  heartbeat register and the PLC's own watchdog (README → *MQTT commands*).
+  heartbeat register and the PLC's own watchdog (the guide's *MQTT commands* under
+  [*Modbus and MQTT*](GUIDE.md#modbus-and-mqtt)).
 - `min`, `max`, `allowed` and `pulse_ms` apply to MQTT only, not to Modbus/TCP masters.
 - Strings and register bits are read-only; a write goes to a single point (FC5, FC6 or
   FC16), never to a range.

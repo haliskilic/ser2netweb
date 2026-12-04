@@ -34,7 +34,8 @@ switched off on a trusted network, plain HTTP, `0.0.0.0` binding), or findings t
 need an attacker who already controls the host or the admin account.
 
 ### Hardening checklist
-See the README's **Security** section: bind the UI to `127.0.0.1` or enable TLS, keep
+See the guide's [**Security**](docs/GUIDE.md#security) section: bind the UI to
+`127.0.0.1` or enable TLS, keep
 login required, give people the least role they need, use access lists on the data
 ports, keep the cluster key secret, and let only trusted clients publish to the MQTT
 command topics of writable Modbus points (broker ACLs; TLS and credentials for the broker
@@ -120,7 +121,8 @@ girişin kapatılması, düz HTTP, `0.0.0.0`'a bağlama) ya da saldırganın mak
 hesabını zaten ele geçirmiş olmasını gerektiren bulgular.
 
 ### Sağlamlaştırma
-README'nin **Güvenlik** bölümüne bakın: arayüzü `127.0.0.1`'e bağlayın ya da TLS açın,
+Rehberin [**Güvenlik**](docs/tr/REHBER.md#güvenlik) bölümüne bakın: arayüzü `127.0.0.1`'e
+bağlayın ya da TLS açın,
 girişi zorunlu tutun, herkese gereken en düşük rolü verin, veri portlarında erişim
 listesi kullanın, cluster anahtarını gizli tutun ve yazılabilir Modbus noktalarının MQTT
 komut topic'lerine yalnızca güvendiğiniz istemcilerin yayın yapmasına izin verin (broker

@@ -81,7 +81,7 @@ jobs:
           if-no-files-found: error
 
   # The binary under systemd/ser2netweb-standalone.service on a real systemd (the runner's
-  # PID 1): installed as the README says, data in /var/lib/ser2netweb (tests/systemd_smoke.sh)
+  # PID 1): installed as docs/GUIDE.md says, data in /var/lib/ser2netweb (tests/systemd_smoke.sh)
   linux-systemd:
     name: systemd unit (binary)
     needs: linux

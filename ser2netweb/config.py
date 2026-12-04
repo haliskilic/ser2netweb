@@ -4920,7 +4920,7 @@ class ConfigStore:
                     "private to this account, and other accounts can use it. The "
                     "configuration file, backups/, logs/ and traces/ are kept private; give "
                     "ser2netweb a folder of its own for the rest (--data-dir <folder> without "
-                    "--config; README: Configuration & state files)")
+                    "--config; docs/GUIDE.md: Configuration & state files)")
         self.backup_dir = os.path.join(directory, "backups")
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}

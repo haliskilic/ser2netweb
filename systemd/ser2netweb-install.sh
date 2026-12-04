@@ -5,7 +5,7 @@
 #   sudo sh ser2netweb-install.sh                     # 127.0.0.1:8080 until you say otherwise
 #   sudo sh ser2netweb-install.sh --listen 0.0.0.0:8080
 # It checks the files against SHA256SUMS (when it is there) and that the binary runs here,
-# then installs (the same names as the README's manual steps):
+# then installs (the same names as the manual steps in the README and docs/GUIDE.md):
 #   /usr/local/bin/ser2netweb                   the binary
 #   /etc/systemd/system/ser2netweb.service      ser2netweb-standalone.service
 #   /var/lib/ser2netweb                         the data directory (0700, user ser2netweb)
@@ -28,7 +28,7 @@
 #   --binary FILE     the binary (default: ser2netweb-linux-<x64|arm64> next to this script)
 #   --unit FILE       the unit (default: ser2netweb-standalone.service next to this script)
 #   --listen IP:PORT  the web UI's address (a drop-in setting SER2NETWEB_BIND_IP /
-#                     SER2NETWEB_PORT; use TLS on a network address, README: Security)
+#                     SER2NETWEB_PORT; use TLS on a network address, docs/GUIDE.md: Security)
 #   --no-start        install and enable, but don't start
 #   --replace-unit    install over another ser2netweb.service (stop and disable it first)
 #   --remove-old-user also remove 2.9.x's user ser2net, unless something may still use it
@@ -110,7 +110,7 @@ if [ -n "$root" ]; then
     live=0
 else
     [ "$(id -u)" = 0 ] || die "run it as root (sudo sh $0 ...)"
-    [ -d /run/systemd/system ] || die "this system doesn't run systemd; start the binary another way (README: Install & run)"
+    [ -d /run/systemd/system ] || die "this system doesn't run systemd; start the binary another way (docs/GUIDE.md: Install & run)"
     live=1
 fi
 
@@ -264,7 +264,7 @@ if [ -z "$binary" ]; then
     case $(uname -m) in
         x86_64|amd64) arch=x64 ;;
         aarch64|arm64) arch=arm64 ;;
-        *) die "there is no standalone binary for $(uname -m); run $NAME from source (README: Install & run) or use the Docker image" ;;
+        *) die "there is no standalone binary for $(uname -m); run $NAME from source (docs/GUIDE.md: Install & run) or use the Docker image" ;;
     esac
     binary=$HERE/ser2netweb-linux-$arch
 fi
@@ -338,12 +338,12 @@ if old_unit_ours; then
     say "found 2.9.x's install ($OLD_UNIT, $OLD_DATA): moving it over to $NAME"
 elif [ -f "$root$OLD_UNIT" ]; then
     if grep -q "/opt/$OLD/$OLD\.py" "$root$OLD_UNIT" 2>/dev/null; then
-        say "note: $OLD_UNIT runs a source install in /opt/$OLD (2.9.x or older), which is left as it is; if this binary takes its place, stop it first (systemctl disable --now $OLD): both take 127.0.0.1:8080 unless told otherwise (README: Upgrading from 2.9.x)"
+        say "note: $OLD_UNIT runs a source install in /opt/$OLD (2.9.x or older), which is left as it is; if this binary takes its place, stop it first (systemctl disable --now $OLD): both take 127.0.0.1:8080 unless told otherwise (docs/GUIDE.md: Upgrading from 2.9.x)"
     else
         say "note: $OLD_UNIT is not the one $OLD-install.sh of 2.9.x installed (the classic ser2net daemon's?): left as it is"
     fi
 elif [ -f "$root$OLD_DATA/config.json" ] && grep -q '"admin_ui"' "$root$OLD_DATA/config.json" 2>/dev/null; then
-    say "note: $OLD_DATA looks like the data of a 2.x install whose service is gone; this install uses $DATA (to use that data: README, Upgrading from 2.9.x)"
+    say "note: $OLD_DATA looks like the data of a 2.x install whose service is gone; this install uses $DATA (to use that data: docs/GUIDE.md, Upgrading from 2.9.x)"
 fi
 
 # --- the system user ----------------------------------------------------------------
@@ -538,5 +538,5 @@ say "running: $answer"
 finish_migration
 old_user_only
 say "set the first password in the browser, or: sudo -u $USER_NAME $BIN_DEST --data-dir $DATA --set-password admin"
-[ -n "$listen" ] || say "another address (the network, with TLS there): sudo sh $0 --listen 0.0.0.0:8080 (README: Run as a service)"
+[ -n "$listen" ] || say "another address (the network, with TLS there): sudo sh $0 --listen 0.0.0.0:8080 (docs/GUIDE.md: Run as a service)"
 say "logs: journalctl -u $NAME, and $DATA/all.log"

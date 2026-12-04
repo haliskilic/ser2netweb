@@ -48,7 +48,7 @@ if sys.version_info < MIN_PYTHON:
     sys.exit("ser2netweb needs Python 3.10 or newer; this is Python {} ({}). Run it with a "
              "newer one (e.g. python3.11 ser2netweb.py; RHEL / AlmaLinux / Rocky: sudo dnf "
              "install python3.11), or use the standalone binary or the Docker image "
-             "(README.md > Install & run).".format(sys.version.split()[0], sys.executable))
+             "(docs/GUIDE.md > Install & run).".format(sys.version.split()[0], sys.executable))
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 LIB_DIR = os.path.join(ROOT, "lib")
@@ -302,8 +302,8 @@ def _pip_install(online: bool) -> bool:
     (offline), or when the whole set can't be installed with them. True when it worked
     (then the old metadata is gone and the record written)."""
     if importlib.util.find_spec("pip") is None:
-        print(f"[bootstrap] ERROR: {NO_PIP.format(sys.executable)} (README.md > Install & run).",
-              file=sys.stderr)
+        print(f"[bootstrap] ERROR: {NO_PIP.format(sys.executable)} "
+              "(docs/GUIDE.md > Install & run).", file=sys.stderr)
         return False
     os.makedirs(LIB_DIR, exist_ok=True)
     before = _dist_infos()
@@ -325,7 +325,8 @@ def _pip_install(online: bool) -> bool:
                 "            do not match this platform/Python version, or they are\n"
                 "            missing. Re-run with --online on a networked machine, or\n"
                 "            populate vendor/wheels/ with matching wheels.\n"
-                "            (See README.en.md > Offline install; README.md > Offline kurulum.)",
+                "            (See docs/GUIDE.md > Offline install;\n"
+                "            docs/tr/REHBER.md > Offline kurulum.)",
                 file=sys.stderr,
             )
         return False

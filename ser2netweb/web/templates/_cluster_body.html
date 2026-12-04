@@ -16,7 +16,7 @@
 <div class="banner warn">{{ _("Nodes on this network broadcast with a different cluster key, so they are not shown or contacted: %(addrs)s. Set the same key on every node (Settings → LAN cluster).", addrs=notes.other_key|join(", ")) }}</div>
 {% endif %}
 {% if notes.versions %}
-<div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (README: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
+<div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (docs/GUIDE.md: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
 {% endif %}
 {% if notes.legacy %}
 <div class="banner warn">{{ _("Nodes running 2.8.0 or older get the cluster key unsigned in every request: %(addrs)s. Upgrade them, then turn off legacy authentication under Settings → LAN cluster.", addrs=notes.legacy|join(", ")) }}</div>
