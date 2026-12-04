@@ -1077,11 +1077,12 @@ works and runs the same, so units and scripts that name it need no change:
 | `--reload` | have the running ser2netweb of this data directory apply `config.json` again (SIGHUP and `systemctl reload` do the same) |
 | `--check-update` | look for a newer release now, with the sources of `config.json` (default GitHub), and say how to update this installation; exit 0 up to date, 2 a newer release, 1 a failed or refused check (see *Updates*) |
 | `--make-update-mirror DIR`, `--version X` | fill DIR with the latest release from GitHub (or X), checked against `SHA256SUMS` and GitHub's attestations, for nodes whose update source is that folder (see *Updates*); `--version` alone prints the version |
+| `--update`, `--version X`, `--from DIR`, `--yes` | look for a newer release, download and verify this installation's file and install it, where this kind of installation installs an update by itself (the Windows exe and service, the Linux binary, a pip environment; elsewhere it says so); it asks first unless `--yes`; `--version X`: only that release; `--from DIR`: from a folder instead of `config.json`'s sources; exit 0 installed or up to date, 1 not installed (see *Updates*) |
 | `--install-service`, `--uninstall-service`, `--service-name NAME`, `--allow-unsafe-location` | the Windows service ([`docs/WINDOWS.md`](WINDOWS.md)) |
 
 `--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version`,
-`--healthcheck`, `--check-update` and `--make-update-mirror` do their work and exit; the
-others start ser2netweb.
+`--healthcheck`, `--check-update`, `--make-update-mirror` and `--update` do their work and
+exit; the others start ser2netweb.
 
 ### Environment variables
 What a container, a service unit or a script sets for a run (each is explained with its
@@ -2309,11 +2310,13 @@ Windows).
 
 ser2netweb looks for a new release by itself (Settings → *Updates*; `updates` in
 `config.json`) and tells its admins: a banner on the dashboard with the version, a link to
-its release notes and how to update this kind of installation, the same in Settings →
-*Updates*, `GET /api/v1/updates` and, as the optional notification *New ser2netweb release*
-(`update_available`), once per release. Nothing is downloaded or installed: the banner gives
-the command for the way this copy was installed (below). The first start of a newer version
-sends the optional *ser2netweb updated* (`update_installed`).
+its release notes and **Install** where this copy can install the release by itself, else
+how to update this kind of installation; the same in Settings → *Updates*,
+`GET /api/v1/updates` and, as the optional notification *New ser2netweb release*
+(`update_available`), once per release. Nothing is installed without an admin's click or
+command, and in the mode *Notify* nothing is downloaded before that (see *Installing a
+release* below). The first start of a newer version sends the optional *ser2netweb updated*
+(`update_installed`).
 
 **When and what.** The default mode, *Notify*, checks 15 to 45 minutes after a start and
 then once every 24 hours (*Check every*, 1–168 hours, plus up to an hour at random, so many
@@ -2350,8 +2353,8 @@ asked, the check says so and goes on. The patch / minor / major kind comes from 
   replaces (nothing else in the folder). Run it again for the next release (a scheduled task
   or a cron job);
 - `url <address>` — the same files on a web server (`https://mirror.lan/ser2netweb/`);
-- `peer <node>` — a cluster node that relays what it downloaded (comes with the one-click
-  install; until then the next source is asked).
+- `peer <node>` — a cluster node that relays what it downloaded (not available yet: the
+  next source is asked).
 
 A folder's or web server's files are compared with GitHub's manifest of the same release
 while *Compare a folder's or web server's files with GitHub's release* is ticked (the
@@ -2360,8 +2363,87 @@ decides). Untick it on a network without internet access: the folder is then tru
 configured and nothing is sent to GitHub. The *Maintenance window* (days, start, length) is
 for the automatic installs of a later version.
 
-**How each kind of installation is updated** (what the banner shows; `ser2netweb --about`
-names the kind):
+**Installing a release.** Where the installation can replace its own program, an admin
+installs the release the check found with one click: *Install X.Y.Z…* in the dashboard's
+banner or in Settings → *Updates*, `POST /api/v1/updates/install` with an admin token, or
+`ser2netweb --update` on the command line.
+
+| Installation | What installs the release | Restart |
+|---|---|---|
+| Windows service (`--install-service` from the exe) | the new exe as the service's installer: it stops the service, replaces the exe and starts it | by itself; the exe before comes back when the new version does not run as before |
+| Linux binary with `ser2netweb-install.sh` | root's updater unit, which verifies the release once more from the sources root trusts | by itself; the binary before comes back when the new version does not run as before |
+| Windows exe or Linux binary run by hand | the program file is replaced where it is (the one before stays as `<name>.previous`) | restart ser2netweb yourself |
+| pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself |
+| everything else (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, a distribution's package, a source checkout) | not ser2netweb: its own tool, with the command the banner shows (*Updating by hand* below) | |
+
+Where one of the first four can't do it now (no pip, a Python the system manages or a
+`--target` folder, a program folder the account can't write, the updater's units not
+installed), the page says why and shows the command instead. What happens after the click:
+
+1. **The step before.** The page lists what an installation would interrupt: a CAN bus's
+   adapter lent out over USB/IP, a running capture, replay, test job or timeline recording,
+   a mapping's timed capture, an uploaded mappings import that waits to be confirmed. It
+   goes on only with *Install anyway* (`"force": true`). It also says how many clients will
+   be disconnected.
+2. **Download and verification.** This installation's file of the release goes to
+   `updates/staged/<version>/` in the data folder (in the mode *Download* it is there
+   already): written under a temporary name and kept only with the size and SHA-256 the
+   manifest gives. The sources are asked again at that moment, so what is installed is
+   what they have now. From GitHub, the attestations of the manifest *and* of that file are
+   required: one that is missing or names another workflow or tag refuses the release, and
+   an API that can't be asked (out of reach, its rate limit) means "try again later", never
+   "fine". A folder's or web server's release that could not be compared with GitHub (*not
+   verified*) is installed only after an admin ticks the approval for that version
+   (`"approve_unverified": true`); who approved it is kept in `staged.json` and in the audit
+   log (`update_approve`).
+3. **The hand-over.** `config.json` is kept in `backups/`, the mappings that run and the CAN
+   buses that are up are noted, the audit log gets `update_install` (who, from which version
+   to which), and the installer takes over. One update at a time.
+4. **The new version checks itself.** At its first start it waits, at most 90 seconds, until
+   the mappings and CAN buses that ran before run again and its admin UI listens, and
+   reports that. A service's installer waits 120 seconds for the report: without it, or with
+   "not as before", it puts the version before back and starts it (*rolled back*). The
+   page, which keeps asking while the installation runs, then shows *Updated to X.Y.Z* or why
+   not, and so does the dashboard for a day; the notifications are *ser2netweb updated*
+   (`update_installed`) and *Update failed* (`update_failed`, with the reason), the audit
+   log has `update_installed` or `update_failed`.
+
+Never installed: the version that runs or an older one, a pre-release, a release whose
+files don't agree, another version than the one the check offers, a release that says it
+does not update from this version by itself. A version whose installation failed is not
+downloaded again by itself; an admin can try it again, and the next release is treated like
+any other.
+
+**Modes.** *Notify* (the default): check and tell; a release is downloaded when an admin
+installs it. *Download*: also download and verify a release as soon as it is found, where
+the installation can install it, so that installing it later takes a moment and no network.
+*Off*: nothing. (*Automatic*, in a `config.json`, works as *Download* in this version.)
+
+**REST.** `GET /api/v1/updates` has `install`: `available` (and `why` not), `kind`,
+`restarts`, the `state` (`idle`, `downloading`, `staged`, `installing`, `waiting-restart`,
+`installed`, `failed`, `rolled-back`) with its `version`, `detail` and `progress`, what is
+`staged`, and the `last` installation. This answer is for any token, so it names no folder,
+address or other path: `…` stands in their place (Settings → *Updates* and `all.log` have
+them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`,
+`"approve_unverified"`; an admin token) answers 202 once the installation has started, or
+409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
+the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
+`updates_off`. The REST API is 1.5.0 with the feature `update-install`.
+
+**Command line.** `ser2netweb --update` checks, downloads, verifies and installs with the
+same rules, also while the mode is *Off* and while ser2netweb runs. It asks before it
+installs (`--yes`: without asking); `--version X.Y.Z` installs only that release;
+`--from DIR` takes the release from a folder (a mirror on a USB stick), whatever
+`config.json`'s sources are. A release that could not be verified is installed only when its
+version is typed at the question, or with `--yes --version X.Y.Z`. An installer that restarts
+ser2netweb is waited for and its outcome printed; exit code 0: installed, or nothing newer;
+1: not installed. The command does not know what ran before, so the new version's check of
+itself is that it starts. For the Windows service, run the service's exe from an elevated
+prompt with the service's data folder (`--data-dir`); for the Linux binary of
+`ser2netweb-install.sh`, `sudo ser2netweb --update` hands the release to root's updater.
+
+**Updating by hand** (what the banner shows where ser2netweb does not install the release
+itself; `ser2netweb --about` names the kind):
 
 | Installation | Update |
 |---|---|
@@ -2497,9 +2579,18 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   again. Deleted, they are sent once more.
 - `update-state.json` — the update check's: when the next check is due, what the last one
   found, GitHub's ETag with the release's manifest and `SHA256SUMS`, the versions a *New
-  ser2netweb release* notification went out for and the version that ran last. Written only
-  while updates are on (see *Updates*). Deleted, the next check comes 15 to 45 minutes after
-  the next start.
+  ser2netweb release* notification went out for, the version that ran last, the versions
+  whose installation failed and how the last installation ended. Written only while updates
+  are on, or after an update from the command line (see *Updates*). Deleted, the next check
+  comes 15 to 45 minutes after the next start.
+- `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
+  this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
+  and `staged.json` (what was verified, and who approved a release that could not be); while
+  an installation is under way also the small files its processes hand to each other
+  (`request.json`, `pending.json`, `result.json`, `outcome.json`), and `update.lock`, which
+  keeps two updates apart. One staged release is kept; it and the hand-over files go once
+  the update has ended. Deleted while no update runs, a release is downloaded again when it
+  is installed.
 - `sparkplug-bdseq.json` — the `bdSeq` of each Sparkplug B edge node's (group/node) last
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.

@@ -76,11 +76,26 @@ itself.
   GitHub's manifest of the same release (one request to `github.com`) unless *Compare a
   folder's or web server's files with GitHub's release* is unticked. GitHub (and a proxy in
   between, `HTTPS_PROXY`) sees this server's IP address and the time, as for any visit;
-  GitHub's privacy statement applies. Nothing is downloaded or installed. To switch it off:
+  GitHub's privacy statement applies. The check downloads and installs nothing. To switch
+  it off:
   Settings → *Updates* → *Mode*: *Off: don’t check*, or `"updates": {"mode": "off"}` in
   `config.json` (then `ser2netweb --reload`); off, nothing at all is sent.
   `ser2netweb --check-update` checks once when you run it, also while it is off. The
   optional *New ser2netweb release* notification goes out like any other (below).
+- **Installing an update** (only when an admin clicks *Install*, calls
+  `POST /api/v1/updates/install` or runs `ser2netweb --update`; with *Mode*: *Download* the
+  download alone already when a release is found): this installation's file of the release
+  is fetched from `github.com`, and GitHub's API is asked for the attestation of that file.
+  Both requests name the file, so GitHub then also sees which kind of installation asks (the
+  Windows exe, the Linux binary for its CPU, the Python wheel); still no version, no id and
+  nothing of the configuration, and the same `User-Agent: ser2netweb`. The sources are asked
+  as in a check, and the installer of the Linux service asks GitHub once more for what it
+  verifies itself. A folder as the source sends nothing; a web server as the source sees the
+  request for the file. A pip installation is updated by pip, whose requests are pip's own:
+  to the package index it is configured with (PyPI by default), with pip's User-Agent, which
+  names the Python version and the system. Who asked for an installation, and who approved
+  a release that could not be verified, is in the audit log; the approval is also in
+  `updates/staged/` in the data folder until the update has ended.
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -239,11 +254,25 @@ başka hiçbiri varsayılan olarak açık değildir.
   dosyalarını GitHub'daki sürümle karşılaştır* işareti kaldırılmadıkça GitHub'daki aynı
   sürümün manifestosuyla karşılaştırılır (`github.com`'a bir istek). GitHub (ve aradaki bir
   proxy, `HTTPS_PROXY`) her ziyarette olduğu gibi bu sunucunun IP adresini ve zamanı görür;
-  GitHub'ın gizlilik bildirimi geçerlidir. Hiçbir şey indirilmez ya da kurulmaz. Kapatmak
+  GitHub'ın gizlilik bildirimi geçerlidir. Kontrol hiçbir şey indirmez ya da kurmaz. Kapatmak
   için: Ayarlar → *Güncellemeler* → *Mod*: *Kapalı: kontrol etme*, ya da `config.json`'da
   `"updates": {"mode": "off"}` (ardından `ser2netweb --reload`); kapalıyken hiçbir şey
   gönderilmez. `ser2netweb --check-update` çalıştırdığınızda bir kez kontrol eder, kapalıyken
   de. İsteğe bağlı *Yeni ser2netweb sürümü* bildirimi diğerleri gibi gider (aşağıda).
+- **Bir güncellemeyi kurmak** (yalnızca bir admin *Kur*'a tıkladığında,
+  `POST /api/v1/updates/install` çağırdığında ya da `ser2netweb --update` çalıştırdığında;
+  *Mod*: *İndir* seçiliyse yalnızca indirme, bir sürüm bulunur bulunmaz): sürümün bu kuruluma
+  ait dosyası `github.com`'dan alınır ve GitHub'ın API'sine o dosyanın onayı (attestation)
+  sorulur. İki istek de dosyayı adlandırır; yani GitHub o zaman hangi tür kurulumun sorduğunu
+  da görür (Windows exe'si, CPU'suna göre Linux binary'si, Python wheel'i); yine sürüm yok,
+  kimlik yok, yapılandırmadan hiçbir şey yok ve aynı `User-Agent: ser2netweb`. Kaynaklar bir
+  kontroldeki gibi sorulur; Linux servisinin kurulum programı da kendi doğruladıkları için
+  GitHub'a bir kez daha sorar. Kaynak bir klasörse hiçbir şey gönderilmez; kaynak bir web
+  sunucusuysa dosya isteğini o görür. Bir pip kurulumunu pip günceller; onun istekleri
+  pip'in kendi istekleridir: ayarlı olduğu paket dizinine (varsayılan PyPI), Python sürümünü
+  ve sistemi adlandıran pip User-Agent'ıyla. Bir kurulumu kimin istediği ve doğrulanamayan
+  bir sürümü kimin onayladığı denetim kaydındadır; onay, güncelleme bitene kadar veri
+  klasöründeki `updates/staged/` içinde de durur.
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
