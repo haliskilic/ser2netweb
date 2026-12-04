@@ -1091,7 +1091,14 @@ def _write(name, data):
     tmp = os.path.join(_UPDATES, name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
-    os.replace(tmp, os.path.join(_UPDATES, name))
+    for attempt in range(40):       # (Windows: not while the test is reading the old one)
+        try:
+            os.replace(tmp, os.path.join(_UPDATES, name))
+            return
+        except OSError:
+            if attempt == 39:
+                raise
+            time.sleep(0.05)
 
 
 def _read(name):
@@ -1153,8 +1160,11 @@ if _DATA and os.path.isdir(_UPDATES):
     from ser2netweb import __version__ as _VERSION
     if _SERVICE and _read("test-fail-start") == _VERSION:
         raise SystemExit(3)             # this version does not start as a service
-    _write("test-started.json", {"version": _VERSION, "pid": os.getpid(), "service": _SERVICE,
-                                 "time": time.time()})
+    try:
+        _write("test-started.json", {"version": _VERSION, "pid": os.getpid(),
+                                     "service": _SERVICE, "time": time.time()})
+    except OSError:
+        pass                            # (the test then sees no start, and says so)
     threading.Thread(target=_watch, args=(_VERSION,), name="update-test", daemon=True).start()
 '''
 
