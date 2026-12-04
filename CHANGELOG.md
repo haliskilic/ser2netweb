@@ -6,6 +6,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Changed
+- **Documentation:** the READMEs are a short front page now (what ser2netweb is, every
+  feature in a line, installing, a quick start, examples); the details they had moved to the
+  guide [`docs/GUIDE.md`](docs/GUIDE.md) and its Turkish twin
+  [`docs/tr/REHBER.md`](docs/tr/REHBER.md), with the features grouped by topic and
+  *Upgrading from 2.9.x* and *Ports below 1024* as sections of their own. Messages and
+  comments that named a README section ("README: Ports below 1024", …) name the guide's. The
+  guide also corrects what a source install does on an out-of-date `lib/`: it starts and
+  warns (it doesn't stop). The `ser2netweb-can` client installs from PyPI.
+
 ## [3.2.0] — 2026-12-04
 **CAN buses.** A USB-CAN adapter on the computer that runs ser2netweb (a Kvaser Leaf v3, any
 SocketCAN adapter, or one that python-can knows) is shared with developers' PCs over the

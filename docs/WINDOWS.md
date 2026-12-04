@@ -243,7 +243,7 @@ Two environment variables change how ser2netweb uses Windows (for the service: s
 environment variables, then restart it): `SER2NETWEB_WINDOWS_LOOP=proactor` lifts the
 512-socket limit of the default event loop, and `SER2NETWEB_WINDOWS_SERIAL=pyserial` goes back
 to pyserial's own serial writes if a virtual COM driver misbehaves with the paced ones
-(README → *Run as a service*).
+(the guide's [*Run as a service*](GUIDE.md#run-as-a-service)).
 
 ser2netweb does not open the firewall for you (secure by default). Prefer binding the admin
 UI to `127.0.0.1` and reaching it over SSH / a reverse proxy if you don't need it on the

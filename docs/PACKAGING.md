@@ -2,7 +2,7 @@
 
 For packagers: what ser2netweb needs from a Linux or BSD distribution, which versions it
 works with and why, and what each distribution still lacks. Users install ser2netweb with
-the release files, the image or pip ([README](../README.en.md)).
+the release files, the image or pip ([README](../README.en.md), [guide](GUIDE.md#install--run)).
 
 ser2netweb is a pure-Python application: the `ser2netweb` package (templates, static
 files and translations inside it), built with setuptools from `pyproject.toml` (PEP 517,

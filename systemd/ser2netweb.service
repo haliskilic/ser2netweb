@@ -1,14 +1,15 @@
 [Unit]
 # One instance. For several on one machine, use the template ser2netweb@.service instead.
 # Up to 2.9.x this unit was ser2net.service, with the user ser2net and /opt/ser2net: moving
-# such an install over is in the README ("Upgrading from 2.9.x"). The new name no longer
+# such an install over is in docs/GUIDE.md ("Upgrading from 2.9.x"). The new name no longer
 # clashes with the classic C ser2net daemon's ser2net.service.
 Description=ser2netweb — serial-to-network bridge with web config UI
 After=network-online.target
 Wants=network-online.target
 # Not After=time-sync.target: on a network without an NTP server the start would wait for
 # good. To wait for the clock, enable systemd-time-wait-sync.service and add
-# After=/Wants=time-sync.target with `systemctl edit ser2netweb` (README: Time synchronisation).
+# After=/Wants=time-sync.target with `systemctl edit ser2netweb` (docs/GUIDE.md: Time
+# synchronisation).
 
 [Service]
 Type=simple
@@ -29,7 +30,7 @@ WorkingDirectory=/opt/ser2netweb
 # choice). To expose it on the LAN, run "systemctl edit ser2netweb" and add
 #   [Service]
 #   Environment=SER2NETWEB_BIND_IP=0.0.0.0 SER2NETWEB_PORT=8080
-# (README: "Run as a service"). Commands run by hand on this data directory go as the
+# (docs/GUIDE.md: "Run as a service"). Commands run by hand on this data directory go as the
 # service user, never as root (root would own what they write, and the service could no
 # longer read it): sudo -u ser2netweb python3 /opt/ser2netweb/ser2netweb.py --data-dir
 # /opt/ser2netweb/data --set-password admin
@@ -103,7 +104,7 @@ SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 # Ports below 1024 (Modbus/TCP's 502, the web UI on 80 or 443): an unprivileged user
 # can't listen on them. To allow it, uncomment both lines, or better add them with
-# "systemctl edit ser2netweb" (README: "Ports below 1024"). It works with
+# "systemctl edit ser2netweb" (docs/GUIDE.md: "Ports below 1024"). It works with
 # NoNewPrivileges=true; whoever may edit mappings can then listen on any free port
 # below 1024. (setcap on python3 does not help: NoNewPrivileges ignores file
 # capabilities, and it would give the right to every Python program on the machine.)

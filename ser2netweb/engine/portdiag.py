@@ -402,7 +402,7 @@ _TEXTS: dict[str, Callable[..., str]] = {
     # (engine/bindhint.py: hint() names the case, note() makes the status's Note)
     "privileged_port": lambda _: _(
         "Ports below 1024 need extra rights on Linux: give ser2netweb the CAP_NET_BIND_SERVICE "
-        "capability (README: “Ports below 1024”), or use port 1024 or above."),
+        "capability (docs/GUIDE.md: “Ports below 1024”), or use port 1024 or above."),
     "excluded_port": lambda _: _(
         "Windows doesn't let ser2netweb use this port: another program holds it, or Windows "
         "reserves it (netsh interface ipv4 show excludedportrange protocol=tcp). Pick "

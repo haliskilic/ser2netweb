@@ -271,12 +271,12 @@ def _remote(target: dict, peer_id: object, mapping: MappingConfig, version: obje
     note = ""
     if (age := _version_label(version)) == "older":
         note = _("{0} runs version {1}, this node {2}: the settings {1} doesn’t have are left "
-                 "out of this form. Upgrade every node to the same version (README: Upgrading "
-                 "a cluster).").format(addr, version, __version__)
+                 "out of this form. Upgrade every node to the same version (docs/GUIDE.md: "
+                 "Upgrading a cluster).").format(addr, version, __version__)
     elif age == "newer":
         note = _("{0} runs version {1}, this node {2}: the settings only {1} has are not in "
-                 "this form, and it keeps them as they are. Upgrade this node too (README: "
-                 "Upgrading a cluster).").format(addr, version, __version__)
+                 "this form, and it keeps them as they are. Upgrade this node too "
+                 "(docs/GUIDE.md: Upgrading a cluster).").format(addr, version, __version__)
     return {"host": target["ip"], "port": target["port"], "addr": addr, "id": peer_id,
             "version_note": note}
 

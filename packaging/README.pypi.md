@@ -44,7 +44,10 @@ and `--install-service`. Docker: `ghcr.io/haliskilic/ser2netweb`.
 ## Links
 
 - Documentation: [README](https://github.com/haliskilic/ser2netweb/blob/main/README.en.md)
-  (English), [README.md](https://github.com/haliskilic/ser2netweb/blob/main/README.md) (Türkçe)
+  (English), [README.md](https://github.com/haliskilic/ser2netweb/blob/main/README.md) (Türkçe);
+  the full guide: [docs/GUIDE.md](https://github.com/haliskilic/ser2netweb/blob/main/docs/GUIDE.md)
+  (English), [docs/tr/REHBER.md](https://github.com/haliskilic/ser2netweb/blob/main/docs/tr/REHBER.md)
+  (Türkçe)
 - Changes: [CHANGELOG.md](https://github.com/haliskilic/ser2netweb/blob/main/CHANGELOG.md)
 - Releases (executables, packages, image):
   [github.com/haliskilic/ser2netweb/releases](https://github.com/haliskilic/ser2netweb/releases)

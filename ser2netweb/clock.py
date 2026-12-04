@@ -1,5 +1,6 @@
 """Times as ser2netweb writes them into its files, and what it can tell about the system
-clock (it never sets the clock: that is the operating system's time sync, see the README).
+clock (it never sets the clock: that is the operating system's time sync, see docs/GUIDE.md,
+Time synchronisation).
 
 ``stamp()`` is the server's local time with its offset from UTC, as all.log, stdout, the
 mapping logs (logs/<id>.log) and audit.log write it since 2.9:
@@ -125,4 +126,4 @@ def warning(store, now: float | None = None) -> str:
                 "it is probably wrong")
     return (f"{head}. Logs, the audit log and backups get wrong times, and sign-ins and "
             "certificate checks can fail. ser2netweb never sets the clock: set it, or let the "
-            "system's time sync (NTP) do it (README: Time synchronisation)")
+            "system's time sync (NTP) do it (docs/GUIDE.md: Time synchronisation)")

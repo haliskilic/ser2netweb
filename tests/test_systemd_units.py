@@ -148,7 +148,7 @@ def test_unprivileged():
         assert one(unit, "User") == "ser2netweb", name
         assert one(unit, "NoNewPrivileges") == "true", name
         assert not values(unit, "AmbientCapabilities"), f"{name}: no capability by default"
-        # ports below 1024: offered, commented out (README: Ports below 1024)
+        # ports below 1024: offered, commented out (docs/GUIDE.md: Ports below 1024)
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         for line in ("#AmbientCapabilities=CAP_NET_BIND_SERVICE",

@@ -2297,7 +2297,7 @@ class _UdpBridge(asyncio.DatagramProtocol):
         # Access control: a TCP listener checks the allow-list in _on_client, but UDP has
         # no accept hook, so it is checked HERE, for every datagram. An unlisted source is
         # dropped entirely: it neither reaches the device nor becomes the peer. The check
-        # looks at the datagram's source address, which a sender can forge (README,
+        # looks at the datagram's source address, which a sender can forge (docs/GUIDE.md,
         # Security); with a reply address the device's output can't be redirected.
         if not r._access.allowed(addr[0]):
             self._refused_log(f"rejected datagram from {_udp_label(addr)}: not in allowed list")

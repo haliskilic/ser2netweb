@@ -14,9 +14,9 @@
 # A strictly confined snap reaches a serial device only through an interface: raw-usb
 # (connected by hand) covers USB serial adapters on any Ubuntu; serial-port needs a slot of a
 # gadget snap (Ubuntu Core) or of snapd's experimental hotplug; built-in UARTs (/dev/ttyS*,
-# /dev/ttyAMA*) stay out of reach on a classic system (README: Snap). can-bus (connected by
-# hand) lets it open SocketCAN interfaces; it can't change their bit rate (no root helper in
-# a snap): set that on the host (systemd-networkd, ip link).
+# /dev/ttyAMA*) stay out of reach on a classic system (docs/GUIDE.md: Snap). can-bus
+# (connected by hand) lets it open SocketCAN interfaces; it can't change their bit rate (no
+# root helper in a snap): set that on the host (systemd-networkd, ip link).
 name: ser2netweb
 title: ser2netweb
 summary: Serial-to-network bridge with a web UI (TCP, telnet, RFC 2217, Modbus, MQTT)

@@ -199,7 +199,7 @@ container with this command finds its data.)
   commands that use the old names keep working; when both are set, the `SER2NETWEB_…` one
   wins. The image's own defaults (`SER2NET_BIND_IP=0.0.0.0`, `SER2NET_PORT=8080`) keep the
   old names on purpose: either name of yours replaces them. All of them:
-  [README.en.md, Environment variables](../README.en.md#environment-variables).
+  [the guide, Environment variables](GUIDE.md#environment-variables).
 
 ## Behind a reverse proxy
 
@@ -231,7 +231,9 @@ Without one they show the container's host name, which is its id unless `hostnam
 The browser keeps their sign-ins apart (on another port than 8080 the cookies' names carry
 a tag of the port). Don't copy a volume to make another instance: start it empty and import
 the mappings (Settings → Mappings export / import); a copy has the same cluster identity
-and session key. README, *Several instances on one machine*, has the whole checklist.
+and session key. The guide's
+[*Several instances on one machine*](GUIDE.md#several-instances-on-one-machine) has the
+whole checklist.
 
 ## Serial devices
 
@@ -300,15 +302,17 @@ helper and is not available from a container. Everything else about CAN buses:
   `--log-opt max-size=10m --log-opt max-file=3` (compose: `logging:`), use the `local`
   driver (`--log-driver local`: compressed, capped at 100 MB by default), or set either for
   every container in `/etc/docker/daemon.json`. How long ser2netweb keeps its own logs, audit
-  log and backups is set under Settings → *Retention* (off by default; see the README's
-  *Retention*); the container's output is kept by Docker's settings alone. The lines name
+  log and backups is set under Settings → *Retention* (off by default; see *Retention* in
+  the guide's [*Configuration & state files*](GUIDE.md#configuration--state-files)); the
+  container's output is kept by Docker's settings alone. The lines name
   clients and the web UI's users by IP address and user name (see
   [PRIVACY.md](PRIVACY.md)); `-e SER2NETWEB_LOG_STDOUT=off` keeps them in `/data/all.log`
   only (`docker logs` then shows just what isn't a log line, such as a start-up error), and
   Settings → Audit log → *Web UI requests in all.log* can leave out page views or every
   request line.
 - **Clock.** A container has no clock of its own: it uses the host's. Keep the host's
-  clock synchronised (NTP; README, *Time synchronisation*): ser2netweb never sets it, and a
+  clock synchronised (NTP; the guide's [*Time synchronisation*](GUIDE.md#time-synchronisation)):
+  ser2netweb never sets it, and a
   wrong clock puts wrong times in logs and backups and makes sign-ins and certificate
   checks fail. The start-up log warns when the clock reads earlier than the newest
   configuration backup.
@@ -343,7 +347,8 @@ helper and is not available from a container. Everything else about CAN buses:
   preserve mappings and the admin password. `config.json` and `backups/` hold secrets in
   plain text (the LDAP, OIDC, SMTP and MQTT passwords, MQTT client and TLS key passwords,
   the webhook URL,
-  the cluster key, the session key and two-factor sign-in keys; see the README's *Configuration & state files*), so keep a copy of
+  the cluster key, the session key and two-factor sign-in keys; see the guide's
+  [*Configuration & state files*](GUIDE.md#configuration--state-files)), so keep a copy of
   `/data` like a password vault. `/data` must be writable: mount the whole
   directory, not `config.json` on its own (it is replaced atomically, which a single-file
   mount doesn't allow). A start rewrites `config.json` only when something changed (the

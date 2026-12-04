@@ -2,9 +2,9 @@
 
   * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both READMEs;
   * every guide in docs/ is linked from both READMEs;
-  * every relative link in the READMEs, docs/*.md, CONTRIBUTING.md and SECURITY.md leads to
-    a file of the repository, and a link to a heading of a Markdown file (#anchor) to a
-    heading that file has (GitHub's anchors).
+  * every relative link in the READMEs, docs/*.md, the Turkish guide (docs/tr/*.md),
+    CONTRIBUTING.md and SECURITY.md leads to a file of the repository, and a link to a
+    heading of a Markdown file (#anchor) to a heading that file has (GitHub's anchors).
 
 Pure file checks (no sockets).
 
@@ -21,7 +21,9 @@ from _server import ROOT
 READMES = ("README.md", "README.en.md")
 DOCS = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
               for p in glob.glob(os.path.join(ROOT, "docs", "*.md")))
-CHECKED = [*READMES, *DOCS, "CONTRIBUTING.md", "SECURITY.md", "ROADMAP.md"]
+TR_DOCS = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
+                 for p in glob.glob(os.path.join(ROOT, "docs", "tr", "*.md")))
+CHECKED = [*READMES, *DOCS, *TR_DOCS, "CONTRIBUTING.md", "SECURITY.md", "ROADMAP.md"]
 # [text](target): the target up to a space or the closing parenthesis
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 

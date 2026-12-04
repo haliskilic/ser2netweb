@@ -16,7 +16,7 @@
 # 4. a mapping on a socat PTY moves data both ways through the sandbox;
 # 5. with a low soft open-file limit (a LimitNOFILE= drop-in) ser2netweb raises it at start;
 # 6. a mapping on port 502 fails with the CAP_NET_BIND_SERVICE hint in all.log; with the
-#    README's drop-in (AmbientCapabilities=CAP_NET_BIND_SERVICE) it listens;
+#    drop-in of docs/GUIDE.md (AmbientCapabilities=CAP_NET_BIND_SERVICE) it listens;
 # 7. an upgrade: lib/ as 2.8 left it (no record, an old version's metadata, a package added
 #    by hand) is refreshed on the next start, once; the added package stays;
 # 8. stop: the clean shutdown line, no restart;
@@ -243,7 +243,7 @@ for _ in $(seq 1 20); do ss -ltn | grep -q '127.0.0.1:502 ' && break; sleep 0.5;
 ss -ltn | grep -q '127.0.0.1:502 ' || fail "nothing listens on 502 with the capability"
 sudo rm "$DROPIN/lowports.conf"
 sudo systemctl daemon-reload
-echo "port 502: refused with the hint; listens with the README's drop-in  OK"
+echo "port 502: refused with the hint; listens with the guide's drop-in  OK"
 
 echo "== 7. an upgrade: lib/ as 2.8 left it"
 sudo systemctl stop ser2netweb

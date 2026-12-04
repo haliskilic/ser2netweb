@@ -269,7 +269,7 @@ jobs:
           cp artifacts/meta-windows-x64/THIRD-PARTY-LICENSES.txt out/ser2netweb-windows-x64.THIRD-PARTY-LICENSES.txt
           cp artifacts/meta-windows-x64/ser2netweb.cdx.json out/ser2netweb-windows-x64.cdx.json
           # the systemd unit for the Linux binaries and the script that installs one with it
-          # (README: Run as a service)
+          # (docs/GUIDE.md: Run as a service)
           cp systemd/ser2netweb-standalone.service out/ser2netweb-standalone.service
           cp systemd/ser2netweb-install.sh out/ser2netweb-install.sh
           # ser2netweb_X.Y.Z_<arch>.deb, ser2netweb-X.Y.Z-1.<arch>.rpm (the guard below
@@ -464,7 +464,7 @@ jobs:
   # release the publish job created doesn't start the workflows that follow releases: they
   # are started here, on main, once it is out (not for a pre-release), each with this tag:
   # package-repo.yml (the APT / DNF repositories on GitHub Pages, docs/PACKAGES.md),
-  # winget.yml and chocolatey.yml (docs/WINDOWS.md), aur.yml and snap.yml (README: Arch
+  # winget.yml and chocolatey.yml (docs/WINDOWS.md), aur.yml and snap.yml (docs/GUIDE.md: Arch
   # Linux (AUR), Snap). The Docker Hub copy is the docker-hub job's, above. Nothing waits for
   # this job, and it runs no action and no repository code.
   channels:

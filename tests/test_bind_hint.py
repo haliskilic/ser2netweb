@@ -5,7 +5,7 @@ systemd unit's user, the Docker image's on the host network). The refused bind s
 "permission denied". Checked:
 - hint(): EACCES on a port below the unprivileged start is "privileged_port" on Linux,
   WSAEACCES (10013) on Windows "excluded_port"; anything else, a port above, a connect-out
-  mapping or macOS give none; the log line names the capability and the README section;
+  mapping or macOS give none; the log line names the capability and the guide's section;
 - a mapping started on port 502 by this account (Linux, not root): its status carries
   the hint (the REST API's status is that same dict), the log explains it; the dashboard
   shows the sentence in English and Turkish;
@@ -61,7 +61,8 @@ def test_hint():
         assert bindhint.hint(denied, 4001, "win32") == bindhint.EXCLUDED_PORT
         assert bindhint.hint(OSError(10048, "only one usage"), 4001, "win32") == ""
         line = bindhint.explain(bindhint.PRIVILEGED_PORT)
-        assert "CAP_NET_BIND_SERVICE" in line and "below 1024" in line and "README" in line
+        assert "CAP_NET_BIND_SERVICE" in line and "below 1024" in line \
+            and "docs/GUIDE.md: Ports below 1024" in line, line
         assert "excludedportrange" in bindhint.explain(bindhint.EXCLUDED_PORT)
         client = MappingConfig.from_dict({"name": "out", "serial": {"port": "/dev/x"},
                                           "network": {"mode": "client", "remote_host": "h",

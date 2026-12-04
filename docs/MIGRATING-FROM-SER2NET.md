@@ -9,7 +9,8 @@ switch.
 
 ## Steps
 
-1. **Install ser2netweb** (standalone binary, Docker or source: README → *Install & run*)
+1. **Install ser2netweb** (standalone binary, Docker or source: the guide's
+   [*Install & run*](GUIDE.md#install--run))
    and open its web UI. Don't start its service on the classic ports yet.
 2. **Import the classic file with a preview.** In **Settings → Mappings export / import**,
    choose the file and **Preview import**: every connection shows as the mapping it
@@ -47,7 +48,8 @@ switch.
 5. **Ports below 1024.** The classic daemon usually ran as root; ser2netweb's systemd
    units run as the unprivileged `ser2netweb` user, which can't listen on a port below 1024
    (the preview names such ports). Give the service the `CAP_NET_BIND_SERVICE` capability
-   (README → *Ports below 1024*) or move the mapping to port 1024 or above.
+   (the guide's [*Ports below 1024*](GUIDE.md#ports-below-1024)) or move the mapping to
+   port 1024 or above.
 6. **Serial devices.** The `ser2netweb` user needs the devices' group (`dialout`, or `uucp` on
    Arch); see [`LINUX-SERIAL.md`](LINUX-SERIAL.md) when a port doesn't open.
 7. Apply the import, enable the mappings you fixed and check the dashboard.
