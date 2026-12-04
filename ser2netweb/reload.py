@@ -142,7 +142,10 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
     can = await state.can.apply(cfg.can_buses)
     done.failed += [f"CAN bus {why}" for why in can.failed]
     now_parts = _parts(cfg)
-    changed_parts = [k for k in now_parts if now_parts[k] != before.parts.get(k)]
+    # (a part written only when it is not empty or not its default, which a change can take
+    # out of the file: api_tokens, pools, updates ...)
+    changed_parts = [k for k in now_parts if now_parts[k] != before.parts.get(k)] + [
+        k for k in before.parts if k not in now_parts]
     done.sections = [f"{k} (everyone was signed out)" if k == "secret_key" else k
                      for k in changed_parts]
     if "cluster" in changed_parts or "instance_id" in changed_parts:
@@ -150,6 +153,8 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
         await state.cluster.start()
     if "secret_key" in changed_parts:
         state.revoked_sessions.clear()  # signed with the old key: dead anyway
+    if "updates" in changed_parts and getattr(state, "updates", None) is not None:
+        state.updates.settings_changed()
     for source in ("ldap", "oidc"):
         if source in changed_parts:  # (their Settings notes are about the old settings)
             for key in [k for k in state.group_warnings if k[0] == source]:

@@ -1,0 +1,375 @@
+"""One update check: ask the sources of updates.sources in turn, the first that answers
+wins; read its manifest and SHA256SUMS, and decide what the release it has is for this node.
+
+  github  GitHub's latest release. Its version is compared first: only a newer one's
+          update-manifest.json and SHA256SUMS are fetched (and kept: an unchanged release,
+          by its ETag, asks nothing more). The manifest's checksums must equal SHA256SUMS
+          and the SHA-256 GitHub's API lists for each file; GitHub's attestation of the
+          manifest must name release.yml at the tag (best effort: when the API can't be
+          asked, that is said, not held against it). Nothing a check asks tells which kind
+          of installation asks.
+  folder  update-manifest.json and SHA256SUMS in a folder; this installation's file must be
+  url     there with its size. A web server with the same files (url). Either is compared
+          with GitHub's manifest of the same release while updates.require_github_match: a
+          difference rejects it, GitHub out of reach leaves it unverified (an admin decides).
+  peer    a cluster node that relays what it downloaded: not available yet, the next source
+          is asked.
+
+The result (a dict, as GET /api/v1/updates shows it; `problems` as codes with their values,
+put into words by problem_text in the reader's language):
+  state   current     no newer release (a pre-release or an older version is never offered)
+          available   a newer release, verified
+          unverified  a newer release that could not be verified completely (see problems)
+          rejected    a newer release whose files don't agree (checksums, GitHub's): not offered
+          failed      no source answered
+Blocking (run it off the event loop).
+"""
+from __future__ import annotations
+
+import dataclasses
+import os
+import time
+from typing import Any, Optional
+
+from ..i18n import _
+from . import MANIFEST, SUMS, github
+from .manifest import (MANIFEST_MAX_BYTES, SUMS_MAX_BYTES, Manifest, ManifestError, check_sums,
+                       parse, parse_sums)
+from .net import FetchError, fetch
+from .version import classify, newer
+from .version import parse as parse_version
+
+STATES = ("off", "pending", "current", "available", "unverified", "rejected", "failed")
+SETTLE_S = 1.0   # a folder's files that don't agree are read again this much later
+
+
+@dataclasses.dataclass
+class Cache:
+    """What a check keeps for the next one (the state file): GitHub's ETag of the latest
+    release with the release's tag, manifest, SHA256SUMS and the SHA-256 the API lists for
+    each file ("sha256:…" by name); the checksums GitHub attested (only "ok" is kept); when
+    GitHub's rate limit lets the API be asked again."""
+    etag: str = ""
+    tag: str = ""
+    manifest: bytes = b""
+    sums: bytes = b""
+    digests: dict[str, str] = dataclasses.field(default_factory=dict)
+    attested: dict[str, str] = dataclasses.field(default_factory=dict)
+    retry_at: float = 0.0
+
+
+@dataclasses.dataclass
+class Found:
+    """What a source has: its manifest and SHA256SUMS."""
+    manifest: Manifest
+    sums: dict[str, str]
+    files: dict[str, dict] = dataclasses.field(default_factory=dict)  # GitHub's list
+
+
+def _problem(code: str, *args: object) -> dict[str, Any]:
+    return {"code": code, "args": [str(a) for a in args]}
+
+
+def problem_text(code: str, args: list[str]) -> str:
+    """A problem of a check in words (the current language)."""
+    a = list(args) + [""] * 3
+    texts = {
+        "no-source": lambda: _("No update source is set (Settings → Updates)."),
+        "source-failed": lambda: f"{a[0]}: {a[1]}",
+        "rate-limited": lambda: _("GitHub’s limit of requests from this address is reached; "
+                                  "asked again after {0} UTC.").format(a[0]),
+        "peer-not-yet": lambda: _("Updates through the cluster node {0} are not available yet.")
+        .format(a[0]),
+        "manifest-invalid": lambda: _("The update manifest of {0} can’t be read: {1}").format(
+            a[0], a[1]),
+        "sums-missing": lambda: _("SHA256SUMS does not list {0}.").format(a[0]),
+        "sums-differ": lambda: _("The checksum of {0} differs from SHA256SUMS.").format(a[0]),
+        "manifest-differs": lambda: _("The update manifest differs from its line in "
+                                      "SHA256SUMS."),
+        "digest-differs": lambda: _("GitHub lists another SHA-256 for {0}.").format(a[0]),
+        "version-differs": lambda: _("The update manifest is for {0}, the release is {1}.")
+        .format(a[0], a[1]),
+        "prerelease": lambda: _("{0} is a pre-release: it is not offered.").format(a[0]),
+        "attestation-missing": lambda: _("GitHub has no attestation that the release workflow "
+                                         "built {0}.").format(a[0]),
+        "attestation-other": lambda: _("GitHub’s attestation of {0} names another workflow or "
+                                       "tag ({1}).").format(a[0], a[1]),
+        "attestation-unknown": lambda: _("GitHub’s attestations could not be checked ({0}).")
+        .format(a[0]),
+        "github-mismatch": lambda: _("The files of {0} at {1} differ from GitHub’s release: "
+                                     "they are not offered.").format(a[0], a[1]),
+        "github-missing": lambda: _("GitHub has no release {0} with an update manifest, so "
+                                    "{1} can’t be checked against it.").format(a[0], a[1]),
+        "github-unreachable": lambda: _("GitHub could not be reached to check the files at "
+                                        "{0} ({1}): an admin decides whether to trust them.")
+        .format(a[0], a[1]),
+        "asset-missing": lambda: _("{0} does not hold {1}, the file this installation "
+                                   "needs.").format(a[0], a[1]),
+        "min-from": lambda: _("{0} updates by itself only from {1} or newer: update this "
+                              "installation by hand.").format(a[0], a[1]),
+        "no-manifest": lambda: _("The release {0} has no update manifest.").format(a[0]),
+    }
+    make = texts.get(code)
+    return make() if make else code + (": " + ", ".join(args) if args else "")
+
+
+def _read_file(path: str, max_bytes: int) -> bytes:
+    with open(path, "rb") as fh:
+        data = fh.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ManifestError(f"{os.path.basename(path)} is larger than {max_bytes} bytes")
+    return data
+
+
+def _parsed(raw_manifest: bytes, raw_sums: bytes, where: str) -> Found:
+    try:
+        return Found(parse(raw_manifest), parse_sums(raw_sums))
+    except ManifestError as e:
+        raise _Unusable(_problem("manifest-invalid", where, e)) from None
+
+
+class _Unusable(Exception):
+    """A source whose files can't be read as a release (its problem)."""
+
+    def __init__(self, problem: dict[str, Any]) -> None:
+        super().__init__(problem["code"])
+        self.problem = problem
+
+
+@dataclasses.dataclass
+class _Run:
+    """One check's working state."""
+    current: str
+    asset_key: Optional[str]
+    cache: Cache
+    now: float
+    api: Optional[str]
+    site: Optional[str]
+    problems: list = dataclasses.field(default_factory=list)
+    sources: list = dataclasses.field(default_factory=list)
+    verification: dict = dataclasses.field(default_factory=dict)
+
+
+def _from_github(run: _Run) -> Optional[Found]:
+    """GitHub's latest release, when it is newer than this version (None: it isn't)."""
+    c = run.cache
+    if c.retry_at > run.now:
+        when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(c.retry_at))
+        raise _Unusable(_problem("rate-limited", when))
+    try:
+        rel, etag = github.latest_release(c.etag if c.manifest or c.tag else "", api=run.api)
+    except FetchError as e:
+        if e.retry_at:
+            c.retry_at = e.retry_at
+            raise _Unusable(_problem("rate-limited", time.strftime(
+                "%Y-%m-%d %H:%M", time.gmtime(e.retry_at)))) from None
+        raise
+    if rel is None:  # unchanged since the last check: what it had is kept
+        if not c.tag:  # (a 304 to a request without an ETag)
+            c.etag = ""
+            raise FetchError("GitHub's answer names no release")
+    else:
+        c.etag = etag
+        if not github.is_release(rel):  # (releases/latest never is one)
+            run.problems.append(_problem("prerelease", rel.version))
+            c.tag, c.manifest, c.sums, c.digests = rel.tag, b"", b"", {}
+            return None
+        if rel.tag != c.tag:
+            c.tag, c.manifest, c.sums = rel.tag, b"", b""
+        c.digests = {name: f["digest"] for name, f in rel.files.items() if f.get("digest")}
+    tag = c.tag
+    version = tag[1:] if tag.startswith("v") else tag
+    if not newer(version, run.current):
+        return None
+    if not (c.manifest and c.sums):
+        try:
+            c.manifest, c.sums = github.manifest_and_sums(tag, site=run.site)
+        except FetchError as e:
+            if e.status == 404:
+                raise _Unusable(_problem("no-manifest", tag)) from None
+            raise
+    found = _parsed(c.manifest, c.sums, f"GitHub {tag}")
+    found.files = {name: {"digest": d} for name, d in c.digests.items()}
+    if found.manifest.version != version:
+        c.manifest = c.sums = b""
+        raise _Unusable(_problem("version-differs", found.manifest.version, version))
+    return found
+
+
+def _from_folder(path: str) -> Found:
+    return _parsed(_read_file(os.path.join(path, MANIFEST), MANIFEST_MAX_BYTES),
+                   _read_file(os.path.join(path, SUMS), SUMS_MAX_BYTES), path)
+
+
+def _settled(read) -> Found:
+    """A folder's or web server's files, read again once a second later when the manifest
+    and SHA256SUMS don't agree: --make-update-mirror replaces one after the other, and a
+    check may come in between."""
+    found = read()
+    if check_sums(found.manifest, found.sums):
+        time.sleep(SETTLE_S)
+        found = read()
+    return found
+
+
+def _from_url(url: str) -> Found:
+    base = url if url.endswith("/") else url + "/"
+    manifest = fetch(base + MANIFEST, max_bytes=MANIFEST_MAX_BYTES).body
+    sums = fetch(base + SUMS, max_bytes=SUMS_MAX_BYTES).body
+    return _parsed(manifest, sums, url)
+
+
+def _attest(run: _Run, sha256: str, name: str, tag: str) -> str:
+    """GitHub's attestation of one file (cached once it is "ok"); its problem added."""
+    if run.cache.attested.get(sha256) == "ok":
+        return "ok"
+    if run.cache.retry_at > run.now:
+        result = github.Attestation("unknown", "rate limit")
+    else:
+        result = github.attestation(sha256, tag, api=run.api)
+    if result.retry_at:
+        run.cache.retry_at = result.retry_at
+    if result.state == "ok":
+        run.cache.attested[sha256] = "ok"
+    elif result.state == "missing":
+        run.problems.append(_problem("attestation-missing", name))
+    elif result.state == "other":
+        run.problems.append(_problem("attestation-other", name, result.detail))
+    elif result.state == "unknown":
+        run.problems.append(_problem("attestation-unknown", result.detail))
+    return result.state
+
+
+def _verify_github(run: _Run, found: Found) -> tuple[bool, bool]:
+    """(rejected, unverified) of a release from GitHub. The manifest's attestation is looked
+    up, not the one of this installation's file: the manifest, attested, vouches for every
+    file's SHA-256, and the lookup of one file's would tell GitHub which kind of
+    installation asks (a download checks the file against the manifest)."""
+    m = found.manifest
+    rejected = False
+    for a in m.assets.values():
+        listed = (found.files.get(a.name) or {}).get("digest", "")
+        if listed.startswith("sha256:") and listed[7:] != a.sha256:
+            run.problems.append(_problem("digest-differs", a.name))
+            rejected = True
+    state = _attest(run, m.sha256, MANIFEST, m.tag)
+    run.verification["attestation"] = state
+    return rejected, state in ("other", "missing")
+
+
+def _verify_elsewhere(run: _Run, found: Found, where: str, path: str,
+                      require_github: bool) -> tuple[bool, bool]:
+    """(rejected, unverified) of a release from a folder or URL: this installation's file
+    there (a folder), GitHub's manifest of the release the same."""
+    m = found.manifest
+    asset = m.asset(run.asset_key) if run.asset_key else None
+    if path and asset is not None:
+        try:
+            size = os.stat(os.path.join(path, asset.name)).st_size
+        except OSError:
+            size = -1
+        if size != asset.size:
+            run.problems.append(_problem("asset-missing", path, asset.name))
+    if not require_github:
+        run.verification["github"] = "skipped"
+        return False, False
+    try:
+        raw = github.manifest_of(m.tag, site=run.site)
+    except FetchError as e:
+        if e.status == 404:
+            run.verification["github"] = "missing"
+            run.problems.append(_problem("github-missing", m.version, where))
+            return True, False
+        run.verification["github"] = "unreachable"
+        run.problems.append(_problem("github-unreachable", where, e))
+        return False, True
+    try:
+        theirs = parse(raw)
+    except ManifestError as e:
+        run.verification["github"] = "unreadable"
+        run.problems.append(_problem("manifest-invalid", f"GitHub {m.tag}", e))
+        return False, True
+    if not m.same_release(theirs):
+        run.verification["github"] = "mismatch"
+        run.problems.append(_problem("github-mismatch", m.version, where))
+        return True, False
+    run.verification["github"] = "match"
+    return False, False
+
+
+def run_check(settings, current: str, asset_key: Optional[str], cache: Cache,
+              now: Optional[float] = None, *, api: Optional[str] = None,
+              site: Optional[str] = None) -> dict[str, Any]:
+    """Check the sources of `settings` (UpdateSettings) for a release newer than `current`;
+    `asset_key`: the manifest's key of the file this installation would need (None: no
+    such file, Docker). `cache` is updated in place. `api` / `site`: GitHub's API and web
+    addresses (tests). Returns the result (module docstring)."""
+    run = _Run(current, asset_key, cache, time.time() if now is None else now, api, site)
+    out: dict[str, Any] = {"state": "failed", "checked_at": run.now, "source": None,
+                           "latest": None, "verification": run.verification,
+                           "problems": run.problems, "sources": run.sources}
+    if not settings.sources:
+        run.problems.append(_problem("no-source"))
+        return out
+    for s in settings.sources:
+        before = len(run.problems)  # (those of the sources that did not answer)
+        entry: dict[str, Any] = {"kind": s.kind, "where": s.where(), "state": "failed"}
+        run.sources.append(entry)
+        if s.kind == "peer":
+            entry["state"] = "not-yet"
+            run.problems.append(_problem("peer-not-yet", s.node))
+            continue
+        try:
+            if s.kind == "github":
+                found = _from_github(run)
+            elif s.kind == "folder":
+                found = _settled(lambda path=s.path: _from_folder(path))
+            else:
+                found = _settled(lambda url=s.url: _from_url(url))
+        except _Unusable as e:
+            entry["error"] = problem_text(e.problem["code"], e.problem["args"])
+            run.problems.append(e.problem)
+            continue
+        except (FetchError, OSError, ManifestError) as e:
+            why = getattr(e, "strerror", None) or str(e)
+            entry["error"] = why
+            run.problems.append(_problem("source-failed", s.label(), why))
+            continue
+        entry["state"] = "answered"
+        out["source"] = {"kind": s.kind, "where": s.where()}
+        # the problems of the sources that did not answer are in `sources`
+        del run.problems[:before]
+        return _decide(run, out, s, found, settings)
+    return out
+
+
+def _decide(run: _Run, out: dict, source, found: Optional[Found], settings) -> dict[str, Any]:
+    if found is None:  # (GitHub: nothing newer)
+        out["state"] = "current"
+        if run.cache.tag:
+            out["latest"] = {"version": run.cache.tag.removeprefix("v")}
+        return out
+    m = found.manifest
+    out["latest"] = {**m.view(), "kind": classify(run.current, m.version)}
+    parsed = parse_version(m.version)
+    if parsed is not None and not parsed.is_release:
+        run.problems.append(_problem("prerelease", m.version))
+        out["state"] = "current"
+        return out
+    if out["latest"]["kind"] is None:  # not newer (a folder may hold an older release)
+        out["state"] = "current"
+        return out
+    sums = check_sums(m, found.sums)
+    run.problems += [_problem(code, name) for code, name in sums]
+    run.verification["sums"] = "failed" if sums else "ok"
+    if source.kind == "github":
+        rejected, unverified = _verify_github(run, found)
+    else:
+        rejected, unverified = _verify_elsewhere(
+            run, found, source.label(), source.path if source.kind == "folder" else "",
+            settings.require_github_match)
+    if m.min_from and newer(m.min_from, run.current):
+        run.problems.append(_problem("min-from", m.version, m.min_from))
+    out["state"] = ("rejected" if sums or rejected else
+                    "unverified" if unverified else "available")
+    return out

@@ -260,6 +260,7 @@ PORTABLE = [
     "test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
     "test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
+    "test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
