@@ -779,6 +779,24 @@ def test_rollback():
             assert out["detail"].count("\n") == 0
             assert any("going back to 3.2.0" in line for line in box.log) and any(
                 "rolled back" in line for line in box.log), box.log
+            # the helper unit, restarted for the update, is restarted for the way back
+            # too, whatever state the new version left it in
+            box.helper = "active"
+
+            def helper_fails(b: Box) -> None:
+                b.helper = "failed"
+                b.write_result(install.new_result(b.request["id"], NEW, ["no"]))
+            box.result = helper_fails
+            box.ask()
+            rolled_back(box, "reports problems: no")
+            assert box.calls == ["is-active ser2netweb-helper.service",
+                                 "restart ser2netweb-helper.service",
+                                 "restart ser2netweb.service",
+                                 "reset-failed ser2netweb.service",
+                                 "reset-failed ser2netweb-helper.service",
+                                 "restart ser2netweb-helper.service",
+                                 "restart ser2netweb.service"], box.calls
+            box.helper = "inactive"
 
             # it says nothing in time
             box.result = "none"

@@ -798,6 +798,7 @@ class _Run:
         self.updates = -1      # <data>/updates
         self.owner = (-1, -1)  # the data folder's owner: whose outcome.json becomes
         self.stopped = False   # SIGTERM / SIGINT came
+        self.helper = False    # the helper unit ran when the update began
 
     def say(self, text: str) -> None:
         about = " ".join(x for x in (self.version, f"({self.rid})" if self.rid else "") if x)
@@ -886,7 +887,10 @@ class _Run:
         file; first, so that ser2netweb finds its own version of it), then the service.
         "" when the service's restart went through, else why not."""
         s = self.s
-        if self.state(s.helper) == "active":
+        # (once it was restarted for the update it is restarted for the way back too,
+        # whatever the new version made of it)
+        if self.helper or self.state(s.helper) == "active":
+            self.helper = True
             rc, out = self.systemctl("restart", s.helper)
             self.say(f"{s.helper} restarted" if rc == 0 else
                      f"note: {s.helper} could not be restarted ({_last(out)})")
@@ -990,7 +994,8 @@ class _Run:
         # (written before the restart: the version before finds it at its start)
         self.outcome(ROLLED_BACK, why)
         # (the starts that failed were the new version's: they don't count against this one)
-        self.systemctl("reset-failed", s.service)
+        for unit in (s.service, s.helper) if self.helper else (s.service,):
+            self.systemctl("reset-failed", unit)
         again = self.restart()
         if again:
             self.outcome(ROLLED_BACK, f"{why}; and {s.version}, put back, did not start: {again}")
