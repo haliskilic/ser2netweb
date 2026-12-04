@@ -168,7 +168,11 @@ def view(state: AppState) -> dict[str, Any]:
             "install": install_view(state),
             # the Linux binary under systemd: what root's installer accepts
             "trusted": [_source_label(t) for t in trusted] if trusted is not None else None,
-            "untrusted": untrusted_sources(s, trusted) if trusted is not None else []}
+            "untrusted": untrusted_sources(s, trusted) if trusted is not None else [],
+            # (root's installer trusts no cluster node: a release from one is installed
+            # only when a source it trusts has the same)
+            "peers_untrusted": [x.label() for x in s.sources if x.kind == "peer"]
+            if trusted is not None else []}
 
 
 def confirm(state: AppState, version: str) -> dict[str, Any]:
@@ -379,16 +383,19 @@ def openapi_schemas() -> dict[str, Any]:
                 "kind": {"type": "string", "enum": ["patch", "minor", "major"],
                          "nullable": True}}},
             "source": {"type": "string", "nullable": True,
-                       "description": "the source that answered: github, folder, url"},
+                       "description": "the source that answered: github, folder, url, "
+                                      "peer"},
             "verification": {"type": "object", "additionalProperties": {"type": "string"},
                              "description": "sums: ok / failed; attestation (GitHub): ok, "
                                             "other, missing, listed, unknown; github (a "
-                                            "folder or URL): match, mismatch, missing, "
-                                            "unreachable, skipped"},
+                                            "folder, URL or cluster node): match, mismatch, "
+                                            "missing, unreachable, skipped; relay (a "
+                                            "cluster node): vouched (it compared the "
+                                            "release with GitHub), none"},
             "problems": {"type": "array", "items": problem},
             "sources": {"type": "array", "items": {"type": "object", "properties": {
                 "kind": {"type": "string"},
-                "state": {"type": "string", "enum": ["answered", "failed", "not-yet"]}}}},
+                "state": {"type": "string", "enum": ["answered", "failed"]}}}},
             "install": install,
             "how": {"type": "object", "description": "how this installation is updated to "
                                                      "the release found",
