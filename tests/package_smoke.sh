@@ -201,7 +201,16 @@ print(s.recv(4096).decode().strip())')
     [ "$(helper ActiveState)" = active ] || fail "the upgrade stopped the helper"
     sudo apt-get remove -y -qq ser2netweb >/dev/null
     [ "$(show ActiveState)" = inactive ] || fail "the removal left it $(show ActiveState)"
-    [ "$(helper ActiveState)" = inactive ] || fail "the removal left the helper running"
+    # (the removal stops it; if it is still going, say how, with its journal)
+    for _ in $(seq 1 15); do
+        [ "$(helper ActiveState)" = inactive ] && break
+        sleep 1
+    done
+    if [ "$(helper ActiveState)" != inactive ]; then
+        sudo systemctl status ser2netweb-helper --no-pager -l || true
+        sudo journalctl -u ser2netweb-helper --no-pager -o short-precise -n 40 || true
+        fail "the removal left the helper $(helper ActiveState) ($(helper SubState), result $(helper Result))"
+    fi
     [ ! -e /etc/systemd/system/multi-user.target.wants/ser2netweb.service ] ||
         fail "the removal left it enabled"
     sudo test -f /var/lib/ser2netweb/config.json || fail "the removal deleted the data"

@@ -30,6 +30,13 @@ python-can and cantools are optional: they are inside the standalone executables
 image; a pip / pipx install takes the extras `ser2netweb[can]` and `ser2netweb[dbc]` (or
 `[all]`). A systemd unit copied into `/etc/systemd/system` by hand refuses CAN sockets until
 the new one is copied (`ser2netweb-install.sh` run with this release's files installs it).
+Three things to know: a public URL whose path begins with `/can` (a reverse proxy's prefix) is
+reset at load, as `/can` is now a page of the web UI: give the proxy another prefix; every
+signed-in account can now make REST API tokens for itself, acting with its own role and no
+more (an admin sees and revokes them; an account removed from LDAP or the OIDC provider keeps
+its tokens until its account is deleted here too); and LDAP / OIDC names `api-token`,
+`api-token:…` and names in parentheses are refused at sign-in, as the audit log uses them for
+tokens.
 **Going back to 3.1.x:** 3.1.x drops `can_buses`, the personal access tokens and the two CAN
 notification events at its first save (`backups/` keeps the file), and those tokens stop
 working there.

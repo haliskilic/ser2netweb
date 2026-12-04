@@ -1139,21 +1139,26 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
 
 Checked on hardware (see above): with one Leaf v3 per computer and no bus, the Linux and
 Windows backends, the diagnosis of a lone adapter, settings, CAN FD set-up, the LED,
-re-plugging, CanKing on the same channel and the developer clients over the network; then
-with two Leaf v3 on one bus, one on Linux and one on Windows (CANlib), at 250 kbit/s on a
-short cable without termination resistors: traffic both ways, the frame order, the
-adapter's time stamps on received and sent frames, latency on the adapter's clock (median
-about 2 ms request to response), a bit rate mismatch with bus-off loops, restart after
-bus-off by itself and by hand, listen only and Flush, the bit rate scan finding a sender,
-the rest-bus simulation's cycle times (within 1 %), a generated load of 60 % with every
-frame received in order, recordings, captures and replay, the Kvaser virtual-channel bridge
-with CanKing, the developer clients over the network, and exclusive mode (lending) to Windows
-while the other node keeps sending. Classic CAN at 500 kbit/s and 1 Mbit/s passed with bus
-errors on that unterminated cable, CAN FD at 2 Mbit/s did not get through it.
+re-plugging, CanKing on the same channel and the developer clients over the network. Then two
+Leaf v3 on one bus, one on Linux (`kvaser_usb`) and one on Windows (CANlib), first on a short
+unterminated cable at 250 kbit/s (traffic both ways and its order, the adapter's time stamps,
+latency, bit rate mismatches with bus-off loops, restarts by itself and by hand, listen only
+and Flush, the bit rate scan, the rest-bus simulation's cycle times within 1 %, a 60 % load,
+recordings and replay, the CanKing bridge, the developer clients, lending to Windows while the
+other node sends), then terminated at both ends with 120 Ω: every classic bit rate from 10
+kbit/s to 1 Mbit/s with sample points from 70 to 87.5 %, jump widths 1 and 2 and
+register-style segments, two nodes sampling at different points; CAN FD 250k/1M, 250k/2M,
+500k/1M to 500k/8M and 1M/2M to 1M/8M, every length to 64 bytes, with and without the bit rate
+switch, data sample points given and left open; non-ISO CAN FD on both and an ISO node against
+a non-ISO one (failing, as it must); classic DLC 9 to 15 both ways; TDC auto at 1M/8M; the
+modes each adapter lacks refused with the reason (loopback, presume-ack, triple sampling, TDC
+on Linux, manual TDC through CANlib); both directions at once at 125k, 500k, 1M, 500k/2M and
+1M/8M without a frame lost or out of order; latency on the adapter's clock (0.4 ms at 1
+Mbit/s, 0.5 ms at 1M/8M, 1.3 ms at 125k); and an overnight run at 100 frames/s each way (8.7
+hours on the final code) without a loss.
 
-Still to be checked on a terminated bus: CAN FD data rates up to 8 Mbit/s and full load at
-1 Mbit/s (20 000 frames per second end to end). Exclusive mode stays experimental. The
-modes for driver tests through CANlib are tested against a stand-in for CANlib only: on a
-Leaf v3 still to be checked are non-ISO CAN FD (and CANlib refusing an ISO handle on a
-non-ISO channel), a classic frame sent with a DLC of 9 to 15, and whether it takes three
-samples per bit.
+Still to be checked: a full load at 1 Mbit/s (about 8000 frames per second; the bench reached
+3300 from Linux, and about 450 through CANlib on Windows), a Leaf v3 taking three samples per
+bit (it refused at 125 kbit/s), a jump width of 4 at a high sample point through CANlib
+(refused: CANlib's classic parameters allow no such timing), and in exclusive mode the vendor
+tools that open only physical channels, J2534 and RP1210. Exclusive mode stays experimental.
