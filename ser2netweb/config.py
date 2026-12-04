@@ -218,7 +218,8 @@ def _icacls_private(path: str, grants: list[str]) -> None:
 # What ser2netweb itself puts in its data directory (the folder of config.json, which may have
 # another name with --config): all.log and audit.log with their rotated copies, logs/,
 # traces/, backups/, tls/ (a generated certificate), admin-requests/ (ser2netweb/accounts.py),
-# can/ (the CAN buses' own files: ser2netweb/can/manager.py), the instance lock
+# can/ (the CAN buses' own files: ser2netweb/can/manager.py), updates/ (a release that is
+# downloaded to be installed: ser2netweb/updates/install/), the instance lock
 # (ser2netweb/datalock.py), setup-code.txt (ser2netweb/state.py), the Sparkplug B bdSeq
 # file (ser2netweb/engine/sparkplug_node.py), hang.log of the loop watchdog (ser2netweb/watchdog.py), the
 # Windows service's service.log (ser2netweb/winservice.py), each with a kept older copy, and the
@@ -229,6 +230,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
+                       "updates",            # (ser2netweb/updates/install/)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
@@ -3476,8 +3478,10 @@ class NotificationSettings:
 # ---------------------------------------------------------------------------
 # Updates (ser2netweb/updates/): telling the admins about a new release
 # ---------------------------------------------------------------------------
-# off: nothing is checked; notify (the default): check, show, notify; download / auto: as
-# notify until installing is available
+# off: nothing is checked; notify (the default): check, show, notify, and download a
+# release only when an admin installs it; download: a newer release is downloaded and
+# verified as soon as it is found, and installed when an admin says so; auto: as download
+# until automatic installs are available
 UPDATE_MODES = ("off", "notify", "download", "auto")
 UPDATE_SOURCE_KINDS = ("github", "folder", "url", "peer")
 UPDATE_SOURCES_MAX = 8
@@ -5445,6 +5449,16 @@ class ConfigStore:
             self.log(f"WARNING: could not keep a backup of config.json in {self.backup_dir}: "
                      f"{e}")
             return ""
+
+    def backup_current(self) -> str:
+        """Make config.json as it is on disk now the newest backup (before an update hands
+        over to another version); its name, "" when there is no config.json or the backup
+        could not be written (logged). Blocking."""
+        try:
+            current, _seen = self.read_current()
+        except OSError:
+            return ""
+        return self._add_backup(current)
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
