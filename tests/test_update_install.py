@@ -177,7 +177,7 @@ async def until(cond, timeout=10.0, what="it"):
     end = time.monotonic() + timeout
     while not cond():
         if time.monotonic() > end:
-            raise AssertionError(f"timed out waiting for {what}")
+            raise AssertionError(f"timed out waiting for {what() if callable(what) else what}")
         await asyncio.sleep(0.02)
 
 
@@ -1093,7 +1093,9 @@ def test_after_a_restart():
                                    install.new_outcome({"id": pending["id"], "from": __version__,
                                                         "version": MINOR}, install.FAILED,
                                                        "the release is not newer"))
-                await until(lambda: c.install_status()["state"] == "failed")
+                await until(lambda: c.install_status()["state"] == "failed",
+                            what=lambda: f"failed: {c.install_status()}, {st.lines[-4:]}, "
+                                         f"{files_of(tmp)}")
                 assert c.install_status()["detail"] == "the release is not newer"
                 assert len(st.notifier.of("update_failed")) == 1 and files_of(tmp) == []
                 await c.stop()

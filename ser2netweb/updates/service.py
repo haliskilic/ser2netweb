@@ -406,10 +406,18 @@ class UpdateChecker:
                 await task
 
     def _later(self, coro: Any, name: str) -> None:
-        """Run `coro` beside everything else until it ends, or until stop()."""
+        """Run `coro` beside everything else until it ends, or until stop(); an error that
+        ends it is logged (it would otherwise leave the update's state as it was)."""
         task = asyncio.create_task(coro, name=name)
         self._after.add(task)
         task.add_done_callback(self._after.discard)
+        task.add_done_callback(self._said_if_failed)
+
+    def _said_if_failed(self, task: asyncio.Task) -> None:
+        if task.cancelled() or task.exception() is None:
+            return
+        e = task.exception()
+        self.state.log(f"WARNING: updates: {task.get_name()} stopped: {type(e).__name__}: {e}")
 
     def settings_changed(self) -> None:
         """Settings -> Updates was saved, or config.json reloaded: look again now."""
@@ -1139,8 +1147,10 @@ class UpdateChecker:
         result = await asyncio.to_thread(_install.read_result, self.state.data_dir,
                                          pending["id"])
         told = result is not None and result["ok"] is False
-        _selfcheck.report_failed(self.state, pending, outcome, why, notify=not told)
-        await self._remember(pending, outcome, why)
-        await asyncio.to_thread(self._clean, "")
-        self._staged = None
-        self._set(outcome, pending["to"], why)
+        try:
+            _selfcheck.report_failed(self.state, pending, outcome, why, notify=not told)
+            await self._remember(pending, outcome, why)
+            await asyncio.to_thread(self._clean, "")
+        finally:   # (what became of it is shown even when tidying up failed)
+            self._staged = None
+            self._set(outcome, pending["to"], why)
