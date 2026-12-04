@@ -306,6 +306,8 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .or-line { text-align: center; margin: .8rem 0; }
 /* a one-time token or key: one click selects all of it (a double click stops at a "-") */
 .token-box { word-break: break-all; margin-top: .4rem; -webkit-user-select: all; user-select: all; }
+/* Settings → Updates: its texts name folders and files (a path has no space to wrap at) */
+#updates p { overflow-wrap: anywhere; }
 /* the Modbus points editor (static/points.js): a wrapping box of fields per point, over the
    points JSON box of the mapping form */
 .points-editor { display: block; margin: -4px 0 12px; }
