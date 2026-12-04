@@ -839,11 +839,38 @@ class ClusterDiscovery:
 
     # ----- peer HTTP (signed; the raw key only for nodes running 2.8.0 or older) -----
     async def get_peer(self, target: dict, path: str, query: dict | None = None,
-                       timeout: float = 3.0) -> dict | None:
+                       timeout: float = 3.0, *, signed: bool = False) -> dict | None:
         """GET a key-guarded path of a known peer: its JSON answer, or None (no answer,
-        refused, not a ser2netweb node)."""
-        status, data = await self._request(target, "GET", path, query, None, timeout)
+        refused, not a ser2netweb node). `signed`: only a signed request and a reply signed
+        for it count - never the raw key of a node running 2.8.0 or older, whose answer
+        nothing vouches for (the update relay's)."""
+        status, data = await self._request(target, "GET", path, query, None, timeout,
+                                           signed=signed)
         return data if 200 <= status < 300 else None
+
+    async def download_peer(self, target: dict, path: str, write: Callable[[bytes], None],
+                            limit: int, timeout: float = 15.0) -> int:
+        """GET a key-guarded path of a known peer whose answer is a file (the update
+        relay's): its body goes to write(chunk) as it comes, in a worker thread, and at
+        most `limit` bytes of it (OSError beyond). Signed only, never the raw key, and to a
+        peer whose id this node knows (a get_peer(signed=True) before it learns it and its
+        clock); the reply itself is not signed - the caller checks the file. Returns the
+        HTTP status: 0 when nothing was sent or nothing answered; the body of an answer
+        other than 200 is not passed on. Raises OSError (the connection broke) and what
+        write raises."""
+        k = _target_key(target)
+        t = next((x for x in self.all_targets() if _target_key(x) == k), None)
+        if t is None:
+            return 0
+        try:
+            url = peer_url(t["scheme"], t["ip"], t["port"], path)
+        except ValueError:
+            return 0
+        how = self._how(t, self._links.get(k) or _Link())
+        if isinstance(how, str) or how["mode"] != "v2":
+            return 0
+        return await asyncio.get_running_loop().run_in_executor(
+            self._pool(), self._stream, url, how, write, limit, timeout)
 
     async def post_peer(self, target: dict, path: str, fields, timeout: float = 6.0,
                         actor: str = "") -> dict | None:
@@ -903,13 +930,15 @@ class ClusterDiscovery:
                                     actor=actor)
 
     async def _request(self, target: dict, method: str, path: str, query: dict | None,
-                       body: bytes | None, timeout: float) -> tuple[int, dict | None]:
+                       body: bytes | None, timeout: float,
+                       signed: bool = False) -> tuple[int, dict | None]:
         """One key-guarded request: (HTTP status, 0 when nothing usable answered; the
         reply's JSON object or None). Made only to a discovered or configured peer, at
         an address peer_url accepts. Signed, unless the peer runs 2.8.0 or older (see
-        _how); sent again at most a few times when the answer teaches this node what a
-        signed request needs (the peer's id or clock, the other key) or that the peer
-        is an older node."""
+        _how; with `signed`, such a peer is sent nothing and only a reply signed for the
+        request counts); sent again at most a few times when the answer teaches this
+        node what a signed request needs (the peer's id or clock, the other key) or that
+        the peer is an older node."""
         k = _target_key(target)
         t = next((x for x in self.all_targets() if _target_key(x) == k), None)
         if t is None:
@@ -930,6 +959,8 @@ class ClusterDiscovery:
                 link.problem = how
                 self._note(t, _PROBLEMS[how])
                 return 0, None
+            if signed and how["mode"] != "v2":   # (never the raw key for this request)
+                return 0, None
             try:
                 ans = await asyncio.get_running_loop().run_in_executor(
                     self._pool(), self._http, method, url, body, timeout, how)
@@ -940,6 +971,8 @@ class ClusterDiscovery:
                 break
             steps.append(step)
         self._note(t, ans.problem)
+        if signed and not ans.signed:
+            return 0, None
         return ans.status, ans.data
 
     def _how(self, t: dict, link: _Link) -> dict | str:
@@ -1058,6 +1091,48 @@ class ClusterDiscovery:
                 max_workers=HTTP_WORKERS, thread_name_prefix="cluster-http")
         return self._executor
 
+    def _sign_into(self, headers: dict, method: str, url: str, body: bytes | None,
+                   how: dict) -> str:
+        """Put X-Cluster-Auth for a signed request into `headers` (see _how); its nonce."""
+        parts = urllib.parse.urlsplit(url)
+        target = canonical_target(urllib.parse.unquote(parts.path), parts.query)
+        me, nonce = wire_id(self.config.instance_id), secrets.token_hex(16)
+        ts = f"{time.time() + how['offset']:.3f}"
+        headers[AUTH_HEADER] = format_auth({
+            "from": me, "to": how["to"], "ts": ts, "nonce": nonce,
+            "sig": request_mac(how["key"], method, target, body, me, how["to"], ts, nonce)})
+        return nonce
+
+    def _stream(self, url: str, how: dict, write: Callable[[bytes], None], limit: int,
+                timeout: float) -> int:
+        """download_peer's request (in a worker thread): its status; the body of a 200 to
+        write(), at most `limit` bytes. Raises OSError, and what write raises."""
+        headers = {"User-Agent": user_agent()}
+        self._sign_into(headers, "GET", url, None, how)
+        req = urllib.request.Request(url, method="GET", headers=headers)  # noqa: S310 - peer_url(): http(s)
+        try:
+            resp = self._opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            with contextlib.closing(e):
+                return e.code
+        except Exception as e:  # no connection, timeout, TLS ...
+            raise OSError(str(getattr(e, "reason", "") or e) or type(e).__name__) from None
+        with resp:
+            if resp.status != 200:
+                return resp.status
+            got = 0
+            while True:
+                try:
+                    chunk = resp.read(1 << 16)
+                except Exception as e:  # cut off, timed out
+                    raise OSError(f"the answer could not be read: {e}") from None
+                if not chunk:
+                    return 200
+                got += len(chunk)
+                if got > limit:
+                    raise OSError(f"the answer is larger than {limit} bytes")
+                write(chunk)
+
     def _http(self, method: str, url: str, body: bytes | None, timeout: float,
               how: dict) -> _Answer:
         """Make one peer request (in a worker thread), authenticated as *how* says (see
@@ -1067,13 +1142,7 @@ class ClusterDiscovery:
         if how["mode"] == "legacy":
             headers[KEY_HEADER] = key_header(how["key"])
         else:
-            parts = urllib.parse.urlsplit(url)
-            target = canonical_target(urllib.parse.unquote(parts.path), parts.query)
-            me, nonce = wire_id(self.config.instance_id), secrets.token_hex(16)
-            ts = f"{time.time() + how['offset']:.3f}"
-            headers[AUTH_HEADER] = format_auth({
-                "from": me, "to": how["to"], "ts": ts, "nonce": nonce,
-                "sig": request_mac(how["key"], method, target, body, me, how["to"], ts, nonce)})
+            nonce = self._sign_into(headers, method, url, body, how)
         if body is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
         req = urllib.request.Request(url, data=body, method=method,  # noqa: S310 - peer_url(): http(s)
