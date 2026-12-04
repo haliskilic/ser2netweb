@@ -2401,7 +2401,8 @@ move /y "%ProgramFiles%\ser2netweb\ser2netweb.exe.previous" "%ProgramFiles%\ser2
 sc start ser2netweb
 ```
 
-(what an older version does with a newer `config.json`: *Going back to an older version* in
+(the `move` once `sc query ser2netweb` says STOPPED; what an older version does with a newer
+`config.json`: *Going back to an older version* in
 [Configuration & state files](#configuration--state-files)). An exe run by hand replaces its
 own file when its folder can be written: the running exe is renamed to
 `ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old

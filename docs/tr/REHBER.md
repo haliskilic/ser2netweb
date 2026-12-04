@@ -2487,7 +2487,8 @@ move /y "%ProgramFiles%\ser2netweb\ser2netweb.exe.previous" "%ProgramFiles%\ser2
 sc start ser2netweb
 ```
 
-(eski bir sürümün daha yeni bir `config.json` ile ne yaptığı:
+(`move` komutunu `sc query ser2netweb` STOPPED dedikten sonra verin; eski bir sürümün daha
+yeni bir `config.json` ile ne yaptığı:
 [Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
 dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi dosyasını değiştirir:
 çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
