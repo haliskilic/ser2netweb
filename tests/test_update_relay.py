@@ -44,9 +44,11 @@ import logging
 import os
 import secrets
 import shutil
+import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -805,7 +807,14 @@ def test_no_raw_key():
 
 # ---------------------------------------------------------------------------- the page
 def test_linux_note():
-    from ser2netweb.updates.install import linux
+    # (off Linux, linux.py can't be imported: a stand-in module with what the page asks)
+    stand_in = None
+    try:
+        from ser2netweb.updates.install import linux
+    except ImportError:
+        name = "ser2netweb.updates.install.linux"
+        linux = stand_in = sys.modules[name] = types.ModuleType(name)
+        setattr(sys.modules["ser2netweb.updates.install"], "linux", stand_in)
 
     csrf = "relay-test-csrf"
     config = {"users": [{"username": "admin", "password_hash": hash_password(PW), "role": "admin",
@@ -845,6 +854,9 @@ def test_linux_note():
             linux.trusted_sources = kept
         else:
             del linux.trusted_sources
+        if stand_in is not None:
+            del sys.modules["ser2netweb.updates.install.linux"]
+            delattr(sys.modules["ser2netweb.updates.install"], "linux")
     print("Settings -> Updates of the Linux binary under systemd: root's installer trusts no "
           "cluster node, said  OK")
 
