@@ -164,27 +164,32 @@ def recheck(result: dict[str, Any], current: str = __version__) -> dict[str, Any
 
 
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+_TWO_WORDS = re.compile(r"[A-Za-z]{1,15}/[A-Za-z]{1,15}")   # and/or, TCP/IP
 _EDGES = "()[]{}<>,;:'\"“”‘’"
 
 
-def _names_a_place(word: str) -> bool:
-    """Whether a word of a sentence looks like a path or an address."""
-    return bool(word) and ("://" in word or "\\" in word or word.count("/") >= 2
-                           or (len(word) > 1 and word.startswith(("/", "~/", "./", "../")))
-                           or _DRIVE.match(word) is not None)
+def _names_a_place(word: str, after_one: bool) -> bool:
+    """Whether a word of a sentence looks like a path or an address, or goes on with one
+    that has a space in it (`after_one`): anything with a slash or a backslash, but two
+    plain words that follow no path."""
+    if "://" in word or "\\" in word or _DRIVE.match(word) is not None:
+        return True
+    return "/" in word and word != "/" and (after_one or _TWO_WORDS.fullmatch(word) is None)
 
 
 def without_places(text: str, places: Iterable[str] = ()) -> str:
-    """`text` with "…" where it names one of `places` (folders, addresses) or anything
-    else that looks like a path or a URL: what GET /api/v1/updates, which any token may
-    read, says of a problem or a reason."""
+    """`text` with "…" where it names one of `places` (folders, addresses: replaced as
+    they are, spaces and all) or anything else that looks like a path or a URL: what
+    GET /api/v1/updates, which any token may read, says of a problem or a reason. (Of a
+    path with spaces that is none of `places`, a word without a separator may stay.)"""
     for place in sorted({p for p in places if isinstance(p, str) and len(p) > 1},
                         key=len, reverse=True):
         text = text.replace(place, "…")
-    words = []
+    words, after_one = [], False
     for word in text.split(" "):
         core = word.strip(_EDGES)
-        words.append(word.replace(core, "…") if _names_a_place(core) else word)
+        after_one = "…" in core or _names_a_place(core, after_one)
+        words.append(word.replace(core, "…") if after_one and core else word)
     return re.sub(r"…(?:\s+…)+", "…", " ".join(words))
 
 
@@ -809,6 +814,9 @@ class UpdateChecker:
                 self._download_said = (version, why)
                 self.state.log(f"updates: ser2netweb {version} could not be downloaded: {why}")
             return
+        finally:
+            # (staging asked the sources itself: that check's release was tried too)
+            self._download_tried = (version, (self.result or {}).get("checked_at"))
         self._set("idle")   # (staged: install_status() says so)
         self.state.log(f"updates: ser2netweb {version} is downloaded and verified: install "
                        "it in Settings → Updates")
