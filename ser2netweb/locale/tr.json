@@ -3282,5 +3282,12 @@
   "{0} is a pre-release: it is not offered.": "{0} bir ön sürüm: önerilmiyor.",
   "{0} is not an update source: use github, folder <path>, url <address> or peer <node>.": "{0} bir güncelleme kaynağı değil: github, folder <path>, url <address> ya da peer <node> kullan.",
   "{0} is not an update source: use github, folder, url or peer.": "{0} bir güncelleme kaynağı değil: github, folder, url ya da peer kullan.",
-  "{0} updates by itself only from {1} or newer: update this installation by hand.": "{0} kendi kendine yalnızca {1} ya da daha yeni sürümlerden güncellenir: bu kurulumu elle güncelle."
+  "{0} updates by itself only from {1} or newer: update this installation by hand.": "{0} kendi kendine yalnızca {1} ya da daha yeni sürümlerden güncellenir: bu kurulumu elle güncelle.",
+  "CAN bus “{0}”: its adapter is lent out over USB/IP.": "“{0}” CAN hattı: adaptörü USB/IP üzerinden ödünç verilmiş.",
+  "CAN bus “{0}”: a capture is running.": "“{0}” CAN hattı: bir yakalama sürüyor.",
+  "CAN bus “{0}”: a replay is running.": "“{0}” CAN hattı: bir oynatma sürüyor.",
+  "CAN bus “{0}”: a job is running ({1}).": "“{0}” CAN hattı: bir iş çalışıyor ({1}).",
+  "A serial + CAN timeline is being recorded.": "Bir seri + CAN zaman çizelgesi kaydediliyor.",
+  "Mapping “{0}”: a timed capture is running.": "“{0}” eşlemesi: süreli bir kayıt sürüyor.",
+  "A mappings import was uploaded and waits to be confirmed ({0}).": "Yüklenmiş bir eşleme içe aktarması onay bekliyor ({0})."
 }
