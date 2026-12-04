@@ -2380,6 +2380,33 @@ names the kind):
 | Docker | `docker compose pull && docker compose up -d` |
 | source checkout | `git pull` (or the new source unpacked over it), then a restart |
 
+**Windows: when the exe installs the update itself.** A service can't replace the exe it
+runs, so it starts the downloaded exe as its installer
+(`<data>\updates\staged\<version>\ser2netweb-windows-x64.exe --apply-update`), which goes on
+when the service stops. That process checks the file against the release's manifest and
+`SHA256SUMS` once more, and refuses: a place an account other than SYSTEM and Administrators
+can change (the data folder, a folder above it that such an account could rename,
+`%ProgramFiles%\ser2netweb`), a version that is not newer than the installed one, a second
+update while one runs. Then it stops the service, puts the new exe in place of
+`%ProgramFiles%\ser2netweb\ser2netweb.exe` (a named service: `<name>.exe`), starts the
+service and waits up to two minutes for the new version to say that it runs as before. When
+the new version does not start, reports a problem or says nothing, the exe it replaced is put
+back and started again (*rolled back*). Each step is in `<data>\updates\update.log`. After an
+update that went well the replaced exe stays as `ser2netweb.exe.previous` until the next
+update has succeeded; to go back to it by hand, from an elevated prompt:
+
+```
+sc stop ser2netweb
+move /y "%ProgramFiles%\ser2netweb\ser2netweb.exe.previous" "%ProgramFiles%\ser2netweb\ser2netweb.exe"
+sc start ser2netweb
+```
+
+(what an older version does with a newer `config.json`: *Going back to an older version* in
+[Configuration & state files](#configuration--state-files)). An exe run by hand replaces its
+own file when its folder can be written: the running exe is renamed to
+`ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old
+version until it is restarted; to go back, stop it and give the two files their names back.
+
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself.
 
