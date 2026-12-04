@@ -448,6 +448,32 @@ def test_checker():
                 assert st2.notifier.sent == [], "notified before the restart"
                 assert len(gh.requests) == n + 1, "only releases/latest (304)"
 
+                # a changed interval while it runs: the next check is planned again, and
+                # the state file has the new time (no request for it)
+                assert c2.next_at > time.time() + 23 * 3600.0
+                await c2.start()
+                st2.config.updates.check_every_h = 1
+                c2.settings_changed()
+                await _until(lambda: c2.next_at is not None
+                             and c2.next_at < time.time() + 2 * 3600.0
+                             and service.load_state(c2.path).get("next_at") == c2.next_at)
+                await c2.stop()
+                assert len(gh.requests) == n + 1
+                # a change that comes in together with a sleep's timeout counts, and is not
+                # left set for the sleep after it (which would plan once more)
+                kept = asyncio.wait_for
+
+                async def timed_out_with_a_change(waiting, timeout):
+                    waiting.close()
+                    c2.settings_changed()
+                    raise asyncio.TimeoutError
+                asyncio.wait_for = timed_out_with_a_change
+                try:
+                    assert await c2._sleep(0.01) is True
+                finally:
+                    asyncio.wait_for = kept
+                assert await c2._sleep(0.01) is False
+
                 # update_installed: the first start of a newer version than the last
                 data = service.load_state(c.path)
                 data["version"] = OLDER

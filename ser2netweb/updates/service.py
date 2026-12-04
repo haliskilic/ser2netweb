@@ -256,6 +256,8 @@ class UpdateChecker:
                     woke = await self._sleep(min(due - now, IDLE_S))
                     if woke and self.settings.active and self.result:
                         self._plan(time.time())  # (check_every_h may have changed)
+                        self._data["next_at"] = self.next_at
+                        await self._save()
                     continue
                 await self.check()
             except asyncio.CancelledError:
@@ -265,15 +267,18 @@ class UpdateChecker:
                 self.next_at = time.time() + self.settings.check_every_h * 3600.0
 
     async def _sleep(self, seconds: float) -> bool:
-        """Sleep, or less when the settings change; whether they did."""
+        """Sleep, or less when the settings change; whether they did. (Asked of the event
+        itself after the wait: a change that comes in together with the timeout is one too,
+        and must not stay set for the sleep after it.)"""
         if self._wake is None:
             self._wake = asyncio.Event()
         try:
             await asyncio.wait_for(self._wake.wait(), timeout=max(seconds, 0.0))
         except asyncio.TimeoutError:
-            return False
+            pass
+        woke = self._wake.is_set()
         self._wake.clear()
-        return True
+        return woke
 
     async def check_now(self) -> tuple[dict[str, Any], bool]:
         """An admin's "Check now": (the status, whether the sources were asked; not within
