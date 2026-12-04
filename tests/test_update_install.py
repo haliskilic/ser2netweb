@@ -80,6 +80,11 @@ def wheel(version: str) -> str:
     return f"ser2netweb-{version}-py3-none-any.whl"
 
 
+def in_json(path: str, ascii: bool = True) -> str:
+    """`path` as it appears inside JSON text (a Windows path's backslashes doubled)."""
+    return json.dumps(path, ensure_ascii=ascii)[1:-1]
+
+
 def lane(name: str):
     """A platform's installer module, None where it can't be imported."""
     try:
@@ -1287,7 +1292,8 @@ def test_rest_api():
                 st, out = _api(a, "GET", "viewer")
                 assert out["install"]["state"] == "installing" and \
                     out["install"]["staged"]["source"] == "folder", out
-                assert folder not in json.dumps(out) and tmp not in json.dumps(out)
+                assert in_json(folder) not in json.dumps(out) and \
+                    in_json(tmp) not in json.dumps(out)
                 records = a.state.read_audit()
                 assert any(r["action"] == "update_install" and r["user"] == "api-token:admin"
                            and ", forced)" in r["detail"] for r in records), records[:3]
@@ -1301,19 +1307,20 @@ def test_rest_api():
                 assert out["install"]["state"] == "rolled-back" and \
                     out["install"]["detail"] == "… could not be replaced", out["install"]
                 assert out["install"]["last"]["detail"] == "… could not be replaced"
-                assert tmp not in json.dumps(out), "no path for any token"
+                assert in_json(tmp) not in json.dumps(out), "no path for any token"
                 assert a.state.updates.install_status(public=False)["detail"] == \
                     f"{where} could not be replaced"
                 # a source that fails: its folder is not named either, to any token
                 os.rename(folder, folder + " (moved)")
                 a.state.updates._manual_at = 0.0
                 st, out = _api(a, "POST", "admin", {})
-                assert out["state"] == "failed" and folder in json.dumps(out), \
+                assert out["state"] == "failed" and in_json(folder) in json.dumps(out), \
                     "an admin's own call gets it whole"
                 for role in TOKENS:
                     st, out = _api(a, "GET", role)
                     text = json.dumps(out, ensure_ascii=False)
-                    assert out["state"] == "failed" and folder not in text and tmp not in text
+                    assert out["state"] == "failed" and in_json(folder, False) not in text \
+                        and in_json(tmp, False) not in text
                     assert out["problems"][0]["text"].startswith("folder …: "), out["problems"]
                 os.rename(folder + " (moved)", folder)
                 # in the description of the API
