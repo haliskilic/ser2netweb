@@ -288,6 +288,8 @@ katkı: [CONTRIBUTING.md](CONTRIBUTING.md).
 | `--set-password KULLANICI` | yerel bir hesabın parolasını belirler (yoksa admin olarak açar), oturumlarını ve iki adımlı girişini kapatır |
 | `--sign-out-all` | web arayüzündeki bütün oturumları kapatır |
 | `--reload` | çalışan kopyanın `config.json`'u yeniden uygulamasını sağlar |
+| `--check-update` | yeni bir sürüm olup olmadığına hemen bakar ve bu kurulumun nasıl güncelleneceğini söyler (çıkış 0: güncel, 2: daha yenisi var) |
+| `--make-update-mirror DIR`, `--version X` | en son sürümü (ya da X'i) GitHub'dan kontrol ederek bir klasöre doldurur; düğümler oradan güncellenir |
 | `--install-service`, `--uninstall-service`, `--service-name AD`, `--allow-unsafe-location` | Windows servisi ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Ortam değişkenleri (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):

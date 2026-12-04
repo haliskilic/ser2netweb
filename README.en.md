@@ -280,6 +280,8 @@ Changes: [CHANGELOG.md](CHANGELOG.md) · contributing: [CONTRIBUTING.md](CONTRIB
 | `--set-password USER` | set a local account's password (an admin account if new), sign it out, turn its two-factor sign-in off |
 | `--sign-out-all` | end every web UI session |
 | `--reload` | have the running instance apply `config.json` again |
+| `--check-update` | look for a newer release now and say how to update this install (exit 0: up to date, 2: newer) |
+| `--make-update-mirror DIR`, `--version X` | fill a folder with the latest release (or X) from GitHub, checked, for nodes that update from it |
 | `--install-service`, `--uninstall-service`, `--service-name NAME`, `--allow-unsafe-location` | the Windows service ([docs/WINDOWS.md](docs/WINDOWS.md)) |
 
 Environment variables (`SER2NETWEB_BIND_IP`, `SER2NETWEB_PORT`, …):

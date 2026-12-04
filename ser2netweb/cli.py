@@ -45,7 +45,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="ser2netweb",
         description="Serial-to-network bridge with a web config UI.",
     )
-    p.add_argument("--version", action="version", version=f"ser2netweb {__version__}")
+    # (with a value only for --make-update-mirror; alone it prints the version, as before)
+    p.add_argument("--version", nargs="?", const=True, default=None, metavar="X",
+                   help="Print the version and exit. With --make-update-mirror: the release "
+                        "to put into DIR (X.Y.Z; default: the latest).")
     p.add_argument(
         "--data-dir",
         default=None,  # see below: whether it was given matters to --install-service
@@ -125,6 +128,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "is asked on the terminal, or read from the first line of stdin.")
     one.add_argument("--sign-out-all", action="store_true",
                      help="End every web UI session (new session key), then exit.")
+    upd = p.add_argument_group("updates")
+    upd.add_argument("--check-update", action="store_true",
+                     help="Look for a newer release now, from the sources of config.json's "
+                          "updates (default: GitHub), say what was found and how to update "
+                          "this installation, then exit: 0 up to date, 2 a newer release is "
+                          "available, 1 the check failed or the release found was refused. "
+                          "Also while ser2netweb runs, and with updates switched off.")
+    upd.add_argument("--make-update-mirror", metavar="DIR",
+                     help="Fill DIR with the latest release from GitHub (or --version X): its "
+                          "update-manifest.json, SHA256SUMS and installable files, each "
+                          "checked against the checksums and GitHub's attestations, then "
+                          "exit. Other nodes take their updates from that folder (or a web "
+                          "server that serves it): Settings -> Updates -> Sources.")
     run = p.add_argument_group("a running ser2netweb")
     run.add_argument("--reload", action="store_true",
                      help="Have the ser2netweb running with this data directory read config.json "
@@ -132,6 +148,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "keep running with their clients), then exit. On Linux/macOS "
                           "SIGHUP does the same (systemctl reload ser2netweb).")
     args = p.parse_args(argv)
+    if args.version is not None and not args.make_update_mirror:
+        if args.version is not True:
+            p.error("--version X goes with --make-update-mirror")
+        print(f"ser2netweb {__version__}")
+        p.exit()
+    if args.make_update_mirror and args.version is True:
+        p.error("--make-update-mirror: --version needs the release, X.Y.Z")
     if args.reload and (args.set_password is not None or args.sign_out_all):
         p.error("--reload can't be combined with --set-password or --sign-out-all")
     args.data_dir_given = args.data_dir is not None
@@ -181,6 +204,79 @@ def print_licenses() -> int:
     _write_utf8(
         f"ser2netweb {__version__} is licensed under the GNU AGPL-3.0-only (LICENSE) or a "
         f"commercial license (COMMERCIAL_LICENSE.md).\nThird-party components: {notices}\n")
+    return 0
+
+
+def check_update(config_path: str, *, api: str | None = None, site: str | None = None) -> int:
+    """--check-update: one check with config.json's update settings (read only; nothing is
+    written, the running server's state file neither), what it found and how to update this
+    installation. Exit code: 0 up to date, 2 a newer release, 1 a failed or refused check.
+    `api` / `site`: GitHub's addresses (tests)."""
+    import json
+
+    from ser2netweb.config import AppConfig, ConfigError
+    from ser2netweb.updates import REPO, check, howto
+
+    try:
+        with open(config_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        cfg = AppConfig.from_dict(raw if isinstance(raw, dict) else {})
+    except FileNotFoundError:
+        cfg = AppConfig()
+    except (OSError, ValueError, ConfigError) as e:
+        print(f"ser2netweb: {config_path} can't be read: {e}", file=sys.stderr)
+        return 1
+    s = cfg.updates
+    lines = [f"ser2netweb {__version__} ({layout.label()})",
+             f"updates: mode {s.mode}, sources: "
+             + (", ".join(x.label() for x in s.sources) or "none")]
+    lines += [f"  note: {n}" for n in cfg.load_notes if n.startswith("updates")]
+    if not s.active:
+        lines.append("  (the mode is off: the running ser2netweb checks nothing by itself)")
+    kind = howto.install_kind()
+    result = check.run_check(s, __version__, howto.asset_key(kind), check.Cache(),
+                             api=api, site=site)
+    state, latest = result["state"], result.get("latest") or {}
+    version = latest.get("version", "")
+    source = (result.get("source") or {}).get("kind", "")
+    lines.append({
+        "current": f"up to date: {__version__} is the latest release"
+                   + (f" ({source})" if source else ""),
+        "available": f"ser2netweb {version} is available ({latest.get('kind')} release, "
+                     f"{latest.get('date')}, from {source})",
+        "unverified": f"ser2netweb {version} is available ({latest.get('kind')} release, "
+                      f"from {source}), but it could not be verified completely",
+        "rejected": f"ser2netweb {version} was found ({source}), but its files don't match: "
+                    "it is not offered",
+    }.get(state, "the check failed: no update source answered"))
+    for entry in result.get("sources") or []:
+        if entry.get("state") != "answered":
+            lines.append(f"  {entry.get('kind')} {entry.get('where', '')}".rstrip()
+                         + f": {entry.get('error') or entry.get('state')}")
+    for name, value in (result.get("verification") or {}).items():
+        lines.append(f"  verification: {name} {value}")
+    for p in result.get("problems") or []:
+        lines.append("  ! " + check.problem_text(p["code"], p["args"]))
+    if state in ("available", "unverified"):
+        how = howto.howto(version, kind)
+        lines.append(f"release notes: https://github.com/{REPO}/releases/tag/v{version}")
+        lines.append(f"to update this installation ({how.label}): " + " ".join(how.steps))
+        lines += [f"  {c}" for c in how.commands]
+    _write_utf8("\n".join(lines) + "\n")
+    return {"current": 0, "available": 2, "unverified": 2}.get(state, 1)
+
+
+def make_update_mirror(folder: str, version: object, *, api: str | None = None,
+                       site: str | None = None) -> int:
+    """--make-update-mirror DIR [--version X] (ser2netweb/updates/mirror.py)."""
+    from ser2netweb.updates.mirror import MirrorError, make_mirror
+
+    try:
+        make_mirror(folder, version if isinstance(version, str) else None,
+                    say=lambda line: _write_utf8(line + "\n"), api=api, site=site)
+    except MirrorError as e:
+        print(f"ser2netweb: --make-update-mirror: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -307,6 +403,10 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         return print_licenses()
     if args.uninstall_service:
         return _service_call(lambda ws: ws.uninstall(args.service_name))
+    if args.make_update_mirror:  # stdlib only: no bootstrap needed
+        return make_update_mirror(args.make_update_mirror, args.version)
+    if args.check_update:  # (likewise)
+        return check_update(args.config or os.path.join(args.data_dir, "config.json"))
     if args.healthcheck:  # stdlib only: no bootstrap needed
         from ser2netweb import healthcheck
 
