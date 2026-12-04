@@ -29,7 +29,8 @@ from ...config import (
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, PersonalToken,
-    NotificationSettings, User, backup_time, clean_login_notice, data_path, host_port,
+    NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
+    clean_login_notice, data_path, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
     node_name_from_env, node_name_problem, normalize_public_url, parse_cluster_peer,
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
@@ -43,6 +44,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from . import ops
+from . import updates as updates_view
 from .common import Ctx, client_ip, csrf_failed, has_role, read_form
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
@@ -251,7 +253,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       **_cluster_view(),
                       session_minutes=state.config.session_timeout_s // 60,
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
-                      webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY)
+                      webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY,
+                      updates=updates_view.view(state) if admin else None,
+                      weekdays=WEEKDAYS)
         if new_api_token or new_cluster_key or new_personal_token:
             resp.headers["Cache-Control"] = "no-store"   # shown once: kept by no cache either
         return resp
@@ -1690,6 +1694,92 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return _done(request, "notifications", ok=_("Saved; the test notification was sent."))
         return _done(request, "notifications", ok=_("Notification settings saved."))
 
+    # ---------------- updates (admin) ----------------
+    def _updates_from_form(form: Form) -> UpdateSettings:
+        """Settings -> Updates' form as settings (checked when they are saved). Raises
+        ConfigError for a source line or a number that can't be read."""
+        try:
+            hours = int(form.get("updates_check_every_h") or 24)
+            length = int(form.get("updates_length_min") or 60)
+        except ValueError:
+            raise ConfigError(_("The check interval and the window’s length must be whole "
+                                "numbers.")) from None
+        sources = [update_source_from_line(line)
+                   for line in (form.get("updates_sources") or "").splitlines() if line.strip()]
+        return UpdateSettings(
+            mode=(form.get("updates_mode") or "").strip(), sources=sources,
+            check_every_h=hours,
+            window=UpdateWindow(days=[d for d in WEEKDAYS if _checkbox(form, f"updates_day_{d}")],
+                                start=(form.get("updates_start") or "").strip(),
+                                length_min=length),
+            require_github_match=_checkbox(form, "updates_require_github_match"))
+
+    def _updates_sent(form: Form) -> dict:
+        """What a refused form sent, to fill it in again."""
+        return {"mode": form.get("updates_mode") or "", "sources": form.get("updates_sources") or "",
+                "check_every_h": form.get("updates_check_every_h") or "",
+                "require_github_match": _checkbox(form, "updates_require_github_match"),
+                "days": [d for d in WEEKDAYS if _checkbox(form, f"updates_day_{d}")],
+                "start": form.get("updates_start") or "",
+                "length_min": form.get("updates_length_min") or ""}
+
+    def _checked_text(out: dict, asked: bool) -> str:
+        """What "Check now" found, for the page."""
+        if not asked:
+            return _("Checked less than a minute ago: the status below is that check’s.")
+        latest = (out.get("latest") or {}).get("version") or ""
+        return {"current": _("Checked: this node runs the latest release."),
+                "available": _("Checked: ser2netweb {0} is available.").format(latest),
+                "unverified": _("Checked: ser2netweb {0} is available, but could not be "
+                                "verified completely (see below).").format(latest),
+                "rejected": _("Checked: ser2netweb {0} was found, but its files don’t match: "
+                              "it is not offered (see below).").format(latest),
+                }.get(out.get("state", ""), _("Checked: no update source answered (see "
+                                               "below)."))
+
+    async def _check_now(request: Request) -> tuple[str, bool]:
+        """Run "Check now": (the text for the page, whether it is an error)."""
+        out, asked = await state.updates.check_now()
+        if asked:
+            ctx.audit(request, "update_check", out.get("state", ""))
+        return _checked_text(out, asked), out.get("state") in ("failed", "rejected")
+
+    async def settings_updates_post(request: Request) -> Response:
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        try:
+            async with state.edit_config():
+                state.config.updates = new = _updates_from_form(form)
+        except ConfigError as e:
+            return await _failed(request, "updates", str(e), updates=_updates_sent(form))
+        state.updates.settings_changed()
+        state.log(f"update settings saved (mode={new.mode}, sources="
+                  f"{', '.join(x.kind for x in new.sources) or 'none'}, every "
+                  f"{new.check_every_h} h)")
+        ctx.audit(request, "update_settings", f"mode {new.mode}; sources "
+                  + (", ".join(x.label() for x in new.sources) or "none"))
+        ok = _("Update settings saved.")
+        if form.get("then") == "check" and new.active:
+            text, failed = await _check_now(request)
+            if failed:
+                return _done(request, "updates", error=ok + " " + text)
+            ok += " " + text
+        return _done(request, "updates", ok=ok)
+
+    async def settings_updates_check(request: Request) -> Response:
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        if not state.config.updates.active:
+            return _done(request, "updates", error=_("Updates are off: nothing is checked."))
+        text, failed = await _check_now(request)
+        return _done(request, "updates", **({"error": text} if failed else {"ok": text}))
+
     # ---------------- audit log viewer (admin) ----------------
     AUDIT_PAGE = 100
 
@@ -2171,6 +2261,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
               max_body_size=IMPORT_MAX_BYTES),
         Route("/settings/config/import/apply", config_import_apply, methods=["POST"]),
         Route("/settings/notifications", settings_notifications_post, methods=["POST"]),
+        Route("/settings/updates", settings_updates_post, methods=["POST"]),
+        Route("/settings/updates/check", settings_updates_check, methods=["POST"]),
         Route("/settings/audit", audit_page),
         Route("/settings/audit.csv", audit_csv),
         Route("/settings/backups/restore", backup_restore, methods=["POST"]),

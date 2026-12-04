@@ -1,4 +1,4 @@
-{% from "_macros.html" import state_label %}
+{% from "_macros.html" import state_label, update_state_label %}
 {% if peers_hidden %}
 <div class="banner warn">{{ _('Open access: only this node is shown. <a href="%(url)s">Sign in</a> to see and manage the other cluster nodes.', url=base ~ '/login') }}</div>
 {% endif %}
@@ -21,6 +21,26 @@
 {% if notes.legacy %}
 <div class="banner warn">{{ _("Nodes running 2.8.0 or older get the cluster key unsigned in every request: %(addrs)s. Upgrade them, then turn off legacy authentication under Settings → LAN cluster.", addrs=notes.legacy|join(", ")) }}</div>
 {% endif %}
+{% endif %}
+{% if nodes %}
+{#- each node's version and what its update check found (3.3.0+; "—" from an older node) #}
+<div class="table-scroll">
+<table class="grid list cluster-nodes stackable">
+  <thead>
+    <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version") }}</th><th>{{ _("Updates") }}</th></tr>
+  </thead>
+  <tbody>
+  {% for n in nodes %}
+    <tr>
+      <td class="col-name"><strong>{{ n.name }}</strong>{% if n.self %} <span class="tag">{{ _("this node") }}</span>{% endif %}</td>
+      <td class="mono" data-label="{{ _('Address') }}">{{ n.addr }}</td>
+      <td class="mono" data-label="{{ _('Version') }}">{% if n.online and n.version %}{{ n.version }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('Updates') }}">{% if n.online %}{{ update_state_label(n.updates) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
 {% endif %}
 <div class="table-scroll">
 <table class="grid list cluster stackable">

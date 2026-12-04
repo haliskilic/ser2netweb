@@ -261,6 +261,7 @@ PORTABLE = [
     "test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
     "test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
+    "test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

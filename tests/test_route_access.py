@@ -126,6 +126,8 @@ ROUTES = {
     ("POST", "/settings/pools"): (OPERATOR, FORM),  # as the mappings they hand clients to
     ("POST", "/settings/config/import/apply"): (OPERATOR, FORM),
     ("POST", "/settings/notifications"): (ADMIN, FORM),
+    ("POST", "/settings/updates"): (ADMIN, FORM),
+    ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
     ("GET", "/settings/audit"): (ADMIN, NONE),
     ("GET", "/settings/audit.csv"): (ADMIN, NONE),
     ("POST", "/settings/backups/restore"): (ADMIN, FORM),
@@ -158,6 +160,9 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/updates.py: the update check (a check asks the sources: admins) ----
+    ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
