@@ -1119,7 +1119,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "serial + CAN timelines, `updates`: the update "
                                             "check, GET / POST /updates, `update-install`: "
                                             "`install` in GET /updates and "
-                                            "POST /updates/install).")},
+                                            "POST /updates/install, `update-auto`: "
+                                            "`install.auto` in GET /updates and "
+                                            "POST /updates/approve).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
