@@ -1081,8 +1081,10 @@ def test_after_a_restart():
                 _pending(tmp, frm=__version__, to=MINOR, kind=install.PIP)
                 await c.refresh(force=True)
                 assert c.install_status()["state"] == "waiting-restart"
-                install.clean_up(tmp)
+                # (stopped first: on Windows a file another thread of it reads just then
+                # can't be removed)
                 await c.stop()
+                install.clean_up(tmp)
                 st = make_state(tmp)
                 c = checker(st, gh)
                 await c.start()
