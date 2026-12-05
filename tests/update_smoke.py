@@ -119,7 +119,11 @@ sys.modules[__name__] = importlib.import_module(__name__)   # the real module, i
 
 from ser2netweb.updates import github as _github
 
-_github.API = _github.SITE = "@GITHUB@"
+# the API and the release files from the stand-in; what an attestation must name stays
+# GitHub's own address (github.SITE)
+_github.API = "@GITHUB@"
+_file_url = _github.file_url
+_github.file_url = lambda tag, name, site=None: _file_url(tag, name, site or "@GITHUB@")
 '''
 
 
