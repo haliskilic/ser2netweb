@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+
+## [3.3.0] — 2026-12-05
+**Updates.** ser2netweb tells admins about a new release, installs it with one click and
+goes back by itself when the new version does not come up (the Windows exe and service, the
+Linux binary under systemd, pip / pipx), installs patch releases by itself in a maintenance
+window, and updates a LAN cluster's nodes one after another from one of them. Releases come
+from GitHub, a network folder or web server, or another cluster node, and are trusted through
+GitHub (SHA-256 and GitHub's attestations), without a signing key of ser2netweb's own
+(#161–#164).
+
 **Upgrading from 3.2.x:** ser2netweb now looks for a new release once a day by itself (the
 update check, on by default: mode *Notify*, from GitHub) and shows it to admins; nothing is
 downloaded or installed unless an admin installs it. The check asks GitHub's API for the
@@ -1561,7 +1571,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0
 [3.2.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.2.0
 [3.1.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.1.1
 [3.1.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.1.0

@@ -170,7 +170,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
 ```bash
 docker compose up -d        # edit `devices:` and `ports:` in docker-compose.yml first
 ```
-The image is `ghcr.io/haliskilic/ser2netweb:latest` (or `:3.2`, `:3.2.0`), also on Docker
+The image is `ghcr.io/haliskilic/ser2netweb:latest` (or `:3.3`, `:3.3.0`), also on Docker
 Hub as `haliskilic/ser2netweb`; `docker run`, devices and ports: [docs/DOCKER.md](docs/DOCKER.md).
 
 **macOS, Arch, Snap, pip:**
