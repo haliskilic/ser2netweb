@@ -937,12 +937,16 @@ def _stuck(c, st, data_dir, pending):
     tasks = []
     for t in list(c._after):
         where = [f"{f.f_code.co_name}:{f.f_lineno}" for f in t.get_stack(limit=4)]
-        tasks.append((t.get_name(), "done" if t.done() else "running", where))
+        frame = getattr(t.get_coro(), "cr_frame", None)
+        watched = (frame.f_locals.get("pending") or {}).get("id") if frame else None
+        tasks.append((t.get_name(), "done" if t.done() else "running", where,
+                      f"watches {watched}"))
     try:
         verdict = selfcheck.ended(data_dir, pending)
     except Exception as e:  # (what it raises is the answer)
         verdict = f"{type(e).__name__}: {e}"
     return (f"failed: {c.install_status()}, {st.lines[-4:]}, {files_of(data_dir)}, "
+            f"the test's request {pending['id']}, "
             f"tasks {tasks}, work {c._work}, ended() now {verdict}, outcome "
             f"{install.read_json(install.file_path(data_dir, install.OUTCOME_FILE))}, "
             f"threads {[th.name for th in threading.enumerate()]}")

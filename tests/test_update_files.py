@@ -5,6 +5,8 @@
   * they are written whole (a new temporary file renamed over the old one, never through a
     link) and read with a size limit, never through a link, never anything but a JSON object
     of this format;
+  * a file another thread has open for a moment is still removed and replaced (Windows: a
+    sharing violation is tried again);
   * the staged folder is named by a release version only;
   * --apply-update reaches the platform's installer with the data folder and the service's
     name.
@@ -15,6 +17,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 
 import _server  # noqa: F401  (the repo root on sys.path)
 
@@ -121,6 +125,48 @@ def test_files():
           "the staged folder by a release version only  OK")
 
 
+def test_busy_files():
+    """Windows refuses to remove or replace a file another handle has open; a reader that
+    holds it for a moment must not leave pending.json behind (the next update's would be
+    taken for it) nor make a write fail."""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(install.updates_dir(tmp))
+        path = install.file_path(tmp, install.PENDING_FILE)
+        for step in ("remove", "replace"):
+            install.write_json(path, {"id": "old"})
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            closer = threading.Timer(0.3, os.close, (fd,))
+            closer.start()
+            began = time.monotonic()
+            try:
+                if step == "remove":
+                    install.remove(path)
+                    assert not os.path.exists(path), "left behind while it was read"
+                else:
+                    install.write_json(path, {"id": "new"})
+                    assert install.read_json(path)["id"] == "new"
+            finally:
+                closer.join()
+            if sys.platform == "win32":
+                assert time.monotonic() - began >= 0.25, f"{step}: not tried again?"
+        assert sorted(os.listdir(install.updates_dir(tmp))) == ["pending.json"], \
+            "no temporary file left"
+        # a file that stays open: given up after BUSY_RETRY_S (remove: quietly)
+        kept = install.BUSY_RETRY_S
+        install.BUSY_RETRY_S = 0.2
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+            try:
+                install.remove(path)
+                assert os.path.exists(path) == (sys.platform == "win32")
+            finally:
+                os.close(fd)
+        finally:
+            install.BUSY_RETRY_S = kept
+    print("a file another thread reads for a moment is still removed and replaced (Windows: "
+          "tried again for up to 2 s)  OK")
+
+
 def test_apply_update():
     calls = []
     name = "windows" if sys.platform == "win32" else "linux"
@@ -155,6 +201,7 @@ def test_apply_update():
 def main():
     test_documents()
     test_files()
+    test_busy_files()
     test_apply_update()
     print("\nPASS: the files of an update, --apply-update")
 

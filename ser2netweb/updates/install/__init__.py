@@ -58,6 +58,10 @@ RESULT_FILE = "result.json"
 OUTCOME_FILE = "outcome.json"
 LOCK_FILE = "update.lock"          # one update at a time
 JSON_MAX_BYTES = 64 * 1024
+# Windows: a file another handle has open can be neither removed nor replaced (a sharing
+# violation); the processes and threads of an update read these files only for a moment,
+# so that is tried again this long
+BUSY_RETRY_S = 2.0
 HEALTH_TIMEOUT_S = 120.0           # the installer waits this long for result.json after a restart
 SELF_CHECK_S = 90.0                # the new version's check of itself takes at most this
 PENDING_STALE_S = 600.0            # a pending.json older than this, the old version still running: failed
@@ -151,7 +155,7 @@ def write_json(path: str, data: dict[str, Any], *, owner: Optional[tuple[int, in
             os.fsync(fh.fileno())
             if owner is not None and hasattr(os, "fchown"):
                 os.fchown(fh.fileno(), owner[0], owner[1])
-        os.replace(tmp, path)
+        _while_busy(os.replace, tmp, path)
     except BaseException:
         try:
             os.remove(tmp)
@@ -160,10 +164,25 @@ def write_json(path: str, data: dict[str, Any], *, owner: Optional[tuple[int, in
         raise
 
 
+def _while_busy(op: Any, *args: Any) -> Any:
+    """op(*args); on Windows, while another handle has the file open (PermissionError: a
+    sharing violation), tried again for up to BUSY_RETRY_S."""
+    end = time.monotonic() + BUSY_RETRY_S
+    while True:
+        try:
+            return op(*args)
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= end:
+                raise
+            time.sleep(0.02)
+
+
 def remove(path: str) -> None:
-    """Remove one of the files (a link itself, not what it points at); missing is fine."""
+    """Remove one of the files (a link itself, not what it points at); missing is fine.
+    (Never left behind only because something read it at that moment: a pending.json that
+    stayed would be taken for the next update's.)"""
     try:
-        os.remove(path)
+        _while_busy(os.remove, path)
     except OSError:
         pass
 
