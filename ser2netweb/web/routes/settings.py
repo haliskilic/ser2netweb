@@ -1723,8 +1723,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             check_every_h=hours,
             window=UpdateWindow(days=[d for d in WEEKDAYS if _checkbox(form, f"updates_day_{d}")],
                                 start=(form.get("updates_start") or "").strip(),
-                                length_min=length),
-            require_github_match=_checkbox(form, "updates_require_github_match"))
+                                length_min=length,
+                                missed=(form.get("updates_missed") or "wait").strip()),
+            require_github_match=_checkbox(form, "updates_require_github_match"),
+            allow_peer_install=_checkbox(form, "updates_allow_peer_install"))
 
     def _updates_sent(form: Form) -> dict:
         """What a refused form sent, to fill it in again."""
@@ -1733,7 +1735,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "require_github_match": _checkbox(form, "updates_require_github_match"),
                 "days": [d for d in WEEKDAYS if _checkbox(form, f"updates_day_{d}")],
                 "start": form.get("updates_start") or "",
-                "length_min": form.get("updates_length_min") or ""}
+                "length_min": form.get("updates_length_min") or "",
+                "missed": form.get("updates_missed") or "wait",
+                "allow_peer_install": _checkbox(form, "updates_allow_peer_install")}
 
     def _checked_text(out: dict, asked: bool) -> str:
         """What "Check now" found, for the page."""
@@ -1770,9 +1774,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         state.updates.settings_changed()
         state.log(f"update settings saved (mode={new.mode}, sources="
                   f"{', '.join(x.kind for x in new.sources) or 'none'}, every "
-                  f"{new.check_every_h} h)")
+                  f"{new.check_every_h} h"
+                  + (f", missed windows: {new.window.missed}" if new.mode == "auto" else "")
+                  + (", peers may install" if new.allow_peer_install else "") + ")")
         ctx.audit(request, "update_settings", f"mode {new.mode}; sources "
-                  + (", ".join(x.label() for x in new.sources) or "none"))
+                  + (", ".join(x.label() for x in new.sources) or "none")
+                  + ("; other cluster nodes may install a release this node verified"
+                     if new.allow_peer_install else ""))
         ok = _("Update settings saved.")
         if form.get("then") == "check" and new.active:
             text, failed = await _check_now(request)
@@ -1816,6 +1824,29 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _done(request, "updates", ok=_(
             "The installation of ser2netweb {0} has started: its progress is shown "
             "here.").format(version))
+
+    async def settings_updates_approve(request: Request) -> Response:
+        """Settings -> Updates (or the dashboard's banner), the mode auto: "Approve for the
+        window" (approve=1) or "Withdraw" (approve=0) of the release found."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        version = (form.get("version") or "").strip()[:32]
+        yes = (form.get("approve") or "1").strip() != "0"
+        try:
+            await state.updates.approve(version, by=ctx.actor(request), ip=client_ip(request),
+                                        approve=yes)
+        except InstallRefused as e:
+            return _done(request, "updates", error=updates_view.approval_refusal_text(e, version))
+        if yes:
+            return _done(request, "updates", ok=_(
+                "ser2netweb {0} is approved: it is installed in the maintenance window.")
+                .format(version))
+        return _done(request, "updates", ok=_(
+            "The approval of ser2netweb {0} is withdrawn: it is not installed by itself.")
+            .format(version))
 
     async def updates_install_progress(request: Request) -> Response:
         """How far an installation is, for Settings -> Updates, which asks every 2 s while
@@ -2313,6 +2344,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/updates", settings_updates_post, methods=["POST"]),
         Route("/settings/updates/check", settings_updates_check, methods=["POST"]),
         Route("/settings/updates/install", settings_updates_install, methods=["POST"]),
+        Route("/settings/updates/approve", settings_updates_approve, methods=["POST"]),
         Route("/api/updates/install", updates_install_progress),
         Route("/settings/audit", audit_page),
         Route("/settings/audit.csv", audit_csv),

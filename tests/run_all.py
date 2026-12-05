@@ -270,6 +270,8 @@ PORTABLE = [
     "test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
     "test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
     "test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
+    "test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
+    "test_update_follow.py",    # an update another process handed over is followed at once
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

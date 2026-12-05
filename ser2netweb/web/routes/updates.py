@@ -9,6 +9,9 @@
   GET  /api/v1/updates                the status (any token: no folder path or URL in it)
   POST /api/v1/updates                check now (an admin token), the status after it
   POST /api/v1/updates/install        install the release found (an admin token)
+  POST /api/v1/updates/approve        approve the release found for the maintenance
+                                      window, or withdraw that (the mode auto; an admin
+                                      token)
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from ...updates import REPO
 from ...updates import guards as _guards
 from ...updates import howto as _howto
 from ...updates import install as _install
+from ...updates import policy as _policy
 from ...updates.check import problem_text
 from ...updates.service import MANUAL_MIN_S, InstallRefused, recheck
 from ..starlette_compat import Route
@@ -36,6 +40,7 @@ if TYPE_CHECKING:
 
 PATH = "/updates"
 INSTALL_PATH = PATH + "/install"
+APPROVE_PATH = PATH + "/approve"
 RESULT_SHOWN_S = 86400.0   # how long the dashboard tells how the last installation ended
 # the installation's states in which something is under way (the pages poll then)
 RUNNING = ("downloading", "installing", "waiting-restart")
@@ -77,7 +82,51 @@ def install_view(state: AppState) -> dict[str, Any]:
             "unverified": offered is not None and offered.get("state") == "unverified",
             "failed_before": str(failed.get("reason") or "") if failed else "",
             "running": st["state"] in RUNNING,
-            "last_when": _when((st["last"] or {}).get("at"))}
+            "last_when": _when((st["last"] or {}).get("at")),
+            "auto": auto_view(state)}
+
+
+def reason_text(reason: str, source: dict[str, Any]) -> str:
+    """Why a release waits for an admin's approval (policy.REASONS), for the page."""
+    if reason == "minor":
+        return _("a minor release")
+    if reason == "major":
+        return _("a major release")
+    if reason == "relay":
+        return _("verified only by the cluster node {0}").format(source.get("where") or "?")
+    if reason == "unchecked":
+        return _("not compared with GitHub")
+    return _("not verified")
+
+
+def _local(t: Any) -> str:
+    """An epoch time as the server's local time (the maintenance window's), for the page."""
+    if not isinstance(t, (int, float)) or isinstance(t, bool) or t <= 0:
+        return ""
+    return _policy.local_text(t)
+
+
+def auto_view(state: AppState) -> Optional[dict[str, Any]]:
+    """What the pages show of the mode auto (None in another mode): the checker's
+    auto_status (whole: admins only) with the release it is about ("version"), the reasons
+    an approval is needed for in words ("reason_texts"), and its times as the server's
+    local time ("next_try", "next_window", "ends") or UTC ("approved_when")."""
+    checker = state.updates
+    a = checker.auto_status(public=False)
+    if a is None:
+        return None
+    offered = checker.offered()
+    version = str(((offered or {}).get("latest") or {}).get("version") or "")
+    source = (offered or {}).get("source") or {}
+    approved = a.get("approved") or None
+    return {**a, "version": version,
+            "reason_texts": [reason_text(r, source) for r in a.get("reasons") or []],
+            # (what it waits for, in the page's language)
+            "busy": _guards.busy(state) if a["state"] == "waiting-busy" else [],
+            "next_try": _local(a.get("next_try_at")),
+            "next_window": _local((a.get("window") or {}).get("next_at")),
+            "ends": _local((a.get("window") or {}).get("ends_at")),
+            "approved_when": _when((approved or {}).get("at"))}
 
 
 def banner(state: AppState) -> Optional[dict[str, Any]]:
@@ -118,7 +167,8 @@ def form_values(s: UpdateSettings) -> dict[str, Any]:
     return {"mode": s.mode, "sources": "\n".join(x.label() for x in s.sources),
             "check_every_h": s.check_every_h, "require_github_match": s.require_github_match,
             "days": list(s.window.days), "start": s.window.start,
-            "length_min": s.window.length_min}
+            "length_min": s.window.length_min, "missed": s.window.missed,
+            "allow_peer_install": s.allow_peer_install is True}
 
 
 def _source_label(entry: dict[str, Any]) -> str:
@@ -209,6 +259,20 @@ def refusal_text(e: InstallRefused, version: str) -> str:
     return _("This installation can’t install the update by itself: {0}").format(e)
 
 
+def approval_refusal_text(e: InstallRefused, version: str) -> str:
+    """Why an approval (or its withdrawal) was refused, for the page (its language)."""
+    if e.code == "off":
+        return _("Updates are off: nothing is approved.")
+    if e.code == "not-auto":
+        return _("Approvals are for the mode Automatic: in this mode an admin installs a "
+                 "release with Install.")
+    if e.code == "not-needed":
+        return _("ser2netweb {0} needs no approval: it is installed in the maintenance "
+                 "window by itself.").format(version)
+    return _("ser2netweb {0} is not the release the update check offers now: see the "
+             "status below.").format(version)
+
+
 def _admin_token(request: Request, state: AppState) -> bool:
     token = getattr(request.state, "api_token", None)
     role = token.role if token is not None else state.config.api_token_role
@@ -240,8 +304,8 @@ async def _json_object(request: Request,
 
 
 def api_routes(state: AppState) -> list[Route]:
-    """GET / POST /api/v1/updates and POST .../install (they read `state` only when
-    called)."""
+    """GET / POST /api/v1/updates, POST .../install and POST .../approve (they read
+    `state` only when called)."""
     from ..api import API_PREFIX
     from .common import client_ip
 
@@ -278,6 +342,32 @@ def api_routes(state: AppState) -> list[Route]:
                         user=_caller(request))
         return JSONResponse({**answer(out), "checked": asked})
 
+    async def approve_update(request: Request) -> Response:
+        if not _admin_token(request, state):
+            return JSONResponse({"error": "forbidden",
+                                 "detail": "approving an update needs an admin token"},
+                                status_code=403)
+        body, bad = await _json_object(request, required=True)
+        if bad is not None or body is None:
+            return bad or JSONResponse({"error": "invalid_json"}, status_code=400)
+        version = body.get("version")
+        approve = body.get("approve", True)
+        unknown = sorted(set(body) - {"version", "approve"})
+        if not isinstance(version, str) or not version.strip() or unknown \
+                or not isinstance(approve, bool):
+            return JSONResponse({"error": "invalid_request", "detail": (
+                f"unknown field(s): {', '.join(unknown)}" if unknown else
+                "version: the release to approve (text); approve: true (the default) or "
+                "false (withdraw the approval)")}, status_code=400)
+        try:
+            await state.updates.approve(version.strip()[:64], by=_caller(request),
+                                        ip=client_ip(request), approve=approve)
+        except InstallRefused as e:
+            error = {"off": "updates_off", "not-auto": "not_auto", "not-found": "not_found",
+                     "not-needed": "not_needed"}.get(e.code, "not_found")
+            return JSONResponse({"error": error, "detail": str(e)}, status_code=409)
+        return JSONResponse(answer(state.updates.status(public=False)))
+
     async def install_update(request: Request) -> Response:
         if not _admin_token(request, state):
             return JSONResponse({"error": "forbidden",
@@ -307,13 +397,56 @@ def api_routes(state: AppState) -> list[Route]:
 
     return [Route(API_PREFIX + PATH, get_updates, methods=["GET"]),
             Route(API_PREFIX + PATH, check_updates, methods=["POST"]),
-            Route(API_PREFIX + INSTALL_PATH, install_update, methods=["POST"])]
+            Route(API_PREFIX + INSTALL_PATH, install_update, methods=["POST"]),
+            Route(API_PREFIX + APPROVE_PATH, approve_update, methods=["POST"])]
 
 
 def openapi_schemas() -> dict[str, Any]:
     problem = {"type": "object", "properties": {
         "code": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
         "text": {"type": "string", "description": "the problem in words (English)"}}}
+    auto = {
+        "type": "object", "nullable": True,
+        "description": "The mode auto (null in another mode): what it does with the release "
+                       "found. Only a patch release this node verified itself is installed "
+                       "without an admin, in the maintenance window; a minor or major "
+                       "release, and one this node did not verify itself, waits for an "
+                       "admin's approval (POST /updates/approve).",
+        "properties": {
+            "state": {"type": "string", "enum": list(_policy.AUTO_STATES),
+                      "description": "off: not the mode auto; nothing: no release to "
+                                     "install; manual: an admin installs it (`why`); "
+                                     "approval-needed: an admin approves it first "
+                                     "(`reasons`); waiting-download: it is downloaded and "
+                                     "verified first; waiting-window: outside the "
+                                     "maintenance window (`next_try_at`); waiting-busy: "
+                                     "something runs that it would interrupt; install: it "
+                                     "is installed now; installing: an installation runs"},
+            "why": {"type": "string", "description": "in words (English)"},
+            "reasons": {"type": "array", "items": {"type": "string",
+                                                   "enum": list(_policy.REASONS)},
+                        "description": "why an approval is needed: minor / major release, "
+                                       "relay (verified only by the cluster node that "
+                                       "relays it), unverified, unchecked (not compared "
+                                       "with GitHub)"},
+            "approved": {"type": "object", "nullable": True,
+                         "description": "the admin's approval of the release found",
+                         "properties": {"by": {"type": "string"},
+                                        "at": {"type": "number"}}},
+            "window": {"type": "object", "properties": {
+                "in": {"type": "boolean", "description": "now is inside a maintenance "
+                                                         "window"},
+                "next_at": {"type": "number", "description": "when the next window "
+                                                             "begins (epoch seconds)"},
+                "ends_at": {"type": "number", "nullable": True,
+                            "description": "when the window it is in ends"},
+                "missed": {"type": "string", "enum": ["wait", "at-start"]},
+                "catching_up": {"type": "boolean",
+                                "description": "it was off during its last window and "
+                                               "catches up (missed: at-start)"}}},
+            "next_try_at": {"type": "number", "nullable": True,
+                            "description": "when it decides again (the window's start "
+                                           "for this node, a retry)"}}}
     install = {
         "type": "object",
         "description": "Installing the release found by this installation itself "
@@ -358,7 +491,8 @@ def openapi_schemas() -> dict[str, Any]:
                          "version": {"type": "string"}, "from": {"type": "string"},
                          "state": {"type": "string",
                                    "enum": ["installed", "failed", "rolled-back"]},
-                         "detail": {"type": "string"}, "at": {"type": "number"}}}}}
+                         "detail": {"type": "string"}, "at": {"type": "number"}}},
+            "auto": auto}}
     return {"UpdateStatus": {
         "type": "object",
         "description": "What this node's update check found (Settings → Updates). A folder, "
@@ -457,4 +591,27 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "or release can't (`detail` says why); `approval_needed`: an "
                                "unverified release without `approve_unverified`; "
                                "`updates_off`. 403 for an operator or viewer token."),
+    }, APPROVE_PATH: {
+        "post": op("Approve the release found for the maintenance window (an admin token)",
+                   ("200", "UpdateStatus", "the status: `install.auto` says what happens"),
+                   "BadRequest", "Conflict", write=True,
+                   body={"required": True, "content": {"application/json": {"schema": {
+                       "type": "object", "required": ["version"], "properties": {
+                           "version": {"type": "string",
+                                       "description": "the release the check offers "
+                                                      "(`latest.version`)"},
+                           "approve": {"type": "boolean", "default": True,
+                                       "description": "false: withdraw the approval"}}}}}},
+                   description="The mode auto installs by itself only a patch release "
+                               "this node verified itself; a minor or major release, and "
+                               "one this node did not verify itself (`install.auto."
+                               "reasons`), is installed in the next maintenance window "
+                               "once an admin approved it (kept in update-state.json and "
+                               "the audit log: update_approve / update_unapprove; dropped "
+                               "when it is installed or another release is offered). "
+                               "`approve`: false withdraws it. 409 `not_auto` (another "
+                               "mode: install it with POST /updates/install), `not_found` "
+                               "(not the release that is offered), `not_needed` (it needs "
+                               "no approval), `updates_off`. 403 for an operator or viewer "
+                               "token."),
     }}

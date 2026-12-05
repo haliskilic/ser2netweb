@@ -129,6 +129,7 @@ ROUTES = {
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
     ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found
+    ("POST", "/settings/updates/approve"): (ADMIN, FORM),  # the mode auto's approval
     # the installation's progress, which Settings -> Updates asks for while one runs
     ("GET", "/api/updates/install"): (ADMIN, NONE),
     ("GET", "/settings/audit"): (ADMIN, NONE),
@@ -168,6 +169,7 @@ ROUTES = {
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/updates/install"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/approve"): (TOKEN_ADMIN, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),

@@ -661,6 +661,7 @@
   {#- an installation's progress and outcome, and "Install": asked for again every 2 s
       while one is under way (286 from the server ends that) #}
   {% set hide_offer = install_preview and install_preview.valid %}
+  {% if not ui.running %}{% include "_update_auto.html" %}{% endif %}
   <div id="update-install"{% if ui.running %} hx-get="{{ base }}/api/updates/install" hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
   {% include "_update_install.html" %}
   </div>
@@ -686,21 +687,27 @@
         <option value="off" {% if uf.mode == 'off' %}selected{% endif %}>{{ _("Off: don’t check") }}</option>
         <option value="notify" {% if uf.mode == 'notify' %}selected{% endif %}>{{ _("Notify: check, show the new release and send its notification") }}</option>
         <option value="download" {% if uf.mode == 'download' %}selected{% endif %}>{{ _("Download: also download and verify a new release at once, ready to be installed") }}</option>
-        {% if uf.mode == 'auto' %}<option value="auto" selected>{{ _("Automatic (works as Download in this version)") }}</option>{% endif %}
+        <option value="auto" {% if uf.mode == 'auto' %}selected{% endif %}>{{ _("Automatic: also install a patch release this node verified itself in the maintenance window; a minor or major release waits for an admin’s approval") }}</option>
       </select></label>
     <label>{{ _("Sources, one per line, asked in this order") }} <span class="muted">({{ _('<span class="mono">github</span>; <span class="mono">folder</span> and a path, such as a network share that <span class="mono">ser2netweb --make-update-mirror</span> fills; <span class="mono">url</span> and an address of a web server with the same files; <span class="mono">peer</span> and a cluster node') }})</span>
       <textarea name="updates_sources" rows="3" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="github">{{ uf.sources }}</textarea></label>
     <label class="chk"><input type="checkbox" name="updates_require_github_match" {% if uf.require_github_match %}checked{% endif %}> {{ _("Compare a folder’s or web server’s files with GitHub’s release (when GitHub can be reached; untick it for a network without internet access: nothing is then sent to GitHub)") }}</label>
     <label>{{ _("Check every (hours)") }} <input type="number" name="updates_check_every_h" min="1" max="168" value="{{ uf.check_every_h }}"></label>
     <fieldset>
-      <legend>{{ _("Maintenance window") }} <span class="muted">({{ _("for automatic installs, which come in a later version") }})</span></legend>
+      <legend>{{ _("Maintenance window") }} <span class="muted">({{ _("when the mode Automatic installs a release: the days it begins on, its start and length; every day for 1440 minutes is any time") }})</span></legend>
       {% set day_names = {'mon': _("Mon"), 'tue': _("Tue"), 'wed': _("Wed"), 'thu': _("Thu"), 'fri': _("Fri"), 'sat': _("Sat"), 'sun': _("Sun")} %}
       <div>{% for d in weekdays %}<label class="chk"><input type="checkbox" name="updates_day_{{ d }}" {% if d in uf.days %}checked{% endif %}> {{ day_names[d] }}</label> {% endfor %}</div>
       <div class="grid2">
         <label>{{ _("Starts at (the server’s time)") }} <input type="text" name="updates_start" value="{{ uf.start }}" placeholder="02:00" inputmode="numeric"></label>
         <label>{{ _("Length (minutes)") }} <input type="number" name="updates_length_min" min="15" max="1440" value="{{ uf.length_min }}"></label>
       </div>
+      <label>{{ _("If this node was off during its window") }}
+        <select name="updates_missed">
+          <option value="wait" {% if uf.missed != 'at-start' %}selected{% endif %}>{{ _("wait for the next window") }}</option>
+          <option value="at-start" {% if uf.missed == 'at-start' %}selected{% endif %}>{{ _("install soon after it starts (ten minutes), until the next window begins") }}</option>
+        </select></label>
     </fieldset>
+    <label class="chk"><input type="checkbox" name="updates_allow_peer_install" {% if uf.allow_peer_install %}checked{% endif %}> {{ _("Let an admin of another node of the LAN cluster have a release installed here (a rollout from the cluster panel): only the release this node’s own check found and verified itself, on an installation whose installer restarts ser2netweb; also a minor or major release, and, when that admin says so, while something runs here") }}</label>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save updates") }}</button>
       <button class="btn" type="submit" name="then" value="check">{{ _("Save and check now") }}</button>
