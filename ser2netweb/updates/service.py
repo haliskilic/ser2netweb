@@ -109,7 +109,10 @@ class InstallRefused(Exception):
     line). `code`: "off" (updates are off), "busy" (one is under way, or it would interrupt
     what `busy` lists and was not forced), "not-found" (not the release that is offered),
     "not-installable" (this installation, or this release, can't), "approval-needed" (an
-    unverified release without its approval)."""
+    unverified release without its approval, or one this node did not verify itself for an
+    automatic install or a peer's request), "not-auto" (an approval outside the auto
+    mode), "not-needed" (an approval of a release that needs none), "not-allowed" (a peer's
+    request while updates.allow_peer_install is off)."""
 
     def __init__(self, code: str, text: str, busy: Optional[list[str]] = None) -> None:
         super().__init__(text)
@@ -317,10 +320,18 @@ class UpdateChecker:
             return {"mode": s.mode, "state": "off"}
         r = recheck(self.result) if self.result else {}
         latest = r.get("latest") or {}
+        inst = self.installer
+        last = self.last()
+        # (phase 3, for a fleet rollout: placeholders until the auto lane fills them in)
         return {"mode": s.mode, "state": r.get("state", "pending"),
                 "latest": latest.get("version", ""), "kind": latest.get("kind") or "",
                 "checked_at": r.get("checked_at"), "asset": self.asset_key() or "",
-                "installer": self.installer.kind}
+                "installer": inst.kind, "restarts": bool(inst.restarts),
+                "install": self._install.get("state", "idle"), "auto": "",
+                "approval": False,
+                "last": {k: last.get(k) for k in ("id", "to", "state", "at")}
+                if last is not None else None,
+                "peer_install": False}
 
     # ---- installing: what the others read ----
     @property
@@ -689,6 +700,23 @@ class UpdateChecker:
             self._later(self._watch(pending), "update-outcome")
         else:
             self._set("waiting-restart", pending["to"])
+
+    def approve(self, version: str, *, by: str, ip: str,
+                approve: bool = True) -> dict[str, Any]:
+        """An admin's approval of `version` (the offered release) for the maintenance
+        window, in the auto mode; `approve=False` withdraws it. Returns the status
+        (public=False). Raises InstallRefused ("off", "not-auto", "not-found",
+        "not-needed")."""
+        raise InstallRefused("not-installable", "not implemented")
+
+    async def peer_install(self, version: str, *, actor: str, node: str, rollout: str,
+                           force: bool, ip: str) -> dict[str, Any]:
+        """A cluster node's request (a fleet rollout) to install `version` here: only with
+        updates.allow_peer_install, only the release this node offers and verified itself,
+        only on an installation that restarts by itself. Returns the status once the
+        installation has started. Raises InstallRefused ("not-allowed", "off",
+        "not-found", "not-installable", "approval-needed", "busy")."""
+        raise InstallRefused("not-installable", "not implemented")
 
     async def install(self, version: str, *, by: str, force: bool = False,
                       approve_unverified: bool = False, ip: str = "local") -> dict[str, Any]:

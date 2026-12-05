@@ -3202,6 +3202,7 @@
   "The checksum of {0} differs from SHA256SUMS.": "{0} dosyasının sağlama değeri SHA256SUMS'takinden farklı.",
   "The files of {0} at {1} differ from GitHub’s release: they are not offered.": "{1} konumundaki {0} dosyaları GitHub'daki sürümden farklı: önerilmiyorlar.",
   "The maintenance window must last {0} to {1} minutes.": "Bakım penceresi {0} ile {1} dakika arası sürmeli.",
+  "After a missed maintenance window: one of {0}.": "Kaçırılan bakım penceresinden sonra: {0} değerlerinden biri.",
   "The maintenance window needs one or more days of {0}.": "Bakım penceresi için şu günlerden en az biri gerekir: {0}.",
   "The maintenance window's start must be a time such as 02:00.": "Bakım penceresinin başlangıcı 02:00 gibi bir saat olmalı.",
   "The release {0} has no update manifest.": "{0} sürümünün güncelleme manifestosu yok.",

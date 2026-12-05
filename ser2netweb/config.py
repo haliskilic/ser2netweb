@@ -3488,6 +3488,8 @@ UPDATE_SOURCES_MAX = 8
 UPDATE_CHECK_H_DEFAULT = 24
 UPDATE_CHECK_H_RANGE = (1, 168)          # how often: every hour .. once a week
 UPDATE_WINDOW_MIN_RANGE = (15, 1440)     # the maintenance window's length in minutes
+# a node that was off during its window: wait for the next one, or catch up after its start
+UPDATE_WINDOW_MISSED = ("wait", "at-start")
 UPDATE_PATH_MAX = 1024
 UPDATE_URL_MAX = 2048
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -3599,10 +3601,13 @@ def update_source_from_line(line: str) -> UpdateSource:
 @dataclass
 class UpdateWindow:
     """When automatic installs may run (the auto mode): these days, from `start` (the
-    server's local time) for `length_min` minutes."""
+    server's local time) for `length_min` minutes. `missed`: what a node that did not run
+    during its last window does (wait: the next window; at-start: it installs soon after
+    it starts, until the next window begins)."""
     days: list[str] = field(default_factory=lambda: list(WEEKDAYS))
     start: str = "02:00"
     length_min: int = 60
+    missed: str = "wait"
 
     def validate(self) -> None:
         if not self.days or any(d not in WEEKDAYS for d in self.days):
@@ -3614,6 +3619,9 @@ class UpdateWindow:
         if not _is_int(self.length_min) or not low <= self.length_min <= high:
             raise ConfigError(_("The maintenance window must last {0} to {1} minutes.").format(
                 low, high))
+        if self.missed not in UPDATE_WINDOW_MISSED:
+            raise ConfigError(_("After a missed maintenance window: one of {0}.").format(
+                _choices(UPDATE_WINDOW_MISSED)))
 
 
 @dataclass
@@ -3624,13 +3632,17 @@ class UpdateSettings:
     also fetched and verified at once, to be installed when an admin says so; off: nothing
     at all), and the window automatic installs keep to. A folder or URL source is checked
     against GitHub's files of the same release while require_github_match (and GitHub can
-    be reached)."""
+    be reached). allow_peer_install: another cluster node's admin may have the release
+    this node verified itself installed here (a fleet rollout); off by default, and only
+    JSON true turns it on."""
     mode: str = "notify"
     sources: list[UpdateSource] = field(default_factory=lambda: [UpdateSource()])
     check_every_h: int = UPDATE_CHECK_H_DEFAULT
     window: UpdateWindow = field(default_factory=UpdateWindow)
     # (protective: text in a hand-edited one keeps it on)
     require_github_match: bool = field(default=True, metadata=_PROTECTIVE)
+    # (on is the less safe value: anything but JSON true reads as off, with a note)
+    allow_peer_install: bool = field(default=False, metadata=_ONLY_TRUE)
 
     @property
     def active(self) -> bool:
@@ -3676,7 +3688,8 @@ class UpdateSettings:
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
-                "require_github_match": self.require_github_match}
+                "require_github_match": self.require_github_match,
+                "allow_peer_install": self.allow_peer_install}
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3701,6 +3714,9 @@ class UpdateSettings:
         if not isinstance(self.require_github_match, bool):
             raise ConfigError(_("{0}: use true or false (JSON booleans), not a string.").format(
                 "updates.require_github_match"))
+        if not isinstance(self.allow_peer_install, bool):
+            raise ConfigError(_("{0}: use true or false (JSON booleans), not a string.").format(
+                "updates.allow_peer_install"))
         self.window.validate()
 
 
@@ -3778,6 +3794,12 @@ def _update_window(raw: Any, path: str, notes: list[FieldNote],
         said.append(f"{where}.length_min {_shown(w.length_min)} is not {low}..{high} minutes: "
                     f"{used} is used")
         w.length_min = used
+    missed = w.missed.strip().lower() if isinstance(w.missed, str) else w.missed
+    if missed not in UPDATE_WINDOW_MISSED:
+        said.append(f"{where}.missed {_shown(w.missed)} is not one of "
+                    f"{_choices(UPDATE_WINDOW_MISSED)}: wait is used")
+        missed = "wait"
+    w.missed = missed
     return w
 
 
