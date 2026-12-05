@@ -873,18 +873,21 @@ class ClusterDiscovery:
             self._pool(), self._stream, url, how, write, limit, timeout)
 
     async def post_peer(self, target: dict, path: str, fields, timeout: float = 6.0,
-                        actor: str = "") -> dict | None:
+                        actor: str = "", *, signed: bool = False) -> dict | None:
         """POST a form to a key-guarded path of a known peer: its JSON answer — also a
         400 refusal, whose "error" is the peer's own message (e.g. why it can't save
         a mapping) — or None. *actor*: the user acting on this node, sent with this
         node's name (node_label: its instance name, else the host name; ACTOR_FIELD,
-        ACTOR_NODE_FIELD) for the peer's audit log."""
+        ACTOR_NODE_FIELD) for the peer's audit log. `signed`: as get_peer's - only a
+        signed request, and only a reply signed for it counts (a fleet rollout's install
+        request: never the raw key of a node running 2.8.0 or older)."""
         fields = list(fields.items() if isinstance(fields, dict) else fields)
         if actor:
             fields += [(ACTOR_FIELD, actor[:ACTOR_MAX]),
                        (ACTOR_NODE_FIELD, node_label(self.config.admin_ui))]
         body = urllib.parse.urlencode(fields).encode()
-        status, data = await self._request(target, "POST", path, None, body, timeout)
+        status, data = await self._request(target, "POST", path, None, body, timeout,
+                                           signed=signed)
         return data if 200 <= status < 300 or status == 400 else None
 
     async def fetch_peer(self, peer: dict, timeout: float = 2.5) -> dict | None:

@@ -1,15 +1,17 @@
-"""LAN cluster: the unified fleet view, remote start/stop/restart and remote edit, and
-the update relay.
+"""LAN cluster: the unified fleet view, remote start/stop/restart and remote edit, the
+update relay and the fleet rollout of an update.
 
 Two kinds of endpoint live here. Peer-facing ones (``/api/cluster/local``,
-``/control``, ``/mapping-data``, ``/mapping-save``, ``/update``, ``/update/file/...``)
-are called by OTHER nodes and are authenticated by the shared cluster key, not a session
-or an API token: a request signed with it (or, from a node running 2.8.0 or older while
-legacy authentication is on, the raw key), and their replies are signed for that request
-(a relayed file's is not: its SHA-256 is the manifest's). Browser-facing ones (status,
-``control-peer``, ``peer-form``, ``peer-save``) need a signed-in operator and proxy to a
-peer the browser names by host + port: it must be a discovered or configured peer, and
-the call goes to that peer's own address and scheme.
+``/control``, ``/mapping-data``, ``/mapping-save``, ``/update``, ``/update/file/...``,
+``/update/install``) are called by OTHER nodes and are authenticated by the shared
+cluster key, not a session or an API token: a request signed with it (or, from a node
+running 2.8.0 or older while legacy authentication is on, the raw key; never for
+``/update/install``), and their replies are signed for that request (a relayed file's is
+not: its SHA-256 is the manifest's). Browser-facing ones (status, ``control-peer``,
+``peer-form``, ``peer-save``) need a signed-in operator and proxy to a peer the browser
+names by host + port: it must be a discovered or configured peer, and the call goes to
+that peer's own address and scheme; the rollout's (``rollout``, ``rollout-form``,
+``rollout/stop``) need a signed-in admin.
 """
 from __future__ import annotations
 
@@ -35,12 +37,15 @@ from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HE
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
 from ...updates import relay
-from ...updates.service import DOWNLOAD_MODES
+from ...updates import rollout as _rollout
+from ...updates.rollout import RolloutRefused
+from ...updates.service import DOWNLOAD_MODES, InstallRefused
 from .. import auth
 from ..starlette_compat import Route
 from . import ops
 from .common import (
-    Ctx, LiveTable, bytesize, csrf_failed, domid, notice, read_form, reason, start_failed,
+    Ctx, LiveTable, bytesize, csrf_failed, current_user, domid, has_role, notice, read_form,
+    reason, start_failed,
 )
 from .forms import (
     _TEXT_INPUTS, MQTT_PASSWORD_CLEAR, MQTT_PASSWORD_WRITE_ONLY, _build_mapping_dict,
@@ -65,6 +70,10 @@ _PEER_PASSWORD_FIELDS = {"mqtt_password", MQTT_PASSWORD_WRITE_ONLY, MQTT_PASSWOR
 # A peer request's body (at most a mapping form) is far smaller; a larger one is refused
 # (413) before it is read.
 PEER_MAX_BODY = 1024 * 1024
+# a fleet rollout's install request: the release, the rollout's id; who acted, as written
+_RELEASE = re.compile(r"\d{1,6}\.\d{1,6}\.\d{1,6}")
+_ROLLOUT_ID = re.compile(r"[0-9a-f]{16}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
 # Fields a node before 2.8.1 sets from every form it saves (it has no presence marker
@@ -100,8 +109,9 @@ CAPS = ("control", "edit")
 # what else its /api/cluster/local answer says it has: "can" - CAN buses (3.2.0), a short
 # row of each in "can_buses" (a key of its own: never in "mappings", which older nodes
 # would offer to start and stop); "updates" - its update checks (3.3.0): "updates" has the
-# mode, the state and the version found (UpdateChecker.summary)
-NODE_CAPS = ("can", "updates")
+# mode, the state and the version found (UpdateChecker.summary); "rollout" - it takes a
+# fleet rollout's install request (POST /api/cluster/update/install, signed only; 3.3.0)
+NODE_CAPS = ("can", "updates", _rollout.CAP)
 
 
 class MappingRow(TypedDict):
@@ -122,7 +132,7 @@ class MappingRow(TypedDict):
 class _NodeExtras(TypedDict, total=False):
     """What a node's /api/cluster/local answer has only at times."""
     can_buses: list[dict[str, Any]]   # (3.2.0+, only while it has CAN buses)
-    updates: dict[str, Any]           # (3.3.0+) mode, state, latest, kind, checked_at
+    updates: dict[str, Any]           # (3.3.0+) UpdateChecker.summary()
 
 
 class NodePayload(_NodeExtras):
@@ -156,16 +166,14 @@ def peer_caps(payload: object) -> frozenset[str]:
     return frozenset({"control"} if v < (2, 6, 1) else {"control", "edit"})
 
 
-def node_updates(value: object) -> dict[str, str]:
+def node_updates(value: object) -> dict[str, Any]:
     """A peer's "updates" (3.3.0+) as the fleet view shows it: its mode, state, the version
-    it found and what kind of release that is; {} from an older node (or nonsense)."""
-    if not isinstance(value, dict):
-        return {}
-    out = {}
-    for key in ("mode", "state", "latest", "kind"):
-        v = value.get(key)
-        out[key] = v[:40] if isinstance(v, str) else ""
-    return out
+    it found and what kind of release that is; for a fleet rollout also whether its
+    installer restarts it, its install and auto states, whether the release waits for an
+    approval, its last installation and whether it takes a peer's install request
+    (rollout.read_updates); {} from an older node (or nonsense), and false / "" / None for
+    what a node of 3.3.0 before the rollout leaves out."""
+    return _rollout.read_updates(value)
 
 
 def _version_label(version: object) -> str:
@@ -379,6 +387,45 @@ def _fleet_snapshot(view: dict) -> tuple[object, dict[str, str] | None]:
     return (nodes, {k: v for k, v in view.items() if k != "nodes"}), spans
 
 
+def why_not_text(code: str) -> str:
+    """Why a node can't be in a fleet rollout (rollout.why_not's code), in the page's
+    language."""
+    return {
+        "offline": _("offline or unreachable"),
+        "unsigned": _("its link is not signed (a node running 2.8.0 or older, or one that "
+                      "does not take this node’s cluster key)"),
+        "old": _("it runs a version before 3.3.0, which can’t be updated from another node"),
+        "off": _("its updates are off"),
+        "no-restart": _("its installation does not install an update and restart by itself"),
+        "current": _("it runs this version or a newer one"),
+        "not-allowed": _("it does not take install requests from other nodes (Settings → "
+                         "Updates on that node)"),
+        "not-offered": _("this node’s update check does not offer this version"),
+        "not-installable": _("this installation can’t install the update by itself now"),
+    }.get(code, code)
+
+
+def rollout_refusal_text(e: RolloutRefused, version: str) -> str:
+    """Why a fleet rollout was not started, in the page's language."""
+    if e.code == "cluster-off":
+        return _("The LAN cluster is off on this node.")
+    if e.code == "busy":
+        return _("A rollout is under way already: stop it or wait for its end.")
+    if e.code == "not-found":
+        return _("No node’s update check offers {0} now: open the form again.").format(version)
+    if not e.nodes:
+        return _("Choose one or more nodes.")
+    return _("Not every node chosen can take {0} now: see why next to each one.").format(
+        version)
+
+
+def _rollout_row(n: dict[str, Any]) -> dict[str, Any]:
+    """A peer of the fleet view as rollout.why_not reads it."""
+    return {"self": False, "online": bool(n.get("online")), "signed": n.get("auth") == "v2",
+            "caps": list(n.get("caps") or ()), "updates": n.get("updates") or {},
+            "version": n.get("version") or ""}
+
+
 def routes(ctx: Ctx) -> list[BaseRoute]:
     state, render, client_ip = ctx.state, ctx.render, ctx.client_ip
     can_edit, is_anonymous = ctx.can_edit, ctx.is_anonymous
@@ -525,8 +572,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "versions": sorted(versions, key=lambda v: _peer_version(v) or (0, 0, 0))
                  if len(versions) > 1 or "" in versions else []}
         view = {"nodes": nodes, "can_edit": can_edit(request),
-                "discovery_error": state.cluster.discovery_error, "notes": notes}
+                "discovery_error": state.cluster.discovery_error, "notes": notes,
+                "rollout_ui": _rollout_ui(request, nodes)}
         return await fleet.answer(request, lambda: _fleet_snapshot(view), **view)
+
+    def is_admin(request: Request) -> bool:
+        return has_role(current_user(request), "admin") and not is_anonymous(request)
+
+    def _rollout_ui(request: Request, nodes: list[dict]) -> dict[str, Any] | None:
+        """What the panel offers an admin about a fleet rollout: the one under way or the
+        last one ("brief"), and the version "Update nodes…" offers when a node can take
+        it ("offer"; "" while a rollout runs or no node can)."""
+        if not is_admin(request):
+            return None
+        rows = [state.rollout.own()] + [_rollout_row(n) for n in nodes if not n["self"]]
+        version = _rollout.default_version(rows)
+        can = bool(version) and not state.rollout.running() and any(
+            not _rollout.why_not(r, version) for r in rows)
+        return {"brief": state.rollout.brief(), "offer": version if can else ""}
 
     async def cluster_control(request: Request) -> Response:
         """Peer-facing remote control: another cluster node (presenting the shared key)
@@ -782,6 +845,137 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return StreamingResponse(relay.chunks(fh, size), media_type="application/octet-stream",
                                  headers={"Content-Length": str(size), AUTH_HEADER: AUTH_SCHEME})
 
+    # ---- a fleet rollout (ser2netweb/updates/rollout.py): this node's admin has a release
+    #      installed on other nodes; each node installs only what it verified itself
+    async def cluster_update_install(request: Request) -> Response:
+        """Peer-facing: a fleet rollout's request to install `version` here, from the node
+        that coordinates it. Signed requests only (the raw key of a node running 2.8.0 or
+        older is refused: it says nothing about who sent it); this node decides by its own
+        rules (UpdateChecker.peer_install: updates.allow_peer_install, the release its own
+        check offers and verified, an installation that restarts by itself). 200 {"ok":
+        true, "at": this node's time} once the installation has started, 400 {"ok": false,
+        "error": a refusal's code, "detail"} (post_peer passes a 400 on); signed."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "signed-only"}, 403)
+        form = await read_form(request)
+        version, rid = form.get("version", "").strip(), form.get("rollout", "")
+        force = form.get("force", "0")
+        if not _RELEASE.fullmatch(version) or not _ROLLOUT_ID.fullmatch(rid) \
+                or force not in ("0", "1"):
+            return _peer_json(a, {"ok": False, "error": "invalid",
+                                  "detail": "version (X.Y.Z), rollout (16 hex digits) and "
+                                            "force (0 or 1) are needed"}, 400)
+        user = _CONTROL.sub("", str(form.get(ACTOR_FIELD) or "")).strip()[:ACTOR_MAX]
+        node = re.sub(r"[\s/]+", "", str(form.get(ACTOR_NODE_FIELD) or ""))[:64]
+        try:
+            st = await state.updates.peer_install(
+                version, actor=user or "?", node=node or a.sender[:16] or "?", rollout=rid,
+                force=force == "1", ip=client_ip(request))
+        except InstallRefused as e:
+            return _peer_json(a, {"ok": False, "error": e.code, "detail": str(e)[:500],
+                                  **({"busy": e.busy} if e.busy else {})}, 400)
+        inst = st.get("install") if isinstance(st, dict) else None
+        now_state = (inst if isinstance(inst, dict) else st if isinstance(st, dict)
+                     else {}).get("state", "")
+        return _peer_json(a, {"ok": True, "at": time.time(), "state": now_state})
+
+    def _rollout_denied(request: Request) -> Response | None:
+        """The rollout's browser routes: a signed-in admin (they act on other nodes)."""
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        if is_anonymous(request):
+            return PlainTextResponse(_("Sign in to manage other cluster nodes."), status_code=403)
+        return None
+
+    def _rollout_panel(request: Request, headers: dict[str, str] | None = None) -> Response:
+        r = state.rollout.status()
+        running = r.get("state") in _rollout.ACTIVE
+        return render(request, "_rollout.html", headers=headers,
+                      r=r if r.get("state") != "none" else None, running=running,
+                      counts=_rollout.counts(r))
+
+    async def _rollout_form_page(request: Request, version: str, *, error: str = "",
+                                 picked: ImmutableMultiDict[str, str] | None = None,
+                                 status_code: int = 200) -> Response:
+        nodes = await state.rollout.survey(fresh=True)
+        versions = _rollout.candidates(nodes)
+        if version not in versions:
+            version = _rollout.default_version(nodes)
+        rows = []
+        for n in nodes:
+            code = _rollout.why_not(n, version) if version else "current"
+            rows.append({"id": n["id"], "name": n["name"], "addr": n["addr"],
+                         "self": n["self"], "version": n["version"], "code": code,
+                         "why": why_not_text(code) if code else "",
+                         "dom": domid(n["id"] or n["addr"])})
+        chosen = set(picked.getlist("node")) if picked is not None else {
+            r["id"] for r in rows if not r["code"]}
+        able = [r for r in rows if not r["code"] and r["id"] in chosen and not r["self"]]
+        canary = (picked.get("canary") if picked is not None else "") or (
+            able[0]["id"] if able else "")
+        batch = (picked.get("batch") if picked is not None else "") or "1"
+        return render(request, "_rollout_form.html", status_code=status_code,
+                      versions=versions, version=version, rows=rows, chosen=chosen,
+                      canary=canary, batch=batch, batch_max=_rollout.BATCH_MAX,
+                      force=picked is not None and picked.get("force") in ("1", "on"),
+                      error=error)
+
+    async def cluster_rollout(request: Request) -> Response:
+        """Browser: the rollout's progress panel (the last one when none runs)."""
+        if deny := _rollout_denied(request):
+            return deny
+        # (a GET: htmx sends the token header, a link from another site can't)
+        if not auth.csrf_token_matches(request, request.headers.get("x-csrf-token")):
+            return csrf_failed()
+        return _rollout_panel(request)
+
+    async def cluster_rollout_form(request: Request) -> Response:
+        """Browser: "Update nodes…": the version, each node with a tick box or why it
+        can't, the canary, the batch, force. Asks every peer for its state now (and so
+        only with the token header, as the peer form)."""
+        if deny := _rollout_denied(request):
+            return deny
+        if not auth.csrf_token_matches(request, request.headers.get("x-csrf-token")):
+            return csrf_failed()
+        if state.rollout.running():
+            return _rollout_panel(request)
+        return await _rollout_form_page(request, request.query_params.get("version", ""))
+
+    async def cluster_rollout_start(request: Request) -> Response:
+        """Browser: start the rollout the form describes; its progress panel, or the form
+        again with why not (400)."""
+        if deny := _rollout_denied(request):
+            return deny
+        form = await read_form(request)
+        version = form.get("version", "").strip()
+        try:
+            batch = int(form.get("batch", "1"))
+        except ValueError:
+            batch = 0
+        if not 1 <= batch <= _rollout.BATCH_MAX:
+            return await _rollout_form_page(
+                request, version, picked=form, status_code=400,
+                error=_("Nodes at a time: 1 to {0}.").format(_rollout.BATCH_MAX))
+        try:
+            await state.rollout.start(version, form.getlist("node"),
+                                      canary=form.get("canary") or None, batch=batch,
+                                      force=form.get("force") in ("1", "on"),
+                                      by=ctx.actor(request), ip=client_ip(request))
+        except RolloutRefused as e:
+            return await _rollout_form_page(request, version, picked=form, status_code=400,
+                                            error=rollout_refusal_text(e, version))
+        return _rollout_panel(request, headers={"HX-Trigger": "refreshCluster"})
+
+    async def cluster_rollout_stop(request: Request) -> Response:
+        """Browser: stop the rollout (the nodes asked already are waited for)."""
+        if deny := _rollout_denied(request):
+            return deny
+        await state.rollout.stop(ctx.actor(request), client_ip(request))
+        return _rollout_panel(request, headers={"HX-Trigger": "refreshCluster"})
+
     return [
         Route("/api/cluster/status", cluster_status),
         Route("/api/cluster/local", cluster_local, max_body_size=PEER_MAX_BODY),
@@ -796,4 +990,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route(relay.OFFER_PATH, cluster_update, max_body_size=PEER_MAX_BODY),
         Route(relay.FILE_PATH + "/{version}/{name}", cluster_update_file,
               max_body_size=PEER_MAX_BODY),
+        Route(_rollout.PEER_PATH, cluster_update_install, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
+        Route("/api/cluster/rollout", cluster_rollout),
+        Route("/api/cluster/rollout-form", cluster_rollout_form),
+        Route("/api/cluster/rollout", cluster_rollout_start, methods=["POST"]),
+        Route("/api/cluster/rollout/stop", cluster_rollout_stop, methods=["POST"]),
     ]

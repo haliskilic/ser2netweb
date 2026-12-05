@@ -2608,7 +2608,60 @@ onu durdurup iki dosyaya eski adlarını verin.
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından
 kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir küme
-düğümünden*).
+düğümünden*). Bir admin bir sürümü düğümlerin birinden birkaç düğüme kurdurabilir: aşağıda
+*Kümeyi güncellemek*.
+
+### Kümeyi güncellemek
+
+Bir admin, bir düğümden, LAN cluster'ın diğer düğümlerine bir sürümü birbiri ardına
+kurdurur: panodaki küme paneli → *Düğümleri güncelle…* (bir düğüm bir sürümü alabildiğinde
+oradadır) ya da `POST /api/v1/updates/rollout`. Her düğüm yine kendisi karar verir ve yalnızca
+kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürümü kurar.
+
+- **Hangi düğümler.** Bir düğüm başka bir düğümden güncellenebilir, eğer çevrimiçiyse ve bu
+  düğümle bağlantısı imzalıysa (2.8.0 ya da daha eski bir sürümü çalıştıran bir düğüm
+  değilse), güncellemeleri *Kapalı* olmayan 3.3.0 ya da daha yeni bir sürüm çalıştırıyorsa,
+  kurulumu bir sürümü kendisi kurup kendisi yeniden başlıyorsa (Windows servisi,
+  `ser2netweb-install.sh`'nin Linux binary'si), daha eski bir sürüm çalıştırıyorsa — ve
+  kendi admin'i izin veriyorsa: `updates` içinde `"allow_peer_install": true` (o düğümde
+  Ayarlar → *Güncellemeler*; varsayılan kapalı). Bu düğüm o ayar olmadan da katılır (dağıtımı
+  onun admin'i başlatır), kendi kontrolü sürümü öneriyorsa. Form diğer her düğümün neden
+  alamadığını söyler.
+- **Bir düğüm neyi kabul eder.** Cluster anahtarıyla imzalı, sürümü, dağıtımı ve hangi
+  düğümde kimin istediğini adlandıran bir istek; başka hiçbir şey (kaynak, dosya, yol ya da
+  hash yok). Kontrolü o sürümü henüz önermeyen bir düğüm bir kez kontrol eder. Sürümü
+  yalnızca kendisi doğruladıysa kurar (GitHub'ın onayları ya da bir klasörün veya web
+  sunucusunun GitHub'ınkilerle karşılaştırılmış dosyaları): yalnızca başka bir düğümün
+  kefil olduğu, doğrulanamayan ya da yapılandırıldığı gibi güvenilen bir sürüm o düğümün kendi
+  admin'ini bekler; bir ön sürüm, aynı ya da daha eski bir sürüm veya orada kurulumu daha
+  önce başarısız olmuş bir sürüm hiç kurulmaz. Bir minor ya da major sürüm kurulur — dağıtım
+  admin'in onayıdır — ve o düğümün denetim kaydı bunu söyler (`update_approve`); onun
+  `update_install` kaydı kimin istediğini adlandırır (`KULLANICI@DÜĞÜM (rollout KİMLİK)`).
+- **Sıra.** *İlk* olarak seçilen düğüm (yoksa ilki) tek başına güncellenir; yeni sürümü
+  çalıştırıp kendi kontrolü iyi geçince diğerleri panelin sırasıyla, *İlkinden sonra aynı
+  anda düğüm sayısı* (1 ile 5) kadarı birlikte, bu düğüm en son gelir. Bir kurulumun yarıda
+  keseceği bir şeyin çalıştığı bir düğüme (bir kayıt, bir oynatma, ödünç verilmiş bir CAN
+  adaptörü) yarım saat boyunca her dakika yeniden sorulur, sonra atlanır — ya da *Bir
+  düğümde kurulumun yarıda keseceği bir şey çalışıyorsa da* ile yine de güncellenir. Sırası
+  geldiğinde çevrimdışı olan, reddeden (nedeniyle) ya da meşgul kalan bir düğüm *atlanır*;
+  bu bir başarısızlık değildir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika
+  boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
+  isteğe bağlı *Güncelleme başarısız* (`update_failed`) bildirimi onu adlandırır.
+- **İlerleme.** Panel her düğümün durumunu — bekliyor, soruldu, kuruluyor, kuruldu,
+  başarısız, geri alındı, atlandı — ve nedenini, dağıtım sürerken ve sonra gösterir.
+  *Durdur* başka hiçbir düğüme sormaz; sorulmuş olanlar bitirir. Veri klasöründeki
+  `updates/rollout.json` dağıtımı tutar: bu düğüm yeniden başladığında — en son gelen kendi
+  güncellemesi için ya da başka bir nedenle — dağıtım sürer, son dağıtım bir sonraki
+  başlayana kadar gösterilir. Bu düğümün denetim kaydında `update_rollout_start` (sürüm,
+  düğümler, aynı anda kaçı, zorlandı mı), `update_rollout_stop` ve `update_rollout_end`
+  (nasıl bittiği) bulunur.
+- **REST** (admin token'ı): `GET /api/v1/updates/rollout` (dağıtım ya da `{"state":
+  "none"}`); `POST /api/v1/updates/rollout`, `{"version": "X.Y.Z", "nodes": ["<id>", …],
+  "canary": "<id>", "batch": 1, "force": false}` ile — düğümlerin ID'leri (her birinde
+  Ayarlar → *LAN cluster*; bu düğümün kendisi için kendi ID'si) —, 202 ya da 409
+  `cluster_off`, `busy` (biri sürüyor), `not_found` (hiçbir düğümün kontrolü o sürümü
+  bulmadı), `not_eligible` (`nodes`: her birinin nedeni); `POST
+  /api/v1/updates/rollout/stop`. REST API 1.6.0'ın `update-rollout` özelliği vardır.
 
 ### Linux binary'si: güncelleyici
 
