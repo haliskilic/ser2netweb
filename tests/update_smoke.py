@@ -887,15 +887,28 @@ def status() -> dict:
     return out if st == 200 else {}
 
 
-def edit_config(updates: dict, reload: bool = True) -> None:
+def edit_config(updates: dict, reload: bool = True, forget: bool = False) -> None:
     """config.json's updates, an admin account (the REST API answers 503 until there is
     one: a password nobody knows) and the admin API token, as the account ser2netweb
-    writes it; the service reads it again (`reload`: else at its next start)."""
+    writes it; the service reads it again (`reload`: else at its next start). `forget`:
+    the versions whose installation failed are taken out of update-state.json too (the
+    service is restarted after it)."""
     def do() -> None:
         path = os.path.join(DATA, "config.json")
         with open(path, encoding="utf-8") as fh:
             config = json.load(fh)
         config["updates"] = updates
+        if forget:   # (the versions the parts before failed with: never again by itself)
+            path_state = os.path.join(DATA, "update-state.json")
+            try:
+                with open(path_state, encoding="utf-8") as fh:
+                    kept = json.load(fh)
+            except (OSError, ValueError):
+                kept = None
+            if isinstance(kept, dict) and kept.pop("failed", None) is not None:
+                with open(path_state + ".smoke", "w", encoding="utf-8") as fh:
+                    json.dump(kept, fh)
+                os.replace(path_state + ".smoke", path_state)
         if not config.get("users"):
             config["users"] = [{"username": "admin", "role": "admin", "pwd_version": 1,
                                 "password_hash": f"scrypt:16384:8:5${os.urandom(16).hex()}"
@@ -971,7 +984,7 @@ def automatic() -> None:
         auto_mode = {"mode": "auto", "sources": [{"kind": "github"}],
                      "window": {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
                                 "start": "00:00", "length_min": 1440}}
-        edit_config(auto_mode, reload=False)   # (the accounts: read at the start)
+        edit_config(auto_mode, reload=False, forget=True)   # (read at the start)
         shim(True)
         wait("the service runs in the mode auto", lambda: status().get("mode") == "auto", 60)
         baseline()
@@ -1029,6 +1042,14 @@ def automatic() -> None:
             (status().get("install") or {}).get("last") or {}).get("state") ==
             install.INSTALLED, 60)
         say(f"   {S.next_version} was installed by itself, as 'auto'")
+    except Exception:
+        say(f"   the update status: {json.dumps(status(), indent=1)[:4000]}")
+        run("journalctl", "--sync", check=False)
+        said = run("journalctl", "-u", SERVICE, "--since", f"@{int(S.since) - 300}", "-o",
+                   "cat", "--no-pager", check=False).stdout
+        say("   the service's update lines:\n" + "\n".join(
+            line for line in said.splitlines() if "updates" in line or "WARNING" in line))
+        raise
     finally:
         try:
             edit_config({"mode": "off"})
