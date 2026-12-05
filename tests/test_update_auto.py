@@ -21,7 +21,10 @@ what they are asked and a clock the test sets (the window is never slept through
     check, not installable, failed before, not verified by this node) and the accepted
     case (verified_only, who asked, the audit lines); summary()'s keys for a rollout;
   * the approve route: 400 / 403 / 409 (updates_off, not_auto, not_found, not_needed),
-    200 with `install.auto`; both in openapi.json.
+    200 with `install.auto`; both in openapi.json;
+  * the pages: why a release waits for an approval, Approve for the window, Withdraw, in
+    Settings -> Updates and the dashboard's banner; the form's mode Automatic, missed window
+    and allow_peer_install.
 
 Run: python3 tests/test_update_auto.py
 """
@@ -34,7 +37,7 @@ import tempfile
 import time
 import types
 
-from _asgi import App
+from _asgi import App, cookies
 from _fake_github import FakeGitHub, release_files
 
 from ser2netweb import __version__, layout
@@ -702,6 +705,94 @@ def test_rest():
           "update-auto  OK")
 
 
+CSRF = "update-auto-csrf"
+
+
+def _sign_in(a):
+    st, h, _ = a.call("POST", "/login", fields={"username": "admin", "password": PW,
+                                                 "_csrf": CSRF},
+                      headers={"Cookie": f"ser2net_csrf={CSRF}"})
+    assert st == 303, st
+    return f"ser2net_csrf={CSRF}; ser2net_session={cookies(h)['ser2net_session'][0]}"
+
+
+def _section(page):
+    return page.split('id="updates"', 1)[1].split("</section>", 1)[0]
+
+
+def test_pages():
+    with FakeGitHub() as gh:
+        gh.publish(MINOR)
+        with installer(Fake()), App(_config()) as a:
+            u = a.state.updates
+            u.api = u.site = gh.url
+            u.clock = Clock(OUTSIDE)
+            _api(a, "POST", "admin", {}, "/api/v1/updates")
+            a.loop.run_until_complete(u.wait_installing())
+            cookie = _sign_in(a)
+            # approval needed: why, and Approve for the window beside Install
+            st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})
+            section = _section(page)
+            assert st == 200 and 'id="update-approve"' in section, section[:3000]
+            assert f"ser2netweb {MINOR} needs an admin’s approval (a minor release)" in section
+            assert 'action="/settings/updates/approve"' in section
+            assert f'href="/settings?install={MINOR}#updates"' in section
+            st, _h, dash = a.call("GET", "/", headers={"Cookie": cookie})
+            assert 'id="update-approve"' in dash and 'id="update-install-link"' in dash
+            # the form: the mode Automatic, a missed window, other nodes
+            assert '<option value="auto" selected>' in section
+            assert '<option value="wait" selected>' in section
+            assert 'name="updates_allow_peer_install" >' in section
+            # approved: when, and Withdraw
+            st, h, _ = a.call("POST", "/settings/updates/approve", headers={"Cookie": cookie},
+                              fields={"_csrf": CSRF, "version": MINOR, "approve": "1"})
+            assert st == 303, st
+            st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})
+            section = _section(page)
+            assert 'id="update-withdraw"' in section and 'id="update-approve"' not in section
+            assert f"ser2netweb {MINOR} was approved by admin" in section
+            assert f"will be installed by itself in the maintenance window, from " \
+                   f"{policy.local_text(T0 + SPREAD)}" in section, section[:4000]
+            records = a.state.read_audit()
+            assert any(r["action"] == "update_approve" and r["user"] == "admin" for r in records)
+            st, h, _ = a.call("POST", "/settings/updates/approve", headers={"Cookie": cookie},
+                              fields={"_csrf": CSRF, "version": MINOR, "approve": "0"})
+            assert st == 303 and a.state.updates.approved() is None
+            # refused: said on the page; no CSRF token: nothing
+            st, h, _ = a.call("POST", "/settings/updates/approve", headers={"Cookie": cookie},
+                              fields={"_csrf": CSRF, "version": PATCH, "approve": "1"})
+            assert st == 303 and a.state.updates.approved() is None
+            st, _h, _ = a.call("POST", "/settings/updates/approve", headers={"Cookie": cookie},
+                               fields={"version": MINOR, "approve": "1"})
+            assert st in (400, 403) and a.state.updates.approved() is None
+            # saved: missed at-start and allow_peer_install
+            form = {"_csrf": CSRF, "updates_mode": "auto", "updates_sources": "github",
+                    "updates_check_every_h": "24", "updates_start": "03:30",
+                    "updates_length_min": "90", "updates_missed": "at-start",
+                    "updates_allow_peer_install": "on", "updates_require_github_match": "on",
+                    **{f"updates_day_{d}": "on" for d in ("mon", "wed")}}
+            st, _h, _ = a.call("POST", "/settings/updates", headers={"Cookie": cookie},
+                               fields=form)
+            s = a.state.config.updates
+            assert st == 303 and s.window.missed == "at-start" and s.allow_peer_install is True
+            assert (s.window.start, s.window.length_min, s.window.days) == ("03:30", 90,
+                                                                            ["mon", "wed"])
+            st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})
+            section = _section(page)
+            assert '<option value="at-start" selected>' in section
+            assert 'name="updates_allow_peer_install" checked>' in section
+            assert any(r["action"] == "update_settings" and "other cluster nodes may install"
+                       in r["detail"] for r in a.state.read_audit())
+            form["updates_missed"] = "sometimes"
+            st, _h, page = a.call("POST", "/settings/updates", headers={"Cookie": cookie},
+                                  fields=form)
+            assert st == 400 and "After a missed maintenance window" in page
+            a.loop.run_until_complete(u.stop())
+    print("pages: why a release waits for an approval, Approve for the window beside Install "
+          "(Settings, the dashboard), approved by whom and from when, Withdraw; the mode "
+          "Automatic, a missed window and other nodes in the form, saved and refused  OK")
+
+
 def main():
     test_patch_in_the_window()
     test_busy()
@@ -712,6 +803,7 @@ def main():
     test_approve()
     test_peer_install()
     test_rest()
+    test_pages()
     print("\nPASS: the mode auto (the window, approvals, a rollout's request, REST)")
 
 
