@@ -7,9 +7,10 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 ## [Unreleased]
 **Upgrading from 3.2.x:** ser2netweb now looks for a new release once a day by itself (the
 update check, on by default: mode *Notify*, from GitHub) and shows it to admins; nothing is
-downloaded or installed. The check asks GitHub's API for the latest release with
-`User-Agent: ser2netweb` and nothing about the installation (no version, no id, no host
-name); GitHub sees the server's address. [`docs/PRIVACY.md`](docs/PRIVACY.md#what-leaves-the-host)
+downloaded or installed unless an admin installs it. The check asks GitHub's API for the
+latest release with `User-Agent: ser2netweb` and nothing about the installation (no
+version, no id, no host name); GitHub sees the server's address.
+[`docs/PRIVACY.md`](docs/PRIVACY.md#what-leaves-the-host)
 says exactly what is sent. To keep it off: Settings → *Updates* → *Mode*: *Off*, or
 `"updates": {"mode": "off"}` in `config.json` (then `ser2netweb --reload`): off, nothing at
 all is sent. A `config.json` without `updates` reads as the default, and the section is
@@ -20,8 +21,8 @@ start.
 - **Updates** (Settings → *Updates*, `updates` in `config.json`, [guide](docs/GUIDE.md#updates)):
   a check for a new release every 24 hours (`check_every_h`, 1–168, with jitter, GitHub's
   ETag and rate limit respected), from GitHub, a folder that holds a release (a network share
-  for machines without internet access), a web server with the same files, or, later, a
-  cluster node; the first that answers wins. A release is trusted through GitHub, without a
+  for machines without internet access), a web server with the same files, or another
+  cluster node (below); the first that answers wins. A release is trusted through GitHub, without a
   key of ser2netweb's own: its `update-manifest.json` must agree with `SHA256SUMS` and the
   SHA-256 GitHub's API lists, and GitHub must attest that `release.yml` built it for that
   tag; a folder's or web server's release is compared with GitHub's when GitHub can be
@@ -30,21 +31,72 @@ start.
   the Linux binary, `.deb` / `.rpm` with or without the repository, AUR, pip / pipx,
   Homebrew, snap, winget, Scoop, Chocolatey, a distribution's package, Docker, a source
   checkout); a pre-release or an older version is never offered; one whose files don't
-  match is refused and logged as a warning. Modes *Off* and *Notify* (the default); the
-  maintenance window is kept for the automatic installs that come later.
-- `GET /api/v1/updates` (any token: the status, without folder paths or URLs) and
-  `POST /api/v1/updates` (an admin token: check now, at most once a minute); the REST API is
-  1.4.0 with the feature `updates`.
+  match is refused and logged as a warning. Modes *Off*, *Notify* (the default) and
+  *Download*; the maintenance window is kept for the automatic installs that come later.
+- **Installing an update with one click** ([guide](docs/GUIDE.md#updates)): where the
+  installation can replace its own program (the Windows exe and service, the Linux binary,
+  a pip / pipx environment), admins get *Install X.Y.Z…* in the dashboard's banner and in
+  Settings → *Updates*. A step before it lists what the installation would interrupt (a
+  lent CAN adapter, a capture, a replay, a job, a timeline recording, a mapping's timed
+  capture, an import that waits) and how many clients it disconnects. This installation's
+  file is downloaded into `updates/staged/` in the data folder and kept only with the size
+  and SHA-256 of the manifest; from GitHub the attestations of the manifest and of that
+  file are both required (one that can't be asked means "try again later"); a folder's or
+  web server's release that could not be compared with GitHub is installed only with an
+  admin's approval for that version, kept in the audit log. `config.json` is kept in
+  `backups/` before the installer takes over; the new version checks at its first start
+  that the mappings and CAN buses that ran before run again, and a service's installer puts
+  the version before back when they don't. The page shows the progress and how it ended;
+  the audit log has `update_install`, `update_approve`, `update_installed` and
+  `update_failed`. Never installed: the same or an older version, a pre-release, a refused
+  release; a version whose installation failed is not downloaded again by itself. The mode
+  *Download* fetches and verifies a release as soon as it is found; other kinds of
+  installation keep the command for their own tool.
+- **The Windows service updates itself** ([guide](docs/GUIDE.md#updates)):
+  the staged exe runs as a separate installer that stops the service, puts itself in place
+  of the service's exe in `%ProgramFiles%\ser2netweb`, starts the service and waits up to
+  two minutes for the new version's check of itself; a version that does not start or
+  reports a problem is replaced by the one before, which is kept as
+  `ser2netweb.exe.previous`. Its log is `updates\update.log` in the data folder. An exe run
+  by hand replaces its own file and runs the new version from its next start.
+- **The Linux binary updates itself** ([guide](docs/GUIDE.md#linux-binary-the-updater)):
+  `ser2netweb-install.sh` adds `ser2netweb-update.path` and `ser2netweb-update.service`, a
+  root updater the service account can only ask: it takes nothing from the data folder on
+  trust, verifies the release itself from GitHub (or from a folder or web server named in
+  root's `/etc/ser2netweb/update-trust.json`, written with `--update-source`), keeps
+  `/usr/local/bin/ser2netweb.previous`, restarts the service and its helper and goes back
+  when the new version does not check out. `--no-self-update` leaves the updater out.
+- `GET /api/v1/updates` (any token: the status, without folder paths, URLs or other paths)
+  and `POST /api/v1/updates` (an admin token: check now, at most once a minute);
+  `install` in that status and `POST /api/v1/updates/install` (an admin token: 202, or 409
+  `busy`, `not_found`, `not_installable`, `approval_needed`, `updates_off`). The REST API is
+  1.5.0 with the features `updates` and `update-install`.
 - The notification events *New ser2netweb release* (`update_available`, once per release),
   *ser2netweb updated* (`update_installed`, the first start of a newer version) and *Update
   failed* (`update_failed`), off until ticked, like the others.
 - The LAN cluster's nodes say whether they check for updates and what they found (the cap
   `updates`, `updates` in `/api/cluster/local`); the dashboard's cluster panel lists each
   node's version and update state.
+- **Updates through the LAN cluster** ([guide](docs/GUIDE.md#updates): *From another cluster
+  node*): a node in the mode *Download* that reaches GitHub, a folder or a web server also
+  downloads the files of the release it verified that the other nodes' installations take
+  (each node now says in `/api/cluster/local` which file it takes and its installer's kind),
+  checks each against the manifest (from GitHub with its attestation) and keeps them in
+  `updates/relay/` (the newest release only, at most 1 GiB), for the other nodes alone:
+  `GET /api/cluster/update` and `/api/cluster/update/file/<version>/<name>`, behind the
+  cluster key like the other peer routes (no session, no API token). The source
+  `peer <node>` (its ID or name) takes the release from there: compared with GitHub's
+  manifest when GitHub can be reached; when it can't, the relaying node's check against
+  GitHub vouches for it, and without one it is *not verified* (an admin's approval). The
+  Linux binary's installer, which root runs, trusts no node: it installs such a release only
+  when a source it trusts has the same, and Settings → *Updates* says so.
 - `ser2netweb --check-update` checks once and says how to update this installation (exit 0
   up to date, 2 a newer release, 1 a failed or refused check); `ser2netweb
   --make-update-mirror DIR [--version X]` fills a folder with a release from GitHub, every
-  file checked against `SHA256SUMS` and GitHub's attestations, for the folder source.
+  file checked against `SHA256SUMS` and GitHub's attestations, for the folder source;
+  `ser2netweb --update [--version X] [--from DIR] [--yes]` installs a newer release with
+  the rules of the web UI's *Install* (it asks first; exit 0 installed or up to date, 1 not
+  installed).
 - Every release also has `update-manifest.json` and the PyPI package's wheel and sdist,
   listed in `SHA256SUMS` and attested like the executables
   (`python -m ser2netweb.updates.manifest build` / `verify` in `release.yml`).

@@ -263,6 +263,12 @@ PORTABLE = [
     "test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
     "test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
     "test_update_cli.py",       # --check-update, --make-update-mirror (a GitHub stand-in)
+    "test_update_files.py",     # the files an update's processes hand to each other; --apply-update
+    "test_update_stage.py",     # staging a release: download, verify, staged.json; the update lock
+    "test_update_install.py",   # installing one: the flow, the check of itself, REST, pages, --update
+    "test_update_relay.py",     # the cluster relay: a node serves a release it verified to its peers
+    "test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
+    "test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

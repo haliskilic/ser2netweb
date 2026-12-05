@@ -1105,11 +1105,12 @@ unit'ler ve script'ler değişiklik gerektirmez:
 | `--reload` | bu veri klasörüyle çalışan ser2netweb'in `config.json`'u yeniden uygulamasını sağlar (SIGHUP ve `systemctl reload` da aynısını yapar) |
 | `--check-update` | `config.json`'daki kaynaklarla (varsayılan GitHub) daha yeni bir sürüm olup olmadığına hemen bakar ve bu kurulumun nasıl güncelleneceğini söyler; çıkış 0 güncel, 2 daha yeni bir sürüm var, 1 kontrol başarısız ya da reddedildi (bkz. *Güncellemeler*) |
 | `--make-update-mirror KLASÖR`, `--version X` | en son sürümü (ya da X'i) GitHub'dan `SHA256SUMS` ve GitHub onaylarıyla kontrol ederek KLASÖR'e doldurur; güncelleme kaynağı o klasör olan düğümler için (bkz. *Güncellemeler*); `--version` tek başına sürümü yazar |
+| `--update`, `--version X`, `--from KLASÖR`, `--yes` | daha yeni bir sürüm olup olmadığına bakar, bu kuruluma ait dosyayı indirip doğrular ve kurar; bu tür kurulum bir güncellemeyi kendi kendine kurabiliyorsa (Windows exe'si ve servisi, Linux binary'si, bir pip ortamı; değilse bunu söyler); `--yes` verilmedikçe önce sorar; `--version X`: yalnızca o sürüm; `--from KLASÖR`: `config.json`'daki kaynaklar yerine bir klasörden; çıkış 0 kuruldu ya da güncel, 1 kurulmadı (bkz. *Güncellemeler*) |
 | `--install-service`, `--uninstall-service`, `--service-name AD`, `--allow-unsafe-location` | Windows servisi ([`docs/WINDOWS.md`](../WINDOWS.md)) |
 
 `--set-password`, `--sign-out-all`, `--reload`, `--about`, `--licenses`, `--version`,
-`--healthcheck`, `--check-update` ve `--make-update-mirror` işini yapıp çıkar; diğerleri
-ser2netweb'i başlatır.
+`--healthcheck`, `--check-update`, `--make-update-mirror` ve `--update` işini yapıp çıkar;
+diğerleri ser2netweb'i başlatır.
 
 ### Ortam değişkenleri
 Bir konteynerin, servis unit'inin ya da bir script'in bir çalıştırma için verdiği ayarlar
@@ -2101,9 +2102,12 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     Dosyaları `SHA256SUMS`'a karşı ve binary'nin bu makinede çalıştığını denetler,
     `ser2netweb` kullanıcısını ve `/var/lib/ser2netweb`'i oluşturur, binary'yi
     `/usr/local/bin/ser2netweb`, unit'i `/etc/systemd/system/ser2netweb.service` olarak kurar,
-    servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Yükseltmek için yeni sürümle
-    yeniden çalıştırın (veri kalır); `--uninstall` servisi ve binary'yi kaldırır (veri ve
-    kullanıcı kalır). Başka bir `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
+    servisi etkinleştirip başlatır ve yanıt verene kadar bekler. Bir admin'in Ayarlar →
+    *Güncellemeler*'de seçtiği yeni sürümü kuran güncelleyicinin unit'leri de onunla gelir
+    (*Güncellemeler*, *Linux binary'si: güncelleyici*; `--no-self-update` onları kurmaz).
+    Yükseltmek için yeni sürümle yeniden çalıştırın (veri kalır); `--uninstall` servisi,
+    güncelleyiciyi ve binary'yi kaldırır (veri ve kullanıcı kalır). Başka bir
+    `ser2netweb.service`'i (bir paketinkini, `/opt/ser2netweb`'teki
     bir kaynak kurulumunkini) siz onu durdurup `--replace-unit` vermedikçe gizlemez; `/tmp`'nin
     `noexec` ile bağlı olduğu yerde binary'nin kendini `/var/cache/ser2netweb`'e açmasını
     sağlar (bir drop-in). `--root DIR` dosyaları yalnızca DIR altına hazırlar. Elle aynısı:
@@ -2391,12 +2395,13 @@ da hazırda bekletmeden uyanma da: karşılaştırma saati uykuda geçen süreyi
 
 ser2netweb yeni bir sürüm çıkıp çıkmadığına kendisi bakar (Ayarlar → *Güncellemeler*;
 `config.json`'da `updates`) ve admin'lerine haber verir: panoda sürümü, sürüm notlarının
-bağlantısını ve bu tür kurulumun nasıl güncelleneceğini gösteren bir şerit, aynısı Ayarlar →
-*Güncellemeler*'de ve `GET /api/v1/updates`'te, isteğe bağlı *Yeni ser2netweb sürümü*
-(`update_available`) bildirimi olarak da her sürüm için bir kez. Hiçbir şey indirilmez ya da
-kurulmaz: şerit, bu kopyanın kuruluş biçimine uyan komutu verir (aşağıda). Daha yeni bir
-sürümün ilk açılışı isteğe bağlı *ser2netweb güncellendi* (`update_installed`) bildirimini
-gönderir.
+bağlantısını ve, bu kopya sürümü kendi kendine kurabiliyorsa **Kur** düğmesini, kuramıyorsa bu
+tür kurulumun nasıl güncelleneceğini gösteren bir şerit; aynısı Ayarlar → *Güncellemeler*'de
+ve `GET /api/v1/updates`'te, isteğe bağlı *Yeni ser2netweb sürümü* (`update_available`)
+bildirimi olarak da her sürüm için bir kez. Bir admin tıklamadan ya da komut vermeden hiçbir
+şey kurulmaz; *Bildir* modunda o zamana kadar hiçbir şey indirilmez de (aşağıda: *Bir sürümü
+kurmak*). Daha yeni bir sürümün ilk açılışı isteğe bağlı *ser2netweb güncellendi*
+(`update_installed`) bildirimini gönderir.
 
 **Ne zaman, ne.** Varsayılan mod *Bildir*, açılıştan 15 ila 45 dakika sonra, sonra her 24
 saatte bir kontrol eder (*Kontrol aralığı*, 1–168 saat; üstüne rastgele en çok bir saat,
@@ -2435,8 +2440,8 @@ geçerlidir):
   kaldırır (klasördeki başka hiçbir şeyi değil). Sonraki sürüm için yeniden çalıştırın
   (zamanlanmış bir görev ya da cron);
 - `url <adres>` — aynı dosyalar bir web sunucusunda (`https://mirror.lan/ser2netweb/`);
-- `peer <düğüm>` — indirdiğini aktaran bir küme düğümü (tek tıkla kurulumla gelecek; o
-  zamana kadar sıradaki kaynak sorulur).
+- `peer <düğüm>` — LAN cluster'ın doğruladığı bir sürümü aktaran başka bir düğümü (kimliği
+  ya da adı; aşağıda *Başka bir küme düğümünden*).
 
 Bir klasörün ya da web sunucusunun dosyaları, *Bir klasörün ya da web sunucusunun dosyalarını
 GitHub'daki sürümle karşılaştır* işaretliyken (varsayılan) GitHub'daki aynı sürümün
@@ -2445,8 +2450,113 @@ olarak kalır (bir admin karar verir). İnternet erişimi olmayan bir ağda işa
 klasöre o zaman ayarlandığı gibi güvenilir ve GitHub'a hiçbir şey gönderilmez. *Bakım
 penceresi* (günler, başlangıç, süre) sonraki bir sürümün otomatik kurulumları içindir.
 
-**Her kurulum türü nasıl güncellenir** (şeridin gösterdiği; `ser2netweb --about` türünü
-söyler):
+**Başka bir küme düğümünden.** Bir LAN cluster'da (Ayarlar → *LAN cluster*, her düğümde aynı
+anahtar), *Mod*'u *İndir* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
+düğüm, doğruladığını diğer düğümlere aktarır; böylece internet erişimi olmayan ya da her biri
+GitHub'a gitmemesi gereken makineler ondan güncellenir. Kontrolü bir sürüm bulunca, eşlerinin
+ihtiyaç duyduğu dosyaları da indirir — her düğüm, kurulumunun bir sürümün hangi dosyasını
+aldığını ve güncellemeyi kendisi kurup kurmadığını cluster'a söyler —, her birini sürümün
+manifestosuyla karşılaştırır (GitHub'dan, kendi dosyası gibi onayıyla) ve veri klasöründe
+`updates/relay/<sürüm>/` içinde saklar: yalnızca en yeni sürüm, en çok 1 GiB; daha yeni bir
+sürüm geldiğinde, mod artık *İndir* olmadığında ya da cluster kapandığında silinir. Diğer
+düğümlere `peer <düğüm>` kaynağını verin (aktaran düğümün Ayarlar → *LAN cluster*'da görünen
+kimliği ya da adı). Onların kontrolü o düğüme sürümün manifestosunu ve `SHA256SUMS`'unu sorar;
+dosya ondan indirilir ve yalnızca manifestodaki boyut ve SHA-256 ile tutarsa saklanır. GitHub'a
+ulaşılabildiği ve karşılaştırma işaretli olduğu sürece manifesto, bir klasördeki gibi,
+GitHub'ınkiyle aynı olmalıdır. GitHub'a ulaşılamadığında sürüme aktaran düğüm kefil olur — onu
+onaylarıyla GitHub'dan almış ya da bir klasörünkini GitHub'ınkiyle karşılaştırmıştır — ve sürüm
+doğrulanmış sayılır; karşılaştırmamış bir düğüm (karşılaştırması kapalı bir klasör) onu
+*doğrulanamadı* olarak bırakır, bir admin'in onayına. Yalnızca cluster anahtarı olan düğümler
+sorabilir (istekleri ve yanıtlar onunla imzalanır); bir oturum ya da API token'ı hiçbir şey
+alamaz. Aktaran düğüm dosyasını edinmeden soran bir düğüme bu söylenir; aktaran düğüm dosyayı o
+zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder. **systemd altındaki Linux
+ikili dosyası** başka bir düğümden gelen sürümü sözüne güvenerek almaz: root'un kurulum
+programı onu ancak güvendiği kaynaklardan birinde (`/etc/ser2netweb/update-trust.json` başka
+kaynak saymıyorsa GitHub) aynı sürüm varsa kurar ve düğümden gelen dosyayı o kaynağın
+manifestosuyla karşılaştırır; Ayarlar → *Güncellemeler* bunu söyler.
+
+**Bir sürümü kurmak.** Kurulum kendi programını değiştirebiliyorsa, kontrolün bulduğu sürümü
+bir admin tek tıkla kurar: panodaki şeritte ya da Ayarlar → *Güncellemeler*'de *X.Y.Z sürümünü
+kur…*, admin token'ıyla `POST /api/v1/updates/install` ya da komut satırında
+`ser2netweb --update`.
+
+| Kurulum | Sürümü ne kurar | Yeniden başlatma |
+|---|---|---|
+| Windows servisi (exe'den `--install-service`) | servisin kurulum programı olarak yeni exe: servisi durdurur, exe'yi değiştirir ve servisi başlatır | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki exe geri gelir |
+| `ser2netweb-install.sh` ile kurulan Linux binary'si | root'un güncelleme unit'i; sürümü root'un güvendiği kaynaklardan bir kez daha doğrular | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki binary geri gelir |
+| Elle çalıştırılan Windows exe'si ya da Linux binary'si | program dosyası yerinde değiştirilir (önceki `<ad>.previous` olarak kalır) | ser2netweb'i siz yeniden başlatırsınız |
+| pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız |
+| diğer her şey (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, bir dağıtımın paketi, kaynak kod kopyası) | ser2netweb değil: kendi aracı, şeridin gösterdiği komutla (aşağıda *Elle güncelleme*) | |
+
+İlk dördünden biri bunu o an yapamıyorsa (pip yok, sistemin yönettiği bir Python ya da
+`--target` klasörü, hesabın yazamadığı bir program klasörü, güncelleme unit'leri kurulu
+değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonra olanlar:
+
+1. **Önceki adım.** Sayfa bir kurulumun neleri yarıda keseceğini listeler: USB/IP üzerinden
+   ödünç verilmiş bir CAN hattı adaptörü, süren bir yakalama, oynatma, test işi ya da zaman
+   çizelgesi kaydı, bir eşlemenin süreli kaydı, onay bekleyen yüklenmiş bir eşleme içe
+   aktarması. Ancak *Yine de kur* (`"force": true`) ile devam eder. Kaç istemcinin
+   bağlantısının kesileceğini de söyler.
+2. **İndirme ve doğrulama.** Sürümün bu kuruluma ait dosyası veri klasöründe
+   `updates/staged/<sürüm>/` içine konur (*İndir* modunda zaten oradadır): geçici bir adla
+   yazılır ve ancak manifestodaki boyut ve SHA-256 ile tutarsa saklanır. Kaynaklar o anda
+   yeniden sorulur; yani kurulan, kaynakların o an sunduğu sürümdür. GitHub'dan kurulumda
+   hem manifestonun *hem de* o dosyanın onayı (attestation) şarttır: eksik olan ya da başka
+   bir iş akışını veya etiketi gösteren bir onay sürümü reddettirir; sorulamayan bir API
+   (ulaşılamıyor, istek sınırı) "sonra yeniden dene" demektir, asla "sorun yok" değil.
+   GitHub ile karşılaştırılamayan (*doğrulanamadı*) bir klasör, web sunucusu ya da küme
+   düğümü sürümü,
+   ancak bir admin o sürüm için onay kutusunu işaretledikten sonra kurulur
+   (`"approve_unverified": true`); kimin onayladığı `staged.json`'da ve denetim kaydında
+   (`update_approve`) saklanır.
+3. **Devir.** `config.json` `backups/` içine alınır, çalışan eşlemeler ve açık CAN hatları
+   not edilir, denetim kaydına `update_install` yazılır (kim, hangi sürümden hangisine) ve
+   kurulum programı işi devralır. Aynı anda tek güncelleme yapılır.
+4. **Yeni sürüm kendini kontrol eder.** İlk açılışında, önceden çalışan eşlemeler ve CAN
+   hatları yeniden çalışana ve yönetim arayüzü dinlemeye başlayana kadar en çok 90 saniye
+   bekler ve bunu bildirir. Bir servisin kurulum programı bu bildirimi 120 saniye bekler:
+   gelmezse ya da "önceki gibi değil" derse önceki sürümü geri koyar ve başlatır (*geri
+   alındı*). Kurulum sürerken kendini yenileyen sayfa sonunda *X.Y.Z sürümüne güncellendi* ya
+   da neden olmadığını gösterir; pano da bir gün boyunca gösterir. Bildirimler *ser2netweb
+   güncellendi* (`update_installed`) ve *Güncelleme başarısız* (`update_failed`, nedeniyle);
+   denetim kaydında `update_installed` ya da `update_failed` bulunur.
+
+Hiçbir zaman kurulmaz: çalışan sürüm ya da daha eskisi, bir ön sürüm, dosyaları tutmayan bir
+sürüm, kontrolün önerdiğinden başka bir sürüm, bu sürümden kendi kendine güncellenmediğini
+söyleyen bir sürüm. Kurulumu başarısız olan bir sürüm kendiliğinden yeniden indirilmez; bir
+admin yeniden deneyebilir, sonraki sürüm ise her sürüm gibi ele alınır.
+
+**Modlar.** *Bildir* (varsayılan): kontrol eder ve haber verir; sürüm, bir admin kurduğunda
+indirilir. *İndir*: kurulum onu kurabiliyorsa sürümü bulunur bulunmaz indirir ve doğrular;
+böylece sonradan kurmak bir an sürer ve ağ gerektirmez. *Kapalı*: hiçbir şey.
+(`config.json`'daki *Otomatik*, bu sürümde *İndir* gibi çalışır.)
+
+**REST.** `GET /api/v1/updates` yanıtında `install` vardır: `available` (ve neden olmadığı:
+`why`), `kind`, `restarts`, `state` (`idle`, `downloading`, `staged`, `installing`,
+`waiting-restart`, `installed`, `failed`, `rolled-back`) ile onun `version`, `detail` ve
+`progress` alanları, `staged` (indirilmiş sürüm) ve `last` (son kurulum). Bu yanıtı her
+token okuyabildiği için içinde klasör, adres ya da başka bir yol bulunmaz: yerlerinde `…`
+durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da). Admin token'ıyla
+`POST /api/v1/updates/install` `{"version": "X.Y.Z"}` (ayrıca `"force"`,
+`"approve_unverified"`) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
+sürüyor, ya da `busy` neyi yarıda keseceğini listeler), `not_found` (önerilen sürüm bu
+değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API
+sürümü 1.5.0'dır, özelliği `update-install`.
+
+**Komut satırı.** `ser2netweb --update` aynı kurallarla kontrol eder, indirir, doğrular ve
+kurar; mod *Kapalı* iken ve ser2netweb çalışırken de. Kurmadan önce sorar (`--yes`: sormadan);
+`--version X.Y.Z` yalnızca o sürümü kurar; `--from KLASÖR` sürümü, `config.json`'daki kaynaklar
+ne olursa olsun, bir klasörden alır (USB bellekteki bir ayna). Doğrulanamayan bir sürüm ancak
+soruda sürüm numarası yazılırsa ya da `--yes --version X.Y.Z` ile kurulur. ser2netweb'i
+yeniden başlatan bir kurulum programı beklenir ve sonucu yazılır; çıkış kodu 0: kuruldu ya da
+daha yenisi yok, 1: kurulmadı. Komut önceden nelerin çalıştığını bilmez; bu yüzden yeni
+sürümün kendi kontrolü, açılabilmesidir. Windows servisi için servisin exe'sini yönetici
+komut isteminden servisin veri klasörüyle (`--data-dir`) çalıştırın; `ser2netweb-install.sh`
+ile kurulan Linux binary'sinde `sudo ser2netweb --update` sürümü root'un güncelleyicisine
+verir.
+
+**Elle güncelleme** (ser2netweb'in sürümü kendisinin kurmadığı yerde şeridin gösterdiği;
+`ser2netweb --about` türünü söyler):
 
 | Kurulum | Güncelleme |
 |---|---|
@@ -2465,8 +2575,77 @@ söyler):
 | Docker | `docker compose pull && docker compose up -d` |
 | kaynak kod kopyası | `git pull` (ya da yeni kaynak kodun üzerine açılması), sonra yeniden başlatma |
 
+**Windows: exe güncellemeyi kendisi kurduğunda.** Bir servis çalıştırdığı exe'yi
+değiştiremez; bu yüzden indirilen exe'yi kendi kurucusu olarak başlatır
+(`<veri>\updates\staged\<sürüm>\ser2netweb-windows-x64.exe --apply-update`); bu süreç servis
+durduğunda da çalışmayı sürdürür. Dosyayı sürümün manifestosu ve `SHA256SUMS` ile bir kez
+daha karşılaştırır ve şunları reddeder: SYSTEM ve Administrators dışında bir hesabın
+değiştirebildiği bir yer (veri klasörü, onun üstünde böyle bir hesabın yeniden
+adlandırabildiği bir klasör, `%ProgramFiles%\ser2netweb`), kurulu olandan daha yeni olmayan
+bir sürüm, bir güncelleme sürerken ikincisi. Sonra servisi durdurur, yeni exe'yi
+`%ProgramFiles%\ser2netweb\ser2netweb.exe`'nin (adlandırılmış bir serviste `<ad>.exe`) yerine
+koyar, servisi başlatır ve yeni sürümün eskisi gibi çalıştığını bildirmesini en çok iki dakika
+bekler. Yeni sürüm başlamazsa, bir sorun bildirirse ya da hiçbir şey bildirmezse yerine
+geçtiği exe geri konur ve yeniden başlatılır (*geri alındı*). Her adım
+`<veri>\updates\update.log` dosyasındadır. Başarılı bir güncellemeden sonra yerine geçilen exe,
+bir sonraki güncelleme başarılı olana kadar `ser2netweb.exe.previous` olarak kalır; ona elle
+dönmek için yönetici komut isteminden:
+
+```
+sc stop ser2netweb
+move /y "%ProgramFiles%\ser2netweb\ser2netweb.exe.previous" "%ProgramFiles%\ser2netweb\ser2netweb.exe"
+sc start ser2netweb
+```
+
+(`move` komutunu `sc query ser2netweb` STOPPED dedikten sonra verin; eski bir sürümün daha
+yeni bir `config.json` ile ne yaptığı:
+[Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
+dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi dosyasını değiştirir:
+çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
+ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
+onu durdurup iki dosyaya eski adlarını verin.
+
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
-bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendisi kontrol eder.
+bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından
+kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir küme
+düğümünden*).
+
+### Linux binary'si: güncelleyici
+
+`ser2netweb-install.sh` ile kurulan binary'de ser2netweb yetkisiz bir kullanıcıyla çalışır,
+programı `/usr/local/bin/ser2netweb` ise root'undur: yeni sürümü yerine root'un ayrı bir
+servisi koyar. Betik bunun için iki unit kurar. `ser2netweb-update.path`, ser2netweb'in
+isteğini (veri klasöründeki `updates/request.json`) görür ve `ser2netweb-update.service`'i
+başlatır; bu servis kurulu binary'yi root olarak, bir sandbox içinde bir kez çalıştırır.
+Servis hesabına ait olan veri klasöründeki hiçbir şeye güvenmez: sürümün manifestosunu,
+sağlama toplamlarını ve onaylarını (manifestonun ve binary'nin; ikisi de şart) GitHub'a
+kendisi sorar, yalnızca kurulu olandan daha yeni bir sürümü kurar, hazırlanan dosyayı
+kopyalarken SHA-256'sını kontrol eder, `ser2netweb`'i (çalışıyorsa `ser2netweb-helper`'ı da)
+yeniden başlatır ve yeni sürümün raporunu iki dakika bekler; rapor gelmezse önceki binary'yi
+geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile görülür.
+
+- **Neyi kabul eder:** GitHub'ı ve root'a ait `/etc/ser2netweb/update-trust.json` dosyasında
+  yazanları (sahibi root olmalı, başkası yazamamalı; dosya yoksa yalnızca GitHub).
+  `sudo sh ser2netweb-install.sh --update-source /mnt/updates/ser2netweb` (bir klasör ya da
+  `https://` adresi; birden çok kez verilebilir) dosyayı yazar:
+  ```json
+  {"format": 1, "require_github_match": true,
+   "sources": [{"kind": "github"}, {"kind": "folder", "path": "/mnt/updates/ser2netweb"}]}
+  ```
+  Klasör ya da web sunucusu GitHub'daki aynı sürümle karşılaştırılır. İnternet erişimi
+  olmayan bir ağda `"require_github_match": false` yapın: o zaman güvenilecek tek şey
+  klasördür; bu yüzden root'a ait olmalıdır (ser2netweb hesabının olmamalı, herkes
+  yazamamalı), web sunucusu da `https://` olmalıdır.
+- **Önceki binary** bir sonraki başarılı güncellemeye kadar
+  `/usr/local/bin/ser2netweb.previous` olarak kalır. Elle geri dönmek için:
+  `sudo install -m 0755 /usr/local/bin/ser2netweb.previous /usr/local/bin/ser2netweb &&
+  sudo systemctl restart ser2netweb` (helper çalışıyorsa:
+  `sudo systemctl try-restart ser2netweb-helper`).
+- **Proxy:** `sudo systemctl edit ser2netweb-update`, ardından `[Service]` ve
+  `Environment=HTTPS_PROXY=http://proxy.example:3128`.
+- **Kapatmak:** `sudo systemctl disable --now ser2netweb-update.path` (yeniden açmak:
+  `enable --now`) ya da betiğin `--no-self-update` seçeneği. Güncellemeler o zaman eskisi
+  gibi betikle yapılır.
 
 ---
 
@@ -2590,9 +2769,17 @@ klasörünü verin:
   bunları tekrar göndermez. Silinirse bir kez daha gönderilirler.
 - `update-state.json` — güncelleme kontrolünün dosyası: sonraki kontrolün zamanı, sonuncusunun
   bulduğu, GitHub'ın ETag'i ve sürümün manifestosu ile `SHA256SUMS`'u, *Yeni ser2netweb
-  sürümü* bildiriminin gönderildiği sürümler ve en son çalışan sürüm. Yalnızca güncellemeler
-  açıkken yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila
-  45 dakika sonra yapılır.
+  sürümü* bildiriminin gönderildiği sürümler, en son çalışan sürüm, kurulumu başarısız olan
+  sürümler ve son kurulumun nasıl bittiği. Yalnızca güncellemeler açıkken ya da komut
+  satırından yapılan bir güncellemeden sonra yazılır (bkz. *Güncellemeler*). Silinirse sonraki
+  kontrol, sonraki açılıştan 15 ila 45 dakika sonra yapılır.
+- `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
+  kuruluma ait dosyası, `update-manifest.json`, `SHA256SUMS` ve `staged.json` (neyin
+  doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken
+  ayrıca süreçlerinin birbirine verdiği küçük dosyalar (`request.json`, `pending.json`,
+  `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
+  İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
+  yokken silinirse sürüm, kurulurken yeniden indirilir.
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.

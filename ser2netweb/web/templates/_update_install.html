@@ -1,0 +1,33 @@
+{#- Settings → Updates: how far an update's installation is, how the last one ended, and
+    "Install" where a release can be installed (`ui`: routes/updates.py install_view()).
+    The page asks for this again every 2 s while an installation is under way
+    (GET /api/updates/install); an installer's own words (`detail`, `why`) are English. #}
+{% if ui.state == 'downloading' %}
+<div class="banner notice" role="status">{% if ui.progress is not none %}{{ _("ser2netweb %(version)s is being downloaded and verified: %(percent)s per cent so far.", version=ui.version, percent=ui.progress) }}{% else %}{{ _("ser2netweb %(version)s is being downloaded and verified.", version=ui.version) }}{% endif %}</div>
+{% elif ui.state == 'installing' and ui.version == app_version %}
+<div class="banner notice" role="status">{{ _("ser2netweb %(version)s has started and checks that everything runs as before.", version=ui.version) }}</div>
+{% elif ui.state == 'installing' %}
+<div class="banner notice" role="status">{{ _("ser2netweb %(version)s is being installed: ser2netweb restarts in a moment, and this page then says how it went.", version=ui.version) }}</div>
+{% elif ui.state == 'waiting-restart' %}
+<div class="banner warn" role="status">{{ _("ser2netweb %(version)s is in place. Restart ser2netweb to finish: the new version checks itself when it starts.", version=ui.version) }}</div>
+{% elif ui.state == 'installed' %}
+<div class="banner ok" role="status">{{ _("Updated to ser2netweb %(version)s: everything that ran before runs again.", version=ui.version) }}</div>
+{% elif ui.state == 'rolled-back' %}
+<div class="banner error" role="alert">{{ _("The update to %(version)s failed and was rolled back: %(reason)s", version=ui.version, reason=ui.detail) }}</div>
+{% elif ui.state == 'failed' %}
+<div class="banner error" role="alert">{{ _("The update to %(version)s failed: %(reason)s", version=ui.version, reason=ui.detail) }}</div>
+{% else %}
+{% if ui.detail %}<div class="banner warn">{{ _("ser2netweb %(version)s could not be downloaded: %(reason)s", version=ui.version, reason=ui.detail) }}</div>{% endif %}
+{% if ui.staged %}<p>{% if ui.staged.state == 'unverified' %}{{ _("ser2netweb %(version)s is downloaded, but could not be verified completely: installing it needs your approval.", version=ui.staged.version) }}{% else %}{{ _("ser2netweb %(version)s is downloaded and verified, ready to be installed.", version=ui.staged.version) }}{% endif %}</p>{% endif %}
+{% endif %}
+{% if not ui.running %}
+{% if ui.failed_before and ui.offer and not hide_offer %}
+{#- (the reason is in the banner above while this run saw it fail) #}
+{% if ui.state in ['failed', 'rolled-back'] and ui.version == ui.offer %}<p class="muted">{{ _("This version is not downloaded or installed by itself again. You can try again.") }}</p>
+{% else %}<div class="banner warn">{{ _("Installing %(version)s failed before (%(reason)s): it is not downloaded or installed by itself again. You can try again.", version=ui.offer, reason=ui.failed_before) }}</div>{% endif %}
+{% endif %}
+{% if ui.offer and not hide_offer %}<p><a class="btn primary" id="update-install-link" href="{{ base }}/settings?install={{ ui.offer }}#updates">{{ _("Install %(version)s…", version=ui.offer) }}</a></p>{% endif %}
+{% if ui.last and ui.state not in ['installed', 'failed', 'rolled-back'] %}
+<p class="muted">{% if ui.last.state == 'installed' %}{{ _("Last installation: %(version)s, installed %(when)s (it replaced %(old)s).", version=ui.last.version, when=ui.last_when, old=ui.last['from']) }}{% elif ui.last.state == 'rolled-back' %}{{ _("Last installation: %(version)s failed and was rolled back, %(when)s: %(reason)s", version=ui.last.version, when=ui.last_when, reason=ui.last.detail) }}{% else %}{{ _("Last installation: %(version)s failed, %(when)s: %(reason)s", version=ui.last.version, when=ui.last_when, reason=ui.last.detail) }}{% endif %}</p>
+{% endif %}
+{% endif %}

@@ -30,7 +30,15 @@ and any other one added later; the privileged helper's, below):
   AF_NETLINK only, nothing writable, the same sandbox in both but for how it is started
   (python3 -E -s -m ser2netweb.helper from /opt/ser2netweb, which reads no ./lib; the
   binary's `ser2netweb helper`), ordered before ser2netweb.service, enabled by hand
-  (`systemctl enable --now ser2netweb-helper`, which its comment says).
+  (`systemctl enable --now ser2netweb-helper`, which its comment says);
+- the updater of the binary (ser2netweb-update.path and ser2netweb-update.service, which
+  ser2netweb-install.sh installs): the path unit watches request.json in the data folder's
+  updates/ and starts the service, root's oneshot run of the INSTALLED binary with
+  --apply-update; of root's capabilities only the three its work needs, nothing writable
+  but the binary's folder and the data folder (as a whole: a subfolder's name is the
+  service account's to replace with a link), AF_INET / AF_INET6 / AF_UNIX, the helper's
+  hardening, the chown calls allowed, a start limit, and a timeout that covers the wait
+  for the new version.
 What only a real start shows (the sandbox around a running server) is the CI job
 "systemd unit" (tests/systemd_smoke.sh).
 
@@ -47,7 +55,10 @@ import tempfile
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 ALL_UNITS = sorted(glob.glob(os.path.join(ROOT, "systemd", "*.service")))
 HELPERS = [u for u in ALL_UNITS if os.path.basename(u).startswith("ser2netweb-helper")]
-UNITS = [u for u in ALL_UNITS if u not in HELPERS]  # the server's
+UPDATER = os.path.join(ROOT, "systemd", "ser2netweb-update.service")
+UPDATER_PATH = os.path.join(ROOT, "systemd", "ser2netweb-update.path")
+# the server's
+UNITS = [u for u in ALL_UNITS if u not in HELPERS and not os.path.samefile(u, UPDATER)]
 
 
 def parse(path: str) -> dict[str, list[tuple[str, str]]]:
@@ -269,6 +280,80 @@ def test_helper_units():
           "-m ser2netweb.helper / ser2netweb helper; enabled by hand  OK")
 
 
+def test_update_units():
+    sys.path.insert(0, ROOT)
+    from ser2netweb.updates import install  # (constants only: the standard library)
+
+    assert any(os.path.samefile(u, UPDATER) for u in ALL_UNITS) and os.path.isfile(UPDATER_PATH)
+    binary = parse(os.path.join(ROOT, "systemd", "ser2netweb-standalone.service"))
+    data = data_dir(binary)
+    # the path unit: the request in the binary unit's data folder starts the updater
+    path = parse(UPDATER_PATH)
+    assert set(path) == {"Unit", "Path", "Install"}, set(path)
+    assert path["Path"] == [
+        ("PathExists", f"{data}/{install.UPDATES_DIR}/{install.REQUEST_FILE}"),
+        ("Unit", "ser2netweb-update.service")], path["Path"]
+    assert values(path, "WantedBy", "Install") == ["paths.target"]
+    # the updater: root's, once, the installed binary (the same file the service runs)
+    unit = parse(UPDATER)
+    assert set(unit) == {"Unit", "Service"}, "started by the path unit only: nothing to enable"
+    assert not values(unit, "User") and not values(unit, "Group"), "root"
+    assert one(unit, "Type") == "oneshot" and not values(unit, "Restart")
+    program = one(binary, "ExecStart").split()[0]
+    assert one(unit, "ExecStart") == f"{program} --apply-update --data-dir {data}"
+    if sys.platform.startswith("linux"):
+        from ser2netweb.updates.install import linux
+
+        assert (linux.BINARY, linux.DATA_DIR) == (program, data)
+        assert (linux.UPDATE_PATH_UNIT, linux.UPDATE_SERVICE_UNIT, linux.SERVICE) == (
+            os.path.basename(UPDATER_PATH), os.path.basename(UPDATER), "ser2netweb.service")
+        assert linux.HELPER == "ser2netweb-helper.service"
+        assert linux.UNIT_DIR == "/etc/systemd/system"
+    # only the capabilities its work needs, nothing writable but the two folders
+    assert one(unit, "CapabilityBoundingSet").split() == [
+        "CAP_DAC_OVERRIDE", "CAP_CHOWN", "CAP_FOWNER"]
+    assert not values(unit, "AmbientCapabilities")
+    assert one(unit, "ReadWritePaths").split() == [os.path.dirname(program), data], \
+        "the data folder as a whole: updates/ in it could be a link the service account made"
+    assert not values(unit, "StateDirectory") and not values(unit, "RuntimeDirectory")
+    assert one(unit, "RestrictAddressFamilies").split() == ["AF_INET", "AF_INET6", "AF_UNIX"]
+    helper = parse(HELPERS[0])
+    for key in ("NoNewPrivileges", "ProtectSystem", "ProtectHome", "PrivateTmp",
+                "PrivateDevices", "ProtectProc", "ProcSubset", "ProtectControlGroups",
+                "ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs",
+                "ProtectClock", "ProtectHostname", "RestrictNamespaces", "RestrictRealtime",
+                "RestrictSUIDSGID", "LockPersonality", "MemoryDenyWriteExecute",
+                "SystemCallArchitectures", "SystemCallErrorNumber", "UMask"):
+        assert one(unit, key) == one(helper, key), key
+    assert one(unit, "ProtectSystem") == "strict" and one(unit, "NoNewPrivileges") == "true"
+    # the other units' filter, and the chown calls back (outcome.json goes to the account)
+    assert values(unit, "SystemCallFilter") == ["@system-service", "~@privileged @resources",
+                                                "@chown"]
+    # nothing but the binary's own code runs as root
+    assert "SER2NETWEB_LIB_OVERRIDE" in one(unit, "UnsetEnvironment").split()
+    assert not values(unit, "Environment") and not values(unit, "EnvironmentFile")
+    # the wait for the new version (and a rollback) fits its timeout; a loop is stopped
+    minutes = re.fullmatch(r"(\d+)min", one(unit, "TimeoutStartSec"))
+    assert minutes and int(minutes.group(1)) * 60 >= 4 * install.HEALTH_TIMEOUT_S
+    assert values(unit, "StartLimitBurst", "Unit") and values(unit, "StartLimitIntervalSec",
+                                                              "Unit")
+    with open(UPDATER, encoding="utf-8") as fh:
+        text = fh.read()
+    with open(UPDATER_PATH, encoding="utf-8") as fh:
+        path_text = fh.read()
+    for said in ("journalctl -u ser2netweb-update", "Environment=HTTPS_PROXY=",
+                 "/etc/ser2netweb/update-trust.json", f"{program}.previous"):
+        assert said in text, said
+    for said in ("sudo systemctl disable --now ser2netweb-update.path",
+                 "sudo systemctl daemon-reload && sudo systemctl enable --now "
+                 "ser2netweb-update.path", "--no-self-update"):
+        assert said in path_text, said
+    print("updater units: request.json in the data folder starts root's oneshot run of the "
+          "installed binary; three capabilities, the binary's folder and the data folder "
+          "writable, AF_INET / AF_INET6 / AF_UNIX, the helper's hardening + chown, a start "
+          "limit  OK")
+
+
 def test_binary_unit():
     unit = parse(os.path.join(ROOT, "systemd", "ser2netweb-standalone.service"))
     start = one(unit, "ExecStart")
@@ -308,6 +393,14 @@ def test_systemd_analyze_verify():
             print(f"{name}: systemd-analyze verify  OK")
         # the template as systemd runs it: an instance of it, found on the unit path
         env = dict(os.environ, SYSTEMD_UNIT_PATH=tmp + ":")
+        # ... and the updater's path unit, which names its service
+        shutil.copy(UPDATER_PATH, tmp)
+        name = os.path.basename(UPDATER_PATH)
+        p = subprocess.run([exe, "verify", "--man=no", os.path.join(tmp, name)], env=env,
+                           capture_output=True, text=True, timeout=60)
+        own = [ln for ln in (p.stdout + p.stderr).splitlines() if "ser2netweb" in ln]
+        assert p.returncode == 0 and not own, f"{name}: {p.stdout}{p.stderr}"
+        print(f"{name}: systemd-analyze verify  OK")
         p = subprocess.run([exe, "verify", "--man=no",
                             os.path.join(tmp, "ser2netweb@line1.service")], env=env, capture_output=True, text=True, timeout=60)
         own = [ln for ln in (p.stdout + p.stderr).splitlines() if "ser2netweb" in ln]
@@ -327,6 +420,7 @@ if __name__ == "__main__":
     test_reload()
     test_template()
     test_helper_units()
+    test_update_units()
     test_binary_unit()
     test_systemd_analyze_verify()
     print("\nPASS: systemd units")

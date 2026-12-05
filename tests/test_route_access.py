@@ -128,6 +128,9 @@ ROUTES = {
     ("POST", "/settings/notifications"): (ADMIN, FORM),
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
+    ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found
+    # the installation's progress, which Settings -> Updates asks for while one runs
+    ("GET", "/api/updates/install"): (ADMIN, NONE),
     ("GET", "/settings/audit"): (ADMIN, NONE),
     ("GET", "/settings/audit.csv"): (ADMIN, NONE),
     ("POST", "/settings/backups/restore"): (ADMIN, FORM),
@@ -160,9 +163,11 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
-    # ---- routes/updates.py: the update check (a check asks the sources: admins) ----
+    # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
+    # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/install"): (TOKEN_ADMIN, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -376,6 +381,9 @@ ROUTES = {
     ("POST", "/api/cluster/mapping-save"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/peer-form"): (PEER, NONE),
     ("POST", "/api/cluster/peer-save"): (PEER, HEADER),
+    # the update relay (updates/relay.py): other nodes only, never a session or a token
+    ("GET", "/api/cluster/update"): (CLUSTER_KEY, NONE),
+    ("GET", "/api/cluster/update/file/{version}/{name}"): (CLUSTER_KEY, NONE),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),
@@ -402,8 +410,14 @@ ACCOUNT_REFUSALS = {
 # the session gate's public paths, pinned: widening them opens routes without a session
 PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")
 CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
-                      "/api/cluster/mapping-data", "/api/cluster/mapping-save"}
+                      "/api/cluster/mapping-data", "/api/cluster/mapping-save",
+                      "/api/cluster/update"}
+CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
+
+
+def cluster_peer(path: str) -> bool:
+    return path in CLUSTER_PEER_PATHS or path.startswith(CLUSTER_PEER_PREFIXES)
 
 RANK = {VIEWER: 1, ACCOUNT: 1, OPERATOR: 2, PEER: 2, ADMIN: 3}
 SESSION_CLASSES = set(RANK)
@@ -447,7 +461,8 @@ def registered_routes(app) -> set:
 
 def gate_public(path: str) -> bool:
     """Does GuardMiddleware let `path` through without a session? (its own condition)"""
-    return path in web_server.PUBLIC_PATHS or any(path.startswith(p) for p in web_server.PUBLIC_PREFIXES)
+    return path in web_server.PUBLIC_PATHS or any(path.startswith(p) for p in web_server.PUBLIC_PREFIXES) \
+        or web_server._cluster_peer(path)
 
 
 def test_inventory():
@@ -459,6 +474,8 @@ def test_inventory():
                               "tests/test_route_access.py:\n  " + "\n  ".join(map(str, unclassified)))
     assert not stale, "ROUTES names routes the app no longer has:\n  " + "\n  ".join(map(str, stale))
     assert web_server.PUBLIC_PREFIXES == PUBLIC_PREFIXES, web_server.PUBLIC_PREFIXES
+    assert web_server._CLUSTER_PEER_PREFIXES == CLUSTER_PEER_PREFIXES, \
+        web_server._CLUSTER_PEER_PREFIXES
     assert web_server._CLUSTER_PEER_PATHS == CLUSTER_PEER_PATHS, web_server._CLUSTER_PEER_PATHS
     assert web_server.PUBLIC_PATHS == PUBLIC_PATHS, web_server.PUBLIC_PATHS
     assert set(ACCOUNT_REFUSALS) == {p for (_m, p), (a, _c) in ROUTES.items() if a == ACCOUNT}
@@ -476,7 +493,9 @@ def test_inventory():
         assert access not in TOKEN_CLASSES, where
         assert gate_public(path) == (access in (PUBLIC, SETUP, CLUSTER_KEY)), \
             f"{where}: the session gate {'skips' if gate_public(path) else 'guards'} it"
-        assert (path in CLUSTER_PEER_PATHS) == (access == CLUSTER_KEY), where
+        assert cluster_peer(path) == (access == CLUSTER_KEY), where
+        if path.startswith(CLUSTER_PEER_PREFIXES):
+            assert method == "GET", f"{where}: a peer prefix is for files to fetch"
         if access == CLUSTER_KEY:
             assert csrf == NONE, where  # no cookie from another node: the key is the check
         elif method in WRITE_METHODS and path.startswith("/api/"):
@@ -530,7 +549,8 @@ BID = "bbbbbbbbbbb1"   # an existing CAN bus (simulated): its stream needs one
 VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
-          "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob"}
+          "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
+          "version": "9.9.9"}
 
 
 def probe_path(method: str, path: str) -> str:
@@ -766,7 +786,7 @@ def _live(srv) -> None:
     for (method, path), (access, _c) in ROUTES.items():
         if access != CLUSTER_KEY:
             continue
-        probe = path + ("?mid=" + PARAMS["mid"] if method == "GET" else "")
+        probe = probe_path(method, path) + ("?mid=" + PARAMS["mid"] if method == "GET" else "")
         for who, headers in ((anon, {}), (anon, {"X-Cluster-Key": "not-the-key"}),
                              (viewer, {}), (admin, {})):
             st, _, body = who.send(method, probe, csrf=False, headers=headers)

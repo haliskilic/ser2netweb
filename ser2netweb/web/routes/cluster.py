@@ -1,13 +1,15 @@
-"""LAN cluster: the unified fleet view, remote start/stop/restart and remote edit.
+"""LAN cluster: the unified fleet view, remote start/stop/restart and remote edit, and
+the update relay.
 
 Two kinds of endpoint live here. Peer-facing ones (``/api/cluster/local``,
-``/control``, ``/mapping-data``, ``/mapping-save``) are called by OTHER nodes and are
-authenticated by the shared cluster key, not a session: a request signed with it (or,
-from a node running 2.8.0 or older while legacy authentication is on, the raw key), and
-their replies are signed for that request. Browser-facing ones (status, ``control-peer``,
-``peer-form``, ``peer-save``) need a signed-in operator and proxy to a peer the
-browser names by host + port: it must be a discovered or configured peer, and the
-call goes to that peer's own address and scheme.
+``/control``, ``/mapping-data``, ``/mapping-save``, ``/update``, ``/update/file/...``)
+are called by OTHER nodes and are authenticated by the shared cluster key, not a session
+or an API token: a request signed with it (or, from a node running 2.8.0 or older while
+legacy authentication is on, the raw key), and their replies are signed for that request
+(a relayed file's is not: its SHA-256 is the manifest's). Browser-facing ones (status,
+``control-peer``, ``peer-form``, ``peer-save``) need a signed-in operator and proxy to a
+peer the browser names by host + port: it must be a discovered or configured peer, and
+the call goes to that peer's own address and scheme.
 """
 from __future__ import annotations
 
@@ -20,16 +22,20 @@ from typing import TYPE_CHECKING, Any, TypedDict
 
 from markupsafe import escape
 from starlette.datastructures import ImmutableMultiDict
-from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from starlette.responses import (
+    HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse,
+)
 
 from ... import __version__
 from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
 from ...engine import netinfo, portlist
-from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, REFUSALS,
-                               peer_addr, peer_port, peer_url)
+from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
+                               REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
+from ...updates import relay
+from ...updates.service import DOWNLOAD_MODES
 from .. import auth
 from ..starlette_compat import Route
 from . import ops
@@ -741,6 +747,41 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _reload((res or {}).get("error") or _("The peer rejected the change or was "
                                                      "unreachable."))
 
+    # ---- the update relay (ser2netweb/updates/relay.py): a node in the mode download or
+    #      auto serves the release it verified to the other nodes, and nobody else
+    async def cluster_update(request: Request) -> Response:
+        """Peer-facing: the release this node relays - its version, update-manifest.json
+        and SHA256SUMS (base64), the files a peer can fetch and what this node checked of
+        it ("vouch"); "version" "" when it relays none. Key-guarded, signed for the
+        request; a node that asks makes this one look at what its peers need soon."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if state.config.updates.mode not in DOWNLOAD_MODES:
+            return _peer_json(a, relay.nothing())
+        offer = await asyncio.to_thread(relay.offer, state.data_dir)
+        state.updates.relay_asked()
+        return _peer_json(a, offer)
+
+    async def cluster_update_file(request: Request) -> Response:
+        """Peer-facing: one file of the release this node relays, streamed; only of the
+        version it relays and a name its manifest lists, else 404. Key-guarded; the file
+        is not signed: the peer checks its size and SHA-256 against the manifest."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        version = str(request.path_params.get("version", ""))
+        name = str(request.path_params.get("name", ""))
+        opened = await asyncio.to_thread(relay.open_file, state.data_dir, version, name) \
+            if state.config.updates.mode in DOWNLOAD_MODES else None
+        if opened is None:
+            return _peer_json(a, {"error": "not_found"}, 404)
+        fh, size = opened
+        state.log(f"updates: relay: sending {name} of ser2netweb {version} to the cluster "
+                  f"node at {client_ip(request)}")
+        return StreamingResponse(relay.chunks(fh, size), media_type="application/octet-stream",
+                                 headers={"Content-Length": str(size), AUTH_HEADER: AUTH_SCHEME})
+
     return [
         Route("/api/cluster/status", cluster_status),
         Route("/api/cluster/local", cluster_local, max_body_size=PEER_MAX_BODY),
@@ -752,4 +793,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
               max_body_size=PEER_MAX_BODY),
         Route("/api/cluster/peer-form", cluster_peer_form),
         Route("/api/cluster/peer-save", cluster_peer_save, methods=["POST"]),
+        Route(relay.OFFER_PATH, cluster_update, max_body_size=PEER_MAX_BODY),
+        Route(relay.FILE_PATH + "/{version}/{name}", cluster_update_file,
+              max_body_size=PEER_MAX_BODY),
     ]

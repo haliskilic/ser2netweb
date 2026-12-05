@@ -118,6 +118,38 @@ jobs:
         timeout-minutes: 15
         run: tests/install_smoke.sh dist/ser2netweb
 
+  # The binary updating itself, on the runner's real systemd as root: the binary built
+  # above (build A) installed by systemd/ser2netweb-install.sh with the updater's units,
+  # the next version built here from the same tree, GitHub a stand-in on 127.0.0.1 that
+  # only root's trust file names. Requests are handed over as the service hands them over:
+  # a refused one changes nothing (not newer, unknown to GitHub, not attested, a staged
+  # file that was changed), a new version whose own check of itself finds a problem, or
+  # that does not start, is rolled back, the next build is installed and runs, and
+  # ser2netweb records each (tests/update_smoke.py; the new version writes result.json)
+  linux-update:
+    name: self-update under systemd (binary)
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ser2netweb-linux-x64
+          path: build-a
+      - name: The next version, built from the same tree (its version one patch later)
+        run: |
+          next=$(python3 tests/update_smoke.py --next-version)
+          sed -i "s/^__version__ = .*/__version__ = \"$next\"/" ser2netweb/__init__.py
+          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh
+          sudo chown -R "$(id -u):$(id -g)" dist build
+          git checkout -- ser2netweb/__init__.py
+          dist/ser2netweb --version | grep -qx "ser2netweb $next"
+      - name: Install build A, update it through root's updater, roll back a broken update
+        timeout-minutes: 20
+        run: sudo python3 tests/update_smoke.py build-a/ser2netweb dist/ser2netweb --result-by app
+
   linux-distros:
     name: linux ${{ matrix.arch }} on ${{ matrix.image }}
     needs: linux
@@ -340,6 +372,19 @@ jobs:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
           SER2NETWEB_SERVICE_TESTS: "1"
         run: python tests/test_windows_service.py
+      # The update the exe installs itself (tests/test_update_windows.py). It needs a newer
+      # version to update to: the same sources built once more with the next version number
+      # (copied, the number raised, PyInstaller run by the build's own Python) into
+      # dist-next/; dist/ser2netweb.exe, the file that is uploaded below, is not touched.
+      - name: Build the "next" version of the exe (what the update test updates to)
+        run: python tests/test_update_windows.py --build-next dist-next
+      - name: Windows service — updates itself, rolls back; the exe run by hand replaces itself
+        timeout-minutes: 30
+        env:
+          SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
+          SER2NETWEB_STANDALONE_NEXT_BIN: dist-next/ser2netweb.exe
+          SER2NETWEB_SERVICE_TESTS: "1"
+        run: python tests/test_update_windows.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ser2netweb-windows-x64

@@ -1,0 +1,75 @@
+[Unit]
+# The updater of the standalone Linux binary in /usr/local/bin/ser2netweb, which
+# ser2netweb-install.sh installs with ser2netweb-update.path. ser2netweb runs unprivileged
+# and can't replace its own program, which is root's. When an admin chooses "Install" in
+# Settings -> Updates it writes updates/request.json into its data folder, the path unit
+# sees that, and this unit runs once: as root, the INSTALLED binary (never the staged
+# file) with --apply-update. It believes nothing in the data folder, which is the service
+# account's: it asks GitHub itself for the release's manifest, checksums and attestations
+# (or a folder / web server that root's /etc/ser2netweb/update-trust.json lists), installs
+# only a release newer than the binary, copies the staged file while it checks its
+# SHA-256, keeps the binary before as /usr/local/bin/ser2netweb.previous, restarts
+# ser2netweb (and the helper unit when it runs), and puts the binary before back when the
+# new version does not report within two minutes that it runs as before
+# (ser2netweb/updates/install/linux.py; docs/GUIDE.md: "Updates").
+#   journalctl -u ser2netweb-update      what it did and why, step by step
+# A proxy for its requests to GitHub: sudo systemctl edit ser2netweb-update, and add
+#   [Service]
+#   Environment=HTTPS_PROXY=http://proxy.example:3128
+Description=ser2netweb update — installs a verified release of the binary (root)
+Documentation=https://github.com/haliskilic/ser2netweb
+After=network-online.target
+Wants=network-online.target
+# a request comes once per update: a dozen starts a minute is a loop, which stops here
+StartLimitIntervalSec=60
+StartLimitBurst=12
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb
+# the checks, the restart, two minutes for the new version's report, a rollback; an
+# update that finds another in progress waits up to five minutes for it
+TimeoutStartSec=20min
+# a root process loads its code from the binary only, never from a folder a variable names
+UnsetEnvironment=SER2NETWEB_LIB_OVERRIDE SER2NET_LIB_OVERRIDE
+
+# --- Hardening (a root service: only what replacing the binary needs) ---
+# root (no User=): the binary's folder is root's. Of root's capabilities only
+#   CAP_DAC_OVERRIDE  read the request and the staged file in the data folder, which is
+#                     the account ser2netweb's (0700), and write outcome.json there
+#   CAP_CHOWN         hand outcome.json to that account, so that ser2netweb can read it
+#   CAP_FOWNER        take the request away also from a folder its owner made sticky
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+NoNewPrivileges=true
+# everything read-only but the binary's folder and the data folder. The data folder as a
+# whole, not its updates/ subfolder: that name is the service account's to replace with a
+# link, which systemd would follow, making whatever it points at writable here
+ProtectSystem=strict
+ReadWritePaths=/usr/local/bin /var/lib/ser2netweb
+ProtectHome=true
+# (the binary unpacks itself into its own /tmp)
+PrivateTmp=true
+PrivateDevices=true
+ProtectProc=invisible
+ProcSubset=pid
+ProtectControlGroups=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+# AF_INET / AF_INET6: HTTPS to GitHub (or the web server root trusts) and DNS; AF_UNIX:
+# systemctl's connection to systemd, the resolver's socket
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+# as ser2netweb's other units, and the chown calls back (outcome.json, above)
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=@chown
+SystemCallErrorNumber=EPERM
+UMask=0077

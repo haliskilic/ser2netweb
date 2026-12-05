@@ -45,10 +45,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="ser2netweb",
         description="Serial-to-network bridge with a web config UI.",
     )
-    # (with a value only for --make-update-mirror; alone it prints the version, as before)
+    # (with a value only for --make-update-mirror and --update; alone it prints the version,
+    # as before)
     p.add_argument("--version", nargs="?", const=True, default=None, metavar="X",
                    help="Print the version and exit. With --make-update-mirror: the release "
-                        "to put into DIR (X.Y.Z; default: the latest).")
+                        "to put into DIR (X.Y.Z; default: the latest). With --update: "
+                        "install only that release.")
     p.add_argument(
         "--data-dir",
         default=None,  # see below: whether it was given matters to --install-service
@@ -141,6 +143,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "checked against the checksums and GitHub's attestations, then "
                           "exit. Other nodes take their updates from that folder (or a web "
                           "server that serves it): Settings -> Updates -> Sources.")
+    upd.add_argument("--update", action="store_true",
+                     help="Look for a newer release as --check-update does, download and "
+                          "verify this installation's file and install it, where this kind "
+                          "of installation installs an update by itself (the Windows exe "
+                          "and service, the Linux binary, a pip environment; elsewhere the "
+                          "command for it is shown), then exit: 0 installed or up to date, "
+                          "1 not installed. It asks before it installs; root runs it for "
+                          "the Linux binary that ser2netweb-install.sh installed.")
+    upd.add_argument("--from", dest="update_from", metavar="DIR",
+                     help="With --update: take the release from the folder DIR (one that "
+                          "--make-update-mirror filled) instead of config.json's sources.")
+    upd.add_argument("--yes", action="store_true",
+                     help="With --update: install without asking. A release that could not "
+                          "be verified completely is installed only when --version names "
+                          "it too.")
+    # (an update's own installer process: ser2netweb/updates/install/)
+    upd.add_argument("--apply-update", action="store_true", help=argparse.SUPPRESS)
     run = p.add_argument_group("a running ser2netweb")
     run.add_argument("--reload", action="store_true",
                      help="Have the ser2netweb running with this data directory read config.json "
@@ -148,13 +167,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "keep running with their clients), then exit. On Linux/macOS "
                           "SIGHUP does the same (systemctl reload ser2netweb).")
     args = p.parse_args(argv)
-    if args.version is not None and not args.make_update_mirror:
+    if args.version is not None and not (args.make_update_mirror or args.update):
         if args.version is not True:
-            p.error("--version X goes with --make-update-mirror")
+            p.error("--version X goes with --make-update-mirror or --update")
         print(f"ser2netweb {__version__}")
         p.exit()
     if args.make_update_mirror and args.version is True:
         p.error("--make-update-mirror: --version needs the release, X.Y.Z")
+    if args.update and args.version is True:
+        p.error("--update: --version needs the release, X.Y.Z")
+    if args.update and args.make_update_mirror:
+        p.error("--update can't be combined with --make-update-mirror")
+    if (args.update_from is not None or args.yes) and not args.update:
+        p.error("--from DIR and --yes go with --update")
     if args.reload and (args.set_password is not None or args.sign_out_all):
         p.error("--reload can't be combined with --set-password or --sign-out-all")
     args.data_dir_given = args.data_dir is not None
@@ -294,6 +319,279 @@ def make_update_mirror(folder: str, version: object, *, api: str | None = None,
     return 0
 
 
+# the audit log's user column for what the command line did (accounts.ACTOR)
+UPDATE_ACTOR = "(command line)"
+# how long --update waits for an installer that restarts ser2netweb to say how it ended:
+# the stop and start of the service around the new version's HEALTH_TIMEOUT_S
+UPDATE_OUTCOME_EXTRA_S = 180.0
+
+
+@contextlib.contextmanager
+def _as_owner_of(folder: str):
+    """Inside the block root acts as the account `folder` belongs to (its effective user
+    and group): what is written there is that account's, as the running ser2netweb needs
+    it, and a link planted in the folder leads root nowhere that account could not go.
+    Not root, on Windows, or root's own folder: nothing changes."""
+    if sys.platform == "win32":
+        yield
+        return
+    try:
+        owner = os.stat(folder) if os.geteuid() == 0 else None
+    except OSError:
+        owner = None
+    if owner is None or owner.st_uid == 0:
+        yield
+        return
+    st = owner
+    groups = os.getgroups()
+    os.setgroups([])
+    os.setegid(st.st_gid)
+    os.seteuid(st.st_uid)
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+        os.setgroups(groups)
+
+
+def _root_installer():
+    """How root installs a release into the system ser2netweb-install.sh set up: the Linux
+    installer's install_release (ser2netweb/updates/install/linux.py), when this process
+    is root running that system's binary; else None."""
+    import posixpath
+
+    from ser2netweb.updates import howto
+
+    if not sys.platform.startswith("linux"):
+        return None
+    if not FROZEN or os.geteuid() != 0 or \
+            posixpath.normpath(sys.executable) != howto.INSTALL_SCRIPT_EXECUTABLE:
+        return None
+    try:
+        from ser2netweb.updates.install import linux
+    except ImportError:
+        return None
+    return getattr(linux, "install_release", None)
+
+
+def _service_of_this_exe(name: str) -> str:
+    """`name` when this process is the exe --install-service keeps for the Windows service
+    `name` (its update goes through the service's installer), else ""."""
+    if sys.platform != "win32" or not FROZEN:
+        return ""
+    from ser2netweb import winservice
+
+    try:
+        mine = os.path.normcase(os.path.abspath(sys.executable))
+        return name if mine == os.path.normcase(os.path.abspath(
+            winservice.installed_exe_path(winservice.check_name(name)))) else ""
+    except winservice.ServiceError:
+        return ""
+
+
+def _asked(question: str, stdin) -> str:
+    """The answer typed to `question` ("" at the end of the input)."""
+    _write_utf8(question)
+    return (stdin.readline() if stdin is not None else "").strip()
+
+
+def update(config_path: str, *, version: str | None = None, source_dir: str | None = None,
+           yes: bool = False, service_name: str = "", api: str | None = None,
+           site: str | None = None, stdin=None, direct=None) -> int:
+    """--update [--version X] [--from DIR] [--yes]: check, download and verify this
+    installation's file, and install it with the rules the web UI's "Install" has: never
+    the same or an older version, a pre-release or a release whose files don't agree; one
+    that could not be verified completely only with an approval (typed, or --yes together
+    with --version X); one update at a time. Where the installation can't install an
+    update by itself, the command for it is printed. An installer that restarts ser2netweb
+    is waited for, and its outcome printed; else the new version runs from the next start
+    of ser2netweb. What ran before is not known here, so the new version's check of itself
+    is that it starts. Exit code: 0 installed, or nothing newer; 1 not installed.
+    `api` / `site`: GitHub's addresses, `stdin`: where answers are read, `direct`: root's
+    installer (tests)."""
+    import dataclasses
+    import json
+    import tempfile
+    import time
+    import types
+
+    from ser2netweb import datalock
+    from ser2netweb.config import AppConfig, ConfigError, ConfigStore, UpdateSource
+    from ser2netweb.updates import REPO, check, howto, install, stage
+
+    def say(line: str) -> None:
+        _write_utf8(line + "\n")
+
+    def fail(line: str) -> int:
+        print(f"ser2netweb: --update: {line}", file=sys.stderr)
+        return 1
+
+    stdin = sys.stdin if stdin is None else stdin
+    data_dir = os.path.dirname(os.path.abspath(config_path))
+    try:
+        with open(config_path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+        cfg = AppConfig.from_dict(raw if isinstance(raw, dict) else {})
+    except FileNotFoundError:
+        cfg = AppConfig()
+    except (OSError, ValueError, ConfigError) as e:
+        return fail(f"{config_path} can't be read: {e}")
+    settings = cfg.updates
+    if source_dir is not None:
+        folder = os.path.abspath(source_dir)
+        if not os.path.isdir(folder):
+            return fail(f"{folder} is not a folder")
+        settings = dataclasses.replace(settings, sources=[UpdateSource("folder", path=folder)])
+    kind = howto.install_kind()
+    root_install = _root_installer() if direct is None else direct
+    service = _service_of_this_exe(service_name)
+    installer = install.installer_for(types.SimpleNamespace(service_name=service,
+                                                            data_dir=data_dir))
+    say(f"ser2netweb {__version__} ({layout.label()}), update sources: "
+        + (", ".join(x.label() for x in settings.sources) or "none"))
+    if root_install is None:
+        ok, why = installer.available()
+        if not ok:
+            say("this installation does not install an update by itself"
+                + (f": {why}" if installer.kind else f" ({howto.howto(__version__, kind).label})")
+                + ". ser2netweb --check-update says how it is updated.")
+            return 1
+    pending = install.read_pending(data_dir)
+    if pending is not None and not install.stale(pending):
+        return fail(f"an update to {pending['to']} is under way already")
+
+    # ---- download and verify (root, for the system's binary: into a folder of its own) ----
+    own = tempfile.TemporaryDirectory(prefix="ser2netweb-update-") \
+        if root_install is not None else None
+    stage_dir = own.name if own is not None else data_dir
+    try:
+        try:
+            with install.locked(data_dir if own is None else stage_dir):
+                staged, _result = stage.stage(
+                    stage_dir, settings, __version__, howto.asset_key(kind), check.Cache(),
+                    version=version, api=api, site=site, say=say)
+        except stage.StageError as e:
+            if e.code == "current" and not version:
+                say(f"up to date: {e}")
+                return 0
+            return fail(str(e))
+        except install.InstallError as e:
+            return fail(str(e))
+        new = staged["version"]
+        say(f"release notes: https://github.com/{REPO}/releases/tag/v{new}")
+
+        # ---- the approval of an unverified release, the question ----
+        by = UPDATE_ACTOR
+        interactive = bool(getattr(stdin, "isatty", lambda: False)())
+        if staged["state"] == stage.UNVERIFIED:
+            how = ", ".join(f"{k} {v}" for k, v in sorted(staged["verification"].items()))
+            say(f"ser2netweb {new} from {staged['source']['kind']} could not be verified "
+                f"completely ({how}).")
+            if yes and version == new:
+                pass   # (named and confirmed on the command line)
+            elif yes or not interactive:
+                return fail(f"{new} is installed only with an approval: give --version {new} "
+                            "together with --yes, or answer the question on a terminal")
+            elif _asked(f"Type {new} to approve installing it all the same: ", stdin) != new:
+                return fail("not approved: nothing was installed")
+            with _as_owner_of(data_dir):
+                if own is None:
+                    staged = stage.approve(data_dir, staged, by)
+        elif not yes:
+            if not interactive:
+                return fail("this asks before it installs: run it on a terminal, or with --yes")
+            running = datalock.holder(data_dir)
+            note = (f" ser2netweb runs with this data directory (process {running}): its "
+                    "clients are disconnected when it restarts." if running else "")
+            if _asked(f"Install ser2netweb {new} over {__version__} now?{note} [y/N] ",
+                      stdin).lower() not in ("y", "yes"):
+                return fail("nothing was installed")
+
+        # ---- the backup, the hand-over, the installer ----
+        from ser2netweb.state import write_audit_record
+
+        def audit(action: str, detail: str) -> None:
+            with _as_owner_of(data_dir):
+                write_audit_record(os.path.join(data_dir, "audit.log"), "local", action,
+                                   detail, by, max_age_s=cfg.log_max_age_days * 86400)
+
+        with _as_owner_of(data_dir):
+            if os.path.isfile(config_path):
+                kept = ConfigStore(config_path).backup_current()
+                if kept:
+                    say(f"config.json is kept as backups/{kept}")
+        if staged["state"] == stage.UNVERIFIED:
+            audit("update_approve", f"{new} from {staged['source']['kind']}, not verified")
+        if root_install is not None:
+            request = install.new_request(new, staged["asset"], by, running=__version__)
+            with _as_owner_of(data_dir):
+                os.makedirs(install.updates_dir(data_dir), mode=0o700, exist_ok=True)
+                for name in (install.REQUEST_FILE, install.RESULT_FILE, install.OUTCOME_FILE):
+                    install.remove(install.file_path(data_dir, name))
+                install.write_json(install.file_path(data_dir, install.PENDING_FILE),
+                                   install.new_pending(request, install.LINUX_SYSTEMD, {}))
+            audit("update_install", f"{__version__} → {new} ({install.LINUX_SYSTEMD}, "
+                  f"request {request['id']})")
+            code = int(root_install(data_dir, new, stage.staged_file(stage_dir, staged),
+                                    request_id=request["id"], say=say))
+            outcome = install.read_outcome(data_dir, request["id"])
+            if code != 0 and (outcome is None or outcome["state"] == install.FAILED) \
+                    and datalock.holder(data_dir) is None:
+                # nothing was changed, and no ser2netweb runs that would deal with these
+                with _as_owner_of(data_dir):
+                    install.clean_up(data_dir)
+            say(f"ser2netweb {new} is installed and runs" if code == 0 else
+                f"ser2netweb {new} was not installed"
+                + (f": {outcome['detail']}" if outcome and outcome.get("detail") else ""))
+            return 0 if code == 0 else 1
+        try:
+            with install.locked(data_dir):
+                stage.verify_staged(data_dir, staged)
+                request = install.hand_over(data_dir, staged, installer.kind, by,
+                                            running=__version__, service=service)
+        except (stage.StageError, install.InstallError, OSError) as e:
+            return fail(str(e))
+        audit("update_install", f"{__version__} → {new} ({installer.kind}, request "
+              f"{request['id']})")
+        try:
+            installer.begin(data_dir, request)
+        except install.InstallError as e:
+            if datalock.holder(data_dir) is None:
+                install.clean_up(data_dir)
+                audit("update_failed", f"{__version__} → {new}: failed: {e} (request "
+                      f"{request['id']})")
+            else:   # the ser2netweb that runs reports it, and removes the files
+                install.write_json(install.file_path(data_dir, install.OUTCOME_FILE),
+                                   install.new_outcome(request, install.FAILED, str(e)))
+            return fail(f"ser2netweb {new} was not installed: {e}")
+        if not installer.restarts:
+            running = datalock.holder(data_dir)
+            say(f"ser2netweb {new} is in place"
+                + (f": restart ser2netweb (process {running}) to run it" if running else
+                   "; it runs from the next start of ser2netweb")
+                + " (the new version checks itself when it starts).")
+            return 0
+        say(f"the installer restarts ser2netweb with {new} and waits for it to run (up to "
+            f"{(install.HEALTH_TIMEOUT_S + UPDATE_OUTCOME_EXTRA_S) / 60:.0f} minutes) ...")
+        end = time.monotonic() + install.HEALTH_TIMEOUT_S + UPDATE_OUTCOME_EXTRA_S
+        outcome = None
+        while outcome is None and time.monotonic() < end:
+            time.sleep(1.0)
+            outcome = install.read_outcome(data_dir, request["id"])
+        if outcome is None:
+            return fail("the installer has not said how it ended: see all.log and the "
+                        f"files in {install.updates_dir(data_dir)}")
+        if outcome["state"] == install.INSTALLED:
+            say(f"ser2netweb {new} is installed and runs")
+            return 0
+        return fail(f"ser2netweb {new} was not installed ({outcome['state']}): "
+                    f"{outcome.get('detail') or 'the installer gave no reason'}")
+    finally:
+        if own is not None:
+            own.cleanup()
+
+
 # what --about writes for the folders it shortens (a bug report shows which copy of a
 # package is loaded, not the account name in the path)
 _ROOT_LABELS = {"<override>": LIB_OVERRIDE_ENV, "<bundle>": "the executable's files",
@@ -417,11 +715,28 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         return print_licenses()
     if args.uninstall_service:
         return _service_call(lambda ws: ws.uninstall(args.service_name))
+    if args.apply_update:  # stdlib only; it reads <data>/updates/request.json
+        from ser2netweb.updates import install
+
+        system_ca_certificates()
+        return install.apply_update(args.data_dir, args.service_name)
     if args.make_update_mirror or args.check_update:  # stdlib only: no bootstrap needed
         system_ca_certificates()
         if args.make_update_mirror:
             return make_update_mirror(args.make_update_mirror, args.version)
         return check_update(args.config or os.path.join(args.data_dir, "config.json"))
+    if args.update:
+        # (where the installation installs nothing by itself, the standard library is
+        # all it needs; a standalone binary and a pip install have their dependencies)
+        system_ca_certificates()
+        data_dir = args.data_dir
+        if not args.data_dir_given and not args.config and _root_installer() is not None:
+            # root, for the system's binary: its service's data, not a folder beside it
+            data_dir = layout.PACKAGE_DATA_DIR
+        return update(args.config or os.path.join(data_dir, "config.json"),
+                      version=args.version if isinstance(args.version, str) else None,
+                      source_dir=args.update_from, yes=args.yes,
+                      service_name=args.service_name)
     if args.healthcheck:  # stdlib only: no bootstrap needed
         from ser2netweb import healthcheck
 

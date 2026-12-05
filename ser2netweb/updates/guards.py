@@ -1,0 +1,100 @@
+"""What installing an update would interrupt on this node.
+
+An installation restarts ser2netweb (or has it restarted), which disconnects every client
+and ends what only runs as long as the process does. busy() lists what would be lost for
+good, each as a sentence in the current language (a page's, else English):
+
+  * a CAN bus's adapter that is lent out over USB/IP (the lease ends with the process);
+  * a capture, a replay, a test job or a timeline recording on a CAN bus, and a timed
+    capture of a mapping (it would go on after the restart, with a gap);
+  * a mappings import that was uploaded and waits to be confirmed.
+
+While that list is not empty, an install an admin asks for needs `force`. counts() are
+for information only: the clients that would be disconnected (they connect again).
+
+`state` is the AppState; what it lacks (a test's stand-in) is not looked at. Standard
+library only.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from ..i18n import _
+
+# how long an uploaded mappings import waits for its confirmation
+# (ser2netweb/web/routes/settings.py: PENDING_TTL_S)
+IMPORT_WAIT_S = 900.0
+
+
+def _can_rows(state: Any) -> list[dict[str, Any]]:
+    """The status of every CAN bus ([] without one)."""
+    can = getattr(state, "can", None)
+    if can is None or not getattr(state.config, "can_buses", None):
+        return []
+    try:
+        rows = can.snapshot()
+    except Exception:  # (a status that can't be read stops no update)
+        return []
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _job_text(name: str, kind: str) -> str:
+    if kind == "capture":
+        return _("CAN bus “{0}”: a capture is running.").format(name)
+    if kind == "replay":
+        return _("CAN bus “{0}”: a replay is running.").format(name)
+    return _("CAN bus “{0}”: a job is running ({1}).").format(name, kind)
+
+
+def busy(state: Any) -> list[str]:
+    """What an installation now would interrupt for good ([]: nothing)."""
+    out: list[str] = []
+    for row in _can_rows(state):
+        name = str(row.get("name") or row.get("id") or "?")
+        lend = row.get("lend")
+        if row.get("state") == "lent" or (isinstance(lend, dict) and lend.get("lent")):
+            out.append(_("CAN bus “{0}”: its adapter is lent out over USB/IP.").format(name))
+        for job in row.get("jobs") or []:
+            if isinstance(job, dict):
+                out.append(_job_text(name, str(job.get("kind") or "job")))
+    can = getattr(state, "can", None)
+    if can is not None and getattr(state.config, "can_buses", None):
+        try:
+            timelines = [t for t in can.records.timeline_jobs() if not t.finished]
+        except Exception:
+            timelines = []
+        if timelines:
+            out.append(_("A serial + CAN timeline is being recorded."))
+    captures = getattr(state, "captures", None)
+    if captures is not None:
+        for m in list(getattr(state.config, "mappings", None) or []):
+            try:
+                running = captures.left(m) is not None
+            except Exception:
+                running = False
+            if running:
+                out.append(_("Mapping “{0}”: a timed capture is running.").format(m.name))
+    now = time.monotonic()
+    for item in list((getattr(state, "pending_imports", None) or {}).values()):
+        if isinstance(item, dict) and now - float(item.get("created") or 0.0) <= IMPORT_WAIT_S:
+            out.append(_("A mappings import was uploaded and waits to be confirmed "
+                         "({0}).").format(item.get("user") or "?"))
+    return out
+
+
+def counts(state: Any) -> dict[str, int]:
+    """What an installation would disconnect, for information: {"clients": the clients
+    connected to mappings, "can_clients": those of the CAN buses}."""
+    clients = 0
+    supervisor = getattr(state, "supervisor", None)
+    if supervisor is not None:
+        try:
+            statuses = supervisor.all_status()
+        except Exception:
+            statuses = {}
+        for st in statuses.values():
+            n = st.get("client_count") if isinstance(st, dict) else 0
+            clients += n if isinstance(n, int) and not isinstance(n, bool) else 0
+    can_clients = sum(len(r.get("sessions") or []) for r in _can_rows(state))
+    return {"clients": clients, "can_clients": can_clients}
