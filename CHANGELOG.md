@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Fixed
+- A CAN bus's signal databases are read again when they change just as the previous
+  reading ends (a database uploaded, attached or detached): such a change was dropped and
+  the bus kept decoding with the databases it had until the next change (#169).
+
 ## [3.3.0] — 2026-12-05
 **Updates.** ser2netweb tells admins about a new release, installs it with one click and
 goes back by itself when the new version does not come up (the Windows exe and service, the

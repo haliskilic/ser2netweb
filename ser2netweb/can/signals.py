@@ -600,7 +600,9 @@ class BusSignals:
         """Reads the attached databases again (in the background)."""
         with self._loader_lock:
             self._loaded.clear()
-            if self._loading is not None and self._loading.is_alive():
+            # (_loading is cleared under this lock once the loader takes no more work; a
+            # thread that is still alive after that would not see _load_again)
+            if self._loading is not None:
                 self._load_again = True
                 return
             self._loading = threading.Thread(target=self._load_loop,
@@ -675,13 +677,21 @@ class BusSignals:
         return self._index.message(which)
 
     def _load_loop(self) -> None:
-        while True:
-            self._load_once()
+        me = threading.current_thread()
+        try:
+            while True:
+                self._load_once()
+                with self._loader_lock:
+                    if not self._load_again:
+                        self._loading = None
+                        self._loaded.set()
+                        return
+                    self._load_again = False
+        finally:
             with self._loader_lock:
-                if not self._load_again:
-                    self._loaded.set()
-                    return
-                self._load_again = False
+                if self._loading is me:          # (it failed: the next reload starts anew)
+                    self._loading = None
+                    self._load_again = False
 
     def _load_once(self) -> None:
         loaded: list[tuple[str, Database]] = []
