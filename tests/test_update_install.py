@@ -1081,10 +1081,16 @@ def test_after_a_restart():
                 _pending(tmp, frm=__version__, to=MINOR, kind=install.PIP)
                 await c.refresh(force=True)
                 assert c.install_status()["state"] == "waiting-restart"
-                # (stopped first: on Windows a file another thread of it reads just then
-                # can't be removed)
+                # (stopped first, and removed until it is gone: on Windows a file that a
+                # thread of the checker reads just then can't be removed)
                 await c.stop()
-                install.clean_up(tmp)
+                end = time.monotonic() + 5.0
+                while True:
+                    install.clean_up(tmp)
+                    if not files_of(tmp) or time.monotonic() > end:
+                        break
+                    await asyncio.sleep(0.05)
+                assert files_of(tmp) == [], files_of(tmp)
                 st = make_state(tmp)
                 c = checker(st, gh)
                 await c.start()
