@@ -57,6 +57,7 @@ PENDING_FILE = "pending.json"
 RESULT_FILE = "result.json"
 OUTCOME_FILE = "outcome.json"
 LOCK_FILE = "update.lock"          # one update at a time
+ROLLOUT_FILE = "rollout.json"      # a fleet rollout this node coordinates (rollout.py)
 JSON_MAX_BYTES = 64 * 1024
 HEALTH_TIMEOUT_S = 120.0           # the installer waits this long for result.json after a restart
 SELF_CHECK_S = 90.0                # the new version's check of itself takes at most this

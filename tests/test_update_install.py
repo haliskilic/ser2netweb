@@ -28,7 +28,7 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
     update_installed goes out once;
   * the REST API: `install` in GET /api/v1/updates (no folder, address or other path for
     any token), POST /api/v1/updates/install for an admin token only (202, 400, 403, 409),
-    in openapi.json, API 1.5.0 with the feature update-install;
+    in openapi.json, API 1.6.0 with the feature update-install;
   * the pages: "Install" in the dashboard's banner and Settings -> Updates for admins,
     the step before it (what it interrupts, the approval), the progress the page asks
     for, how it ended; the reason and the command where the installation can't; what
@@ -1337,7 +1337,7 @@ def test_rest_api():
                 st, _h, info = a.call("GET", "/api/v1/info",
                                       headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
                 info = json.loads(info)
-                assert info["api"] == "1.5.0" and "update-install" in info["features"], info
+                assert info["api"] == "1.6.0" and "update-install" in info["features"], info
                 _stop(a)
 
             # a release that could not be verified completely: only with the approval
@@ -1389,7 +1389,7 @@ def test_rest_api():
     print("REST API: install in GET /api/v1/updates (no folder, address or path for any "
           "token); POST /api/v1/updates/install for an admin token only: 400, 403, 409 "
           "not_found / busy / approval_needed / not_installable / updates_off, 202; in "
-          "openapi.json; API 1.5.0 with update-install  OK")
+          "openapi.json; API 1.6.0 with update-install  OK")
 
 
 def _section(page: str) -> str:

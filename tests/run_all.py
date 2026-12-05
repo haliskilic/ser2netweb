@@ -269,6 +269,7 @@ PORTABLE = [
     "test_update_relay.py",     # the cluster relay: a node serves a release it verified to its peers
     "test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
     "test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
+    "test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

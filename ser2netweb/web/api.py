@@ -40,9 +40,10 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.5.0"
+API_VERSION = "1.6.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
-                "can-lend", "can-record", "updates", "update-install")
+                "can-lend", "can-record", "updates", "update-install",
+                "update-auto", "update-rollout")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
