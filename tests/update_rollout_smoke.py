@@ -23,15 +23,9 @@ coordinator has none):
  2. with allow_peer_install off: a rollout to the node is refused (409 not_eligible, the
     reason named), and the node itself refuses the install request (400 not-allowed);
     nothing is installed.
-
-The node's UpdateChecker.peer_install comes with the phase 3 "auto" lane; on a tree that
-has only its skeleton (it raises "not implemented"), the module that points the check at
-the stand-in also stands in for it (and for summary()'s peer_install), with the same
-rules as far as this test goes, and says so in the output.
 """
 import argparse
 import hashlib
-import inspect
 import json
 import os
 import secrets
@@ -56,7 +50,7 @@ from _server import free_port
 
 from ser2netweb.engine.cluster import (AUTH_HEADER, canonical_target,
                                        format_auth, request_mac)
-from ser2netweb.updates import rollout, service
+from ser2netweb.updates import rollout
 
 NODE = "http://" + us.LISTEN
 SHIM = "/run/update-rollout-smoke/shim"
@@ -69,8 +63,7 @@ PASSWORD = "rollout-smoke-" + secrets.token_hex(8)
 # Test code inside the node's binary: put first on its path under the name of a module the
 # server imports when it starts (as tests/test_update_windows.py does), it hands over to
 # the real module, then points the update check at the stand-in for GitHub (in the service
-# only: root's updater reads root's trust file) and, on a tree without the real
-# peer_install, stands in for it.
+# only: root's updater reads root's trust file).
 SHIM_CODE = r'''
 import importlib
 import json
@@ -95,48 +88,7 @@ def _setup():
         init(self, state)
         self.api = self.site = cfg["github"]
     service.UpdateChecker.__init__ = with_github
-    said = "GitHub is " + cfg["github"]
-    if cfg.get("stand_in"):
-        _stand_in(service)
-        said += "; peer_install and summary()'s peer_install stand in for the auto lane's"
-    print("rollout smoke shim: " + said, file=sys.stderr, flush=True)
-
-
-def _stand_in(service):
-    InstallRefused = service.InstallRefused
-
-    def offers(self):
-        o = self.offered()
-        latest = ((o or {}).get("latest") or {}).get("version")
-        return latest if o is not None and o.get("state") == "available" else None
-
-    async def peer_install(self, version, *, actor, node, rollout, force, ip):
-        s = self.settings
-        if not s.allow_peer_install:
-            raise InstallRefused("not-allowed", "updates.allow_peer_install is off on this node")
-        if not s.active:
-            raise InstallRefused("off", "updates are off on this node")
-        if offers(self) != version:
-            await self.check()
-        if offers(self) != version:
-            raise InstallRefused("not-found", f"this node's check does not offer {version}")
-        await self.refresh(force=True)
-        ok, why = self._available
-        if not ok or not self.installer.restarts:
-            raise InstallRefused("not-installable", why or "this installation does not restart")
-        return await self.install(version, by=f"{actor}@{node} (rollout {rollout})",
-                                  force=force, ip=ip)
-
-    summary = service.UpdateChecker.summary
-
-    def with_peer_install(self):
-        out = summary(self)
-        if out.get("state") != "off":
-            out["peer_install"] = bool(self.settings.allow_peer_install and self._available[0]
-                                       and self.installer.restarts)
-        return out
-    service.UpdateChecker.peer_install = peer_install
-    service.UpdateChecker.summary = with_peer_install
+    print("rollout smoke shim: GitHub is " + cfg["github"], file=sys.stderr, flush=True)
 
 
 _setup()
@@ -160,11 +112,6 @@ def say(text: str) -> None:
 
 def fail(text: str) -> None:
     raise us.Failure(text)
-
-
-def stub() -> bool:
-    """Whether this tree's peer_install is still the phase 3 skeleton's."""
-    return '"not implemented"' in inspect.getsource(service.UpdateChecker.peer_install)
 
 
 def password_hash(password: str) -> str:
@@ -360,19 +307,14 @@ def setup(build_a: str, build_next: str) -> None:
     us.wait("the node answers on /healthz", us.healthy)
     us.trust({"sources": [{"kind": "github"}]})   # (root's updater: the stand-in)
 
-    stand_in = stub()
     os.makedirs(SHIM, mode=0o755, exist_ok=True)
     os.chmod(os.path.dirname(SHIM), 0o755)
     us.write(os.path.join(SHIM, "uvicorn.py"), SHIM_CODE.encode(), 0o644)
     us.write(os.path.join(SHIM, "smoke.json"), json.dumps(
-        {"github": us.S.gh.url, "stand_in": stand_in}).encode(), 0o644)
+        {"github": us.S.gh.url}).encode(), 0o644)
     os.makedirs(os.path.dirname(DROPIN), exist_ok=True)
     us.write(DROPIN, f"[Service]\nEnvironment=SER2NETWEB_LIB_OVERRIDE={SHIM}\n".encode(), 0o644)
     us.run("systemctl", "daemon-reload")
-    if stand_in:
-        say("NOTE: this tree's UpdateChecker.peer_install is the phase 3 skeleton's: the "
-            "node's own one stands in (allow_peer_install, the offered release, an "
-            "installation that restarts, then install())")
     node_config(allow=True)
     us.run("journalctl", "--sync", check=False)
     if "rollout smoke shim: GitHub is " not in us.journal(us.SERVICE, 200):
