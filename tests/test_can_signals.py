@@ -23,6 +23,8 @@ Checked:
     too), the checksum is right in every frame (CRC-8 AUTOSAR with a data id, and sum);
   * a database replaced while attached: the latest values are decoded anew from the last
     frames, the history starts afresh; detaching it closes the decoding session;
+  * a reload asked for while the previous load is finishing is not lost (its loader
+    thread still alive after its last look);
   * the `signals` section of a bus: off by default, read with notes, edits refused.
 
 Starts parser processes; the hub runs on the simulated bus (no sockets).
@@ -32,6 +34,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -385,6 +388,33 @@ def test_echoes_decoded():
     print("echoes: what this adapter sent is decoded too (tx)  OK")
 
 
+def test_reload_while_finishing():
+    # the loader thread is still alive for a moment after its last look for more work (a
+    # busy machine): a reload asked for then must still be done, not wait for a loader that
+    # is on its way out
+    hub = make_hub("sig-reload", signals={"sample_ms": 50, "history": 20})
+    sig = sg.BusSignals(hub)
+    finished = threading.Event()
+    load_loop = sig._load_loop
+
+    def lingering():
+        load_loop()
+        finished.set()
+        time.sleep(0.3)
+
+    sig._load_loop = lingering
+    try:
+        sig.start()
+        assert finished.wait(10) and sig.wait_loaded(0)
+        sig.attach_models([("bus.dbc", load_db())])
+        assert sig.wait_loaded(10), "the reload was lost"
+        assert sig.message("Fast").name == "Fast"
+    finally:
+        sig.stop()
+        hub.stop()
+    print("reload while the previous load is finishing: done, not lost  OK")
+
+
 def test_config_section():
     b = CanBusConfig.from_dict({"name": "x"})
     assert b.signals.databases == [] and not b.signals.autostart and not b.alerts.enabled
@@ -431,6 +461,7 @@ def main():
     test_counters_and_checksums()
     test_database_replaced()
     test_echoes_decoded()
+    test_reload_while_finishing()
     test_config_section()
     print("\nPASS: CAN signals")
 
