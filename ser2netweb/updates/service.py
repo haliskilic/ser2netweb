@@ -689,17 +689,24 @@ class UpdateChecker:
             self._wake = asyncio.Event()
         if self._nudge is None:
             self._nudge = asyncio.Event()
-        waits = [asyncio.ensure_future(e.wait()) for e in (self._wake, self._nudge)]
         try:
-            await asyncio.wait(waits, timeout=max(seconds, 0.0),
-                               return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for w in waits:
-                w.cancel()
+            await asyncio.wait_for(self._woken(), timeout=max(seconds, 0.0))
+        except asyncio.TimeoutError:
+            pass
         woke = self._wake.is_set()
         self._wake.clear()
         self._nudge.clear()   # (the mode auto decides again: nothing else changed)
         return woke
+
+    async def _woken(self) -> None:
+        """Until the settings change or the loop is nudged."""
+        events = [e for e in (self._wake, self._nudge) if e is not None]
+        waits = [asyncio.ensure_future(e.wait()) for e in events]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for w in waits:
+                w.cancel()
 
     def nudge(self) -> None:
         """Have the loop decide again now (the mode auto: a download ended, an approval)."""
