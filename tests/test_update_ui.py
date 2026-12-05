@@ -365,9 +365,12 @@ def test_howto_per_kind():
 def test_cluster():
     assert "updates" in NODE_CAPS
     assert node_updates(None) == {} and node_updates("x") == {}
-    assert node_updates({"mode": "notify", "state": "available", "latest": "9.9.9",
-                         "kind": "major", "checked_at": 1, "x": "<b>"}) == {
-        "mode": "notify", "state": "available", "latest": "9.9.9", "kind": "major"}
+    got = node_updates({"mode": "notify", "state": "available", "latest": "9.9.9",
+                        "kind": "major", "checked_at": 1, "x": "<b>"})
+    assert {k: got[k] for k in ("mode", "state", "latest", "kind")} == {
+        "mode": "notify", "state": "available", "latest": "9.9.9", "kind": "major"}, got
+    assert "x" not in got and "checked_at" not in got, got   # (the rollout's keys: tests/
+    # test_cluster_rollout_routes.py)
     with tempfile.TemporaryDirectory() as tmp:
         folder = _mirror(tmp, MINOR)
         key = "k" * 32

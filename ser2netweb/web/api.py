@@ -25,6 +25,7 @@ from . import can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
@@ -617,6 +618,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *can_lend.api_routes(state),
         # the update check (routes/updates.py)
         *updates_routes.api_routes(state),
+        # a fleet rollout of an update (routes/rollout.py)
+        *rollout_routes.api_routes(state),
     ]
 
 
@@ -817,6 +820,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(can_openapi.schemas(_field_schema))
     schemas.update(can_lend.openapi_schemas())
     schemas.update(updates_routes.openapi_schemas())
+    schemas.update(rollout_routes.openapi_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
             "state": {"type": "string",
@@ -1119,7 +1123,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "serial + CAN timelines, `updates`: the update "
                                             "check, GET / POST /updates, `update-install`: "
                                             "`install` in GET /updates and "
-                                            "POST /updates/install).")},
+                                            "POST /updates/install, `update-rollout`: "
+                                            "GET / POST /updates/rollout and "
+                                            "POST /updates/rollout/stop).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1279,5 +1285,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **can_openapi.paths(op, mapping_body),
             **can_lend.openapi_paths(op),
             **updates_routes.openapi_paths(op),
+            **rollout_routes.openapi_paths(op),
         },
     }
