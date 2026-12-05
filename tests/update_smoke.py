@@ -887,14 +887,19 @@ def status() -> dict:
     return out if st == 200 else {}
 
 
-def edit_config(updates: dict) -> None:
-    """config.json's updates (and the admin API token), as the account ser2netweb writes
-    it; the service reads it again."""
+def edit_config(updates: dict, reload: bool = True) -> None:
+    """config.json's updates, an admin account (the REST API answers 503 until there is
+    one: a password nobody knows) and the admin API token, as the account ser2netweb
+    writes it; the service reads it again (`reload`: else at its next start)."""
     def do() -> None:
         path = os.path.join(DATA, "config.json")
         with open(path, encoding="utf-8") as fh:
             config = json.load(fh)
         config["updates"] = updates
+        if not config.get("users"):
+            config["users"] = [{"username": "admin", "role": "admin", "pwd_version": 1,
+                                "password_hash": f"scrypt:16384:8:5${os.urandom(16).hex()}"
+                                                 f"${os.urandom(32).hex()}"}]
         config["api_tokens"] = [{"id": "00000000000000a1", "name": "update-smoke",
                                  "role": "admin", "created": 1700000000, "expires": 0,
                                  "sha256": hashlib.sha256(TOKEN.encode()).hexdigest()}]
@@ -902,9 +907,10 @@ def edit_config(updates: dict) -> None:
             json.dump(config, fh, indent=2)
         os.replace(path + ".smoke", path)
     as_service(do)
-    run("systemctl", "reload", SERVICE)
-    wait("the service reads config.json again",
-         lambda: status().get("mode") == updates["mode"], 60)
+    if reload:
+        run("systemctl", "reload", SERVICE)
+        wait("the service reads config.json again",
+             lambda: status().get("mode") == updates["mode"], 60)
 
 
 def shim(on: bool) -> None:
@@ -962,10 +968,12 @@ def automatic() -> None:
     major, minor_n, _patch = (int(n) for n in S.a_version.split("."))
     minor = f"{major}.{minor_n + 1}.0"
     try:
-        shim(True)
-        edit_config({"mode": "auto", "sources": [{"kind": "github"}],
+        auto_mode = {"mode": "auto", "sources": [{"kind": "github"}],
                      "window": {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
-                                "start": "00:00", "length_min": 1440}})
+                                "start": "00:00", "length_min": 1440}}
+        edit_config(auto_mode, reload=False)   # (the accounts: read at the start)
+        shim(True)
+        wait("the service runs in the mode auto", lambda: status().get("mode") == "auto", 60)
         baseline()
         mark()
         # a minor release: downloaded, and it waits for an admin's approval
