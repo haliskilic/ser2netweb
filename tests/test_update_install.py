@@ -532,7 +532,8 @@ def test_selfcheck():
         state, why = selfcheck.ended(tmp, old)
         assert state == "failed" and f"but {__version__} runs" in why, why
         os.remove(out)
-        late = time.time() + install.PENDING_STALE_S + 1
+        # (from the hand-over's own time: a slow machine spends seconds on the checks above)
+        late = float(old["started_at"]) + install.PENDING_STALE_S + 1
         assert selfcheck.ended(tmp, old, now=late - 5) is None
         state, why = selfcheck.ended(tmp, old, now=late)
         assert state == "failed" and "did not report anything within 10 minutes" in why, why
