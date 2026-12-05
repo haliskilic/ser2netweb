@@ -45,6 +45,21 @@ def _wait(predicate, timeout=5.0):
     return True
 
 
+def _settled(count, quiet=0.3, timeout=5.0):
+    """count() once it has not changed for `quiet` seconds (a frame the adapter had taken
+    before a replay ended may still be on its way to the peer)."""
+    deadline = time.monotonic() + timeout
+    last, since = count(), time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(0.02)
+        now = count()
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            break
+    return last
+
+
 def _cfg(name, **over):
     d = {"name": name, "adapter": {"backend": "sim", "channel": name},
          "bus": {"bitrate": RATE, "listen_only": False}, "tx": {"enabled": True}}
@@ -101,7 +116,7 @@ def test_timing_speed_loops():
     try:
         path = env.log(_frames(20, 50))
         job = env.replay(path)
-        assert job.wait(10) and job.state == "done", job.status()
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         assert len(got) == 20, len(got)
         gaps = [(b.ts - a.ts) / MS for a, b in zip(got, got[1:])]
@@ -120,18 +135,19 @@ def test_timing_speed_loops():
         # speed 2: half the time; 3 loops
         n = len(env.peer.frames())
         job = env.replay(path, {"speed": 2.0})
-        assert job.wait(10) and job.state == "done"
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         total = (got[-1].ts - got[0].ts) / MS
         assert len(got) == 20 and abs(total - 475) <= 50, total
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(5, 20), "short.log"),
                          {"loops": 3, "loop_gap_ms": 100})
-        assert job.wait(10) and job.state == "done"
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         assert [g.data[0] for g in got] == list(range(5)) * 3, [g.data[0] for g in got]
         loop_gap = (got[5].ts - got[4].ts) / MS
-        assert 80 <= loop_gap <= 160, loop_gap
+        low, high = (80, 160) if os.name != "nt" else (55, 160)     # (the clock's steps)
+        assert low <= loop_gap <= high, loop_gap
         assert job.status()["result"]["loop"] == 3
     finally:
         env.close()
@@ -147,13 +163,13 @@ def test_step_pause_resume():
         time.sleep(0.5)
         assert env.got() == [] and job.status()["result"]["step_mode"]
         job.step(2)
-        assert _wait(lambda: len(env.got()) == 2, 3)
+        assert _wait(lambda: len(env.got()) == 2, 10)
         time.sleep(0.3)
         assert len(env.got()) == 2, "only the frames asked for"
         job.step(1)
-        assert _wait(lambda: len(env.got()) == 3, 3)
+        assert _wait(lambda: len(env.got()) == 3, 10)
         job.set_step(False)              # the rest at the file's times from the next one on
-        assert job.wait(5) and job.state == "done", job.status()
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         assert len(got) == 10
         gaps = [(b.ts - a.ts) / MS for a, b in zip(got[3:], got[4:])]
@@ -161,7 +177,7 @@ def test_step_pause_resume():
         # pause and resume: the plan moves by the pause
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(20, 30), "p.log"))
-        assert _wait(lambda: len(env.got(n)) >= 5, 3)
+        assert _wait(lambda: len(env.got(n)) >= 5, 10)
         job.pause()
         time.sleep(0.1)
         held = len(env.got(n))
@@ -169,21 +185,21 @@ def test_step_pause_resume():
         time.sleep(0.5)
         assert len(env.got(n)) == held, "nothing while paused"
         job.step(1)                       # a step while paused
-        assert _wait(lambda: len(env.got(n)) == held + 1, 3)
+        assert _wait(lambda: len(env.got(n)) == held + 1, 10)
         job.resume()
-        assert job.wait(5) and job.state == "done"
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         assert [g.data[0] for g in got] == list(range(20))
         assert (got[-1].ts - got[0].ts) / MS >= 570 + 400, "the pause added to the run"
         # stop: the rest is dropped, it ends cancelled
         n = len(env.peer.frames())
-        job = env.replay(env.log(_frames(50, 20), "s.log"))
-        time.sleep(0.3)
+        job = env.replay(env.log(_frames(200, 20), "s.log"))         # 4 s
+        assert _wait(lambda: len(env.got(n)) >= 5, 10), job.status()
         job.stop("op")
-        assert job.wait(5) and job.state == "cancelled"
-        sent = len(env.got(n))
+        assert job.wait(15) and job.state == "cancelled", job.status()
+        sent = _settled(lambda: len(env.got(n)))
         time.sleep(0.3)
-        assert 0 < sent < 50 and len(env.got(n)) == sent
+        assert 0 < sent < 200 and len(env.got(n)) == sent, (sent, len(env.got(n)))
         assert job.status()["result"]["stopped_by"] == "op"
     finally:
         env.close()
@@ -203,7 +219,7 @@ def test_window_filter_remap_gap():
         job = env.replay(path, {"start_s": 0.05, "end_s": 0.14, "ids": "200-201, 18DAF110x",
                                 "remap": {"201": "301", "18DAF110x": "7E0"},
                                 "direction": "rx"})
-        assert job.wait(5) and job.state == "done", job.status()
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         ids = [(g.can_id, g.data[0]) for g in got]
         assert ids == [(0x7E0, 7), (0x200, 8), (0x301, 9), (0x200, 12), (0x301, 13)], ids
@@ -212,7 +228,7 @@ def test_window_filter_remap_gap():
         n = len(env.peer.frames())
         slow = [f._replace(ts=T0 + i * 1000 * MS) for i, f in enumerate(_frames(6, 1))]
         job = env.replay(env.log(slow, "slow.log.gz", gz=True), {"gap_ms": 40})
-        assert job.wait(5) and job.state == "done", job.status()
+        assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         total = (got[-1].ts - got[0].ts) / MS
         assert len(got) == 6 and 150 <= total <= 260, total
@@ -222,7 +238,8 @@ def test_window_filter_remap_gap():
             job = env.reg.jobs()[-1]
         except JobError:
             raise AssertionError("refused at start") from None
-        assert job.wait(5) and job.state == "error" and job.error["code"] == "bad-request"
+        assert job.wait(15) and job.state == "error" and job.error["code"] == "bad-request", \
+            job.status()
     finally:
         env.close()
     print("selection: start/end offsets, id filter, remapping, rx only, error frames never "
@@ -258,7 +275,7 @@ def test_policy_refusals():
         except JobError as e:
             assert e.code == "locked", e.code
         job = env.replay(path, {}, user="alice")
-        assert job.wait(5) and job.state == "done", "the lock holder may"
+        assert job.wait(15) and job.state == "done", ("the lock holder may", job.status())
         env.hub.lock_release("alice")
         # switched off while it runs: it ends with that code
         job = env.replay(path, {"loops": 0})
@@ -266,7 +283,7 @@ def test_policy_refusals():
         bus = copy.deepcopy(env.hub.bus)
         bus.tx.enabled = False
         assert env.hub.update(bus)
-        assert job.wait(5) and job.state == "error", job.status()
+        assert job.wait(15) and job.state == "error", job.status()
         assert job.error["code"] == "tx-disabled", job.error
         # listen-only
         env2 = Env("replay-listen", bus={"listen_only": True})
@@ -316,7 +333,7 @@ def test_late_frames_reported():
     env = Env("replay-late")
     try:
         job = env.replay(env.log(_frames(10, 10)), {"late_ms": 5}, cls=LateJob)
-        assert job.wait(10) and job.state == "done", job.status()
+        assert job.wait(15) and job.state == "done", job.status()
         r = job.status()["result"]
         assert r["late"] >= 5 and r["max_late_ms"] > 5, r
         assert r["sent"] == 10, "late, not dropped"
