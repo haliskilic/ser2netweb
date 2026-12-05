@@ -578,7 +578,7 @@ def test_install_flow():
                 assert status == {"available": True, "why": "", "kind": "linux-systemd",
                                   "restarts": True, "state": "idle", "version": "",
                                   "detail": "", "progress": None, "staged": None,
-                                  "last": None}, status
+                                  "last": None, "auto": None}, status
                 # never another version than the one offered: the same, an older one
                 await refused("not-found", c.install(PATCH, by="admin"), f"offers {MINOR}")
                 await refused("not-found", c.install(__version__, by="admin"))
@@ -1104,8 +1104,16 @@ def test_after_a_restart():
                 _pending(tmp, frm=__version__, to=MINOR, kind=install.PIP)
                 await c.refresh(force=True)
                 assert c.install_status()["state"] == "waiting-restart"
-                install.clean_up(tmp)
+                # (stopped first, and removed until it is gone: on Windows a file that a
+                # thread of the checker reads just then can't be removed)
                 await c.stop()
+                end = time.monotonic() + 5.0
+                while True:
+                    install.clean_up(tmp)
+                    if not files_of(tmp) or time.monotonic() > end:
+                        break
+                    await asyncio.sleep(0.05)
+                assert files_of(tmp) == [], files_of(tmp)
                 st = make_state(tmp)
                 c = checker(st, gh)
                 await c.start()
@@ -1278,7 +1286,7 @@ def test_rest_api():
                 st, out = _api(a, "GET", "viewer")
                 assert st == 200 and set(out["install"]) == {
                     "available", "why", "kind", "restarts", "state", "version", "detail",
-                    "progress", "staged", "last"}, out
+                    "progress", "staged", "last", "auto"}, out
                 assert out["install"]["available"] is True and out["install"]["state"] == "idle"
                 assert out["install"]["kind"] == "linux-systemd" and out["install"]["restarts"]
                 path = "/api/v1/updates/install"
@@ -1450,7 +1458,7 @@ def test_pages():
                 assert "hx-get" not in section.split('id="update-install"', 1)[1].split(">", 1)[0], \
                     "nothing is under way: the page asks for nothing"
                 assert "It installs an update by itself (Install, above) and restarts" in section
-                assert '<option value="download" >' in section and 'value="auto"' not in section
+                assert '<option value="download" >' in section and '<option value="auto" >' in section
                 assert 'id="update-confirm"' not in section
                 # the step before: what happens, and nothing to tick while nothing is in the way
                 st, _h, page = a.call("GET", f"/settings?install={MINOR}", headers={"Cookie": admin})

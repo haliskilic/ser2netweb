@@ -35,6 +35,7 @@
   <p>{{ _("ser2netweb %(version)s is being installed: Settings → Updates shows how far it is.", version=ui.version) }}</p>
   {% elif update.state != 'rejected' and ui.offer %}
   {% if ui.failed_before and not (update_result and update_result.version == update.version) %}<p>{{ _("Installing it failed before: %(reason)s", reason=ui.failed_before) }}</p>{% endif %}
+  {% include "_update_auto.html" %}
   <p><a class="btn primary" id="update-install-link" href="{{ base }}/settings?install={{ ui.offer }}#updates">{{ _("Install %(version)s…", version=ui.offer) }}</a></p>
   {% elif update.how %}
   {% if ui.kind and not ui.available %}<p>{{ _("This installation can’t install the update by itself: %(why)s", why=ui.why) }}</p>{% endif %}

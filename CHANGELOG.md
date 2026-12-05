@@ -31,8 +31,8 @@ start.
   the Linux binary, `.deb` / `.rpm` with or without the repository, AUR, pip / pipx,
   Homebrew, snap, winget, Scoop, Chocolatey, a distribution's package, Docker, a source
   checkout); a pre-release or an older version is never offered; one whose files don't
-  match is refused and logged as a warning. Modes *Off*, *Notify* (the default) and
-  *Download*; the maintenance window is kept for the automatic installs that come later.
+  match is refused and logged as a warning. Modes *Off*, *Notify* (the default),
+  *Download* and *Automatic* (below).
 - **Installing an update with one click** ([guide](docs/GUIDE.md#updates)): where the
   installation can replace its own program (the Windows exe and service, the Linux binary,
   a pip / pipx environment), admins get *Install X.Y.Z…* in the dashboard's banner and in
@@ -66,11 +66,31 @@ start.
   root's `/etc/ser2netweb/update-trust.json`, written with `--update-source`), keeps
   `/usr/local/bin/ser2netweb.previous`, restarts the service and its helper and goes back
   when the new version does not check out. `--no-self-update` leaves the updater out.
+- **Automatic installs** ([guide](docs/GUIDE.md#automatic-installs)): the mode *Automatic*
+  installs by itself a patch release this node verified itself (GitHub's attestations, or a
+  folder's, web server's or cluster node's release this node compared with GitHub's itself;
+  never one that rests on a relay's vouch alone), on the Windows service and on the Linux
+  binary under systemd, inside the maintenance window (spread over a cluster's nodes by
+  their IDs, never in its last five minutes) and while nothing runs that it would
+  interrupt; once per version and window, as `auto` in the audit log. A minor or major
+  release, and one this node did not verify itself, waits for an admin's approval
+  (*Approve for the window* in the dashboard's banner and Settings → *Updates*,
+  `POST /api/v1/updates/approve`; `update_approve` / `update_unapprove` in the audit log),
+  and the next window installs it. `updates.window.missed` `at-start`: a node that was off
+  during its window catches up ten minutes after its start. `updates.allow_peer_install`
+  (off by default): another cluster node's admin may have the release this node verified
+  itself installed here (a rollout from the cluster panel). `GET /api/v1/updates` has
+  `install.auto`; the REST API's feature `update-auto`.
+- A ser2netweb that runs follows an update `ser2netweb --update` started on its data folder
+  within seconds: it shows it as being installed, notes which mappings and CAN buses run
+  for the new version's check of itself, and reports how it ended (a refusal of root's
+  updater at once).
 - `GET /api/v1/updates` (any token: the status, without folder paths, URLs or other paths)
   and `POST /api/v1/updates` (an admin token: check now, at most once a minute);
   `install` in that status and `POST /api/v1/updates/install` (an admin token: 202, or 409
   `busy`, `not_found`, `not_installable`, `approval_needed`, `updates_off`). The REST API is
-  1.5.0 with the features `updates` and `update-install`.
+  1.6.0 with the features `updates` and `update-install` (and those of the automatic installs
+  above).
 - The notification events *New ser2netweb release* (`update_available`, once per release),
   *ser2netweb updated* (`update_installed`, the first start of a newer version) and *Update
   failed* (`update_failed`), off until ticked, like the others.

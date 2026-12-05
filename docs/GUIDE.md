@@ -2318,8 +2318,9 @@ how to update this kind of installation; the same in Settings → *Updates*,
 `GET /api/v1/updates` and, as the optional notification *New ser2netweb release*
 (`update_available`), once per release. Nothing is installed without an admin's click or
 command, and in the mode *Notify* nothing is downloaded before that (see *Installing a
-release* below). The first start of a newer version sends the optional *ser2netweb updated*
-(`update_installed`).
+release* below); only the mode *Automatic* installs a patch release by itself, in the
+maintenance window (*Automatic installs* below). The first start of a newer version sends
+the optional *ser2netweb updated* (`update_installed`).
 
 **When and what.** The default mode, *Notify*, checks 15 to 45 minutes after a start and
 then once every 24 hours (*Check every*, 1–168 hours, plus up to an hour at random, so many
@@ -2364,7 +2365,7 @@ while *Compare a folder's or web server's files with GitHub's release* is ticked
 default): another one refuses them, GitHub out of reach leaves them *not verified* (an admin
 decides). Untick it on a network without internet access: the folder is then trusted as
 configured and nothing is sent to GitHub. The *Maintenance window* (days, start, length) is
-for the automatic installs of a later version.
+when the mode *Automatic* installs a release (*Automatic installs* below).
 
 **From another cluster node.** In a LAN cluster (Settings → *LAN cluster*, the same key on
 every node), a node whose *Mode* is *Download* and that reaches GitHub, a folder or a web
@@ -2446,7 +2447,9 @@ any other.
 **Modes.** *Notify* (the default): check and tell; a release is downloaded when an admin
 installs it. *Download*: also download and verify a release as soon as it is found, where
 the installation can install it, so that installing it later takes a moment and no network.
-*Off*: nothing. (*Automatic*, in a `config.json`, works as *Download* in this version.)
+*Automatic*: as *Download*, and a patch release this node verified itself is installed by
+itself in the maintenance window; a minor or major release waits for an admin's approval
+(*Automatic installs* below). *Off*: nothing.
 
 **REST.** `GET /api/v1/updates` has `install`: `available` (and `why` not), `kind`,
 `restarts`, the `state` (`idle`, `downloading`, `staged`, `installing`, `waiting-restart`,
@@ -2457,7 +2460,8 @@ them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`
 `"approve_unverified"`; an admin token) answers 202 once the installation has started, or
 409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
 the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
-`updates_off`. The REST API is 1.5.0 with the feature `update-install`.
+`updates_off`. The REST API is 1.6.0 with the features `update-install` and `update-auto`
+(`install.auto` and `POST /api/v1/updates/approve`: *Automatic installs* below).
 
 **Command line.** `ser2netweb --update` checks, downloads, verifies and installs with the
 same rules, also while the mode is *Off* and while ser2netweb runs. It asks before it
@@ -2466,9 +2470,12 @@ installs (`--yes`: without asking); `--version X.Y.Z` installs only that release
 `config.json`'s sources are. A release that could not be verified is installed only when its
 version is typed at the question, or with `--yes --version X.Y.Z`. An installer that restarts
 ser2netweb is waited for and its outcome printed; exit code 0: installed, or nothing newer;
-1: not installed. The command does not know what ran before, so the new version's check of
-itself is that it starts. For the Windows service, run the service's exe from an elevated
-prompt with the service's data folder (`--data-dir`); for the Linux binary of
+1: not installed. The command does not know what runs: a ser2netweb that runs with that data
+folder shows the update as being installed within seconds, notes in it which mappings and
+CAN buses run (for the new version's check of itself) and reports how it ended; without one,
+the new version's check of itself is that it starts. For the Windows service, run the
+service's exe from an elevated prompt with the service's data folder (`--data-dir`); for the
+Linux binary of
 `ser2netweb-install.sh`, `sudo ser2netweb --update` hands the release to root's updater.
 
 **Updating by hand** (what the banner shows where ser2netweb does not install the release
@@ -2572,6 +2579,82 @@ installs only what its own update check offers and verified itself.
   runs), `not_found` (no node's check found that version), `not_eligible` (`nodes`: each
   one's reason); `POST /api/v1/updates/rollout/stop`. The REST API 1.6.0 has the feature
   `update-rollout`.
+
+### Automatic installs
+
+In the mode *Automatic* (Settings → *Updates* → *Mode*; `"mode": "auto"`) ser2netweb
+downloads and verifies a new release as *Download* does, and installs it by itself only when
+all of this holds:
+
+- it is a **patch release** (3.3.0 → 3.3.1);
+- **this node verified it itself**: from GitHub with the attestations of the manifest and of
+  this installation's file; from a folder, a web server or another cluster node only when
+  this node compared the release with GitHub's itself. A release that rests only on the word
+  of the cluster node that relays it (GitHub out of reach here), a folder's release that was
+  not compared with GitHub (the comparison unticked) and a *not verified* one are not
+  installed by themselves;
+- the installation **restarts ser2netweb itself**: the Windows service, the Linux binary of
+  `ser2netweb-install.sh` (the latter for a release from a source root's updater trusts:
+  GitHub, or what `update-trust.json` lists). pip and a program run by hand download it and
+  say *ready to install*: an admin installs it and restarts ser2netweb;
+- installing this version never failed here, and the release updates from this version by
+  itself (its `min_from`);
+- it is **inside the maintenance window**: on the days ticked, from *Starts at* (the
+  server's local time) for *Length* minutes; a window that crosses midnight belongs to the
+  day it began, and on a day the clock changes it may be an hour shorter or longer. Every
+  day for 1440 minutes is any time. Nodes with the same window don't all restart at once:
+  each starts up to half the window (at most 30 minutes) into it, always the same for its
+  node ID, and nothing starts in the window's last five minutes;
+- **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
+  capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
+  waits); else it looks again every five minutes until the window ends, then the next window.
+
+It then installs as an admin's *Install* does (the backup, the hand-over, the new version's
+check of itself, the rollback), with `auto` as who asked in the audit log (`update_install`).
+It tries once per version and window: an installation that could not be handed over (a
+staged file that changed after it was verified, say) is tried again in the next window; one
+that was rolled back or failed is not tried again by itself (an admin may install it).
+Settings → *Updates* and the dashboard's banner say what it waits for and from when.
+
+**Approvals.** A minor or major release, and one that this node did not verify itself, waits
+for an admin's approval: the banner and Settings → *Updates* say why (*a minor release*,
+*verified only by the cluster node N*, *not verified*, *not compared with GitHub*), with
+**Approve for the window** beside *Install* (now). An approved release is installed in the
+next window by the rules above (as `auto (approved by <admin>)`; one that is not verified is
+downloaded then, and the approval kept in its `staged.json`); **Withdraw the approval** takes
+it back. An approval is for one version on this node: it is kept in `update-state.json` and
+the audit log (`update_approve`, `update_unapprove`) and dropped when that version is
+installed or the check offers another release. The notification *New ser2netweb release*
+and the log say "approval needed" for such a release.
+
+**A node that is switched off at night.** *If this node was off during its window*
+(`window.missed`): *wait for the next window* (`wait`, the default), or *install soon after
+it starts* (`at-start`): a node that did not run during its last window installs ten minutes
+after its start, by the same rules, until the next window begins.
+
+**Other nodes.** *Let an admin of another node of the LAN cluster have a release installed
+here* (`allow_peer_install`, off by default) is for a rollout from the cluster panel. Such a
+request names the version and nothing else; it is taken only when signed with the cluster
+key (never from a node of 2.8.0 or before), only for the release this node's own check
+offers and verified itself, and only on an installation that restarts by itself; it may be a
+minor or major release (the audit log has `update_approve` with who asked) and, when that
+admin says so, interrupt what runs here. Off: such a request is refused.
+
+**REST.** `GET /api/v1/updates` has `install.auto` (`null` in another mode): its `state`
+(`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`, `waiting-window`,
+`waiting-busy`, `install`, `installing`), `why`, the `reasons` of an approval (`minor`,
+`major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), the `window` (`in`,
+`next_at`, `ends_at`, `missed`, `catching_up`) and `next_try_at`.
+`POST /api/v1/updates/approve` with `{"version": "X.Y.Z"}` (`"approve": false` withdraws it;
+an admin token) answers 200 with the status, or 409: `not_auto` (another mode: install it
+with `POST /api/v1/updates/install`), `not_found`, `not_needed` (a patch release this node
+verified itself), `updates_off`. In `config.json`:
+
+```json
+"updates": {"mode": "auto", "allow_peer_install": false,
+            "window": {"days": ["mon", "tue", "wed", "thu", "fri"], "start": "02:00",
+                       "length_min": 60, "missed": "at-start"}}
+```
 
 ### Linux binary: the updater
 
@@ -2723,9 +2806,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `update-state.json` — the update check's: when the next check is due, what the last one
   found, GitHub's ETag with the release's manifest and `SHA256SUMS`, the versions a *New
   ser2netweb release* notification went out for, the version that ran last, the versions
-  whose installation failed and how the last installation ended. Written only while updates
-  are on, or after an update from the command line (see *Updates*). Deleted, the next check
-  comes 15 to 45 minutes after the next start.
+  whose installation failed, how the last installation ended, and for the mode *Automatic*
+  an admin's approval, the window its loop last ran in and its last attempt. Written only
+  while updates are on, or after an update from the command line (see *Updates*). Deleted,
+  the next check comes 15 to 45 minutes after the next start.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

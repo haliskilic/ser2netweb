@@ -48,6 +48,23 @@ check is done and again every RELAY_EVERY_S while it runs (or soon when a node a
 the release), for /api/cluster/update. Another mode, or the cluster off: nothing is kept.
 A node whose `peer` source answered without its file (or that relays nothing yet) checks
 again PEER_RETRY_S later.
+
+The mode auto (policy.py): on every pass of its loop the checker decides (_auto()) whether
+the release found is installed now, by itself: only a patch release this node verified
+itself, downloaded and verified, on an installation that restarts by itself, inside the
+maintenance window (spread over the nodes of a cluster), while nothing runs that it would
+interrupt; one attempt per version and window. A minor or major release, and one this
+node did not verify itself, waits for an admin's approval (approve()); the window then
+installs it. A node that was off during its window catches up after its start with
+updates.window.missed "at-start". The loop sleeps until the decision's next time (at
+least AUTO_MIN_SLEEP_S). An approval and the window this node's loop last ran in are kept
+in update-state.json ("approved", "auto"). A cluster node's request (a fleet rollout,
+peer_install()) installs only what this node verified itself, and only with
+updates.allow_peer_install.
+
+Whatever the mode, an update another process handed over (`ser2netweb --update`) is
+followed at once: the task update-follow looks at pending.json every FOLLOW_S and adopts a
+new one (and notes what runs here in it when the command line could not).
 """
 from __future__ import annotations
 
@@ -69,12 +86,13 @@ from . import check as _check
 from . import guards as _guards
 from . import howto as _howto
 from . import install as _install
+from . import policy as _policy
 from . import relay as _relay
 from . import selfcheck as _selfcheck
 from . import stage as _stage
 from .check import Cache
 from .manifest import parse_sums
-from .version import classify, newer
+from .version import MAJOR, MINOR, classify, newer
 
 STATE_FILE = "update-state.json"
 STATE_FORMAT = 1
@@ -92,6 +110,10 @@ INSTALL_STATES = ("idle", "downloading", "staged", "installing", "waiting-restar
 DOWNLOAD_MODES = ("download", "auto")    # a newer release is downloaded when it is found
 PEER_RETRY_S = 300.0     # a `peer` source without this node's file: checked again this soon
 SAID_KEPT = 100          # the relay's log lines remembered (each is said once)
+AUTO_MIN_SLEEP_S = 30.0  # the mode auto: the loop looks again at most this often
+FOLLOW_S = 3.0           # how often pending.json is looked at (another process's hand-over)
+# the install states in which this process has an update of its own under way
+UNDER_WAY = ("downloading", "installing", "waiting-restart")
 _lock = threading.Lock()
 
 
@@ -118,6 +140,23 @@ class InstallRefused(Exception):
         super().__init__(text)
         self.code = code
         self.busy = busy or []
+
+
+def _self_verified(staged: dict[str, Any]) -> tuple[bool, str]:
+    """policy.self_verified() of a staged release (its staged.json)."""
+    return _policy.self_verified(str((staged.get("source") or {}).get("kind") or ""),
+                                 str(staged.get("state") or ""), staged.get("verification"),
+                                 str(staged.get("approved_by") or ""), staged=True)
+
+
+def _signature(path: str) -> Optional[tuple[int, int, int]]:
+    """(inode, mtime in ns, size) of a file, None when it is not there: whether it is
+    another file than the one looked at before."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def jitter(interval_s: float, rng: Optional[random.Random] = None) -> float:
@@ -258,6 +297,14 @@ class UpdateChecker:
         self._relay_at: Optional[float] = None         # time.monotonic() of the last pass
         self._relay_skip: dict[str, set[str]] = {}     # version -> files GitHub won't attest
         self._relay_said: set[str] = set()
+        # ---- the mode auto, following another process's hand-over ----
+        self.clock = time.time        # what the window is decided by (tests replace it)
+        self.started_at = 0.0         # when start() ran (self.clock), for catching up
+        self._nudge: Optional[asyncio.Event] = None    # the loop decides again now
+        self._auto_said: tuple[str, str, str] = ("", "", "")   # (version, state, why) logged
+        self._follow: Optional[asyncio.Task] = None
+        self._follow_sig: Optional[tuple[int, int, int]] = None  # pending.json last adopted
+        self._snapshot_said = False
 
     # ---- what the others read ----
     @property
@@ -314,7 +361,13 @@ class UpdateChecker:
         """What other cluster nodes are told (/api/cluster/local): the mode, the state, the
         version found; the manifest's key of this installation's file ("asset") and the
         kind of its installer ("installer", "" for one that installs nothing by itself),
-        which a node that relays releases keeps a file for. Nothing about the sources."""
+        which a node that relays releases keeps a file for; for a fleet rollout whether the
+        installer restarts ser2netweb ("restarts"), the install state ("install"), the
+        auto mode's state ("auto", "" in another mode), whether the release found waits
+        for an admin's approval ("approval"), the last installation ("last": id, to,
+        state, at) and whether this node takes a cluster node's request to install the
+        release it verified ("peer_install": updates.allow_peer_install, and it can).
+        Nothing about the sources."""
         s = self.settings
         if not s.active:
             return {"mode": s.mode, "state": "off"}
@@ -322,16 +375,19 @@ class UpdateChecker:
         latest = r.get("latest") or {}
         inst = self.installer
         last = self.last()
-        # (phase 3, for a fleet rollout: placeholders until the auto lane fills them in)
+        ist = self.install_status()
+        auto = ist["auto"]
+        can = self._available[0] and bool(inst.restarts)
         return {"mode": s.mode, "state": r.get("state", "pending"),
                 "latest": latest.get("version", ""), "kind": latest.get("kind") or "",
                 "checked_at": r.get("checked_at"), "asset": self.asset_key() or "",
                 "installer": inst.kind, "restarts": bool(inst.restarts),
-                "install": self._install.get("state", "idle"), "auto": "",
-                "approval": False,
+                "install": ist["state"],
+                "auto": auto["state"] if auto is not None else "",
+                "approval": auto is not None and auto["state"] == "approval-needed",
                 "last": {k: last.get(k) for k in ("id", "to", "state", "at")}
                 if last is not None else None,
-                "peer_install": False}
+                "peer_install": bool(s.allow_peer_install is True and can)}
 
     # ---- installing: what the others read ----
     @property
@@ -396,20 +452,125 @@ class UpdateChecker:
                        "staged_at": staged.get("staged_at")} if staged is not None else None,
             "last": {"version": last["to"], "from": last.get("from", ""),
                      "state": last.get("state", ""), "detail": said(last.get("detail")),
-                     "at": last.get("at")} if last is not None else None}
+                     "at": last.get("at")} if last is not None else None,
+            "auto": self.auto_status(public)}
+
+    # ---- the mode auto: what the others read ----
+    def approved(self, version: str = "") -> Optional[dict[str, Any]]:
+        """The admin's approval of the release `version` (any version when ""):
+        {"version", "by", "at", "reasons"}, else None."""
+        a = self._data.get("approved")
+        if not isinstance(a, dict) or not isinstance(a.get("version"), str) \
+                or (version and a["version"] != version):
+            return None
+        return a
+
+    def _auto_data(self) -> dict[str, Any]:
+        """The state file's "auto": {"seen": the start of the latest window this node's
+        loop ran in, "tried": {"version", "window"} of the last automatic attempt}."""
+        auto = self._data.get("auto")
+        if not isinstance(auto, dict):
+            auto = self._data["auto"] = {}
+        return auto
+
+    def _tried(self, version: str, key: float) -> bool:
+        tried = self._auto_data().get("tried")
+        return isinstance(tried, dict) and tried.get("version") == version \
+            and tried.get("window") == key
+
+    def _decision(self, now: float) -> _policy.Decision:
+        """What the mode auto does now (policy.decide), with what only this checker knows:
+        an install that runs, the download, the attempt made in this window already."""
+        s = self.settings
+        if not s.active or s.mode != "auto":
+            return _policy.Decision("off")
+        state = self._install["state"]
+        work = self._work if self._working() else None
+        if state in ("installing", "waiting-restart") or (
+                work is not None and work.get_name() == "update-install"):
+            return _policy.Decision("installing", f"ser2netweb {self._install['version']} is "
+                                                  "being installed")
+        offered = self.offered()
+        version = str(((offered or {}).get("latest") or {}).get("version") or "")
+        ok, why = self._available
+        inst = self.installer
+        with i18n.english():
+            busy = _guards.busy(self.state)
+        d = _policy.decide(
+            mode=s.mode, offered=offered, staged=self.staged(), installer_kind=inst.kind,
+            restarts=bool(inst.restarts), available=ok, why_not=why, trusted=self._trusted,
+            failed=self.failed_before(version) if version else None,
+            approved=self.approved(version) if version else None, busy=busy,
+            window=s.window, seen=_number(self._auto_data().get("seen")),
+            started_at=self.started_at, now=now,
+            node_id=str(getattr(self.state.config, "instance_id", "") or ""),
+            current=__version__)
+        if d.state == "waiting-download":
+            if work is not None:
+                return _policy.Decision(d.state, f"ser2netweb {version} is being downloaded "
+                                                 "and verified")
+            if self._install["version"] == version and self._install["detail"]:
+                return _policy.Decision(d.state, f"ser2netweb {version} could not be "
+                                                 f"downloaded ({self._install['detail']}): "
+                                                 "the next check tries again")
+        if d.state in ("install", "waiting-busy"):
+            key = _policy.window_key(s.window, now)
+            if self._tried(version, key):
+                nxt = _policy.next_window(s.window, now)
+                at = nxt.start + _policy.spread_s(
+                    str(getattr(self.state.config, "instance_id", "") or ""), s.window)
+                return _policy.Decision(
+                    "waiting-window", f"ser2netweb {version} was tried in this maintenance "
+                                      "window already: the next one, from "
+                                      f"{_policy.local_text(at)}", at=at)
+        return d
+
+    def auto_status(self, public: bool = True) -> Optional[dict[str, Any]]:
+        """The mode auto, as GET /api/v1/updates shows it (`install.auto`; None in another
+        mode): what it does now ("state", policy.AUTO_STATES), "why", the "reasons" an
+        approval is needed for, the "approved" release ({"by", "at"}), the "window" ("in",
+        "next_at", "ends_at", "missed", "catching_up") and when it looks again
+        ("next_try_at"). `public`: no folder, address or other path in "why"."""
+        s = self.settings
+        if not s.active or s.mode != "auto":
+            return None
+        now = self.clock()
+        d = self._decision(now)
+        w = s.window
+        cur = _policy.window_at(w, now)
+        offered = self.offered()
+        version = str(((offered or {}).get("latest") or {}).get("version") or "")
+        a = self.approved(version) if version else None
+        why = without_places(d.why, self._places()) if public else d.why
+        return {"state": d.state, "why": why, "reasons": list(d.reasons),
+                "approved": {"by": str(a.get("by") or ""), "at": a.get("at")}
+                if a is not None else None,
+                "window": {"in": cur is not None,
+                           "next_at": _policy.next_window(w, now).start,
+                           "ends_at": cur.end if cur is not None else None,
+                           "missed": w.missed,
+                           "catching_up": _policy.catching_up(
+                               w, now, _number(self._auto_data().get("seen")),
+                               self.started_at)},
+                "next_try_at": d.at}
 
     # ---- running ----
     async def start(self) -> None:
         self._wake = asyncio.Event()
+        self._nudge = asyncio.Event()
         self._check_lock = asyncio.Lock()
+        self.started_at = self.clock()
         await self._resume()   # (an update under way, whatever the mode)
+        self._follow_sig = _signature(_install.file_path(self.state.data_dir,
+                                                         _install.PENDING_FILE))
         self._task = asyncio.create_task(self._loop(), name="update-check")
+        self._follow = asyncio.create_task(self._follow_loop(), name="update-follow")
 
     async def stop(self) -> None:
         self._stopping = True
-        tasks = [t for t in (self._task, self._work, self._relaying, *self._after)
-                 if t is not None]
-        self._task = self._work = self._relaying = None
+        tasks = [t for t in (self._task, self._work, self._relaying, self._follow,
+                             *self._after) if t is not None]
+        self._task = self._work = self._relaying = self._follow = None
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -463,7 +624,7 @@ class UpdateChecker:
             if notifier is not None:
                 notifier.emit("update_installed", f"update:{__version__}", "",
                               f"{before} → {__version__}")
-        if before != __version__:
+        if before != __version__ or (self.approved() is not None and self._drop_approval()):
             self._data["version"] = __version__
             await self._save()
         now = time.time()
@@ -494,12 +655,20 @@ class UpdateChecker:
                 if self._installer is None:   # (its kind: other nodes are told it)
                     await self.refresh()
                 self._relay_found()
+                try:
+                    at = await self._auto()
+                except Exception as e:  # (a bug of the mode auto delays no check)
+                    self.state.log(f"WARNING: updates: auto: {type(e).__name__}: {e}")
+                    at = None
                 now = time.time()
                 if self.next_at is None:
                     self._plan(now)
                 due = self.next_at if self.next_at is not None else now
                 if now < due:
-                    woke = await self._sleep(min(due - now, IDLE_S))
+                    wait = min(due - now, IDLE_S)
+                    if at is not None:   # (the mode auto: when it decides again)
+                        wait = min(wait, max(AUTO_MIN_SLEEP_S, at - self.clock()))
+                    woke = await self._sleep(wait)
                     if woke and self.settings.active and self.result:
                         self._plan(time.time())  # (check_every_h may have changed)
                         self._data["next_at"] = self.next_at
@@ -518,13 +687,31 @@ class UpdateChecker:
         and must not stay set for the sleep after it.)"""
         if self._wake is None:
             self._wake = asyncio.Event()
+        if self._nudge is None:
+            self._nudge = asyncio.Event()
         try:
-            await asyncio.wait_for(self._wake.wait(), timeout=max(seconds, 0.0))
+            await asyncio.wait_for(self._woken(), timeout=max(seconds, 0.0))
         except asyncio.TimeoutError:
             pass
         woke = self._wake.is_set()
         self._wake.clear()
+        self._nudge.clear()   # (the mode auto decides again: nothing else changed)
         return woke
+
+    async def _woken(self) -> None:
+        """Until the settings change or the loop is nudged."""
+        events = [e for e in (self._wake, self._nudge) if e is not None]
+        waits = [asyncio.ensure_future(e.wait()) for e in events]
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for w in waits:
+                w.cancel()
+
+    def nudge(self) -> None:
+        """Have the loop decide again now (the mode auto: a download ended, an approval)."""
+        if self._nudge is not None:
+            self._nudge.set()
 
     async def check_now(self) -> tuple[dict[str, Any], bool]:
         """An admin's "Check now": (the status, whether the sources were asked; not within
@@ -598,8 +785,34 @@ class UpdateChecker:
             self.next_at = min(self.next_at, time.time() + PEER_RETRY_S)
         self._data["next_at"] = self.next_at
         self._report(previous, result)
+        self._drop_approval(result=result)
         await self._save()
         self.result = result   # (shown once it is kept)
+
+    def _drop_approval(self, installed: str = "",
+                       result: Optional[dict[str, Any]] = None) -> bool:
+        """An admin's approval goes when the check (`result`, else the last one) offers
+        another release or none, or when the one it approves is installed (`installed`) or
+        runs; whether it went (the state file is the caller's to save). A check that
+        reached no source changes nothing."""
+        a = self.approved()
+        if a is None:
+            self._data.pop("approved", None)
+            return False
+        r = recheck(result if result is not None else self.result or {})
+        version = str((r.get("latest") or {}).get("version") or "")
+        done = a["version"] == installed or not newer(a["version"], __version__)
+        other = r.get("state") in ("current", "available", "unverified", "rejected") and \
+            (version != a["version"] or r.get("state") in ("current", "rejected"))
+        if not done and not other:
+            return False
+        del self._data["approved"]
+        self.state.log(f"updates: the approval of ser2netweb {a['version']} (by {a.get('by')}) "
+                       "is dropped: " + ("it is installed" if done else
+                                         f"the update check offers {version} now"
+                                         if r.get("state") in ("available", "unverified")
+                                         else f"the update check found {r.get('state')}"))
+        return True
 
     def _report(self, previous: dict[str, Any], result: dict[str, Any]) -> None:
         """The log line and the notification of what a check found (once per version)."""
@@ -611,14 +824,23 @@ class UpdateChecker:
         same = (previous.get("state"), (previous.get("latest") or {}).get("version")) == (
             state, version)
         if state in ("available", "unverified"):
+            # the mode auto: what an admin has to approve
+            reasons = _policy.approval_reasons(__version__, version, source, str(state),
+                                               result.get("verification")) \
+                if self.settings.mode == "auto" else []
+            approval = ("approval needed (" + ", ".join(_policy.REASON_TEXTS.get(x, x)
+                                                        for x in reasons) + ")"
+                        ) if reasons else ""
             if not same:
                 self.state.log(f"updates: ser2netweb {version} is available ({latest.get('kind')} "
-                               f"release, from {source}; this node runs {__version__})"
+                               f"release, from {source}; this node runs {__version__}"
+                               + (f"; {approval}" if approval else "") + ")"
                                + (f": {texts}" if texts else ""))
             notified = [v for v in self._data.get("notified") or [] if isinstance(v, str)]
             if version not in notified:
                 detail = (f"{version} ({latest.get('kind')} release; this node runs "
-                          f"{__version__}) https://github.com/{REPO}/releases/tag/v{version}"
+                          f"{__version__}" + (f"; {approval}" if approval else "")
+                          + f") https://github.com/{REPO}/releases/tag/v{version}"
                           + (f"\n{texts}" if texts else ""))
                 notifier = getattr(self.state, "notifier", None)
                 # (remembered once it is queued: with the event off it goes out at the
@@ -687,43 +909,276 @@ class UpdateChecker:
         self._asked_at = time.monotonic()
         self._adopt(pending)
 
-    def _adopt(self, pending: Optional[dict[str, Any]]) -> None:
+    def _under_way(self) -> bool:
+        """Whether this process has an update of its own under way (or follows one)."""
+        return self._working() or bool(self._after) or self._install["state"] in UNDER_WAY
+
+    def _adopt(self, pending: Optional[dict[str, Any]]) -> bool:
         """An update that another process handed over while this one runs
         (`ser2netweb --update`) is followed like one of its own: its outcome is waited
-        for, or it waits for the restart."""
-        if pending is None or pending["from"] != __version__ or self._working() \
-                or self._after or self._install["state"] in (
-                    "downloading", "installing", "waiting-restart"):
-            return
+        for, or it waits for the restart; what runs here is noted in its pending.json when
+        the command line could not (its snapshot is empty). Whether it was adopted."""
+        if pending is None or pending["from"] != __version__ or self._under_way():
+            return False
         if pending["installer"] in _install.RESTARTING:
             self._set("installing", pending["to"])
             self._later(self._watch(pending), "update-outcome")
         else:
             self._set("waiting-restart", pending["to"])
+        self.state.log(f"updates: request {pending['id']}: an update to {pending['to']} was "
+                       f"handed over by another process ({pending['installer'] or 'no '}"
+                       " installer): it is followed here")
+        snap = pending.get("snapshot") or {}
+        if not snap.get("mappings") and not snap.get("can_buses"):
+            self._later(self._fill_snapshot(pending), "update-snapshot")
+        return True
 
-    def approve(self, version: str, *, by: str, ip: str,
-                approve: bool = True) -> dict[str, Any]:
+    async def _fill_snapshot(self, pending: dict[str, Any]) -> None:
+        """Note what runs here in the adopted pending.json (same id, the rest as it is),
+        so that the new version's check of itself has it to compare with. Best effort: the
+        update's lock is tried without waiting; a failure is logged once."""
+        snap = _selfcheck.snapshot(self.state)
+        if not snap["mappings"] and not snap["can_buses"]:
+            return   # (nothing runs: nothing to add)
+        data_dir = self.state.data_dir
+
+        def write() -> bool:
+            with _install.locked(data_dir):
+                now = _install.read_pending(data_dir)
+                if now is None or now["id"] != pending["id"] \
+                        or now["snapshot"]["mappings"] or now["snapshot"]["can_buses"]:
+                    return False
+                _install.write_json(_install.file_path(data_dir, _install.PENDING_FILE),
+                                    dict(now, snapshot=snap))
+                return True
+        try:
+            wrote = await asyncio.to_thread(write)
+        except (_install.InstallError, OSError) as e:
+            if not self._snapshot_said:
+                self._snapshot_said = True
+                why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
+                self.state.log(f"updates: request {pending['id']}: what runs here could not "
+                               f"be noted in pending.json ({why}): the new version's check of "
+                               "itself only sees that it starts")
+            return
+        if wrote:
+            self._follow_sig = _signature(_install.file_path(data_dir, _install.PENDING_FILE))
+            self.state.log(f"updates: request {pending['id']}: {len(snap['mappings'])} "
+                           f"mapping(s) and {len(snap['can_buses'])} CAN bus(es) run here: "
+                           "noted in pending.json for the new version's check of itself")
+
+    async def _follow_loop(self) -> None:
+        """The task update-follow: every FOLLOW_S, pending.json is looked at (os.stat
+        only); one that is new while this process has no update of its own under way is
+        read and adopted (_adopt). refresh() adopts one too."""
+        path = _install.file_path(self.state.data_dir, _install.PENDING_FILE)
+        while True:
+            await asyncio.sleep(FOLLOW_S)
+            try:
+                sig = _signature(path)
+                if sig is None or sig == self._follow_sig or self._under_way():
+                    continue   # (a new one is looked at once this process's own has ended)
+                self._follow_sig = sig
+                pending = await asyncio.to_thread(_install.read_pending, self.state.data_dir)
+                if pending is not None and self._adopt(pending):
+                    self.nudge()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # never let it die
+                self.state.log(f"updates: pending.json could not be followed: "
+                               f"{type(e).__name__}: {e}")
+
+    # ---- the mode auto ----
+    async def _auto(self) -> Optional[float]:
+        """One pass of the mode auto (the loop): note the window this pass runs in, drop
+        an approval that is no longer of use, decide (policy.decide), log a change once,
+        and install when the decision says so. Returns when to decide again (None: at the
+        next check or IDLE_S)."""
+        s = self.settings
+        if not s.active or s.mode != "auto":
+            self._auto_said = ("", "", "")
+            return None
+        await self.refresh()
+        now = self.clock()
+        auto = self._auto_data()
+        cur = _policy.window_at(s.window, now)
+        changed = self._drop_approval()
+        if cur is not None and _number(auto.get("seen")) < cur.start:
+            auto["seen"] = cur.start
+            changed = True
+        if changed:
+            await self._save()
+        d = self._decision(now)
+        offered = self.offered()
+        version = str(((offered or {}).get("latest") or {}).get("version") or "")
+        if (version, d.state, d.why) != self._auto_said and d.state not in ("off", "install"):
+            # (log once per version and state; a time in `why` that moved is no change)
+            if self._auto_said[:2] != (version, d.state):
+                self.state.log(f"updates: auto: {d.state}" + (f": {d.why}" if d.why else ""))
+            self._auto_said = (version, d.state, d.why)
+        if d.state != "install":
+            return d.at
+        approval = self.approved(version)
+        by = "auto" if approval is None else f"auto (approved by {approval.get('by')})"
+        key = _policy.window_key(s.window, now)
+        try:
+            await self.install(version, by=by, ip="local", force=False,
+                               approve_unverified=approval is not None,
+                               verified_only=approval is None)
+        except InstallRefused as e:
+            if e.code == "busy":   # (retried, not counted)
+                return now + _policy.AUTO_RETRY_S
+            self.state.log(f"updates: auto: ser2netweb {version} was not installed: {e}; "
+                           "the next maintenance window tries again")
+            auto["tried"] = {"version": version, "window": key}
+            await self._save()
+            return None
+        auto["tried"] = {"version": version, "window": key}
+        await self._save()
+        self._auto_said = (version, "installing", "")
+        self.state.log(f"updates: auto: installing ser2netweb {version} in the maintenance "
+                       f"window ({by})")
+        return None
+
+    async def approve(self, version: str, *, by: str, ip: str,
+                      approve: bool = True) -> dict[str, Any]:
         """An admin's approval of `version` (the offered release) for the maintenance
-        window, in the auto mode; `approve=False` withdraws it. Returns the status
+        window, in the auto mode; `approve=False` withdraws it. Kept in update-state.json
+        ("approved": one release; dropped when it is installed or another is offered) and
+        the audit log (update_approve / update_unapprove); a release that could not be
+        verified completely and is staged gets `by` in its staged.json. Returns the status
         (public=False). Raises InstallRefused ("off", "not-auto", "not-found",
         "not-needed")."""
-        raise InstallRefused("not-installable", "not implemented")
+        s = self.settings
+        if not s.active:
+            raise InstallRefused("off", "updates are off (updates.mode): nothing is approved")
+        if s.mode != "auto":
+            raise InstallRefused("not-auto", "in this mode an admin installs a release with "
+                                             "Install (approvals are for the mode auto)")
+        await self._load()
+        await self.refresh()
+        data_dir = self.state.data_dir
+        if not approve:
+            a = self.approved(version)
+            if a is not None:
+                del self._data["approved"]
+                await self._save()
+                staged = self.staged()
+                if staged is not None and staged["version"] == version \
+                        and staged.get("approved_by"):
+                    self._staged = await asyncio.to_thread(_stage.approve, data_dir, staged, "")
+                self._audit(ip, "update_unapprove", f"{version} (approved by {a.get('by')})",
+                            by)
+                self.state.log(f"updates: the approval of ser2netweb {version} for the "
+                               f"maintenance window was withdrawn by {by}")
+                self.nudge()
+            return self.status(public=False)
+        offered = self.offered()
+        latest = (offered or {}).get("latest") or {}
+        if offered is None or offered.get("state") == "rejected" \
+                or latest.get("version") != version:
+            found = f"it offers {latest.get('version')}" if offered is not None and \
+                offered.get("state") != "rejected" else "it offers no release"
+            raise InstallRefused("not-found", f"ser2netweb {version} is not the release the "
+                                              f"update check offers ({found})")
+        reasons = _policy.approval_reasons(__version__, version,
+                                           str((offered.get("source") or {}).get("kind") or ""),
+                                           str(offered.get("state")),
+                                           offered.get("verification"))
+        if not reasons:
+            raise InstallRefused("not-needed", f"ser2netweb {version} needs no approval: it is "
+                                               "installed in the maintenance window by itself")
+        self._data["approved"] = {"version": version, "by": by, "at": self.clock(),
+                                  "reasons": reasons}
+        await self._save()
+        staged = self.staged()
+        if "unverified" in reasons and staged is not None and staged["version"] == version \
+                and staged["state"] == _stage.UNVERIFIED:
+            self._staged = await asyncio.to_thread(_stage.approve, data_dir, staged, by)
+        self._audit(ip, "update_approve",
+                    f"{version} ({', '.join(reasons)}; for the maintenance window)", by)
+        self.state.log(f"updates: ser2netweb {version} ({', '.join(reasons)}) was approved "
+                       f"for the maintenance window by {by}")
+        self.nudge()
+        return self.status(public=False)
 
     async def peer_install(self, version: str, *, actor: str, node: str, rollout: str,
                            force: bool, ip: str) -> dict[str, Any]:
         """A cluster node's request (a fleet rollout) to install `version` here: only with
         updates.allow_peer_install, only the release this node offers and verified itself,
-        only on an installation that restarts by itself. Returns the status once the
-        installation has started. Raises InstallRefused ("not-allowed", "off",
+        only on an installation that restarts by itself. Returns the install status once
+        the installation has started. Raises InstallRefused ("not-allowed", "off",
         "not-found", "not-installable", "approval-needed", "busy")."""
-        raise InstallRefused("not-installable", "not implemented")
+        s = self.settings
+        who = f"{actor}@{node}"
+        asked = f"ser2netweb {version} for rollout {rollout} by {who}"
+        if s.allow_peer_install is not True:
+            raise InstallRefused("not-allowed", "this node does not install a release another "
+                                                "cluster node asks for "
+                                                "(updates.allow_peer_install is off)")
+        if not s.active:
+            raise InstallRefused("off", "updates are off (updates.mode): nothing is installed")
+        await self._load()
+
+        def offers() -> bool:
+            offered = self.offered()
+            return offered is not None and offered.get("state") != "rejected" and \
+                ((offered.get("latest") or {}).get("version") == version)
+        if not offers():
+            now = time.monotonic()
+            if not self._manual_at or now - self._manual_at >= MANUAL_MIN_S:
+                self._manual_at = now
+                await self.check()
+            if not offers():
+                latest = ((self.offered() or {}).get("latest") or {}).get("version")
+                raise InstallRefused("not-found", f"ser2netweb {version} is not the release "
+                                                  "this node's update check offers"
+                                                  + (f" (it offers {latest})" if latest else ""))
+        await self.refresh(force=True)
+        ok, why = self._available
+        if not ok or not self.installer.restarts:
+            raise InstallRefused("not-installable", (why or "this installation does not "
+                                 "install an update by itself") if not ok else
+                                 "this installation does not restart ser2netweb by itself: "
+                                 "its admin installs the update")
+        failed = self.failed_before(version)
+        if failed is not None:
+            raise InstallRefused("not-installable", f"installing ser2netweb {version} failed "
+                                 f"here before ({failed.get('reason')}): this node's admin "
+                                 "installs it")
+        offered = self.offered() or {}
+        mine, why = _policy.self_verified(str((offered.get("source") or {}).get("kind") or ""),
+                                          str(offered.get("state") or ""),
+                                          offered.get("verification"))
+        staged = self.staged()
+        if not mine and staged is not None and staged["version"] == version:
+            # (from GitHub: its download asked GitHub for the attestations again)
+            mine, _why = _policy.self_verified(
+                str(staged["source"].get("kind") or ""), staged["state"],
+                staged.get("verification"), str(staged.get("approved_by") or ""), staged=True)
+        if not mine:
+            raise InstallRefused("approval-needed", f"ser2netweb {version} is not verified by "
+                                                    f"this node ({why}): its admin has to "
+                                                    "approve it")
+        kind = classify(__version__, version)
+        by = f"{who} (rollout {rollout})"
+        out = await self.install(version, by=by, force=force, ip=ip, verified_only=True)
+        if kind in (MINOR, MAJOR):
+            self._audit(ip, "update_approve",
+                        f"{version} ({kind}) through rollout {rollout} by {who}", who)
+        self.state.log(f"updates: installing {asked}" + (" (forced)" if force else ""))
+        return out
 
     async def install(self, version: str, *, by: str, force: bool = False,
-                      approve_unverified: bool = False, ip: str = "local") -> dict[str, Any]:
+                      approve_unverified: bool = False, ip: str = "local",
+                      verified_only: bool = False) -> dict[str, Any]:
         """An admin's "Install <version>": `version` must be the release the check offers.
         `by`: who asks (an account, a token's label), `ip`: from where (the audit log);
         `force`: also when it interrupts something (guards.busy); `approve_unverified`:
-        the admin's approval of this version when it could not be verified completely.
+        the admin's approval of this version when it could not be verified completely;
+        `verified_only` (an automatic install, a cluster node's request): the staged
+        release must be one this node verified itself (policy.self_verified), else the
+        installation ends failed and nothing is handed over.
         Returns the status once the installation has started: the download and the
         hand-over go on by themselves (install_status() says how far they are). Raises
         InstallRefused."""
@@ -772,7 +1227,8 @@ class UpdateChecker:
             self._set("downloading", version)
             self._progress = (0, 0)
             self._work = asyncio.create_task(
-                self._install_now(version, by, ip, approve_unverified, bool(interrupts)),
+                self._install_now(version, by, ip, approve_unverified, bool(interrupts),
+                                  verified_only),
                 name="update-install")
             return self.install_status(public=False)
 
@@ -817,13 +1273,15 @@ class UpdateChecker:
         self._staged = staged
         return staged
 
-    async def _staged_for(self, version: str) -> dict[str, Any]:
+    async def _staged_for(self, version: str, mine: bool = False) -> dict[str, Any]:
         """The staged release of `version`: the one that is there when it was verified
-        completely, else staged now. Raises StageError, InstallError."""
+        completely (`mine`: by this node itself, policy.self_verified), else staged now.
+        Raises StageError, InstallError."""
         have = await asyncio.to_thread(_stage.read_staged, self.state.data_dir)
         if have is not None and (have["version"] != version):
             have = None
-        if have is not None and have["state"] == _stage.AVAILABLE:
+        if have is not None and have["state"] == _stage.AVAILABLE \
+                and (not mine or _self_verified(have)[0]):
             self._staged = have
             return have
         try:
@@ -856,11 +1314,18 @@ class UpdateChecker:
         return str(keep() or "") if keep is not None else ""
 
     async def _install_now(self, version: str, by: str, ip: str, approve: bool,
-                           forced: bool) -> None:
-        """The work of install(): stage, the approval, the backup, the hand-over."""
+                           forced: bool, verified_only: bool = False) -> None:
+        """The work of install(): stage, the approval (or, `verified_only`, this node's
+        own verification), the backup, the hand-over."""
         log, data_dir = self.state.log, self.state.data_dir
         try:
-            staged = await self._staged_for(version)
+            staged = await self._staged_for(version, mine=verified_only)
+            if verified_only:
+                mine, why = _self_verified(staged)
+                if not mine:
+                    raise _stage.StageError(
+                        "unverified", f"not verified by this node ({why}): an admin has to "
+                                      f"approve ser2netweb {version}")
             if staged["state"] == _stage.UNVERIFIED:
                 if not approve:
                     raise _stage.StageError(
@@ -927,9 +1392,12 @@ class UpdateChecker:
             return
         tried = (str(version), offered.get("checked_at"))
         staged = self.staged()
+        # (the mode auto installs by itself only what this node verified itself: a staged
+        # release it did not is fetched again, once for what a check found)
         if tried == self._download_tried or (
                 staged is not None and staged["version"] == version
-                and staged["state"] == _stage.AVAILABLE):
+                and staged["state"] == _stage.AVAILABLE
+                and (self.settings.mode != "auto" or _self_verified(staged)[0])):
             return
         self._work = asyncio.create_task(self._download(version), name="update-download")
         self._download_tried = tried
@@ -958,7 +1426,10 @@ class UpdateChecker:
             self._download_tried = (version, (self.result or {}).get("checked_at"))
         self._set("idle")   # (staged: install_status() says so)
         self.state.log(f"updates: ser2netweb {version} is downloaded and verified: install "
-                       "it in Settings → Updates")
+                       "it in Settings → Updates" + (" (the mode auto decides now whether "
+                                                    "it installs it by itself)"
+                                                    if self.settings.mode == "auto" else ""))
+        self.nudge()
 
     # ---- the cluster relay (relay.py) ----
     def _relays(self) -> bool:
@@ -1118,6 +1589,8 @@ class UpdateChecker:
         self._data["last"] = {"id": pending["id"], "from": pending["from"],
                               "to": pending["to"], "state": state, "detail": detail,
                               "at": now}
+        if state == _install.INSTALLED:
+            self._drop_approval(installed=pending["to"])
         await self._save()
 
     async def _check_itself(self, pending: dict[str, Any]) -> None:

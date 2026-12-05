@@ -1123,7 +1123,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "serial + CAN timelines, `updates`: the update "
                                             "check, GET / POST /updates, `update-install`: "
                                             "`install` in GET /updates and "
-                                            "POST /updates/install, `update-rollout`: "
+                                            "POST /updates/install, `update-auto`: "
+                                            "`install.auto` in GET /updates and "
+                                            "POST /updates/approve, `update-rollout`: "
                                             "GET / POST /updates/rollout and "
                                             "POST /updates/rollout/stop).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},

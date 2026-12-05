@@ -133,6 +133,7 @@ ROUTES = {
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
     ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found
+    ("POST", "/settings/updates/approve"): (ADMIN, FORM),  # the mode auto's approval
     # the installation's progress, which Settings -> Updates asks for while one runs
     ("GET", "/api/updates/install"): (ADMIN, NONE),
     ("GET", "/settings/audit"): (ADMIN, NONE),
@@ -172,6 +173,7 @@ ROUTES = {
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/updates/install"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/approve"): (TOKEN_ADMIN, NONE),
     # ---- routes/rollout.py: a fleet rollout of an update (it acts on other nodes: admins;
     # its status names them and who started it) ----
     ("GET", "/api/v1/updates/rollout"): (TOKEN_ADMIN_READ, NONE),

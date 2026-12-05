@@ -32,7 +32,9 @@ and SER2NETWEB_STANDALONE_NEXT_BIN, the same program built with a higher version
     a folder that holds the "next" release: ser2netweb stages it, keeps config.json in
     backups/, hands it over and starts the staged exe as its installer; a "next" that does
     not start, one whose check of itself finds a problem, and one that reports nothing are
-    rolled back, and the old version runs again; then the update that works.
+    rolled back, and the old version runs again; then the update that works, by the mode
+    auto (the window any time, the folder's release compared with the stand-in for GitHub
+    that the shim names): installed by itself, with no install call, as "auto".
 Both run test code inside the real exe through a module that SER2NETWEB_LIB_OVERRIDE puts
 first on its path (SHIM below): by hand it calls the installer (ser2netweb's flow hands the
 release over at a restart there); in the service it makes the "next" version fail to start,
@@ -60,6 +62,7 @@ import urllib.request
 import uuid
 from types import SimpleNamespace
 
+from _fake_github import FakeGitHub
 from _server import ROOT, Browser, free_port
 from test_windows_service import FakeSCM, fake_windows
 
@@ -1186,6 +1189,11 @@ def _steer_self_check(version):
         selfcheck.write_result = write_result
 
 
+if _DATA and os.path.isdir(_UPDATES) and _read("test-github"):
+    # (the mode auto's case: GitHub is the test's stand-in, for the folder's comparison)
+    from ser2netweb.updates import github as _github
+    _github.API = _github.SITE = _read("test-github")
+
 if _DATA and os.path.isdir(_UPDATES):
     from ser2netweb import __version__ as _VERSION
     if _SERVICE and _read("test-fail-start") == _VERSION:
@@ -1555,18 +1563,22 @@ def test_real_service():
         else:
             install.remove(path)
 
-    def update(label, fail_start=False, problem=False, nothing=False, second=False):
-        """One update to the "next" build, asked for through the REST API. Returns how
-        the installer says it ended: (state, detail, request id)."""
+    def update(label, fail_start=False, problem=False, nothing=False, second=False,
+               auto=False):
+        """One update to the "next" build, asked for through the REST API (`auto`: none,
+        the mode auto installs it after a check now). Returns how the installer says it
+        ended: (state, detail, request id)."""
         flag("test-fail-start", fail_start)
         flag("test-problem", problem)
         flag("test-no-result", nothing)
         as_admins()
-        if (status().get("latest") or {}).get("version") != coming:
-            st, out = api(port, "POST", "/api/v1/updates")    # Check now
-            assert st == 200 and (out.get("latest") or {}).get("version") == coming, (st, out)
         before = len(log_text())
         mark = time.time()
+        # (the mode auto acts on what a check finds now: its sources' new settings)
+        if auto or (status().get("latest") or {}).get("version") != coming:
+            st, out = api(port, "POST", "/api/v1/updates")    # Check now
+            assert st == 200 and (out.get("latest") or {}).get("version") == coming, (st, out)
+            assert not auto or out.get("checked") is True, out
         # (refused while the update before is still being followed: 409 busy)
         answer = []
 
@@ -1574,7 +1586,7 @@ def test_real_service():
             st, out = api(port, "POST", "/api/v1/updates/install", {"version": coming})
             answer[:] = [st, out]
             return st == 202
-        assert wait_for(asked, 120), (label, answer)
+        assert auto or wait_for(asked, 120), (label, answer)
         # the request's id, as the installer logs it when it starts
         found = wait_for(lambda: re.search(r"\[([0-9a-f]{16})\] update to ser2netweb "
                                            + re.escape(coming), log_text()[before:]), 300)
@@ -1664,8 +1676,44 @@ def test_real_service():
         assert time.time() - began >= install.HEALTH_TIMEOUT_S
         print("a second installer started meanwhile did nothing (the lock)  OK")
 
-        state, detail, mark = update("the update")
-        assert state == install.INSTALLED, (state, detail)
+        # the update that works, by the mode auto: the service is stopped, config.json
+        # says auto (the window any time, the folder compared with GitHub: the stand-in the
+        # shim names), and the versions the rollbacks above failed with are forgotten (the
+        # mode auto never tries one again by itself); started again, a check now finds the
+        # release, and it is downloaded, verified and installed with no install call
+        with FakeGitHub() as gh:
+            gh.publish(coming, files={ASSET_NAME: read(os.path.join(mirror, ASSET_NAME))},
+                       manifest=read(os.path.join(mirror, "update-manifest.json")),
+                       sums=read(os.path.join(mirror, "SHA256SUMS")))
+            write(os.path.join(updates, "test-github"), gh.url.encode())
+            assert sc("stop", name).returncode == 0
+            assert wait_for(lambda: "STOPPED" in sc("query", name).stdout, 120)
+            config_path = os.path.join(data, "config.json")
+            config = read_json(config_path)
+            config["updates"] = {"mode": "auto", "require_github_match": True,
+                                 "sources": [{"kind": "folder", "path": mirror}],
+                                 "window": {"days": ["mon", "tue", "wed", "thu", "fri", "sat",
+                                                     "sun"],
+                                            "start": "00:00", "length_min": 1440}}
+            write(config_path, json.dumps(config).encode())
+            state_path = os.path.join(data, "update-state.json")
+            kept = read_json(state_path) or {}
+            kept.pop("failed", None)
+            write(state_path, json.dumps(kept).encode())
+            since = time.time()
+            assert sc("start", name).returncode == 0
+            assert wait_for(lambda: started(data, this, since), 120), "not started again"
+            assert wait_for(lambda: served_version(port) == this, 120)
+            state, detail, mark = update("the update, by the mode auto", auto=True)
+            assert state == install.INSTALLED, (state, detail)
+            seen = status()
+            assert seen["mode"] == "auto" and seen["verification"].get("github") == "match", \
+                seen
+            with open(os.path.join(data, "audit.log"), encoding="utf-8",
+                      errors="replace") as fh:
+                assert any(line.split("\t")[2:3] == ["update_install"]
+                           and line.rstrip("\n").split("\t")[-1] == "auto" for line in fh), \
+                    "no update_install by auto in the audit log"
         assert wait_for(running, 60) and wait_for(lambda: served_version(port) == coming, 60), \
             (sc("query", name).stdout, served_version(port))
         assert started(data, coming, mark)
@@ -1677,8 +1725,9 @@ def test_real_service():
             assert [u["username"] for u in json.load(fh)["users"]] == ["admin"], "config lost"
         with open(os.path.join(data, "all.log"), encoding="utf-8", errors="replace") as fh:
             assert "config.json is kept as backups/" in fh.read(), "no backup before the update"
-        print(f"the update: ser2netweb {coming} runs as the service with the same data "
-              f"({detail}); ser2netweb says so too: {status()['install']['last']}  OK")
+        print(f"the update, by the mode auto: ser2netweb {coming} runs as the service with "
+              f"the same data ({detail}); ser2netweb says so too: "
+              f"{status()['install']['last']}  OK")
         jobs = sorted(set(re.findall(r"in a job object: [a-z ]+", log_text())))
         print(f"the installer outlived the service's stop each time ({'; '.join(jobs)})  OK")
         show("the installer's log", log_path, tail=20000)
