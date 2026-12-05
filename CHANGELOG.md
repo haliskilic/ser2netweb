@@ -90,6 +90,23 @@ start.
   GitHub vouches for it, and without one it is *not verified* (an admin's approval). The
   Linux binary's installer, which root runs, trusts no node: it installs such a release only
   when a source it trusts has the same, and Settings → *Updates* says so.
+- **Updating the cluster** ([guide](docs/GUIDE.md#updating-the-cluster)): from one node an
+  admin has a release installed on other cluster nodes, one after another (the cluster
+  panel's *Update nodes…*, `POST /api/v1/updates/rollout`): the node chosen first alone,
+  then the others one to five at a time, this node last; a node that fails, is rolled back
+  or says nothing for 20 minutes stops it (no other node is asked, *Update failed*), one
+  that is offline, refuses or stays busy for half an hour is skipped, *Stop* asks no other
+  node. Each node installs only what its own check offers and verified itself, on an
+  installation that restarts by itself, and only when its admin set
+  `updates.allow_peer_install` (off by default); the request is signed with the cluster key
+  (never the raw key of a node running 2.8.0 or older) and names the version, the rollout
+  and who asked, nothing else (`POST /api/cluster/update/install`). The progress survives
+  the coordinating node's own restart (`updates/rollout.json`); the audit log has
+  `update_rollout_start`, `update_rollout_stop` and `update_rollout_end`.
+  `GET /api/v1/updates/rollout` and `POST /api/v1/updates/rollout/stop` (an admin token),
+  the REST API feature `update-rollout`; the cluster's cap `rollout`, and in each node's
+  `updates` whether its installer restarts it, its install state, its last installation and
+  whether it takes another node's install request.
 - `ser2netweb --check-update` checks once and says how to update this installation (exit 0
   up to date, 2 a newer release, 1 a failed or refused check); `ser2netweb
   --make-update-mirror DIR [--version X]` fills a folder with a release from GitHub, every

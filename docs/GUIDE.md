@@ -2521,7 +2521,57 @@ version until it is restarted; to go back, stop it and give the two files their 
 
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources
-(another node among them: *From another cluster node* above).
+(another node among them: *From another cluster node* above). An admin can have a release
+installed on several nodes from one of them: *Updating the cluster* below.
+
+### Updating the cluster
+
+From one node, an admin has a release installed on other nodes of the LAN cluster, one
+after another: the dashboard's cluster panel → *Update nodes…* (it is there when a node can
+take a release), or `POST /api/v1/updates/rollout`. Each node still decides for itself and
+installs only what its own update check offers and verified itself.
+
+- **Which nodes.** A node can be updated from another when it is online and its link to
+  this node is signed (not a node running 2.8.0 or older), it runs 3.3.0 or newer with its
+  updates not *Off*, its installation installs a release and restarts by itself (the Windows
+  service, the Linux binary of `ser2netweb-install.sh`), it runs an older version — and its
+  own admin allows it: `"allow_peer_install": true` in its `updates` (Settings → *Updates*
+  on that node; off by default). This node takes part without that setting (its admin starts
+  the rollout) when its own check offers the release. The form says why each other node
+  can't.
+- **What a node accepts.** A request signed with the cluster key that names the version, the
+  rollout and who asked on which node; nothing else (no source, file, path or hash). A node
+  whose check does not offer that version yet checks once. It installs the release only when
+  it verified it itself (GitHub's attestations, or a folder's or web server's files compared
+  with GitHub's): one only another node vouched for, one that could not be verified and one
+  trusted as configured wait for that node's own admin, and a pre-release, the same or an
+  older version, or a version whose installation failed there before is never installed. A
+  minor or major release is installed — the rollout is the admin's approval — and that
+  node's audit log says so (`update_approve`); its `update_install` names who asked
+  (`USER@NODE (rollout ID)`).
+- **The order.** The node chosen as *First* (else the first one) is updated alone; once it
+  runs the new version and its check of itself went well, the others follow in the panel's
+  order, *Nodes at a time* (1 to 5) together, this node last. A node where something runs
+  that an installation interrupts (a capture, a replay, a lent CAN adapter) is asked again
+  every minute for half an hour, then skipped — or updated anyway with *Also when something
+  runs*. A node that is offline at its turn, refuses (with its reason) or stays busy is
+  *skipped*, which is no failure. A node whose update fails, is rolled back or says nothing
+  for 20 minutes stops the rollout: no other node is asked, and the optional notification
+  *Update failed* (`update_failed`) names it.
+- **Progress.** The panel shows each node's state — waiting, asked, installing, installed,
+  failed, rolled back, skipped — and why, while the rollout runs and afterwards. *Stop* asks
+  no other node; those asked already finish. `updates/rollout.json` in the data folder keeps
+  the rollout: when this node restarts — for its own update, which comes last, or for any
+  other reason — it goes on, and the last rollout stays shown until the next one. This
+  node's audit log has `update_rollout_start` (the version, the nodes, how many at a time,
+  forced or not), `update_rollout_stop` and `update_rollout_end` (how it ended).
+- **REST** (an admin token): `GET /api/v1/updates/rollout` (the rollout, or `{"state":
+  "none"}`); `POST /api/v1/updates/rollout` with `{"version": "X.Y.Z", "nodes": ["<id>",
+  …], "canary": "<id>", "batch": 1, "force": false}` — the nodes' IDs (Settings → *LAN
+  cluster* on each; this node's own for itself) —, 202, or 409 `cluster_off`, `busy` (one
+  runs), `not_found` (no node's check found that version), `not_eligible` (`nodes`: each
+  one's reason); `POST /api/v1/updates/rollout/stop`. The REST API 1.6.0 has the feature
+  `update-rollout`.
 
 ### Linux binary: the updater
 
