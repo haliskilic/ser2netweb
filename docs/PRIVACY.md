@@ -106,7 +106,13 @@ itself.
   `SHA256SUMS` and its own installation's file; the relaying node logs which file it sent to
   which address. Every node's answer to the other nodes (with the key) now also says which
   file of a release its installation takes and the kind of its installer. Nothing of this
-  goes beyond the LAN but the relaying node's requests to GitHub.
+  goes beyond the LAN but the relaying node's requests to GitHub. A fleet rollout (an
+  admin's *Update nodes…*) sends each node it asks, signed with the cluster key, the
+  version, the rollout's id and the admin's account and node name, which that node's audit
+  log keeps; the coordinating node keeps the nodes' names, addresses, versions and states in
+  `updates/rollout.json` until the next rollout. Every node's answer to the other nodes
+  also says whether its installer restarts it, how its last installation ended and whether
+  it takes such a request.
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -294,7 +300,14 @@ başka hiçbiri varsayılan olarak açık değildir.
   kurulumunun dosyasını. Aktaran düğüm hangi dosyayı hangi adrese gönderdiğini kaydeder. Her
   düğümün diğer düğümlere (anahtarla) verdiği yanıt artık kurulumunun bir sürümün hangi
   dosyasını aldığını ve kurulum programının türünü de söyler. Aktaran düğümün GitHub'a
-  istekleri dışında bunların hiçbiri yerel ağın dışına çıkmaz.
+  istekleri dışında bunların hiçbiri yerel ağın dışına çıkmaz. Bir küme dağıtımı (bir
+  admin'in *Düğümleri güncelle…*'si) sorduğu her düğüme, cluster anahtarıyla imzalı olarak,
+  sürümü, dağıtımın kimliğini, admin'in hesabını ve düğümün adını gönderir; o düğümün
+  denetim kaydı bunları tutar. Dağıtımı yöneten düğüm, düğümlerin adlarını, adreslerini,
+  sürümlerini ve durumlarını bir sonraki dağıtıma kadar `updates/rollout.json` içinde tutar.
+  Her düğümün diğer düğümlere yanıtı, kurulum programının onu yeniden başlatıp
+  başlatmadığını, son kurulumunun nasıl bittiğini ve böyle bir isteği kabul edip etmediğini
+  de söyler.
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,

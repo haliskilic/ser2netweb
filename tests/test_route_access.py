@@ -11,11 +11,13 @@ made from another site:
            peer         a signed-in operator or admin: acts on other cluster nodes
            admin        admin only
            cluster-key  other cluster nodes, with the shared cluster key; never a session
-           token-public, token-read, token-write, token-operator, token-admin
+           token-public, token-read, token-write, token-operator, token-admin,
+           token-admin-read
                         the REST API: no token / any token / an operator or admin token
                         (token-operator: a GET only they may make, refused by its
                         handler) / an admin token (a change an operator token is refused
-                        by its handler); never a session cookie
+                        by its handler; token-admin-read: a GET only an admin token may
+                        make, refused by its handler); never a session cookie
   csrf     form    the _csrf form field, checked by the handler
            header  the X-CSRF-Token header, checked by GuardMiddleware for /api/
            origin  a WebSocket: a browser's Origin must be this server
@@ -66,7 +68,9 @@ OPERATOR, PEER, ADMIN = "operator", "peer", "admin"
 CLUSTER_KEY = "cluster-key"
 TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-write"
 TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
-TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN)
+TOKEN_ADMIN_READ = "token-admin-read"
+TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
+                 TOKEN_ADMIN_READ)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -129,6 +133,7 @@ ROUTES = {
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
     ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found
+    ("POST", "/settings/updates/approve"): (ADMIN, FORM),  # the mode auto's approval
     # the installation's progress, which Settings -> Updates asks for while one runs
     ("GET", "/api/updates/install"): (ADMIN, NONE),
     ("GET", "/settings/audit"): (ADMIN, NONE),
@@ -168,6 +173,12 @@ ROUTES = {
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/updates"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/updates/install"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/approve"): (TOKEN_ADMIN, NONE),
+    # ---- routes/rollout.py: a fleet rollout of an update (it acts on other nodes: admins;
+    # its status names them and who started it) ----
+    ("GET", "/api/v1/updates/rollout"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/updates/rollout"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/updates/rollout/stop"): (TOKEN_ADMIN, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -384,6 +395,13 @@ ROUTES = {
     # the update relay (updates/relay.py): other nodes only, never a session or a token
     ("GET", "/api/cluster/update"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/update/file/{version}/{name}"): (CLUSTER_KEY, NONE),
+    # a fleet rollout (updates/rollout.py): the install request other nodes send (signed
+    # only), and an admin's panel of it
+    ("POST", "/api/cluster/update/install"): (CLUSTER_KEY, NONE),
+    ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
+    ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
+    ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
+    ("POST", "/api/cluster/rollout/stop"): (ADMIN, HEADER),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),
@@ -411,7 +429,7 @@ ACCOUNT_REFUSALS = {
 PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")
 CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
-                      "/api/cluster/update"}
+                      "/api/cluster/update", "/api/cluster/update/install"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
 
@@ -816,7 +834,7 @@ def _live(srv) -> None:
                     f"{method} {probe} token={bad} cookie={who and who.name} -> {st}"
             st, text = api(method, probe, token)
             if (access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write) or (
-                    access == TOKEN_ADMIN and not admin_token):
+                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token):
                 assert st == 403 and json.loads(text)["error"] == "forbidden", f"{method} {probe} -> {st}"
             else:  # past the token check: the handler answers (404, 400 for the bad body)
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"

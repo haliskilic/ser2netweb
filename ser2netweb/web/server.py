@@ -62,7 +62,9 @@ PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")  # /auth/oidc/*: the SSO flow;
 # (The *-peer / peer-* proxies are browser-facing and keep the normal session + CSRF.)
 _CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                        "/api/cluster/mapping-data", "/api/cluster/mapping-save",
-                       "/api/cluster/update"}
+                       "/api/cluster/update",
+                       # a fleet rollout's install request (signed only: routes/cluster.py)
+                       "/api/cluster/update/install"}
 # ... and the files of the update relay, by their version and name (GET only)
 _CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | _CLUSTER_PEER_PATHS
@@ -81,7 +83,9 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/ports/table", "/api/ports.json", "/healthz", "/favicon.ico",
                # Settings -> Updates while an update is installed (every 2 s)
-               "/api/updates/install"}
+               "/api/updates/install",
+               # the cluster panel's rollout progress while one runs (every 2 s)
+               "/api/cluster/rollout"}
 # ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
 # header, clients, lending and identifier table, its frames, and what its tabs of tools
 # poll: the diagnosis, the signals and a plot's history, the simulation, the jobs, the

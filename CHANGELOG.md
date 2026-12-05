@@ -5,6 +5,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+
+## [3.3.0] — 2026-12-05
+**Updates.** ser2netweb tells admins about a new release, installs it with one click and
+goes back by itself when the new version does not come up (the Windows exe and service, the
+Linux binary under systemd, pip / pipx), installs patch releases by itself in a maintenance
+window, and updates a LAN cluster's nodes one after another from one of them. Releases come
+from GitHub, a network folder or web server, or another cluster node, and are trusted through
+GitHub (SHA-256 and GitHub's attestations), without a signing key of ser2netweb's own
+(#161–#164).
+
 **Upgrading from 3.2.x:** ser2netweb now looks for a new release once a day by itself (the
 update check, on by default: mode *Notify*, from GitHub) and shows it to admins; nothing is
 downloaded or installed unless an admin installs it. The check asks GitHub's API for the
@@ -31,8 +41,8 @@ start.
   the Linux binary, `.deb` / `.rpm` with or without the repository, AUR, pip / pipx,
   Homebrew, snap, winget, Scoop, Chocolatey, a distribution's package, Docker, a source
   checkout); a pre-release or an older version is never offered; one whose files don't
-  match is refused and logged as a warning. Modes *Off*, *Notify* (the default) and
-  *Download*; the maintenance window is kept for the automatic installs that come later.
+  match is refused and logged as a warning. Modes *Off*, *Notify* (the default),
+  *Download* and *Automatic* (below).
 - **Installing an update with one click** ([guide](docs/GUIDE.md#updates)): where the
   installation can replace its own program (the Windows exe and service, the Linux binary,
   a pip / pipx environment), admins get *Install X.Y.Z…* in the dashboard's banner and in
@@ -66,11 +76,31 @@ start.
   root's `/etc/ser2netweb/update-trust.json`, written with `--update-source`), keeps
   `/usr/local/bin/ser2netweb.previous`, restarts the service and its helper and goes back
   when the new version does not check out. `--no-self-update` leaves the updater out.
+- **Automatic installs** ([guide](docs/GUIDE.md#automatic-installs)): the mode *Automatic*
+  installs by itself a patch release this node verified itself (GitHub's attestations, or a
+  folder's, web server's or cluster node's release this node compared with GitHub's itself;
+  never one that rests on a relay's vouch alone), on the Windows service and on the Linux
+  binary under systemd, inside the maintenance window (spread over a cluster's nodes by
+  their IDs, never in its last five minutes) and while nothing runs that it would
+  interrupt; once per version and window, as `auto` in the audit log. A minor or major
+  release, and one this node did not verify itself, waits for an admin's approval
+  (*Approve for the window* in the dashboard's banner and Settings → *Updates*,
+  `POST /api/v1/updates/approve`; `update_approve` / `update_unapprove` in the audit log),
+  and the next window installs it. `updates.window.missed` `at-start`: a node that was off
+  during its window catches up ten minutes after its start. `updates.allow_peer_install`
+  (off by default): another cluster node's admin may have the release this node verified
+  itself installed here (a rollout from the cluster panel). `GET /api/v1/updates` has
+  `install.auto`; the REST API's feature `update-auto`.
+- A ser2netweb that runs follows an update `ser2netweb --update` started on its data folder
+  within seconds: it shows it as being installed, notes which mappings and CAN buses run
+  for the new version's check of itself, and reports how it ended (a refusal of root's
+  updater at once).
 - `GET /api/v1/updates` (any token: the status, without folder paths, URLs or other paths)
   and `POST /api/v1/updates` (an admin token: check now, at most once a minute);
   `install` in that status and `POST /api/v1/updates/install` (an admin token: 202, or 409
   `busy`, `not_found`, `not_installable`, `approval_needed`, `updates_off`). The REST API is
-  1.5.0 with the features `updates` and `update-install`.
+  1.6.0 with the features `updates` and `update-install` (and those of the automatic installs
+  above).
 - The notification events *New ser2netweb release* (`update_available`, once per release),
   *ser2netweb updated* (`update_installed`, the first start of a newer version) and *Update
   failed* (`update_failed`), off until ticked, like the others.
@@ -90,6 +120,23 @@ start.
   GitHub vouches for it, and without one it is *not verified* (an admin's approval). The
   Linux binary's installer, which root runs, trusts no node: it installs such a release only
   when a source it trusts has the same, and Settings → *Updates* says so.
+- **Updating the cluster** ([guide](docs/GUIDE.md#updating-the-cluster)): from one node an
+  admin has a release installed on other cluster nodes, one after another (the cluster
+  panel's *Update nodes…*, `POST /api/v1/updates/rollout`): the node chosen first alone,
+  then the others one to five at a time, this node last; a node that fails, is rolled back
+  or says nothing for 20 minutes stops it (no other node is asked, *Update failed*), one
+  that is offline, refuses or stays busy for half an hour is skipped, *Stop* asks no other
+  node. Each node installs only what its own check offers and verified itself, on an
+  installation that restarts by itself, and only when its admin set
+  `updates.allow_peer_install` (off by default); the request is signed with the cluster key
+  (never the raw key of a node running 2.8.0 or older) and names the version, the rollout
+  and who asked, nothing else (`POST /api/cluster/update/install`). The progress survives
+  the coordinating node's own restart (`updates/rollout.json`); the audit log has
+  `update_rollout_start`, `update_rollout_stop` and `update_rollout_end`.
+  `GET /api/v1/updates/rollout` and `POST /api/v1/updates/rollout/stop` (an admin token),
+  the REST API feature `update-rollout`; the cluster's cap `rollout`, and in each node's
+  `updates` whether its installer restarts it, its install state, its last installation and
+  whether it takes another node's install request.
 - `ser2netweb --check-update` checks once and says how to update this installation (exit 0
   up to date, 2 a newer release, 1 a failed or refused check); `ser2netweb
   --make-update-mirror DIR [--version X]` fills a folder with a release from GitHub, every
@@ -1524,7 +1571,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0
 [3.2.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.2.0
 [3.1.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.1.1
 [3.1.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.1.0

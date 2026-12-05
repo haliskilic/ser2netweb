@@ -64,11 +64,12 @@ def test_written_when_changed():
         with open(store.path, encoding="utf-8") as fh:
             saved = json.load(fh)["updates"]
         assert saved == {"mode": "off", "check_every_h": 6, "require_github_match": False,
+                         "allow_peer_install": False,
                          "sources": [{"kind": "folder", "path": ABS},
                                      {"kind": "url", "url": "https://mirror.example/s2n/"},
                                      {"kind": "github"}, {"kind": "peer", "node": "0123abcd"}],
                          "window": {"days": ["sat", "sun"], "start": "03:30",
-                                    "length_min": 90}}, saved
+                                    "length_min": 90, "missed": "wait"}}, saved
         back = AppConfig.from_dict(json.load(open(store.path, encoding="utf-8")))
         assert back.updates == cfg.updates and not back.load_notes, back.load_notes
         cfg.updates = UpdateSettings()  # back to the default: out of the file again
@@ -169,6 +170,52 @@ def test_validate():
           "credentials, node names, no duplicates, at most 8), the window; in Turkish too  OK")
 
 
+def test_missed_window_and_peer_install():
+    u = AppConfig.from_dict({}).updates
+    assert u.window.missed == "wait" and u.allow_peer_install is False, u
+    cfg = AppConfig.from_dict({"updates": {"window": {"missed": " At-Start "},
+                                           "allow_peer_install": True}})
+    assert cfg.updates.window.missed == "at-start" and cfg.updates.allow_peer_install is True
+    assert not cfg.load_notes, cfg.load_notes
+    cfg.updates.validate()
+    # what can't be used: the safe value and a note, never a refusal
+    for raw in ("yes", "true", 1, "on"):
+        cfg = AppConfig.from_dict({"updates": {"allow_peer_install": raw}})
+        assert cfg.updates.allow_peer_install is False, (raw, "on only for JSON true")
+        assert any("allow_peer_install" in n for n in cfg.load_notes), (raw, cfg.load_notes)
+    for raw in ("later", 3, None):
+        cfg = AppConfig.from_dict({"updates": {"window": {"missed": raw}}})
+        assert cfg.updates.window.missed == "wait", raw
+        if raw is not None:
+            assert any("window.missed" in n for n in cfg.load_notes), (raw, cfg.load_notes)
+    # written and read back
+    cfg = AppConfig(updates=UpdateSettings(window=UpdateWindow(["mon"], "01:00", 30, "at-start"),
+                                           allow_peer_install=True))
+    back = AppConfig.from_dict(json.loads(json.dumps(cfg.to_dict())))
+    assert back.updates == cfg.updates and not back.load_notes, back.load_notes
+    # what a save refuses
+    for u, words in ((UpdateSettings(window=UpdateWindow(["mon"], "02:00", 60, "never")),
+                      "After a missed maintenance window"),
+                     (UpdateSettings(allow_peer_install="yes"), "updates.allow_peer_install")):
+        try:
+            u.validate()
+        except ConfigError as e:
+            assert words in str(e), (words, str(e))
+        else:
+            raise AssertionError(f"accepted: {u}")
+    token = i18n.set_language("tr")
+    try:
+        UpdateSettings(window=UpdateWindow(["mon"], "02:00", 60, "never")).validate()
+    except ConfigError as e:
+        assert "Kaçırılan bakım penceresinden sonra" in str(e), str(e)
+    else:
+        raise AssertionError("accepted")
+    finally:
+        i18n.reset(token)
+    print("window.missed (wait | at-start) and allow_peer_install (only JSON true): "
+          "defaults, notes, read back, refused by validate()  OK")
+
+
 def test_source_lines():
     for line, want in (("github", ("github", "")), ("  GitHub ", ("github", "")),
                        (f"folder {ABS}", ("folder", ABS)), (ABS, ("folder", ABS)),
@@ -210,6 +257,7 @@ def main():
     test_written_when_changed()
     test_notes_never_a_refusal()
     test_validate()
+    test_missed_window_and_peer_install()
     test_source_lines()
     test_events()
     print("\nPASS: the updates section of config.json")

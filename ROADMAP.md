@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.2.0**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.3.0**. CI is green across Linux + Windows × Python 3.10–3.14.
 
 ## Shipped
 
@@ -276,6 +276,23 @@
   units, the snap's `can-bus`, python-can and cantools in the binaries and the image;
   **exclusive mode (#152):** lending the USB adapter to one PC over USB/IP (experimental;
   Linux `usbip` and usbip-win2 clients); **documentation (#153):** [`docs/CAN.md`](docs/CAN.md).
+
+### v3.3.0 — updates (epic [#161](https://github.com/haliskilic/ser2netweb/issues/161), issues [#162](https://github.com/haliskilic/ser2netweb/issues/162)–[#164](https://github.com/haliskilic/ser2netweb/issues/164), PRs [#165](https://github.com/haliskilic/ser2netweb/pull/165)–[#167](https://github.com/haliskilic/ser2netweb/pull/167))
+- **Update check (#162):** a new release from GitHub, a network folder, a web server or
+  another cluster node, trusted through GitHub (SHA-256, `SHA256SUMS`, GitHub's
+  attestations; no key of ser2netweb's own); admins see it with the command for their kind
+  of installation; modes Off, Notify (the default), Download and Automatic;
+  `--check-update` and `--make-update-mirror`.
+- **One-click install with rollback (#163):** the Windows exe and service, the Linux binary
+  under systemd (a root updater that verifies for itself) and pip / pipx; the new version
+  checks that what ran before runs again, and a service goes back to the version before
+  when it does not; `ser2netweb --update`; the cluster relays verified releases to nodes
+  without internet access.
+- **Automatic installs and fleet rollout (#164):** patch releases this node verified itself
+  install by themselves in a maintenance window (spread over the nodes); minor and major
+  releases and anything not verified by the node itself wait for an admin's approval; a
+  rollout from one node updates the cluster's other nodes, the chosen node first, then a
+  few at a time (`updates.allow_peer_install` on each node).
 
 ---
 

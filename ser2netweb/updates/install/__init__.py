@@ -57,6 +57,7 @@ PENDING_FILE = "pending.json"
 RESULT_FILE = "result.json"
 OUTCOME_FILE = "outcome.json"
 LOCK_FILE = "update.lock"          # one update at a time
+ROLLOUT_FILE = "rollout.json"      # a fleet rollout this node coordinates (rollout.py)
 JSON_MAX_BYTES = 64 * 1024
 # Windows: a file another handle has open can be neither removed nor replaced (a sharing
 # violation); the processes and threads of an update read these files only for a moment,

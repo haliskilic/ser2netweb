@@ -30,6 +30,13 @@ is gone; pending.json names those that ran before, which the new version must ru
  4. the next build: installed, the service and the helper run it, the mapping that ran
     before runs again, the build before is ser2netweb.previous; then back by hand, as the
     guide says;
+ 4b. the mode auto (updates.mode "auto", the window any time; ser2netweb asks the stand-in
+    for GitHub through a module SER2NETWEB_LIB_OVERRIDE puts first, set in a drop-in of the
+    service's unit): a minor release is downloaded and waits for an admin's approval, and
+    nothing is handed over; approved through POST /api/v1/updates/approve it is handed
+    over by itself, and root's updater, which verifies for itself, refuses it (GitHub no
+    longer attests its binary): ser2netweb records that. Then the next build, a patch
+    release: installed by itself, with no install call (only a check now), as "auto";
  5. the real GitHub, asked from inside the unit's sandbox for a release it does not have:
     its answer arrives (DNS, the CA certificates, HTTPS under the hardening);
  6. the path unit started the updater once per request; --no-self-update removes the
@@ -60,6 +67,7 @@ import sys
 import tempfile
 import time
 import traceback
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,6 +101,30 @@ PTY_MAPPING, GONE_MAPPING = "updsmoke_pty", "updsmoke_gone"
 ARCH = {"x86_64": "x64", "aarch64": "arm64"}.get(platform.machine(), "")
 KEY, ASSET = f"linux-{ARCH}", f"ser2netweb-linux-{ARCH}"
 BROKEN = b"#!/bin/sh\n# a release that does not start\nexit 3\n"
+# the mode auto (part 4b): the stand-in for GitHub, for the service, through a module that
+# SER2NETWEB_LIB_OVERRIDE puts first (a drop-in of the service's unit names the folder)
+SHIM_DIR = os.path.join(DEVICES, "shim")
+DROP_IN = os.path.join(UNITS, SERVICE + ".d", "update-smoke-github.conf")
+TOKEN = "s2n_admin_token_of_the_update_smoke"   # an admin API token in config.json
+SHIM = '''
+import importlib
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != _HERE]
+sys.modules.pop(__name__, None)
+importlib.invalidate_caches()
+sys.modules[__name__] = importlib.import_module(__name__)   # the real module, in its place
+
+from ser2netweb.updates import github as _github
+
+# the API and the release files from the stand-in; what an attestation must name stays
+# GitHub's own address (github.SITE)
+_github.API = "@GITHUB@"
+_file_url = _github.file_url
+_github.file_url = lambda tag, name, site=None: _file_url(tag, name, site or "@GITHUB@")
+'''
 
 
 class Failure(Exception):
@@ -833,6 +865,209 @@ def installs() -> None:
     say(f"   back by hand: {S.a_version} runs again")
 
 
+def api(method: str, path: str, body=None):
+    """A REST API call with the admin token: (HTTP status, the JSON answer)."""
+    data = None if body is None else json.dumps(body).encode()
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(f"http://{LISTEN}/api/v1{path}", data=data, method=method,
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status, raw = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        status, raw = e.code, e.read()
+    except OSError:
+        return None, {}
+    try:
+        return status, json.loads(raw or b"{}")
+    except ValueError:
+        return status, {"raw": raw[:300].decode("utf-8", "replace")}
+
+
+def status() -> dict:
+    st, out = api("GET", "/updates")
+    return out if st == 200 else {}
+
+
+def edit_config(updates: dict, reload: bool = True, forget: bool = False) -> None:
+    """config.json's updates, an admin account (the REST API answers 503 until there is
+    one: a password nobody knows) and the admin API token, as the account ser2netweb
+    writes it; the service reads it again (`reload`: else at its next start). `forget`:
+    the versions whose installation failed are taken out of update-state.json too (the
+    service is restarted after it)."""
+    def do() -> None:
+        path = os.path.join(DATA, "config.json")
+        with open(path, encoding="utf-8") as fh:
+            config = json.load(fh)
+        config["updates"] = updates
+        if forget:   # (the versions the parts before failed with: never again by itself)
+            path_state = os.path.join(DATA, "update-state.json")
+            try:
+                with open(path_state, encoding="utf-8") as fh:
+                    kept = json.load(fh)
+            except (OSError, ValueError):
+                kept = None
+            if isinstance(kept, dict) and kept.pop("failed", None) is not None:
+                with open(path_state + ".smoke", "w", encoding="utf-8") as fh:
+                    json.dump(kept, fh)
+                os.replace(path_state + ".smoke", path_state)
+        if not config.get("users"):
+            config["users"] = [{"username": "admin", "role": "admin", "pwd_version": 1,
+                                "password_hash": f"scrypt:16384:8:5${os.urandom(16).hex()}"
+                                                 f"${os.urandom(32).hex()}"}]
+        config["api_tokens"] = [{"id": "00000000000000a1", "name": "update-smoke",
+                                 "role": "admin", "created": 1700000000, "expires": 0,
+                                 "sha256": hashlib.sha256(TOKEN.encode()).hexdigest()}]
+        with open(path + ".smoke", "w", encoding="utf-8") as fh:
+            json.dump(config, fh, indent=2)
+        os.replace(path + ".smoke", path)
+    as_service(do)
+    if reload:
+        run("systemctl", "reload", SERVICE)
+        wait("the service reads config.json again",
+             lambda: status().get("mode") == updates["mode"], 60)
+
+
+def shim(on: bool) -> None:
+    """The service asks the stand-in for GitHub (on), or GitHub (off); it is restarted."""
+    if on:
+        os.makedirs(SHIM_DIR, mode=0o755, exist_ok=True)
+        write(os.path.join(SHIM_DIR, "uvicorn.py"),
+              SHIM.replace("@GITHUB@", S.gh.url).encode(), 0o644)
+        os.makedirs(os.path.dirname(DROP_IN), mode=0o755, exist_ok=True)
+        write(DROP_IN, f"[Service]\nEnvironment=SER2NETWEB_LIB_OVERRIDE={SHIM_DIR}\n".encode(),
+              0o644)
+    else:
+        shutil.rmtree(SHIM_DIR, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(DROP_IN), ignore_errors=True)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", SERVICE)
+    wait("the service answers on /healthz", healthy)
+
+
+def checked(version: str) -> None:
+    """Check now (POST /api/v1/updates) until the check finds `version` (a check now is
+    asked of the sources at most once a minute)."""
+    def found() -> bool:
+        st, out = api("POST", "/updates")
+        return st == 200 and out.get("checked") is True and \
+            (out.get("latest") or {}).get("version") == version
+    wait(f"a check now finds {version}", found, 150)
+
+
+def last_recorded(version: str, state: str):
+    """update-state.json's "last" when it is `version` in `state`."""
+    try:
+        last = json.loads(read(STATE_FILE)).get("last") or {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    return last if last.get("to") == version and last.get("state") == state else None
+
+
+def audited(action: str, user: str) -> list:
+    """The audit log's records of `action` by `user` (tab-separated: time, IP, action,
+    detail, user)."""
+    try:
+        text = read(os.path.join(DATA, "audit.log")).decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [f for f in (line.split("\t") for line in text.splitlines())
+            if len(f) >= 5 and f[2] == action and f[4] == user]
+
+
+@part("4b. the mode auto: a minor release waits for an approval; a patch installs by itself")
+def automatic() -> None:
+    if S.result_by != "app":
+        say("SKIP: --result-by test (the mode auto is ser2netweb's own)")
+        return
+    major, minor_n, _patch = (int(n) for n in S.a_version.split("."))
+    minor = f"{major}.{minor_n + 1}.0"
+    try:
+        auto_mode = {"mode": "auto", "sources": [{"kind": "github"}],
+                     "window": {"days": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                                "start": "00:00", "length_min": 1440}}
+        edit_config(auto_mode, reload=False, forget=True)   # (read at the start)
+        shim(True)
+        wait("the service runs in the mode auto", lambda: status().get("mode") == "auto", 60)
+        baseline()
+        mark()
+        # a minor release: downloaded, and it waits for an admin's approval
+        every = publish(minor, b"#!/bin/sh\n# a minor release root's updater refuses\nexit 3\n")
+        checked(minor)
+        wait(f"{minor} is downloaded and waits for an approval", lambda: (
+            (status().get("install") or {}).get("auto") or {}).get("state") ==
+            "approval-needed" and ((status().get("install") or {}).get("staged") or {}).get(
+            "version") == minor, 120)
+        time.sleep(10)
+        auto = status()["install"]["auto"]
+        if auto["state"] != "approval-needed" or auto["reasons"] != ["minor"]:
+            fail(f"a minor release, before the approval: {auto}")
+        unchanged()
+        say(f"   {minor}: approval-needed ({auto['why']}); nothing was handed over")
+        # approved: handed over by itself; root's updater verifies for itself and refuses
+        # it (GitHub no longer attests its binary), and ser2netweb records that
+        S.gh.attestations.pop(sha(every[ASSET]), None)
+        st, out = api("POST", "/updates/approve", {"version": minor})
+        approved = ((out.get("install") or {}).get("auto") or {}).get("approved") or {}
+        if st != 200 or approved.get("by") != "api-token:update-smoke":
+            fail(f"POST /api/v1/updates/approve: {st} {out}")
+        S.runs += 1
+        wait(f"ser2netweb records root's refusal of {minor}",
+             lambda: last_recorded(minor, install.FAILED), 180)
+        detail = last_recorded(minor, install.FAILED)["detail"]
+        if "no attestation" not in detail:
+            fail(f"root's updater refused {minor} for another reason: {detail}")
+        if not audited("update_install", "auto (approved by api-token:update-smoke)"):
+            fail("the audit log has no update_install by the approved automatic install")
+        wait("the mode auto leaves it to an admin now", lambda: (
+            (status().get("install") or {}).get("auto") or {}).get("state") == "manual", 60)
+        unchanged()
+        runs()
+        say(f"   approved, it was handed over by itself and root's updater refused it: "
+            f"{detail}")
+        # the next build, a patch release: installed by itself (no install call)
+        publish(S.next_version, S.next_bytes)
+        mark()
+        checked(S.next_version)
+        S.runs += 1
+        wait(f"{S.next_version} is installed by itself",
+             lambda: last_recorded(S.next_version, install.INSTALLED),
+             install.HEALTH_TIMEOUT_S + 240)
+        runs()
+        if sha(BIN) != sha(S.next_bytes) or version_of(BIN) != S.next_version:
+            fail(f"{BIN} is not the next build")
+        wait("the next version answers on /healthz", healthy)
+        wait("the service runs the next build", lambda: runs_binary(SERVICE), 60)
+        if not audited("update_install", "auto"):
+            fail("the audit log has no update_install by auto")
+        wait("ser2netweb reports it", lambda: status().get("current") == S.next_version and (
+            (status().get("install") or {}).get("last") or {}).get("state") ==
+            install.INSTALLED, 60)
+        say(f"   {S.next_version} was installed by itself, as 'auto'")
+    except Exception:
+        say(f"   the update status: {json.dumps(status(), indent=1)[:4000]}")
+        run("journalctl", "--sync", check=False)
+        said = run("journalctl", "-u", SERVICE, "--since", f"@{int(S.since) - 300}", "-o",
+                   "cat", "--no-pager", check=False).stdout
+        say("   the service's update lines:\n" + "\n".join(
+            line for line in said.splitlines() if "updates" in line or "WARNING" in line))
+        raise
+    finally:
+        try:
+            edit_config({"mode": "off"})
+        except Exception as e:
+            say(f"   the mode could not be set off again: {e}")
+        shim(False)
+        if sha(BIN) != S.a_sha and os.path.exists(BIN + ".previous"):
+            run("install", "-m", "0755", BIN + ".previous", BIN)
+            run("systemctl", "restart", SERVICE)
+            run("systemctl", "try-restart", HELPER)
+            wait("build A answers again", healthy)
+        baseline()
+
+
 @part("5. the real GitHub, from inside the unit's sandbox (DNS, CA certificates, HTTPS)")
 def real_github() -> None:
     if not S.real_github:
@@ -897,7 +1132,7 @@ def main() -> int:
             diagnostics()
             return 1
         for go in (not_newer, only_staged, not_listed, not_attested, tampered,
-                   reports_problems, does_not_start, installs, real_github):
+                   reports_problems, does_not_start, installs, automatic, real_github):
             go()
         try:
             teardown()

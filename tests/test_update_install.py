@@ -28,7 +28,7 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
     update_installed goes out once;
   * the REST API: `install` in GET /api/v1/updates (no folder, address or other path for
     any token), POST /api/v1/updates/install for an admin token only (202, 400, 403, 409),
-    in openapi.json, API 1.5.0 with the feature update-install;
+    in openapi.json, API 1.6.0 with the feature update-install;
   * the pages: "Install" in the dashboard's banner and Settings -> Updates for admins,
     the step before it (what it interrupts, the approval), the progress the page asks
     for, how it ended; the reason and the command where the installation can't; what
@@ -532,7 +532,8 @@ def test_selfcheck():
         state, why = selfcheck.ended(tmp, old)
         assert state == "failed" and f"but {__version__} runs" in why, why
         os.remove(out)
-        late = time.time() + install.PENDING_STALE_S + 1
+        # (from the hand-over's own time: a slow machine spends seconds on the checks above)
+        late = float(old["started_at"]) + install.PENDING_STALE_S + 1
         assert selfcheck.ended(tmp, old, now=late - 5) is None
         state, why = selfcheck.ended(tmp, old, now=late)
         assert state == "failed" and "did not report anything within 10 minutes" in why, why
@@ -578,7 +579,7 @@ def test_install_flow():
                 assert status == {"available": True, "why": "", "kind": "linux-systemd",
                                   "restarts": True, "state": "idle", "version": "",
                                   "detail": "", "progress": None, "staged": None,
-                                  "last": None}, status
+                                  "last": None, "auto": None}, status
                 # never another version than the one offered: the same, an older one
                 await refused("not-found", c.install(PATCH, by="admin"), f"offers {MINOR}")
                 await refused("not-found", c.install(__version__, by="admin"))
@@ -1104,8 +1105,16 @@ def test_after_a_restart():
                 _pending(tmp, frm=__version__, to=MINOR, kind=install.PIP)
                 await c.refresh(force=True)
                 assert c.install_status()["state"] == "waiting-restart"
-                install.clean_up(tmp)
+                # (stopped first, and removed until it is gone: on Windows a file that a
+                # thread of the checker reads just then can't be removed)
                 await c.stop()
+                end = time.monotonic() + 5.0
+                while True:
+                    install.clean_up(tmp)
+                    if not files_of(tmp) or time.monotonic() > end:
+                        break
+                    await asyncio.sleep(0.05)
+                assert files_of(tmp) == [], files_of(tmp)
                 st = make_state(tmp)
                 c = checker(st, gh)
                 await c.start()
@@ -1278,7 +1287,7 @@ def test_rest_api():
                 st, out = _api(a, "GET", "viewer")
                 assert st == 200 and set(out["install"]) == {
                     "available", "why", "kind", "restarts", "state", "version", "detail",
-                    "progress", "staged", "last"}, out
+                    "progress", "staged", "last", "auto"}, out
                 assert out["install"]["available"] is True and out["install"]["state"] == "idle"
                 assert out["install"]["kind"] == "linux-systemd" and out["install"]["restarts"]
                 path = "/api/v1/updates/install"
@@ -1363,7 +1372,7 @@ def test_rest_api():
                 st, _h, info = a.call("GET", "/api/v1/info",
                                       headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
                 info = json.loads(info)
-                assert info["api"] == "1.5.0" and "update-install" in info["features"], info
+                assert info["api"] == "1.6.0" and "update-install" in info["features"], info
                 _stop(a)
 
             # a release that could not be verified completely: only with the approval
@@ -1415,7 +1424,7 @@ def test_rest_api():
     print("REST API: install in GET /api/v1/updates (no folder, address or path for any "
           "token); POST /api/v1/updates/install for an admin token only: 400, 403, 409 "
           "not_found / busy / approval_needed / not_installable / updates_off, 202; in "
-          "openapi.json; API 1.5.0 with update-install  OK")
+          "openapi.json; API 1.6.0 with update-install  OK")
 
 
 def _section(page: str) -> str:
@@ -1450,7 +1459,7 @@ def test_pages():
                 assert "hx-get" not in section.split('id="update-install"', 1)[1].split(">", 1)[0], \
                     "nothing is under way: the page asks for nothing"
                 assert "It installs an update by itself (Install, above) and restarts" in section
-                assert '<option value="download" >' in section and 'value="auto"' not in section
+                assert '<option value="download" >' in section and '<option value="auto" >' in section
                 assert 'id="update-confirm"' not in section
                 # the step before: what happens, and nothing to tick while nothing is in the way
                 st, _h, page = a.call("GET", f"/settings?install={MINOR}", headers={"Cookie": admin})

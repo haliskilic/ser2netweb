@@ -1,0 +1,49 @@
+{#- A fleet rollout's progress (routes/cluster.py, an admin's; `r`: updates/rollout.py's
+    status, None before the first one). Asked for again every 2 s while it runs; each
+    node's `detail` is in English, as the nodes and their installers say it. #}
+{% set node_states = {'waiting': _("waiting"), 'asked': _("asked"), 'installing': _("installing"), 'installed': _("installed"), 'failed': _("failed"), 'rolled-back': _("rolled back"), 'skipped': _("skipped")} %}
+<div id="rollout-panel"{% if running %} hx-get="{{ base }}/api/cluster/rollout" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{% if r %}{{ _("Updating the cluster to %(version)s", version=r.version) }}{% else %}{{ _("Updating the cluster") }}{% endif %}</h3>
+    <div class="actions">
+      {% if r and r.state == 'running' %}<button class="btn sm danger" id="rollout-stop" hx-post="{{ base }}/api/cluster/rollout/stop" hx-target="#rollout-panel" hx-swap="outerHTML" hx-disabled-elt="this"
+              hx-confirm="{{ _('Stop the rollout? The nodes asked already finish their update; no other node is asked.') }}">{{ _("Stop") }}</button>{% endif %}
+      <button type="button" class="btn sm" id="rollout-close" data-cancel>{{ _("Close") }}</button>
+    </div>
+  </div>
+  {% if not r %}
+  <p class="muted">{{ _("No rollout yet.") }}</p>
+  {% else %}
+  {% set first = r.nodes|selectattr("canary")|map(attribute="name")|first %}
+  {% if r.state == 'running' %}
+  <div class="banner notice" role="status">{{ _("%(first)s first, then %(batch)s at a time, this node last: %(done)s of %(total)s nodes done.", first=first or "?", batch=r.batch, done=counts.installed + counts.skipped, total=r.nodes|length) }}{% if r.force %} {{ _("Also where something runs.") }}{% endif %}</div>
+  {% elif r.state == 'stopping' %}
+  <div class="banner warn" role="status">{{ _("Stopping: the nodes asked already finish their update; no other node is asked.") }}</div>
+  {% elif r.state == 'done' %}
+  <div class="banner ok" role="status">{{ _("Done: %(installed)s installed, %(skipped)s skipped.", installed=counts.installed, skipped=counts.skipped) }}</div>
+  {% elif r.state == 'stopped' %}
+  <div class="banner warn" role="status">{{ _("Stopped: %(installed)s installed, %(skipped)s skipped.", installed=counts.installed, skipped=counts.skipped) }}</div>
+  {% else %}
+  <div class="banner error" role="alert">{{ _("The rollout stopped because a node’s update did not work: %(reason)s", reason=r.detail) }}</div>
+  {% endif %}
+  <p class="muted">{{ _("Started by %(user)s %(ago)s ago.", user=r.by, ago=r.started_at|since) }}{% if r.ended_at %} {{ _("Ended %(ago)s ago.", ago=r.ended_at|since) }}{% endif %}</p>
+  <div class="table-scroll">
+  <table class="grid list stackable rollout-nodes" id="rollout-progress">
+    <thead>
+      <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version before") }}</th><th>{{ _("State") }}</th><th>{{ _("Detail") }}</th></tr>
+    </thead>
+    <tbody>
+    {% for n in r.nodes %}
+      <tr>
+        <td class="col-name"><strong>{{ n.name }}</strong>{% if n.self %} <span class="tag">{{ _("this node") }}</span>{% endif %}{% if n.canary %} <span class="tag">{{ _("first") }}</span>{% endif %}</td>
+        <td class="mono" data-label="{{ _('Address') }}">{{ n.addr }}</td>
+        <td class="mono" data-label="{{ _('Version before') }}">{{ n['from'] or '—' }}</td>
+        <td data-label="{{ _('State') }}"><span class="state{% if n.state in ['failed', 'rolled-back'] %} state-error{% elif n.state == 'installed' %} state-running{% endif %}">{{ node_states.get(n.state, n.state) }}</span></td>
+        <td data-label="{{ _('Detail') }}">{% if n.detail %}{{ n.detail }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</div>

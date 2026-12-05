@@ -22,6 +22,22 @@
 <div class="banner warn">{{ _("Nodes running 2.8.0 or older get the cluster key unsigned in every request: %(addrs)s. Upgrade them, then turn off legacy authentication under Settings → LAN cluster.", addrs=notes.legacy|join(", ")) }}</div>
 {% endif %}
 {% endif %}
+{% if rollout_ui %}
+{#- an admin's: a fleet rollout under way, or "Update nodes…" when a node can take a release
+    (routes/cluster.py _rollout_ui); both open in the form panel above #}
+{% set b = rollout_ui.brief %}
+<div class="toolbar" id="rollout-bar">
+  {% if b and b.state in ['running', 'stopping'] %}
+  <span role="status">{{ _("Updating the cluster to %(version)s: %(done)s of %(total)s nodes done.", version=b.version, done=b.done, total=b.total) }}</span>
+  <button class="btn sm" id="rollout-show" hx-get="{{ base }}/api/cluster/rollout" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Show the progress") }}</button>
+  {% else %}
+  {% if rollout_ui.offer %}<button class="btn sm" id="rollout-open" hx-get="{{ base }}/api/cluster/rollout-form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Update nodes…") }}</button>
+  <span class="muted">{{ _("%(version)s can be installed on cluster nodes from here.", version=rollout_ui.offer) }}</span>{% endif %}
+  {% if b %}<button class="btn sm" id="rollout-last" hx-get="{{ base }}/api/cluster/rollout" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Last rollout") }}</button>
+  <span class="muted">{% if b.state == 'failed' %}{{ _("%(version)s: stopped, a node’s update did not work", version=b.version) }}{% elif b.state == 'stopped' %}{{ _("%(version)s: stopped by an admin", version=b.version) }}{% else %}{{ _("%(version)s: done", version=b.version) }}{% endif %}</span>{% endif %}
+  {% endif %}
+</div>
+{% endif %}
 {% if nodes %}
 {#- each node's version and what its update check found (3.3.0+; "—" from an older node) #}
 <div class="table-scroll">

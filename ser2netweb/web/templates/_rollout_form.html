@@ -1,0 +1,54 @@
+{#- The cluster panel's "Update nodes…" (routes/cluster.py, an admin's): the release, each
+    node with a tick box or why it can't take it, the node that goes first (the canary),
+    how many at a time after it, and whether a node is updated while something runs on it.
+    Posted to /api/cluster/rollout (updates/rollout.py); the progress replaces it. #}
+<form class="rollout-form" id="rollout-form" hx-post="{{ base }}/api/cluster/rollout" hx-target="#form-panel" hx-swap="innerHTML show:top"
+      hx-disabled-elt="find button[type=submit]">
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{{ _("Update cluster nodes") }}</h3>
+    <button type="button" class="btn sm" id="rollout-cancel" data-cancel>{{ _("Cancel") }}</button>
+  </div>
+  {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
+  {% if not version %}
+  <p>{{ _("No node’s update check has found a newer release to install.") }}</p>
+  {% else %}
+  <p class="muted">{{ _("Each node installs the release only when its own update check offers it and verified it itself, on an installation that restarts by itself, and only when its admin lets other nodes ask (Settings → Updates on that node). The first node is updated alone and must run the new version before the others are asked; this node updates itself last. When a node fails or is rolled back, no other node is asked.") }}</p>
+  <div class="grid3">
+    <label>{{ _("Release") }}
+      <select name="version" id="rollout-version" hx-get="{{ base }}/api/cluster/rollout-form" hx-target="#form-panel" hx-swap="innerHTML" hx-trigger="change">
+        {% for v in versions %}<option value="{{ v }}" {% if v == version %}selected{% endif %}>{{ v }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>{{ _("Nodes at a time after the first") }}
+      <select name="batch" id="rollout-batch">
+        {% for b in range(1, batch_max + 1) %}<option value="{{ b }}" {% if b|string == batch|string %}selected{% endif %}>{{ b }}</option>{% endfor %}
+      </select>
+    </label>
+  </div>
+  {% set able = rows|selectattr("code", "equalto", "")|list %}
+  {% set others = able|rejectattr("self")|list %}
+  <div class="table-scroll">
+  <table class="grid list stackable rollout-nodes" id="rollout-nodes">
+    <thead>
+      <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version") }}</th><th>{{ _("First") }}</th><th>{{ _("Can it take it?") }}</th></tr>
+    </thead>
+    <tbody>
+    {% for n in rows %}
+      <tr>
+        <td class="col-name">{% if not n.code %}<label class="chk"><input type="checkbox" name="node" value="{{ n.id }}" id="rollout-node-{{ n.dom }}"{% if n.id in chosen %} checked{% endif %}> <strong>{{ n.name }}</strong></label>{% else %}<strong>{{ n.name }}</strong>{% endif %}{% if n.self %} <span class="tag">{{ _("this node") }}</span>{% endif %}</td>
+        <td class="mono" data-label="{{ _('Address') }}">{{ n.addr }}</td>
+        <td class="mono" data-label="{{ _('Version') }}">{% if n.version %}{{ n.version }}{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td data-label="{{ _('First') }}">{% if not n.code and (not n.self or not others) %}<input type="radio" name="canary" value="{{ n.id }}" id="rollout-canary-{{ n.dom }}" aria-label="{{ _('Update %(name)s first', name=n.name) }}"{% if n.id == canary %} checked{% endif %}>{% endif %}</td>
+        <td data-label="{{ _('Can it take it?') }}">{% if n.code %}<span class="muted">{{ n.why }}</span>{% elif n.self %}{{ _("yes, last") }}{% else %}{{ _("yes") }}{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <label class="chk"><input type="checkbox" name="force" value="1" id="rollout-force"{% if force %} checked{% endif %}> {{ _("Also when something runs on a node that the installation interrupts (a capture, a replay, a lent CAN adapter)") }}</label>
+  <p class="muted">{{ _("Without it, such a node is asked again every minute for half an hour, then skipped.") }}</p>
+  <div class="actions">
+    <button type="submit" class="btn primary" id="rollout-start"{% if not able %} disabled{% endif %}>{{ _("Start the rollout") }}</button>
+  </div>
+  {% endif %}
+</form>

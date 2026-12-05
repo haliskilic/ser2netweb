@@ -149,6 +149,12 @@ jobs:
       - name: Install build A, update it through root's updater, roll back a broken update
         timeout-minutes: 20
         run: sudo python3 tests/update_smoke.py build-a/ser2netweb dist/ser2netweb --result-by app
+      # a fleet rollout: build A again under systemd, and build A run by hand as a second
+      # node of the cluster (127.0.0.1 only) that has the next build installed there through
+      # POST /api/v1/updates/rollout; then the node does not allow it (tests/update_rollout_smoke.py)
+      - name: A rollout from another cluster node, installed by root's updater
+        timeout-minutes: 20
+        run: sudo python3 tests/update_rollout_smoke.py build-a/ser2netweb dist/ser2netweb
 
   linux-distros:
     name: linux ${{ matrix.arch }} on ${{ matrix.image }}

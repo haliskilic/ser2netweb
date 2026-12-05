@@ -1,0 +1,36 @@
+{#- The mode Automatic (`ui.auto`: routes/updates.py auto_view()), for admins in Settings →
+    Updates and the dashboard's banner: what it does with the release found, "Approve for
+    the window" for a release that waits for an admin's approval (a minor or major one, or
+    one this node did not verify itself) and "Withdraw" after it; Install (the link beside
+    this) installs it now. `why` is English, as an installer's own words. #}
+{% set a = ui.auto %}
+{% if a and a.version and a.state not in ['off', 'nothing', 'installing'] %}
+<div class="mb-sm" id="update-auto">
+{% if a.state == 'approval-needed' %}
+  <p>{{ _("ser2netweb %(version)s needs an admin’s approval (%(reasons)s): once approved, it is installed by itself in the maintenance window, from %(start)s (the server’s time). Install installs it now.", version=a.version, reasons=a.reason_texts|join(', '), start=a.next_window) }}</p>
+  <form method="post" action="{{ base }}/settings/updates/approve" class="inline mb-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="version" value="{{ a.version }}">
+    <input type="hidden" name="approve" value="1">
+    <button class="btn primary" type="submit" id="update-approve">{{ _("Approve for the window") }}</button>
+  </form>
+{% else %}
+  {% if a.approved %}<p>{{ _("ser2netweb %(version)s was approved by %(by)s (%(when)s) for the maintenance window.", version=a.version, by=a.approved.by, when=a.approved_when) }}</p>{% endif %}
+  {% if a.state == 'waiting-window' %}<p>{{ _("ser2netweb %(version)s will be installed by itself in the maintenance window, from %(start)s (the server’s time).", version=a.version, start=a.next_try) }}</p>
+  {% elif a.state == 'waiting-busy' %}<p>{{ _("ser2netweb %(version)s waits until nothing runs that its installation would interrupt; it looks again at %(when)s (the server’s time):", version=a.version, when=a.next_try) }}</p>
+  <ul>{% for line in a.busy %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% elif a.state == 'install' %}<p>{{ _("ser2netweb %(version)s is installed by itself now.", version=a.version) }}</p>
+  {% elif a.state == 'waiting-download' %}<p>{{ _("ser2netweb %(version)s is installed by itself once it is downloaded and verified:", version=a.version) }} {{ a.why }}</p>
+  {% elif a.state == 'manual' %}<p>{{ _("ser2netweb %(version)s is not installed by itself:", version=a.version) }} {{ a.why }}</p>{% endif %}
+  {% if a.window.catching_up %}<p class="muted">{{ _("This node did not run during its last maintenance window: it catches up until the next one begins.") }}</p>{% endif %}
+  {% if a.approved %}
+  <form method="post" action="{{ base }}/settings/updates/approve" class="inline mb-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="version" value="{{ a.version }}">
+    <input type="hidden" name="approve" value="0">
+    <button class="btn" type="submit" id="update-withdraw">{{ _("Withdraw the approval") }}</button>
+  </form>
+  {% endif %}
+{% endif %}
+</div>
+{% endif %}
