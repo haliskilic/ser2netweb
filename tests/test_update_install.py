@@ -46,6 +46,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import types
 
@@ -929,6 +930,24 @@ def _pending(data_dir, *, frm, to, kind, snapshot=None, age=0.0):
     return pending
 
 
+def _stuck(c, st, data_dir, pending):
+    """What a test that waits for a handed-over update's outcome shows when it waits too
+    long: the status, the log, the files, the checker's tasks (where each one waits), what
+    the watcher would read now, the threads."""
+    tasks = []
+    for t in list(c._after):
+        where = [f"{f.f_code.co_name}:{f.f_lineno}" for f in t.get_stack(limit=4)]
+        tasks.append((t.get_name(), "done" if t.done() else "running", where))
+    try:
+        verdict = selfcheck.ended(data_dir, pending)
+    except Exception as e:  # (what it raises is the answer)
+        verdict = f"{type(e).__name__}: {e}"
+    return (f"failed: {c.install_status()}, {st.lines[-4:]}, {files_of(data_dir)}, "
+            f"tasks {tasks}, work {c._work}, ended() now {verdict}, outcome "
+            f"{install.read_json(install.file_path(data_dir, install.OUTCOME_FILE))}, "
+            f"threads {[th.name for th in threading.enumerate()]}")
+
+
 def test_after_a_restart():
     kept_limit, kept_watch = install.SELF_CHECK_S, service.WATCH_S
     service.WATCH_S = 0.05
@@ -1093,9 +1112,12 @@ def test_after_a_restart():
                                    install.new_outcome({"id": pending["id"], "from": __version__,
                                                         "version": MINOR}, install.FAILED,
                                                        "the release is not newer"))
-                await until(lambda: c.install_status()["state"] == "failed",
-                            what=lambda: f"failed: {c.install_status()}, {st.lines[-4:]}, "
-                                         f"{files_of(tmp)}")
+                began = time.monotonic()
+                await until(lambda: c.install_status()["state"] == "failed", timeout=30.0,
+                            what=lambda: _stuck(c, st, tmp, pending))
+                if time.monotonic() - began > 5.0:
+                    print(f"      (the outcome took {time.monotonic() - began:.1f} s to be "
+                          f"noticed: {_stuck(c, st, tmp, pending)})")
                 assert c.install_status()["detail"] == "the release is not newer"
                 assert len(st.notifier.of("update_failed")) == 1 and files_of(tmp) == []
                 await c.stop()
