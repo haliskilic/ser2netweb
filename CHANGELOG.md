@@ -6,6 +6,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.3.1] — 2026-12-06
+A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This
+is the first release 3.3.0's update check can offer: admins see it, and nodes set to
+*Automatic* install it in their maintenance window (a patch release they verified through
+GitHub).
+
 ### Fixed
 - A CAN bus's signal databases are read again when they change just as the previous
   reading ends (a database uploaded, attached or detached): such a change was dropped and
@@ -1576,7 +1582,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.3.1...HEAD
+[3.3.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.1
 [3.3.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0
 [3.2.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.2.0
 [3.1.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.1.1

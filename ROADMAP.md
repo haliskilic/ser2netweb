@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.3.0**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.3.1**. CI is green across Linux + Windows × Python 3.10–3.14.
 
 ## Shipped
 
@@ -293,6 +293,11 @@
   releases and anything not verified by the node itself wait for an admin's approval; a
   rollout from one node updates the cluster's other nodes, the chosen node first, then a
   few at a time (`updates.allow_peer_install` on each node).
+
+### v3.3.1 — CAN signals fix (issue [#169](https://github.com/haliskilic/ser2netweb/issues/169), PR [#170](https://github.com/haliskilic/ser2netweb/pull/170))
+- A CAN bus's signal databases are read again when they change just as the previous
+  reading ends (the change was dropped before).
+- The CAN replay and signals tests hold on slow Windows runners.
 
 ---
 
