@@ -109,8 +109,9 @@ def _local(t: Any) -> str:
 def auto_view(state: AppState) -> Optional[dict[str, Any]]:
     """What the pages show of the mode auto (None in another mode): the checker's
     auto_status (whole: admins only) with the release it is about ("version"), the reasons
-    an approval is needed for in words ("reason_texts"), and its times as the server's
-    local time ("next_try", "next_window", "ends") or UTC ("approved_when")."""
+    an approval is needed for in words ("reason_texts"), the live changes its restart
+    would drop ("live": a sentence, "" when none), and its times as the server's local time
+    ("next_try", "next_window", "ends") or UTC ("approved_when")."""
     checker = state.updates
     a = checker.auto_status(public=False)
     if a is None:
@@ -123,6 +124,8 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
             "reason_texts": [reason_text(r, source) for r in a.get("reasons") or []],
             # (what it waits for, in the page's language)
             "busy": _guards.busy(state) if a["state"] == "waiting-busy" else [],
+            # (the live changes its restart drops: they don't hold it up)
+            "live": _guards.live_changes_text(state),
             "next_try": _local(a.get("next_try_at")),
             "next_window": _local((a.get("window") or {}).get("next_at")),
             "ends": _local((a.get("window") or {}).get("ends_at")),

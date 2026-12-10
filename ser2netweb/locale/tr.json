@@ -3420,5 +3420,7 @@
   "CAN bus '{0}'": "'{0}' CAN hattı",
   "{0} Save {1} as default too, or save all live changes as default.": "{0} Şunu da varsayılan olarak kaydet: {1}; ya da tüm canlı değişiklikleri varsayılan olarak kaydet.",
   "{0} Put {1} back to default too, or put all live changes back to default.": "{0} Şunu da varsayılana döndür: {1}; ya da tüm canlı değişiklikleri varsayılana döndür.",
-  "{0} (the live change of {1} is kept: save it as default or put it back to default first)": "{0} (şunun canlı değişikliği korunuyor: {1}; önce onu varsayılan olarak kaydet ya da varsayılana döndür)"
+  "{0} (the live change of {1} is kept: save it as default or put it back to default first)": "{0} (şunun canlı değişikliği korunuyor: {1}; önce onu varsayılan olarak kaydet ya da varsayılana döndür)",
+  "{0} live change is not saved as default and will be lost.": "{0} canlı değişiklik varsayılan olarak kaydedilmedi ve kaybolacak.",
+  "{0} live changes are not saved as default and will be lost.": "{0} canlı değişiklik varsayılan olarak kaydedilmedi ve kaybolacak."
 }

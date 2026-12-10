@@ -13,7 +13,9 @@ is saved as default; a restart runs the defaults again. Checks:
   * a clash on save_default (A takes B's saved port) or on revert (A goes back to a port
     live B took) is refused naming the other mapping, and changes nothing;
   * a restart (a new AppState from config.json) drops the live changes; the shutdown's
-    log line and audit record name them;
+    log line and audit record name them; an update's install lists them as what it drops
+    (not for the mode auto), and its self-check expects only what has no live change to
+    run again as now;
   * the account expiry, a --set-password request and the renewal of an old password hash
     at sign-in write config.json with the defaults, never a live change;
   * a timed capture's end is kept in the default too and survives a restart;
@@ -349,6 +351,60 @@ def test_restart() -> None:
     run(_restart)
 
 
+# ---------------------------------------------------------------- updates
+async def _updates(d: str) -> None:
+    from ser2netweb.updates import guards, selfcheck
+    state = make_state(d, mappings=[mapping(A, "alpha", free_port()),
+                                    mapping(B, "beta", free_port())])
+    assert guards.busy(state) == [] and guards.live_count(state) == 0
+    await replace(state, A, name="alpha-live")
+    assert guards.busy(state) == ["1 live change is not saved as default and will be lost."]
+    assert guards.busy(state, live=False) == [], "the mode auto is not held up by them"
+    async with state.edit_config():
+        state.config.mappings.append(MappingConfig.from_dict(mapping(C, "gamma", free_port())))
+    assert guards.live_changes_text(state) == \
+        "2 live changes are not saved as default and will be lost."
+    state.supervisor.all_status = lambda: {i: {"state": "running"} for i in (A, B, C)}
+    assert selfcheck.snapshot(state)["mappings"] == [B], \
+        "after an update's restart, only what has no live change is expected to run as now"
+    print("updates: the live changes are listed as what an install drops (not for the mode "
+          "auto); the self-check expects only mappings without a live change  OK")
+
+
+def test_updates() -> None:
+    run(_updates)
+    # an admin's install needs force; the mode auto installs in its window all the same
+    import types
+
+    from _fake_github import FakeGitHub
+    from test_update_auto import (INSIDE, PATCH, Fake, auto, checker, found, installer,
+                                  make_state as update_state, refused)
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
+        gh.publish(PATCH)
+
+        async def scenario():
+            st = update_state(tmp)
+            st.live_changes = lambda: types.SimpleNamespace(
+                count=2, mappings={A: "changed", B: "added"}, can_buses={})
+            fake = Fake()
+            with installer(fake):
+                c = checker(st, gh, INSIDE)
+                await found(c)
+                await refused("busy", c.install(PATCH, by="admin"),
+                              "2 live changes are not saved as default and will be lost.")
+                assert auto(c)["state"] == "install", auto(c)
+                await c._auto()
+                await c.wait_installing()
+                assert len(fake.calls) == 1 and fake.calls[0]["requested_by"] == "auto"
+                assert any(f"auto: installing ser2netweb {PATCH}" in x and "2 live change(s) "
+                           "not saved as default are dropped by its restart" in x
+                           for x in st.lines), st.lines
+                await c.stop()
+        asyncio.run(scenario())
+    print("updates: an admin's install is refused (busy) for live changes without force; the "
+          "mode auto installs and logs how many it drops  OK")
+
+
 # ---------------------------------------------------------------- other writers
 async def _writers(d: str) -> None:
     old = "op-old-pass-1"
@@ -661,6 +717,7 @@ def main() -> None:
     test_save_and_revert()
     test_clashes()
     test_restart()
+    test_updates()
     test_writers()
     test_capture()
     test_rebase()

@@ -33,15 +33,31 @@ POLL_S = 1.0   # how often the new version looks whether everything runs again
 
 def snapshot(state: Any) -> dict[str, list[str]]:
     """What runs now: {"mappings": the ids of the mappings whose runner is up,
-    "can_buses": the ids of the CAN buses whose hub runs}."""
+    "can_buses": the ids of the CAN buses whose hub runs}; not those with a live change
+    (ser2netweb/live.py: the restart runs their default, which need not run as they do)."""
     mappings: list[str] = []
+    live = _live_ids(state)
     supervisor = getattr(state, "supervisor", None)
     if supervisor is not None:
         mappings = sorted(mid for mid, st in supervisor.all_status().items()
-                          if isinstance(st, dict) and st.get("state") == "running")
+                          if isinstance(st, dict) and st.get("state") == "running"
+                          and mid not in live)
     return {"mappings": mappings,
             "can_buses": sorted(bid for bid, row in _can_rows(state).items()
-                                if row.get("state") == "running")}
+                                if row.get("state") == "running" and bid not in live)}
+
+
+def _live_ids(state: Any) -> set[str]:
+    """The ids of the mappings and CAN buses with a live change (none for a stand-in
+    without live settings)."""
+    changes = getattr(state, "live_changes", None)
+    if changes is None:
+        return set()
+    try:
+        found = changes()
+        return set(found.mappings) | set(found.can_buses)
+    except Exception:  # (a state that can't tell stops no update)
+        return set()
 
 
 def _can_rows(state: Any) -> dict[str, dict[str, Any]]:
