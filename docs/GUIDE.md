@@ -2604,7 +2604,8 @@ all of this holds:
   day it began, and on a day the clock changes it may be an hour shorter or longer. Every
   day for 1440 minutes is any time. Nodes with the same window don't all restart at once:
   each starts up to half the window (at most 30 minutes) into it, always the same for its
-  node ID, and nothing starts in the window's last five minutes;
+  node ID — the time Settings → *Updates* and the banner show is this node's own — and
+  nothing starts in the window's last five minutes;
 - **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
   capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
   waits); else it looks again every five minutes until the window ends, then the next window.
@@ -2644,7 +2645,9 @@ admin says so, interrupt what runs here. Off: such a request is refused.
 (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`, `waiting-window`,
 `waiting-busy`, `install`, `installing`), `why`, the `reasons` of an approval (`minor`,
 `major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), the `window` (`in`,
-`next_at`, `ends_at`, `missed`, `catching_up`) and `next_try_at`.
+`next_at` when the next one begins, `ends_at`, `missed`, `catching_up`, and `node_at`: from
+when this node installs, its own start in the window it is in or the next one, or when it
+catches up) and `next_try_at`.
 `POST /api/v1/updates/approve` with `{"version": "X.Y.Z"}` (`"approve": false` withdraws it;
 an admin token) answers 200 with the status, or 409: `not_auto` (another mode: install it
 with `POST /api/v1/updates/install`), `not_found`, `not_needed` (a patch release this node

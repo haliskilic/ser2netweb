@@ -2695,8 +2695,9 @@ kurar:
   saatiyle) *Uzunluk* dakika boyunca; gece yarısını geçen bir pencere başladığı güne aittir,
   saatin değiştiği bir günde bir saat kısa ya da uzun olabilir. Her gün 1440 dakika, her zaman
   demektir. Aynı pencereli düğümler hep birden yeniden başlamaz: her biri pencerenin en çok
-  yarısı (en çok 30 dakika) kadar sonra başlar, düğüm kimliğine göre hep aynı; pencerenin son
-  beş dakikasında hiçbir şey başlamaz;
+  yarısı (en çok 30 dakika) kadar sonra başlar, düğüm kimliğine göre hep aynı (Ayarlar →
+  *Güncellemeler*'in ve şeridin gösterdiği saat bu düğümün kendi başlangıcıdır); pencerenin
+  son beş dakikasında hiçbir şey başlamaz;
 - **yarıda keseceği hiçbir şey çalışmıyordur** (*Kur*'un listeledikleri: ödünç verilmiş bir
   CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş, bir zaman çizelgesi kaydı, bir
   eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma); öyleyse pencere bitene kadar
@@ -2738,7 +2739,9 @@ Kapalıyken böyle bir istek reddedilir.
 `state` (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`,
 `waiting-window`, `waiting-busy`, `install`, `installing`), `why`, onay nedenleri `reasons`
 (`minor`, `major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), `window`
-(`in`, `next_at`, `ends_at`, `missed`, `catching_up`) ve `next_try_at`. Admin token'ıyla
+(`in`, bir sonrakinin başladığı `next_at`, `ends_at`, `missed`, `catching_up` ve `node_at`:
+bu düğümün ne zamandan itibaren kurduğu, içinde bulunduğu ya da bir sonraki pencerede kendi
+başlangıcı veya telafiye başladığı an) ve `next_try_at`. Admin token'ıyla
 `POST /api/v1/updates/approve` `{"version": "X.Y.Z"}` (`"approve": false` onayı geri çeker)
 durumla 200, aksi halde 409 döner: `not_auto` (başka bir mod: `POST /api/v1/updates/install`
 ile kurun), `not_found`, `not_needed` (bu düğümün kendisinin doğruladığı bir yama sürümü),

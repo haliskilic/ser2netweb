@@ -529,8 +529,9 @@ class UpdateChecker:
         """The mode auto, as GET /api/v1/updates shows it (`install.auto`; None in another
         mode): what it does now ("state", policy.AUTO_STATES), "why", the "reasons" an
         approval is needed for, the "approved" release ({"by", "at"}), the "window" ("in",
-        "next_at", "ends_at", "missed", "catching_up") and when it looks again
-        ("next_try_at"). `public`: no folder, address or other path in "why"."""
+        "next_at", "ends_at", "missed", "catching_up", and "node_at": from when this node
+        installs in it, policy.node_from) and when it looks again ("next_try_at").
+        `public`: no folder, address or other path in "why"."""
         s = self.settings
         if not s.active or s.mode != "auto":
             return None
@@ -542,6 +543,8 @@ class UpdateChecker:
         version = str(((offered or {}).get("latest") or {}).get("version") or "")
         a = self.approved(version) if version else None
         why = without_places(d.why, self._places()) if public else d.why
+        seen = _number(self._auto_data().get("seen"))
+        node = str(getattr(self.state.config, "instance_id", "") or "")
         return {"state": d.state, "why": why, "reasons": list(d.reasons),
                 "approved": {"by": str(a.get("by") or ""), "at": a.get("at")}
                 if a is not None else None,
@@ -549,9 +552,8 @@ class UpdateChecker:
                            "next_at": _policy.next_window(w, now).start,
                            "ends_at": cur.end if cur is not None else None,
                            "missed": w.missed,
-                           "catching_up": _policy.catching_up(
-                               w, now, _number(self._auto_data().get("seen")),
-                               self.started_at)},
+                           "catching_up": _policy.catching_up(w, now, seen, self.started_at),
+                           "node_at": _policy.node_from(w, now, node, seen, self.started_at)},
                 "next_try_at": d.at}
 
     # ---- running ----

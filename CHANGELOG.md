@@ -6,6 +6,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Fixed
+- Updates, mode *Automatic*: a release that waits for an admin's approval is said to be
+  installed from this node's own start in the maintenance window (the window's start plus
+  the node's spread), as the text after the approval says, not from the window's start.
+  `GET /api/v1/updates` has that time as `install.auto.window.node_at`.
+
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This
 is the first release 3.3.0's update check can offer: admins see it, and nodes set to
