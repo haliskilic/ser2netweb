@@ -928,8 +928,9 @@ sudo systemctl enable --now ser2netweb             # kurulum servisi kendisi ba�
 ```
 Binary'yi `/usr/bin/ser2netweb`, unit'ini `/usr/lib/systemd/system/ser2netweb.service`
 (`ser2netweb-standalone.service`'in bu yolla hali: aynı sandbox), `ser2netweb` hesabını ve veri
-dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini de `/usr/share/doc/ser2netweb`
-altına kurar. Kurulum servisi ne etkinleştirir ne başlatır; bunu
+dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini ve bu rehberi de (`REHBER.md`,
+İngilizcesi `GUIDE.md`) `/usr/share/doc/ser2netweb` altına kurar. Kurulum servisi ne
+etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
 dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
 `/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını

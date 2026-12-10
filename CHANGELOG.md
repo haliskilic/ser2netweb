@@ -14,6 +14,9 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   again; they are kept, not deleted. On by default, as before: a `config.json` without the
   key reads as on, and the key is written only while the switch is off (3.3 and older ignore
   it). A change is in the audit log (`access_tokens_switch`).
+- The `.deb` / `.rpm` packages install the user guide, `GUIDE.md` and its Turkish twin
+  `REHBER.md`, in `/usr/share/doc/ser2netweb`, and so do the distributions' recipes in
+  `packaging/` (Debian, Fedora, openSUSE, Arch, Alpine, Gentoo) with the READMEs.
 
 ### Fixed
 - The CAN helper (`ser2netweb helper`, `ser2netweb-helper.service`) stops cleanly when

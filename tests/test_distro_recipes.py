@@ -642,11 +642,36 @@ def test_workflow():
           f"{len(targets)} targets in containers, read-only, not in ci.yml  OK")
 
 
+GUIDES = ("docs/GUIDE.md", "docs/tr/REHBER.md")
+
+
+def test_docs():
+    # every recipe installs the user guide and its Turkish twin with the READMEs, as the
+    # .deb / .rpm does (packaging/nfpm.yaml; tests/test_packages.py)
+    for guide in GUIDES:
+        assert os.path.isfile(os.path.join(ROOT, guide)), guide
+    debian = read("debian", "debian", "ser2netweb.docs").split()
+    found = {"debian": debian if "README.md" in debian else []}
+    for name in ("fedora", "opensuse"):
+        found[name] = [w for line in re.findall(r"(?m)^%doc (.*)$", read(name, "ser2netweb.spec"))
+                       for w in line.split()]
+    for name, rel in (("arch", ("arch", "ser2netweb", "PKGBUILD")),
+                      ("alpine", ("alpine", "ser2netweb", "APKBUILD"))):
+        m = re.search(r'(?m)^\s*install -Dm644 -t "?\$pkgdir"?/usr/share/doc/\$pkgname'
+                      r'((?:[^\n]*\\\n)*[^\n]*)$', read(*rel))
+        found[name] = m.group(1).replace("\\\n", " ").split() if m else []
+    for name, files in found.items():
+        assert "README.md" in files and all(g in files for g in GUIDES), (name, files)
+    print("every recipe installs the user guide (docs/GUIDE.md, docs/tr/REHBER.md) with the "
+          "READMEs  OK")
+
+
 if __name__ == "__main__":
     test_versions()
     test_dependencies()
     test_no_ser2net()
     test_units()
+    test_docs()
     test_check_steps()
     test_distro_file()
     test_old_setuptools()

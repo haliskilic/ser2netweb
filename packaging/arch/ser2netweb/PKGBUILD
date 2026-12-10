@@ -108,5 +108,6 @@ package() {
   install -Dm644 ../ser2netweb.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/ser2netweb.conf"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
     LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.en.md README.md CHANGELOG.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.en.md README.md CHANGELOG.md \
+    docs/GUIDE.md docs/tr/REHBER.md
 }
