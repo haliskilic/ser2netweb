@@ -2402,7 +2402,7 @@ banner or in Settings → *Updates*, `POST /api/v1/updates/install` with an admi
 | Windows service (`--install-service` from the exe) | the new exe as the service's installer: it stops the service, replaces the exe and starts it | by itself; the exe before comes back when the new version does not run as before |
 | Linux binary with `ser2netweb-install.sh` | root's updater unit, which verifies the release once more from the sources root trusts | by itself; the binary before comes back when the new version does not run as before |
 | Windows exe or Linux binary run by hand | the program file is replaced where it is (the one before stays as `<name>.previous`) | restart ser2netweb yourself |
-| pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself |
+| pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself; the version before is installed again when the new version does not run as before (it runs from the next restart) |
 | everything else (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, a distribution's package, a source checkout) | not ser2netweb: its own tool, with the command the banner shows (*Updating by hand* below) | |
 
 Where one of the first four can't do it now (no pip, a Python the system manages or a
@@ -2432,9 +2432,11 @@ installed), the page says why and shows the command instead. What happens after 
 4. **The new version checks itself.** At its first start it waits, at most 90 seconds, until
    the mappings and CAN buses that ran before run again and its admin UI listens, and
    reports that. A service's installer waits 120 seconds for the report: without it, or with
-   "not as before", it puts the version before back and starts it (*rolled back*). The
-   page, which keeps asking while the installation runs, then shows *Updated to X.Y.Z* or why
-   not, and so does the dashboard for a day; the notifications are *ser2netweb updated*
+   "not as before", it puts the version before back and starts it (*rolled back*); a pip /
+   pipx installation's new version installs the version before again itself (*pip / pipx:
+   the way back* below). The page, which keeps asking while the installation runs, then
+   shows *Updated to X.Y.Z* or why not, and so does the dashboard for a day; the
+   notifications are *ser2netweb updated*
    (`update_installed`) and *Update failed* (`update_failed`, with the reason), the audit
    log has `update_installed` or `update_failed`.
 
@@ -2525,6 +2527,22 @@ sc start ser2netweb
 own file when its folder can be written: the running exe is renamed to
 `ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old
 version until it is restarted; to go back, stop it and give the two files their names back.
+
+**pip / pipx: the way back.** Before pip replaces it, the version that runs is kept as a
+wheel in `updates/previous/` in the data folder, made of its own files as pip installed
+them (each one checked against the SHA-256 pip noted for it; nothing is downloaded for it).
+When the new version, at its start after the update, does not run as the one before did
+(its check of itself, step 4 above), or is started a third time after two starts that did
+not finish that check (it stopped or crashed within its first 90 seconds), it installs
+that copy again (`python -m pip install --force-reinstall --no-deps --no-index`), says so
+(*rolled back*, `update_failed`) and runs on until it is restarted: the version before runs
+from the next restart. The dependencies pip changed for the new version stay as they are.
+The copy stays until the next update; to go back to it by hand, with ser2netweb stopped:
+`python -m pip install --force-reinstall --no-deps <data folder>/updates/previous/ser2netweb-<version>-py3-none-any.whl`.
+Where the copy can't be made (a file of the package was changed after pip installed it),
+the update goes on without that way back, and the log says so before pip runs. A new
+version that fails before its start gets that far (while it loads its configuration or
+starts its mappings and CAN buses), or hangs, does not go back by itself: use that command.
 
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources

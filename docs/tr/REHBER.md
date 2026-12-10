@@ -2487,7 +2487,7 @@ kur…*, admin token'ıyla `POST /api/v1/updates/install` ya da komut satırınd
 | Windows servisi (exe'den `--install-service`) | servisin kurulum programı olarak yeni exe: servisi durdurur, exe'yi değiştirir ve servisi başlatır | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki exe geri gelir |
 | `ser2netweb-install.sh` ile kurulan Linux binary'si | root'un güncelleme unit'i; sürümü root'un güvendiği kaynaklardan bir kez daha doğrular | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki binary geri gelir |
 | Elle çalıştırılan Windows exe'si ya da Linux binary'si | program dosyası yerinde değiştirilir (önceki `<ad>.previous` olarak kalır) | ser2netweb'i siz yeniden başlatırsınız |
-| pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız |
+| pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız; yeni sürüm önceki gibi çalışmazsa önceki sürüm yeniden kurulur (bir sonraki yeniden başlatmadan itibaren o çalışır) |
 | diğer her şey (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, bir dağıtımın paketi, kaynak kod kopyası) | ser2netweb değil: kendi aracı, şeridin gösterdiği komutla (aşağıda *Elle güncelleme*) | |
 
 İlk dördünden biri bunu o an yapamıyorsa (pip yok, sistemin yönettiği bir Python ya da
@@ -2518,8 +2518,10 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
    hatları yeniden çalışana ve yönetim arayüzü dinlemeye başlayana kadar en çok 90 saniye
    bekler ve bunu bildirir. Bir servisin kurulum programı bu bildirimi 120 saniye bekler:
    gelmezse ya da "önceki gibi değil" derse önceki sürümü geri koyar ve başlatır (*geri
-   alındı*). Kurulum sürerken kendini yenileyen sayfa sonunda *X.Y.Z sürümüne güncellendi* ya
-   da neden olmadığını gösterir; pano da bir gün boyunca gösterir. Bildirimler *ser2netweb
+   alındı*); bir pip / pipx kurulumunun yeni sürümü önceki sürümü kendisi yeniden kurar
+   (aşağıda *pip / pipx: geri dönüş yolu*). Kurulum sürerken kendini yenileyen sayfa sonunda
+   *X.Y.Z sürümüne güncellendi* ya da neden olmadığını gösterir; pano da bir gün boyunca
+   gösterir. Bildirimler *ser2netweb
    güncellendi* (`update_installed`) ve *Güncelleme başarısız* (`update_failed`, nedeniyle);
    denetim kaydında `update_installed` ya da `update_failed` bulunur.
 
@@ -2612,6 +2614,23 @@ dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi do
 çalışan exe `ser2netweb.exe.previous` olarak yeniden adlandırılır, yenisi onun adını alır ve
 ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
 onu durdurup iki dosyaya eski adlarını verin.
+
+**pip / pipx: geri dönüş yolu.** pip onu değiştirmeden önce çalışan sürüm, veri klasöründe
+`updates/previous/` içinde bir wheel olarak saklanır; wheel, pip'in kurduğu haliyle sürümün
+kendi dosyalarından yapılır (her biri pip'in onun için not ettiği SHA-256 ile karşılaştırılır;
+bunun için hiçbir şey indirilmez). Yeni sürüm, güncellemeden sonraki açılışında önceki gibi
+çalışmazsa (kendi kontrolü, yukarıda 4. adım) ya da o kontrolü bitiremeyen (ilk 90 saniyesinde
+durdurulan ya da çöken) iki açılıştan sonra üçüncü kez başlatılırsa bu kopyayı yeniden kurar
+(`python -m pip install --force-reinstall --no-deps --no-index`), bunu söyler (*geri alındı*,
+`update_failed`) ve yeniden başlatılana kadar çalışmayı sürdürür: önceki sürüm bir sonraki
+yeniden başlatmadan itibaren çalışır. pip'in yeni sürüm için değiştirdiği bağımlılıklar olduğu
+gibi kalır. Kopya bir sonraki güncellemeye kadar kalır; ona elle dönmek için ser2netweb
+durdurulmuşken:
+`python -m pip install --force-reinstall --no-deps <veri klasörü>/updates/previous/ser2netweb-<sürüm>-py3-none-any.whl`.
+Kopya yapılamıyorsa (paketin bir dosyası pip onu kurduktan sonra değiştirilmiş), güncelleme
+bu geri dönüş yolu olmadan sürer ve log bunu pip çalışmadan önce söyler. Açılışı oraya kadar
+gelmeden (yapılandırmasını okurken ya da eşlemelerini ve CAN hatlarını başlatırken) başarısız
+olan ya da takılan yeni bir sürüm kendiliğinden geri dönmez: o komutu kullanın.
 
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından

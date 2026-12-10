@@ -33,11 +33,15 @@ request.json and hands over to the installer. Its states, for the pages and the 
   installed        the new version runs as the one before did
   failed           it could not be downloaded or installed (nothing was changed), or the
                    new version does not run as the one before did
-  rolled-back      the installer put the version before back
+  rolled-back      the installer put the version before back (pip: the new version
+                   installed it again; it runs from the next restart)
 
 An instance that finds pending.json at its start deals with it, whatever the mode
 (selfcheck.py): the new version checks itself and writes result.json; the old one waits for
-the installer's outcome. A version whose installation failed is kept in the state file
+the installer's outcome. A pip update's new version that does not run as the one before
+did, or whose earlier starts never finished that check (pip.STARTS_MAX), installs the
+version before again from the copy kept at the hand-over (_pip_back, pip.roll_back). A
+version whose installation failed is kept in the state file
 ("failed") and never downloaded by itself again; an admin may still install it. The last
 installation's outcome is kept too ("last").
 
@@ -91,6 +95,7 @@ from . import relay as _relay
 from . import selfcheck as _selfcheck
 from . import stage as _stage
 from .check import Cache
+from .install import pip as _pip
 from .manifest import parse_sums
 from .version import MAJOR, MINOR, classify, newer
 
@@ -1370,6 +1375,11 @@ class UpdateChecker:
         except Exception as e:  # InstallError, or an installer's bug: nothing was handed over
             await self._ended(pending, _install.FAILED, str(e) or type(e).__name__)
             return
+        finally:
+            for line in getattr(installer, "notes", None) or []:   # (pip: the way back)
+                warn = line.startswith("WARNING: ")
+                log(f"{'WARNING: ' if warn else ''}updates: request {request['id']}: "
+                    f"{line[len('WARNING: '):] if warn else line}")
         if installer.restarts:
             log(f"updates: request {request['id']}: handed over to the installer, which "
                 "restarts ser2netweb")
@@ -1543,7 +1553,14 @@ class UpdateChecker:
             return
         if pending["to"] == __version__:
             self._set("installing", __version__)
-            self._later(self._check_itself(pending), "update-self-check")
+            starts = await asyncio.to_thread(self._started, pending) \
+                if pending["installer"] == _install.PIP else 0
+            if starts >= _pip.STARTS_MAX - 1:
+                self._later(self._pip_back(pending, f"{__version__} was started {starts} times "
+                                                    "before and never finished its check of "
+                                                    "itself"), "update-rollback")
+            else:
+                self._later(self._check_itself(pending), "update-self-check")
         elif pending["from"] == __version__:
             self._set("installing", pending["to"])
             self._later(self._watch(pending), "update-outcome")
@@ -1618,6 +1635,9 @@ class UpdateChecker:
             # how it ended, asked for it: reported once)
             log(f"updates: request {pending['id']}: checked again, as before: {state}")
             self._set(state, __version__, "; ".join(problems))
+        elif problems and pending["installer"] == _install.PIP:
+            await self._pip_back(pending, f"{__version__} does not run as {pending['from']} "
+                                          f"did: {'; '.join(problems)}", clean=False)
         elif problems:
             why = "; ".join(problems)
             _selfcheck.report_failed(self.state, pending, _install.FAILED,
@@ -1642,6 +1662,56 @@ class UpdateChecker:
                 await asyncio.sleep(WATCH_S)
         await asyncio.to_thread(self._clean, "")
         self._staged = None
+
+    def _started(self, pending: dict[str, Any]) -> int:
+        """Blocking, at a start of the new version of a pip update: how many starts of it
+        before this one did not finish its check of itself (pending.json's "starts"); this
+        one is counted there too (best effort)."""
+        starts = pending.get("starts")
+        before = starts if isinstance(starts, int) and not isinstance(starts, bool) \
+            and starts >= 0 else 0
+        try:
+            _install.write_json(_install.file_path(self.state.data_dir, _install.PENDING_FILE),
+                                dict(pending, starts=before + 1))
+        except OSError as e:
+            self.state.log(f"updates: request {pending['id']}: this start could not be counted "
+                           f"in pending.json ({e.strerror or e})")
+        return before
+
+    async def _pip_back(self, pending: dict[str, Any], why: str, clean: bool = True) -> None:
+        """A pip update whose new version does not run as the one before did: the version
+        before, kept when the update was handed over, is installed again (pip.roll_back);
+        it runs from the next restart of ser2netweb. Reported, remembered (the new version
+        is not installed by itself again) and, with `clean`, the update's files removed."""
+        data_dir, log = self.state.data_dir, self.state.log
+        before = pending["from"]
+        log(f"updates: request {pending['id']}: {why}: {before} is installed again, from the "
+            "copy kept when the update was handed over")
+
+        def back() -> str:
+            inst = _install.installer_for(self.state)
+            roll_back = getattr(inst, "roll_back", None)
+            if not callable(roll_back):
+                raise _install.InstallError("this is not the pip installation it was")
+            return str(roll_back(data_dir, pending))
+        try:
+            await asyncio.to_thread(back)
+        except Exception as e:  # InstallError, or a bug: what to do by hand is said
+            said = str(e) if isinstance(e, _install.InstallError) else \
+                f"{type(e).__name__}: {e}"
+            detail = (f"{why}; and {before} could not be installed again ({said}): by hand, "
+                      f"{_pip.back_command(data_dir, before)}, then restart ser2netweb")
+            _selfcheck.report_failed(self.state, pending, _install.FAILED, detail)
+            self._set("failed", pending["to"], detail)
+            await self._remember(pending, _install.FAILED, detail)
+        else:
+            detail = f"{why}; {before} is installed again: restart ser2netweb to run it"
+            _selfcheck.report_failed(self.state, pending, _install.ROLLED_BACK, detail)
+            self._set(_install.ROLLED_BACK, pending["to"], detail)
+            await self._remember(pending, _install.ROLLED_BACK, detail)
+        if clean:
+            await asyncio.to_thread(self._clean, "")
+            self._staged = None
 
     async def _watch(self, pending: dict[str, Any]) -> None:
         """The version an update was to replace: wait for what became of it."""

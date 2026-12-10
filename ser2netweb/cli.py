@@ -565,6 +565,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
                 install.write_json(install.file_path(data_dir, install.OUTCOME_FILE),
                                    install.new_outcome(request, install.FAILED, str(e)))
             return fail(f"ser2netweb {new} was not installed: {e}")
+        for line in getattr(installer, "notes", None) or []:   # (pip: the way back)
+            say(line)
         if not installer.restarts:
             running = datalock.holder(data_dir)
             say(f"ser2netweb {new} is in place"

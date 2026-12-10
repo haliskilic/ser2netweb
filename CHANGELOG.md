@@ -6,6 +6,17 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Added
+- Updates, pip / pipx: a way back, as the Windows exe and the Linux binary have. Before pip
+  replaces it, the version that runs is kept as a wheel in `updates/previous/` of the data
+  folder, made of its own files as pip installed them (each checked against the SHA-256 pip
+  noted; nothing is downloaded for it). A new version that does not run as the one before
+  did (its check of itself after the restart), or that is started a third time after two
+  starts that did not finish that check, installs that copy again
+  (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
+  `update_failed`); the version before runs from the next restart. The copy stays until the
+  next update, for going back by hand ([guide](docs/GUIDE.md#updates)).
+
 ### Fixed
 - Updates, mode *Automatic*: a release that waits for an admin's approval is said to be
   installed from this node's own start in the maintenance window (the window's start plus

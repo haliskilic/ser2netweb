@@ -9,7 +9,10 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
   * a pip environment: the staged, verified wheel with the running Python (--user in the
     user's own packages), only where the environment can be written (not without pip, in
     a --target folder or a Python the system manages); a wheel that is not the verified
-    one is not installed; the end of pip's output when it fails;
+    one is not installed; the end of pip's output when it fails; the way back: the version
+    that runs kept as a wheel of its own files before pip runs (one the real pip installs,
+    into a scratch folder), installed again when the new version does not run as it did
+    or was started twice before without finishing its check of itself;
   * what an installation would interrupt (a lent CAN adapter, a capture, a replay, a job,
     a timeline, a timed capture of a mapping, an import that waits), in both languages,
     and the clients it would disconnect;
@@ -49,6 +52,7 @@ import tempfile
 import threading
 import time
 import types
+import zipfile
 
 from _asgi import App, cookies, header
 from _fake_github import FakeGitHub, release_files
@@ -370,6 +374,188 @@ def test_pip():
           "packages); not without pip, in a --target folder, a managed or a read-only "
           "environment; a wheel that is not the verified one is not installed; pip's last "
           "words when it fails  OK")
+
+
+def _wheel(path, version, files, tag="py3-none-any"):
+    """A wheel of a stand-in ser2netweb `version` with `files` ({path in the wheel: bytes})."""
+    info = f"ser2netweb-{version}.dist-info"
+    every = {**files,
+             f"{info}/METADATA": f"Metadata-Version: 2.1\nName: ser2netweb\nVersion: "
+                                 f"{version}\n".encode(),
+             f"{info}/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+                              f"Tag: {tag}\n".encode(),
+             f"{info}/top_level.txt": b"ser2netweb\n"}
+    record = [f"{n},{pipmod._record_hash(d)},{len(d)}" for n, d in every.items()]
+    record.append(f"{info}/RECORD,,")
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in every.items():
+            zf.writestr(name, data)
+        zf.writestr(f"{info}/RECORD", "\n".join(record) + "\n")
+    return path
+
+
+def _pip_installs(wheel_path, target):
+    """pip itself installs the wheel into the folder `target` (no index, no dependency;
+    compiled, as pip does by default): (exit code, what it said)."""
+    return pipmod._run([sys.executable, "-m", "pip", "install", "--no-deps", "--no-index",
+                        "--no-input", "--disable-pip-version-check", "--target", target,
+                        wheel_path], 300.0)
+
+
+def test_pip_way_back():
+    """pip / pipx: the version that runs is kept as a wheel before pip replaces it (from its
+    own files, each as pip's RECORD has it), and installed again from there."""
+    if pipmod._has_pip() is False:
+        print("SKIP: pip's way back: no pip in this Python")
+        return
+    files = {"ser2netweb/__init__.py": b'__version__ = "9.9.8"\n',
+             "ser2netweb/web/static/app.js": b"// the browser's part\n" * 50,
+             "ser2netweb/locale/tr.json": '{"Save": "Kaydet"}\n'.encode()}
+    with tempfile.TemporaryDirectory() as tmp:
+        # pip installs 9.9.8 as it does (its RECORD, INSTALLER, compiled files)
+        site_dir = os.path.join(tmp, "site-packages")
+        original = _wheel(os.path.join(tmp, "ser2netweb-9.9.8-py3-none-any.whl"), "9.9.8", files)
+        code, said = _pip_installs(original, site_dir)
+        assert code == 0, said
+        record = os.path.join(site_dir, "ser2netweb-9.9.8.dist-info", "RECORD")
+        with open(record, encoding="utf-8") as fh:
+            assert ".pyc," in fh.read(), "pip compiled it (and its RECORD says so)"
+        with open(record, "a", encoding="utf-8") as fh:   # (a venv's console script)
+            fh.write("../../../bin/ser2netweb,sha256=AAAA,12\n")
+        out = os.path.join(tmp, "out")
+        os.makedirs(out)
+        path, sha256, size = pipmod.wheel_of_installed(site_dir, "9.9.8", out)
+        assert os.path.basename(path) == "ser2netweb-9.9.8-py3-none-any.whl", path
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        assert (hashlib.sha256(raw).hexdigest(), len(raw)) == (sha256, size)
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(zf.namelist())
+            record = zf.read("ser2netweb-9.9.8.dist-info/RECORD").decode()
+        assert names == sorted([*files, "ser2netweb-9.9.8.dist-info/METADATA",
+                                "ser2netweb-9.9.8.dist-info/WHEEL",
+                                "ser2netweb-9.9.8.dist-info/top_level.txt",
+                                "ser2netweb-9.9.8.dist-info/RECORD"]), names
+        assert "INSTALLER" not in record and "ser2netweb-9.9.8.dist-info/RECORD,," in record
+        # ... which pip installs as it installed the original
+        again = os.path.join(tmp, "again")
+        code, said = _pip_installs(path, again)
+        assert code == 0, said
+        for name, data in files.items():
+            with open(os.path.join(again, *name.split("/")), "rb") as fh:
+                assert fh.read() == data, name
+        # what it refuses to keep: another version, a file changed since, none at all
+        for args, words in (((site_dir, "9.9.7", out), "has ser2netweb 9.9.8, not 9.9.7"),
+                            ((os.path.join(tmp, "nothing"), "9.9.8", out), "no ser2netweb")):
+            try:
+                pipmod.wheel_of_installed(*args)
+            except install.InstallError as e:
+                assert words in str(e), (words, str(e))
+            else:
+                raise AssertionError(args)
+        changed = os.path.join(site_dir, "ser2netweb", "locale", "tr.json")
+        with open(changed, "ab") as fh:
+            fh.write(b" ")
+        try:
+            pipmod.wheel_of_installed(site_dir, "9.9.8", out)
+        except install.InstallError as e:
+            assert "ser2netweb/locale/tr.json was changed after pip installed it" in str(e), e
+        else:
+            raise AssertionError("a changed file was kept")
+        with open(changed, "wb") as fh:
+            fh.write(files["ser2netweb/locale/tr.json"])
+
+        # the installer: kept before pip runs, previous.json; installed again from there
+        runs: list = []
+        answers: list = []
+
+        def run(cmd, timeout):
+            runs.append(cmd)
+            return answers.pop(0)
+        python = os.path.join(tmp, "venv", "bin", "python")
+        inst = pipmod.PipInstaller(executable=python,
+                                   package_dir=os.path.join(site_dir, "ser2netweb"), run=run)
+        kept = (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
+                pipmod._has_pip, pipmod._externally_managed)
+        pipmod.site.getsitepackages = lambda: [site_dir]
+        pipmod.site.getusersitepackages = lambda: os.path.join(tmp, "user-site")
+        pipmod._has_pip = lambda: True
+        pipmod._externally_managed = lambda: False
+        try:
+            data_dir = os.path.join(tmp, "data")
+            staged = install.staged_dir(data_dir, "9.9.9")
+            os.makedirs(staged)
+            new = _wheel(os.path.join(staged, wheel("9.9.9")), "9.9.9", files)
+            with open(new, "rb") as fh:
+                content = fh.read()
+            asset = {"key": "wheel", "name": wheel("9.9.9"), "size": len(content),
+                     "sha256": hashlib.sha256(content).hexdigest()}
+            request = install.new_request("9.9.9", asset, "admin", running="9.9.8")
+            folder = pipmod.previous_dir(data_dir)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "ser2netweb-9.9.7-py3-none-any.whl"), "wb") as fh:
+                fh.write(b"the copy of the update before")
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            keep = pipmod.read_kept(data_dir)
+            assert (keep["version"], keep["name"], keep["request"]) == (
+                "9.9.8", "ser2netweb-9.9.8-py3-none-any.whl", request["id"]), keep
+            assert sorted(os.listdir(folder)) == ["previous.json",
+                                                  "ser2netweb-9.9.8-py3-none-any.whl"]
+            assert inst.notes == [f"9.9.8 is kept as {os.path.join(folder, keep['name'])}, "
+                                  "for the way back"], inst.notes
+            assert runs[0][-1] == new and len(runs) == 2
+            # the way back
+            pending = install.new_pending(request, install.PIP, {})
+            runs.clear()
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.8\n"), (0, "9.9.8\n")]
+            back = inst.roll_back(data_dir, pending)
+            assert back == os.path.join(folder, keep["name"])
+            assert runs[0] == [python, "-m", "pip", "install", "--force-reinstall", "--no-deps",
+                               "--no-index", "--no-input", "--disable-pip-version-check",
+                               back], runs
+            assert pipmod.back_command(data_dir, "9.9.8", python) == \
+                f'{python} -m pip install --force-reinstall --no-deps "{back}"'
+            assert pipmod.back_command(data_dir, "9.9.7", python) == \
+                f"{python} -m pip install ser2netweb==9.9.7", "no copy of that one"
+
+            def refused(*words, req=pending, pops=0):
+                before = len(runs)
+                try:
+                    inst.roll_back(data_dir, req)
+                except install.InstallError as e:
+                    for word in words:
+                        assert word in str(e), (word, str(e))
+                    assert len(runs) - before == pops, runs
+                    return
+                raise AssertionError("rolled back")
+            answers[:] = [(1, "ERROR: nothing\n")]
+            refused("pip could not install", "exit code 1", "ERROR: nothing", pops=1)
+            answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+            refused("this environment has ser2netweb 9.9.9", pops=2)
+            refused("no copy of 9.9.8 was kept", req=dict(pending, id="0" * 16))
+            refused("no copy of 9.9.7 was kept", req=dict(pending, **{"from": "9.9.7"}))
+            with open(back, "ab") as fh:
+                fh.write(b"X")
+            refused("the kept copy of 9.9.8 is not the one kept")
+            # a copy that can't be made: the update goes on without the way back, and says so
+            with open(changed, "ab") as fh:
+                fh.write(b" ")
+            runs.clear()
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            assert len(runs) == 2 and pipmod.read_kept(data_dir) is None
+            assert inst.notes[0].startswith("WARNING: 9.9.8 could not be kept for the way back"
+                                            " (ser2netweb/locale/tr.json was changed after pip "
+                                            "installed it): should 9.9.9 not run as it did, it "
+                                            "is not rolled back"), inst.notes
+        finally:
+            (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
+             pipmod._has_pip, pipmod._externally_managed) = kept
+    print("pip's way back: the version that runs kept as a wheel of its own files (each as "
+          "pip's RECORD has it; one pip installs as the original) before pip runs; installed "
+          "again with --force-reinstall --no-deps --no-index; a copy that is not the one kept, "
+          "another update's or none: not; can't be kept: the update goes on, said  OK")
 
 
 # ---------------------------------------------------------------------------- guards
@@ -1053,7 +1239,7 @@ def test_after_a_restart():
                 st = make_state(tmp, mode="off")
                 st.config, st.supervisor, st.can = eng.config, eng.supervisor, eng.can
                 st.config.updates = UpdateSettings(mode="off")
-                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.LINUX_EXE,
                                    snapshot={"mappings": ["m1", "m2"], "can_buses": ["b1"]})
                 wrote: list = []
                 real = selfcheck.write_result
@@ -1073,7 +1259,91 @@ def test_after_a_restart():
                     "Line 2" in failed[0][2], failed
                 assert c.install_status()["detail"] == wrote[0]["problems"][0]
                 await c.stop()
+
+                # ---- ... a pip update: the version before, kept at the hand-over, is
+                # installed again (it runs from the next restart)
+                class Back(install.Installer):
+                    def __init__(self, fails=""):
+                        super().__init__(kind=install.PIP)
+                        self.fails, self.asked = fails, []
+
+                    def roll_back(self, data_dir, pending):
+                        self.asked.append(pending["id"])
+                        if self.fails:
+                            raise install.InstallError(self.fails)
+                        return "kept.whl"
+
+                def pip_state():
+                    st = make_state(tmp, mode="off")
+                    st.config, st.supervisor, st.can = eng.config, eng.supervisor, eng.can
+                    st.config.updates = UpdateSettings(mode="off")
+                    return st
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                                   snapshot={"mappings": ["m1", "m2"], "can_buses": ["b1"]})
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "rolled-back")
+                    await until(lambda: files_of(tmp) == [], what="the files to go")
+                assert back.asked == [pending["id"]]
+                status = c.install_status()
+                assert status["version"] == __version__ and "Line 2" in status["detail"] and \
+                    f"{OLDER} is installed again: restart ser2netweb to run it" in \
+                    status["detail"], status
+                failed = st.notifier.of("update_failed")
+                assert len(failed) == 1 and "failed and was rolled back" in failed[0][2] and \
+                    "Line 2" in failed[0][2], failed
+                assert c.last()["state"] == "rolled-back" and c.failed_before(__version__)
+                assert any(f"{OLDER} is installed again, from the copy kept" in x
+                           for x in st.lines), st.lines
+                await c.stop()
+                # ... the way back fails: what to do by hand
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                         snapshot={"mappings": ["m2"], "can_buses": []})
+                with installer(Back(fails="pip could not install it")):
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "failed")
+                detail = c.install_status()["detail"]
+                # (no copy here: the command takes it from the index)
+                assert f"and {OLDER} could not be installed again (pip could not install it): " \
+                       "by hand, " in detail and f"-m pip install ser2netweb=={OLDER}, then " \
+                       "restart ser2netweb" in detail, detail
+                assert c.last()["state"] == "failed"
+                await c.stop()
                 install.SELF_CHECK_S = kept_limit
+                # ... started twice before without finishing its check: back at this start,
+                # without checking again
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "rolled-back")
+                    await until(lambda: files_of(tmp) == [])
+                assert back.asked == [pending["id"]]
+                assert f"{__version__} was started 2 times before and never finished its " \
+                       "check of itself" in c.install_status()["detail"]
+                await c.stop()
+                # ... each start is counted until the check of itself is done
+                st = make_state(tmp, mode="off")
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=1))
+                c = checker(st, gh)
+                await c.start()
+                assert install.read_json(install.file_path(tmp, install.PENDING_FILE))[
+                    "starts"] == 2
+                await until(lambda: c.install_status()["state"] == "installed")
+                await c.stop()
+                install.clean_up(tmp)
 
                 # ---- the old version, running again: rolled back by the installer
                 install.clean_up(tmp)
@@ -1918,6 +2188,7 @@ def test_command_line():
 def main():
     test_installer_for()
     test_pip()
+    test_pip_way_back()
     test_guards()
     test_selfcheck()
     test_install_flow()
