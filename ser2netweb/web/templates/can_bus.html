@@ -52,6 +52,7 @@
     <summary>{{ _("Connect from your PC") }}</summary>
     <p class="muted mb-sm">{{ _("The ser2netweb-can client and python-can’s ser2netweb interface reach this bus at this server’s address with an access token of yours. Make one under Settings → Access tokens (a viewer token watches; sending needs an operator token), then on your PC:") }}
       <a href="{{ base }}/settings#access-tokens" id="connect-tokens">{{ _("Access tokens") }}</a></p>
+    {% if personal_tokens_off %}<div class="banner warn" id="connect-tokens-off">{{ _("An admin has switched access tokens off: until they are on again, only a token an admin issues under Settings → REST API token → More tokens reaches this bus.") }}</div>{% endif %}
     {% macro snippet(id, label, code) -%}
     <div class="snippet"><div class="snippet-k">{{ label }}</div>
       <div class="snippet-row"><code class="mono token-box" id="{{ id }}">{{ code }}</code><button type="button" class="btn sm" data-copy aria-describedby="{{ id }}">{{ _("Copy") }}</button></div></div>

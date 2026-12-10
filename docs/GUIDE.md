@@ -1372,7 +1372,13 @@ Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate w
 for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
 as it is now and at most the role you give it, and the audit log names you and the token
 (`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
-version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's, and
+can switch them off for every account (the switch at the end of *Access tokens*;
+`"personal_tokens_enabled": false` in `config.json`): no account can make one then, and the
+tokens there are refused with 401 (`personal access tokens are switched off`), an open CAN
+stream's too, until they are switched on again; they are kept, not deleted. On is the
+default; the tokens under *REST API token* are not affected, and a version without the
+switch (3.3 and older) ignores it.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings

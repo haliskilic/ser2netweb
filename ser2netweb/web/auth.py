@@ -547,15 +547,26 @@ def lower_role(a: str, b: str) -> str:
 def acting_token(cfg: AppConfig, token: ApiToken) -> ApiToken | None:
     """The token as a request acts with it: an admin-issued one as it is; a personal one
     (config.PersonalToken) with its account's role now, at most the token's own role, or
-    None when its account can't act any more (gone, or LDAP/OIDC switched off)."""
+    None when its account can't act any more (gone, or LDAP/OIDC switched off) or an admin
+    switched personal tokens off (personal_tokens_off)."""
     from ..config import PersonalToken
 
     if not isinstance(token, PersonalToken):
         return token
+    if personal_tokens_off(cfg, token):
+        return None
     owner = cfg.token_owner(token)
     if owner is None:
         return None
     return dataclasses.replace(token, role=lower_role(owner.role, token.role))
+
+
+def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
+    """Is `token` a personal one while an admin has switched them off (Settings -> Access
+    tokens: personal_tokens_enabled)? It is kept, but refused until they are on again."""
+    from ..config import PersonalToken
+
+    return isinstance(token, PersonalToken) and cfg.personal_tokens_enabled is not True
 
 
 class TokenRefusal:
@@ -589,7 +600,8 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
 
         ip = client_ip(conn)
         why = ("expired token" if token is not None and token.expired() else
-               "its account can't sign in" if token is not None else
+               "personal access tokens are switched off" if personal_tokens_off(cfg, token)
+               else "its account can't sign in" if token is not None else
                "wrong token" if given else "no token")
         state.api_auth_failures.note(ip, token.audit_label if token is not None else "",
                                      "api_auth_failed", f"{what[:200]}: {why}", key=(ip,))
@@ -600,8 +612,9 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
                             {"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
     if acting is None:
         return TokenRefusal(401, {"error": "unauthorized",
-                                  "detail": "the token's account no longer exists or can't "
-                                            "sign in"},
+                                  "detail": "personal access tokens are switched off"
+                                  if personal_tokens_off(cfg, token) else
+                                  "the token's account no longer exists or can't sign in"},
                             {"WWW-Authenticate": 'Bearer error="invalid_token"'}), token
     used = getattr(state, "api_token_used", None)
     if used is not None:  # in memory only (AppState.api_token_used)

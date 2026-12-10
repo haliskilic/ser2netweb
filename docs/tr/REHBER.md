@@ -1422,7 +1422,13 @@ kendine token üretir (bir betik, `ser2netweb-can` istemcisi için): böyle bir 
 adınıza, şu anki rolünüzle ve en fazla ona verdiğiniz rolle çalışır; denetim kaydı sizi ve
 token'ı gösterir (`alice (token:laptop)`). İptali oradan yapılır; hesabı silmek token'larını
 da siler, bu token'ları tanımayan bir sürüm (3.1 ve öncesi) onları atar. Bir admin
-herkesinkini görür ve iptal edebilir.
+herkesinkini görür ve iptal edebilir; bunları bütün hesaplar için kapatabilir de
+(*Erişim token'ları* bölümünün sonundaki anahtar; `config.json`'da
+`"personal_tokens_enabled": false`): o zaman hiçbir hesap token oluşturamaz, var olan
+token'lar da yeniden açılana kadar 401 ile reddedilir (`personal access tokens are switched
+off`), açık bir CAN akışınınki de; silinmezler, saklanırlar. Varsayılan açıktır; *REST API
+token'ı* altındaki token'lar etkilenmez, anahtarı tanımayan bir sürüm (3.3 ve öncesi) onu yok
+sayar.
 
 ```bash
 TOKEN="s2n_..."   # Ayarlar'dan üretilen token

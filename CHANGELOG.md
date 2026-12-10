@@ -6,6 +6,15 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Added
+- **A switch for the accounts' access tokens** (Settings → *Access tokens*, for admins;
+  `personal_tokens_enabled` in `config.json`, [guide](docs/GUIDE.md#rest-api)): off, no
+  account can make a personal access token, and the ones there are refused with 401
+  (`personal access tokens are switched off`), an open CAN stream's too, until it is on
+  again; they are kept, not deleted. On by default, as before: a `config.json` without the
+  key reads as on, and the key is written only while the switch is off (3.3 and older ignore
+  it). A change is in the audit log (`access_tokens_switch`).
+
 ### Fixed
 - The CAN helper (`ser2netweb helper`, `ser2netweb-helper.service`) stops cleanly when
   another SIGTERM or SIGINT comes while it writes its line about the first one (a busy

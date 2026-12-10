@@ -420,7 +420,10 @@ tools and a lease need *operator*; changing the bus settings needs admin, or ope
 the bus allows it; creating, editing and deleting buses and storing databases need admin.
 Admins can also issue named tokens (**Settings → REST API token → More tokens**), which act
 as `api-token:NAME`. Send a token as `Authorization: Bearer <token>`; over plain `http://`
-it travels readable, so use HTTPS on a network you don't trust.
+it travels readable, so use HTTPS on a network you don't trust. An admin can switch the
+accounts' own tokens off (the switch at the end of *Access tokens*): they are kept, but the
+client and open streams get 401 `personal access tokens are switched off` until they are
+switched on again.
 
 ## Client recipes
 

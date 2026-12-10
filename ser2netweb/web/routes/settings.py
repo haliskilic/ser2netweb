@@ -236,6 +236,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       api_token_last_used=_used(""), api_token_rows=_api_token_rows(),
                       api_token_max=API_TOKENS_MAX, api_token_days_max=API_TOKEN_DAYS_MAX,
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
+                      personal_tokens_enabled=state.config.personal_tokens_enabled is True,
                       new_personal_token=new_personal_token,
                       new_api_token=new_api_token, new_cluster_key=new_cluster_key,
                       me=current_user(request), users=state.config.users, roles=ROLES,
@@ -991,6 +992,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         now = time.time()
         try:
             async with state.edit_config():
+                if state.config.personal_tokens_enabled is not True:
+                    raise ConfigError(_("An admin has switched access tokens off: no new one "
+                                        "can be made."))
                 tokens = state.config.personal_tokens
                 own = [t for t in tokens if t.user == me.username and t.source == me.source]
                 if any(t.name.casefold() == name.casefold() for t in own):
@@ -1014,6 +1018,32 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return _done(request, "access-tokens", new_personal_token=token, ok=_(
             "New access token '{0}' (role: at most {1}). Copy it now — it is not shown "
             "again.").format(name, role))
+
+    async def settings_access_tokens_enabled(request: Request) -> Response:
+        """An admin's switch for every account's access tokens (personal_tokens_enabled).
+        Off: none can be made, and the existing ones are refused (auth.acting_token) but
+        kept, so switching them on again brings them back as they were."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        on = _checkbox(form, "personal_tokens_enabled")
+        cfg = state.config
+        try:
+            async with state.edit_config():
+                before, cfg.personal_tokens_enabled = cfg.personal_tokens_enabled, on
+        except ConfigError as e:  # not saved: as it was
+            return await _failed(request, "access-tokens", str(e))
+        if on != before:
+            kept = len(cfg.personal_tokens)
+            state.log(f"personal access tokens switched {'on' if on else 'off'} ({kept} "
+                      + ("in use again)" if on else "kept, refused until switched on again)"))
+            ctx.audit(request, "access_tokens_switch", "on" if on else "off")
+        return _done(request, "access-tokens", ok=_(
+            "Saved: accounts can make and use access tokens.") if on else _(
+            "Saved: access tokens are switched off. No account can make one, and the existing "
+            "ones are refused until they are switched on again."))
 
     async def settings_access_tokens_revoke(request: Request) -> Response:
         """Revoke a personal access token: one's own; an admin's: anybody's."""
@@ -2316,6 +2346,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/api-tokens", settings_api_tokens_create, methods=["POST"]),
         Route("/settings/api-tokens/revoke", settings_api_tokens_revoke, methods=["POST"]),
         Route("/settings/access-tokens", settings_access_tokens_create, methods=["POST"]),
+        Route("/settings/access-tokens/enabled", settings_access_tokens_enabled,
+              methods=["POST"]),
         Route("/settings/access-tokens/revoke", settings_access_tokens_revoke,
               methods=["POST"]),
         Route("/settings/users", settings_users_create, methods=["POST"]),
@@ -2432,6 +2464,8 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
 
     diff(_("Remove LDAP / OIDC accounts not signed in for"),
          days(old.external_users_expire_days), days(new.external_users_expire_days))
+    diff(_("Access tokens"), onoff(old.personal_tokens_enabled),
+         onoff(new.personal_tokens_enabled))
     # the cluster's settings (its keys are credentials: _account_changes)
     oc, nc = old.cluster, new.cluster
     cluster = _("LAN cluster")
