@@ -26,7 +26,7 @@ source_x86_64=("ser2netweb-linux-x64-$pkgver::$_release/ser2netweb-linux-x64"
                "ser2netweb-linux-x64-$pkgver.THIRD-PARTY-LICENSES.txt::$_release/ser2netweb-linux-x64.THIRD-PARTY-LICENSES.txt")
 source_aarch64=("ser2netweb-linux-arm64-$pkgver::$_release/ser2netweb-linux-arm64"
                 "ser2netweb-linux-arm64-$pkgver.THIRD-PARTY-LICENSES.txt::$_release/ser2netweb-linux-arm64.THIRD-PARTY-LICENSES.txt")
-sha256sums=('f6e7d3da48864014d8c5eebbc671da06095630a7ba865b033436c9949d574183'
+sha256sums=('1701239fdc102737d801736e0f9d93ecb9764a39f32cb3d56dabf1e989df4cd8'
             '0cea68d0e0ba7499fdad0395eb63d1a976738ca2e881e3b53102b0789c6201b0'
             '576bcbb2318b88a72ebffdbfcce9e4d580bfa436dcb37b06768c2d69f88186a0'
             '8d56b405468aad11f87ab5763f901e276e08d9646ff5c8481b1762b6b789e9ed'
