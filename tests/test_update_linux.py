@@ -1041,17 +1041,25 @@ def test_killed_after_the_swap():
             box.helper = "inactive"
 
             # killed after the swap, before the restart began: a result.json there is none
-            # of the new version's (it never ran): restarted, and its own word awaited
-            write(box.bin, OLD_PROGRAM, 0o755)
-            os.remove(box.bin + ".previous")
-            request = box.ask()
-            box.pending()
-            box.killed("is-active ser2netweb-helper.service")
-            assert box.note()["phase"] == "swap" and box.program() == every[NAME]
-            box.write_result(install.new_result(request["id"], NEW, []))
-            box.result = "not-ok"
-            rolled_back(box, "the new version reports problems")
-            assert "restart ser2netweb.service" in box.calls and box.note() is None
+            # of the new version's (it never ran): taken away, restarted, and its own word
+            # awaited (here it never comes)
+            for phase_at in ("is-active ser2netweb-helper.service",   # (phase "swap")
+                             "restart ser2netweb.service"):           # (phase "restart")
+                write(box.bin, OLD_PROGRAM, 0o755)
+                install.remove(box.bin + ".previous")
+                request = box.ask()
+                box.pending()
+                box.killed(phase_at)
+                assert box.program() == every[NAME]
+                made_up = install.new_result(request["id"], NEW, [])
+                if phase_at.startswith("restart"):
+                    # (once the restart began, a result that says ok would be the new
+                    # version's word: here one of another version, which says nothing)
+                    made_up["version"] = OLD
+                box.write_result(made_up)
+                box.result = "none"
+                rolled_back(box, "did not report within", "no result.json")
+                assert "restart ser2netweb.service" in box.calls and box.note() is None
             box.result = "ok"
         finally:
             box.close()
@@ -1138,22 +1146,52 @@ def test_killed_elsewhere():
             assert not os.path.lexists(box.path("elsewhere"))
 
             # another update was asked for since (an older updater's units start the
-            # updater only for a request): this one is kept as it is, and the request is
-            # taken up by the run after
+            # updater only for a request), by the version before, which still runs (it
+            # took the update for failed after ten minutes, and the same release is asked
+            # for again): the new program was never checked, the one before is put back and
+            # restarted, and the request is taken up by the run after
             os.remove(box.path(install.OUTCOME_FILE))
+            write(box.bin + ".previous", b"the program two updates ago", 0o755)
+            request = box.ask()
+            box.killed("restart ser2netweb.service")
+            for name in (install.PENDING_FILE, install.RESULT_FILE):
+                install.remove(box.path(name))
+            again = box.ask()
+            box.pending()
+            assert box.apply() == 1, box.log
+            assert box.calls == ["reset-failed ser2netweb.service",
+                                 "is-active ser2netweb-helper.service",
+                                 "restart ser2netweb.service"], box.calls
+            out = box.outcome()
+            assert (out["id"], out["state"]) == (request["id"], "rolled-back"), out
+            assert "was never checked" in out["detail"] and again["id"] in out["detail"]
+            assert box.program() == OLD_PROGRAM and box.note() is None
+            assert read(box.bin + ".previous") == b"the program two updates ago"
+            assert box.names() == ["ser2netweb", "ser2netweb.previous"], box.names()
+            assert os.path.lexists(box.path(install.REQUEST_FILE)), "for the next run"
+            assert box.apply() == 0, box.log   # (the next run: the binary before, checked)
+            out = box.outcome()
+            assert (out["id"], out["state"]) == (again["id"], "installed"), out
+            assert any("restart ser2netweb.service" == c for c in box.calls), box.calls
+            assert read(box.bin + ".previous") == OLD_PROGRAM
+            # ... by the new version itself (it ran: it asks for the next one): kept as it is
+            os.remove(box.path(install.OUTCOME_FILE))
+            write(box.bin, OLD_PROGRAM, 0o755)
+            os.remove(box.bin + ".previous")
             request = box.ask()
             box.killed("restart ser2netweb.service")
             for name in (install.PENDING_FILE, install.RESULT_FILE):
                 install.remove(box.path(name))
             gh.publish("3.2.2")
             later = box.ask("3.2.2")
-            box.pending()
+            box.pending(request={**later, "from": NEW})
             assert box.apply() == 0, box.log
             assert box.calls == [] and box.outcome() is None, (box.calls, box.outcome())
             assert box.program() == every[NAME] and box.note() is None
             assert box.names() == ["ser2netweb", "ser2netweb.previous"], box.names()
             assert os.path.lexists(box.path(install.REQUEST_FILE)), "for the next run"
-            assert any("another update" in line and later["id"] in line for line in box.log)
+            assert any("asked for another update" in line and later["id"] in line
+                       for line in box.log), box.log
             assert box.apply(version=NEW) == 0, box.log   # (the next run: the new binary)
             assert box.outcome()["id"] == later["id"] and box.outcome()["state"] == "installed"
             assert request["id"] != later["id"]
@@ -1163,27 +1201,34 @@ def test_killed_elsewhere():
             os.remove(box.path(install.OUTCOME_FILE))
             write(box.bin, OLD_PROGRAM, 0o755)
             os.remove(box.bin + ".previous")
-            box.ask()
+            request = box.ask()
             box.pending()
             box.killed("restart ser2netweb.service")
             staged = os.path.join(box.tmp, "staged-by-root")
             write(staged, every[NAME])
             box.calls.clear()
             box.log.clear()
+            box.result = "not-ok"
             mine = box.pending(request={"id": "cd" * 8, "from": OLD, "version": NEW})
             code = linux.install_release(box.data, NEW, staged, request_id=mine["id"],
                                          system=box.system, say=box.log.append)
+            # the answer stays the one of the update before (the version that runs waits
+            # for it, in the pending.json written again for it), not one for the command
             out = box.outcome()
-            assert code == 1 and out["id"] == mine["id"] and out["state"] == "failed", out
-            assert "finished first" in out["detail"] and "run this again" in out["detail"]
-            assert any("installed:" in line for line in box.log), box.log
-            assert box.program() == every[NAME] and box.note() is None
+            assert code == 1 and (out["id"], out["state"]) == (request["id"], "rolled-back"), out
+            assert "reports problems" in out["detail"], out
+            assert install.read_pending(box.data)["id"] == request["id"]
+            assert any("finished first" in line and "run this again" in line
+                       for line in box.log), box.log
+            assert box.program() == OLD_PROGRAM and box.note() is None
+            box.result = "ok"
         finally:
             box.close()
     print("killed before the swap was done or on the way back: the names as they were, the "
           "program in place restarted when the new version may have run; a note that "
-          "can't be used goes; another update asked for since: kept, its request for the "
-          "next run; sudo ser2netweb --update finishes it first  OK")
+          "can't be used goes; another update asked for since: put back and restarted "
+          "(kept only when the new version asked), its request for the next run; sudo "
+          "ser2netweb --update finishes it first, the answer stays that update's  OK")
 
 
 def _child(args: dict) -> None:
@@ -1395,15 +1440,49 @@ def test_updates_folder_is_a_link():
             assert install.read_json(os.path.join(real, install.REQUEST_FILE)) == request
             assert sorted(os.listdir(real)) == ["request.json", "staged"], "nothing written there"
             assert gh.requests == []
+            # ... with an update a run before did not end: finished all the same, without
+            # the folder (nothing read or written there; the new version can't report: put
+            # back), and its note goes, so that no run meets it again
+            install.write_json(os.path.join(real, install.PENDING_FILE),
+                               install.new_pending(request, linux.LINUX_SYSTEMD, {}))
+            folder = os.path.dirname(box.bin)
+            write(os.path.join(folder, ".ser2netweb.new"), b"the new release", 0o755)
+            os.rename(box.bin, box.bin + ".previous")
+            os.rename(os.path.join(folder, ".ser2netweb.new"), box.bin)
+            write(box.note_file, json.dumps({
+                "format": 1, "id": request["id"], "from": OLD, "to": NEW,
+                "sha256": sha(b"the new release"), "size": len(b"the new release"),
+                "phase": "restart", "helper": False, "snapshot": {}, "at": 1}).encode())
+            box.result = "none"   # (the stand-in for the new version would write there)
+            assert box.apply() == 1, box.log
+            assert any("is finished without it" in line for line in box.log), box.log
+            assert any("no updates folder" in line for line in box.log), box.log
+            assert box.program() == OLD_PROGRAM and box.note() is None, box.log
+            assert sorted(os.listdir(real)) == ["pending.json", "request.json", "staged"], (
+                os.listdir(real), box.log)
+            assert box.apply() == 1 and box.calls == [], "the next run: nothing to finish"
+            # a note whose update can't be put back as it was (a link in the way, as long as
+            # the program, which can't be read through): it goes all the same, said
+            os.symlink("x" * len(OLD_PROGRAM), box.bin + ".previous")
+            write(box.note_file, json.dumps({
+                "format": 1, "id": request["id"], "from": OLD, "to": NEW,
+                "sha256": "0" * 64, "size": 5, "phase": "swap", "helper": False,
+                "snapshot": {}, "at": 1}).encode())
+            assert box.apply() == 1 and box.note() is None, box.log
+            assert any("could not be put back as they were" in line for line in box.log)
+            os.remove(box.bin + ".previous")
+            box.result = "ok"
             # the data folder itself is root's to name: a link there is root's
             os.remove(box.updates)
             os.rename(real, box.updates)
+            install.remove(box.path(install.PENDING_FILE))
             alias = os.path.join(box.tmp, "data-alias")
             os.symlink(box.data, alias)
             assert linux.apply_update(alias, system=box.system, say=box.log.append) == 0, box.log
         finally:
             box.close()
-    print("an updates folder that is a link: nothing read, nothing written  OK")
+    print("an updates folder that is a link: nothing read, nothing written; an update a run "
+          "before did not end is finished all the same, and its note goes  OK")
 
 
 SYSTEMCTL = """#!/bin/sh

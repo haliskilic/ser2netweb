@@ -2715,8 +2715,10 @@ the new version's report; without it the binary before is put back and started a
   of itself again where that report is not there), it keeps the new binary or puts the one
   before back; a binary not replaced yet stays as it was. The path unit of
   `ser2netweb-install.sh` 3.4.0 or later does that (run the script of the release once more
-  for it); with an older one the updater finishes it at the next update, and keeps the new
-  binary when another update was asked for since.
+  for it); with an older one the updater finishes it at the next update. Another update
+  asked for since means the new binary was never checked: it is kept only when the new
+  version itself asked for that update (it ran), else the one before is put back and
+  ser2netweb restarted, and that update follows.
 - **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),

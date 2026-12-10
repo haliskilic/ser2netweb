@@ -1194,8 +1194,8 @@ class _Run:
         when it is gone: the new version takes it away once it has checked itself); it is
         not: the names as they were, and the service restarted when the new version may
         have run. `own_request`: the id of the request this run is for, whose
-        pending.json may be overwritten. Returns the exit code, None when there was
-        nothing to finish."""
+        pending.json may be overwritten. Whatever happens, the note goes: a next run never
+        meets it again. Returns the exit code, None when there was nothing to finish."""
         s = self.s
         there, note = program.noted(s.root)
         if not there:
@@ -1206,9 +1206,20 @@ class _Run:
             return None
         self.rid, self.version, self.ran = note["id"], note["to"], note["from"]
         self.helper, self.noting = note["helper"], dict(note)
+        self.say(f"this update did not end (its updater stopped at the step "
+                 f"{note['phase']!r} it began {_when(note.get('at'))}): it is finished now")
+        try:
+            return self._finish(program, note, own_request)
+        except Exception as e:   # (a fault of its own: the note must not start it for ever)
+            program.forget()
+            why = f"the updater failed ({type(e).__name__}: {_line(e, 300)})"
+            self.say(f"{why}: the update is left as it is, {program.path} and "
+                     f"{program.path}.previous are to be looked at by hand")
+            self.outcome(FAILED, f"{why} while it finished an update that did not end")
+            return 1
+
+    def _finish(self, program: _Program, note: dict[str, Any], own_request: str) -> int:
         phase = note["phase"]
-        self.say(f"this update did not end (its updater stopped at the step {phase!r} it "
-                 f"began {_when(note.get('at'))}): it is finished now")
         try:
             new = program.holds(note["size"], note["sha256"])
         except OSError as e:
@@ -1218,22 +1229,19 @@ class _Run:
                                  f"({_why(e)})")
             return 1
         if not new:
-            program.tidy()
+            try:
+                program.tidy()
+            except OSError as e:
+                self.say(f"the names next to {program.path} could not be put back as they "
+                         f"were ({_why(e)}): look at them by hand")
             program.forget()
             if phase == "swap":
                 self.say(f"{program.path} was not replaced yet: nothing changed")
                 self.outcome(FAILED, "the updater was stopped before it put the new program "
                                      "in place: nothing changed")
                 return 1
-            for unit in (s.service, s.helper) if self.helper else (s.service,):
-                self.systemctl("reset-failed", unit)
-            again = self.restart()
-            why = f"the updater was stopped while it went back to {self.ran}"
-            self.outcome(ROLLED_BACK, f"{why}; and {self.ran} did not start: {again}"
-                         if again else why)
-            self.say(f"rolled back: {program.path} is not {self.version}"
-                     + (f" ({again})" if again else f", {s.service} restarted"))
-            return 1
+            return self._restarted(program, f"the updater was stopped while it went back to "
+                                            f"{self.ran}")
         # the program is the new release
         if phase == "back":
             return self.settle(program, "the updater was stopped while it went back to "
@@ -1247,13 +1255,7 @@ class _Run:
                 return self.settle(program, verdict)
             pending = valid_pending(_read_json_at(self.updates, PENDING_FILE))
             if pending is not None and pending["id"] not in (self.rid, own_request):
-                # another update was handed over since: the new version ran, and its check
-                # of itself can't be asked for this one any more
-                program.commit()
-                program.forget()
-                self.say(f"kept without the new version's report: another update "
-                         f"({pending['id']}) was asked for since")
-                return 0
+                return self._overtaken(program, pending)
             if pending is None or pending["id"] != self.rid:
                 try:
                     _write_json_at(self.updates, PENDING_FILE, new_pending(
@@ -1263,8 +1265,52 @@ class _Run:
                              "of itself")
                 except OSError as e:
                     self.say(f"{PENDING_FILE} could not be written ({_why(e)})")
+            # (only what the new version says after this restart counts)
+            _unlink_at(self.updates, RESULT_FILE)
         self.say(f"{program.path} is {self.version}: its check of itself is asked for again")
         return self.prove(program)
+
+    def _overtaken(self, program: _Program, pending: dict[str, Any]) -> int:
+        """Another update was handed over since (`pending`; its request is for the next
+        run): this one's check can't be asked for any more. Kept only when the new version
+        itself asked for that update (it ran); else the version before asked (it is what
+        runs), or who did is not known: the program before is put back, and the service
+        restarted so that it is what runs (a restart after the swap, systemd's own after a
+        crash too, ran the new one)."""
+        if pending["from"] == self.version:
+            program.commit()
+            program.forget()
+            self.say(f"kept without its own report: {self.version} ran and asked for another "
+                     f"update ({pending['id']}) since")
+            return 0
+        why = (f"{self.version} was never checked, and another update ({pending['id']}) was "
+               f"asked for since by {_line(pending['from'], 40) or 'a version it does not say'}")
+        self.say(f"going back to {self.ran}: {why}")
+        self.mark(program, "back")
+        try:
+            program.roll_back()
+        except OSError as e:
+            program.forget()
+            self.say(f"{program.path} could not be put back ({_why(e)}): the version before "
+                     f"is {program.path}.previous")
+            self.outcome(FAILED, f"{why}; and {self.ran} could not be put back ({_why(e)}): "
+                                 f"it is {program.path}.previous")
+            return 1
+        return self._restarted(program, why)
+
+    def _restarted(self, program: _Program, why: str) -> int:
+        """The program before is in place again, and the new version may have run: the
+        service (and the helper) restarted; outcome.json says so."""
+        s = self.s
+        for unit in (s.service, s.helper) if self.helper else (s.service,):
+            self.systemctl("reset-failed", unit)
+        again = self.restart()
+        program.forget()
+        self.outcome(ROLLED_BACK, f"{why}; and {self.ran} did not start: {again}"
+                     if again else why)
+        self.say(f"rolled back: {program.path} is {self.ran} again"
+                 + (f" ({again})" if again else f", {s.service} restarted"))
+        return 1
 
     def verified(self) -> _Found:
         """Step 2. Raises _Refused."""
@@ -1297,9 +1343,12 @@ class _Run:
                 return 0   # (no updates folder: no request)
         except OSError as e:
             self.say(f"{os.path.join(self.data_dir, UPDATES_DIR)} can't be used ({_why(e)}; a "
-                     "link is never followed): nothing done")
-            self.cool_down()
-            return 1
+                     "link is never followed)"
+                     + (": the update a run before began is finished without it" if unfinished
+                        else ": nothing done"))
+            if not unfinished:
+                self.cool_down()
+                return 1
         before = _lstat_at(self.updates, REQUEST_FILE) if self.updates >= 0 else None
         if before is None and not unfinished:
             return 0   # (started without a request)
@@ -1395,13 +1444,13 @@ class _Run:
                 return 1
         except OSError as e:
             return self.refuse(f"{os.path.dirname(s.binary)} can't be written ({_why(e)})")
-        asked = (self.rid, self.version)
         if self.finish(program, own_request=self.rid) is not None:
-            # (the program may have changed under this process)
-            self.rid, self.version, self.ran = *asked, s.version
-            self.helper, self.noting = False, None
-            return self.refuse("an update a run before began did not end, and was finished "
-                               "first (above): run this again")
+            # the program may have changed under this process. No outcome.json for this
+            # command's request: the one finish() wrote is for the version that runs (it
+            # waits for that update's answer in pending.json, which finish() wrote)
+            self._say(f"update {version}: nothing done: an update a run before began did "
+                      "not end, and was finished first (above): run this again")
+            return 1
         if not newer(self.version, s.version):
             return self.refuse(f"{self.version} is not newer than the installed {s.version}")
         try:
