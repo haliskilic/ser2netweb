@@ -6,6 +6,41 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Added
+- **Live and default settings for mappings and CAN buses** (#175): a change of a mapping or
+  a CAN bus applies at once and is *live*; `config.json` keeps its *default*, which is what
+  the next start runs, until the change is saved as default. A mapping or bus can be saved
+  as default or put back to its default on its own, or all live changes at once; one that
+  would clash with the default or the live version of another (two mappings on one port) is
+  refused with the other one's name. A live delete keeps the mapping's logs and traces and
+  a CAN bus's folder (its databases, replays) until the delete is saved as default, so going
+  back to the default finds them; a mapping that exists only live and is put back to default
+  goes with its files. A timed capture's end is kept in the default too (it still survives a
+  restart). Live changes that are not saved are named in the log and in the audit log
+  (`live_changes_dropped`) when ser2netweb stops, and listed by the update dialog and the
+  approval of the mode *Automatic* ("N live changes are not saved as default and will be
+  lost"); an admin's install then needs *Install anyway*, the mode *Automatic* installs all
+  the same and says in its log line how many it dropped. Audit records `mapping_save_default`,
+  `mapping_revert`, `can_bus_save_default`, `can_bus_revert`, `live_save_all`,
+  `live_revert_all` (REST API: `api_…`). `config.json`'s format does not change.
+
+### Changed
+- The changes of mappings and CAN buses no longer write `config.json` (see Added): the
+  mapping form, a cluster node's remote edit, the REST API's POST / PUT / PATCH / DELETE,
+  start, stop and restart, Copy, the CAN bus form, its periodic frames and databases. Their
+  requests and answers are as before; the messages say "applied" instead of "saved". The
+  other settings (accounts, tokens, the Settings sections, port pools, …) are saved at once
+  as before, with the default mappings and buses.
+- An import (Settings, `POST /api/v1/import`, a backup's "only its mappings") makes its
+  mappings and CAN buses live; the port pools it brings are saved. A reload of
+  `config.json` (SIGHUP, `--reload`, Settings) and a backup restore set the defaults: a
+  mapping or bus without a live change runs the new default, one with a live change keeps
+  it; a reload whose defaults would clash with a live change is refused, naming it.
+- The adapter settings set on a running CAN bus (its settings panel, `PUT …/settings`, the
+  WebSocket's `settings`) are a live change of the bus, without a restart of its hub: saved
+  as default they are kept (before, they lasted until the bus started afresh); put back to
+  default, the bus starts afresh with the saved ones.
+
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This
 is the first release 3.3.0's update check can offer: admins see it, and nodes set to
