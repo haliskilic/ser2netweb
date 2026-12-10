@@ -2784,6 +2784,15 @@ geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile g
   `sudo install -m 0755 /usr/local/bin/ser2netweb.previous /usr/local/bin/ser2netweb &&
   sudo systemctl restart ser2netweb` (helper çalışıyorsa:
   `sudo systemctl try-restart ser2netweb-helper`).
+- **Yarıda kalırsa:** güncelleyici binary'yi değiştirdiği andan güncelleme bitene kadar
+  yanında root'a ait bir not tutar (`/usr/local/bin/.ser2netweb.update`). Arada öldürülürse
+  ya da makine kapanırsa `ser2netweb-update.path` onu bu not için hemen ya da bir sonraki
+  açılışta yeniden başlatır; o çalışma her şeyden önce güncellemeyi bitirir: yeni sürümün
+  raporuna göre (rapor yoksa ser2netweb'i yeniden başlatıp kendi kontrolünü yeniden ister)
+  yeni binary'yi tutar ya da öncekini geri koyar; henüz değiştirilmemiş bir binary olduğu
+  gibi kalır. Bunu `ser2netweb-install.sh` 3.4.0 ve sonrasının path unit'i yapar (bunun için
+  sürümün betiğini bir kez daha çalıştırın); daha eskisiyle güncelleyici bunu bir sonraki
+  güncellemede bitirir ve o arada başka bir güncelleme istenmişse yeni binary'yi tutar.
 - **Proxy:** `sudo systemctl edit ser2netweb-update`, ardından `[Service]` ve
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Kapatmak:** `sudo systemctl disable --now ser2netweb-update.path` (yeniden açmak:

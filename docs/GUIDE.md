@@ -2689,6 +2689,16 @@ the new version's report; without it the binary before is put back and started a
   that holds. Back by hand: `sudo install -m 0755 /usr/local/bin/ser2netweb.previous
   /usr/local/bin/ser2netweb && sudo systemctl restart ser2netweb` (with the helper:
   `sudo systemctl try-restart ser2netweb-helper`).
+- **Stopped halfway:** from the moment it replaces the binary until the update has ended,
+  the updater keeps a note of root's next to it (`/usr/local/bin/.ser2netweb.update`). When
+  it is killed or the machine goes down in between, `ser2netweb-update.path` starts it again
+  for that note, at once or at the next boot, and that run finishes the update before
+  anything else: by the new version's report (it restarts ser2netweb and asks for its check
+  of itself again where that report is not there), it keeps the new binary or puts the one
+  before back; a binary not replaced yet stays as it was. The path unit of
+  `ser2netweb-install.sh` 3.4.0 or later does that (run the script of the release once more
+  for it); with an older one the updater finishes it at the next update, and keeps the new
+  binary when another update was asked for since.
 - **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),

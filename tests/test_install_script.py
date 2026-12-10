@@ -348,7 +348,8 @@ def test_uninstall(shell: str):
             fh.write("[Service]\n")
         # what the updater keeps next to the binary goes with it
         for left in (BIN + ".previous", "usr/local/bin/.ser2netweb.lock",
-                     "usr/local/bin/.ser2netweb.new", "usr/local/bin/.ser2netweb.previous.old"):
+                     "usr/local/bin/.ser2netweb.new", "usr/local/bin/.ser2netweb.previous.old",
+                     "usr/local/bin/.ser2netweb.update"):
             write(rel.path(left), "the updater's")
         assert set(UPDATER) <= set(rel.files())
         out = ok(rel.run("--uninstall"))

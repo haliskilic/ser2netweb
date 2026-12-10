@@ -271,6 +271,9 @@ update_path_unit() {
 # ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
 #   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
+# It also starts it while root's note of an update it began is there (beside the binary):
+# that updater was killed, or the machine went down, before the update ended; the next
+# run, at once (or at boot), finishes it: the new version's check, else the binary before.
 # To switch self-update off (Settings -> Updates then says so, and how to update by hand):
 #   sudo systemctl disable --now ser2netweb-update.path
 Description=ser2netweb update — waits for an update request
@@ -278,6 +281,7 @@ Documentation=https://github.com/haliskilic/ser2netweb
 
 [Path]
 PathExists=/var/lib/ser2netweb/updates/request.json
+PathExists=/usr/local/bin/.ser2netweb.update
 Unit=ser2netweb-update.service
 
 [Install]
@@ -415,10 +419,11 @@ if [ "$uninstall" = 1 ]; then
     fi
     rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$DROPIN_DIR/tmpdir.conf" "$root$BIN_DEST"
     rmdir "$root$DROPIN_DIR" 2>/dev/null || true
-    # the updater, and what it keeps next to the binary (the binary before, its lock)
+    # the updater, and what it keeps next to the binary (the binary before, its lock, the
+    # note of an update it began)
     if remove_update_units; then say "removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST)"; fi
     bin_dir=$root$(dirname "$BIN_DEST")
-    rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock"
+    rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock" "$bin_dir/.$NAME.update"
     removed="$BIN_DEST and $UNIT_DEST"
     kept="$DATA and the user $USER_NAME"
     if [ "$old_install" = 1 ]; then  # 2.9.x's, never moved over: it goes as well

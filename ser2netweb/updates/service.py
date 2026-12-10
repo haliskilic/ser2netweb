@@ -1610,7 +1610,15 @@ class UpdateChecker:
         except OSError as e:
             log(f"WARNING: updates: request {pending['id']}: result.json could not be written "
                 f"({e.strerror or e}): the installer will take the update for failed")
-        if problems:
+        await self._load()
+        last = self.last() or {}
+        state = _install.FAILED if problems else _install.INSTALLED
+        if last.get("id") == pending["id"] and last.get("state") == state:
+            # (checked again for the same update: root's updater, stopped before it said
+            # how it ended, asked for it: reported once)
+            log(f"updates: request {pending['id']}: checked again, as before: {state}")
+            self._set(state, __version__, "; ".join(problems))
+        elif problems:
             why = "; ".join(problems)
             _selfcheck.report_failed(self.state, pending, _install.FAILED,
                                      f"{__version__} does not run as {pending['from']} did: "

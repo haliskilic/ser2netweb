@@ -995,6 +995,28 @@ def test_after_a_restart():
                     last["from"] == OLDER, last
                 await c.stop()
 
+                # ---- checked again for the same update (root's updater, stopped before it
+                # said how the update ended, wrote pending.json again): reported once
+                st = make_state(tmp, mode="off")
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, started_at=time.time()))
+                c = checker(st, gh)
+                await c.start()
+                await until(lambda: install.read_result(tmp, pending["id"]) is not None,
+                            what="result.json")
+                assert install.read_result(tmp, pending["id"])["ok"] is True
+                await until(lambda: c.install_status()["state"] == "installed")
+                assert st.notifier.sent == [] and st.audits == [], (st.notifier.sent, st.audits)
+                assert any(f"request {pending['id']}: checked again, as before: installed" in x
+                           for x in st.lines), st.lines
+                install.write_json(install.file_path(tmp, install.OUTCOME_FILE),
+                                   install.new_outcome({"id": pending["id"], "from": OLDER,
+                                                        "version": __version__},
+                                                       install.INSTALLED, ""))
+                await until(lambda: files_of(tmp) == [], what="the files to go")
+                assert c.last()["at"] == last["at"], "the outcome kept as it was"
+                await c.stop()
+
                 # ---- with the check on, and a state file that names the version before:
                 # update_installed once, not also from the check's own notice
                 data = service.load_state(os.path.join(tmp, service.STATE_FILE))

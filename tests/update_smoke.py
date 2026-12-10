@@ -30,6 +30,9 @@ is gone; pending.json names those that ran before, which the new version must ru
  4. the next build: installed, the service and the helper run it, the mapping that ran
     before runs again, the build before is ser2netweb.previous; then back by hand, as the
     guide says;
+ 4c. the updater killed (SIGKILL) once the next build is in place: root's note of the
+    update makes ser2netweb-update.path start it again, and that run finishes the update
+    (the new version's check of itself, asked for again): installed; back by hand;
  4b. the mode auto (updates.mode "auto", the window any time; ser2netweb asks the stand-in
     for GitHub through a module SER2NETWEB_LIB_OVERRIDE puts first, set in a drop-in of the
     service's unit): a minor release is downloaded and waits for an admin's approval, and
@@ -865,6 +868,53 @@ def installs() -> None:
     say(f"   back by hand: {S.a_version} runs again")
 
 
+@part("4c. the updater killed after the swap: started again for its note, it finishes")
+def killed_after_the_swap() -> None:
+    if S.result_by != "app":
+        say("SKIP: --result-by test (the new version's own check is asked for again)")
+        return
+    note = os.path.join(BIN_DIR, ".ser2netweb.update")
+    every = publish(S.next_version, S.next_bytes)
+    inode = os.stat(BIN).st_ino
+    request = ask(S.next_version, stage(S.next_version, every), ran=[PTY_MAPPING])
+    end = time.monotonic() + 180
+    while os.stat(BIN).st_ino == inode:
+        if time.monotonic() > end:
+            fail("the updater did not put the next build in place within 180 s")
+        time.sleep(0.02)
+    if prop(UPDATER, "ActiveState") != "activating" or not os.path.lexists(note):
+        fail(f"the updater ended before it could be killed ({prop(UPDATER, 'ActiveState')})")
+    run("systemctl", "kill", "--signal=SIGKILL", UPDATER)
+    say("   the updater was killed (SIGKILL) once the next build was in place")
+    S.runs += 1   # (ser2netweb-update.path starts it again for its note)
+    expect(outcome(request, 2 * install.HEALTH_TIMEOUT_S + 240), "installed",
+           re.escape(S.next_version))
+    runs()
+    if prop(UPDATER, "Result") != "success":
+        fail(f"the run that finished it ended as {prop(UPDATER, 'Result')}")
+    if os.path.lexists(note):
+        fail(f"{note} is still there")
+    if sha(BIN) != sha(S.next_bytes) or sha(BIN + ".previous") != S.a_sha:
+        fail(f"{BIN} is not the next build, or {BIN}.previous not build A")
+    if program_names() != ["ser2netweb", "ser2netweb.previous"]:
+        fail(f"{BIN_DIR} holds {program_names()}")
+    wait("the next version answers on /healthz", healthy)
+    wait("the service runs the next build", lambda: runs_binary(SERVICE), 60)
+    wait("the next version runs the mapping on the pseudo-terminal", lambda: listens(
+        S.pty_port), 60)
+    recorded(request, install.INSTALLED)
+    log = journal(UPDATER, 60)
+    if f"update {S.next_version} ({request['id']}): this update did not end" not in log:
+        fail(f"the journal does not say that the next run finished the update:\n{log}")
+    say(f"   the next run finished it: {S.next_version} is installed and runs")
+    # back to build A by hand, as in part 4
+    run("install", "-m", "0755", BIN + ".previous", BIN)
+    run("systemctl", "restart", SERVICE)
+    run("systemctl", "try-restart", HELPER)
+    wait("build A answers again", healthy)
+    baseline()
+
+
 def api(method: str, path: str, body=None):
     """A REST API call with the admin token: (HTTP status, the JSON answer)."""
     data = None if body is None else json.dumps(body).encode()
@@ -1132,7 +1182,8 @@ def main() -> int:
             diagnostics()
             return 1
         for go in (not_newer, only_staged, not_listed, not_attested, tampered,
-                   reports_problems, does_not_start, installs, automatic, real_github):
+                   reports_problems, does_not_start, installs, killed_after_the_swap,
+                   automatic, real_github):
             go()
         try:
             teardown()

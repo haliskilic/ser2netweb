@@ -33,7 +33,8 @@ and any other one added later; the privileged helper's, below):
   (`systemctl enable --now ser2netweb-helper`, which its comment says);
 - the updater of the binary (ser2netweb-update.path and ser2netweb-update.service, which
   ser2netweb-install.sh installs): the path unit watches request.json in the data folder's
-  updates/ and starts the service, root's oneshot run of the INSTALLED binary with
+  updates/ and root's note of an update it did not end (beside the binary) and starts the
+  service, root's oneshot run of the INSTALLED binary with
   --apply-update; of root's capabilities only the three its work needs, nothing writable
   but the binary's folder and the data folder (as a whole: a subfolder's name is the
   service account's to replace with a link), AF_INET / AF_INET6 / AF_UNIX, the helper's
@@ -46,6 +47,7 @@ Run: python3 tests/test_systemd_units.py   (stdlib only)
 """
 import glob
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -287,11 +289,15 @@ def test_update_units():
     assert any(os.path.samefile(u, UPDATER) for u in ALL_UNITS) and os.path.isfile(UPDATER_PATH)
     binary = parse(os.path.join(ROOT, "systemd", "ser2netweb-standalone.service"))
     data = data_dir(binary)
-    # the path unit: the request in the binary unit's data folder starts the updater
+    # the path unit: the request in the binary unit's data folder starts the updater, and
+    # so does root's note of an update it began and did not end (beside the binary)
+    program = one(binary, "ExecStart").split()[0]
+    note = posixpath.join(posixpath.dirname(program), f".{posixpath.basename(program)}.update")
     path = parse(UPDATER_PATH)
     assert set(path) == {"Unit", "Path", "Install"}, set(path)
     assert path["Path"] == [
         ("PathExists", f"{data}/{install.UPDATES_DIR}/{install.REQUEST_FILE}"),
+        ("PathExists", note),
         ("Unit", "ser2netweb-update.service")], path["Path"]
     assert values(path, "WantedBy", "Install") == ["paths.target"]
     # the updater: root's, once, the installed binary (the same file the service runs)
@@ -299,12 +305,11 @@ def test_update_units():
     assert set(unit) == {"Unit", "Service"}, "started by the path unit only: nothing to enable"
     assert not values(unit, "User") and not values(unit, "Group"), "root"
     assert one(unit, "Type") == "oneshot" and not values(unit, "Restart")
-    program = one(binary, "ExecStart").split()[0]
     assert one(unit, "ExecStart") == f"{program} --apply-update --data-dir {data}"
     if sys.platform.startswith("linux"):
         from ser2netweb.updates.install import linux
 
-        assert (linux.BINARY, linux.DATA_DIR) == (program, data)
+        assert (linux.BINARY, linux.DATA_DIR, linux.NOTE_FILE) == (program, data, note)
         assert (linux.UPDATE_PATH_UNIT, linux.UPDATE_SERVICE_UNIT, linux.SERVICE) == (
             os.path.basename(UPDATER_PATH), os.path.basename(UPDATER), "ser2netweb.service")
         assert linux.HELPER == "ser2netweb-helper.service"

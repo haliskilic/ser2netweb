@@ -11,6 +11,15 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   installed from this node's own start in the maintenance window (the window's start plus
   the node's spread), as the text after the approval says, not from the window's start.
   `GET /api/v1/updates` has that time as `install.auto.window.node_at`.
+- Updates, the Linux binary under systemd: when root's updater is killed, or the machine
+  goes down, after it put the new binary in place, its next run finishes the update: the new
+  version's check of itself (asked for again where its report is missing), then the new
+  binary kept or the one before put back. Until now the new binary stayed without that
+  check. The updater keeps a note for it next to the binary (`.ser2netweb.update`), and
+  `ser2netweb-update.path` starts it for that note at once and at boot: run
+  `ser2netweb-install.sh` of this release once for the new path unit (with an older one the
+  update is finished at the next update). It covers the updates this release's updater
+  installs (the installed binary is the updater): from 3.4.0 to a later release.
 
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This

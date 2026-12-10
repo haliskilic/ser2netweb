@@ -55,6 +55,17 @@ apply_update, step by step (each one in the journal of ser2netweb-update.service
   6. outcome.json for ser2netweb: a new file made in the folder (never an existing one,
      never through a link), owned by the data folder's owner, renamed over it.
 
+From step 4 to its end an update has a note of root's beside the program, .<name>.update
+(NOTE_FILE: the request's id, the versions, the new file's size and SHA-256, how far it
+is, what ran before): written before the swap, removed once the update holds or is taken
+back. A run that finds one (its updater was killed, the machine went down) finishes that
+update before anything else (_Run.finish): when the program is the new release, by the
+new version's result.json, or the service restarted and its report awaited as in step 5
+(pending.json written again from the note when the new version took it away), then kept
+or put back; when it is not, the names go back to what they were, and the service is
+restarted when the new version may have run. ser2netweb-update.path starts the updater
+while the note is there (at boot too), so that next run comes at once.
+
 TRUST_FILE, root's (owned by root and writable by no one else, in a folder that is the
 same; missing: GitHub only; one that can't be used: nothing is installed):
 
@@ -109,8 +120,9 @@ from ..manifest import (MANIFEST_MAX_BYTES, NAME, SUMS_MAX_BYTES, Asset, Manifes
 from ..net import FetchError, fetch
 from ..version import newer
 from . import (FAILED, FORMAT, HEALTH_TIMEOUT_S, INSTALLED, JSON_MAX_BYTES, LINUX_EXE,
-               LINUX_SYSTEMD, OUTCOME_FILE, REQUEST_FILE, RESULT_FILE, ROLLED_BACK, STAGED_DIR,
-               UPDATES_DIR, InstallError, Installer, new_outcome, valid_request)
+               LINUX_SYSTEMD, OUTCOME_FILE, PENDING_FILE, REQUEST_FILE, RESULT_FILE,
+               ROLLED_BACK, STAGED_DIR, UPDATES_DIR, InstallError, Installer, new_outcome,
+               new_pending, valid_pending, valid_request)
 
 # what ser2netweb-install.sh installs (systemd/ser2netweb-update.service has the same paths)
 BINARY = howto.INSTALL_SCRIPT_EXECUTABLE
@@ -128,6 +140,10 @@ LOCK_WAIT_S = 300.0          # a run that finds another update in progress waits
 COOL_DOWN_S = 30.0           # ... and one that could not take the request away, before it ends
 SYSTEMCTL_TIMEOUT_S = 150.0  # a restart (the service's stop may take its 90 s)
 TRUST_PATH_MAX, TRUST_URL_MAX = 1024, 2048
+# the note of an update between its swap and its end, beside the program (module docstring)
+NOTE_FILE = posixpath.join(posixpath.dirname(BINARY), f".{posixpath.basename(BINARY)}.update")
+PHASES = ("swap", "restart", "back")   # how far it is: swapping, restarting, going back
+NOTE_SNAPSHOT_CHARS = 16 * 1024        # what ran before, as much as the note keeps of it
 _COPY_CHUNK = 1 << 20
 _ID = re.compile(r"[0-9a-f]{16}")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
@@ -616,6 +632,36 @@ def _trusted_release(version: str, key: str, trust: Trust, current: str,
 # ---------------------------------------------------------------------------------------
 # the program's folder
 # ---------------------------------------------------------------------------------------
+def _kept_snapshot(snapshot: Any) -> dict[str, list[str]]:
+    """What ran before (pending.json's snapshot) as the note keeps it: lists of short
+    ids, NOTE_SNAPSHOT_CHARS in all at most (the note stays well below JSON_MAX_BYTES)."""
+    out: dict[str, list[str]] = {"mappings": [], "can_buses": []}
+    room = NOTE_SNAPSHOT_CHARS
+    for key in out:
+        items = snapshot.get(key) if isinstance(snapshot, dict) else None
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, str) and len(item) + 4 <= room:
+                out[key].append(item)
+                room -= len(item) + 4
+    return out
+
+
+def _valid_note(doc: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """An update's note (NOTE_FILE) that says what one must, else None."""
+    if not isinstance(doc, dict):
+        return None
+    size = doc.get("size")
+    if (not isinstance(doc.get("id"), str) or not _ID.fullmatch(doc["id"])
+            or not all(isinstance(doc.get(k), str) and _VERSION.fullmatch(doc[k])
+                       for k in ("from", "to"))
+            or not isinstance(doc.get("sha256"), str)
+            or not re.fullmatch(r"[0-9a-f]{64}", doc["sha256"])
+            or not isinstance(size, int) or isinstance(size, bool) or size < 0
+            or doc.get("phase") not in PHASES or not isinstance(doc.get("helper"), bool)):
+        return None
+    return {**doc, "snapshot": _kept_snapshot(doc.get("snapshot"))}
+
+
 class _Program:
     """The program file and its folder (root's; a binary run by hand: its user's). Every
     change goes through the folder's descriptor."""
@@ -627,6 +673,7 @@ class _Program:
         self.previous = f"{self.name}.previous"       # the program before the last update
         self.before = f".{self.name}.previous.old"    # ... of the update before, for now
         self.lock_name = f".{self.name}.lock"
+        self.note_name = f".{self.name}.update"       # an update between its swap and end
         self.fd = os.open(self.folder, _DIR)
         self._lock = -1
 
@@ -771,6 +818,65 @@ class _Program:
             self._rename(self.before, self.previous)
         os.fsync(self.fd)
 
+    # ---- the note of an update under way (module docstring) ----
+    def note(self, doc: dict[str, Any]) -> None:
+        """Write the note, whole, as this account's (0600). Raises OSError."""
+        _write_json_at(self.fd, self.note_name, doc, (os.geteuid(), os.getegid()))
+        os.fsync(self.fd)
+
+    def noted(self, owner: int) -> tuple[bool, Optional[dict[str, Any]]]:
+        """(whether there is a note, what it says when it can be used: a regular file of
+        `owner`'s, _valid_note)."""
+        st = _lstat_at(self.fd, self.note_name)
+        if st is None:
+            return False, None
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner:
+            return True, None
+        return True, _valid_note(_read_json_at(self.fd, self.note_name))
+
+    def forget(self) -> None:
+        """The update has ended: its note goes."""
+        _unlink_at(self.fd, self.note_name)
+        try:
+            os.fsync(self.fd)
+        except OSError:
+            pass
+
+    def _digest(self, name: str) -> tuple[int, str]:
+        """(size, SHA-256) of a regular file of the folder. Raises OSError."""
+        fd = _open_regular(name, self.fd)
+        try:
+            h = hashlib.sha256()
+            while chunk := os.read(fd, _COPY_CHUNK):
+                h.update(chunk)
+            return os.fstat(fd).st_size, h.hexdigest()
+        finally:
+            os.close(fd)
+
+    def holds(self, size: int, sha256: str) -> bool:
+        """Whether the program file is the one of that size and SHA-256. Raises OSError."""
+        st = _lstat_at(self.fd, self.name)
+        if st is None or not stat.S_ISREG(st.st_mode) or st.st_size != size:
+            return False
+        return self._digest(self.name) == (size, sha256)
+
+    def tidy(self) -> None:
+        """After an update that stopped before its swap was done, or once its way back had
+        put the program before in place: the names as they were before it began (its new
+        file gone, the program's second name .previous gone, the .previous of the update
+        before back under that name). Raises OSError."""
+        self.discard()
+        program, previous = _lstat_at(self.fd, self.name), _lstat_at(self.fd, self.previous)
+        if program is not None and previous is not None and (
+                (program.st_dev, program.st_ino) == (previous.st_dev, previous.st_ino)
+                or (program.st_size == previous.st_size
+                    and self._digest(self.name) == self._digest(self.previous))):
+            _unlink_at(self.fd, self.previous)
+            previous = None
+        if previous is None and self.exists(self.before):
+            self._rename(self.before, self.previous)
+        os.fsync(self.fd)
+
 
 # ---------------------------------------------------------------------------------------
 # root's updater
@@ -800,6 +906,8 @@ class _Run:
         self.owner = (-1, -1)  # the data folder's owner: whose outcome.json becomes
         self.stopped = False   # SIGTERM / SIGINT came
         self.helper = False    # the helper unit ran when the update began
+        self.ran = system.version   # the version before the update (outcome.json's "from")
+        self.noting: Optional[dict[str, Any]] = None   # the update's note (NOTE_FILE)
 
     def say(self, text: str) -> None:
         about = " ".join(x for x in (self.version, f"({self.rid})" if self.rid else "") if x)
@@ -826,10 +934,13 @@ class _Run:
             os.close(data)
 
     def outcome(self, state: str, detail: str) -> None:
-        """outcome.json for ser2netweb (step 6); `from` is this binary's version, not what
-        a request said."""
-        doc = new_outcome({"id": self.rid, "from": self.s.version, "version": self.version},
+        """outcome.json for ser2netweb (step 6); `from` is this binary's version (the
+        note's, for an update a run before began), not what a request said."""
+        doc = new_outcome({"id": self.rid, "from": self.ran, "version": self.version},
                           state, _line(detail, 1000))
+        if self.updates < 0:
+            self.say(f"{OUTCOME_FILE} could not be written (no updates folder)")
+            return
         try:
             _write_json_at(self.updates, OUTCOME_FILE, doc, self.owner)
         except OSError as e:
@@ -851,13 +962,41 @@ class _Run:
             self.program.discard()
         if self.updates >= 0:
             self.outcome(FAILED, why)
+        self.cool_down()   # (an update's note that is still there starts the next run)
         return 1
 
     def cool_down(self) -> None:
-        """Before a run ends that left the request in place: the path unit starts the next
-        one at once, and this keeps that from being a busy loop."""
-        if os.path.lexists(os.path.join(self.data_dir, UPDATES_DIR, REQUEST_FILE)):
+        """Before a run ends that left the request (or an update's note) in place: the path
+        unit starts the next one at once, and this keeps that from being a busy loop."""
+        if os.path.lexists(os.path.join(self.data_dir, UPDATES_DIR, REQUEST_FILE)) \
+                or os.path.lexists(self.note_path()):
             time.sleep(self.s.cool_down)
+
+    def note_path(self) -> str:
+        folder, name = os.path.split(os.path.abspath(self.s.binary))
+        return os.path.join(folder, f".{name}.update")
+
+    # ---- the update's note ----
+    def snapshot(self) -> dict[str, list[str]]:
+        """What ran before the update, as ser2netweb noted it in pending.json for this
+        request (empty when it did not): kept in the note, for pending.json to be written
+        again should the new version have taken it away before its check could be asked
+        for once more. It only says what the new version must run again."""
+        pending = valid_pending(_read_json_at(self.updates, PENDING_FILE)) \
+            if self.updates >= 0 else None
+        return _kept_snapshot(pending["snapshot"] if pending is not None
+                              and pending["id"] == self.rid else None)
+
+    def mark(self, program: _Program, phase: str) -> None:
+        """The note says how far the update is (once it was written: best effort)."""
+        if self.noting is None:
+            return
+        self.noting = {**self.noting, "phase": phase, "helper": self.helper,
+                       "at": time.time()}
+        try:
+            program.note(self.noting)
+        except OSError as e:
+            self.say(f"note: {program.note_name} could not be written ({_why(e)})")
 
     # ---- systemd ----
     def systemctl(self, *args: str) -> tuple[int, str]:
@@ -885,20 +1024,43 @@ class _Run:
         _rc, out = self.systemctl("is-active", unit)
         return _line(out.splitlines()[0] if out else "unknown", 40)
 
-    def restart(self) -> str:
+    def restart(self, program: Optional[_Program] = None, phase: str = "") -> str:
         """Restart what runs the program: the helper unit when it runs (root's, the same
-        file; first, so that ser2netweb finds its own version of it), then the service.
-        "" when the service's restart went through, else why not."""
+        file; first, so that ser2netweb finds its own version of it), then the service;
+        with `phase`, the note says so first. "" when the service's restart went
+        through, else why not."""
         s = self.s
         # (once it was restarted for the update it is restarted for the way back too,
         # whatever the new version made of it)
         if self.helper or self.state(s.helper) == "active":
             self.helper = True
+        if program is not None and phase:
+            self.mark(program, phase)
+        if self.helper:
             rc, out = self.systemctl("restart", s.helper)
             self.say(f"{s.helper} restarted" if rc == 0 else
                      f"note: {s.helper} could not be restarted ({_last(out)})")
         rc, out = self.systemctl("restart", s.service)
         return "" if rc == 0 else f"systemctl restart {s.service} failed ({_last(out)})"
+
+    def judged(self, result: Optional[dict[str, Any]]) -> tuple[Optional[str], str]:
+        """What the new version's result.json says of this update: ("", "") when it is this
+        request's, of this version, ok, and the service is active; (why, "") when it
+        reports problems; (None, what there is) while it does not say that yet."""
+        s = self.s
+        if result is None or result.get("id") != self.rid:
+            return None, "no result.json"
+        if result.get("version") != self.version:
+            return None, f"a result of version {_line(result.get('version'), 40)!r}"
+        if result.get("ok") is True:
+            state = self.state(s.service)
+            if state == "active":
+                return "", ""
+            return None, f"the result is ok, but {s.service} is {state}"
+        problems = result.get("problems")
+        told = "; ".join(_line(p, 200) for p in problems[:5]) \
+            if isinstance(problems, list) else ""
+        return f"the new version reports problems: {told or 'it does not say which'}", ""
 
     def healthy(self) -> str:
         """Wait for the new version's word (step 5): "" once result.json has this request's
@@ -909,20 +1071,13 @@ class _Run:
         while True:
             if self.stopped:
                 return "the updater was stopped before the new version reported"
-            result = _read_json_at(self.updates, RESULT_FILE)
-            if result is not None and result.get("id") == self.rid:
-                if result.get("version") != self.version:
-                    seen = f"a result of version {_line(result.get('version'), 40)!r}"
-                elif result.get("ok") is True:
-                    state = self.state(s.service)
-                    if state == "active":
-                        return ""
-                    seen = f"the result is ok, but {s.service} is {state}"
-                else:
-                    problems = result.get("problems")
-                    told = "; ".join(_line(p, 200) for p in problems[:5]) \
-                        if isinstance(problems, list) else ""
-                    return f"the new version reports problems: {told or 'it does not say which'}"
+            if self.updates < 0:
+                return "the data folder has no updates folder for the new version's report"
+            verdict, now = self.judged(_read_json_at(self.updates, RESULT_FILE))
+            if verdict is not None:
+                return verdict
+            if now != "no result.json":
+                seen = now
             if time.monotonic() >= end:
                 return (f"the new version did not report within {s.health_timeout:.0f} s "
                         f"({seen}; {s.service} is {self.state(s.service)})")
@@ -965,47 +1120,151 @@ class _Run:
             program.discard()
             return self.refuse("the updater was stopped")
         _unlink_at(self.updates, RESULT_FILE)   # (one an update before left, or a made-up one)
+        # (from here to its end the update has its note: a run after one that was killed
+        # finishes it)
+        self.noting = {"id": self.rid, "from": s.version, "to": self.version,
+                       "sha256": asset.sha256, "size": asset.size, "phase": "swap",
+                       "helper": False, "snapshot": self.snapshot(), "at": time.time()}
         try:
+            program.note(self.noting)
             program.swap()
         except OSError as e:
             program.discard()
+            program.forget()
             return self.refuse(f"{program.path} could not be replaced ({_why(e)})")
         self.say(f"{program.path} is {self.version} now; {s.version} is kept as "
                  f"{program.path}.previous")
+        return self.prove(program)
+
+    def prove(self, program: _Program) -> int:
+        """Step 5 for the new program in place: restart, the new version's report; then
+        kept or put back (settle)."""
+        s = self.s
         try:
-            why = self.restart()
+            why = self.restart(program, "restart")
             if not why:
                 self.say(f"{s.service} restarted: waiting up to {s.health_timeout:.0f} s for "
                          "the new version's report")
                 why = self.healthy()
         except Exception as e:   # (a fault here must not leave an unproven version in place)
             why = f"the updater failed ({type(e).__name__}: {_line(e, 200)})"
+        return self.settle(program, why)
+
+    def settle(self, program: _Program, why: str) -> int:
+        """The end of an update whose new program is in place: kept when `why` is empty,
+        else the program before put back and restarted; then its note goes and
+        outcome.json says how it ended (step 6)."""
+        s = self.s
         if not why:
             program.commit()
+            program.forget()
             self.say(f"installed: {self.version} reports no problem and {s.service} is active")
             self.outcome(INSTALLED, f"{self.version} is installed and runs")
             return 0
-        self.say(f"going back to {s.version}: {_line(why, 1000)}")
+        self.say(f"going back to {self.ran}: {_line(why, 1000)}")
+        self.mark(program, "back")
         try:
             program.roll_back()
         except OSError as e:
+            program.forget()   # (a next run would fail the same way)
             self.say(f"{program.path} could not be put back ({_why(e)}): the version before "
                      f"is {program.path}.previous")
-            self.outcome(FAILED, f"{why}; and {s.version} could not be put back ({_why(e)}): "
+            self.outcome(FAILED, f"{why}; and {self.ran} could not be put back ({_why(e)}): "
                                  f"it is {program.path}.previous")
             return 1
         # (the starts that failed were the new version's: they don't count against this one)
         for unit in (s.service, s.helper) if self.helper else (s.service,):
             self.systemctl("reset-failed", unit)
         again = self.restart()
+        program.forget()
         # written once the restart has stopped the new version: the answer is for the
         # version before (which waits for it), not one the new version could take as
         # its own and clear away
-        self.outcome(ROLLED_BACK, f"{why}; and {s.version}, put back, did not start: {again}"
+        self.outcome(ROLLED_BACK, f"{why}; and {self.ran}, put back, did not start: {again}"
                      if again else why)
-        self.say(f"rolled back: {program.path} is {s.version} again"
+        self.say(f"rolled back: {program.path} is {self.ran} again"
                  + (f" ({again})" if again else f", {s.service} restarted"))
         return 1
+
+    def finish(self, program: _Program, own_request: str = "") -> Optional[int]:
+        """An update a run before began and did not end (its note is there: that updater
+        was killed, or the machine went down): finished before anything else. The program
+        is the new release: kept or put back by the new version's result.json, or by its
+        report after the service is restarted (pending.json written again from the note
+        when it is gone: the new version takes it away once it has checked itself); it is
+        not: the names as they were, and the service restarted when the new version may
+        have run. `own_request`: the id of the request this run is for, whose
+        pending.json may be overwritten. Returns the exit code, None when there was
+        nothing to finish."""
+        s = self.s
+        there, note = program.noted(s.root)
+        if not there:
+            return None
+        if note is None:
+            self.say(f"{program.folder}/{program.note_name} is not an update's note: removed")
+            program.forget()
+            return None
+        self.rid, self.version, self.ran = note["id"], note["to"], note["from"]
+        self.helper, self.noting = note["helper"], dict(note)
+        phase = note["phase"]
+        self.say(f"this update did not end (its updater stopped at the step {phase!r} it "
+                 f"began {_when(note.get('at'))}): it is finished now")
+        try:
+            new = program.holds(note["size"], note["sha256"])
+        except OSError as e:
+            program.forget()
+            self.say(f"{program.path} can't be read ({_why(e)}): nothing more can be done here")
+            self.outcome(FAILED, f"the updater was stopped, and {program.path} can't be read "
+                                 f"({_why(e)})")
+            return 1
+        if not new:
+            program.tidy()
+            program.forget()
+            if phase == "swap":
+                self.say(f"{program.path} was not replaced yet: nothing changed")
+                self.outcome(FAILED, "the updater was stopped before it put the new program "
+                                     "in place: nothing changed")
+                return 1
+            for unit in (s.service, s.helper) if self.helper else (s.service,):
+                self.systemctl("reset-failed", unit)
+            again = self.restart()
+            why = f"the updater was stopped while it went back to {self.ran}"
+            self.outcome(ROLLED_BACK, f"{why}; and {self.ran} did not start: {again}"
+                         if again else why)
+            self.say(f"rolled back: {program.path} is not {self.version}"
+                     + (f" ({again})" if again else f", {s.service} restarted"))
+            return 1
+        # the program is the new release
+        if phase == "back":
+            return self.settle(program, "the updater was stopped while it went back to "
+                                        f"{self.ran}")
+        if self.updates >= 0:
+            # (the new version's word, once it may have been started: before the restart
+            # began, a result.json is none of its own)
+            verdict, _now = self.judged(_read_json_at(self.updates, RESULT_FILE)) \
+                if phase == "restart" else (None, "")
+            if verdict is not None:
+                return self.settle(program, verdict)
+            pending = valid_pending(_read_json_at(self.updates, PENDING_FILE))
+            if pending is not None and pending["id"] not in (self.rid, own_request):
+                # another update was handed over since: the new version ran, and its check
+                # of itself can't be asked for this one any more
+                program.commit()
+                program.forget()
+                self.say(f"kept without the new version's report: another update "
+                         f"({pending['id']}) was asked for since")
+                return 0
+            if pending is None or pending["id"] != self.rid:
+                try:
+                    _write_json_at(self.updates, PENDING_FILE, new_pending(
+                        {"id": self.rid, "from": self.ran, "version": self.version},
+                        LINUX_SYSTEMD, note["snapshot"]), self.owner)
+                    self.say(f"{PENDING_FILE} is written again, for the new version's check "
+                             "of itself")
+                except OSError as e:
+                    self.say(f"{PENDING_FILE} could not be written ({_why(e)})")
+        self.say(f"{program.path} is {self.version}: its check of itself is asked for again")
+        return self.prove(program)
 
     def verified(self) -> _Found:
         """Step 2. Raises _Refused."""
@@ -1030,27 +1289,47 @@ class _Run:
         if os.geteuid() != s.root:
             self.say("only root's ser2netweb-update.service installs an update: nothing done")
             return 1
+        unfinished = os.path.lexists(self.note_path())   # (an update a run before began)
         try:
             self.open_updates()
         except FileNotFoundError:
-            return 0   # (no updates folder: no request)
+            if not unfinished:
+                return 0   # (no updates folder: no request)
         except OSError as e:
             self.say(f"{os.path.join(self.data_dir, UPDATES_DIR)} can't be used ({_why(e)}; a "
                      "link is never followed): nothing done")
             self.cool_down()
             return 1
-        before = _lstat_at(self.updates, REQUEST_FILE)
-        if before is None:
+        before = _lstat_at(self.updates, REQUEST_FILE) if self.updates >= 0 else None
+        if before is None and not unfinished:
             return 0   # (started without a request)
         locked = ""
         try:
             program = self.program = _Program(s.binary)
             if not program.lock(s.lock_wait, s.poll):
-                self.say("another update is in progress: nothing done, the request stays")
+                self.say("another update is in progress: nothing done"
+                         + (", the request stays" if before is not None else ""))
                 self.cool_down()
                 return 1
         except OSError as e:   # (a read-only /usr/local: the request is answered below)
             locked = f"{os.path.dirname(s.binary)} can't be written ({_why(e)})"
+        if self.program is not None and not locked:
+            finished = self.finish(self.program)
+            if finished is not None:
+                # the program may have changed under this process: a request is for the
+                # next run, which the path unit starts as soon as this one ends
+                if os.path.lexists(self.note_path()):
+                    self.cool_down()
+                elif before is not None:
+                    self._say("update: the request that waits is taken up by the next run")
+                return finished
+        if before is None:
+            if locked:
+                self.say(f"an update a run before began did not end, and {locked}: it can't "
+                         "be finished")
+                self.cool_down()
+                return 1
+            return 0
         # step 1: the request, read and taken away
         asked = _read_json_at(self.updates, REQUEST_FILE)
         if not _take_away(self.updates, REQUEST_FILE):
@@ -1116,6 +1395,13 @@ class _Run:
                 return 1
         except OSError as e:
             return self.refuse(f"{os.path.dirname(s.binary)} can't be written ({_why(e)})")
+        asked = (self.rid, self.version)
+        if self.finish(program, own_request=self.rid) is not None:
+            # (the program may have changed under this process)
+            self.rid, self.version, self.ran = *asked, s.version
+            self.helper, self.noting = False, None
+            return self.refuse("an update a run before began did not end, and was finished "
+                               "first (above): run this again")
         if not newer(self.version, s.version):
             return self.refuse(f"{self.version} is not newer than the installed {s.version}")
         try:
@@ -1135,6 +1421,16 @@ class _Run:
 def _last(text: str) -> str:
     lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
     return _line(lines[-1], 200) if lines else "no message"
+
+
+def _when(t: object) -> str:
+    """An epoch time as the local time, for the journal."""
+    if not isinstance(t, (int, float)) or isinstance(t, bool):
+        return "at a time it did not note"
+    try:
+        return time.strftime("at %Y-%m-%d %H:%M:%S", time.localtime(t))
+    except (ValueError, OverflowError, OSError):
+        return "at a time it did not note"
 
 
 @contextmanager
