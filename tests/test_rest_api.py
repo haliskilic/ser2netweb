@@ -221,21 +221,28 @@ def main():
         print("telnet over UDP saved as raw, unused close-on named in `warnings`  OK")
 
         # ---- a save that can't be written: JSON 500 save_failed, nothing left in memory ----
+        # (a mapping is live, ser2netweb/live.py: creating one writes nothing and works; the
+        # port pools are saved)
         if os.name == "posix" and os.geteuid() != 0:
+            pools_before = api("GET", "/api/v1/pools", token=token, expect=200)[1]["pools"]
             os.chmod(tmp, 0o500)  # config.json can't be replaced
             try:
-                code, err = api("POST", "/api/v1/mappings", token=token,
-                                body=dict(new, name="unsaved",
-                                          network={"mode": "server", "bind_ip": "127.0.0.1",
-                                                   "port": free_port()}))
+                code, made = api("POST", "/api/v1/mappings", token=token,
+                                 body=dict(new, name="unsaved", enabled=False,
+                                           network={"mode": "server", "bind_ip": "127.0.0.1",
+                                                    "port": free_port()}))
+                code2, err = api("PUT", "/api/v1/pools", token=token, body={"pools": [
+                    {"name": "unsaved", "port": free_port(), "bind_ip": "127.0.0.1"}]})
             finally:
                 os.chmod(tmp, 0o700)
-            assert code == 500 and err["error"] == "save_failed" and \
-                err["detail"].startswith("Could not save config.json: "), (code, err)
-            code, listing = api("GET", "/api/v1/mappings", token=token, expect=200)
-            assert [x["name"] for x in listing["mappings"]] == ["api-renamed"], listing
-            print("failed save: JSON 500 save_failed with the reason, the mapping is not kept "
-                  "in memory  OK")
+            assert code == 201, (code, made)
+            assert code2 == 500 and err["error"] == "save_failed" and \
+                err["detail"].startswith("Could not save config.json: "), (code2, err)
+            code, listing = api("GET", "/api/v1/pools", token=token, expect=200)
+            assert listing["pools"] == pools_before, listing
+            api("DELETE", f"/api/v1/mappings/{made['id']}", token=token, expect=200)
+            print("failed save: JSON 500 save_failed with the reason, nothing kept in memory "
+                  "(a live mapping change writes nothing and works)  OK")
         else:
             print("SKIP: failed-save check needs a POSIX non-root run")
 

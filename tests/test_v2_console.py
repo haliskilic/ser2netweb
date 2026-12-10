@@ -86,7 +86,9 @@ def main():
             "serial_parity": "N", "serial_stopbits": "1", "serial_flowcontrol": "none",
             "network_mode": "server", "network_protocol": "raw", "network_bind_ip": "127.0.0.1",
             "network_port": str(MAP_PORT)}, header=True)
-        mid = json.load(open(cfg))["mappings"][0]["id"]
+        # (the mapping is live, ser2netweb/live.py: what runs, from the mappings export)
+        mid = json.loads(op.open("http://127.0.0.1:%d/settings/config/export" % UI)
+                         .read().decode())["mappings"][0]["id"]
         session = next(c.value for c in jar if c.name == SESSION)
         time.sleep(0.5)
         device = serial.Serial(dev_b, 115200, timeout=1)

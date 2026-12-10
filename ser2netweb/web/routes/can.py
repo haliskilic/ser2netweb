@@ -502,14 +502,16 @@ class CanCalls:
             return _not_saved(e)
         if gone is None:
             return _not_found(c)
+        # (live, ser2netweb/live.py: its files stay until the deletion is saved as default,
+        # or the next start prunes them)
         await self._apply()
-        await asyncio.to_thread(self.state.can.delete_files, bid)
         self._log(c, f"CAN bus deleted: {gone.label()}")
         self._audit(c, "can_bus_delete", gone.label())
         return JSONResponse({"deleted": bid})
 
     async def _lifecycle(self, request: Request, c: Caller, action: str) -> Response:
-        """start / stop (saved as the bus's `enabled`, as a mapping's) and restart."""
+        """start / stop (the bus's `enabled`, live as a mapping's: ser2netweb/live.py) and
+        restart."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)

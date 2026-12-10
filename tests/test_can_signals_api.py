@@ -83,7 +83,7 @@ def _signals(srv: Server) -> None:
     st, out = put_db(admin, LAB, "bus.dbc", big.encode())
     assert st == 201 and out["database"]["messages"] == 6, out
     assert out["database"]["attached"] is True, out["database"]
-    assert srv.saved_config()["can_buses"][0]["signals"]["databases"] == ["bus.dbc"]
+    assert admin.get(f"/buses/{LAB}")[1]["signals"]["databases"] == ["bus.dbc"]  # (live)
     st, out = put_db(admin, LAB, "bus.dbc", DBC.encode())
     assert st == 200, "replaced"
     st, out = put_db(admin, LAB, "spare.dbc", DBC.encode(), "?attach=false")
@@ -218,7 +218,7 @@ def _signals(srv: Server) -> None:
     assert st == 200 and out["mqtt"]["password"] == "********", out["mqtt"]
     assert out["mqtt"]["client_key_password"] == "********"
     def stored() -> dict:
-        return srv.saved_config()["can_buses"][0]["mqtt"]
+        return srv.live_config(adm_b)["can_buses"][0]["mqtt"]  # (live: ser2netweb/live.py)
 
     assert stored()["password"] == "s3cret-pw" and stored()["client_key_password"] == "k3y-pw"
     for api in (viewer, operator, admin, ui_adm):

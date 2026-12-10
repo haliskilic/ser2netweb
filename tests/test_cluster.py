@@ -622,11 +622,13 @@ def test_manual_peer_and_remote_control():
             time.sleep(0.1)
         assert json.loads(body)["mappings"][0]["serial"] == "/dev/ttyEDITED", \
             "remote edit did not change the peer's mapping"
-        assert notice() == ("ok", f"“REMOTE1” saved on 127.0.0.1:{ui_b}."), notice()
+        assert notice() == ("ok", f"“REMOTE1” applied on 127.0.0.1:{ui_b}."), notice()
         html = op.open(f"http://127.0.0.1:{ui_a}/api/cluster/status", timeout=10).read().decode()
         assert "ttyEDITED" in html, "A's fleet view must show the edit at once"
-        assert json.load(open(os.path.join(tb, "config.json")))["mappings"][0]["mqtt"][
-            "password"] == "remote1-broker-pw", "a blank password field keeps the peer's"
+        # (the edit is live on the peer, ser2netweb/live.py: its mapping as it runs)
+        _, body = raw_request(ui_b, f"/api/cluster/mapping-data?mid={mid}", hdr)
+        assert json.loads(body)["mapping"]["mqtt"]["password"] == "remote1-broker-pw", \
+            "a blank password field keeps the peer's"
         assert not trapped(trap), "the edit must be saved on the peer itself"
         assert f"\tcluster_remote_save\tREMOTE1\t{claim}\n" in open(
             os.path.join(tb, "audit.log"), encoding="utf-8").read()
@@ -645,16 +647,21 @@ def test_manual_peer_and_remote_control():
                 r = e
             return r.status if hasattr(r, "status") else r.code, r.read().decode()
 
+        def b_mappings():  # B's mappings as they run (an edit is live: ser2netweb/live.py)
+            ids = [m["id"] for m in json.load(open(os.path.join(tb, "config.json")))["mappings"]]
+            return [json.loads(raw_request(ui_b, f"/api/cluster/mapping-data?mid={i}",
+                                           hdr)[1])["mapping"] for i in ids]
+
         # every setting survives an unchanged edit of the form A renders, posted as a
         # browser posts it (and A, reading the mapping back, finds nothing B didn't keep)
-        before = json.load(open(os.path.join(tb, "config.json")))["mappings"]
+        before = b_mappings()
         for sink in form_cases.mappings():
             q = urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": sink["id"]})
             code, page = get_a(f"/api/cluster/peer-form?{q}")
             assert code == 200, (sink["name"], code, page[:300])
             got = post_page("/api/cluster/peer-save", browser_post(page))
             assert got == (200, ""), (sink["name"], got)
-        after = json.load(open(os.path.join(tb, "config.json")))["mappings"]
+        after = b_mappings()
         assert form_cases.relevant(after) == form_cases.relevant(before), [
             (a["name"], a, b_) for a, b_ in zip(form_cases.relevant(before),
                                                 form_cases.relevant(after), strict=True)
@@ -692,14 +699,14 @@ def test_manual_peer_and_remote_control():
         # a trace path typed into the form reaches the peer only as a bare file name
         trace_edit = {**edit, "serial_port": "/dev/ttyEDITED", "opt_trace_both": "/data/config.json"}
         assert post_a("/api/cluster/peer-save", trace_edit) == 200
-        bcfg = {}
+        bm: dict = {}
         for _ in range(20):
-            bcfg = json.load(open(os.path.join(tb, "config.json")))
-            if bcfg["mappings"][0]["options"]["trace_both"]:
+            bm = json.loads(raw_request(ui_b, f"/api/cluster/mapping-data?mid={mid}",
+                                        hdr)[1])["mapping"]
+            if bm["options"]["trace_both"]:
                 break
             time.sleep(0.1)
-        assert bcfg["mappings"][0]["options"]["trace_both"] == "config.json", \
-            bcfg["mappings"][0]["options"]["trace_both"]
+        assert bm["options"]["trace_both"] == "config.json", bm["options"]["trace_both"]
 
         # editing a mapping id the peer doesn't have is refused (no create via the proxy)
         ghost = {**edit, "id": "nosuchid9999"}
@@ -729,7 +736,7 @@ def test_manual_peer_and_remote_control():
                           {**edit, "network_port": str(busy.getsockname()[1])}) == 200
             kind, text = notice()
             assert kind == "warn" and text.startswith(
-                f"“REMOTE1” saved on 127.0.0.1:{ui_b}, but it could not start: "), (kind, text)
+                f"“REMOTE1” applied on 127.0.0.1:{ui_b}, but it could not start: "), (kind, text)
             assert post_a("/api/cluster/control-peer", {**acts["stop"], "action": "restart"}) == 200
             kind, text = notice()
             assert kind == "warn" and text.startswith(

@@ -574,11 +574,11 @@ var CAN = (function () {
         var d = res.data || {}, warnings = d.warnings || [];
         var page = CAN.base() + "/can/" + encodeURIComponent(d.id);
         if (!warnings.length) { location.href = page; return; }
-        // saved, with something to know: shown here, the form now edits that bus
+        // applied, with something to know: shown here, the form now edits that bus
         form.setAttribute("data-bid", d.id);
         form.setAttribute("data-can-form", "edit");
         try { history.replaceState(history.state, "", page + "/edit"); } catch (err) {}
-        var b = CAN.banner(msg, "warn", t("saved_warnings", "Saved. Note:"), warnings, true);
+        var b = CAN.banner(msg, "warn", t("saved_warnings", "Applied. Note:"), warnings, true);
         var a = el("a", "", t("open_bus", "Open the bus’s page"));
         a.href = page;
         b.appendChild(a);

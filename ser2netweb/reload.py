@@ -13,7 +13,10 @@ with its clients (one that should run but doesn't is started); one that changed 
 and started with its new settings, one that is gone is removed, a new one started; the
 cluster is restarted only when its settings changed. The CAN buses are brought in line the
 same way (CanManager.apply: a bus whose adapter, bus or record settings changed starts afresh,
-another change is applied to it live). The admin UI's certificate files, and
+another change is applied to it live). The file's mappings and CAN buses are their new
+defaults (ser2netweb/live.py, rebase): one with a live change keeps it (a live change against
+the new default then), and the reload is refused when a live change kept would clash with
+them. A reload writes nothing. The admin UI's certificate files, and
 those of the TLS listeners of unchanged mappings, are read again for new connections
 (ser2netweb/tlsreload.py). The admin UI's address can't move while it listens: a changed one is
 reported, and used from the next start.
@@ -25,7 +28,7 @@ import dataclasses
 import json
 from typing import Any, Optional
 
-from . import sdnotify, tlsreload
+from . import live, sdnotify, tlsreload
 from .config import AppConfig, ConfigError, mqtt_clashes
 from .engine.access import server_ssl
 
@@ -218,24 +221,12 @@ def _refusals(cur: AppConfig, new: AppConfig) -> tuple[list[str], dict[str, Any]
 
 
 def _copy_into(cur: AppConfig, new: AppConfig) -> None:
-    """Make `cur` hold `new` in place. A mapping that didn't change keeps its object (its
-    runner was built from it), and so does a CAN bus."""
+    """Make `cur` hold `new` in place, but for the mappings and CAN buses (the new defaults:
+    live.rebase)."""
     for f in dataclasses.fields(AppConfig):
-        if f.name in ("load_notes", "ids_created", "tolerated"):
+        if f.name in ("load_notes", "ids_created", "tolerated", "mappings", "can_buses"):
             continue
-        if f.name == "mappings":
-            kept = []
-            for m in new.mappings:
-                old = cur.get_mapping(m.id)
-                kept.append(old if old is not None and old.to_dict() == m.to_dict() else m)
-            cur.mappings[:] = kept
-        elif f.name == "can_buses":
-            buses = {b.id: b for b in cur.can_buses}
-            cur.can_buses[:] = [buses[b.id] if b.id in buses
-                                and buses[b.id].to_dict() == b.to_dict() else b
-                                for b in new.can_buses]
-        else:
-            setattr(cur, f.name, getattr(new, f.name))
+        setattr(cur, f.name, getattr(new, f.name))
 
 
 async def reload_config(state, source: str, actor_ip: str = "local",
@@ -295,6 +286,13 @@ async def _reload(state) -> tuple[bool, str]:
         problems, still = await asyncio.to_thread(_refusals, cur, new)
         if problems:
             return False, "; ".join(problems)
+        # the live changes kept (live.rebase) must fit the new defaults
+        if state.live_changes():
+            live_maps, live_buses = live.rebased(state, new.mappings, new.can_buses)
+            trial = dataclasses.replace(new, mappings=live_maps, can_buses=live_buses)
+            trial.tolerated = dict(cur.tolerated)
+            if problem := live.rebase_problem(state, trial):
+                return False, problem
         # the admin UI's TLS: its files are read again (a renewed certificate); settings
         # that changed must be usable, as Settings -> Admin TLS requires
         def tls_of(admin):
@@ -309,6 +307,7 @@ async def _reload(state) -> tuple[bool, str]:
             state.log(note)
         before = capture(cur)
         _copy_into(cur, new)
+        live.rebase(state, new.mappings, new.can_buses, check=False)  # (checked above)
         cur.tolerated = still
         state.store.note_read(seen)  # in use now: a save no longer replaces an outside edit
         state.store.replaced_edit = None

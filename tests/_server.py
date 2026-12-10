@@ -199,6 +199,20 @@ class Server:
                 time.sleep(0.02)
         raise AssertionError("unreachable")
 
+    def live_config(self, browser: "Browser") -> dict:
+        """saved_config() with the mappings and CAN buses that run in place of their
+        defaults (a change of one is live until it is saved as default: ser2netweb/live.py),
+        read through `browser`'s session (an operator or admin): the mappings export."""
+        st, _h, body = browser.get("/settings/config/export")
+        assert st == 200, (st, body[:300])
+        live = json.loads(body)
+        out = self.saved_config()
+        out["mappings"] = live["mappings"]
+        out.pop("can_buses", None)
+        if live.get("can_buses"):
+            out["can_buses"] = live["can_buses"]
+        return out
+
     def stop(self) -> None:
         if getattr(self, "proc", None) is None:
             return

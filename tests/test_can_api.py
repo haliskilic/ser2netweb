@@ -12,7 +12,8 @@ the session cookie and the CSRF header), against a real server with simulated bu
     token -> 401 at once; made and revoked in Settings -> Access tokens, shown once;
   * every call: adapters (the simulated bus, used_by), list / get / create (validation,
     Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops, its files
-    go), start / stop / restart (enabled saved), status, ids, frames (after, limit,
+    stay until the deletion is saved as default: ser2netweb/live.py), start / stop /
+    restart (enabled, live), status, ids, frames (after, limit,
     missed), send (one frame and a list: sent with seq and the echo's time stamps, the
     peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
@@ -229,7 +230,7 @@ def _all(srv: Server) -> None:
     bid = made["id"]
     assert made["warnings"], "takes part, no transmission: the form's warning"
     running(admin, bid)
-    assert any(b["id"] == bid for b in srv.saved_config()["can_buses"])
+    assert any(b["id"] == bid for b in admin.get("/buses")[1]["buses"])  # (live: live.py)
     st, out = admin.patch(f"/buses/{bid}", {"notes": "patched", "tx": {"rate_limit": 5}})
     assert st == 200 and out["notes"] == "patched" and out["tx"]["rate_limit"] == 5, out
     assert out["bus"]["bitrate"] == 125000 and out["changed"] is True, out
@@ -242,7 +243,7 @@ def _all(srv: Server) -> None:
     assert out["notes"] == "", "PUT replaces the whole bus"
     st, out = admin.post(f"/buses/{bid}/stop")
     assert st == 200 and out["changed"] is True and out["status"]["state"] == "stopped", out
-    assert next(b for b in srv.saved_config()["can_buses"] if b["id"] == bid)["enabled"] is False
+    assert admin.get(f"/buses/{bid}")[1]["enabled"] is False  # (live: ser2netweb/live.py)
     st, out = admin.post(f"/buses/{bid}/stop")
     assert st == 200 and out["changed"] is False, out
     st, out = admin.post(f"/buses/{bid}/restart")
@@ -257,7 +258,8 @@ def _all(srv: Server) -> None:
     assert os.path.isdir(data), data
     st, out = admin.delete(f"/buses/{bid}")
     assert st == 200 and out == {"deleted": bid}, out
-    assert not os.path.exists(data) and admin.get(f"/buses/{bid}")[0] == 404
+    assert os.path.isdir(data) and admin.get(f"/buses/{bid}")[0] == 404, "a live delete " \
+        "keeps the bus's files"
     assert admin.delete(f"/buses/{bid}")[0] == 404
     audit = audit_of(srv)
     for action in ("api_can_bus_create", "api_can_bus_update", "api_can_bus_stop",
@@ -344,7 +346,7 @@ def _all(srv: Server) -> None:
                                                        "period_ms": 20, "note": "beat"})
     assert st == 201 and out["job"]["can_id"] == "1A0", out
     job = out["job"]["id"]
-    stored = next(b for b in srv.saved_config()["can_buses"] if b["id"] == LAB)
+    stored = admin.get(f"/buses/{LAB}")[1]  # (live: ser2netweb/live.py)
     assert [j["id"] for j in stored["tx"]["periodic"]] == [job], stored["tx"]
 
     def sent() -> int:

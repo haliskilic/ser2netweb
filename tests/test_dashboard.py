@@ -95,13 +95,13 @@ def main():
 
         st, _, _ = b.post("/api/mappings/bulk", {"action": "stop", "ids": ["aaaaaaaaaaa1", "aaaaaaaaaaa3"]}, htmx=True)
         assert st == 200
-        en = {x["name"]: x["enabled"] for x in srv.saved_config()["mappings"]}
+        en = {x["name"]: x["enabled"] for x in srv.live_config(b)["mappings"]}
         assert en == {"Alpha": False, "Beta": True, "Gamma": False}, en
         st, _, body = b.get("/api/status")
         assert st == 200, "a change must send the new table even with the old hash"
         b.op.addheaders = []
         st, _, _ = b.post("/api/mappings/bulk", {"action": "start", "ids": ["aaaaaaaaaaa1", "aaaaaaaaaaa3"]}, htmx=True)
-        assert all(x["enabled"] for x in srv.saved_config()["mappings"])
+        assert all(x["enabled"] for x in srv.live_config(b)["mappings"])
         assert b.post("/api/mappings/bulk", {"action": "explode", "ids": ["aaaaaaaaaaa1"]}, htmx=True)[0] == 400
         assert b.post("/api/mappings/bulk", {"action": "stop"}, htmx=True)[0] == 400
         v = Browser(srv.base)

@@ -138,7 +138,7 @@ def test_cross_site(srv) -> None:
         st, _, body = b._open(req)
         assert st == 403 and body.decode().strip() == CROSS_SITE, (method, path, st)
     assert b.get("/settings")[0] == 200, "still signed in: the sign-out was refused"
-    assert any(c["id"] == "m1" for c in srv.saved_config()["mappings"]), "not deleted"
+    assert any(c["id"] == "m1" for c in srv.live_config(b)["mappings"]), "not deleted"
 
     # this UI's own pages; a reverse proxy that passes the browser's host name; no header.
     # (A browser behind the TLS proxy has its cookies under the names for https: __Host-…)

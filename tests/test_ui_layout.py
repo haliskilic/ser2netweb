@@ -589,7 +589,7 @@ def feedback_checks(browser, base, problems):
     press(short_edit)
     page.wait_for_selector("#form-panel form")
     page.click("#form-panel button[type=submit]")
-    if not until("() => document.getElementById('ui-status').textContent.includes('“short” saved.')"):
+    if not until("() => document.getElementById('ui-status').textContent.includes('“short” applied.')"):
         bad("a save was not confirmed")
     page.wait_for_timeout(300)
     if active() != short_edit:
@@ -885,8 +885,7 @@ def can_checks(browser, base, problems, config_path):
         return r.status, r.json()
 
     def bus_config():
-        with open(config_path, encoding="utf-8") as fh:
-            return {b["id"]: b for b in json.load(fh).get("can_buses", [])}
+        return {b["id"]: b for b in running(page, base).get("can_buses", [])}
 
     page.goto(f"{base}/login")
     page.fill("input[name=username]", USER)
@@ -1155,6 +1154,20 @@ def can_checks(browser, base, problems, config_path):
     problems.extend(f"CAN page: {e}" for e in errors)
 
 
+def running(page, url, config_path="", key=""):
+    """The mappings and CAN buses as they run (a change of one is live until it is saved as
+    default: ser2netweb/live.py, so config.json does not have it): {"mappings", "can_buses"}
+    of this node through the page's session (the mappings export), of a peer (`key`: the
+    cluster key) through its mapping-data, for the mappings its config.json names."""
+    if not key:
+        return page.request.get(url + "/settings/config/export").json()
+    with open(config_path, encoding="utf-8") as fh:
+        ids = [m["id"] for m in json.load(fh)["mappings"]]
+    return {"mappings": [page.request.get(f"{url}/api/cluster/mapping-data?mid={i}",
+                                          headers={"X-Cluster-Key": key}).json()["mapping"]
+                         for i in ids]}
+
+
 def preview_import(page, base, text, mode="merge"):
     """Upload a mappings file through the Settings import form; the preview is shown."""
     page.goto(f"{base}/settings#import")
@@ -1182,8 +1195,7 @@ def import_round_trip(browser, base, problems, config_path):
         page.locator("form[action='/settings/config/import/apply'] button[type=submit]").click()
 
     def stored():
-        with open(config_path, encoding="utf-8") as fh:
-            m = next(m for m in json.load(fh)["mappings"] if m["name"] == "roundtrip")
+        m = next(m for m in running(page, base)["mappings"] if m["name"] == "roundtrip")
         return m["options"]["closeon"], m["options"]["banner"], m["options"]["idle_timeout_s"]
     before = stored()
     if before[:2] != ("ctrl-a\x01nil\x00", "Port \\N\\r\\n"):
@@ -1282,8 +1294,7 @@ def ops_checks(browser, base, problems, config_path):
         problems.append("TLS upload: the form with the new paths doesn't count as unsaved")
     if page.locator("input[name=cert][form=tls-upload]").input_value():
         problems.append("TLS upload: the file input was not emptied")
-    with open(config_path, encoding="utf-8") as fh:
-        saved = next(m for m in json.load(fh)["mappings"] if m["name"] == LONG_WORDS)
+    saved = next(m for m in running(page, base)["mappings"] if m["name"] == LONG_WORDS)
     if saved["network"]["tls_cert"]:
         problems.append("TLS upload: the upload changed the stored mapping before a save")
     problems.extend(f"ops: browser error: {e}" for e in errors
@@ -1838,12 +1849,14 @@ def main():
             dashboard()
             token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
             form_data = "() => [...new FormData(document.querySelector('#form-panel form'))]"
-            for where, tmp, url_of in (
-                    ("this node", nodes[0][1], lambda mid: f"/api/mappings/{mid}/form"),
+            for where, tmp, url_of, node, node_key in (
+                    ("this node", nodes[0][1], lambda mid: f"/api/mappings/{mid}/form", base,
+                     ""),
                     ("the peer", nodes[1][1], lambda mid: "/api/cluster/peer-form?" +
-                     urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": mid}))):
-                with open(os.path.join(tmp, "config.json"), encoding="utf-8") as fh:
-                    before = form_cases.relevant(json.load(fh)["mappings"])
+                     urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": mid}),
+                     f"http://127.0.0.1:{ui_b}", key)):
+                cfg_path = os.path.join(tmp, "config.json")
+                before = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
                 for sink in form_cases.mappings():
                     url = url_of(sink["id"])
                     sent = page.request.get(base + url, headers={"X-CSRF-Token": token}).text()
@@ -1868,8 +1881,7 @@ def main():
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")
-                with open(os.path.join(tmp, "config.json"), encoding="utf-8") as fh:
-                    after = form_cases.relevant(json.load(fh)["mappings"])
+                after = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
                 problems.extend(f"{a['name']} on {where} changed by an unchanged save: {a} -> {b}"
                                 for a, b in zip(before, after, strict=True) if a != b)
             print("mapping form: the browser posts what tests/_formsubmit.py computes; an "

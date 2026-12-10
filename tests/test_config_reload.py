@@ -480,17 +480,23 @@ def test_restore_applies_changes() -> None:
         srv.start()
         ca = socket.create_connection(("127.0.0.1", pa), timeout=5)
         wait(lambda: clients(srv, "a1") == 1, "the client")
-        code, view = api(srv, "GET", "/mappings/b1")
-        code, out = api(srv, "PUT", "/mappings/b1", dict(view, name="B2"))
-        assert code == 200, out
-        cb = socket.create_connection(("127.0.0.1", pb), timeout=5)
-        wait(lambda: clients(srv, "b1") == 1, "B2's client")
-        from ser2netweb.config import ConfigStore
-        backups = ConfigStore(srv.config_path).backup_names()  # newest (in use) first
         b = Browser(srv.base)
         b.login("admin", PW)
-        st, _, page = b.post("/settings/backups/restore", {"name": backups[1]})
-        assert f"Restored {backups[1]}" in page and "Mappings it leaves as they are kept " \
+        # a save: config.json (A and B) is the newest backup
+        b.post("/settings/retention", {"trace_max_age_days": "6", "log_max_age_days": "0"})
+        from ser2netweb.config import ConfigStore
+        target = ConfigStore(srv.config_path).backup_names()[0]  # newest (in use) first
+        # B's default changed (a mapping's edit is live, ser2netweb/live.py: here config.json
+        # edited and reloaded), and B, which has no live change, runs it
+        cfg = srv.saved_config()
+        cfg["mappings"][1]["name"] = "B2"
+        write_config(srv, cfg)
+        st, _, page = b.post("/settings/config/reload", {})
+        assert "config.json was read again and applied" in page and names(srv) == ["A", "B2"]
+        cb = socket.create_connection(("127.0.0.1", pb), timeout=5)
+        wait(lambda: clients(srv, "b1") == 1, "B2's client")
+        st, _, page = b.post("/settings/backups/restore", {"name": target})
+        assert f"Restored {target}" in page and "Mappings it leaves as they are kept " \
             "running." in page, page[-1500:]
         assert names(srv) == ["A", "B"]
         assert still_connected(ca), "a mapping the restore leaves as it is keeps its client"

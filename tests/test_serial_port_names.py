@@ -158,8 +158,13 @@ def test_server():
             except urllib.error.HTTPError as e:
                 return e.code, json.loads(e.read() or b"{}")
 
-        def names():
-            return {m["name"]: m for m in srv.saved_config()["mappings"]}
+        browser: list = []
+
+        def names():  # (the mappings that run: a change is live, ser2netweb/live.py)
+            if not browser:
+                browser.append(Browser(srv.base))
+                browser[0].login("admin", PW)
+            return {m["name"]: m for m in srv.live_config(browser[0])["mappings"]}
 
         # REST create / update
         st, data = api("POST", "/api/v1/mappings", _body("second", "com7"))

@@ -80,7 +80,7 @@ def main():
         b.login("admin", PW)
 
         def stored():
-            return next(m for m in srv.saved_config()["mappings"] if m["id"] == mid)
+            return next(m for m in srv.live_config(b)["mappings"] if m["id"] == mid)
 
         # a form opened, then the mapping changed elsewhere (another tab saved it)
         _st, _h, page = b.get(f"/api/mappings/{mid}/form")
@@ -117,11 +117,11 @@ def main():
         assert b.post(f"/api/mappings/{mid}", method="DELETE", htmx=True)[0] == 200
         st, again = post_form(b, "/api/mappings/save", mine)
         assert st == 400 and "no longer exists" in again and "New mapping" in again, again[:800]
-        assert not srv.saved_config()["mappings"], "nothing re-created by the stale form"
+        assert not srv.live_config(b)["mappings"], "nothing re-created by the stale form"
         shown = browser_post(again)
         assert "id" not in dict(shown) and "rev" not in dict(shown), shown
         assert post_form(b, "/api/mappings/save", shown)[0] == 200
-        (readded,) = srv.saved_config()["mappings"]
+        (readded,) = srv.live_config(b)["mappings"]
         assert readded["name"] == "PLC-1" and readded["id"] != mid, readded["id"]
         print("deleted while its form was open: shown as a new mapping, saved under a new "
               "id  OK")
@@ -138,7 +138,7 @@ def main():
         st, _, err = api(srv, "PUT", f"/api/v1/mappings/{mid}", dict(body, name="stale"),
                          {"If-Match": etag})
         assert st == 412 and err["error"] == "precondition_failed", (st, err)
-        assert stored_name(srv, mid) == "via API"
+        assert stored_name(srv, b, mid) == "via API"
         for value in ('W/' + etag, '"0000"'):   # weak tags never match; another revision
             assert api(srv, "PUT", f"/api/v1/mappings/{mid}", body, {"If-Match": value})[0] == 412
         assert api(srv, "PUT", f"/api/v1/mappings/{mid}", dict(body, name="any"),
@@ -148,14 +148,14 @@ def main():
         _st, h, _ = api(srv, "GET", f"/api/v1/mappings/{mid}")
         assert api(srv, "DELETE", f"/api/v1/mappings/{mid}",
                    headers={"If-Match": h["ETag"]})[0] == 200
-        assert not srv.saved_config()["mappings"]
+        assert not srv.live_config(b)["mappings"]
         print("REST: ETag on GET/PUT; If-Match (strong) guards PUT and DELETE (412); "
               "without it as before  OK")
     print("\nPASS: edits made for an older revision of a mapping are not saved silently")
 
 
-def stored_name(srv, mid):
-    return next(m["name"] for m in srv.saved_config()["mappings"] if m["id"] == mid)
+def stored_name(srv, b, mid):  # (as it runs: a change is live, ser2netweb/live.py)
+    return next(m["name"] for m in srv.live_config(b)["mappings"] if m["id"] == mid)
 
 
 if __name__ == "__main__":

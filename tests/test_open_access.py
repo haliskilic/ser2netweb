@@ -123,8 +123,13 @@ def main():
                            stderr=subprocess.STDOUT)
 
     def config():
+        """config.json, with the mappings that run (live: ser2netweb/live.py; the export)."""
         with open(cfg_path, encoding="utf-8") as fh:
-            return json.load(fh)
+            saved = json.load(fh)
+        st, body, _ = admin.get("/settings/config/export")
+        assert st == 200, st
+        saved["mappings"] = json.loads(body)["mappings"]
+        return saved
 
     try:
         assert wait_port(UI), "server did not start"

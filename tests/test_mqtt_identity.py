@@ -405,8 +405,13 @@ def test_server():
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read() or b"{}")
 
+    browser: list = []
+
+    def stored():  # (the mappings that run: a change is live, ser2netweb/live.py)
+        return srv.live_config(browser[0]) if browser else srv.saved_config()
+
     def names():
-        return [m["name"] for m in srv.saved_config()["mappings"]]
+        return [m["name"] for m in stored()["mappings"]]
 
     with Server(boot_config([free_port(), free_port()], broker)) as srv:
         log = srv.output()
@@ -419,6 +424,7 @@ def test_server():
 
         b = Browser(srv.base)
         b.login("admin", PW)
+        browser.append(b)
         st, _, body = b.post("/api/mappings/save", form("C", "plant/line3", [PUMP], free_port()))
         assert st == 400 and "takes writes from it" in body, (st, body[:500])
         st, _, body = b.post("/api/mappings/save", form("C", "plant/c", [dict(TEMP, name="status")],
@@ -427,7 +433,7 @@ def test_server():
         assert names() == ["A", "B"]
         st, _, body = b.post("/api/mappings/save", form("C", "plant/line5", [PUMP], free_port()))
         assert st == 200 and names() == ["A", "B", "C"], (st, body[:300])
-        stored_b = srv.saved_config()["mappings"][1]
+        stored_b = stored()["mappings"][1]
         edit = form("B renamed", "plant/line3/", [PUMP, TEMP], stored_b["network"]["port"],
                     id=stored_b["id"])
         st, _, body = b.post("/api/mappings/save", edit)
@@ -444,7 +450,7 @@ def test_server():
         st, _, _ = b.post("/api/mappings/bulk", {"action": "start", "ids": [stored_b["id"]]},
                           htmx=True)
         assert st == 400, st
-        assert srv.saved_config()["mappings"][1]["enabled"] is False
+        assert stored()["mappings"][1]["enabled"] is False
         print("form: a /set topic shared with an enabled mapping and a reserved point name "
               "refused; another base topic, or the clashing one disabled, saved  OK")
 
@@ -513,8 +519,8 @@ def test_server():
 
         st, _, _ = b.post("/api/mappings/aaaaaaaaaaa1/duplicate", {})
         assert st == 200
-        copy = next(m for m in srv.saved_config()["mappings"] if m["name"] == "A (copy)")
-        orig = srv.saved_config()["mappings"][0]
+        copy = next(m for m in stored()["mappings"] if m["name"] == "A (copy)")
+        orig = stored()["mappings"][0]
         assert (copy["enabled"], copy["mqtt"]["client_id"], copy["mqtt"]["base_topic"]) == (
             False, "", "plant/line3-copy"), copy["mqtt"]
         assert copy["network"]["port"] != orig["network"]["port"]
@@ -522,7 +528,7 @@ def test_server():
                       id=copy["id"])
         st, _, body = b.post("/api/mappings/save", enable)
         assert st == 200, (st, body[:400])
-        assert next(m for m in srv.saved_config()["mappings"] if m["id"] == copy["id"])["enabled"]
+        assert next(m for m in stored()["mappings"] if m["id"] == copy["id"])["enabled"]
         print("copy: disabled, no client ID, '-copy' base topic, its own port; enabled next to "
               "the original after its serial port changed  OK")
 

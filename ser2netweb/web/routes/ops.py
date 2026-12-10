@@ -1,5 +1,9 @@
 """Mapping operations shared by several entry points (web UI, cluster peers, REST API):
-validate + persist + apply, without any HTTP concerns."""
+validate + persist + apply, without any HTTP concerns.
+
+A change of a mapping or a CAN bus is live (ser2netweb/live.py): it changes what runs and
+the live configuration, not config.json, until it is saved as default (save_default) or
+put back to default (revert); the other settings are saved at once."""
 from __future__ import annotations
 
 import asyncio
@@ -8,7 +12,7 @@ import itertools
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from ... import i18n, importer
+from ... import i18n, importer, live
 from ...config import (
     ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
     sparkplug_identity, valid_mapping_id,
@@ -20,7 +24,7 @@ from .forms import mapping_from_form
 if TYPE_CHECKING:
     from ...can.config import CanBusConfig
     from ...config import AppConfig, PortPool
-    from ...state import AppState
+    from ...state import AppState, ConfigEdit
     from .forms import Form
 
 
@@ -208,11 +212,11 @@ async def apply_action(state: AppState, mid: str, action: str) -> ActionResult:
 
 async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> list[ActionResult]:
     """Start/stop/restart the mappings with these ids (once each, in this order; the
-    dashboard's bulk action) with one save.
+    dashboard's bulk action) in one change.
 
-    The enabled flags are saved first (when one changes; a start or stop takes no backup
-    of its own, see ConfigStore.save), then the supervisor brings each runner in line (it
-    reads the config when the mapping's turn comes). Start and stop are idempotent: a
+    The enabled flags are changed first (when one changes; live, ser2netweb/live.py: a
+    restart of ser2netweb runs the default's), then the supervisor brings each runner in
+    line (it reads the config when the mapping's turn comes). Start and stop are idempotent: a
     start leaves a mapping that runs with its settings as it is, clients and serial port
     included (changed=False); restart always restarts. A start or restart that can't be
     saved (e.g. the mapping shares a serial port with a running one, or config.json can't
@@ -305,10 +309,11 @@ def _refuse_clashes(config: AppConfig, started: list[MappingConfig]) -> dict[str
 async def delete_mapping(state: AppState, mid: str,
                          expected: Callable[[MappingConfig], bool] | None = None,
                          ) -> MappingConfig | None:
-    """Remove a mapping from the config, stop it and drop its log and traces. Returns the removed
-    MappingConfig, or None when no mapping has that id. Raises ConfigError when the deletion
-    can't be saved (then nothing is deleted), StaleRevision when `expected` (a test of the
-    mapping, e.g. its revision) fails."""
+    """Remove a mapping from the (live) config and stop it. Its log and traces stay until
+    the deletion is saved as default (live.save_default; a revert finds them), or the next
+    start prunes them. Returns the removed MappingConfig, or None when no mapping has that
+    id. Raises ConfigError when the deletion can't be made (then nothing is deleted),
+    StaleRevision when `expected` (a test of the mapping, e.g. its revision) fails."""
     removed = None
     async with state.edit_config():
         m = state.config.get_mapping(mid)
@@ -318,9 +323,7 @@ async def delete_mapping(state: AppState, mid: str,
             state.config.mappings.remove(m)
             removed = m
     if removed is not None:  # by the stored id, never the id from the request
-        await state.supervisor.remove_mapping(removed.id)
-        state.delete_mapping_log(removed.id)
-        state.delete_mapping_traces(removed.id)
+        await state.forget_mappings([removed.id])  # (its runner and open log file)
     return removed
 
 
@@ -366,12 +369,14 @@ def _pools_conflict(result: AppConfig, plan: importer.ImportPlan) -> str:
 
 
 async def import_mappings(state: AppState, plan: importer.ImportPlan,
-                          mode: str) -> tuple[list[dict], list[MappingConfig], bool]:
-    """Import `plan` in `mode` as one change: one save (so one backup of the configuration it
-    replaces), then the mappings it added or changed are (re)started; replace restarts them
-    all. A mapping a merge updates keeps what its file doesn't say (importer.apply_import).
-    Returns (the preview rows, the new mapping list, whether the configuration it replaced
-    is in backups/). Raises ConfigError when the result can't be saved, and nothing has
+                          mode: str) -> tuple[list[dict], list[MappingConfig], ConfigEdit]:
+    """Import `plan` in `mode` as one change: its mappings and CAN buses are live
+    (ser2netweb/live.py: saved as default by live.save_default), the port pools it brings
+    are saved (one backup of the configuration they replace); then the mappings it added or
+    changed are (re)started; replace restarts them all. A mapping a merge updates keeps what
+    its file doesn't say (importer.apply_import). Returns (the preview rows, the new mapping
+    list, the ConfigEdit: whether config.json was written and the configuration it replaced
+    is in backups/). Raises ConfigError when the result can't be kept, and nothing has
     changed then. Shared by the import form and the REST API."""
     async with state.edit_config() as edit:
         before = {m.id for m in state.config.mappings}
@@ -400,7 +405,7 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan,
         for m in touched:
             await state.supervisor.apply_mapping(m)
         await state.supervisor.apply_pools(state.config.pools)
-    return rows, new_maps, edit.backed_up
+    return rows, new_maps, edit
 
 
 def import_conflict(config: AppConfig, mappings: list[MappingConfig],
@@ -458,3 +463,22 @@ def pool_rows(state: AppState) -> list[dict]:
                    "busy": 0, "handed": 0, "refused": 0, "last_refused": 0}
         rows.append(row)
     return rows
+
+
+# ---------------- live and default settings (ser2netweb/live.py) ----------------
+def live_changes(state: AppState) -> live.LiveChanges:
+    """The live changes of the mappings and CAN buses (live.live_changes)."""
+    return live.live_changes(state)
+
+
+async def save_default(state: AppState, mappings: live.Ids = None, can_buses: live.Ids = None,
+                       *, ip: str = "local", user: str = "", api: bool = False) -> live.Outcome:
+    """Save live changes as default (live.save_default: its arguments, result and
+    errors)."""
+    return await live.save_default(state, mappings, can_buses, ip=ip, user=user, api=api)
+
+
+async def revert(state: AppState, mappings: live.Ids = None, can_buses: live.Ids = None,
+                 *, ip: str = "local", user: str = "", api: bool = False) -> live.Outcome:
+    """Put live changes back to default (live.revert: its arguments, result and errors)."""
+    return await live.revert(state, mappings, can_buses, ip=ip, user=user, api=api)

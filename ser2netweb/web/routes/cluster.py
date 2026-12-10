@@ -788,9 +788,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             ctx.audit(request, "cluster_edit", f"{addr}/{name}")
             why = res.get("start_error")   # from a 2.9+ peer
             why, raw = reason(why) if isinstance(why, str) else ("", "")
-            note = (notice(_("“{0}” saved on {1}, but it could not start: {2}").format(
+            note = (notice(_("“{0}” applied on {1}, but it could not start: {2}").format(
                         name, addr, why), "warn", detail=raw) if why
-                    else notice(_("“{0}” saved on {1}.").format(name, addr)))
+                    else notice(_("“{0}” applied on {1}.").format(name, addr)))
             # read it back: what the peer didn't keep of what was sent (an older version)
             after = await state.cluster.get_peer(target, "/api/cluster/mapping-data",
                                                  {"mid": form.get("id", "")})
@@ -802,7 +802,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return Response("", headers={"HX-Trigger": "refreshCluster", **note})
             state.log(f"cluster: {addr} (version {version or '?'}) did not keep "
                       f"{', '.join(lost)} of '{name}'")
-            text = _("Saved on {0} (version {1}), but it did not keep: {2}.").format(
+            text = _("Applied on {0} (version {1}), but it did not keep: {2}.").format(
                 addr, version or "?", ", ".join(lost[:12]) + (" …" if len(lost) > 12 else ""))
             return HTMLResponse(f'<div class="banner warn">{escape(text)} <button type="button" '
                                 f'class="btn sm" data-cancel>{escape(_("Close"))}</button></div>',

@@ -408,7 +408,7 @@ def test_server():
             return e.code, json.loads(e.read() or b"{}")
 
     def points():
-        return [p["name"] for p in srv.saved_config()["mappings"][0]["modbus_poll"]["points"]]
+        return [p["name"] for p in srv.live_config(b)["mappings"][0]["modbus_poll"]["points"]]
     kept = ["Sıcaklık"]
 
     port = free_port()
@@ -464,12 +464,12 @@ def test_server():
             assert '<textarea name="modbus_points"' in body
             shown = body.split('<textarea name="modbus_points"', 1)[1].split(">", 1)[1]
             assert shown.startswith(text.replace('"', "&#34;")), (text, shown[:80])
-            assert points() == kept and len(srv.saved_config()["mappings"]) == 2
+            assert points() == kept and len(srv.live_config(b)["mappings"]) == 2
         st, _, body = b.post("/api/mappings/save", dict(
             edit, modbus_points='[{"name": "b", "unit": "2", "scale": "0.5", "fn": 3, '
                                 '"writable": "false"}]'))
         assert st == 200, (st, body[:600])
-        saved = srv.saved_config()["mappings"][0]["modbus_poll"]["points"][0]
+        saved = srv.live_config(b)["mappings"][0]["modbus_poll"]["points"][0]
         assert (saved["unit"], saved["scale"], saved["writable"]) == (2, 0.5, False), saved
         print("form: invalid points answered 400 with the text and id kept; loose values "
               "saved as what was meant  OK")

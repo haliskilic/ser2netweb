@@ -511,13 +511,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         warnings = " ".join(ops.pool_warnings(state, stored)) if stored is not None else ""
         if saved.start_error:  # saved, but it didn't start: say why, and what to do
             why, raw = _start_failure(saved.start_error, saved.retrying)
-            note = notice(" ".join(filter(None, [_("“{0}” saved, but it could not start: {1}")
+            note = notice(" ".join(filter(None, [_("“{0}” applied, but it could not start: {1}")
                                                  .format(msg, why), warnings])),
                           "warn", focus, raw)
         elif warnings:
-            note = notice(_("“{0}” saved.").format(msg) + " " + warnings, "warn", focus=focus)
+            note = notice(_("“{0}” applied.").format(msg) + " " + warnings, "warn", focus=focus)
         else:
-            note = notice(_("“{0}” saved.").format(msg), focus=focus)
+            note = notice(_("“{0}” applied.").format(msg), focus=focus)
         return Response("", headers={**TRIGGER, **note})
 
     async def mapping_delete(request: Request) -> Response:

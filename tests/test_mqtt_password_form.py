@@ -52,7 +52,7 @@ def main():
         b.login("admin", PW)
 
         def stored():
-            return srv.saved_config()["mappings"][0]["mqtt"]["password"]
+            return srv.live_config(b)["mappings"][0]["mqtt"]["password"]  # (live.py)
 
         def save(**kw):
             st, _, body = b.post("/api/mappings/save", form(port, **kw), htmx=True)

@@ -5,9 +5,10 @@ POST /api/v1/mappings/{id}/capture (15 minutes, 1 hour, 24 hours; the REST API t
 number of minutes up to CAPTURE_MAX_S). The mapping keeps its clients and its serial port:
 only its trace writer is opened, and closed again at the end (Supervisor.retrace).
 
-The end time is stored in the mapping's options (trace_until, Unix seconds), so a capture
-goes on after a restart and ends on time; one whose time passed while ser2netweb was not
-running ends before the mappings start. While this process runs the time left is counted
+The end time is stored in the mapping's options (trace_until, Unix seconds), in the live
+mapping and in its default (ser2netweb/live.py: a capture is no live change, and config.json
+keeps it whatever else is live), so a capture goes on after a restart and ends on time; one
+whose time passed while ser2netweb was not running ends before the mappings start. While this process runs the time left is counted
 on the monotonic clock: a step of the system clock neither cuts a capture short nor keeps
 it going. trace_until is no setting: the edits (the form, a REST POST / PUT / PATCH, an
 import, a Copy) keep a mapping's own and give a new one none. However it was set anyway (by
@@ -97,6 +98,7 @@ class Captures:
             if m.options.trace_both:
                 raise CaptureRefused("tracing")
             until = m.options.trace_until = time.time() + seconds
+            self._saved_too(mapping_id, until)
             self._ends[m.id] = (until, time.monotonic(), float(seconds))
         await self.state.supervisor.retrace(mapping_id)
         return until
@@ -117,9 +119,18 @@ class Captures:
                     return False  # (extended while this waited for the configuration)
                 self._ends.pop(mapping_id, None)
                 m.options.trace_until = 0.0
+                self._saved_too(mapping_id, 0.0)
         finally:
             await self.state.supervisor.retrace(mapping_id)
         return True
+
+    def _saved_too(self, mapping_id: str, until: float) -> None:
+        """The capture's end in the mapping's default too, when it has one (in the
+        configuration's edit: config.json keeps it)."""
+        layer = getattr(self.state, "saved", None)   # (a test's stand-in may have none)
+        saved = layer.get_mapping(mapping_id) if layer is not None else None
+        if saved is not None:
+            saved.options.trace_until = until
 
     # ---------------- the watcher ----------------
     async def end_overdue(self) -> None:

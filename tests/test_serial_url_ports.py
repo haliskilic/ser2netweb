@@ -144,11 +144,11 @@ def test_server():
         # web form: a URL port is refused with a visible error, nothing is stored
         st, _, page = b.post("/api/mappings/save", form_fields("relay", "socket://10.0.0.1:502"))
         assert st == 400 and "URL" in page and "banner error" in page, (st, page[:300])
-        assert srv.saved_config()["mappings"] == [], "a URL port must not be stored"
+        assert srv.live_config(b)["mappings"] == [], "a URL port must not be stored"
         # a real device saves
         st, _, _ = b.post("/api/mappings/save", form_fields("good", "/dev/ser2net-test"))
         assert st == 200, st
-        assert srv.saved_config()["mappings"][0]["serial"]["port"] == "/dev/ser2net-test"
+        assert srv.live_config(b)["mappings"][0]["serial"]["port"] == "/dev/ser2net-test"
         print("form: a URL serial port is refused; a device path saves  OK")
 
         # REST create + update
@@ -167,7 +167,7 @@ def test_server():
                 "network": {"mode": "server", "bind_ip": "127.0.0.1", "port": free_port()}}
         st, data = api("POST", "/api/v1/mappings", body)
         assert st == 400 and "URL" in data.get("detail", ""), (st, data)
-        mid = srv.saved_config()["mappings"][0]["id"]
+        mid = srv.live_config(b)["mappings"][0]["id"]
         st, data = api("PUT", f"/api/v1/mappings/{mid}", body)
         assert st == 400 and "URL" in data.get("detail", ""), (st, data)
         print("REST: create and update reject a URL serial port  OK")

@@ -2,7 +2,10 @@
 
 A single AppState instance is created at startup and shared by the web layer and
 the engine. Config mutations go through ``edit_config`` (under ``config_lock``): they
-are persisted atomically, or undone, before the supervisor is reconciled.
+are persisted atomically, or undone, before the supervisor is reconciled. ``config`` is
+the live configuration; ``saved`` holds the mappings and CAN buses config.json has (their
+defaults: a change of one is live until it is saved as default, ser2netweb/live.py), and
+every write of config.json writes ``disk_config()`` (``write_config``).
 
 All activity (logins/logouts, serial port open/close, client connect/disconnect,
 mapping start/stop/edit, HTTP requests, errors) is funneled through ``log()`` and
@@ -41,6 +44,7 @@ from .config import (
     valid_mapping_id,
 )
 from .i18n import _
+from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
 from .engine.cluster import ClusterDiscovery
 from .engine.portlist import PortWatcher
@@ -669,14 +673,20 @@ async def _to_its_end(task: asyncio.Future) -> bool:
 @dataclasses.dataclass
 class ConfigEdit:
     """What AppState.edit_config did, once its block has ended."""
-    saved: bool = False      # config.json was written (False: the block changed nothing)
+    saved: bool = False      # config.json was written (False: the block changed nothing in it)
     backed_up: bool = True   # what config.json held before is in backups/ (False: failed)
+    live: bool = False       # the live mappings or CAN buses changed (not written: live.py)
 
 
 class AppState:
     def __init__(self, store: ConfigStore, config: AppConfig):
         self.store = store
+        # the live configuration (what runs), never swapped for another object: the
+        # cluster, the runners and the requests hold it
         self.config = config
+        # the mappings and CAN buses config.json holds, their defaults (ser2netweb/live.py):
+        # at start what runs
+        self.saved = SavedLayer.of(config)
         self.data_dir = os.path.dirname(os.path.abspath(store.path))
         store.log = self.log  # a backup that fails, a clock behind the backups
         store.on_replaced = self._outside_edit_replaced  # (a save replaced a hand edit)
@@ -1271,7 +1281,7 @@ class AppState:
             self.config.users = [u for u in before if not any(u is g for g in gone)]
             self.config.prune_personal_tokens()  # (their access tokens go with them)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
-                await asyncio.to_thread(self.store.save, self.config, validate=False)
+                await self.write_config(validate=False)
             except OSError as e:
                 self.config.users, self.config.personal_tokens = before, tokens
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
@@ -1393,7 +1403,7 @@ class AppState:
             except accounts.AccountError as e:
                 return False, str(e)
             try:  # like the command itself: an unrelated bad setting must not block this
-                await asyncio.to_thread(self.store.save, self.config, validate=False)
+                await self.write_config(validate=False)
             except OSError as e:
                 change.undo()
                 return False, f"could not save config.json: {e}"
@@ -1405,22 +1415,43 @@ class AppState:
         self.audit("local", change.action, change.detail, user=accounts.ACTOR)
         return True, change.message
 
-    def save(self) -> None:
-        """Persist config atomically (validates first; raises ConfigError on bad config)."""
-        self.store.save(self.config)
+    # ---------------- config.json: the live configuration and the defaults ----------------
+    def disk_config(self) -> AppConfig:
+        """What config.json holds (and every write of it writes): the live configuration
+        (a shallow copy, every field carried) with the saved mappings and CAN buses
+        (ser2netweb/live.py) in place of the live ones."""
+        return dataclasses.replace(self.config, mappings=self.saved.mappings,
+                                   can_buses=self.saved.can_buses)
+
+    def live_changes(self) -> LiveChanges:
+        """The live changes of the mappings and CAN buses (live.live_changes)."""
+        return live_changes(self)
+
+    async def write_config(self, *, validate: bool = True, backup: bool = True) -> bool:
+        """Write config.json: disk_config(), the only thing written to it while ser2netweb
+        runs (tests/test_live_settings.py fails on a ConfigStore.save of the live
+        configuration). The atomic write does blocking file I/O plus two fsyncs, so it runs
+        off the event loop. validate, backup and the result: ConfigStore.save, which also
+        notes what is still accepted while broken (AppConfig.tolerated), here for the live
+        configuration as well. Raises ConfigError (validate), OSError."""
+        disk = self.disk_config()
+        kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup)
+        self.config.tolerated = disk.tolerated
+        return kept
 
     async def asave(self, *, backup: bool = True) -> bool:
-        """Async wrapper around save(): the atomic write does blocking file I/O plus
-        two fsyncs, so run it off the event loop to avoid stalling every bridge while
-        config is persisted. Raises ConfigError on invalid config, same as save(), and
-        ConfigWriteError (a ConfigError) when config.json can't be written. Changes go
-        through edit_config, which undoes them when this fails. backup and the result:
-        ConfigStore.save."""
+        """write_config(), with ConfigWriteError (a ConfigError) when config.json can't be
+        written. Changes go through edit_config, which undoes them when this fails. backup
+        and the result: ConfigStore.save."""
         try:
-            return await asyncio.to_thread(self.store.save, self.config, backup=backup)
+            return await self.write_config(backup=backup)
         except OSError as e:
             raise ConfigWriteError(_("Could not save config.json: {0}").format(
                 e.strerror or e)) from e
+
+    def _layers(self) -> tuple[list[dict], list[dict]]:
+        return ([m.to_dict() for m in self.config.mappings],
+                [b.to_dict() for b in self.config.can_buses])
 
     @contextlib.asynccontextmanager
     async def edit_config(self, *, keep_on_failure: bool = False, backup: bool = True):
@@ -1431,34 +1462,56 @@ class AppState:
 
         The block changes self.config in place (the objects the cluster, the runners and
         the requests hold stay the ones in use); raising ConfigError there refuses the
-        change. When the block ends, the change is saved — not when it changed nothing
-        config.json keeps — and the save runs to its end even when the request is
-        cancelled meanwhile. When the block raises or the save fails, every field is put
-        back as it was (the same objects, with their contents) and the error is raised:
-        ConfigError (a ConfigWriteError for a failed write) for the caller to show.
-        keep_on_failure: a change that is used even when it can't be saved (a sign-in's
-        account, a sign-out) stays in memory, until a restart; the error is raised too.
-        backup=False: only mappings start or stop (ConfigStore.save). Yields a ConfigEdit."""
+        change. When the block ends, the configuration is validated as a save validates it
+        (AppConfig.validate_for_save: what start-up accepted while broken may stay as it
+        was), and when what config.json holds changed, that is saved (disk_config(): a
+        change of the mappings or CAN buses alone is live, ser2netweb/live.py, and writes
+        nothing); the save runs to its end even when the request is cancelled meanwhile.
+        When the block raises, or the validation or the save fails, every field is put
+        back as it was (the same objects, with their contents; the saved layer too) and the
+        error is raised: ConfigError (a ConfigWriteError for a failed write) for the caller
+        to show. keep_on_failure: a change that is used even when it can't be saved (a
+        sign-in's account, a sign-out) stays in memory, until a restart; the error is
+        raised too. backup=False: only a capture's end time changes (ConfigStore.save).
+        Yields a ConfigEdit."""
         async with self.config_lock:
             snapshot = _snapshot(self.config)
-            before = self.config.to_dict()
+            saved_snapshot = _snapshot(self.saved)
+            layers = self._layers()
+            before = self.disk_config().to_dict()
             edit = ConfigEdit()
+
+            def undo() -> None:
+                _restore(snapshot)
+                _restore(saved_snapshot)
+
             try:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
                 # with it, in the same save
                 self.config.prune_personal_tokens()
             except BaseException:
-                _restore(snapshot)
+                undo()
                 raise
-            if self.config.to_dict() == before:
+            live = self._layers() != layers
+            written = self.disk_config().to_dict() != before
+            if not live and not written:
+                return
+            try:  # the live configuration, also when nothing is written
+                self.config.validate_for_save()
+            except Exception:  # (a ConfigError; anything else is no valid configuration either)
+                if not keep_on_failure:
+                    undo()
+                raise
+            edit.live = live
+            if not written:
                 return
             save = asyncio.ensure_future(self.asave(backup=backup))
             cancelled = await _to_its_end(save)
             error = asyncio.CancelledError() if save.cancelled() else save.exception()
             if error is not None:
                 if not keep_on_failure:
-                    _restore(snapshot)
+                    undo()
                 raise error
             edit.saved, edit.backed_up = True, save.result()
             if cancelled:
@@ -1485,6 +1538,7 @@ class AppState:
                                                   name="account-requests")
 
     async def stop_engine(self) -> None:
+        note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
         for task in (self._maint_task, self._requests_task):
             if task is not None:
                 task.cancel()
