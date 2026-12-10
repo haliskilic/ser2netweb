@@ -168,8 +168,10 @@ def test_names_match_the_unit():
         "systemd/ser2netweb-install.sh carries another ser2netweb-update.path / .service "
         "than systemd/ has: copy each file between its cat <<'UNIT' and UNIT lines")
     updater = read(UPDATE_UNITS[UPDATE_SERVICE])
-    assert f"\nExecStart={exec_start.group(1)} --apply-update --data-dir " \
-           f"{exec_start.group(2)}\n" in updater
+    assert f"\nExecStart=/bin/sh -c '{exec_start.group(1)} --apply-update --data-dir " \
+           f"{exec_start.group(2)} && exit 0; " in updater
+    assert f"exec {exec_start.group(1)}.previous --apply-update --data-dir " \
+           f"{exec_start.group(2)}; fi; exit $$rc'\n" in updater
     assert f"\nPathExists={exec_start.group(2)}/updates/request.json\n" in read(
         UPDATE_UNITS[UPDATE_PATH])
     for dest in (UPDATE_PATH, UPDATE_SERVICE, TRUST):

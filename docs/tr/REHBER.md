@@ -2809,9 +2809,10 @@ geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile g
   açılışta yeniden başlatır; o çalışma her şeyden önce güncellemeyi bitirir: yeni sürümün
   raporuna göre (rapor yoksa ser2netweb'i yeniden başlatıp kendi kontrolünü yeniden ister)
   yeni binary'yi tutar ya da öncekini geri koyar; henüz değiştirilmemiş bir binary olduğu
-  gibi kalır. Bunu `ser2netweb-install.sh` 3.4.0 ve sonrasının path unit'i yapar (bunun için
-  sürümün betiğini bir kez daha çalıştırın); daha eskisiyle güncelleyici bunu bir sonraki
-  güncellemede bitirir. O arada başka bir güncelleme istenmişse yeni binary hiç kontrol
+  gibi kalır. Yeni binary burada hiç çalışamıyorsa unit bunu önceki binary'ye
+  (`ser2netweb.previous`) bitirtir, o da kendini geri koyar. Bunu `ser2netweb-install.sh`
+  3.4.0 ve sonrasının unit'leri yapar (bunun için sürümün betiğini bir kez daha çalıştırın);
+  daha eskileriyle güncelleyici bunu bir sonraki güncellemede bitirir. O arada başka bir güncelleme istenmişse yeni binary hiç kontrol
   edilmemiş demektir: yalnızca o güncellemeyi yeni sürümün kendisi istediyse (yani çalıştıysa)
   tutulur, aksi halde önceki geri konur, ser2netweb yeniden başlatılır ve o güncelleme
   ardından gelir.

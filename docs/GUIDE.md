@@ -2713,9 +2713,11 @@ the new version's report; without it the binary before is put back and started a
   for that note, at once or at the next boot, and that run finishes the update before
   anything else: by the new version's report (it restarts ser2netweb and asks for its check
   of itself again where that report is not there), it keeps the new binary or puts the one
-  before back; a binary not replaced yet stays as it was. The path unit of
-  `ser2netweb-install.sh` 3.4.0 or later does that (run the script of the release once more
-  for it); with an older one the updater finishes it at the next update. Another update
+  before back; a binary not replaced yet stays as it was. Should the new binary not run here
+  at all, the unit has the binary before (`ser2netweb.previous`) finish it, which puts
+  itself back. The units of `ser2netweb-install.sh` 3.4.0 or later do that (run the script
+  of the release once more for them); with older ones the updater finishes it at the next
+  update. Another update
   asked for since means the new binary was never checked: it is kept only when the new
   version itself asked for that update (it ran), else the one before is put back and
   ser2netweb restarted, and that update follows.

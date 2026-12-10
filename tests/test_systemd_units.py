@@ -45,6 +45,7 @@ What only a real start shows (the sandbox around a running server) is the CI job
 
 Run: python3 tests/test_systemd_units.py   (stdlib only)
 """
+import contextlib
 import glob
 import os
 import posixpath
@@ -282,6 +283,52 @@ def test_helper_units():
           "-m ser2netweb.helper / ser2netweb helper; enabled by hand  OK")
 
 
+def _fallback(exec_start: str, program: str, note: str, data: str) -> None:
+    """The updater's ExecStart= run by sh in a scratch folder, its programs stand-ins that
+    note how they were run: the binary before runs only when the installed one failed and
+    the note is there."""
+    sh = shutil.which("sh")
+    if sh is None or os.name != "posix":
+        return
+    assert exec_start.startswith("/bin/sh -c '") and exec_start.endswith("'")
+    script = exec_start[len("/bin/sh -c '"):-1].replace("$$", "$")
+    assert "'" not in script
+    with tempfile.TemporaryDirectory() as tmp:
+        stand_in = {program: os.path.join(tmp, "ser2netweb"),
+                    note: os.path.join(tmp, ".ser2netweb.update"),
+                    data: os.path.join(tmp, "data")}
+        for real in sorted(stand_in, key=len, reverse=True):   # (the longest first)
+            script = script.replace(real, stand_in[real])
+        log = os.path.join(tmp, "log")
+
+        def program_file(path: str, code: str) -> None:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\necho "$0 $*" >> {log}\nexit {code}\n')
+            os.chmod(path, 0o755)
+
+        def run(main: str, noted: bool, previous: bool) -> tuple[int, str]:
+            for name in ("log", ".ser2netweb.update", "ser2netweb.previous"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(tmp, name))
+            program_file(stand_in[program], main)
+            if previous:
+                program_file(stand_in[program] + ".previous", "7")
+            if noted:
+                open(stand_in[note], "w").close()
+            p = subprocess.run([sh, "-c", script], capture_output=True, text=True, timeout=30)
+            with open(log, encoding="utf-8") as fh:
+                return p.returncode, fh.read() + p.stdout
+        code, said = run("0", noted=True, previous=True)
+        assert code == 0 and ".previous" not in said, said
+        code, said = run("1", noted=False, previous=True)
+        assert code == 1 and ".previous" not in said, said
+        code, said = run("1", noted=True, previous=True)
+        assert code == 7 and f"ser2netweb.previous --apply-update --data-dir {tmp}/data" \
+            in said and "ended with exit code 1" in said, said
+        code, said = run("139", noted=True, previous=False)
+        assert code == 139 and ".previous" not in said, said
+
+
 def test_update_units():
     sys.path.insert(0, ROOT)
     from ser2netweb.updates import install  # (constants only: the standard library)
@@ -305,7 +352,15 @@ def test_update_units():
     assert set(unit) == {"Unit", "Service"}, "started by the path unit only: nothing to enable"
     assert not values(unit, "User") and not values(unit, "Group"), "root"
     assert one(unit, "Type") == "oneshot" and not values(unit, "Restart")
-    assert one(unit, "ExecStart") == f"{program} --apply-update --data-dir {data}"
+    # the installed binary; should it fail while root's note of an update it began is still
+    # there, the binary before finishes that update
+    run = f"{program} --apply-update --data-dir {data}"
+    previous = f"{program}.previous --apply-update --data-dir {data}"
+    assert one(unit, "ExecStart") == (
+        f"/bin/sh -c '{run} && exit 0; rc=$$?; if [ -e {note} ] && [ -f {program}.previous ]; "
+        f"then echo \"update: {program} ended with exit code $$rc, and an update it began "
+        f"did not end: {program}.previous finishes it\"; exec {previous}; fi; exit $$rc'")
+    _fallback(one(unit, "ExecStart"), program, note, data)
     if sys.platform.startswith("linux"):
         from ser2netweb.updates.install import linux
 

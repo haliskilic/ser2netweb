@@ -318,9 +318,14 @@ StartLimitBurst=12
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb
-# the checks, the restart, two minutes for the new version's report, a rollback; an
-# update that finds another in progress waits up to five minutes for it
+# The installed binary. Should it end with an error while root's note of an update it began
+# is still there (after the swap the binary is the new release, which may not run here at
+# all), the binary before, ser2netweb.previous, finishes that update: it waits for the new
+# version's report and puts itself back without one.
+ExecStart=/bin/sh -c '/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb && exit 0; rc=$$?; if [ -e /usr/local/bin/.ser2netweb.update ] && [ -f /usr/local/bin/ser2netweb.previous ]; then echo "update: /usr/local/bin/ser2netweb ended with exit code $$rc, and an update it began did not end: /usr/local/bin/ser2netweb.previous finishes it"; exec /usr/local/bin/ser2netweb.previous --apply-update --data-dir /var/lib/ser2netweb; fi; exit $$rc'
+# the checks, the restart, two minutes for the new version's report, a rollback (twice,
+# with the binary before); an update that finds another in progress waits up to five
+# minutes for it
 TimeoutStartSec=20min
 # a root process loads its code from the binary only, never from a folder a variable names
 UnsetEnvironment=SER2NETWEB_LIB_OVERRIDE SER2NET_LIB_OVERRIDE
