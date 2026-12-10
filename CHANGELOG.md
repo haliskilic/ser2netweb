@@ -6,6 +6,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Fixed
+- The CAN helper (`ser2netweb helper`, `ser2netweb-helper.service`) stops cleanly when
+  another SIGTERM or SIGINT comes while it writes its line about the first one (a busy
+  journal): it ended with `RuntimeError: reentrant call` and exit status 120 instead. Its
+  signal handler now only asks it to stop; the line is written as it ends.
+
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This
 is the first release 3.3.0's update check can offer: admins see it, and nodes set to
