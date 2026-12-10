@@ -2815,7 +2815,9 @@ geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile g
   daha eskileriyle güncelleyici bunu bir sonraki güncellemede bitirir. O arada başka bir güncelleme istenmişse yeni binary hiç kontrol
   edilmemiş demektir: yalnızca o güncellemeyi yeni sürümün kendisi istediyse (yani çalıştıysa)
   tutulur, aksi halde önceki geri konur, ser2netweb yeniden başlatılır ve o güncelleme
-  ardından gelir.
+  ardından gelir. `ser2netweb-install.sh` süren bir güncellemeyi bekler (güncelleyicinin
+  kilidini, `/usr/local/bin/.ser2netweb.lock`, alır) ve böyle bir notu siler: kurduğu binary o
+  güncellemenin yerini alır.
 - **Proxy:** `sudo systemctl edit ser2netweb-update`, ardından `[Service]` ve
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Kapatmak:** `sudo systemctl disable --now ser2netweb-update.path` (yeniden açmak:

@@ -410,10 +410,32 @@ write_trust() {  # --update-source: what root's updater accepts besides GitHub
     say "the updater accepts releases from GitHub$sources_said ($TRUST; a folder or web server is compared with GitHub's release unless you set require_github_match to false there)"
 }
 
+# One change of the binary at a time: the updater's lock (the file root's updater takes with
+# flock), held from here until this script ends. A note of an update the updater began and
+# did not end goes: the binary this script installs (or removes) takes the place of that
+# update, which a next run of the updater would otherwise finish on this binary.
+updater_lock() {
+    lock_dir=$root$(dirname "$BIN_DEST")
+    [ -d "$lock_dir" ] || return 0
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>>"$lock_dir/.$NAME.lock" || die "$lock_dir/.$NAME.lock can't be opened"
+        chmod 0600 "$lock_dir/.$NAME.lock" 2>/dev/null || true
+        flock -w 300 9 || die "root's updater is changing $BIN_DEST (it holds $(dirname "$BIN_DEST")/.$NAME.lock): run this again once it has ended (journalctl -u $UPDATE)"
+    else
+        say "note: flock is not installed, so an update root's updater may be installing right now is not waited for"
+    fi
+    if [ -e "$lock_dir/.$NAME.update" ] || [ -L "$lock_dir/.$NAME.update" ]; then
+        rm -f "$lock_dir/.$NAME.update"
+        say "removed the note of an update root's updater did not end ($(dirname "$BIN_DEST")/.$NAME.update): $1"
+    fi
+    rm -f "$lock_dir/.$NAME.update".*.tmp
+}
+
 if [ "$uninstall" = 1 ]; then
     if [ -e "$root$UNIT_DEST" ] && ! ours; then
         die "$UNIT_DEST is not the binary's unit (it doesn't run $BIN_DEST): not removing it"
     fi
+    updater_lock "the binary goes with it"
     old_install=0 old_bin=0
     if old_unit_ours; then
         old_install=1
@@ -428,7 +450,7 @@ if [ "$uninstall" = 1 ]; then
     # note of an update it began)
     if remove_update_units; then say "removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST)"; fi
     bin_dir=$root$(dirname "$BIN_DEST")
-    rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock" "$bin_dir/.$NAME.update"
+    rm -f "$root$BIN_DEST.previous" "$bin_dir/.$NAME.new" "$bin_dir/.$NAME.previous.old" "$bin_dir/.$NAME.lock" "$bin_dir/.$NAME.update" "$bin_dir/.$NAME.update".*.tmp
     removed="$BIN_DEST and $UNIT_DEST"
     kept="$DATA and the user $USER_NAME"
     if [ "$old_install" = 1 ]; then  # 2.9.x's, never moved over: it goes as well
@@ -575,6 +597,7 @@ if [ "$live" = 1 ]; then
 fi
 
 # --- the files ----------------------------------------------------------------------
+updater_lock "the binary installed now takes its place"
 mv -f "$root$BIN_DEST.new" "$root$BIN_DEST"  # (a running copy keeps its old file)
 say "installed $BIN_DEST"
 

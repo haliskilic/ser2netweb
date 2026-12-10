@@ -2720,7 +2720,9 @@ the new version's report; without it the binary before is put back and started a
   update. Another update
   asked for since means the new binary was never checked: it is kept only when the new
   version itself asked for that update (it ran), else the one before is put back and
-  ser2netweb restarted, and that update follows.
+  ser2netweb restarted, and that update follows. `ser2netweb-install.sh` waits for an update
+  at work (it takes the updater's lock, `/usr/local/bin/.ser2netweb.lock`) and drops such a
+  note: the binary it installs takes that update's place.
 - **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),
