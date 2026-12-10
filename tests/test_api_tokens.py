@@ -24,8 +24,10 @@
     config.json without it (3.3 and older) loads with them on and is saved without the key;
     off, it is written as false, the tokens are kept but refused (401 "personal access
     tokens are switched off", an open CAN stream too), none can be made, the page says so
-    (and a CAN bus's page, which tells how a client connects), the change is audited; on again, the same tokens work. Only an admin switches it, only
-    JSON true is on, and a restore's preview names the change.
+    (and a CAN bus's page, which tells how a client connects), the change is audited; on
+    again, the same tokens work. Only an admin switches it, only JSON true is on, it is
+    saved while start-up tolerates a broken admin UI setting (a part of its own), and a
+    restore's preview names the change.
 
 Run: python3 tests/test_api_tokens.py
 """
@@ -354,9 +356,27 @@ def test_personal_tokens_switch_config():
         assert "personal_tokens_enabled must be true or false" in str(e), e
     else:
         raise AssertionError("validate() took a switch that is not true or false")
+    # a part of its own: with an admin UI setting start-up tolerated though validate()
+    # refuses it (a certificate without its key), the switch is still saved, either way,
+    # and the broken setting is left as it was
+    broken = AppConfig.from_dict({**old, "admin_ui": {"tls_cert": "/etc/ssl/gw.pem"}})
+    assert any("TLS certificate and key" in p for p in broken.tolerate_problems())
+    for on in (False, True):
+        broken.personal_tokens_enabled = on
+        still = broken.validate_for_save()
+        assert set(still) == {"admin_ui"}, still
+    broken.admin_ui.tls_key = ""
+    broken.admin_ui.tls_cert = "/etc/ssl/other.pem"   # (a change to the broken part: refused)
+    try:
+        broken.validate_for_save()
+    except ConfigError as e:
+        assert "TLS certificate and key" in str(e), e
+    else:
+        raise AssertionError("a change to the tolerated admin UI part was taken")
     print("personal tokens switch: an older config loads with them on (no key written); "
           "off is written as false and keeps the tokens, which are refused (401 'personal "
-          "access tokens are switched off'), named tokens not; only true is on  OK")
+          "access tokens are switched off'), named tokens not; only true is on; saved while "
+          "start-up tolerates a broken admin UI setting  OK")
 
 
 def test_personal_tokens_switch():

@@ -4929,6 +4929,8 @@ class AppConfig:
         if not _is_int(self.session_timeout_s) or not (
                 SESSION_TIMEOUT_MIN_S <= self.session_timeout_s <= SESSION_TIMEOUT_MAX_S):
             raise ConfigError(_("Session lifetime must be between {0} minutes and {1} days.").format(SESSION_TIMEOUT_MIN_S // 60, SESSION_TIMEOUT_MAX_S // 86400))
+
+    def _validate_personal_tokens(self) -> None:
         if not isinstance(self.personal_tokens_enabled, bool):
             raise ConfigError(_("{0} must be true or false.").format("personal_tokens_enabled"))
 
@@ -4937,9 +4939,12 @@ class AppConfig:
         content, check). content() is what tells whether a save changed the part; a
         mapping's enabled flag is left out of it, since starting or stopping one changes
         nothing its own check looks at (a serial port it then shares is a clash)."""
-        yield ("admin_ui", "admin UI", lambda: (asdict(self.admin_ui), self.session_timeout_s,
-                                                self.personal_tokens_enabled),
+        yield ("admin_ui", "admin UI", lambda: (asdict(self.admin_ui), self.session_timeout_s),
                self._validate_admin_ui)
+        # (a part of its own: an admin can switch the accounts' tokens off while start-up
+        # tolerates a broken admin UI setting, which a save then leaves as it is)
+        yield ("personal_tokens", "access tokens", lambda: self.personal_tokens_enabled,
+               self._validate_personal_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
                            ("notifications", "notifications"), ("updates", "updates")):
             section = getattr(self, key)
