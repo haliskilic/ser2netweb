@@ -7,9 +7,11 @@ checkout with the release tags; not in CI. It unpacks `git archive <tag> ser2net
 package was `app` up to 2.9.x) into a temporary folder and, with that release's code,
 loads the previous fixture (an install upgraded from the release before), switches on
 what the release added (FEATURES below: every new setting with a value other than its
-default, dummy secrets), adds an account made by that release's password hashing,
-validates the result and saves it with the release's own ConfigStore, which writes
-config.json exactly as that release does.
+default, dummy secrets; a part given only in part, such as the second CAN bus, gets the
+rest from the release's defaults), checks that the release reads each of them as given
+and without a note, adds an account made by that release's password hashing, validates
+the result and saves it with the release's own ConfigStore, which writes config.json
+exactly as that release does.
 
 tests/test_upgrade_from_<X_Y>.py then loads the frozen file with the current code: a later
 rename, a dropped key or a stricter rule that would reset or refuse a setting of that
@@ -71,9 +73,145 @@ def _features_2_8_0(d: dict) -> None:
     ]
 
 
+def _sha256(text: str) -> str:
+    """A token's stored form (web.auth.hash_token: SHA-256 hex, the same in every release)."""
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _service(port: int, **kw) -> dict:
+    """A CAN bus service (socketcand, slcan, cannelloni, pcap) as 3.2.0 writes one."""
+    return {"enabled": True, "bind_ip": "127.0.0.1", "port": port, "allowed_client_ips": [],
+            "tx": False, "max_clients": 8, "beacon": False, "udp": True, "tcp": False,
+            "peer": "", **kw}
+
+
+def _features_3_2_0(d: dict) -> None:
+    """What 3.2.0 added: CAN buses (a SocketCAN one with every part set, a simulated one
+    switched off), the accounts' own access tokens and the CAN notification events. No
+    fixture was frozen for 2.9 to 3.1, so a few of their top-level settings (the instance
+    name, the request log, the sign-in notice, retention, named API tokens) are set too."""
+    d["admin_ui"].update(node_name="line-2-gw", request_log="changes",
+                         login_notice="Authorised use only (fixture 3.2.0).",
+                         login_notice_url="https://intranet.example.invalid/acceptable-use")
+    d.update(external_users_expire_days=90, trace_max_age_days=30, log_max_age_days=180)
+    d["notifications"]["mask_personal_data"] = True
+    d["notifications"]["events"] += ["can_alert", "can_alert_cleared"]
+    d["api_tokens"] = [
+        {"id": "00000000000000e1", "name": "monitor", "sha256": _sha256("s2n_upgrade-3.2-monitor"),
+         "role": "viewer", "created": 1764800000.0, "expires": 0.0}]
+    d["personal_tokens"] = [
+        {"id": "00000000000000f1", "name": "laptop", "sha256": _sha256("s2n_upgrade-3.2-op1"),
+         "role": "operator", "created": 1764800100.0, "expires": 0.0, "user": "op1",
+         "source": "local"},
+        {"id": "00000000000000f2", "name": "ci-bench", "sha256": _sha256("s2n_upgrade-3.2-admin"),
+         "role": "viewer", "created": 1764800200.0, "expires": 4102444800.0, "user": "admin",
+         "source": "local"},
+        {"id": "00000000000000f3", "name": "dir-script", "sha256": _sha256("s2n_upgrade-3.2-jdoe"),
+         "role": "operator", "created": 1764800300.0, "expires": 0.0, "user": "jdoe",
+         "source": "ldap"}]
+    lab = {
+        "id": "cccc00000001", "name": "lab-can", "enabled": True,
+        "adapter": {"backend": "socketcan", "channel": "can0",
+                    "match": {"serial": "014244-27449", "usb_path": "1-2:1.0"},
+                    "pythoncan": {"interface": "kvaser", "channel": "0", "args": {}}},
+        "bus": {"bitrate": 250000, "sample_point": 0.875, "sjw": 2, "fd": True,
+                "data_bitrate": 2000000, "data_sample_point": 0.75, "data_sjw": 1,
+                "listen_only": False, "one_shot": False, "restart_ms": 250,
+                "berr_reporting": False, "tq": 0, "prop_seg": 0, "phase_seg1": 0,
+                "phase_seg2": 0, "data_tq": 0, "data_prop_seg": 0, "data_phase_seg1": 0,
+                "data_phase_seg2": 0, "fd_non_iso": False, "cc_len8_dlc": True,
+                "loopback": False, "presume_ack": False, "triple_sampling": False,
+                "tdc_mode": "auto", "tdcv": 0, "tdco": 0, "tdcf": 0, "manage": False},
+        "tx": {"enabled": True, "allow_ids": "100-1FF, 7DF, 18DA0000x-18DAFFFFx",
+               "rate_limit": 200, "max_age_ms": 1500, "window": 2, "stuck_ms": 500,
+               "session_queue": 500, "max_load_percent": 60.0,
+               "operators_may_configure": True,
+               "periodic": [{"id": "hb", "can_id": "123", "data": "0102030405060708",
+                             "fd": False, "brs": False, "period_ms": 100.0, "enabled": True,
+                             "note": "heartbeat"},
+                            {"id": "diag", "can_id": "18DAF110x", "data": "023E00",
+                             "fd": True, "brs": True, "period_ms": 2000.0, "enabled": False,
+                             "note": ""}]},
+        "services": {
+            "socketcand": _service(29536, beacon=True, tx=True,
+                                   allowed_client_ips=["10.0.5.0/24"]),
+            "slcan": _service(3333, max_clients=2),
+            "cannelloni": _service(20000, peer="10.0.5.20:20000", tcp=True),
+            "pcap": _service(29540)},
+        "lend": {"enabled": True, "bind_ip": "0.0.0.0", "port": 3240,
+                 "allowed_client_ips": ["10.0.5.0/24"], "max_minutes": 120,
+                 "require_lease": True, "reattach_seconds": 120},
+        "record": {"ring_frames": 200000, "trace": True, "format": "blf", "gzip": False,
+                   "rotate_mb": 32.0, "rotate_minutes": 30.0, "keep_days": 14.0,
+                   "keep_mb": 2048.0},
+        "locks": {"max_minutes": 60},
+        "signals": {"databases": ["powertrain.dbc"], "simulate": ["Gateway"],
+                    "start_values": {"EngineData.EngineSpeed": 800},
+                    "e2e": [{"message": "EngineData", "counter": "Counter",
+                             "counter_step": 1, "counter_max": 15, "checksum": "Checksum",
+                             "method": "crc8_autosar", "data_id": 4660}],
+                    "history": 600, "sample_ms": 50, "autostart": True},
+        "alerts": {"enabled": True, "max_per_minute": 5, "rules": [
+            {"id": "busoff", "name": "Bus off", "kind": "bus_off", "enabled": True,
+             "seconds": 10.0, "can_id": "", "periods": 3.0, "period_ms": 0.0, "message": "",
+             "signal": "", "op": "above", "value": 0.0, "low": 0.0, "high": 0.0,
+             "hysteresis": 0.0, "rate": 1.0, "delay_s": 0.0, "clear_s": 0.0,
+             "repeat_s": 300.0},
+            {"id": "hbmiss", "name": "", "kind": "id_missing", "enabled": True,
+             "seconds": 10.0, "can_id": "123", "periods": 5.0, "period_ms": 100.0,
+             "message": "", "signal": "", "op": "above", "value": 0.0, "low": 0.0,
+             "high": 0.0, "hysteresis": 0.0, "rate": 1.0, "delay_s": 1.0, "clear_s": 2.0,
+             "repeat_s": 60.0},
+            {"id": "rpm", "name": "Engine speed", "kind": "signal", "enabled": False,
+             "seconds": 10.0, "can_id": "", "periods": 3.0, "period_ms": 0.0,
+             "message": "EngineData", "signal": "EngineSpeed", "op": "outside",
+             "value": 0.0, "low": 600.0, "high": 6500.0, "hysteresis": 50.0, "rate": 1.0,
+             "delay_s": 0.0, "clear_s": 0.0, "repeat_s": 60.0}]},
+        "mqtt": {"enabled": True, "host": "broker.example.invalid", "port": 8883,
+                 "base_topic": "lab/can0", "qos": 1, "tls": True, "username": "can-bridge",
+                 "password": "dummy-can-mqtt-pass-3.2.0", "client_id": "lab-can-0",
+                 "ca_file": "", "client_cert": "", "client_key": "",
+                 "client_key_password": "", "tls_check_hostname": True, "protocol": "5",
+                 "clean_start": False, "session_expiry_s": 3600, "message_expiry_s": 60,
+                 "frames": "batch", "frame_ids": "100-1FF", "batch_ms": 200,
+                 "signals": True, "value_format": "json", "retain": True,
+                 "signals_ms": 250, "status": True, "status_s": 30,
+                 "payload_format": "plain", "sparkplug_group_id": "ser2netweb",
+                 "sparkplug_node_id": "", "sparkplug_primary_host_id": "",
+                 "commands": True},
+        "notes": "Bench 2, the gateway's powertrain CAN (fixture 3.2.0).",
+    }
+    bench = {"id": "cccc00000002", "name": "sim-bench", "enabled": False,
+             "adapter": {"backend": "sim", "channel": "bench"},
+             "bus": {"bitrate": 125000, "listen_only": False}, "notes": ""}
+    d["can_buses"] = [lab, bench]
+
+
+def _features_3_3_1(d: dict) -> None:
+    """What 3.3 added (3.3.1 changed no setting): the updates section, set to install by
+    itself in a window, from every kind of source, and its notification events."""
+    d["updates"] = {
+        "mode": "auto",
+        "sources": [{"kind": "folder", "path": "/srv/ser2netweb-updates"},
+                    {"kind": "url", "url": "https://updates.example.invalid/ser2netweb/"},
+                    {"kind": "peer", "node": "gw-line-1"},
+                    {"kind": "github"}],
+        "check_every_h": 12,
+        "window": {"days": ["sat", "sun"], "start": "03:30", "length_min": 90,
+                   "missed": "at-start"},
+        "require_github_match": False,
+        "allow_peer_install": True,
+    }
+    d["notifications"]["events"] += ["update_available", "update_installed", "update_failed"]
+
+
 # version -> (the fixture it builds on, what the release added, an account made by it)
 FEATURES = {
     "2.8.0": ("2.7.1", _features_2_8_0, ("op28", "operator", "new-in-2.8.0-pass-1")),
+    "3.2.0": ("2.8.0", _features_3_2_0, ("can32", "operator", "new-in-3.2.0-pass-1")),
+    "3.3.1": ("3.2.0", _features_3_3_1, ("upd33", "admin", "new-in-3.3.1-pass-1")),
 }
 
 
@@ -82,6 +220,22 @@ def package_of(tag: str) -> str:
     found = subprocess.run(["git", "cat-file", "-e", f"{tag}:ser2netweb"], cwd=ROOT,
                            capture_output=True)
     return "ser2netweb" if found.returncode == 0 else "app"
+
+
+def _changed(given, saved, path: str = "") -> list[str]:
+    """The paths of the values in `given` that `saved` lacks or has otherwise."""
+    if isinstance(given, dict):
+        if not isinstance(saved, dict):
+            return [path or "/"]
+        return [p for k, v in given.items()
+                for p in ([f"{path}{k}"] if k not in saved else
+                          _changed(v, saved[k], f"{path}{k}."))]
+    if isinstance(given, list):
+        if not isinstance(saved, list) or len(saved) != len(given):
+            return [path.rstrip(".") or "/"]
+        return [p for i, (a, b) in enumerate(zip(given, saved))
+                for p in _changed(a, b, f"{path}[{i}].")]
+    return [] if given == saved and type(given) is type(saved) else [path.rstrip(".")]
 
 
 def _inside(root: str, version: str, previous_path: str, out_path: str) -> None:
@@ -102,8 +256,10 @@ def _inside(root: str, version: str, previous_path: str, out_path: str) -> None:
     d = json.loads(json.dumps(cfg.to_dict()))
     features(d)
     cfg = AppConfig.from_dict(d)
+    assert not cfg.load_notes, f"the release noted a feature setting: {cfg.load_notes}"
     again = json.loads(json.dumps(cfg.to_dict()))
-    assert again == d, "the release dropped or changed a feature setting on load"
+    lost = _changed(d, again)  # (a part given only in part gets the rest as defaults)
+    assert not lost, f"the release dropped or changed a feature setting on load: {lost}"
     cfg.users.append(User.from_dict({"username": user, "password_hash": hash_password(password),
                                      "role": role, "pwd_version": 1}))
     ConfigStore(out_path).save(cfg)  # validates, then writes as the release does
