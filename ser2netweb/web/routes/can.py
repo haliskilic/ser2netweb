@@ -41,6 +41,7 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
+from ... import live
 from ...i18n import _
 from .. import proxy
 from .common import Ctx, client_ip, current_user
@@ -853,9 +854,11 @@ class CanCalls:
 
     async def settings(self, request: Request, c: Caller) -> Response:
         """PUT .../settings: the adapter's bit timing and modes (BusSettings' fields; those
-        left out stay as wanted now), applied now and not saved: the hub keeps them while
-        it runs (its status: settings.wanted). Admins; operators where the bus allows it
-        (tx.operators_may_configure) and nobody else holds its settings lock."""
+        left out stay as wanted now), applied now (its status: settings.wanted) and written
+        into the live bus's `bus` section without a restart of the hub (live.py
+        can_settings_live): a live change of the bus, which save-default keeps and revert
+        undoes. Admins; operators where the bus allows it (tx.operators_may_configure) and
+        nobody else holds its settings lock."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -878,8 +881,17 @@ class CanCalls:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
             return _error(400, "validation", str(e))
-        return await self._blocking(request, c,
-                                    lambda hub, s: {"settings": hub.settings_set(s, settings)})
+        took: list[tuple[Any, dict[str, Any]]] = []   # (the hub, what it took)
+
+        def set_them(hub: Any, s: Any) -> dict[str, Any]:
+            result = hub.settings_set(s, settings)
+            took.append((hub, result))
+            return {"settings": result}
+
+        resp = await self._blocking(request, c, set_them)
+        for hub, result in took:
+            await live.can_settings_live(self.state, bus.id, hub, result.get("wanted"))
+        return resp
 
     async def flush(self, request: Request, c: Caller) -> Response:
         """POST .../flush: drop what is not on the wire yet (the adapter's queue and every

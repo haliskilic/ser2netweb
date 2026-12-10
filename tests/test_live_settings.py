@@ -22,6 +22,9 @@ is saved as default; a restart runs the defaults again. Checks:
     kept is refused, naming it;
   * an import is live, the port pools it brings are written; an older config.json loads
     with live == saved;
+  * CAN: the adapter settings set on a running bus go into the live bus without a restart
+    of its hub, save_default keeps them, revert starts the hub afresh with the saved ones;
+    a live delete keeps <data>/can/<id>/;
   * no code writes config.json from the live configuration (ConfigStore.save of
     state.config): every write goes through AppState.write_config.
 
@@ -41,6 +44,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from _asgi import App
 from _server import free_port
 from test_login_throttle import CSRF, call, login
 
@@ -505,6 +509,74 @@ def test_import() -> None:
     run(_import)
 
 
+# ---------------------------------------------------------------- CAN
+BUS = "bus000000001"
+ADMIN_T = "s2n_live-settings-admin"
+
+
+def test_can() -> None:
+    cfg = {"users": [admin()],
+           "api_tokens": [{"id": "00000000000000c1", "name": "root",
+                           "sha256": auth.hash_token(ADMIN_T), "role": "admin",
+                           "created": time.time(), "expires": 0}],
+           "can_buses": [{"id": BUS, "name": "live", "adapter": {"backend": "sim",
+                                                                  "channel": "s2n-live"},
+                          "bus": {"bitrate": 125000, "listen_only": True,
+                                  "restart_ms": 100}}]}
+    bearer = {"Authorization": f"Bearer {ADMIN_T}"}
+    with App(cfg) as a:
+        st = a.state
+        rl = a.loop.run_until_complete
+        rl(st.write_config())   # (config.json: the defaults)
+        rl(st.can.start_all())
+        hub = st.can.hub(BUS)
+        assert hub is not None
+        code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/settings",
+                                json_body={"bitrate": 250000}, headers=bearer)
+        assert code == 200 and json.loads(body)["settings"]["ok"], body
+        assert st.can.hub(BUS) is hub, "the settings are taken live: no restart"
+        assert st.config.get_can_bus(BUS).bus.bitrate == 250000
+        assert on_disk(st)["can_buses"][0]["bus"]["bitrate"] == 125000
+        assert live.can_bus_change(st, BUS) == "changed"
+        # another live change of the bus is handed to its hub, still without a restart
+        code, _h, body = a.call("PATCH", f"/api/v1/can/buses/{BUS}", json_body={"notes": "x"},
+                                headers=bearer)
+        assert code == 200 and st.can.hub(BUS) is hub, body
+        print("CAN: adapter settings set on a running bus are a live change of it, without a "
+              "restart of its hub  OK")
+
+        out = rl(live.save_default(st, mappings=(), can_buses=[BUS]))
+        assert out.saved and on_disk(st)["can_buses"][0]["bus"]["bitrate"] == 250000
+        assert st.can.hub(BUS) is hub and not live.can_bus_change(st, BUS)
+        assert audit(st)[-1][2] == "can_bus_save_default"
+        code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/settings",
+                                json_body={"bitrate": 500000}, headers=bearer)
+        assert code == 200 and st.can.hub(BUS) is hub
+        rl(live.revert(st, can_buses=[BUS], mappings=()))
+        new_hub = st.can.hub(BUS)
+        assert new_hub is not None and new_hub is not hub, "revert starts the hub afresh"
+        assert new_hub.snapshot()["settings"]["wanted"]["bitrate"] == 250000
+        assert st.config.get_can_bus(BUS).bus.bitrate == 250000
+        assert audit(st)[-1][2] == "can_bus_revert"
+        print("CAN: save_default keeps the settings; revert starts the hub afresh with the "
+              "saved ones  OK")
+
+        folder = os.path.join(st.can.can_dir, BUS)
+        db = touch(os.path.join(folder, "db", "x.dbc"))
+        code, _h, body = a.call("DELETE", f"/api/v1/can/buses/{BUS}", headers=bearer)
+        assert code == 200 and st.config.get_can_bus(BUS) is None, body
+        assert os.path.exists(db), "a live delete keeps <data>/can/<id>/"
+        assert live.can_bus_change(st, BUS) == "removed"
+        rl(live.revert(st, can_buses=[BUS], mappings=()))
+        assert st.config.get_can_bus(BUS) is not None and os.path.exists(db)
+        assert st.can.hub(BUS) is not None, "back, and running"
+        a.call("DELETE", f"/api/v1/can/buses/{BUS}", headers=bearer)
+        rl(live.save_default(st, can_buses=[BUS], mappings=()))
+        assert not os.path.exists(folder) and "can_buses" not in on_disk(st)
+        print("CAN: a live delete keeps the bus's folder (a revert brings it back running); "
+              "saved as default, the folder goes  OK")
+
+
 # ---------------------------------------------------------------- an older config.json
 async def _upgrade(d: str) -> None:
     for name in ("config-2.7.1.json", "config-2.8.0.json"):
@@ -594,6 +666,7 @@ def main() -> None:
     test_rebase()
     test_import()
     test_upgrade()
+    test_can()
     print("ALL LIVE SETTINGS TESTS PASSED")
 
 

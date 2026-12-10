@@ -75,6 +75,9 @@ api=False) -> Outcome``
     The new defaults of a reload or a backup restore (config_lock held; a backup restore
     inside edit_config, which writes them). Raises ConfigError, and changes nothing, when
     a live change kept would clash with them.
+``await can_settings_live(state, bus_id, hub, wanted)``
+    After CanHub.settings_set: its wanted settings go into the live bus's `bus` section,
+    without starting the hub afresh.
 ``note_dropped(state)``
     At shutdown: the log line and the audit record of the live changes a stop drops.
 """
@@ -535,6 +538,43 @@ def rebase(state: AppState, mappings: list[MappingConfig],
     state.saved.can_buses[:] = copy.deepcopy(can_buses)
     state.config.mappings[:] = live_maps
     state.config.can_buses[:] = live_buses
+
+
+# ------------------------------------------------------------------ CAN adapter settings
+async def can_settings_live(state: AppState, bus_id: str, hub: Any,
+                            wanted: Optional[dict[str, Any]]) -> bool:
+    """After `hub` (the CAN bus's running hub) took adapter settings (CanHub.settings_set):
+    its wanted settings go into the live bus's `bus` section, without starting the hub
+    afresh (CanManager.settings_taken). So the bus shows a live change, save_default keeps
+    the settings, revert puts the saved ones back (the hub then starts afresh with them).
+    Returns whether the live configuration changed. Best effort: a change that can't be
+    kept is logged, and the hub keeps running the settings."""
+    if not isinstance(wanted, dict):
+        return False
+    from .can.backend import BusSettings
+    names = {f.name for f in dataclasses.fields(BusSettings)}
+    new: Optional[CanBusConfig] = None
+    try:
+        async with state.edit_config():
+            bus = state.config.get_can_bus(bus_id)
+            if bus is None:
+                return False
+            changed = copy.deepcopy(bus)
+            for key, value in wanted.items():
+                if key in names:
+                    setattr(changed.bus, key, value)
+            if changed.to_dict() == bus.to_dict():
+                return False
+            state.config.can_buses[state.config.can_buses.index(bus)] = changed
+            new = changed
+    except ConfigError as e:
+        state.log(f"[{bus_id}] the adapter settings set live are not kept in the live "
+                  f"configuration ({e}): the bus runs them until it starts afresh")
+        return False
+    if new is None:
+        return False
+    await state.can.settings_taken(new, hub)
+    return True
 
 
 # ------------------------------------------------------------------ shutdown

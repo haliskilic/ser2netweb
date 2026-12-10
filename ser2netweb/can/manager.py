@@ -412,6 +412,22 @@ class CanManager:
             await self._sync_services(list(self.state.config.can_buses))
             return why
 
+    async def settings_taken(self, bus: CanBusConfig, hub: Any) -> bool:
+        """`hub`, the running hub of `bus`, runs the adapter settings of the bus's `bus`
+        section already: they were set live (CanHub.settings_set) and then written into the
+        live configuration (live.can_settings_live). The next apply() takes that section as
+        the hub's, instead of starting the hub afresh for it; a later change of the section
+        (a revert to the saved settings, an edit) does start it afresh. False when `hub` no
+        longer runs the bus (it was started afresh meanwhile, from the configuration)."""
+        async with self._lock:
+            given = self._given.get(bus.id)
+            running = self._hubs.get(bus.id)
+            if running is None or running is not hub or given is None:
+                return False
+            given["bus"] = bus.to_dict()["bus"]
+            running.bus.bus = copy.deepcopy(bus.bus)  # (what CanHub.update compares)
+            return True
+
     async def _apply(self, buses: list[CanBusConfig]) -> CanApplied:
         done = CanApplied()
         wanted = {b.id: b for b in buses}
