@@ -28,10 +28,14 @@ ip / ethtool (nothing on this machine's network changes):
     (HelperNotPermitted is also NotPermitted, ...), a helper that does not answer in time;
   * `python -m ser2netweb.helper` / `ser2netweb helper`: starts, answers, leaves on SIGTERM
     and removes its socket; a second one on the same socket refuses to start; a socket
-    path longer than a Unix socket's can be is named as such, by the helper and the client.
+    path longer than a Unix socket's can be is named as such, by the helper and the client;
+  * stopping is signal-safe: stop() writes nothing and takes no lock; SIGTERMs that come
+    while the helper's line about the first one waits for room in a full pipe leave it
+    stopping once, with exit status 0 (no "reentrant call").
 
 Run: python3 tests/test_can_helper.py   (Linux; binds only Unix sockets)
 """
+import contextlib
 import io
 import itertools
 import json
@@ -647,6 +651,9 @@ def settle(want):
 
 def test_malformed_requests():
     with Running() as r:
+        # the descriptors before any connection: the helper closes its side of each one just
+        # after its reply, so a count taken between two exchanges can still hold the last
+        before = open_fds()
         replies = raw_exchange(r.path, b'not json\n[1, 2]\n{"op": 5}\n{"id": "a", "op": "x.y"}\n'
                                        b'{"id": 7, "op": "usb.export"}\n\xff\xfe\n'
                                        b'{"id": true, "op": "ping"}\n{"id": 9, "op": "ping"}\n',
@@ -667,7 +674,6 @@ def test_malformed_requests():
         (reply,) = raw_exchange(r.path, b"{" + b" " * helper_pkg.MAX_LINE)  # (all of it read)
         assert reply["error"] == "invalid" and "at most" in reply["detail"], reply
         # descriptors with a request that takes none are closed; too many: refused
-        before = open_fds()
         rd, wr = os.pipe()
         try:
             (reply,) = raw_exchange(r.path, b'{"op": "ping"}\n', [rd, wr])
@@ -805,6 +811,74 @@ def test_command_line():
           "socket path too long for AF_UNIX is named so by the helper and the client  OK")
 
 
+def test_stop_is_signal_safe():
+    # stop(), what the SIGTERM / SIGINT handler calls, only sets flags and wakes accept():
+    # it writes nothing (a second signal arriving while the handler printed raised
+    # "RuntimeError: reentrant call"); serve_forever says why it stops, once
+    with Running() as r:
+        assert r.client.ping()["ok"]  # (serving: its first lines are out)
+        logged = []
+        r.helper.log = lambda line: logged.append((threading.current_thread() is r.thread,
+                                                   line))
+        r.helper.stop(signal.SIGTERM)
+        r.helper.stop(signal.SIGTERM)  # (more: nothing more)
+        r.helper.stop(signal.SIGINT)
+        r.thread.join(10)
+        assert not r.thread.is_alive() and logged == [(True, "stopping (SIGTERM)")], logged
+        assert not os.path.exists(r.path), "the socket is removed"
+    # the real thing: the helper's output is a full pipe (a busy journal), so the line it
+    # writes on SIGTERM waits; more SIGTERMs come meanwhile
+    me = pwd.getpwuid(UID).pw_name
+    group = grp.getgrgid(os.getgid()).gr_name
+    path = os.path.join(TMP, "sig.sock")
+    allow = write_allow({"can": []}, name="sig.json")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env.pop(hc.SOCKET_ENV, None)
+    rfd, wfd = os.pipe()
+    proc = subprocess.Popen([sys.executable, "-E", "-s", "-m", "ser2netweb.helper", "--socket",
+                             path, "--allow", allow, "--user", me, "--group", group],
+                            cwd=ROOT, env=env, stdout=wfd, stderr=wfd)
+    os.close(wfd)
+    chunks = []
+    try:
+        deadline = time.monotonic() + 30
+        while not os.path.exists(path):
+            assert proc.poll() is None and time.monotonic() < deadline, "the helper starts"
+            time.sleep(0.05)
+        assert hc.HelperClient(path).ping()["ok"]
+        # fill the pipe through a non-blocking descriptor of its own (the helper's stays
+        # blocking): 4096-byte writes (atomic) until one doesn't fit, then single bytes
+        filler = os.open(f"/proc/self/fd/{rfd}", os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            for chunk in (b"\0" * 4096, b"\0"):
+                with contextlib.suppress(BlockingIOError):
+                    while True:
+                        os.write(filler, chunk)
+            proc.send_signal(signal.SIGTERM)
+            time.sleep(0.5)  # (its line waits for room in the pipe)
+            for _ in range(20):
+                proc.send_signal(signal.SIGTERM)
+                time.sleep(0.02)
+            assert proc.poll() is None, "still writing its line"
+        finally:
+            os.close(filler)
+        while chunk := os.read(rfd, 65536):
+            chunks.append(chunk)
+        proc.wait(30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(rfd)
+    out = b"".join(chunks).replace(b"\0", b"").decode()
+    assert proc.returncode == 0, (proc.returncode, out)
+    assert out.count("stopping (SIGTERM)") == 1 and "Traceback" not in out and \
+        "reentrant" not in out, out
+    assert not os.path.exists(path), "the socket is removed"
+    print("stop(): writes nothing (safe in a signal handler); SIGTERMs while the helper's "
+          "output is blocked: one 'stopping' line, exit 0  OK")
+
+
 if __name__ == "__main__":
     try:
         test_ping_socket_and_log()
@@ -819,6 +893,7 @@ if __name__ == "__main__":
         test_malformed_requests()
         test_client()
         test_command_line()
+        test_stop_is_signal_safe()
     finally:
         import shutil
         shutil.rmtree(TMP, ignore_errors=True)

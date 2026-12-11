@@ -21,6 +21,10 @@ the web app is called in this process, the USB/IP listener over real TCP on 127.
     gone and not back within reattach_seconds (back in time: attached again), at once for
     reattach_seconds 0 or an unplugged device, lending switched off or the bus deleted; the
     helper gives the device back and the hub starts again; a restart is refused while lent;
+    a lease taken with a personal access token ends once Settings switches the accounts'
+    tokens off, or revokes, expires (the lease is capped at its expiry) or deletes the
+    account of the token that took or last extended it; a web UI lease once its account
+    drops below operator, never for the tokens; a change whose save fails ends nothing;
   * refusals of a lease: no such bus, lending off, a simulated bus, not Linux (usbipd-win),
     no helper, usbip-host not loaded, the adapter not on the helper's allow-list, an address
     not allowed, minutes out of range, a device another bus's lease has;
@@ -71,6 +75,19 @@ ADMIN_TOKEN = "s2n_can-lend-admin-token"
 OP_TOKEN = "s2n_can-lend-operator-token"
 OP2_TOKEN = "s2n_can-lend-operator2-token"
 VIEW_TOKEN = "s2n_can-lend-viewer-token"
+# personal access tokens (operator): the account op's PT1 .. PT3 and PTX (it expires 10
+# minutes into the lending's clock), op2's PT4
+PERSONAL = {"pt1": ("op", 0.0), "pt2": ("op", 0.0), "pt3": ("op", 0.0),
+            "ptx": ("op", 1_800_000_600.0), "pt4": ("op2", 0.0)}
+CSRF = "can-lend-csrf"
+
+
+def personal_token(name: str) -> str:
+    return f"s2n_can-lend-personal-{name}"
+
+
+def personal_id(name: str) -> str:
+    return f"{list(PERSONAL).index(name) + 0xf1:016x}"
 RECORD = {"path": "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-2", "busid": "1-2",
           "busnum": 1, "devnum": 5, "speed": 3, "idVendor": 0x0BFD, "idProduct": 0x0117,
           "bcdDevice": 0x0100, "bDeviceClass": 0, "bDeviceSubClass": 0, "bDeviceProtocol": 0,
@@ -188,10 +205,16 @@ def app_config(*buses: dict) -> dict:
               for i, (name, tok, role) in enumerate((("ops", OP_TOKEN, "operator"),
                                                      ("ops2", OP2_TOKEN, "operator"),
                                                      ("view", VIEW_TOKEN, "viewer")))]
-    return {"users": [{"username": "admin", "password_hash": auth.hash_password(PW),
-                       "role": "admin", "pwd_version": 1}],
+    return {"users": [{"username": name, "password_hash": auth.hash_password(PW),
+                       "role": role, "pwd_version": 1}
+                      for name, role in (("admin", "admin"), ("op", "operator"),
+                                         ("op2", "operator"))],
             "api_token_hash": auth.hash_token(ADMIN_TOKEN), "api_token_role": "admin",
-            "api_tokens": tokens, "can_buses": list(buses)}
+            "api_tokens": tokens, "can_buses": list(buses),
+            "personal_tokens": [{"id": personal_id(name), "name": name, "role": "operator",
+                                 "sha256": auth.hash_token(personal_token(name)),
+                                 "user": user, "expires": expires, "source": "local"}
+                                for name, (user, expires) in PERSONAL.items()]}
 
 
 def fake_sysfs(usbip_host: bool = True) -> str:
@@ -268,6 +291,29 @@ class Lab:
 
     def audit(self) -> list[str]:
         return [r.get("action", "") for r in self.state.read_audit()]
+
+    def sign_in(self, user: str) -> str:
+        """A web UI session of `user`: the Cookie header of its requests."""
+        from _asgi import cookies
+        st, h, _ = self.app.call("POST", "/login", fields={"username": user, "password": PW,
+                                                           "_csrf": CSRF},
+                                 headers={"Cookie": f"ser2net_csrf={CSRF}"})
+        assert st == 303, st
+        return f"ser2net_csrf={CSRF}; ser2net_session={cookies(h)['ser2net_session'][0]}"
+
+    def settings(self, session: str, path: str, **fields) -> int:
+        """A Settings form as the page posts it: its status (303 done, 400 refused)."""
+        st, _h, _text = self.app.call("POST", f"/settings/{path}",
+                                      fields={**fields, "_csrf": CSRF},
+                                      headers={"Cookie": session})
+        return st
+
+    def ui(self, session: str, method: str, bid: str = "lab"):
+        """The bus page's Lend / Give back (/api/can/buses/<id>/lend)."""
+        st, _h, text = self.app.call(method, f"/api/can/buses/{bid}/lend",
+                                     headers={"Cookie": session, "X-CSRF-Token": CSRF},
+                                     json_body={})
+        return st, (json.loads(text) if text else None)
 
 
 def devlist(port: int, source: str = "127.0.0.1") -> list[tuple[str, int, int]]:
@@ -555,6 +601,146 @@ def test_ends():
           "starts again; no restart while lent  OK")
 
 
+def test_ends_with_its_holder():
+    from ser2netweb.config import ConfigWriteError
+
+    with Lab(bus()) as lab:
+        st = lab.state
+        admin, op = lab.sign_in("admin"), lab.sign_in("op")
+
+        def ended(why: str, attached: bool = True) -> None:
+            lab.run(lab.lend.tick())
+            assert lab.lend.lease("lab") is None and st.can.hub("lab") is not None
+            if attached:
+                assert ("release", "1-2") in [c[:2] for c in lab.helper.calls] and \
+                    "1-2" not in lab.helper.exports, "the helper gave the device back"
+            last = next(r for r in st.read_audit() if r.get("action") == "can_lend_end")
+            assert why in last.get("detail", ""), (why, last)
+            lab.helper.calls.clear()
+
+        def goes_on(what: str) -> None:
+            lab.run(lab.lend.tick())
+            assert lab.lend.lease("lab") is not None, what
+
+        def take(name: str) -> dict:
+            status, got = lab.take({}, personal_token(name))
+            assert status in (200, 201), (status, got)
+            return got
+
+        # switched off through Settings: an attached lease taken with a personal token ends
+        # (the token named in the record), a web UI lease is left alone
+        got = take("pt1")
+        a = attach(lab, got["lease"]["attach_busid"])
+        assert a.status == 0
+        goes_on("the token works: the lease goes on")
+        assert lab.settings(admin, "access-tokens/enabled") == 303
+        ended("op (token:pt1): personal access tokens were switched off")
+        a.close()
+        assert lab.ui(op, "POST")[0] == 201
+        goes_on("a web UI lease is no token's")
+        assert lab.ui(op, "DELETE")[0] == 200
+        assert lab.settings(admin, "access-tokens/enabled", personal_tokens_enabled="on") == 303
+        # the switch's save fails (the lending looks at its leases meanwhile): rolled back,
+        # nothing ended
+        take("pt1")
+
+        async def failing(*, backup: bool = True) -> bool:
+            await lab.lend.tick()   # (the once-a-second look, while the change is unsaved)
+            raise ConfigWriteError("config.json could not be written (test)")
+
+        st.asave = failing
+        try:
+            assert lab.settings(admin, "access-tokens/enabled") == 400
+        finally:
+            del st.asave
+        assert st.config.personal_tokens_enabled is True
+        goes_on("a change that was rolled back ends nothing")
+        assert lab.take({}, personal_token("pt1"))[0] == 200, "still the holder's"
+        # extended with another token, then in the web UI: held by what extended it last
+        status, got = lab.take({"minutes": 50}, personal_token("pt2"))
+        assert status == 200 and lab.lend.lease("lab").token_label == "op (token:pt2)", got
+        assert lab.settings(admin, "access-tokens/revoke", id=personal_id("pt1")) == 303
+        goes_on("pt1 no longer holds it")
+        assert lab.ui(op, "POST")[0] == 200
+        assert lab.settings(admin, "access-tokens/revoke", id=personal_id("pt2")) == 303
+        goes_on("the web UI holds it now")
+        assert lab.ui(op, "DELETE")[0] == 200
+        # revoked while attached
+        got = take("pt3")
+        a = attach(lab, got["lease"]["attach_busid"])
+        assert a.status == 0
+        assert lab.settings(admin, "access-tokens/revoke", id=personal_id("pt3")) == 303
+        ended("op (token:pt3): the token was revoked")
+        a.close()
+        # a token that expires before the lease would: the lease ends with it
+        got = take("ptx")
+        assert got["lease"]["until"] == PERSONAL["ptx"][1], "capped at the token's expiry"
+        lab.clock.t = PERSONAL["ptx"][1] + 1
+        ended("op (token:ptx): the token expired", attached=False)
+        # the token's account deleted
+        take("pt4")
+        assert lab.settings(admin, "users/delete", username="op2") == 303
+        ended("op2 (token:pt4): the token's account was deleted", attached=False)
+        # a web UI lease whose account drops below operator
+        assert lab.ui(op, "POST")[0] == 201
+        goes_on("an operator's")
+        assert lab.settings(admin, "users/role", username="op", role="viewer") == 303
+        ended("op: the account is below operator now", attached=False)
+    print("a lease ends with its holder: a personal token switched off, revoked (attached: "
+          "the device given back), expired (the lease never runs past it) or its account "
+          "deleted, a web UI account below operator; the token that extended it last holds "
+          "it, a web UI extension none; a web UI lease is left alone by the switch; a "
+          "change whose save fails ends nothing  OK")
+
+
+def test_end_waits_for_an_extension():
+    # the extension of a lease waits for the helper while the token that took it is
+    # revoked: the look at the holders waits for the extension, which hands the lease to
+    # its own token, so the lease goes on and the extension's 200 holds
+    with Lab(bus()) as lab:
+        admin = lab.sign_in("admin")
+        status, got = lab.take({}, personal_token("pt1"))
+        a = attach(lab, got["lease"]["attach_busid"])
+        assert status == 201 and a.status == 0
+        gate, real = threading.Event(), lab.helper.usb_renew
+
+        def slow(*args, **kw):
+            gate.wait(10)
+            return real(*args, **kw)
+
+        async def race():
+            ext = asyncio.ensure_future(lab.app._call(
+                "POST", "/api/v1/can/buses/lab/lend", None,
+                {"Authorization": f"Bearer {personal_token('pt2')}"}, "127.0.0.1",
+                "127.0.0.1:8080", {"minutes": 40}))
+            await asyncio.sleep(0.2)   # (the extension waits for the helper now)
+            st, _h, _text = await lab.app._call(
+                "POST", "/settings/access-tokens/revoke", {"id": personal_id("pt1"),
+                                                           "_csrf": CSRF},
+                {"Cookie": admin}, "127.0.0.1", "127.0.0.1:8080")
+            assert st == 303, st
+            look = asyncio.ensure_future(lab.lend.tick())
+            await asyncio.sleep(0.2)
+            assert not look.done(), "the look waits for the extension"
+            gate.set()
+            done = await ext
+            await look
+            return done
+
+        lab.helper.usb_renew = slow
+        try:
+            status, _h, text = lab.run(race())
+        finally:
+            lab.helper.usb_renew = real
+            gate.set()
+        lease = lab.lend.lease("lab")
+        assert status == 200 and json.loads(text)["created"] is False, (status, text)
+        assert lease is not None and lease.token_label == "op (token:pt2)", lease
+        a.close()
+    print("a look at the holders waits for an extension under way: the lease goes on with "
+          "the token that extended it  OK")
+
+
 def test_refusals():
     with Lab(bus(), bus("simbus"), bus("off", enabled=False),
              bus("lab9", allowed_client_ips=["10.0.0.0/8"], max_minutes=30)) as lab:
@@ -785,6 +971,8 @@ if __name__ == "__main__":
     if linux:
         test_lease_and_attach()
         test_ends()
+        test_ends_with_its_holder()
+        test_end_waits_for_an_extension()
     test_refusals()
     if linux:
         test_status_says_why()

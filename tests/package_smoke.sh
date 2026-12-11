@@ -69,7 +69,7 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     for f in /usr/lib/sysusers.d/ser2netweb.conf /usr/lib/tmpfiles.d/ser2netweb.conf; do
         [ -f "$f" ] || fail "missing: $f"
     done
-    # The licence texts: in the package, and on disk unless the image keeps dpkg from
+    # The licence texts and the guides: in the package, and on disk unless the image keeps dpkg from
     # installing /usr/share/doc (Ubuntu's minimal images: path-exclude in
     # /etc/dpkg/dpkg.cfg.d, which keeps the copyright files only)
     case "$pkg" in
@@ -90,14 +90,15 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     for f in /usr/share/doc/ser2netweb/LICENSE /usr/share/doc/ser2netweb/NOTICE \
         /usr/share/doc/ser2netweb/COMMERCIAL_LICENSE.md \
         /usr/share/doc/ser2netweb/THIRD-PARTY-NOTICES.md \
-        /usr/share/doc/ser2netweb/THIRD-PARTY-LICENSES.txt; do
+        /usr/share/doc/ser2netweb/THIRD-PARTY-LICENSES.txt \
+        /usr/share/doc/ser2netweb/GUIDE.md /usr/share/doc/ser2netweb/REHBER.md; do
         echo "$listed" | grep -qxF "$f" || fail "the package has no $f"
         if [ -n "$docs_installed" ]; then
             [ -f "$f" ] || fail "missing: $f"
         fi
     done
     [ -n "$docs_installed" ] || echo "(this image excludes /usr/share/doc: the licence texts" \
-        "are in the package, only the copyright file is installed)"
+        "and the guides are in the package, only the copyright file is installed)"
     entry=$(getent passwd ser2netweb) || fail "no account ser2netweb"
     uid=$(echo "$entry" | cut -d: -f3)
     home=$(echo "$entry" | cut -d: -f6)

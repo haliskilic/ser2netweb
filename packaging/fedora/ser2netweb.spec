@@ -163,6 +163,7 @@ done
 %license %{python3_sitelib}/ser2netweb-%{version}.dist-info/licenses/
 %endif
 %doc README.en.md README.md CHANGELOG.md SECURITY.md
+%doc docs/GUIDE.md docs/tr/REHBER.md
 %doc docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md
 %doc docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md
 %{_bindir}/ser2netweb

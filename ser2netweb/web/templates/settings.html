@@ -66,6 +66,9 @@
   <div class="panel-head"><h2>{{ _("Access tokens") }}</h2></div>
   {{ feedback('access-tokens') }}
   <p class="muted mb-sm">{{ _('Your own tokens for the REST API at <span class="mono">/api/v1</span> and the CAN stream (scripts, the ser2netweb-can client, python-can). A token acts as you, with your role as it is now — at most the role you give it — and the audit log names you. Send it as <span class="mono">Authorization: Bearer &lt;token&gt;</span>. Signing out does not revoke a token: revoke it here. Deleting your account deletes its tokens.') }}</p>
+  {% if not personal_tokens_enabled %}
+  <div class="banner warn">{{ _("An admin has switched access tokens off: no new one can be made, and the tokens below are refused until they are switched on again. They are kept, not deleted.") }}</div>
+  {% endif %}
   {% if new_personal_token %}
   <div class="banner ok">{{ _("New token (copy now — shown only once):") }}
     <div class="mono token-box">{{ new_personal_token }}</div>
@@ -97,7 +100,7 @@
   </div>
   {% endmacro %}
   {% if mine %}{{ token_rows(mine, false) }}{% endif %}
-  {% if mine|length < personal_max %}
+  {% if personal_tokens_enabled and mine|length < personal_max %}
   {% set pt = submitted.new_personal or {} %}
   <form method="post" action="{{ base }}/settings/access-tokens" class="authform">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -116,6 +119,14 @@
   {% if others %}
   <h3 class="mt-sm">{{ _("Other accounts’ tokens") }}</h3>
   {{ token_rows(others, true) }}
+  {% endif %}
+  {% if is_admin %}
+  <form method="post" action="{{ base }}/settings/access-tokens/enabled" class="authform mt-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label class="chk"><input type="checkbox" name="personal_tokens_enabled" {% if personal_tokens_enabled %}checked{% endif %}> {{ _("Accounts can make and use access tokens") }}</label>
+    <p class="muted">{{ _("Off: no account can make a token, and every account’s tokens are refused (401) until this is on again; they are kept, not deleted. The tokens under REST API token keep working.") }}</p>
+    <button class="btn" type="submit">{{ _("Save") }}</button>
+  </form>
   {% endif %}
 </section>
 {% endif %}

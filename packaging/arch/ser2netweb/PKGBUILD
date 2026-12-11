@@ -36,7 +36,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'ser2netweb.sysusers'
         'ser2netweb.tmpfiles')
 sha256sums=('d4d912271582d83d3ff1f4f1843e56c7191da36ae38b930af37d3f6a813637a5'
-            '3c84c824820d8041cdcfc6ffeade16932c290fe0d709278d4af7ac7598c0a62f'
+            'd108d69bcfb94aca3b36ffc7dad6e22faaa8d5ecb048ae5c03dc7118cedc2203'
             'ce8f251e7a9eaa83b45f3385087507969c348a5588355e3f537b31a133b61585'
             '2efcad1f7d0286c4555d9538f6f88d261e48ab1dd0308c3a63007084ac2cbefd')
 # the tests that start no server and open no network socket (each a script)
@@ -108,5 +108,6 @@ package() {
   install -Dm644 ../ser2netweb.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/ser2netweb.conf"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
     LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.en.md README.md CHANGELOG.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.en.md README.md CHANGELOG.md \
+    docs/GUIDE.md docs/tr/REHBER.md
 }

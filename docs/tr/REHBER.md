@@ -928,8 +928,9 @@ sudo systemctl enable --now ser2netweb             # kurulum servisi kendisi ba�
 ```
 Binary'yi `/usr/bin/ser2netweb`, unit'ini `/usr/lib/systemd/system/ser2netweb.service`
 (`ser2netweb-standalone.service`'in bu yolla hali: aynı sandbox), `ser2netweb` hesabını ve veri
-dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini de `/usr/share/doc/ser2netweb`
-altına kurar. Kurulum servisi ne etkinleştirir ne başlatır; bunu
+dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini ve bu rehberi de (`REHBER.md`,
+İngilizcesi `GUIDE.md`) `/usr/share/doc/ser2netweb` altına kurar. Kurulum servisi ne
+etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
 dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
 `/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını
@@ -1422,7 +1423,18 @@ kendine token üretir (bir betik, `ser2netweb-can` istemcisi için): böyle bir 
 adınıza, şu anki rolünüzle ve en fazla ona verdiğiniz rolle çalışır; denetim kaydı sizi ve
 token'ı gösterir (`alice (token:laptop)`). İptali oradan yapılır; hesabı silmek token'larını
 da siler, bu token'ları tanımayan bir sürüm (3.1 ve öncesi) onları atar. Bir admin
-herkesinkini görür ve iptal edebilir.
+herkesinkini görür ve iptal edebilir; bunları bütün hesaplar için kapatabilir de
+(*Erişim token'ları* bölümünün sonundaki anahtar; `config.json`'da
+`"personal_tokens_enabled": false`): o zaman hiçbir hesap token oluşturamaz, var olan
+token'lar da yeniden açılana kadar 401 ile reddedilir (`personal access tokens are switched
+off`), açık bir CAN akışınınki de; silinmezler, saklanırlar, bunlardan biriyle USB/IP
+üzerinden ödünç alınmış bir CAN adaptörü de geri döner. Varsayılan açıktır; *REST API
+token'ı* altındaki token'lar etkilenmez. Anahtarı tanımayan bir sürümde (3.3 ve öncesi)
+hesapların token'ları yeniden çalışır, o sürüm `config.json`'u ilk kaydettiğinde de anahtarı
+atar; yeniden yükseltildiğinde anahtar, bir admin onu tekrar kapatana kadar açık olur. Önceki
+sürümü kendiliğinden geri getiren bir güncelleme (*geri alındı*, bkz.
+[Güncellemeler](#güncellemeler)) için de bu geçerlidir: böyle bir güncellemeden sonra anahtara
+bakın.
 
 ```bash
 TOKEN="s2n_..."   # Ayarlar'dan üretilen token
@@ -2856,9 +2868,9 @@ klasörünü verin:
   sürümün yazdığını gösterir. Ayarlar → *Yapılandırma yedekleri*'nden indirilir ya da geri
   yüklenir. Geri yükleme önce giriş ve
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
-  kullanıcı hesapları ve parolaları, REST API token'ları ve cluster anahtarı, onları da geri
-  yüklemek için kutu işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin
-  oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
+  kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları ve
+  bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
+  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki

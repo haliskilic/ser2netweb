@@ -285,9 +285,10 @@ release tag's tarball (`https://github.com/haliskilic/ser2netweb/archive/refs/ta
 which has the tests) with only the distribution's own packages, leaves pyserial-asyncio-fast
 out (the built-in transport), installs `/usr/bin/ser2netweb`, the `.deb` / `.rpm`'s hardened
 unit (not enabled), the account `ser2netweb` (sysusers.d) and `/var/lib/ser2netweb`
-(tmpfiles.d, 0700), and runs in its check step the tests that start no server and open no
-network socket. No recipe names the classic C ser2net's package: the two install side by
-side.
+(tmpfiles.d, 0700) and, with the READMEs, the user guide (`docs/GUIDE.md`, its Turkish
+twin `docs/tr/REHBER.md`) where the distribution keeps documentation, and runs in its check
+step the tests that start no server and open no network socket. No recipe names the classic
+C ser2net's package: the two install side by side.
 
 | Distribution | Recipe | Built in CI in | Linter |
 |---|---|---|---|

@@ -8,7 +8,8 @@
     root with CAP_NET_ADMIN only, nothing else changed;
   * packaging/nfpm.yaml installs exactly the executable, those units, the sysusers.d and
     tmpfiles.d entries (the account ser2netweb with its home /var/lib/ser2netweb, the folder
-    0700 and the account's), the licences in /usr/share/doc/ser2netweb and the examples of
+    0700 and the account's), the licences and the user guide (GUIDE.md, REHBER.md) in
+    /usr/share/doc/ser2netweb and the examples of
     packaging/can/ in its examples/ (the helper's allow-list, systemd-networkd's settings of
     a CAN interface), takes its version
     from ser2netweb/__init__.py, and names no other package (no Provides, Conflicts,
@@ -54,7 +55,7 @@ WANT_FILES = {
     "/usr/lib/sysusers.d/ser2netweb.conf", "/usr/lib/tmpfiles.d/ser2netweb.conf",
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
-        "THIRD-PARTY-LICENSES.txt"))}
+        "THIRD-PARTY-LICENSES.txt", "GUIDE.md", "REHBER.md"))}
 
 
 def read(*parts):

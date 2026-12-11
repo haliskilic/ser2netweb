@@ -19,10 +19,20 @@
     token acts with the lower of its role and its account's role now, its audit name names
     the account, it is refused while its account can't sign in (LDAP off) and for a change
     when the account is a viewer, and it goes with its account (prune_personal_tokens).
-    The Settings form (Access tokens) is checked end to end in test_can_api.
+    The Settings form (Access tokens) is checked end to end in test_can_api;
+  * an admin's switch for them (personal_tokens_enabled, Settings -> Access tokens): a
+    config.json without it (3.3 and older) loads with them on and is saved without the key;
+    off, it is written as false, the tokens are kept but refused (401 "personal access
+    tokens are switched off", an open CAN stream too), none can be made, the page says so
+    (and a CAN bus's page, which tells how a client connects), the change is audited; on
+    again, the same tokens work. Only an admin switches it, only JSON true is on, it is
+    saved while start-up tolerates a broken admin UI setting (a part of its own), and a
+    backup restore takes it only with the accounts and credentials (its preview names it
+    among those).
 
 Run: python3 tests/test_api_tokens.py
 """
+import functools
 import html
 import json
 import os
@@ -32,7 +42,7 @@ import urllib.request
 
 from _server import Browser, Server, free_port
 
-from ser2netweb.config import AppConfig
+from ser2netweb.config import AppConfig, ConfigStore
 from ser2netweb.web.auth import hash_password, hash_token
 
 MAIN = "s2n_api-tokens-main-admin-token"
@@ -278,10 +288,205 @@ def test_personal_tokens():
           "viewer account, gone with their account  OK")
 
 
+def test_personal_tokens_switch_config():
+    import types
+
+    from ser2netweb.config import ConfigError
+    from ser2netweb.web import auth
+
+    users = [{"username": "op", "role": "operator", "password_hash": "x", "pwd_version": 1}]
+    tokens = [{"id": "00000000000000c1", "name": "laptop", "sha256": hash_token("s2n_sw-op"),
+               "role": "operator", "created": 1.0, "expires": 0.0, "user": "op",
+               "source": "local"}]
+    # a config.json from before the switch (3.2 / 3.3): on, and saved without the key
+    old = {"users": users, "personal_tokens": tokens}
+    cfg = AppConfig.from_dict(json.loads(json.dumps(old)))
+    assert cfg.personal_tokens_enabled is True and not cfg.load_notes, cfg.load_notes
+    assert "personal_tokens_enabled" not in cfg.to_dict()
+    laptop = auth.find_api_token(cfg, "s2n_sw-op")
+    assert auth.acting_token(cfg, laptop).role == "operator"
+    # off: written as false; the tokens are kept and come back as they were
+    cfg.personal_tokens_enabled = False
+    cfg.validate()
+    out = json.loads(json.dumps(cfg.to_dict()))
+    assert out["personal_tokens_enabled"] is False and out["personal_tokens"] == tokens, out
+    again = AppConfig.from_dict(out)
+    assert again.personal_tokens_enabled is False and not again.load_notes, again.load_notes
+    assert again.to_dict() == cfg.to_dict()
+    assert auth.find_api_token(again, "s2n_sw-op") is not None, "kept, still found"
+    assert auth.acting_token(again, auth.find_api_token(again, "s2n_sw-op")) is None
+    noted: list = []
+    state = types.SimpleNamespace(api_auth_failures=types.SimpleNamespace(
+        note=lambda *a, **k: noted.append(a)), api_token_used={})
+
+    class Conn:
+        def __init__(self, raw: str) -> None:
+            self.headers = {"authorization": f"Bearer {raw}"}
+            self.client = types.SimpleNamespace(host="127.0.0.1")
+
+    refusal, tok = auth.check_api_token(Conn("s2n_sw-op"), again, state, "GET /x", write=False)
+    assert refusal.status == 401 and refusal.body == {
+        "error": "unauthorized", "detail": "personal access tokens are switched off"}, \
+        refusal.body
+    assert tok.name == "laptop" and noted[-1][3] == "GET /x: personal access tokens are " \
+        "switched off" and not state.api_token_used, noted
+    from ser2netweb.web.routes.can_stream import access_holds  # (an open CAN stream's check)
+    holds = functools.partial(access_holds, types.SimpleNamespace(config=again),
+                              types.SimpleNamespace(role="operator"), ("token", "s2n_sw-op"))
+    assert holds({}) is False
+    # an admin's named token is no personal one: it keeps working
+    again.api_tokens = AppConfig.from_dict({"api_tokens": [
+        {"name": "mon", "sha256": hash_token("s2n_sw-named"), "role": "viewer"}]}).api_tokens
+    refusal, tok = auth.check_api_token(Conn("s2n_sw-named"), again, state, "GET /x", write=False)
+    assert refusal is None and tok.name == "mon", refusal and refusal.body
+    again.personal_tokens_enabled = True
+    refusal, tok = auth.check_api_token(Conn("s2n_sw-op"), again, state, "GET /x", write=False)
+    assert refusal is None and tok.role == "operator", refusal and refusal.body
+    assert holds({}) is True
+    # only JSON true is on (an odd value switches them off, with a note); validate() takes
+    # true or false only
+    for raw in ("true", 1, None):
+        odd = AppConfig.from_dict({**old, "personal_tokens_enabled": raw})
+        assert odd.personal_tokens_enabled is False, raw
+        assert raw is None or any("personal_tokens_enabled" in n for n in odd.load_notes), \
+            odd.load_notes
+    cfg.personal_tokens_enabled = "yes"
+    try:
+        cfg.validate()
+    except ConfigError as e:
+        assert "personal_tokens_enabled must be true or false" in str(e), e
+    else:
+        raise AssertionError("validate() took a switch that is not true or false")
+    # a part of its own: with an admin UI setting start-up tolerated though validate()
+    # refuses it (a certificate without its key), the switch is still saved, either way,
+    # and the broken setting is left as it was
+    broken = AppConfig.from_dict({**old, "admin_ui": {"tls_cert": "/etc/ssl/gw.pem"}})
+    assert any("TLS certificate and key" in p for p in broken.tolerate_problems())
+    for on in (False, True):
+        broken.personal_tokens_enabled = on
+        still = broken.validate_for_save()
+        assert set(still) == {"admin_ui"}, still
+    broken.admin_ui.tls_key = ""
+    broken.admin_ui.tls_cert = "/etc/ssl/other.pem"   # (a change to the broken part: refused)
+    try:
+        broken.validate_for_save()
+    except ConfigError as e:
+        assert "TLS certificate and key" in str(e), e
+    else:
+        raise AssertionError("a change to the tolerated admin UI part was taken")
+    print("personal tokens switch: an older config loads with them on (no key written); "
+          "off is written as false and keeps the tokens, which are refused (401 'personal "
+          "access tokens are switched off'), named tokens not; only true is on; saved while "
+          "start-up tolerates a broken admin UI setting  OK")
+
+
+def test_personal_tokens_switch():
+    raw = "s2n_switch-op-personal"
+    config = {"users": [{"username": "admin", "password_hash": hash_password("tokenpass1"),
+                         "role": "admin", "pwd_version": 1},
+                        {"username": "op", "password_hash": hash_password("tokenpass2"),
+                         "role": "operator", "pwd_version": 1}],
+              "api_token_hash": hash_token(MAIN), "api_token_role": "viewer",
+              "personal_tokens": [{"id": "00000000000000d1", "name": "laptop",
+                                   "sha256": hash_token(raw), "role": "operator",
+                                   "created": 1.0, "expires": 0.0, "user": "op",
+                                   "source": "local"}],
+              "mappings": [],
+              # (its page tells how a client connects: with an access token)
+              "can_buses": [{"id": "cccc0000d1", "name": "bench", "enabled": False,
+                             "adapter": {"backend": "sim", "channel": "bench"}}]}
+    with Server(config) as srv:
+        base = srv.base
+        assert call(base, "GET", "/api/v1/status", raw)[0] == 200
+        assert "personal_tokens_enabled" not in srv.saved_config(), "on: no key written"
+        admin, op = Browser(base), Browser(base)
+        admin.login("admin", "tokenpass1")
+        op.login("op", "tokenpass2")
+        page = admin.get("/settings")[2]
+        assert 'action="/settings/access-tokens/enabled"' in page and re.search(
+            r'name="personal_tokens_enabled" checked', page), "the admin's switch, on"
+        page = op.get("/settings")[2]
+        assert "access-tokens/enabled" not in page, "the switch is an admin's"
+        assert 'action="/settings/access-tokens" class="authform"' in page
+        assert "switched access tokens off" not in page
+        st, _h, page = op.get("/can/cccc0000d1")
+        assert st == 200 and 'id="connect-tokens"' in page and "connect-tokens-off" not in page
+        st, _h, _page = op.post("/settings/access-tokens/enabled", {})
+        assert st == 403 and srv.saved_config().get("personal_tokens_enabled", True), st
+
+        # ---- off: kept, refused, none made; the page says so ----
+        st, _h, page = admin.post("/settings/access-tokens/enabled", {})
+        assert st == 200 and admin.redirected == "/settings#access-tokens", st
+        assert "Saved: access tokens are switched off." in page, page[:400]
+        saved = srv.saved_config()
+        assert saved["personal_tokens_enabled"] is False and [
+            t["name"] for t in saved["personal_tokens"]] == ["laptop"], saved
+        st, doc = call(base, "GET", "/api/v1/status", raw)
+        assert st == 401 and doc == {"error": "unauthorized",
+                                     "detail": "personal access tokens are switched off"}, doc
+        assert call(base, "GET", "/api/v1/status", MAIN)[0] == 200, "the REST API token works"
+        page = op.get("/settings")[2]
+        assert "An admin has switched access tokens off" in page and "laptop" in page
+        assert 'action="/settings/access-tokens" class="authform"' not in page, "no new one"
+        st, _h, page = op.post("/settings/access-tokens", {"name": "cli", "role": "viewer"})
+        assert st == 400 and "An admin has switched access tokens off: no new one can be " \
+            "made." in page and "s2n_" not in page, (st, page[:300])
+        assert srv.saved_config() == saved
+        page = admin.get("/settings")[2]
+        assert not re.search(r'name="personal_tokens_enabled" checked', page)
+        st, _h, page = op.get("/can/cccc0000d1")  # (a client needs an admin's token now)
+        assert st == 200 and 'id="connect-tokens-off"' in page and \
+            "only a token an admin issues" in page, page[-3000:]
+        # (the same again: nothing changes, nothing more audited)
+        assert admin.post("/settings/access-tokens/enabled", {})[0] == 200
+
+        # ---- on again: the same tokens work ----
+        st, _h, page = admin.post("/settings/access-tokens/enabled",
+                                  {"personal_tokens_enabled": "on"})
+        assert st == 200 and "Saved: accounts can make and use access tokens." in page
+        assert "personal_tokens_enabled" not in srv.saved_config()
+        assert call(base, "GET", "/api/v1/status", raw)[0] == 200
+        assert "connect-tokens-off" not in op.get("/can/cccc0000d1")[2]
+        with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
+            audit = fh.read()
+        assert audit.count("\taccess_tokens_switch\t") == 2 and \
+            "\taccess_tokens_switch\toff\tadmin" in audit and \
+            "\taccess_tokens_switch\ton\tadmin" in audit, audit[-800:]
+        with open(os.path.join(srv.data, "all.log"), encoding="utf-8") as fh:
+            log = fh.read()
+        assert "personal access tokens switched off (1 kept, refused until switched on " \
+            "again)" in log, log[-800:]
+        # a backup from while they were off: the switch goes with the accounts and
+        # credentials, so its preview names it among those, and only a restore of them
+        # takes it from the backup
+        store = ConfigStore(srv.config_path)
+        off = next(n for n in store.backup_names()
+                   if json.loads(store.read_backup(n)).get("personal_tokens_enabled") is False)
+        page = admin.get(f"/settings?restore={off}")[2]
+        line = "<li>Access tokens: enabled → disabled</li>"
+        assert page.count(line) == 1 and page.index(line) > page.index('name="accounts"'), \
+            page[-3000:]
+        st, _h, page = admin.post("/settings/backups/restore", {"name": off})
+        assert st == 200 and "Restored" in page, page[:300]
+        assert "personal_tokens_enabled" not in srv.saved_config()
+        assert call(base, "GET", "/api/v1/status", raw)[0] == 200, "still on"
+        st, _h, page = admin.post("/settings/backups/restore", {"name": off, "accounts": "on"})
+        assert st == 200 and "Restored" in page, page[:300]
+        assert srv.saved_config()["personal_tokens_enabled"] is False
+        st, doc = call(base, "GET", "/api/v1/status", raw)
+        assert st == 401 and doc["detail"] == "personal access tokens are switched off", doc
+    print("Settings -> Access tokens: an admin switches every account's tokens off (kept, "
+          "refused with 401, none made, the page and a CAN bus's say so; audited) and on "
+          "again (the same tokens work); not an operator; a restore takes the switch only "
+          "with the accounts, and its preview names it there  OK")
+
+
 def main():
     test_config()
     test_personal_tokens()
+    test_personal_tokens_switch_config()
     test_tokens()
+    test_personal_tokens_switch()
     print("\nPASS: named REST API tokens")
 
 

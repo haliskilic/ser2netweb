@@ -4184,6 +4184,11 @@ class AppConfig:
     # the tokens accounts made for themselves (Settings -> Access tokens; optional, written
     # only when there are any)
     personal_tokens: list[PersonalToken] = field(default_factory=list)
+    # an admin's switch for them (Settings -> Access tokens): off, none can be made and
+    # the existing ones are refused, but kept. On by default, as before there was a switch;
+    # written only when off (a release without the switch drops the key: the tokens work
+    # there again)
+    personal_tokens_enabled: bool = field(default=True, metadata=_ONLY_TRUE)
     # port pools (optional; written only when there are any): Settings -> Port pools
     pools: list[PortPool] = field(default_factory=list)
     # lifetime of a web-UI sign-in (cookie + signed token); Settings -> Web UI access
@@ -4491,6 +4496,9 @@ class AppConfig:
             # and the tokens stop working there)
             **({"personal_tokens": [asdict(t) for t in self.personal_tokens]}
                if self.personal_tokens else {}),
+            # only when they are switched off (on is the default)
+            **({"personal_tokens_enabled": False} if self.personal_tokens_enabled is not True
+               else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -4522,7 +4530,8 @@ class AppConfig:
 
     def token_owner(self, token: PersonalToken) -> Optional[User]:
         """The account a personal token acts as: None when it is gone, has another sign-in
-        method now, or can't sign in (LDAP/OIDC switched off)."""
+        method now, or can't sign in (LDAP/OIDC switched off). Whether personal tokens are
+        switched on is the caller's to check (auth.acting_token)."""
         user = self.get_user(token.user)
         if user is None or user.source != token.source or not self.source_enabled(user):
             return None
@@ -4921,6 +4930,10 @@ class AppConfig:
                 SESSION_TIMEOUT_MIN_S <= self.session_timeout_s <= SESSION_TIMEOUT_MAX_S):
             raise ConfigError(_("Session lifetime must be between {0} minutes and {1} days.").format(SESSION_TIMEOUT_MIN_S // 60, SESSION_TIMEOUT_MAX_S // 86400))
 
+    def _validate_personal_tokens(self) -> None:
+        if not isinstance(self.personal_tokens_enabled, bool):
+            raise ConfigError(_("{0} must be true or false.").format("personal_tokens_enabled"))
+
     def _parts(self):
         """validate()'s checks, one per part of the config, in order: (key, label,
         content, check). content() is what tells whether a save changed the part; a
@@ -4928,6 +4941,10 @@ class AppConfig:
         nothing its own check looks at (a serial port it then shares is a clash)."""
         yield ("admin_ui", "admin UI", lambda: (asdict(self.admin_ui), self.session_timeout_s),
                self._validate_admin_ui)
+        # (a part of its own: an admin can switch the accounts' tokens off while start-up
+        # tolerates a broken admin UI setting, which a save then leaves as it is)
+        yield ("personal_tokens", "access tokens", lambda: self.personal_tokens_enabled,
+               self._validate_personal_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
                            ("notifications", "notifications"), ("updates", "updates")):
             section = getattr(self, key)

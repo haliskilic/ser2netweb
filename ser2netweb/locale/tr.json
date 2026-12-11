@@ -3414,5 +3414,12 @@
   "ser2netweb {0} needs no approval: it is installed in the maintenance window by itself.": "ser2netweb {0} onay gerektirmiyor: bakım penceresinde kendiliğinden kurulur.",
   "verified only by the cluster node {0}": "yalnızca cluster düğümü {0} tarafından doğrulandı",
   "wait for the next window": "bir sonraki pencereyi bekle",
-  "when the mode Automatic installs a release: the days it begins on, its start and length; every day for 1440 minutes is any time": "Otomatik modun bir sürümü kurduğu zaman: başladığı günler, başlangıcı ve uzunluğu; her gün 1440 dakika her zaman demektir"
+  "when the mode Automatic installs a release: the days it begins on, its start and length; every day for 1440 minutes is any time": "Otomatik modun bir sürümü kurduğu zaman: başladığı günler, başlangıcı ve uzunluğu; her gün 1440 dakika her zaman demektir",
+  "An admin has switched access tokens off: no new one can be made.": "Bir admin erişim token'larını kapattı: yenisi oluşturulamaz.",
+  "Saved: accounts can make and use access tokens.": "Kaydedildi: hesaplar erişim token'ı oluşturup kullanabilir.",
+  "Saved: access tokens are switched off. No account can make one, and the existing ones are refused until they are switched on again.": "Kaydedildi: erişim token'ları kapatıldı. Hiçbir hesap token oluşturamaz, var olanlar da yeniden açılana kadar reddedilir.",
+  "An admin has switched access tokens off: no new one can be made, and the tokens below are refused until they are switched on again. They are kept, not deleted.": "Bir admin erişim token'larını kapattı: yenisi oluşturulamaz, aşağıdaki token'lar da yeniden açılana kadar reddedilir. Silinmezler, saklanırlar.",
+  "Accounts can make and use access tokens": "Hesaplar erişim token'ı oluşturup kullanabilir",
+  "Off: no account can make a token, and every account’s tokens are refused (401) until this is on again; they are kept, not deleted. The tokens under REST API token keep working.": "Kapalıyken hiçbir hesap token oluşturamaz, bütün hesapların token'ları da bu yeniden açılana kadar reddedilir (401); silinmezler, saklanırlar. REST API token'ı altındaki token'lar çalışmaya devam eder.",
+  "An admin has switched access tokens off: until they are on again, only a token an admin issues under Settings → REST API token → More tokens reaches this bus.": "Bir admin erişim token'larını kapattı: yeniden açılana kadar bu hatta yalnızca bir adminin Ayarlar → REST API token'ı → Diğer token'lar altında verdiği bir token ulaşır."
 }
