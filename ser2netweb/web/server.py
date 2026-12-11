@@ -89,7 +89,9 @@ QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                # Settings -> Updates while an update is installed (every 2 s)
                "/api/updates/install",
                # the cluster panel's rollout progress while one runs (every 2 s)
-               "/api/cluster/rollout"}
+               "/api/cluster/rollout",
+               # the Fleet updates page's table, an action's results, a scan's progress
+               "/api/fleet/table", "/api/fleet/results", "/api/fleet/scan"}
 # ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
 # header, clients, lending and identifier table, its frames, and what its tabs of tools
 # poll: the diagnosis, the signals and a plot's history, the simulation, the jobs, the
@@ -350,7 +352,9 @@ class GuardMiddleware(BaseHTTPMiddleware):
                   path: str) -> tuple[JSONResponse | None, ApiToken | None]:
         """(the answer for a REST API request that may not reach its handler, or None;
         the API token it presented, also an expired one, or None)."""
-        if path in ("/api/v1/health", "/api/v1/openapi.json"):
+        # (POST /api/v1/fleet/enroll takes an admin's user name and password instead of a
+        # token, with the sign-in's limits: routes/fleet.py)
+        if path in ("/api/v1/health", "/api/v1/openapi.json", "/api/v1/fleet/enroll"):
             return None, None
         refusal, token = auth.check_api_token(
             request, cfg, state, f"{request.method} {path}",

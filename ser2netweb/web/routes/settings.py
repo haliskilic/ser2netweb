@@ -25,12 +25,13 @@ from ... import (
     clock, console, envvars, i18n, importer, live, optional, reload, storage, tlsreload,
 )
 from ...config import (
-    API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKENS_MAX, BACKUPS_MIN_KEPT,
+    API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
+    BACKUPS_MIN_KEPT,
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
     NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
-    AppConfig, ClusterSettings, ConfigError, PersonalToken,
+    AppConfig, ClusterSettings, ConfigError, PersonalToken, ScopedToken,
     NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
     clean_login_notice, data_path, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
@@ -147,7 +148,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return {"subject": info.subject, "names": ", ".join(info.names),
                 "self_signed": info.self_signed, "state": info.state(now),
                 "days": info.days_left(now), "start": clock.utc_text(info.not_before)[:16],
-                "end": clock.utc_text(info.not_after)[:16]}
+                "end": clock.utc_text(info.not_after)[:16], "sha256": info.fingerprint()}
 
     def _clock_and_certificate(admin: bool) -> dict:
         return {**_server_clock(admin), "tls_certificate": _tls_certificate() if admin else None}
@@ -865,8 +866,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return time.strftime("%Y-%m-%d", time.localtime(when)) if when else ""
 
         return [{"id": t.id, "name": t.name, "role": t.role, "created": day(t.created) or "—",
-                 "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id)}
-                for t in state.config.api_tokens]
+                 "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id),
+                 "scope": getattr(t, "scope", "")}
+                for t in [*state.config.api_tokens, *state.config.scoped_api_tokens]]
 
     async def settings_api_tokens_create(request: Request) -> Response:
         """Another REST API token, with its own name, role and optional expiry; the token
@@ -889,7 +891,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _failed(request, "api-token", _(
                 "A token name is 1-64 characters: English letters, digits, '.', '_' or '-'."),
                 new_token=shown)
-        if role not in API_TOKEN_ROLES:
+        # (3.5.0: a scope instead of a role - another node's Fleet updates page)
+        if role not in API_TOKEN_ROLES and role not in API_TOKEN_SCOPES:
             return await _failed(request, "api-token", _("Invalid role."), new_token=shown)
         if not 0 <= days <= API_TOKEN_DAYS_MAX:
             return await _failed(request, "api-token", _(
@@ -900,23 +903,34 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 tokens = state.config.api_tokens
-                if any(t.name.casefold() == name.casefold() for t in tokens):
+                scoped = state.config.scoped_api_tokens
+                if any(t.name.casefold() == name.casefold() for t in [*tokens, *scoped]):
                     raise ConfigError(_("There is a token named '{0}' already.").format(name))
-                if len(tokens) >= API_TOKENS_MAX:
+                if len(tokens) + len(scoped) >= API_TOKENS_MAX:
                     raise ConfigError(_("There are {0} tokens already, the most there can be: "
                                         "revoke one first.").format(API_TOKENS_MAX))
-                tokens.append(ApiToken(id=new_api_token_id(), name=name,
-                                       sha256=auth.hash_token(token), role=role, created=now,
-                                       expires=now + days * 86400 if days else 0.0))
+                if role in API_TOKEN_SCOPES:
+                    scoped.append(ScopedToken(id=new_api_token_id(), name=name,
+                                              sha256=auth.hash_token(token), role="viewer",
+                                              created=now,
+                                              expires=now + days * 86400 if days else 0.0,
+                                              scope=role))
+                else:
+                    tokens.append(ApiToken(id=new_api_token_id(), name=name,
+                                           sha256=auth.hash_token(token), role=role,
+                                           created=now,
+                                           expires=now + days * 86400 if days else 0.0))
         except ConfigError as e:  # not saved: no token (this one is never shown)
             return await _failed(request, "api-token", str(e), new_token=shown)
         state.log(f"REST API token {name!r} created (role: {role}"
                   + (f", expires in {days} days)" if days else ")"))
         ctx.audit(request, "api_token_create", f"{name}:{role}" + (f":{days}d" if days else ""))
         # shown once, on the page the redirect leads to (from the flash: never in a URL)
+        shown_role = {"fleet-monitor": _("Fleet: monitor"),
+                      "fleet-update": _("Fleet: monitor and update")}.get(role, role)
         return _done(request, "api-token", new_api_token=token, ok=_(
             "New API token '{0}' (role: {1}). Copy it now — it is not shown again.").format(
-                name, role))
+                name, shown_role))
 
     async def settings_api_tokens_revoke(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -927,11 +941,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token_id = str(form.get("id") or "")
         try:
             async with state.edit_config():
-                tokens = state.config.api_tokens
-                gone = next((t for t in tokens if t.id == token_id), None)
+                gone = None
+                for tokens in (state.config.api_tokens, state.config.scoped_api_tokens):
+                    found = next((t for t in tokens if t.id == token_id), None)
+                    if found is not None:
+                        gone = found
+                        tokens.remove(found)   # type: ignore[arg-type]
+                        break
                 if gone is None:
                     raise ConfigError(_("No such token (it may have been revoked already)."))
-                tokens.remove(gone)
         except ConfigError as e:  # not saved: the token still works
             return await _failed(request, "api-token", str(e))
         state.api_token_used.pop(gone.id, None)
@@ -2033,7 +2051,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not with_accounts:
             # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",
-                     "personal_tokens", "personal_tokens_enabled"}
+                     "personal_tokens", "personal_tokens_enabled",
+                     # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
+                     # nodes with the tokens this node keeps for them)
+                     "scoped_api_tokens", "fleet"}
         notes: list[str] = []
         moved: list[str] = []
         dropped: list[tuple[str, str]] = []
@@ -2524,6 +2545,14 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
     if ({(t.sha256, t.role, t.expires, t.user) for t in getattr(old, "personal_tokens", [])}
             != {(t.sha256, t.role, t.expires, t.user) for t in new.personal_tokens}):
         out.append(_("The accounts’ access tokens as they were then"))
+    if ({(t.sha256, t.scope, t.expires) for t in getattr(old, "scoped_api_tokens", [])}
+            != {(t.sha256, t.scope, t.expires) for t in new.scoped_api_tokens}):
+        out.append(_("The tokens for other nodes’ Fleet updates pages as they were then: {0}")
+                   .format(", ".join(t.name for t in new.scoped_api_tokens) or _("none")))
+    old_fleet = getattr(old, "fleet", None)
+    if (old_fleet.to_dict() if old_fleet is not None else {"nodes": []}) != new.fleet.to_dict():
+        out.append(_("The remote nodes of Fleet updates, with their tokens, as they were then: "
+                     "{0}").format(", ".join(n.name for n in new.fleet.nodes) or _("none")))
     if old.personal_tokens_enabled != new.personal_tokens_enabled:  # (their switch)
         def onoff(on: bool) -> str:
             return _("enabled") if on else _("disabled")

@@ -22,10 +22,11 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from .. import __version__, capture, config, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
-from . import can_openapi, proxy
+from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import fleet as fleet_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import client_ip as _client_ip
@@ -44,10 +45,11 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.8.0"
+API_VERSION = "1.9.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
-                "update-auto", "update-rollout", "live-settings", "update-rings")
+                "update-auto", "update-rollout", "live-settings", "update-rings",
+                "fleet")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -736,8 +738,15 @@ def build_api_routes(state: AppState) -> list[Route]:
         return JSONResponse(out)
 
     async def info(request: Request) -> JSONResponse:
+        # (1.9.0: this node's name and id, and what the calling token is - its role and
+        # scope - which another node's Fleet updates page shows)
+        token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
-                             "features": list(API_FEATURES)})
+                             "features": list(API_FEATURES),
+                             "name": config.node_label(state.config.admin_ui),
+                             "id": state.config.instance_id,
+                             "caller": {"role": _token_role(request, state),
+                                        "scope": auth.token_scope(token)}})
 
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
@@ -785,6 +794,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *updates_routes.api_routes(state),
         # a fleet rollout of an update (routes/rollout.py)
         *rollout_routes.api_routes(state),
+        # the Fleet updates page's REST API, and the enrolment of another node's page
+        *fleet_routes.api_routes(state),
     ]
 
 
@@ -1057,6 +1068,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(can_lend.openapi_schemas())
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
+    schemas.update(fleet_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1190,7 +1202,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "version": {"type": "string", "description": "ser2netweb's version"},
             "api": {"type": "string", "description": "this API's version (info.version)"},
             "features": {"type": "array", "items": {"type": "string"},
-                         "description": "what it offers beyond 1.0.0"}}},
+                         "description": "what it offers beyond 1.0.0"},
+            "name": {"type": "string", "description": "this node's name (API 1.9.0)"},
+            "id": {"type": "string", "description": "this node's id (instance_id; 1.9.0)"},
+            "caller": {"type": "object", "description": "the calling token (1.9.0): its "
+                                                        "role and scope (\"\" for none)",
+                       "properties": {"role": {"type": "string"},
+                                      "scope": {"type": "string"}}}}},
         "Deleted": {"type": "object", "properties": {
             "deleted": {"type": "string"}, "saved": SAVED_FIELD,
             "live_change": {**LIVE_CHANGE_FIELD, "enum": ["removed", None],
@@ -1277,6 +1295,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                    "is lent to someone else or can't be lent now."),
         "NotFound": _json("Error", "No mapping (or CAN bus, or periodic frame) has this id "
                                    "(not_found)."),
+        "UnsupportedMediaType": _json("Error", "The body is not application/json "
+                                               "(unsupported_media_type)."),
+        "TooManyRequests": _json("Error", "Too many failed attempts from this address or for "
+                                          "this user name, or too many at the same time "
+                                          "(too_many_attempts, busy): wait a few minutes."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1384,7 +1407,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             ".../default, .../save-default, .../revert, "
                                             "`If-Match` on PATCH, `update-rings`: "
                                             "`install.auto.ring` in GET /updates, the auto "
-                                            "state waiting-ring).")},
+                                            "state waiting-ring, `fleet` (1.9.0): the Fleet "
+                                            "updates page's /fleet/... calls, tokens with a "
+                                            "scope, `ring` in GET /updates in every mode, "
+                                            "`name`, `id` and `caller` here).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1605,5 +1631,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **can_lend.openapi_paths(op),
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
+            **fleet_routes.openapi_paths(op),
         },
     }

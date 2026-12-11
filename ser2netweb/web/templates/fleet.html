@@ -1,0 +1,23 @@
+{% extends "_shell.html" %}
+{#- The Fleet updates page (routes/fleet.py, admins only): this node, the cluster's nodes and
+    the remote nodes, what each runs and what its update check found; the actions on the
+    nodes ticked; adding a node, the scan. Its table comes from /api/fleet/table. #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Fleet updates") }} — ser2netweb{% endblock %}
+{% block main %}
+<section class="panel" id="fleet">
+  <div class="panel-head">
+    <h2>{{ _("Fleet updates") }}</h2>
+    <div class="actions">
+      <button class="btn sm primary" id="fleet-add" hx-get="{{ base }}/api/fleet/add-form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Add a node…") }}</button>
+      <button class="btn sm" id="fleet-scan" hx-get="{{ base }}/api/fleet/scan-form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Scan the network…") }}</button>
+      <button class="btn sm" id="fleet-last" hx-get="{{ base }}/api/fleet/results" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Last action") }}</button>
+    </div>
+  </div>
+  <p class="muted mb-sm">{{ _("This node, the LAN cluster’s nodes (with the cluster on) and the remote nodes added here by their address and a REST API token. Tick nodes, then refresh, check for a release, approve it for the maintenance window, install it, or roll it out: one node first, then a few at a time, stopping at the first failure. A cluster node takes these requests only when its admin lets other nodes install updates there (Settings → Updates); a remote node only with a token that may install (Settings → REST API token there: Fleet: monitor and update) and when it was not added “monitor only”. A node that does not install an update by itself shows the command to run.") }}</p>
+  {% if not cluster_on and not count %}<p class="muted mb-sm" id="fleet-empty">{{ _("No other node yet: add one by its address, or turn the LAN cluster on (Settings → LAN cluster).") }}</p>{% endif %}
+  <div id="form-panel"></div>
+  <div id="fleet-table" hx-get="{{ base }}/api/fleet/table" hx-trigger="load, refreshFleet from:body" hx-swap="innerHTML">
+    <p class="muted">{{ _("Asking the nodes…") }}</p>
+  </div>
+</section>
+{% endblock %}

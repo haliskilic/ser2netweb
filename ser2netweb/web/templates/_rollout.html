@@ -4,7 +4,8 @@
 {% set node_states = {'waiting': _("waiting"), 'asked': _("asked"), 'installing': _("installing"), 'installed': _("installed"), 'failed': _("failed"), 'rolled-back': _("rolled back"), 'skipped': _("skipped")} %}
 <div id="rollout-panel"{% if running %} hx-get="{{ base }}/api/cluster/rollout" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <div class="form-head">
-    <h3 id="panel-title" tabindex="-1">{% if r %}{{ _("Updating the cluster to %(version)s", version=r.version) }}{% else %}{{ _("Updating the cluster") }}{% endif %}</h3>
+    {#- (a rollout of the Fleet updates page may have remote nodes too: 3.5.0) #}
+    <h3 id="panel-title" tabindex="-1">{% if r and r.nodes|selectattr("remote")|list %}{{ _("Updating nodes to %(version)s", version=r.version) }}{% elif r %}{{ _("Updating the cluster to %(version)s", version=r.version) }}{% else %}{{ _("Updating the cluster") }}{% endif %}</h3>
     <div class="actions">
       {% if r and r.state == 'running' %}<button class="btn sm danger" id="rollout-stop" hx-post="{{ base }}/api/cluster/rollout/stop" hx-target="#rollout-panel" hx-swap="outerHTML" hx-disabled-elt="this"
               hx-confirm="{{ _('Stop the rollout? The nodes asked already finish their update; no other node is asked.') }}">{{ _("Stop") }}</button>{% endif %}

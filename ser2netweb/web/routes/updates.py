@@ -32,6 +32,7 @@ from ...updates import install as _install
 from ...updates import policy as _policy
 from ...updates.check import problem_text
 from ...updates.service import MANUAL_MIN_S, InstallRefused, recheck
+from .. import auth
 from ..starlette_compat import Route
 
 if TYPE_CHECKING:
@@ -330,9 +331,18 @@ def approval_refusal_text(e: InstallRefused, version: str) -> str:
 
 
 def _admin_token(request: Request, state: AppState) -> bool:
+    """An admin token, or one with the scope fleet-update (3.5.0: another node's Fleet
+    updates page; its scope lets it reach these routes and nothing else)."""
     token = getattr(request.state, "api_token", None)
     role = token.role if token is not None else state.config.api_token_role
-    return role == "admin"
+    return role == "admin" or auth.scope_may_install(token)
+
+
+def _admin_role(request: Request, state: AppState) -> bool:
+    """An admin token, by its role alone (no scope gives what only an admin may do)."""
+    token = getattr(request.state, "api_token", None)
+    role = token.role if token is not None else state.config.api_token_role
+    return role == "admin" and not auth.token_scope(token)
 
 
 def _caller(request: Request) -> str:
@@ -612,6 +622,13 @@ def openapi_schemas() -> dict[str, Any]:
         "properties": {
             "mode": {"type": "string", "enum": ["off", "notify", "download", "auto"]},
             "current": {"type": "string", "description": "the version this node runs"},
+            "ring": {"type": "string", "enum": list(_policy.RINGS),
+                     "description": "this node's update ring (API 1.9.0, in every mode, "
+                                    "also off; `install.auto.ring` says more in the mode "
+                                    "auto)"},
+            "ring_wait_days": {"type": "integer", "minimum": 0, "maximum": 60,
+                               "description": "how many days the main ring waits (API "
+                                              "1.9.0)"},
             "state": {"type": "string", "enum": ["off", "pending", "current", "available",
                                                  "unverified", "rejected", "failed"],
                       "description": "pending: not checked yet; current: no newer release; "

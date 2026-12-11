@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 
 from ...updates.rollout import BATCH_MAX, NODE_STATES, ROLLOUT_STATES, RolloutRefused
 from ..starlette_compat import Route
-from .updates import _admin_token, _caller, _json_object
+from .updates import _admin_role, _caller, _json_object
 
 if TYPE_CHECKING:
     from ...state import AppState
@@ -41,12 +41,12 @@ def api_routes(state: AppState) -> list[Route]:
     from .common import client_ip
 
     async def get_rollout(request: Request) -> Response:
-        if not _admin_token(request, state):
+        if not _admin_role(request, state):
             return _forbidden("reading the fleet rollout")
         return JSONResponse(state.rollout.status())
 
     async def start_rollout(request: Request) -> Response:
-        if not _admin_token(request, state):
+        if not _admin_role(request, state):
             return _forbidden("starting a fleet rollout")
         body, bad = await _json_object(request, required=True)
         if bad is not None or body is None:
@@ -76,7 +76,7 @@ def api_routes(state: AppState) -> list[Route]:
         return JSONResponse(out, status_code=202)
 
     async def stop_rollout(request: Request) -> Response:
-        if not _admin_token(request, state):
+        if not _admin_role(request, state):
             return _forbidden("stopping a fleet rollout")
         _body, bad = await _json_object(request, required=False)
         if bad is not None:

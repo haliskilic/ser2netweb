@@ -530,7 +530,8 @@ def find_api_token(cfg: AppConfig, token: str) -> ApiToken | None:
     digest = hash_token(token).encode("ascii")
     found = None
     stored = [ApiToken(sha256=cfg.api_token_hash, role=cfg.api_token_role)] if cfg.api_token_hash else []
-    for candidate in stored + list(cfg.api_tokens) + list(cfg.personal_tokens):
+    for candidate in (stored + list(cfg.api_tokens) + list(cfg.personal_tokens)
+                      + list(cfg.scoped_api_tokens)):
         # bytes: a hand-edited non-ASCII hash is a mismatch, not an error
         if hmac.compare_digest(digest, str(candidate.sha256).encode("utf-8")) and found is None:
             found = candidate
@@ -569,6 +570,41 @@ def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
     return isinstance(token, PersonalToken) and cfg.personal_tokens_enabled is not True
 
 
+# What a REST API token with a scope (config.ScopedToken) may reach: (method, path) under
+# /api/v1, nothing else (no other route, no WebSocket). "fleet-monitor": what another
+# node's Fleet updates page shows; "fleet-update": also check now, approve, install.
+_FLEET_READ = frozenset({("GET", "/api/v1/info"), ("GET", "/api/v1/status"),
+                         ("GET", "/api/v1/health"), ("GET", "/api/v1/updates")})
+SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
+    "fleet-monitor": _FLEET_READ,
+    "fleet-update": _FLEET_READ | {("POST", "/api/v1/updates"),
+                                   ("POST", "/api/v1/updates/install"),
+                                   ("POST", "/api/v1/updates/approve")},
+}
+# (the logs and the REST API's answers are English: the pages translate their own)
+SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update"}
+
+
+def token_scope(token: ApiToken | None) -> str:
+    """The scope of a token ("" for one without: its role decides)."""
+    scope = getattr(token, "scope", "") if token is not None else ""
+    return scope if isinstance(scope, str) else ""
+
+
+def scope_allows(scope: str, method: str, path: str) -> bool:
+    """May a token with `scope` make this request? ("" = no scope: yes, its role decides.)
+    An unknown scope reaches nothing (default deny); a HEAD counts as its GET."""
+    if not scope:
+        return True
+    method = "GET" if method == "HEAD" else method
+    return (method, path) in SCOPE_ROUTES.get(scope, frozenset())
+
+
+def scope_may_install(token: ApiToken | None) -> bool:
+    """Does the token's scope let it check, approve and install updates (fleet-update)?"""
+    return token_scope(token) == "fleet-update"
+
+
 class TokenRefusal:
     """Why a request with a bearer token may not go on (check_api_token): the status, the
     JSON error body and the headers of the REST API's answer."""
@@ -590,7 +626,8 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
     a token was used (state.api_token_used)."""
     if not cfg.password_set:
         return TokenRefusal(503, {"error": "setup_incomplete"}), None
-    if not cfg.api_token_hash and not cfg.api_tokens and not cfg.personal_tokens:
+    if not cfg.api_token_hash and not cfg.api_tokens and not cfg.personal_tokens \
+            and not cfg.scoped_api_tokens:
         return TokenRefusal(401, {"error": "api_token_not_configured"}), None
     given = bearer_token(conn)
     token = find_api_token(cfg, given)
@@ -621,6 +658,18 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
         used[acting.id] = time.time()
     from ..config import ROLE_RANK
 
+    # a token with a scope reaches its routes only (default deny: also no WebSocket)
+    if scope := token_scope(acting):
+        from . import proxy
+
+        http = conn.scope.get("type") == "http"
+        method = str(conn.scope.get("method") or "") if http else "WS"
+        path = proxy.route_path(conn)
+        if not scope_allows(scope, method, path):
+            return TokenRefusal(403, {"error": "forbidden", "detail": (
+                f"this API token's scope ({SCOPE_LABELS.get(scope, scope)}) does not reach "
+                f"{method} {path[:200]}")}), acting
+        return None, acting
     # a 'viewer' token is read-only: block state-changing methods
     if write and ROLE_RANK.get(acting.role, 0) < ROLE_RANK["operator"]:
         return TokenRefusal(403, {"error": "forbidden",

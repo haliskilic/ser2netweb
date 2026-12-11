@@ -1,0 +1,8 @@
+{#- A remote node added to the Fleet updates page (routes/fleet.py); the table is asked again. #}
+<div id="fleet-added">
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{{ _("Node added") }}</h3>
+    <button type="button" class="btn sm" id="fleet-added-close" data-cancel>{{ _("Close") }}</button>
+  </div>
+  <div class="banner ok" role="status">{{ _("%(name)s (%(url)s) is on this page now.", name=node.name, url=node.url) }}{% if not node.may_install %} {{ _("Monitor only.") }}{% endif %}</div>
+</div>

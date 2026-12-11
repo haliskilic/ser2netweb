@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import ipaddress
 import ssl
 import time
@@ -29,6 +30,13 @@ class CertInfo:
     not_before: float         # valid from (epoch seconds)
     not_after: float          # valid until
     self_signed: bool         # issued by itself
+    # the SHA-256 of the certificate (DER), as a Fleet updates page shows it to confirm
+    # (3.5.0; "" when it could not be read)
+    sha256: str = ""
+
+    def fingerprint(self) -> str:
+        """The SHA-256 fingerprint as browsers show it: AB:CD:... ("" without one)."""
+        return colon_hex(self.sha256)
 
     def state(self, now: float | None = None) -> str:
         """"not_yet_valid", "expired", "expiring" (within SOON_DAYS) or "valid"."""
@@ -80,10 +88,32 @@ def read(path: str) -> CertInfo:
     if len(data) > _MAX_BYTES or b"-----BEGIN CERTIFICATE-----" not in data:
         raise CertReadError("not_pem")
     try:
-        return _with_cryptography(data)
+        info = _with_cryptography(data)
     except ImportError:
-        pass
-    return _with_ssl(path)
+        info = _with_ssl(path)
+    info.sha256 = pem_sha256(data)
+    return info
+
+
+def colon_hex(digest: str) -> str:
+    """A hex digest as AB:CD:EF:... ("" for "")."""
+    text = digest.upper()
+    return ":".join(text[i:i + 2] for i in range(0, len(text), 2))
+
+
+def pem_sha256(data: bytes) -> str:
+    """The SHA-256 (hex) of the first PEM certificate in `data` (its DER), "" when there
+    is none that decodes."""
+    begin, end = b"-----BEGIN CERTIFICATE-----", b"-----END CERTIFICATE-----"
+    start = data.find(begin)
+    stop = data.find(end, start)
+    if start < 0 or stop < 0:
+        return ""
+    try:
+        der = ssl.PEM_cert_to_DER_cert(data[start:stop + len(end)].decode("ascii"))
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    return hashlib.sha256(der).hexdigest()
 
 
 def _utc(value: datetime.datetime) -> float:
