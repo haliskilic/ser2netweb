@@ -4,7 +4,7 @@ PortSystem          1.0
 PortGroup           github 1.0
 PortGroup           python 1.0
 
-github.setup        haliskilic ser2netweb 3.4.0 v
+github.setup        haliskilic ser2netweb 3.4.1 v
 github.tarball_from archive
 revision            0
 
@@ -22,9 +22,9 @@ long_description    ser2netweb shares serial ports over the network: raw TCP, te
                     UI or over a REST API. It is an independent project, unrelated to \
                     Corey Minyard's ser2net.
 
-checksums           rmd160  532e598bf18d116c4dfb965f2024b78db90e307c \
-                    sha256  cfd68cd2df305c124471e75cc9a4f52d319f285e86ef176e4e6c62a0c7c35e39 \
-                    size    10350211
+checksums           rmd160  31aed7e2343821ffd33828c4e4778beb8286f0c4 \
+                    sha256  c363a43c1a40c6ef62d4868235c1fa8104b61b06a13335279cfeacbba0046f1b \
+                    size    10439206
 
 python.default_version 314
 
