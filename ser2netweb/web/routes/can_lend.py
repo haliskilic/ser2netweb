@@ -8,7 +8,8 @@ USB/IP (ser2netweb/can/lend.py). Under /api/v1, bearer token as the rest of the 
   DELETE /api/v1/can/buses/{bid}/lend   give it back (its holder, or an admin token)
 
 The holder is the token (its audit label; a personal access token: its account); the
-lease is for the address the request came from, unless the body names another. The
+lease is for the address the request came from, unless the body names another. A lease
+taken with a personal access token ends once that token no longer works (lend.py). The
 routes and their OpenAPI part are built here and included by ser2netweb/web/api.py.
 The web UI's bus page has the same three at /api/can/buses/{bid}/lend (ui_routes).
 """
@@ -43,6 +44,14 @@ def _caller(request: Request) -> str:
     if isinstance(token, PersonalToken):
         return token.user
     return token.audit_label if token is not None else "api-token"
+
+
+def _personal(request: Request) -> str:
+    """The id of the personal access token the request came with ("" for another)."""
+    from ...config import PersonalToken
+
+    token = getattr(request.state, "api_token", None)
+    return token.id if isinstance(token, PersonalToken) else ""
 
 
 def _label(request: Request) -> str:
@@ -107,7 +116,8 @@ def api_routes(state: AppState) -> list[Route]:
         ip = client_ip(request)
         try:
             lease, new = await state.can.lend.take(bus.id, user=_caller(request),
-                                                   client=client or ip, minutes=minutes)
+                                                   client=client or ip, minutes=minutes,
+                                                   token=_personal(request))
         except LendError as e:
             return _error(e)
         if new:

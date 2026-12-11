@@ -1427,7 +1427,8 @@ herkesinkini görür ve iptal edebilir; bunları bütün hesaplar için kapatabi
 (*Erişim token'ları* bölümünün sonundaki anahtar; `config.json`'da
 `"personal_tokens_enabled": false`): o zaman hiçbir hesap token oluşturamaz, var olan
 token'lar da yeniden açılana kadar 401 ile reddedilir (`personal access tokens are switched
-off`), açık bir CAN akışınınki de; silinmezler, saklanırlar. Varsayılan açıktır; *REST API
+off`), açık bir CAN akışınınki de; silinmezler, saklanırlar, bunlardan biriyle USB/IP
+üzerinden ödünç alınmış bir CAN adaptörü de geri döner. Varsayılan açıktır; *REST API
 token'ı* altındaki token'lar etkilenmez, anahtarı tanımayan bir sürüm (3.3 ve öncesi) onu yok
 sayar.
 

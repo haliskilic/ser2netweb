@@ -1377,7 +1377,8 @@ version without them (3.1 and older) drops them. An admin sees and revokes every
 can switch them off for every account (the switch at the end of *Access tokens*;
 `"personal_tokens_enabled": false` in `config.json`): no account can make one then, and the
 tokens there are refused with 401 (`personal access tokens are switched off`), an open CAN
-stream's too, until they are switched on again; they are kept, not deleted. On is the
+stream's too, until they are switched on again; they are kept, not deleted, and a CAN
+adapter lent over USB/IP with one of them goes back. On is the
 default; the tokens under *REST API token* are not affected, and a version without the
 switch (3.3 and older) ignores it.
 

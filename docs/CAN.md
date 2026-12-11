@@ -423,7 +423,7 @@ as `api-token:NAME`. Send a token as `Authorization: Bearer <token>`; over plain
 it travels readable, so use HTTPS on a network you don't trust. An admin can switch the
 accounts' own tokens off (the switch at the end of *Access tokens*): they are kept, but the
 client and open streams get 401 `personal access tokens are switched off` until they are
-switched on again.
+switched on again, and an adapter lent with one of them [goes back](#when-a-lease-ends).
 
 ## Client recipes
 
@@ -733,10 +733,13 @@ It ends when its holder or an admin gives it back (the Lending tab, `DELETE
 /api/v1/can/buses/{id}/lend`), at its time, when the PC detached and did not attach again
 within the re-attach time (usbip-win2 attaches again by itself after a short network
 glitch), at once when the adapter is unplugged, and when lending is switched off or the bus
-deleted. A PC that vanished without detaching is noticed by the connection's keepalive
-within about 30 seconds, and the re-attach time runs from then. The helper keeps an attached
-lease while ser2netweb restarts, and ser2netweb takes it over again; a lease that was never
-attached is lost on a restart.
+deleted. A lease taken with a personal access token also ends within a second once that
+token no longer works: revoked, expired, its account deleted or unable to sign in, or the
+accounts' tokens switched off (*Access tokens*). A PC that vanished without detaching is
+noticed by the connection's keepalive within about 30 seconds, and the re-attach time runs
+from then. The helper keeps an attached lease while ser2netweb restarts, and ser2netweb
+takes it over again (without the token it was taken with: such a lease then runs to its
+end); a lease that was never attached is lost on a restart.
 
 ### Security
 

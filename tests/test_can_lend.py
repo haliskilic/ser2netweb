@@ -21,6 +21,8 @@ the web app is called in this process, the USB/IP listener over real TCP on 127.
     gone and not back within reattach_seconds (back in time: attached again), at once for
     reattach_seconds 0 or an unplugged device, lending switched off or the bus deleted; the
     helper gives the device back and the hub starts again; a restart is refused while lent;
+    a lease taken with a personal access token ends once the accounts' tokens are switched
+    off or that token is revoked (one taken with a named token goes on);
   * refusals of a lease: no such bus, lending off, a simulated bus, not Linux (usbipd-win),
     no helper, usbip-host not loaded, the adapter not on the helper's allow-list, an address
     not allowed, minutes out of range, a device another bus's lease has;
@@ -71,6 +73,8 @@ ADMIN_TOKEN = "s2n_can-lend-admin-token"
 OP_TOKEN = "s2n_can-lend-operator-token"
 OP2_TOKEN = "s2n_can-lend-operator2-token"
 VIEW_TOKEN = "s2n_can-lend-viewer-token"
+OWN_TOKEN = "s2n_can-lend-admin-own-token"   # the admin account's personal one (operator)
+OWN_ID = "00000000000000f1"
 RECORD = {"path": "/sys/devices/pci0000:00/0000:00:14.0/usb1/1-2", "busid": "1-2",
           "busnum": 1, "devnum": 5, "speed": 3, "idVendor": 0x0BFD, "idProduct": 0x0117,
           "bcdDevice": 0x0100, "bDeviceClass": 0, "bDeviceSubClass": 0, "bDeviceProtocol": 0,
@@ -191,7 +195,10 @@ def app_config(*buses: dict) -> dict:
     return {"users": [{"username": "admin", "password_hash": auth.hash_password(PW),
                        "role": "admin", "pwd_version": 1}],
             "api_token_hash": auth.hash_token(ADMIN_TOKEN), "api_token_role": "admin",
-            "api_tokens": tokens, "can_buses": list(buses)}
+            "api_tokens": tokens, "can_buses": list(buses),
+            "personal_tokens": [{"id": OWN_ID, "name": "laptop", "role": "operator",
+                                 "sha256": auth.hash_token(OWN_TOKEN), "user": "admin",
+                                 "source": "local"}]}
 
 
 def fake_sysfs(usbip_host: bool = True) -> str:
@@ -555,6 +562,42 @@ def test_ends():
           "starts again; no restart while lent  OK")
 
 
+def test_ends_with_its_personal_token():
+    with Lab(bus()) as lab:
+        st = lab.state
+        cfg = st.config
+
+        def ended(why: str) -> None:
+            lab.run(lab.lend.tick())
+            assert lab.lend.lease("lab") is None and st.can.hub("lab") is not None
+            assert "1-2" not in lab.helper.exports, "the helper gave the device back"
+            assert any(r.get("action") == "can_lend_end" and why in r.get("detail", "")
+                       for r in st.read_audit()), [r for r in st.read_audit()
+                                                   if r.get("action") == "can_lend_end"]
+
+        # switched off: a lease taken with a personal token ends, one with a named token not
+        status, got = lab.take({}, OWN_TOKEN)
+        assert status == 201 and got["lease"]["user"] == "admin", got
+        a = attach(lab, got["lease"]["attach_busid"])
+        assert a.status == 0
+        lab.run(lab.lend.tick())
+        assert lab.lend.lease("lab") is not None, "the token works: the lease goes on"
+        cfg.personal_tokens_enabled = False
+        ended("personal access tokens were switched off")
+        a.close()
+        assert lab.take()[0] == 201
+        lab.run(lab.lend.tick())
+        assert lab.lend.lease("lab") is not None, "a named token's lease goes on"
+        assert lab.api("DELETE", "lab/lend")[0] == 200
+        cfg.personal_tokens_enabled = True
+        # revoked
+        assert lab.take({}, OWN_TOKEN)[0] == 201
+        cfg.personal_tokens = [t for t in cfg.personal_tokens if t.id != OWN_ID]
+        ended("the access token it was taken with was revoked")
+    print("a lease taken with a personal access token ends once the token no longer works "
+          "(switched off, revoked), one taken with a named token goes on  OK")
+
+
 def test_refusals():
     with Lab(bus(), bus("simbus"), bus("off", enabled=False),
              bus("lab9", allowed_client_ips=["10.0.0.0/8"], max_minutes=30)) as lab:
@@ -785,6 +828,7 @@ if __name__ == "__main__":
     if linux:
         test_lease_and_attach()
         test_ends()
+        test_ends_with_its_personal_token()
     test_refusals()
     if linux:
         test_status_says_why()
