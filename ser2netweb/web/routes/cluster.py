@@ -469,6 +469,8 @@ def why_not_text(code: str) -> str:
                          "Updates on that node)"),
         "not-offered": _("this node’s update check does not offer this version"),
         "not-installable": _("this installation can’t install the update by itself now"),
+        "monitor-only": _("it was added monitor only, or its token may not install updates"),
+        "twice": _("it is another row’s node (the same node id): choose it once"),
     }.get(code, code)
 
 

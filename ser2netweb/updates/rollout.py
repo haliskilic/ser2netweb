@@ -194,8 +194,8 @@ def why_not(node: dict[str, Any], version: str) -> str:
         return "current"
     if not updates.get("peer_install"):
         # (a remote node: added monitor only, its token can't, or its installer can't now)
-        return ("monitor-only" if not node.get("may_install") else "not-installable") \
-            if node.get("remote") else "not-allowed"
+        return ("monitor-only" if not (node.get("may_install") and node.get("token_install"))
+                else "not-installable") if node.get("remote") else "not-allowed"
     return ""
 
 
@@ -333,7 +333,6 @@ class Rollout:
         cluster = self.state.cluster
         nodes = [self.own()]
         fleet = getattr(self.state, "fleet", None)
-        far = fleet.rollout_rows(fresh) if remote and fleet is not None else None
         if self.state.config.cluster.active:
             targets = cluster.all_targets()
             if fresh:
@@ -344,8 +343,8 @@ class Rollout:
             for t, data in zip(targets, answers, strict=True):
                 signed = (cluster.peer_state(t) or {}).get("auth") == "v2"
                 nodes.append(self.peer(t, data if isinstance(data, dict) else None, signed))
-        if far is not None:
-            nodes += await far
+        if remote and fleet is not None:
+            nodes += await fleet.rollout_rows(fresh)
         return nodes
 
     async def eligible(self, version: str) -> dict[str, str]:

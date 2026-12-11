@@ -190,6 +190,9 @@ class Fleet:
         try:
             info = await self._call(node, "GET", "/api/v1/info")
             out["fingerprint"], out["tls"] = info.fingerprint, info.tls
+            if info.status == 403:
+                raise NodeError("token-refused", "the node refused the token (403)",
+                                status=403)
             if info.status != 200 or not isinstance(info.data, dict) \
                     or not isinstance(info.data.get("version"), str):
                 raise NodeError("not-ser2netweb", f"GET /api/v1/info answered {info.status}"
@@ -213,8 +216,6 @@ class Fleet:
             out["status"] = e.code if e.code in STATUSES else "error"
             out["detail"] = _text(str(e))
             out["fingerprint"] = e.fingerprint or out["fingerprint"]
-            if out["status"] == "error" and e.status in (403,):
-                out["status"] = "token-refused"
         self._seen[node.id] = out
         return out
 
@@ -261,8 +262,9 @@ class Fleet:
                 "caps": [CAP] if online and "update-install" in features else [],
                 "updates": summary_of(upd, can_install=self.can_install(node, seen))
                 if online and upd is not None else {},
-                "may_install": bool(node.may_install), "instance": info.get("id", ""),
-                "target": None}
+                "may_install": bool(node.may_install),
+                "token_install": bool((seen.get("token") or {}).get("install")),
+                "instance": info.get("id", ""), "target": None}
 
     async def rollout_rows(self, fresh: bool = False) -> list[dict[str, Any]]:
         """Every remote node as a row of Rollout.survey() (asked now when `fresh`)."""
@@ -335,7 +337,7 @@ class Fleet:
                 view.update(self._remote_extras(node, seen))
                 same = ids.get(r.get("instance") or "")
                 if same is not None:
-                    view["same_as"] = "this node" if same["self"] else same["name"]
+                    view["same_as"], view["same_self"] = same["name"], bool(same["self"])
             else:
                 if r["online"] and r["id"]:
                     self._peer_seen[r["id"]] = now

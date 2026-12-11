@@ -17,7 +17,7 @@
       <td class="col-name">{% if n.key %}<label class="chk"><input type="checkbox" name="node" value="{{ n.key }}" id="fleet-node-{{ n.dom }}"{% if n.key in chosen %} checked{% endif %}> <strong>{{ n.name }}</strong></label>{% else %}<strong>{{ n.name }}</strong>{% endif %}
         {%- if n.kind == 'self' %} <span class="tag">{{ _("this node") }}</span>{% elif n.kind == 'peer' %} <span class="tag">{{ _("cluster") }}</span>{% else %} <span class="tag">{{ _("remote") }}</span>{% endif %}
         {%- if n.kind == 'remote' and not n.may_install %} <span class="tag">{{ _("monitor only") }}</span>{% endif %}
-        {%- if n.same_as %} <span class="tag tag-warn" title="{{ _('The same node (its id) as %(other)s', other=n.same_as) }}">{{ _("same as %(other)s", other=n.same_as) }}</span>{% endif %}</td>
+        {%- if n.same_as %}{% set other = _("this node") if n.same_self else n.same_as %} <span class="tag tag-warn" title="{{ _('The same node (its id) as %(other)s', other=other) }}">{{ _("same as %(other)s", other=other) }}</span>{% endif %}</td>
       <td class="mono" data-label="{{ _('Address') }}">{% if n.url %}<a href="{{ n.url }}" rel="noopener noreferrer" target="_blank">{{ n.addr }}</a>{% else %}{{ n.addr }}{% endif %}
         {%- if n.plain_http %} <span class="tag tag-warn" title="{{ _('Plain HTTP: the token crosses the network in clear') }}">HTTP</span>{% endif %}</td>
       <td class="mono" data-label="{{ _('Version') }}">{% if n.version %}{{ n.version }}{% else %}<span class="muted">—</span>{% endif %}</td>

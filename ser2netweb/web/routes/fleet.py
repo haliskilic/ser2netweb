@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import secrets
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -430,12 +431,14 @@ def _code(english: str) -> str:
 
 
 def _label_for(state: AppState) -> str:
-    """The name of a token a node makes for this one's page: fleet-<this node's name>."""
+    """The name of a token a node makes for this one's page: fleet-<this node's
+    name>-<6 hex digits>."""
     from ...config import node_label
 
     raw = "fleet-" + "".join(c if c.isalnum() and c.isascii() or c in "._-" else "-"
                              for c in node_label(state.config.admin_ui))
-    return raw[:64].rstrip("-.") or "fleet"
+    # (a short random end: adding the node again after removing it makes another token)
+    return (raw[:56].rstrip("-.") or "fleet") + "-" + secrets.token_hex(3)
 
 
 def _enroll_failed(state: AppState, ip: str, user: str, why: str) -> None:

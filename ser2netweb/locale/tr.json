@@ -3688,5 +3688,7 @@
   "waits for the early ring": "erken halkayı bekliyor",
   "waits: busy": "bekliyor: meşgul",
   "when the account has it": "hesapta varsa",
-  "{0} is not an http:// or https:// address of a node (https://host:port).": "{0} bir düğümün http:// ya da https:// adresi değil (https://sunucu:port)."
+  "{0} is not an http:// or https:// address of a node (https://host:port).": "{0} bir düğümün http:// ya da https:// adresi değil (https://sunucu:port).",
+  "it was added monitor only, or its token may not install updates": "yalnızca izleme olarak eklendi ya da token'ı güncelleme kuramaz",
+  "it is another row’s node (the same node id): choose it once": "başka bir satırın düğümü (aynı düğüm kimliği): bir kez seç"
 }
