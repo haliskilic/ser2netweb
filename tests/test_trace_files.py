@@ -175,8 +175,12 @@ def removed_mappings():
         assert os.path.isfile(b_trace) and os.path.isfile(b_log), "files stay until the next start"
         print("replace import: the removed mapping's trace and log are closed, kept on disk  OK")
 
-        # B's removal made the default (here config.json written without it and reloaded),
-        # and saved with another change: a backup without B
+        # back as its default is (a live delete then a reload without it would be gone for
+        # good, files and all); then the default drops it (config.json written without it
+        # and reloaded: B, without a live change, follows), saved with another change: a
+        # backup without B
+        replace_import(b, srv.saved_config()["mappings"])
+        assert [m["id"] for m in srv.live_config(b)["mappings"]] == [A, B], "back"
         cfg = srv.saved_config()
         cfg["mappings"] = [m for m in cfg["mappings"] if m["id"] == A]
         with open(srv.config_path, "w", encoding="utf-8") as fh:
