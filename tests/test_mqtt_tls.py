@@ -224,14 +224,21 @@ def test_form_and_api():
     print("form: TLS fields read when posted, kept when not (older peers), check on by "
           "default  OK")
 
+    from ser2netweb.live import SavedLayer
+
     class State:
         class config:
             api_token_role = "viewer"
+
+            @staticmethod
+            def get_mapping(_mid):
+                return stored
 
         class supervisor:
             @staticmethod
             def status(_mid):
                 return {}
+        saved = SavedLayer()   # (the answer says how it differs from its default: live.py)
     view = _mapping_view(stored, State)
     assert view["mqtt"]["client_key_password"] == REDACTED, view["mqtt"]
     assert view["mqtt"]["client_cert"] == "/data/gw.pem"

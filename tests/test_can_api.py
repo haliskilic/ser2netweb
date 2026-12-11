@@ -257,7 +257,8 @@ def _all(srv: Server) -> None:
     data = os.path.join(srv.data, "can", bid)
     assert os.path.isdir(data), data
     st, out = admin.delete(f"/buses/{bid}")
-    assert st == 200 and out == {"deleted": bid}, out
+    # (live: saved false; live_change null - it was never saved as default)
+    assert st == 200 and out == {"deleted": bid, "saved": False, "live_change": None}, out
     assert os.path.isdir(data) and admin.get(f"/buses/{bid}")[0] == 404, "a live delete " \
         "keeps the bus's files"
     assert admin.delete(f"/buses/{bid}")[0] == 404
@@ -427,7 +428,7 @@ def _all(srv: Server) -> None:
 
     # ---------------------------------------------------------------- info, health, metrics
     st, info = viewer.get("/api/v1/info")
-    assert "can" in info["features"] and info["api"] == "1.6.0", info
+    assert "can" in info["features"] and info["api"] == "1.7.0", info
     st, health = Api(base).get("/api/v1/health")
     assert health == {"status": "ok", "mappings": 0, "can_buses": 4}, health
     st, metrics = viewer.get("/api/v1/metrics")

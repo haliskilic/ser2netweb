@@ -269,7 +269,7 @@ def test_patch():
 
         with open(srv.data + "/audit.log", encoding="utf-8") as fh:
             audit = fh.read()
-        assert "\tapi_mapping_patch\tplc-renamed\tapi-token" in audit, audit[-500:]
+        assert "\tapi_mapping_patch\tplc-renamed (live)\tapi-token" in audit, audit[-500:]
         print("PATCH is audited  OK")
 
 

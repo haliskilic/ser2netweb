@@ -1994,8 +1994,9 @@ class MappingConfig:
     # Never persisted.
     input_notes: list[FieldNote] = field(default_factory=list, repr=False, compare=False)
 
-    # what a mapping read back from the REST API has besides its settings (never stored)
-    _READ_ONLY_KEYS = ("status", "warnings")
+    # what a mapping read back from the REST API has besides its settings (never stored;
+    # live_change, saved: ser2netweb/live.py)
+    _READ_ONLY_KEYS = ("status", "warnings", "live_change", "saved")
 
     @staticmethod
     def from_dict(d: dict[str, Any]) -> "MappingConfig":

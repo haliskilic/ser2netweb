@@ -154,6 +154,11 @@ ROUTES = {
     ("GET", "/api/v1/ports"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/pools"): (TOKEN_READ, NONE),
     ("PUT", "/api/v1/pools"): (TOKEN_WRITE, NONE),
+    # live and default settings (ser2netweb/live.py): as the edits; CAN buses in the
+    # save / revert of several need an admin token (refused by the handler)
+    ("GET", "/api/v1/live-changes"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/live-changes/save-default"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/live-changes/revert"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/mappings"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/mappings"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/mappings/{mid}"): (TOKEN_READ, NONE),
@@ -167,6 +172,9 @@ ROUTES = {
     ("DELETE", "/api/v1/mappings/{mid}/traces/{name}"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/mappings/{mid}/default"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/mappings/{mid}/save-default"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/revert"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
@@ -190,6 +198,9 @@ ROUTES = {
     ("POST", "/api/v1/can/buses/{bid}/start"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/stop"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/restart"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/default"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/save-default"): (TOKEN_ADMIN, NONE),  # as its edits
+    ("POST", "/api/v1/can/buses/{bid}/revert"): (TOKEN_ADMIN, NONE),
     ("GET", "/api/v1/can/buses/{bid}/status"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses/{bid}/ids"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses/{bid}/frames"): (TOKEN_READ, NONE),
@@ -277,6 +288,9 @@ ROUTES = {
     ("POST", "/api/can/buses/{bid}/start"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/stop"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/restart"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/default"): (VIEWER, NONE),
+    ("POST", "/api/can/buses/{bid}/save-default"): (ADMIN, HEADER),  # as its edits
+    ("POST", "/api/can/buses/{bid}/revert"): (ADMIN, HEADER),
     ("GET", "/api/can/buses/{bid}/status"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/ids"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/frames"): (VIEWER, NONE),

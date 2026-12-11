@@ -501,7 +501,7 @@ class CanToolCalls(CanCalls):
             bus = self.state.config.get_can_bus(bus.id) or bus
         detail = f"{bus.label()}: {name} ({len(data)} bytes)"
         self._log(c, f"CAN database stored: {detail}")
-        self._audit(c, "can_database_put", detail)
+        self._audit(c, "can_database_put", f"{detail} (live)")
         view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
         view["database"] = dict(desc, attached=name in bus.signals.databases)
         return JSONResponse(view, status_code=201 if new else 200)
@@ -542,7 +542,7 @@ class CanToolCalls(CanCalls):
                           else _("No such database file."))
         detail = f"{bus.label()}: {name}"
         self._log(c, f"CAN database removed: {detail}")
-        self._audit(c, "can_database_delete", detail)
+        self._audit(c, "can_database_delete", f"{detail} (live)")
         view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
         view["deleted"] = name
         return JSONResponse(view)

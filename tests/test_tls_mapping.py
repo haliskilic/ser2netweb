@@ -173,11 +173,15 @@ def test_import_warns(pki: Pki):
 
 
 def test_api_masks_the_password():
+    from ser2netweb.live import SavedLayer
     from ser2netweb.web import api
     m = mapping(tls_cert="/c.pem", tls_key="/k.pem", tls_key_password="secret")
     for role, shown in (("viewer", api.REDACTED), ("operator", "secret"), ("admin", "secret")):
-        state = types.SimpleNamespace(config=types.SimpleNamespace(api_token_role=role),
-                                      supervisor=types.SimpleNamespace(status=lambda _mid: {}))
+        # (the answer says how the mapping differs from its default too: live.py)
+        state = types.SimpleNamespace(config=types.SimpleNamespace(api_token_role=role,
+                                                                   get_mapping=lambda _mid: m),
+                                      supervisor=types.SimpleNamespace(status=lambda _mid: {}),
+                                      saved=SavedLayer())
         assert api._mapping_view(m, state)["network"]["tls_key_password"] == shown, role
     print("REST API: a viewer token gets the TLS key password masked  OK")
 
