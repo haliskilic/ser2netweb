@@ -9,8 +9,8 @@ shows a real multi-host view, with demo mappings and accounts only (no real name
 addresses or devices: one mapping reads a socat PTY fed with made-up NMEA sentences, the
 others are stopped). For each language (the English images in --out, the Turkish ones in
 --out/tr for README.md and docs/tr/REHBER.md) it captures the sign-in page, the dashboard,
-the LAN cluster panel, a new mapping's form, the console in its hex view and Settings →
-Notifications — at 1280 px and device scale 1, panels as single elements, so they can be
+the LAN cluster panel, a new mapping's form, the console in its hex view, Settings →
+Notifications and the Fleet updates page — at 1280 px and device scale 1, panels as single elements, so they can be
 read at README size and keep the repository small. --as-version shows that version in
 the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
 socat on PATH for the console (else that one is skipped). Run it where nothing else uses
@@ -273,7 +273,7 @@ def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bo
 
 
 def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> None:
-    """The dashboard, the cluster panel, the console, a mapping's form, Settings."""
+    """The dashboard, the cluster panel, the console, a mapping's form, Settings, Fleet updates."""
     page.wait_for_selector("table.grid")
     try:
         page.wait_for_function(
@@ -303,6 +303,16 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
     shot("04-settings.png", "#notifications")
+    # the Fleet updates page: this node and the cluster's second node
+    page.goto(f"{base}/fleet")
+    page.wait_for_load_state("networkidle")
+    try:
+        page.wait_for_function(
+            "() => document.querySelectorAll('#fleet table tbody tr').length >= 2", timeout=20000)
+    except Exception:
+        print("warning: the second node did not appear on the Fleet updates page")
+    page.wait_for_timeout(800)
+    shot("07-fleet.png", "#fleet")
 
 
 def ui_call(page, method: str, path: str, body: dict | None = None) -> int:
