@@ -7,6 +7,9 @@
 # ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
 #   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
+# It also starts it while root's note of an update it began is there (beside the binary):
+# that updater was killed, or the machine went down, before the update ended; the next
+# run, at once (or at boot), finishes it: the new version's check, else the binary before.
 # To switch self-update off (Settings -> Updates then says so, and how to update by hand):
 #   sudo systemctl disable --now ser2netweb-update.path
 Description=ser2netweb update — waits for an update request
@@ -14,6 +17,7 @@ Documentation=https://github.com/haliskilic/ser2netweb
 
 [Path]
 PathExists=/var/lib/ser2netweb/updates/request.json
+PathExists=/usr/local/bin/.ser2netweb.update
 Unit=ser2netweb-update.service
 
 [Install]

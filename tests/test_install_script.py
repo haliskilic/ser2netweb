@@ -19,7 +19,9 @@ stand-in binary. tests/install_smoke.sh runs it for real on CI's throwaway runne
   /etc/ser2netweb/update-trust.json, which the updater reads back as given (GitHub first,
   the comparison with GitHub on), keeps an edited one aside, and refuses what it can't
   write as it is (a relative path, another scheme, quotes, a user name in an address);
-  --uninstall removes the units and what the updater keeps next to the binary;
+  --uninstall removes the units and what the updater keeps next to the binary; the script
+  takes the updater's lock before it changes the binary (it waits while an update is at
+  work), and a note of an update the updater did not end goes with the binary it replaces;
 - it refuses to hide another ser2netweb.service (a package's, a source install in
   /opt/ser2netweb) unless --replace-unit; --uninstall removes only its own files;
 - release.yml attaches it to every release, covered by SHA256SUMS;
@@ -46,6 +48,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -65,6 +68,8 @@ UPDATER = [UPDATE_PATH, UPDATE_SERVICE]
 UPDATE_UNITS = {UPDATE_PATH: os.path.join(ROOT, "systemd", "ser2netweb-update.path"),
                 UPDATE_SERVICE: os.path.join(ROOT, "systemd", "ser2netweb-update.service")}
 TRUST = "etc/ser2netweb/update-trust.json"
+# the updater's lock, which the script takes too (one change of the binary at a time)
+LOCK = "usr/local/bin/.ser2netweb.lock"
 ENABLE = "systemctl daemon-reload && systemctl enable --now ser2netweb"
 ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(
     platform.machine().lower())
@@ -168,8 +173,10 @@ def test_names_match_the_unit():
         "systemd/ser2netweb-install.sh carries another ser2netweb-update.path / .service "
         "than systemd/ has: copy each file between its cat <<'UNIT' and UNIT lines")
     updater = read(UPDATE_UNITS[UPDATE_SERVICE])
-    assert f"\nExecStart={exec_start.group(1)} --apply-update --data-dir " \
-           f"{exec_start.group(2)}\n" in updater
+    assert f"\nExecStart=/bin/sh -c '{exec_start.group(1)} --apply-update --data-dir " \
+           f"{exec_start.group(2)} && exit 0; " in updater
+    assert f"exec {exec_start.group(1)}.previous --apply-update --data-dir " \
+           f"{exec_start.group(2)}; fi; exit $$rc'\n" in updater
     assert f"\nPathExists={exec_start.group(2)}/updates/request.json\n" in read(
         UPDATE_UNITS[UPDATE_PATH])
     for dest in (UPDATE_PATH, UPDATE_SERVICE, TRUST):
@@ -197,7 +204,7 @@ def test_fresh_install(shell: str):
     rel = Release(shell)
     try:
         out = ok(rel.run())
-        assert rel.files() == sorted([BIN, UNIT_DEST, *UPDATER]), rel.files()
+        assert rel.files() == sorted([BIN, LOCK, UNIT_DEST, *UPDATER]), rel.files()
         for dest, source in UPDATE_UNITS.items():
             assert read(rel.path(dest)) == read(source), dest
             assert stat.S_IMODE(os.stat(rel.path(dest)).st_mode) == 0o644, dest
@@ -348,7 +355,8 @@ def test_uninstall(shell: str):
             fh.write("[Service]\n")
         # what the updater keeps next to the binary goes with it
         for left in (BIN + ".previous", "usr/local/bin/.ser2netweb.lock",
-                     "usr/local/bin/.ser2netweb.new", "usr/local/bin/.ser2netweb.previous.old"):
+                     "usr/local/bin/.ser2netweb.new", "usr/local/bin/.ser2netweb.previous.old",
+                     "usr/local/bin/.ser2netweb.update"):
             write(rel.path(left), "the updater's")
         assert set(UPDATER) <= set(rel.files())
         out = ok(rel.run("--uninstall"))
@@ -372,19 +380,19 @@ def test_self_update(shell: str):
     try:
         # --no-self-update: no updater, and none left of an install that had one
         out = ok(rel.run("--no-self-update"))
-        assert rel.files() == sorted([BIN, UNIT_DEST]), rel.files()
+        assert rel.files() == sorted([BIN, LOCK, UNIT_DEST]), rel.files()
         assert "--no-self-update: no updater; update with this script" in out, out
         assert f"  {ENABLE}\n" in out and "ser2netweb-update" not in out.split("finish with")[1]
         ok(rel.run())
         assert set(UPDATER) <= set(rel.files())
         out = ok(rel.run("--no-self-update"))
-        assert rel.files() == sorted([BIN, UNIT_DEST]), rel.files()
+        assert rel.files() == sorted([BIN, LOCK, UNIT_DEST]), rel.files()
         assert "--no-self-update: removed the updater" in out, out
 
         # --update-source: root's trust file, GitHub first, the comparison with GitHub on
         folder, url = "/mnt/updates/ser2netweb", "https://mirror.example/ser2netweb/"
         out = ok(rel.run("--update-source", folder, "--update-source", url))
-        assert rel.files() == sorted([BIN, UNIT_DEST, *UPDATER, TRUST]), rel.files()
+        assert rel.files() == sorted([BIN, LOCK, UNIT_DEST, *UPDATER, TRUST]), rel.files()
         want = {"format": 1, "require_github_match": True,
                 "sources": [{"kind": "github"}, {"kind": "folder", "path": folder},
                             {"kind": "url", "url": url}]}
@@ -453,6 +461,59 @@ def test_self_update(shell: str):
     print(f"{shell}: the updater's units are installed (also by an upgrade), left out and "
           "removed by --no-self-update; --update-source writes root's trust file as the "
           "updater reads it, keeps an edited one aside, refuses what it can't write  OK")
+
+
+def test_updater_lock(shell: str):
+    """One change of the binary at a time: the script takes the updater's lock (and waits
+    while root's updater holds it); a note of an update the updater did not end goes with
+    the binary it replaces (an install, an upgrade, --uninstall)."""
+    import fcntl
+    import threading
+
+    if shutil.which("flock") is None:
+        print(f"SKIP {shell}: no flock here")
+        return
+    rel = Release(shell)
+    try:
+        ok(rel.run())
+        note = rel.path("usr/local/bin/.ser2netweb.update")
+        write(note, "{}", 0o600)
+        write(note + ".0123456789abcdef.tmp", "{}", 0o600)
+        fd = os.open(rel.path(LOCK), os.O_RDWR)
+        fcntl.flock(fd, fcntl.LOCK_EX)   # (root's updater is at work)
+        before = read(rel.path(BIN))
+        fake_binary(rel.binary, version="3.0.1")   # (an upgrade: another binary)
+        rel.sums()
+        done: list = []
+        runs = threading.Thread(target=lambda: done.append(rel.run()))
+        runs.start()
+        # the new binary is ready next to the old one, and stays there while the lock is
+        # held: the script waits for it before it puts the binary in place
+        end = time.monotonic() + 30
+        while not os.path.exists(rel.path(BIN + ".new")) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert os.path.exists(rel.path(BIN + ".new")), "the script did not get that far"
+        time.sleep(1.0)
+        assert not done and runs.is_alive(), "it waits for the updater"
+        assert read(rel.path(BIN)) == before and os.path.exists(note)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+        runs.join(60)
+        out = ok(done[0])
+        assert "3.0.1" in read(rel.path(BIN)) and read(rel.path(BIN)) != before
+        assert "removed the note of an update root's updater did not end " \
+               "(/usr/local/bin/.ser2netweb.update): the binary installed now takes its " \
+               "place" in out, out
+        assert rel.files() == sorted([BIN, LOCK, UNIT_DEST, *UPDATER]), rel.files()
+        assert stat.S_IMODE(os.stat(rel.path(LOCK)).st_mode) == 0o600
+        # --uninstall: the note's temporary files too
+        write(note + ".fedcba9876543210.tmp", "{}", 0o600)
+        ok(rel.run("--uninstall"))
+        assert rel.files() == [], rel.files()
+    finally:
+        rel.close()
+    print(f"{shell}: the script takes the updater's lock (it waits for an update at work); "
+          "a note of an update the updater did not end goes with the binary  OK")
 
 
 def write(path: str, text: str, mode: int = 0o644) -> None:
@@ -673,6 +734,7 @@ def main():
         test_self_update(shell)
         test_other_units(shell)
         test_uninstall(shell)
+        test_updater_lock(shell)
         test_migration(shell)
         test_foreign_ser2net_untouched(shell)
         test_uninstall_old(shell)

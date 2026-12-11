@@ -1465,6 +1465,8 @@ class AppState:
                 raise asyncio.CancelledError
 
     async def start_engine(self) -> None:
+        # a pip update's way back comes before anything runs (UpdateChecker.before_start)
+        await self.updates.before_start()
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist
         self.prune_mapping_logs()
         self.prune_orphan_traces()

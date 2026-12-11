@@ -9,7 +9,10 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
   * a pip environment: the staged, verified wheel with the running Python (--user in the
     user's own packages), only where the environment can be written (not without pip, in
     a --target folder or a Python the system manages); a wheel that is not the verified
-    one is not installed; the end of pip's output when it fails;
+    one is not installed; the end of pip's output when it fails; the way back: the version
+    that runs kept as a wheel of its own files before pip runs (one the real pip installs,
+    into a scratch folder), installed again when the new version does not run as it did
+    or was started twice before without finishing its check of itself;
   * what an installation would interrupt (a lent CAN adapter, a capture, a replay, a job,
     a timeline, a timed capture of a mapping, an import that waits), in both languages,
     and the clients it would disconnect;
@@ -44,17 +47,23 @@ import importlib
 import io
 import json
 import os
+import shutil
+import signal
+import socket
+import stat
 import sys
 import tempfile
 import threading
 import time
 import types
+import zipfile
 
 from _asgi import App, cookies, header
 from _fake_github import FakeGitHub, release_files
 
 from ser2netweb import __version__, cli, i18n, layout
 from ser2netweb.config import AppConfig, UpdateSettings, UpdateSource
+from ser2netweb.state import AppState
 from ser2netweb.updates import MANIFEST, SUMS, guards, howto, install, selfcheck, service, stage
 from ser2netweb.updates.install import pip as pipmod
 from ser2netweb.updates.version import parse as parse_v
@@ -272,9 +281,13 @@ def test_pip():
         try:
             runs: list = []
             answers: list = []
+            installed: list = []   # (what the wheel pip is given holds when it runs)
 
             def run(cmd, timeout):
                 runs.append((cmd, timeout))
+                if cmd[-1].endswith(".whl"):
+                    with open(cmd[-1], "rb") as fh:
+                        installed.append(fh.read())
                 return answers.pop(0)
             inst = pipmod.PipInstaller(executable=python, package_dir=package, run=run)
             assert (inst.kind, inst.restarts) == (install.PIP, False)
@@ -292,8 +305,13 @@ def test_pip():
             request = install.new_request("9.9.9", asset, "admin", running="9.9.8")
             answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
             inst.begin(data_dir, request)
+            # pip is given a private copy of the staged wheel, checked (the data folder's
+            # file can't change under it), which goes afterwards
+            copy = runs[0][0][-1]
             assert runs[0] == ([python, "-m", "pip", "install", "--upgrade", "--no-input",
-                                "--disable-pip-version-check", path], pipmod.PIP_TIMEOUT_S), runs
+                                "--disable-pip-version-check", copy], pipmod.PIP_TIMEOUT_S), runs
+            assert os.path.basename(copy) == name and copy != path and installed == [content]
+            assert not os.path.exists(os.path.dirname(copy)), "the copy goes"
             assert runs[1][0][:2] == [python, "-c"] and "ser2netweb" in runs[1][0][2]
 
             def fails(*words, req=request):
@@ -365,11 +383,326 @@ def test_pip():
     assert code == 127 and said, (code, said)
     code, said = pipmod._run([sys.executable, "-c", "import time; print('x', flush=True); "
                               "time.sleep(30)"], 0.5)
-    assert code == 124 and "not finished" in said, (code, said)
+    assert code == 124 and "not finished" in said and "x" in said, (code, said)
+    # a Ctrl-C (KeyboardInterrupt) while pip runs: pip goes on to its end, then the
+    # interrupt goes on
+    if os.name == "posix" and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        with tempfile.TemporaryDirectory() as tmp:
+            done = os.path.join(tmp, "done")
+            threading.Timer(0.3, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+            t0 = time.monotonic()
+            try:
+                pipmod._run([sys.executable, "-c", f"import time; time.sleep(1.5); "
+                             f"open({done!r}, 'w').close()"], 30.0)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("the interrupt was lost")
+            assert os.path.exists(done) and time.monotonic() - t0 >= 1.4, "pip ended first"
     print("pip: the staged, verified wheel with the running Python (--user in the user's own "
           "packages); not without pip, in a --target folder, a managed or a read-only "
           "environment; a wheel that is not the verified one is not installed; pip's last "
           "words when it fails  OK")
+
+
+def _wheel(path, version, files, tag="py3-none-any"):
+    """A wheel of a stand-in ser2netweb `version` with `files` ({path in the wheel: bytes})."""
+    info = f"ser2netweb-{version}.dist-info"
+    every = {**files,
+             f"{info}/METADATA": f"Metadata-Version: 2.1\nName: ser2netweb\nVersion: "
+                                 f"{version}\n".encode(),
+             f"{info}/WHEEL": f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
+                              f"Tag: {tag}\n".encode(),
+             f"{info}/top_level.txt": b"ser2netweb\n"}
+    record = [f"{n},{pipmod._record_hash(d)},{len(d)}" for n, d in every.items()]
+    record.append(f"{info}/RECORD,,")
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in every.items():
+            zf.writestr(name, data)
+        zf.writestr(f"{info}/RECORD", "\n".join(record) + "\n")
+    return path
+
+
+def _pip_installs(wheel_path, target):
+    """pip itself installs the wheel into the folder `target` (no index, no dependency;
+    compiled, as pip does by default): (exit code, what it said)."""
+    return pipmod._run([sys.executable, "-m", "pip", "install", "--no-deps", "--no-index",
+                        "--no-input", "--disable-pip-version-check", "--target", target,
+                        wheel_path], 300.0)
+
+
+def test_pip_way_back():
+    """pip / pipx: the version that runs is kept as a wheel before pip replaces it (from its
+    own files, each as pip's RECORD has it), and installed again from there."""
+    if pipmod._has_pip() is False:
+        print("SKIP: pip's way back: no pip in this Python")
+        return
+    files = {"ser2netweb/__init__.py": b'__version__ = "9.9.8"\n',
+             "ser2netweb/web/static/app.js": b"// the browser's part\n" * 50,
+             "ser2netweb/locale/tr.json": '{"Save": "Kaydet"}\n'.encode()}
+    with tempfile.TemporaryDirectory() as tmp:
+        # pip installs 9.9.8 as it does (its RECORD, INSTALLER, compiled files)
+        site_dir = os.path.join(tmp, "site-packages")
+        original = _wheel(os.path.join(tmp, "ser2netweb-9.9.8-py3-none-any.whl"), "9.9.8", files)
+        code, said = _pip_installs(original, site_dir)
+        assert code == 0, said
+        record = os.path.join(site_dir, "ser2netweb-9.9.8.dist-info", "RECORD")
+        with open(record, encoding="utf-8") as fh:
+            assert ".pyc," in fh.read(), "pip compiled it (and its RECORD says so)"
+        with open(record, "a", encoding="utf-8") as fh:   # (a venv's console script)
+            fh.write("../../../bin/ser2netweb,sha256=AAAA,12\n")
+        out = os.path.join(tmp, "out")
+        os.makedirs(out)
+        path, sha256, size = pipmod.wheel_of_installed(site_dir, "9.9.8", out)
+        assert os.path.basename(path) == "ser2netweb-9.9.8-py3-none-any.whl", path
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        assert (hashlib.sha256(raw).hexdigest(), len(raw)) == (sha256, size)
+        with zipfile.ZipFile(path) as zf:
+            names = sorted(zf.namelist())
+            record = zf.read("ser2netweb-9.9.8.dist-info/RECORD").decode()
+        assert names == sorted([*files, "ser2netweb-9.9.8.dist-info/METADATA",
+                                "ser2netweb-9.9.8.dist-info/WHEEL",
+                                "ser2netweb-9.9.8.dist-info/top_level.txt",
+                                "ser2netweb-9.9.8.dist-info/RECORD"]), names
+        assert "INSTALLER" not in record and "ser2netweb-9.9.8.dist-info/RECORD,," in record
+        # ... which pip installs as it installed the original
+        again = os.path.join(tmp, "again")
+        code, said = _pip_installs(path, again)
+        assert code == 0, said
+        for name, data in files.items():
+            with open(os.path.join(again, *name.split("/")), "rb") as fh:
+                assert fh.read() == data, name
+        # what it refuses to keep: another version, a file changed since, none at all
+        for args, words in (((site_dir, "9.9.7", out), "has ser2netweb 9.9.8, not 9.9.7"),
+                            ((os.path.join(tmp, "nothing"), "9.9.8", out), "no ser2netweb")):
+            try:
+                pipmod.wheel_of_installed(*args)
+            except install.InstallError as e:
+                assert words in str(e), (words, str(e))
+            else:
+                raise AssertionError(args)
+        changed = os.path.join(site_dir, "ser2netweb", "locale", "tr.json")
+        with open(changed, "ab") as fh:
+            fh.write(b" ")
+        try:
+            pipmod.wheel_of_installed(site_dir, "9.9.8", out)
+        except install.InstallError as e:
+            assert "ser2netweb/locale/tr.json was changed after pip installed it" in str(e), e
+        else:
+            raise AssertionError("a changed file was kept")
+        with open(changed, "wb") as fh:
+            fh.write(files["ser2netweb/locale/tr.json"])
+
+        # the installer: kept before pip runs, previous.json; installed again from there
+        runs: list = []
+        answers: list = []
+
+        given: list = []   # (what the wheel pip is given holds when it runs)
+        timeouts: list = []
+
+        def run(cmd, timeout):
+            runs.append(cmd)
+            timeouts.append(timeout)
+            if cmd[-1].endswith(".whl"):
+                with open(cmd[-1], "rb") as fh:
+                    given.append(fh.read())
+            return answers.pop(0)
+        python = os.path.join(tmp, "venv", "bin", "python")
+        inst = pipmod.PipInstaller(executable=python,
+                                   package_dir=os.path.join(site_dir, "ser2netweb"), run=run)
+        kept = (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
+                pipmod._has_pip, pipmod._externally_managed)
+        pipmod.site.getsitepackages = lambda: [site_dir]
+        pipmod.site.getusersitepackages = lambda: os.path.join(tmp, "user-site")
+        pipmod._has_pip = lambda: True
+        pipmod._externally_managed = lambda: False
+        try:
+            data_dir = os.path.join(tmp, "data")
+            staged = install.staged_dir(data_dir, "9.9.9")
+            os.makedirs(staged)
+            new = _wheel(os.path.join(staged, wheel("9.9.9")), "9.9.9", files)
+            with open(new, "rb") as fh:
+                content = fh.read()
+            asset = {"key": "wheel", "name": wheel("9.9.9"), "size": len(content),
+                     "sha256": hashlib.sha256(content).hexdigest()}
+            request = install.new_request("9.9.9", asset, "admin", running="9.9.8")
+            folder = pipmod.previous_dir(data_dir)
+            os.makedirs(folder)
+            os.chmod(folder, 0o700)   # (as keep() makes it: this account's own)
+            with open(os.path.join(folder, "ser2netweb-9.9.7-py3-none-any.whl"), "wb") as fh:
+                fh.write(b"the copy of the update before")
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            keep = pipmod.read_kept(data_dir)
+            assert keep is not None, inst.notes
+            assert (keep["version"], keep["name"], keep["request"]) == (
+                "9.9.8", "ser2netweb-9.9.8-py3-none-any.whl", request["id"]), keep
+            assert sorted(os.listdir(folder)) == ["previous.json",
+                                                  "ser2netweb-9.9.8-py3-none-any.whl"]
+            assert inst.notes == [f"9.9.8 is kept as {os.path.join(folder, keep['name'])}, "
+                                  "for the way back"], inst.notes
+            assert os.path.basename(runs[0][-1]) == wheel("9.9.9") and runs[0][-1] != new
+            assert given == [content] and len(runs) == 2
+            # the way back: a private copy of the kept wheel, checked, is installed
+            pending = install.new_pending(request, install.PIP, {})
+            runs.clear()
+            given.clear()
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.8\n"), (0, "9.9.8\n")]
+            back = inst.roll_back(data_dir, pending)
+            assert back == os.path.join(folder, keep["name"])
+            copy = runs[0][-1]
+            assert runs[0] == [python, "-m", "pip", "install", "--force-reinstall", "--no-deps",
+                               "--no-index", "--no-input", "--disable-pip-version-check",
+                               copy], runs
+            assert copy != back and os.path.basename(copy) == keep["name"]
+            with open(back, "rb") as fh:
+                assert given == [fh.read()]
+            assert not os.path.exists(copy), "the copy goes"
+            assert pipmod.back_command(data_dir, "9.9.8", python) == \
+                f'{python} -m pip install --force-reinstall --no-deps "{back}"'
+            assert pipmod.back_command(data_dir, "9.9.7", python) == \
+                f"{python} -m pip install ser2netweb==9.9.7", "no copy of that one"
+
+            def refused(*words, req=pending, pops=0):
+                before = len(runs)
+                try:
+                    inst.roll_back(data_dir, req)
+                except install.InstallError as e:
+                    for word in words:
+                        assert word in str(e), (word, str(e))
+                    assert len(runs) - before == pops, runs
+                    return
+                raise AssertionError("rolled back")
+            answers[:] = [(1, "ERROR: nothing\n")]
+            refused("pip could not install", "exit code 1", "ERROR: nothing", pops=1)
+            answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+            refused("this environment has ser2netweb 9.9.9", pops=2)
+            refused("no copy of 9.9.8 was kept", req=dict(pending, id="0" * 16))
+            refused("no copy of 9.9.7 was kept", req=dict(pending, **{"from": "9.9.7"}))
+            with open(back, "ab") as fh:
+                fh.write(b"X")
+            refused("the kept copy of 9.9.8 is not the one kept")
+            # a copy that can't be made: the update goes on without the way back, and says so
+            with open(changed, "ab") as fh:
+                fh.write(b" ")
+            runs.clear()
+            answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            assert len(runs) == 2 and pipmod.read_kept(data_dir) is None
+            assert inst.notes[0].startswith("WARNING: 9.9.8 could not be kept for the way back"
+                                            " (ser2netweb/locale/tr.json was changed after pip "
+                                            "installed it): should 9.9.9 not run as it did, it "
+                                            "is not rolled back"), inst.notes
+            with open(changed, "wb") as fh:
+                fh.write(files["ser2netweb/locale/tr.json"])
+            # ... nor a fault nobody thought of: the update goes on, said
+            real_wheel_of = pipmod._wheel_of
+            pipmod._wheel_of = lambda *a: (_ for _ in ()).throw(ValueError("odd RECORD"))
+            try:
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+            finally:
+                pipmod._wheel_of = real_wheel_of
+            assert "(ValueError: odd RECORD)" in inst.notes[0], inst.notes
+            # what lies outside the site folder (a console script, a drive's path) is no
+            # file of the wheel's
+            for rel in ("../../../bin/ser2netweb", "/usr/bin/x", "C:/Python/Scripts/x.exe",
+                        "c:\\\\x", "\\\\server\\\\x"):
+                assert pipmod._outside(rel), rel
+            assert not pipmod._outside("ser2netweb/web/static/app.js")
+            # written as the data folder's owner where root runs it (as_owner); in it only
+            # ser2netweb's wheels and its own temporary files go
+            entered: list = []
+
+            @contextlib.contextmanager
+            def owner():
+                entered.append(True)
+                yield
+            inst.as_owner = owner
+            for left in ("notes.txt", "ser2netweb-9.9.7-py3-none-any.whl",
+                         "previous.json.0123abcd.tmp"):
+                with open(os.path.join(folder, left), "wb") as fh:
+                    fh.write(b"x")
+            answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            assert entered == [True] and "is kept as" in inst.notes[0], inst.notes
+            assert sorted(os.listdir(folder)) == ["notes.txt", "previous.json",
+                                                  "ser2netweb-9.9.8-py3-none-any.whl"]
+            inst.as_owner = None
+            if os.name == "posix":
+                # never through a link: previous/ (or the kept wheel) a link is not used,
+                # and nothing is written or removed where it points
+                elsewhere = os.path.join(tmp, "elsewhere")
+                os.makedirs(elsewhere)
+                with open(os.path.join(elsewhere, "ser2netweb-1.0.0-py3-none-any.whl"),
+                          "wb") as fh:
+                    fh.write(b"someone else's")
+                shutil.rmtree(folder)
+                os.symlink(elsewhere, folder)
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                assert "never through a link" in inst.notes[0], inst.notes
+                assert os.listdir(elsewhere) == ["ser2netweb-1.0.0-py3-none-any.whl"]
+                assert pipmod.read_kept(data_dir) is None
+                refused("can't be used", "never through a link")
+                os.remove(folder)
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                os.rename(back, back + ".real")
+                os.symlink(back + ".real", back)
+                refused("the kept copy of 9.9.8 can't be read")
+                os.remove(back)
+                os.rename(back + ".real", back)
+                # this account's own, and nobody else may write it
+                os.chmod(folder, 0o777)
+                assert pipmod.read_kept(data_dir) is None
+                refused("not this account's own, or others can write it")
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                assert "others can write it" in inst.notes[0], inst.notes
+                os.chmod(folder, 0o700)
+                # the wheel's own mode is not asked (its SHA-256 is previous.json's, which
+                # nobody else may write): one an earlier build left 0664 is used
+                os.chmod(back, 0o664)
+                answers[:] = [(0, "ok\n"), (0, "9.9.8\n")]
+                timeouts.clear()
+                inst.roll_back(data_dir, pending)
+                assert timeouts == [pipmod.ROLLBACK_TIMEOUT_S, 60.0], timeouts
+                kept_file = os.path.join(folder, "previous.json")
+                os.chmod(kept_file, 0o664)
+                refused("no copy of 9.9.8 was kept")
+                os.chmod(kept_file, 0o600)
+                # copies are written 0600, whatever the umask
+                old_umask = os.umask(0)
+                try:
+                    answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                    inst.begin(data_dir, request)
+                finally:
+                    os.umask(old_umask)
+                assert stat.S_IMODE(os.stat(back).st_mode) == 0o600
+                assert stat.S_IMODE(os.stat(kept_file).st_mode) == 0o600
+                # a FIFO in the staged wheel's place is no file, and holds nobody
+                os.remove(new)
+                os.mkfifo(new)
+                t0 = time.monotonic()
+                try:
+                    inst.begin(data_dir, request)
+                except install.InstallError as e:
+                    assert "the staged wheel is not a regular file" in str(e), e
+                else:
+                    raise AssertionError("a FIFO was installed")
+                assert time.monotonic() - t0 < 10
+        finally:
+            (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
+             pipmod._has_pip, pipmod._externally_managed) = kept
+    print("pip's way back: the version that runs kept as a wheel of its own files (each as "
+          "pip's RECORD has it; one pip installs as the original) before pip runs; installed "
+          "again with --force-reinstall --no-deps --no-index from a private copy; a copy that "
+          "is not the one kept, another update's or none: not; previous/ or the copy a link, "
+          "not this account's own or writable by others: not used; only ser2netweb's wheels "
+          "removed there; written as the data folder's owner (as_owner); can't be kept, for "
+          "whatever reason: the update goes on, said  OK")
 
 
 # ---------------------------------------------------------------------------- guards
@@ -920,6 +1253,38 @@ def test_download_mode():
           "where the installation can't install it; a failed download is said once  OK")
 
 
+def _notify_socket(folder):
+    """A stand-in for systemd's notify socket ($NOTIFY_SOCKET): what is sent to it is read
+    back by _notify_close()."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    path = os.path.join(folder, "notify.sock")
+    sock.bind(path)
+    sock.setblocking(False)
+    kept = os.environ.get("NOTIFY_SOCKET")
+    os.environ["NOTIFY_SOCKET"] = path
+    return sock, kept, path
+
+
+def _notify_close(told):
+    """What the stand-in received; $NOTIFY_SOCKET as it was."""
+    if told is None:
+        return ""
+    sock, kept, path = told
+    said = []
+    while True:
+        try:
+            said.append(sock.recv(4096).decode())
+        except BlockingIOError:
+            break
+    sock.close()
+    os.remove(path)
+    if kept is None:
+        os.environ.pop("NOTIFY_SOCKET", None)
+    else:
+        os.environ["NOTIFY_SOCKET"] = kept
+    return "\n".join(said)
+
+
 def _pending(data_dir, *, frm, to, kind, snapshot=None, age=0.0):
     os.makedirs(install.updates_dir(data_dir), exist_ok=True)
     request = install.new_request(to, {"key": "wheel", "name": wheel(to), "sha256": "a" * 64,
@@ -995,6 +1360,28 @@ def test_after_a_restart():
                     last["from"] == OLDER, last
                 await c.stop()
 
+                # ---- checked again for the same update (root's updater, stopped before it
+                # said how the update ended, wrote pending.json again): reported once
+                st = make_state(tmp, mode="off")
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, started_at=time.time()))
+                c = checker(st, gh)
+                await c.start()
+                await until(lambda: install.read_result(tmp, pending["id"]) is not None,
+                            what="result.json")
+                assert install.read_result(tmp, pending["id"])["ok"] is True
+                await until(lambda: c.install_status()["state"] == "installed")
+                assert st.notifier.sent == [] and st.audits == [], (st.notifier.sent, st.audits)
+                assert any(f"request {pending['id']}: checked again, as before: installed" in x
+                           for x in st.lines), st.lines
+                install.write_json(install.file_path(tmp, install.OUTCOME_FILE),
+                                   install.new_outcome({"id": pending["id"], "from": OLDER,
+                                                        "version": __version__},
+                                                       install.INSTALLED, ""))
+                await until(lambda: files_of(tmp) == [], what="the files to go")
+                assert c.last()["at"] == last["at"], "the outcome kept as it was"
+                await c.stop()
+
                 # ---- with the check on, and a state file that names the version before:
                 # update_installed once, not also from the check's own notice
                 data = service.load_state(os.path.join(tmp, service.STATE_FILE))
@@ -1031,7 +1418,7 @@ def test_after_a_restart():
                 st = make_state(tmp, mode="off")
                 st.config, st.supervisor, st.can = eng.config, eng.supervisor, eng.can
                 st.config.updates = UpdateSettings(mode="off")
-                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.LINUX_EXE,
                                    snapshot={"mappings": ["m1", "m2"], "can_buses": ["b1"]})
                 wrote: list = []
                 real = selfcheck.write_result
@@ -1051,7 +1438,179 @@ def test_after_a_restart():
                     "Line 2" in failed[0][2], failed
                 assert c.install_status()["detail"] == wrote[0]["problems"][0]
                 await c.stop()
+
+                # ---- ... a pip update: the version before, kept at the hand-over, is
+                # installed again (it runs from the next restart)
+                class Back(install.Installer):
+                    def __init__(self, fails=""):
+                        super().__init__(kind=install.PIP)
+                        self.fails, self.asked = fails, []
+
+                    def roll_back(self, data_dir, pending):
+                        self.asked.append(pending["id"])
+                        if self.fails:
+                            raise install.InstallError(self.fails)
+                        return "kept.whl"
+
+                def pip_state():
+                    st = make_state(tmp, mode="off")
+                    st.config, st.supervisor, st.can = eng.config, eng.supervisor, eng.can
+                    st.config.updates = UpdateSettings(mode="off")
+                    return st
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                                   snapshot={"mappings": ["m1", "m2"], "can_buses": ["b1"]})
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "rolled-back")
+                    await until(lambda: files_of(tmp) == [], what="the files to go")
+                assert back.asked == [pending["id"]]
+                status = c.install_status()
+                assert status["version"] == __version__ and "Line 2" in status["detail"] and \
+                    f"{OLDER} is installed again: restart ser2netweb to run it" in \
+                    status["detail"], status
+                failed = st.notifier.of("update_failed")
+                assert len(failed) == 1 and "failed and was rolled back" in failed[0][2] and \
+                    "Line 2" in failed[0][2], failed
+                assert c.last()["state"] == "rolled-back" and c.failed_before(__version__)
+                assert any(f"{OLDER} is installed again, from the copy kept" in x
+                           for x in st.lines), st.lines
+                await c.stop()
+                # ... the way back fails: what to do by hand
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP,
+                         snapshot={"mappings": ["m2"], "can_buses": []})
+                with installer(Back(fails="pip could not install it")):
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "failed")
+                detail = c.install_status()["detail"]
+                # (no copy here: the command takes it from the index)
+                assert f"and {OLDER} could not be installed again (pip could not install it): " \
+                       "by hand, " in detail and f"-m pip install ser2netweb=={OLDER}, then " \
+                       "restart ser2netweb" in detail, detail
+                assert c.last()["state"] == "failed"
+                await c.stop()
                 install.SELF_CHECK_S = kept_limit
+                # ... started twice before without finishing its check: back at this start,
+                # without checking again
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "rolled-back")
+                    await until(lambda: files_of(tmp) == [])
+                assert back.asked == [pending["id"]]
+                assert f"{__version__} was started 2 times before and never finished its " \
+                       "check of itself" in c.install_status()["detail"]
+                await c.stop()
+                # ... each start is counted until the check of itself is done
+                st = make_state(tmp, mode="off")
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=1))
+                c = checker(st, gh)
+                await c.start()
+                assert install.read_json(install.file_path(tmp, install.PENDING_FILE))[
+                    "starts"] == 2
+                await until(lambda: c.install_status()["state"] == "installed")
+                await c.stop()
+                install.clean_up(tmp)
+                # ... first thing at the start, awaited (not beside what crashed before)
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                told = _notify_socket(tmp) if hasattr(socket, "AF_UNIX") else None
+                try:
+                    with installer(Back()) as back:
+                        c = checker(st, gh)
+                        await c.before_start()
+                        assert back.asked == [pending["id"]], \
+                            "done when before_start() returns"
+                        assert c.install_status()["state"] == "rolled-back"
+                        assert install.read_pending(tmp) is None
+                        await c.start()   # (once only)
+                        assert back.asked == [pending["id"]]
+                finally:
+                    said = _notify_close(told)
+                if told is not None:   # (systemd's start timeout is extended for pip)
+                    usec = int((pipmod.ROLLBACK_TIMEOUT_S + 60) * 1e6)
+                    assert f"EXTEND_TIMEOUT_USEC={usec}" in said, said
+                assert not st.notifier.of("update_installed"), st.notifier.sent
+                await c.stop()
+                # ... a fault there is said, and the start goes on
+                st = make_state(tmp, mode="off")
+                c = checker(st, gh)
+
+                async def breaks():
+                    raise OSError(13, "Permission denied")
+                c._before_start = breaks
+                await c.before_start()
+                assert any("WARNING: updates: what an update left at the start could not be "
+                           "dealt with (PermissionError: [Errno 13] Permission denied): the start "
+                           "goes on" in x for x in st.lines), st.lines
+                # ... a check of itself that went well wins over the count (its pending.json
+                # could not be removed: a sharing violation on Windows)
+                st = make_state(tmp, mode="off")
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                selfcheck.write_result(tmp, pending, [])
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.before_start()
+                    assert back.asked == [], "not rolled back"
+                    assert install.read_json(install.file_path(tmp, install.PENDING_FILE))[
+                        "starts"] == 2, "and not counted"
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "installed")
+                assert back.asked == []
+                await c.stop()
+                install.clean_up(tmp)
+                st = make_state(tmp, mode="off")   # (the state file says it, result.json gone)
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                data = service.load_state(os.path.join(tmp, service.STATE_FILE))
+                data["last"] = {"id": pending["id"], "from": OLDER, "to": __version__,
+                                "state": "installed", "detail": "", "at": time.time()}
+                service.save_state(os.path.join(tmp, service.STATE_FILE), data)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.before_start()
+                    assert back.asked == [] and install.read_json(install.file_path(
+                        tmp, install.PENDING_FILE))["starts"] == 2
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "installed")
+                assert back.asked == []
+                await c.stop()
+                install.clean_up(tmp)
+                # AppState.start_engine asks for it before anything else runs
+                calls: list = []
+
+                class Stop(Exception):
+                    pass
+
+                async def first():
+                    calls.append("before_start")
+                    raise Stop
+                engine = types.SimpleNamespace(
+                    updates=types.SimpleNamespace(before_start=first),
+                    prune_mapping_logs=lambda: calls.append("prune_mapping_logs"))
+                try:
+                    await AppState.start_engine(engine)
+                except Stop:
+                    pass
+                assert calls == ["before_start"], calls
 
                 # ---- the old version, running again: rolled back by the installer
                 install.clean_up(tmp)
@@ -1720,6 +2279,7 @@ def test_command_line():
         assert code == 1 and "by itself: no pip here" in out and os.listdir(data) == []
 
         fake = Fake(kind=install.PIP, restarts=False)
+        fake.as_owner = None   # (pip's: what it keeps in the data folder, as its owner)
         with installer(fake):
             # it asks first: not without a terminal, and "no" installs nothing
             data, config = fresh("asks", {"admin_ui": {"port": 8080}})
@@ -1731,6 +2291,9 @@ def test_command_line():
             assert files_of(data) == [] and _audit_log(data) == []
             code, out, err = _update(config, stdin=_Terminal("y\n"), **where)
             assert code == 0 and len(fake.calls) == 1, (out, err)
+            assert callable(fake.as_owner), "the data folder is written as its owner's"
+            with fake.as_owner():   # (not root here: nothing changes)
+                pass
             assert f"ser2netweb {MINOR} is in place" in out and "next start" in out, out
             assert "release notes: https://github.com/haliskilic/ser2netweb/releases/tag/v" in out
             request = fake.calls[0]
@@ -1896,6 +2459,7 @@ def test_command_line():
 def main():
     test_installer_for()
     test_pip()
+    test_pip_way_back()
     test_guards()
     test_selfcheck()
     test_install_flow()
