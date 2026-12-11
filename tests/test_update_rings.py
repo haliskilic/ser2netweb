@@ -758,7 +758,12 @@ def test_checker_silent_installing_and_approval():
                 await c._auto()
                 assert c.auto_status()["state"] == "approval-needed"
                 assert c.auto_status()["ring"]["gate"] == "waiting"
+                # the notice: installed by itself once approved (not "by itself" alone)
+                st.updates = c
+                view = updates_view.ring_view(st)
+                assert view["approval"] is True and view["auto"] is True, view
                 await c.approve(MINOR, by="admin", ip="10.0.0.1")
+                assert updates_view.ring_view(st)["approval"] is False
                 await c._auto()
                 assert c.auto_status()["state"] == "waiting-ring", "approved, still waiting"
                 peers.set("e1", online=False)
@@ -1089,8 +1094,8 @@ def test_rest_and_pages():
 def _ring_ui(**ring):
     r = {"ring": "main", "wait_days": 0, "gate": "waiting", "version": PATCH, "why": "",
          "ready_at": None, "waiting_for": [], "early": [], "held_by": None, "hold": "",
-         "used": True, "auto": True, "early_texts": [], "silent_since": "", "ready": "",
-         "install_on": ""}
+         "used": True, "auto": True, "approval": False, "early_texts": [],
+         "silent_since": "", "ready": "", "install_on": ""}
     r.update(ring)
     return {"ring": r, "offer": PATCH}
 
@@ -1116,6 +1121,14 @@ def test_notice_markup():
         in out, out
     out = render(ready_at=NOW, ready="2027-01-15 08:00", auto=False)
     assert f"The main ring’s wait for ser2netweb {PATCH} ends on 2027-01-15 08:00" in out
+    # a release that waits for an admin's approval too: installed once approved
+    out = render(ready_at=NOW, ready="2027-01-15 08:00", install_on="2027-01-15 08:00",
+                 approval=True)
+    assert f"installs ser2netweb {PATCH} once approved, on 2027-01-15 08:00 (the server’s " \
+           "time)" in out and "by itself on" not in out, out
+    out = render(waiting_for=["B"], early=early, early_texts=texts, approval=True)
+    assert f"Once approved, this node (main ring) installs ser2netweb {PATCH} when the early " \
+           "ring runs it:" in out and "by itself" not in out, out
     out = render(gate="held", held_by="A", hold="rolled-back")
     assert f"Held: the early-ring node A was rolled back from ser2netweb {PATCH}. This node " \
            "(main ring) does not install it by itself. Install installs it now all the " \
@@ -1125,17 +1138,19 @@ def test_notice_markup():
     assert f"Held: installing ser2netweb {PATCH} failed on the early-ring node A. The main " \
            "ring does not install it by itself." in out, out
     out = render(gate="held", held_by="A", hold="silent", silent_since="2027-01-14 02:10")
-    assert "was installing ser2netweb" in out and "(2027-01-14 02:10, the server’s time)" in out
+    assert f"was installing ser2netweb {PATCH}, or checking itself after it, when it was " \
+           "last heard from (2027-01-14 02:10, the server’s time)" in out, out
     out = render(ring="early", gate="open")
     assert f"This node is in the early ring: it takes ser2netweb {PATCH}" in out
     out = render(gate="open", early_texts=["A: yes"])
     assert f"The early ring runs ser2netweb {PATCH}: A: yes." in out
     assert 'id="update-ring"' not in render(used=False) and \
         'id="update-ring"' not in render(version="")
-    for state, text in (("checking", "not yet (it checks itself)"),
+    for state, text in (("checking", "not yet (just started, or checking itself)"),
                         ("installing", "not yet (installing)"), ("failed", "its installation "
                                                                            "failed"),
-                        ("rolled-back", "rolled back"), ("silent", "not heard from since")):
+                        ("rolled-back", "rolled back"), ("silent", "not heard from since"),
+                        ("shared", "not taken (another node uses its node ID too)")):
         assert text in updates_view.early_text({"node": "C", "state": state,
                                                 "heard_at": NOW}), state
     token = i18n.set_language("tr")
