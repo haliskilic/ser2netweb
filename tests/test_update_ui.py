@@ -206,7 +206,7 @@ def test_api_and_pages():
             st, out = _api(a, "POST", "admin", {})
             assert st == 409 and out["error"] == "updates_off", out
             assert _api(a, "GET", "viewer")[1] == {"mode": "off", "current": __version__,
-                                                   "state": "off"}
+                                                   "state": "off", "ring": "main", "ring_wait_days": 0}
             st, _h, page = a.call("GET", "/", headers={"Cookie": admin})
             assert 'id="update-banner"' not in page, "off: no banner"
             st, h, _ = a.call("POST", "/settings/updates/check", headers={"Cookie": admin},
