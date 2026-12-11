@@ -525,7 +525,6 @@ class CanCalls:
         if bus is None:
             return _not_found(c)
         was_running = self._hub(bus) is not None
-        warning = ""
         if action == "restart":
             why = await self.state.can.restart(bus.id)
             if why:
@@ -535,20 +534,15 @@ class CanCalls:
         else:
             stop = action == "stop"
             try:
-                async with self.state.edit_config(keep_on_failure=stop, backup=False):
+                async with self.state.edit_config(backup=False):
                     stored = self.state.config.get_can_bus(bus.id)
                     if stored is None:
                         return _not_found(c)
                     bus = stored
                     if bus.enabled == stop:
                         bus.enabled = not stop
-            except ConfigError as e:
-                if not stop:
-                    return _not_saved(e)
-                warning = (f"stopped, but config.json could not be saved ({e}): it starts "
-                           "again when ser2netweb restarts") if c.rest else _(
-                    "Stopped, but config.json could not be saved ({0}): it starts again "
-                    "when ser2netweb restarts.").format(e)
+            except ConfigError as e:  # (refused: nothing changed; nothing is written)
+                return _not_saved(e)
             await self._apply()
             changed = was_running == stop
         self._log(c, f"CAN bus {action}: {bus.label()}")
@@ -559,8 +553,6 @@ class CanCalls:
                                "status": self.state.can.status(bus.id), "changed": changed,
                                "saved": False,
                                "live_change": live.can_bus_change(self.state, bus.id)}
-        if warning:
-            out["warning"] = warning
         return JSONResponse(out)
 
     async def start_bus(self, request: Request, c: Caller) -> Response:

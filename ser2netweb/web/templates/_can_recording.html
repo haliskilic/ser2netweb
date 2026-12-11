@@ -171,7 +171,7 @@
   {% set r = bus.record %}
   <form class="mform can-box" id="rec-trace" data-rec-trace-form>
     <h3 class="mb-sm">{{ _("Continuous trace") }}</h3>
-    <p class="sub mb-sm">{{ _("Every frame of the bus into files while it runs, a new file after the size or the minutes below; files older than the days and beyond the megabytes below go (all recordings of the bus). Saved in the bus’s settings; switching it does not restart the bus.") }}</p>
+    <p class="sub mb-sm">{{ _("Every frame of the bus into files while it runs, a new file after the size or the minutes below; files older than the days and beyond the megabytes below go (all recordings of the bus). Applied to the bus’s settings; switching it does not restart the bus.") }}</p>
     <div class="send-flags">
       <label class="chk"><input type="checkbox" name="trace" id="trc-on"{% if r.trace is sameas true %} checked{% endif %}> {{ _("Record every frame of this bus") }}</label>
       <label class="chk"><input type="checkbox" name="gzip" id="trc-gzip"{% if r.gzip is sameas true %} checked{% endif %}> gzip</label>

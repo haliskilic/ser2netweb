@@ -9,7 +9,9 @@ bus, "quiet" listens on it, "off" is switched off).
   * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, recording,
     diagnosis, bit timing, clients; an operator also transmit, replay, simulation and tools;
     settings for admins,
-    and for operators where the bus allows it; lending only on a bus that lends), the
+    and for operators where the bus allows it; lending only on a bus that lends; the Bit
+    timing tab's "Apply while the bus runs" for those, "Apply and start the bus afresh" for
+    admins), the
     stream's address under the page's base path, the
     "connect from your PC" lines with the bus's name (vcan0 made with the CAN FD MTU;
     Wireshark live on Windows through cmd with its full path, and on Linux; the pcapng
@@ -133,21 +135,29 @@ def _pages(srv: Server, pcap_port: int) -> None:
         assert f">{line}</code>" in shown, line
     assert "Bench 2 &lt;b&gt;not bold&lt;/b&gt;" in page, "notes are text"
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page
+    assert 'id="bt-apply"' not in page and 'id="bt-save"' not in page
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming", "settings",
                           "clients"], tabs(page)
+    # the Bit timing tab: set on the running bus (operators where it allows it), not the
+    # admins' apply that starts the bus afresh
+    assert ">Apply while the bus runs</button>" in page and 'id="bt-save"' not in page
+    assert "Apply and start the bus afresh" not in page
     assert "ser2netweb-can send lab 123#DEADBEEF" in page
     assert 'id="bus-identify"' not in page, "a simulated adapter has no LED to blink"
     st, _h, page = op.get(f"/can/{PEER}")
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming",
                           "clients"], tabs(page)
+    assert 'id="bt-apply"' not in page and 'id="bt-save"' not in page
     st, _h, page = admin.get(f"/can/{PEER}")
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming", "settings",
                           "clients"], tabs(page)
     assert f'href="/can/{PEER}/edit"' in page
+    assert ">Apply while the bus runs</button>" in page
+    assert ">Apply and start the bus afresh</button>" in page
     st, _h, page = op.get(f"/can/{QUIET}")
     assert "The adapter only listens: it can’t send." in page, "transmit tab says why"
     st, _h, page = view.get("/can/nosuchbus")

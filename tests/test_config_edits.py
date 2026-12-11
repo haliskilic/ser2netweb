@@ -17,7 +17,8 @@ clash. Checks:
     edit of that mapping is still refused;
   * config.json can't be written: the password and the API token stay as they were, with
     "Could not save config.json"; a deletion, a stop and a start of mappings are live and
-    work, and the next save that works writes the mappings' defaults;
+    work (a stop with no warning that config.json could not keep it), and the next save that
+    works writes the mappings' defaults;
   * config.json in use for a moment (Windows refuses to replace a file that is open, as
     an antivirus scan or ser2netweb's own look for outside edits has it): the save waits
     for it (config.REPLACE_WAIT_S) instead of failing, here with a stand-in for the
@@ -307,6 +308,8 @@ def test_server():
             assert st == 200 and notice.get("kind") == "ok", (st, notice)
             wait_state(srv, "A", ("stopped",))
             assert mapping_of(srv, "A")["enabled"] is False
+            code, out = api(srv, "POST", f"/mappings/{a_id}/stop")  # (no "could not keep")
+            assert code == 200 and out["changed"] is False and "warning" not in out, out
             assert srv.saved_config() == saved, "nothing may have been written"
         finally:
             os.chmod(srv.data, 0o700)

@@ -1,6 +1,7 @@
 {#- The bit-timing calculator (static/can-tools.js; GET /api/can/bittiming...): on its own
     page (/can/bittiming, no bus) and in a bus's Bit timing tab (bt_bus: that bus, its
-    adapter's own limits, "apply to this bus" for who may, the bit-rate scan). #}
+    adapter's own limits, "Apply while the bus runs" / "Apply and start the bus afresh" for
+    who may, the bit-rate scan). #}
 {% from "_can_toolform.html" import tool_form with context %}
 <div class="can-bt" data-bt{% if bt_bus %} data-bid="{{ bt_bus.id }}"{% endif %}>
 <form class="mform can-box bt-form" id="bt-form" data-bt-form>
@@ -56,9 +57,13 @@
     <label class="chk"><input type="checkbox" id="bt-tdc" data-bt-tdc> {{ _("with transmitter delay compensation in auto mode, tdco at the data sample point (else the driver decides)") }}</label>
   </div>
   <div class="send-flags">
-    {% if may_configure %}<button class="btn" type="button" id="bt-apply" data-bt-apply>{{ _("Apply to this bus now") }}</button>{% endif %}
-    {% if is_admin %}<button class="btn" type="button" id="bt-save" data-bt-save>{{ _("Save in the bus’s settings") }}</button>{% endif %}
+    {% if may_configure %}<button class="btn" type="button" id="bt-apply" data-bt-apply aria-describedby="bt-apply-hint">{{ _("Apply while the bus runs") }}</button>{% endif %}
+    {% if is_admin %}<button class="btn" type="button" id="bt-save" data-bt-save aria-describedby="bt-save-hint">{{ _("Apply and start the bus afresh") }}</button>{% endif %}
   </div>
+  {#- what differs (PUT .../settings, live on the running adapter; PATCH of the bus, as its form's Apply) #}
+  {% if may_configure %}<p class="sub" id="bt-apply-hint">{{ _("Apply while the bus runs: the running adapter takes this bit timing at once, without starting the bus afresh; its clients stay connected. Admins, and operators where the bus allows it.") }}</p>{% endif %}
+  {% if is_admin %}<p class="sub" id="bt-save-hint">{{ _("Apply and start the bus afresh (admins): this bit timing goes into the bus’s settings as with its form’s Apply, and the bus starts afresh with it; its clients are disconnected.") }}</p>{% endif %}
+  <p class="sub">{{ _("Either way it is a live change of the bus’s settings, which Save as default keeps after ser2netweb restarts.") }}</p>
   <div data-bt-applied role="status" aria-live="polite"></div>
   {% endif %}
 </div>

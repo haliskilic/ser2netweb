@@ -256,10 +256,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             more = len(failed) - 5
             text += " " + _("Could not start: {0}.").format(
                 ", ".join(failed[:5]) + (" " + _("(+{0} more)").format(more) if more > 0 else ""))
-        if warning := next((r.warning for r in results if r.warning), ""):
-            text += " " + warning  # stopped, but not saved
-        return Response("", headers={**TRIGGER, **notice(text, "warn" if failed or warning
-                                                                else "ok")})
+        return Response("", headers={**TRIGGER, **notice(text, "warn" if failed else "ok")})
 
     # ---------------- mapping form ----------------
     # The form is for editing (operator+), so viewers get 403 — the UI never offers it to
@@ -320,7 +317,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         fields = {"network_tls_" + what: path for what, path in paths.items()}
         return Response(status_code=204, headers={
             "HX-Trigger": json.dumps({"tlsUploaded": fields}),  # (ASCII: \u escapes)
-            **notice(_("Uploaded and checked. The paths are in the form: save it to use "
+            **notice(_("Uploaded and checked. The paths are in the form: apply it to use "
                        "them."))})
 
     async def mapping_modbus_read(request: Request) -> Response:
@@ -660,9 +657,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(str(res.error), status_code=400)
         state.log(f"mapping {action}: {res.name}")
         ctx.audit(request, f"mapping_{action}", f"{res.name} (live)")
-        if res.warning:  # stopped, but config.json could not keep it
-            note = notice(res.warning, "warn")
-        elif error := (start_failed(state, mid) if action != "stop" else ""):
+        if error := (start_failed(state, mid) if action != "stop" else ""):
             # as for a save: the reason, and the hints for a taken port and the bind retry
             retrying = bool((state.supervisor.status(mid) or {}).get("retrying"))
             why, raw = _start_failure(error, retrying)

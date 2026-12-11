@@ -511,8 +511,6 @@ def build_api_routes(state: AppState) -> list[Route]:
         out = {"id": mid, "action": action, "status": state.supervisor.status(mid),
                "changed": res.changed, "saved": False,
                "live_change": live.mapping_change(state, mid)}
-        if res.warning:  # stopped, but config.json could not keep it
-            out["warning"] = res.warning
         return JSONResponse(out)
 
     # ---------------- trace files, timed capture ----------------
@@ -1197,7 +1195,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "saved": SAVED_FIELD,
             "live_change": LIVE_CHANGE_FIELD,
             "warning": {"type": "string",
-                        "description": "a stop that config.json could not keep"}}},
+                        "description": "not sent since 3.4.0, where a start or stop is live "
+                                       "and writes nothing to config.json (before: a stop "
+                                       "that config.json could not keep)"}}},
         "Info": {"type": "object", "properties": {
             "version": {"type": "string", "description": "ser2netweb's version"},
             "api": {"type": "string", "description": "this API's version (info.version)"},

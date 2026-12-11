@@ -182,7 +182,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
 ```bash
 docker compose up -d        # önce docker-compose.yml'deki `devices:` ve `ports:` kısmını düzenleyin
 ```
-İmaj `ghcr.io/haliskilic/ser2netweb:latest` (ya da `:3.4`, `:3.4.0`); Docker Hub'da da
+İmaj `ghcr.io/haliskilic/ser2netweb:latest` (ya da `:3.4`, `:3.4.1`); Docker Hub'da da
 `haliskilic/ser2netweb` olarak var. `docker run`, cihazlar ve portlar:
 [docs/DOCKER.md](docs/DOCKER.md).
 
