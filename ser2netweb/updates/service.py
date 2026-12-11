@@ -86,6 +86,7 @@ from collections.abc import Iterable
 from typing import Any, Optional
 
 from .. import __version__, i18n
+from .. import sdnotify as _sdnotify
 from . import REPO
 from . import check as _check
 from . import guards as _guards
@@ -572,10 +573,19 @@ class UpdateChecker:
         awaited, before the crash that ended those starts could come again in the middle
         of pip's work. A start that ends before this point is never counted; one whose
         check of itself went well (its result.json, or the state file's last update) is
-        not counted either: it checks itself again (_check_itself)."""
+        not counted either: it checks itself again (_check_itself). systemd's start timeout
+        is extended for pip's work (EXTEND_TIMEOUT_USEC; pip.ROLLBACK_TIMEOUT_S bounds it),
+        and a fault here is logged: the start goes on."""
         if self._began:
             return
         self._began = True
+        try:
+            await self._before_start()
+        except Exception as e:  # (a fault here must not keep the mappings from starting)
+            self.state.log(f"WARNING: updates: what an update left at the start could not be "
+                           f"dealt with ({type(e).__name__}: {e}): the start goes on")
+
+    async def _before_start(self) -> None:
         data_dir = self.state.data_dir
         pending = await asyncio.to_thread(_install.read_pending, data_dir)
         if pending is None or pending["to"] != __version__ \
@@ -587,6 +597,9 @@ class UpdateChecker:
         if starts < _pip.STARTS_MAX - 1:
             return
         self._pending = pending   # (this version's own update: no update_installed of _read)
+        # (systemd's start timeout must not end pip halfway: it is extended for it)
+        _sdnotify.notify(f"EXTEND_TIMEOUT_USEC={int((_pip.ROLLBACK_TIMEOUT_S + 60) * 1e6)}",
+                         f"STATUS=installing ser2netweb {pending['from']} again (updates)")
         await self._pip_back(pending, f"{__version__} was started {starts} times before and "
                                       "never finished its check of itself")
 

@@ -68,6 +68,7 @@ from . import (FORMAT, JSON_MAX_BYTES, PIP, InstallError, Installer, remove, sta
                updates_dir)
 
 PIP_TIMEOUT_S = 900.0   # pip may have dependencies to download
+ROLLBACK_TIMEOUT_S = 120.0   # the kept copy, from this machine, no dependency: well within
 TAIL_CHARS = 1500       # of pip's output, in the reason of a failed installation
 PREVIOUS_DIR = "previous"        # <data>/updates/previous/: the version before, as a wheel
 KEPT_FILE = "previous.json"      # ... and what it is
@@ -79,23 +80,42 @@ _TAG = re.compile(r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+")
 
 
 def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
-    """(exit code, what it wrote) of a command; 124 when it did not finish in time, 127
-    when it could not be started."""
+    """(exit code, what it wrote) of a command; 124 when it did not finish in time (it is
+    killed then), 127 when it could not be started. pip is never stopped halfway by an
+    interrupt: it runs in a session (Windows: a process group) of its own, which a Ctrl-C
+    at the terminal does not reach, and a KeyboardInterrupt of this process waits for it
+    to end before it goes on."""
     extra: dict[str, Any] = {}
     if sys.platform == "win32":   # (a service has no console: none is opened for pip)
         extra["creationflags"] = subprocess.CREATE_NO_WINDOW | \
             subprocess.CREATE_NEW_PROCESS_GROUP
-    else:   # (a Ctrl-C at the terminal stops ser2netweb, not pip halfway through its work)
+    else:
         extra["start_new_session"] = True
-    try:
-        done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=timeout, check=False, **extra)
-    except subprocess.TimeoutExpired as e:
-        said = e.output.decode("utf-8", "replace") if isinstance(e.output, bytes) else ""
-        return 124, f"{said}\n(not finished after {timeout:.0f} s)"
-    except OSError as e:
-        return 127, e.strerror or str(e)
-    return done.returncode, done.stdout.decode("utf-8", "replace")
+    with tempfile.TemporaryFile() as out:   # (what it writes, whatever happens meanwhile)
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT, **extra)
+        except OSError as e:
+            return 127, e.strerror or str(e)
+        end = time.monotonic() + timeout
+        interrupted: Optional[BaseException] = None
+        code: Optional[int] = None
+        while code is None:
+            try:
+                code = p.wait(timeout=max(0.0, end - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                out.seek(0)
+                said = out.read().decode("utf-8", "replace")
+                return 124, f"{said}\n(not finished after {timeout:.0f} s)"
+            except KeyboardInterrupt as e:   # (pip goes on to its end, then this does)
+                interrupted = e
+        out.seek(0)
+        said = out.read().decode("utf-8", "replace")
+    if interrupted is not None:
+        raise interrupted
+    return code, said
 
 
 def _has_pip() -> bool:
@@ -129,7 +149,8 @@ def tail(output: str, limit: int = TAIL_CHARS) -> str:
 
 _O = os.O_NOFOLLOW if hasattr(os, "O_NOFOLLOW") else 0
 _BIN = getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
-_READ = os.O_RDONLY | _O | _BIN
+# (O_NONBLOCK: a FIFO in a file's place must not hold the reader; a regular file reads as ever)
+_READ = os.O_RDONLY | _O | _BIN | getattr(os, "O_NONBLOCK", 0)
 _NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | _O | _BIN   # (the wheel is read back)
 # where a folder can be held by its descriptor and what is in it reached through that
 _AT = bool(hasattr(os, "O_DIRECTORY") and _O
@@ -162,9 +183,9 @@ def _private_copy(src: int, name: str, sha256: str, size: int, what: str,
     try:
         with os.fdopen(src, "rb") as fh, os.fdopen(os.open(path, _NEW, 0o600), "wb") as out:
             h, got = hashlib.sha256(), 0
-            while chunk := fh.read(1 << 20):
+            while got <= size and (chunk := fh.read(1 << 20)):
                 h.update(chunk)
-                got += len(chunk)
+                got += len(chunk)   # (past `size`: not that file, read no further)
                 out.write(chunk)
     except OSError as e:
         shutil.rmtree(folder, ignore_errors=True)
@@ -180,12 +201,13 @@ def previous_dir(data_dir: str) -> str:
     return os.path.join(updates_dir(data_dir), PREVIOUS_DIR)
 
 
-def _mine(st: os.stat_result, what: str) -> None:
-    """InstallError unless `st` is this account's and no one else can write it (POSIX;
-    elsewhere the folder's own permissions decide)."""
+def _mine(st: os.stat_result, what: str, others_may_write: bool = False) -> None:
+    """InstallError unless `st` is this account's and (unless `others_may_write`: a file
+    that is checked by its SHA-256 anyway) no one else can write it (POSIX; elsewhere the
+    folder's own permissions decide)."""
     if sys.platform == "win32":
         return
-    if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+    if st.st_uid != os.geteuid() or (st.st_mode & 0o022 and not others_may_write):
         raise InstallError(f"{what} is not this account's own, or others can write it: it "
                            "is not used")
 
@@ -242,8 +264,9 @@ class _Previous:
     def _at(self, name: str) -> tuple[str, Optional[int]]:
         return (name, self.fd) if self.fd >= 0 else (os.path.join(self.path, name), None)
 
-    def open_read(self, name: str, what: str) -> int:
-        """A regular file of the folder, this account's own (InstallError)."""
+    def open_read(self, name: str, what: str, others_may_write: bool = False) -> int:
+        """A regular file of the folder, this account's own (InstallError); writable by
+        nobody else, but where `others_may_write` (_mine)."""
         path, at = self._at(name)
         try:
             fd = os.open(path, _READ, dir_fd=at)
@@ -253,7 +276,7 @@ class _Previous:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
                 raise InstallError(f"{what} is not a regular file")
-            _mine(st, what)
+            _mine(st, what, others_may_write)
         except BaseException:
             os.close(fd)
             raise
@@ -558,7 +581,7 @@ class PipInstaller(Installer):
                "--no-index", "--no-input", "--disable-pip-version-check",
                *(["--user"] if self._user_site() else []), wheel] if again \
             else self.command(wheel)
-        code, said = (self.run or _run)(cmd, PIP_TIMEOUT_S)
+        code, said = (self.run or _run)(cmd, ROLLBACK_TIMEOUT_S if again else PIP_TIMEOUT_S)
         if code != 0:
             raise InstallError(f"pip could not install {name} (exit code {code}): "
                                f"{tail(said) or 'no output'}")
@@ -581,8 +604,11 @@ class PipInstaller(Installer):
                 raise InstallError(f"no copy of {before or 'the version before'} was kept "
                                    "when the update was handed over")
             what = f"the kept copy of {before}"
-            folder, copy = _private_copy(prev.open_read(kept["name"], what), kept["name"],
-                                         kept["sha256"], kept["size"], what, "the one kept")
+            # (the wheel's own mode is not asked: its size and SHA-256 are previous.json's,
+            # which nobody else can write; a copy an earlier build wrote may be 0664)
+            folder, copy = _private_copy(prev.open_read(kept["name"], what, True),
+                                         kept["name"], kept["sha256"], kept["size"], what,
+                                         "the one kept")
             path = os.path.join(prev.path, kept["name"])
         try:
             self._installs(copy, kept["name"], before, again=True)

@@ -48,6 +48,9 @@ import io
 import json
 import os
 import shutil
+import signal
+import socket
+import stat
 import sys
 import tempfile
 import threading
@@ -380,7 +383,22 @@ def test_pip():
     assert code == 127 and said, (code, said)
     code, said = pipmod._run([sys.executable, "-c", "import time; print('x', flush=True); "
                               "time.sleep(30)"], 0.5)
-    assert code == 124 and "not finished" in said, (code, said)
+    assert code == 124 and "not finished" in said and "x" in said, (code, said)
+    # a Ctrl-C (KeyboardInterrupt) while pip runs: pip goes on to its end, then the
+    # interrupt goes on
+    if os.name == "posix" and signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        with tempfile.TemporaryDirectory() as tmp:
+            done = os.path.join(tmp, "done")
+            threading.Timer(0.3, lambda: os.kill(os.getpid(), signal.SIGINT)).start()
+            t0 = time.monotonic()
+            try:
+                pipmod._run([sys.executable, "-c", f"import time; time.sleep(1.5); "
+                             f"open({done!r}, 'w').close()"], 30.0)
+            except KeyboardInterrupt:
+                pass
+            else:
+                raise AssertionError("the interrupt was lost")
+            assert os.path.exists(done) and time.monotonic() - t0 >= 1.4, "pip ended first"
     print("pip: the staged, verified wheel with the running Python (--user in the user's own "
           "packages); not without pip, in a --target folder, a managed or a read-only "
           "environment; a wheel that is not the verified one is not installed; pip's last "
@@ -481,9 +499,11 @@ def test_pip_way_back():
         answers: list = []
 
         given: list = []   # (what the wheel pip is given holds when it runs)
+        timeouts: list = []
 
         def run(cmd, timeout):
             runs.append(cmd)
+            timeouts.append(timeout)
             if cmd[-1].endswith(".whl"):
                 with open(cmd[-1], "rb") as fh:
                     given.append(fh.read())
@@ -642,11 +662,37 @@ def test_pip_way_back():
                 inst.begin(data_dir, request)
                 assert "others can write it" in inst.notes[0], inst.notes
                 os.chmod(folder, 0o700)
-                os.chmod(back, 0o666)
-                refused("the kept copy of 9.9.8 is not this account's own")
-                os.chmod(back, 0o600)
+                # the wheel's own mode is not asked (its SHA-256 is previous.json's, which
+                # nobody else may write): one an earlier build left 0664 is used
+                os.chmod(back, 0o664)
                 answers[:] = [(0, "ok\n"), (0, "9.9.8\n")]
+                timeouts.clear()
                 inst.roll_back(data_dir, pending)
+                assert timeouts == [pipmod.ROLLBACK_TIMEOUT_S, 60.0], timeouts
+                kept_file = os.path.join(folder, "previous.json")
+                os.chmod(kept_file, 0o664)
+                refused("no copy of 9.9.8 was kept")
+                os.chmod(kept_file, 0o600)
+                # copies are written 0600, whatever the umask
+                old_umask = os.umask(0)
+                try:
+                    answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                    inst.begin(data_dir, request)
+                finally:
+                    os.umask(old_umask)
+                assert stat.S_IMODE(os.stat(back).st_mode) == 0o600
+                assert stat.S_IMODE(os.stat(kept_file).st_mode) == 0o600
+                # a FIFO in the staged wheel's place is no file, and holds nobody
+                os.remove(new)
+                os.mkfifo(new)
+                t0 = time.monotonic()
+                try:
+                    inst.begin(data_dir, request)
+                except install.InstallError as e:
+                    assert "the staged wheel is not a regular file" in str(e), e
+                else:
+                    raise AssertionError("a FIFO was installed")
+                assert time.monotonic() - t0 < 10
         finally:
             (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
              pipmod._has_pip, pipmod._externally_managed) = kept
@@ -1207,6 +1253,38 @@ def test_download_mode():
           "where the installation can't install it; a failed download is said once  OK")
 
 
+def _notify_socket(folder):
+    """A stand-in for systemd's notify socket ($NOTIFY_SOCKET): what is sent to it is read
+    back by _notify_close()."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    path = os.path.join(folder, "notify.sock")
+    sock.bind(path)
+    sock.setblocking(False)
+    kept = os.environ.get("NOTIFY_SOCKET")
+    os.environ["NOTIFY_SOCKET"] = path
+    return sock, kept, path
+
+
+def _notify_close(told):
+    """What the stand-in received; $NOTIFY_SOCKET as it was."""
+    if told is None:
+        return ""
+    sock, kept, path = told
+    said = []
+    while True:
+        try:
+            said.append(sock.recv(4096).decode())
+        except BlockingIOError:
+            break
+    sock.close()
+    os.remove(path)
+    if kept is None:
+        os.environ.pop("NOTIFY_SOCKET", None)
+    else:
+        os.environ["NOTIFY_SOCKET"] = kept
+    return "\n".join(said)
+
+
 def _pending(data_dir, *, frm, to, kind, snapshot=None, age=0.0):
     os.makedirs(install.updates_dir(data_dir), exist_ok=True)
     request = install.new_request(to, {"key": "wheel", "name": wheel(to), "sha256": "a" * 64,
@@ -1451,16 +1529,35 @@ def test_after_a_restart():
                 pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
                 install.write_json(install.file_path(tmp, install.PENDING_FILE),
                                    dict(pending, starts=2))
-                with installer(Back()) as back:
-                    c = checker(st, gh)
-                    await c.before_start()
-                    assert back.asked == [pending["id"]], "done when before_start() returns"
-                    assert c.install_status()["state"] == "rolled-back"
-                    assert install.read_pending(tmp) is None
-                    await c.start()   # (once only)
-                    assert back.asked == [pending["id"]]
+                told = _notify_socket(tmp) if hasattr(socket, "AF_UNIX") else None
+                try:
+                    with installer(Back()) as back:
+                        c = checker(st, gh)
+                        await c.before_start()
+                        assert back.asked == [pending["id"]], \
+                            "done when before_start() returns"
+                        assert c.install_status()["state"] == "rolled-back"
+                        assert install.read_pending(tmp) is None
+                        await c.start()   # (once only)
+                        assert back.asked == [pending["id"]]
+                finally:
+                    said = _notify_close(told)
+                if told is not None:   # (systemd's start timeout is extended for pip)
+                    usec = int((pipmod.ROLLBACK_TIMEOUT_S + 60) * 1e6)
+                    assert f"EXTEND_TIMEOUT_USEC={usec}" in said, said
                 assert not st.notifier.of("update_installed"), st.notifier.sent
                 await c.stop()
+                # ... a fault there is said, and the start goes on
+                st = make_state(tmp, mode="off")
+                c = checker(st, gh)
+
+                async def breaks():
+                    raise OSError(13, "Permission denied")
+                c._before_start = breaks
+                await c.before_start()
+                assert any("WARNING: updates: what an update left at the start could not be "
+                           "dealt with (PermissionError: [Errno 13] Permission denied): the start "
+                           "goes on" in x for x in st.lines), st.lines
                 # ... a check of itself that went well wins over the count (its pending.json
                 # could not be removed: a sharing violation on Windows)
                 st = make_state(tmp, mode="off")
@@ -1470,12 +1567,13 @@ def test_after_a_restart():
                 selfcheck.write_result(tmp, pending, [])
                 with installer(Back()) as back:
                     c = checker(st, gh)
+                    await c.before_start()
+                    assert back.asked == [], "not rolled back"
+                    assert install.read_json(install.file_path(tmp, install.PENDING_FILE))[
+                        "starts"] == 2, "and not counted"
                     await c.start()
                     await until(lambda: c.install_status()["state"] == "installed")
-                assert back.asked == [], "not rolled back"
-                assert install.read_json(install.file_path(tmp, install.PENDING_FILE)) is None \
-                    or install.read_json(install.file_path(tmp, install.PENDING_FILE)).get(
-                        "starts") == 2, "and not counted"
+                assert back.asked == []
                 await c.stop()
                 install.clean_up(tmp)
                 st = make_state(tmp, mode="off")   # (the state file says it, result.json gone)
@@ -1488,6 +1586,9 @@ def test_after_a_restart():
                                    dict(pending, starts=2))
                 with installer(Back()) as back:
                     c = checker(st, gh)
+                    await c.before_start()
+                    assert back.asked == [] and install.read_json(install.file_path(
+                        tmp, install.PENDING_FILE))["starts"] == 2
                     await c.start()
                     await until(lambda: c.install_status()["state"] == "installed")
                 assert back.asked == []
