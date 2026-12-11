@@ -17,6 +17,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import threading
 import types
 from unittest import mock
 
@@ -165,10 +166,67 @@ def test_watcher_scans_on_change_and_demand():
           "portlist.recent fresh  OK")
 
 
+async def _stopped_mid_scan(ends: str):
+    """A list being taken when the watcher stops (its scan runs on, shielded for whoever
+    waits on it) ends ``while stopping`` (its thread is done, the loop not back to it yet:
+    what a slow runner does) or ``after`` the stop."""
+    slow, entered, release = {"on": False}, threading.Event(), threading.Event()
+    sig = {"value": ("a",)}
+
+    def snapshot():
+        if slow["on"]:
+            entered.set()
+            release.wait(10)
+        return [{"device": "/dev/ttyS0"}]
+
+    async def until(cond, timeout=10.0):
+        end = asyncio.get_running_loop().time() + timeout
+        while not cond() and asyncio.get_running_loop().time() < end:
+            await asyncio.sleep(0.01)
+        return cond()
+
+    loop = asyncio.get_running_loop()
+    handed = threading.Event()
+    real = loop.call_soon_threadsafe
+
+    def call_soon_threadsafe(*args, **kwargs):  # (a thread hands its result to the loop)
+        handle = real(*args, **kwargs)
+        handed.set()
+        return handle
+
+    with mock.patch.object(portlist, "snapshot", snapshot):
+        w = portlist.PortWatcher(interval=0.02, full_interval=3600,
+                                 signature=lambda: sig["value"])
+        await w.start()
+        try:
+            slow["on"], sig["value"] = True, ("a", "b")  # the next poll takes the list: slowly
+            assert await until(entered.is_set), "the scan started"
+            scan = w._scanning
+            assert scan is not None and not scan.done()
+            if ends == "while stopping":
+                with mock.patch.object(loop, "call_soon_threadsafe", call_soon_threadsafe):
+                    release.set()
+                    assert handed.wait(10), "the scan's thread handed its list to the loop"
+        finally:
+            await w.stop()
+        assert portlist.recent() is None, "a stopped watcher's list is not used"
+        release.set()
+        await asyncio.wait_for(asyncio.shield(scan), 10)
+        assert portlist.recent() is None, "nor once the scan it was taking ends"
+
+
+def test_watcher_stopped_mid_scan():
+    for ends in ("while stopping", "after"):
+        asyncio.run(_stopped_mid_scan(ends))
+    print("PortWatcher: a list being taken when it stops is not used (portlist.recent) when "
+          "the scan ends while it stops or after  OK")
+
+
 def main():
     test_signature_linux_tree()
     test_signature_windows_registry()
     test_watcher_scans_on_change_and_demand()
+    test_watcher_stopped_mid_scan()
     print("\nPASS: the port list is enumerated when it may have changed")
 
 
