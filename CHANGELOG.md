@@ -6,6 +6,19 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.5.0] — 2026-12-11
+**Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main
+ring: the main ring installs a release by itself only once the early ring has run it
+healthy (and a set number of days has passed), and holds a release an early node rolled
+back (#182). A new page in every ser2netweb, *Fleet updates*, shows and updates this node,
+the cluster's peers and remote nodes added by their address and a least-privilege API token,
+with a pinned TLS certificate and an admin-started scan of a subnet to find them (#183).
+
+**Upgrading from 3.4.x:** nothing has to change: every node starts in the main ring with no
+wait, as before, and *Fleet updates* is empty until an admin adds a node. Going back to 3.4
+or older drops the update ring's settings, the remote nodes and the tokens with a scope at
+its first save of `config.json`, so those tokens stop working there.
+
 ### Added
 - **Update rings** (#182, [guide](docs/GUIDE.md#update-rings)): in a LAN cluster, nodes in
   the *early* ring take a release as before; a node in the *main* ring (the default)
@@ -1816,7 +1829,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.4.1...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.5.0...HEAD
+[3.5.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.5.0
 [3.4.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.1
 [3.4.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.0
 [3.3.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.1

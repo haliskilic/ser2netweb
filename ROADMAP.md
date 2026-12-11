@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.4.1**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.5.0**. CI is green across Linux + Windows × Python 3.10–3.14.
 
 ## Shipped
 
@@ -317,11 +317,7 @@
 - The web UI says "applied" where 3.4.0 made a change live; a CAN bus's two bit-timing buttons
   say what differs; a start or stop has no "config.json could not be saved" path any more.
 
----
-
-## Planned
-
-### Next: v3.5.0 — update rings and fleet updates (issues [#182](https://github.com/haliskilic/ser2netweb/issues/182), [#183](https://github.com/haliskilic/ser2netweb/issues/183))
+### v3.5.0 — update rings and fleet updates (issues [#182](https://github.com/haliskilic/ser2netweb/issues/182), [#183](https://github.com/haliskilic/ser2netweb/issues/183), PR [#186](https://github.com/haliskilic/ser2netweb/pull/186))
 - **Update rings:** nodes in the early ring take a release first; the main ring installs it
   automatically only once the cluster's early-ring nodes run it healthy and a set number of
   days has passed; a rollback on an early node holds it. Default: main ring, no wait (as
@@ -330,6 +326,10 @@
   peers and remote nodes added by address and a least-privilege API token (monitor, or
   monitor and update); HTTPS with a pinned certificate (plain HTTP only on a network the
   admin trusts); an admin-started scan of a subnet (at most a /24) finds nodes without mDNS.
+
+---
+
+## Planned
 
 ### Later
 - Change history: compare a configuration backup with the current configuration, and
