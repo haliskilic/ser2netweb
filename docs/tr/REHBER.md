@@ -1764,7 +1764,7 @@ göstermez, REST API de viewer token'ına maskeli verir.
 yönetim arayüzünün sertifika ve anahtarını alır, ayarlar ve yeni bağlantılara hemen sunar;
 bir eşlemenin formundaki *Bu bilgisayardan TLS dosyaları yükle…* ise bir sertifikayı
 anahtarıyla ve/veya yanında durduğu alanın CA dosyasını alır ve yollarını formun alanlarına
-yazar (form kaydedilince geçerli olurlar). Her biri en fazla 256 KB olan PEM dosyaları (CA
+yazar (form uygulanınca geçerli olurlar). Her biri en fazla 256 KB olan PEM dosyaları (CA
 dosyası DER de olabilir). Saklanmadan önce ser2netweb'in yükleyeceği gibi yüklenirler:
 sertifikaya ait olmayan bir anahtar, parolası verilmemiş şifreli bir anahtar ya da
 sertifika içermeyen bir CA dosyası reddedilir; yönetim arayüzünün anahtarı bir eşleme için

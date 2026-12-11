@@ -399,16 +399,16 @@ class PortWatcher:
         return self.get()
 
     async def start(self) -> None:
+        self._stop.clear()
         # take the list now, so the first UI render has data
         await self._rescan()
         self._version = 1
-        self._stop.clear()
         self._task = asyncio.create_task(self._run(), name="port-watcher")
 
     async def stop(self) -> None:
         global _recent
+        self._stop.set()  # (a scan still being taken is not remembered: _apply)
         _recent = (0.0, [])
-        self._stop.set()
         if self._task:
             self._task.cancel()
             try:
@@ -438,7 +438,11 @@ class PortWatcher:
         return sig, snapshot()
 
     def _apply(self, new: list[dict[str, Any]]) -> None:
-        _remember(new)  # (before on_change: a mapping it wakes resolves its port from it)
+        # (before on_change: a mapping it wakes resolves its port from it). Not once stopped:
+        # a scan stop() finds being taken runs on (shielded for those who wait on it) and
+        # would hand the stopped watcher's list to portlist.recent again
+        if not self._stop.is_set():
+            _remember(new)
         if {p["device"] for p in new} != {p["device"] for p in self._ports}:
             self._ports = new
             self._version += 1

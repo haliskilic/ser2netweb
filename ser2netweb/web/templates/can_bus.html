@@ -373,7 +373,7 @@
   {# ------------------------------------------------------------ Settings #}
   {% if may_configure %}
   <div class="tab-panel" role="tabpanel" id="panel-settings" aria-labelledby="tab-settings" data-tab-panel="settings" hidden>
-    <p class="muted mb-sm">{{ _("Changes the adapter’s bit timing and modes now, while the bus runs. They are not saved: the bus’s form keeps the stored settings, which come back when the bus restarts.") }}
+    <p class="muted mb-sm">{{ _("Changes the adapter’s bit timing and modes now, while the bus runs, without starting it afresh. Like the form’s Apply, it is a live change of the bus’s settings.") }}
       {% if not is_admin %}{{ _("Operators may do this because the bus allows it; not while somebody else holds its settings lock.") }}{% else %}{{ _("Operators may do this only where the bus allows it, and nobody may while somebody else holds the settings lock.") }}{% endif %}</p>
     <form class="mform can-settings" id="can-settings" data-can-settings>
       <div class="grid3">

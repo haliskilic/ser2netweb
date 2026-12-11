@@ -359,7 +359,6 @@ var CAN = (function () {
       else if (action === "busrestart") CAN.say("ok", t("done_busrestart", "The adapter was told to leave bus-off."));
       else if (action === "identify") CAN.say("ok", t("done_identify", "The adapter’s LED blinks for {0} s.", d.seconds || 5));
       else CAN.say("ok", t(DONE[action][0], DONE[action][1], name));
-      if (d.warning) CAN.say("warn", d.warning);
       (d.warnings || []).forEach(function (w) { CAN.say("warn", w); });
       var st = d.status || {};
       if ((action === "start" || action === "restart") && st.state === "error" && st.error) CAN.say("warn", st.error);
@@ -924,7 +923,7 @@ var CAN = (function () {
       pf("enabled").checked = j.enabled !== false;
       pf("fd").checked = !!j.fd;
       pf("brs").checked = !!j.brs;
-      pform.querySelector("[data-per-save]").textContent = t("per_save", "Save changes");
+      pform.querySelector("[data-per-save]").textContent = t("per_save", "Apply changes");
       pform.querySelector("[data-per-cancel]").hidden = false;
       pf("id").focus();
     }
@@ -1022,7 +1021,7 @@ var CAN = (function () {
         var s = (res.data && res.data.settings) || {};
         if (s.ok === false || s.differs)
           CAN.banner(out, "warn", t("set_differs", "Applied, but the adapter runs something else:") + " " + (s.warning || ""), null, true);
-        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now (until the bus restarts)."), null, true);
+        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now."), null, true);
         refreshHeader();
       });
     });

@@ -275,7 +275,9 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "saved": {"type": "boolean", "description": "start, stop: false (live)"},
             "live_change": {"type": "string", "nullable": True},
             "status": {"$ref": "#/components/schemas/CanBusStatus"},
-            "warning": {"type": "string"},
+            "warning": {"type": "string", "description": (
+                "not sent since 3.4.0, where a start or stop is live and writes nothing to "
+                "config.json (before: a stop that config.json could not keep)")},
             "ok": {"type": "boolean"},
             "flushed": {"type": "integer"},
             "seconds": {"type": "integer"},

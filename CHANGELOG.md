@@ -6,6 +6,32 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Changed
+- Starting and stopping a mapping or a CAN bus have no path for a `config.json` that can't
+  be written any more: since 3.4.0 they are live and write nothing to it. The message
+  "Stopped, but config.json could not be saved … it starts again when ser2netweb restarts"
+  is gone, and the REST API's answer to a start or stop (`POST /api/v1/mappings/{id}/stop`,
+  `POST /api/v1/can/buses/{id}/stop`, …) never has its `warning` (the API description keeps
+  the field, as not sent). A start or stop the configuration refuses changes nothing.
+- A CAN bus's *Bit timing* tab says what its two buttons do differently: *Apply while the
+  bus runs* (was *Apply to this bus now*; admins, and operators where the bus allows it)
+  sets the bit timing on the running adapter at once, without starting the bus afresh, so
+  its clients stay connected; *Apply and start the bus afresh* (was *Save in the bus's
+  settings*; admins) puts it into the bus's settings as the form's *Apply* does, and the bus
+  starts afresh with it. Each has a hint under it; both are a live change of the bus.
+
+### Fixed
+- The serial port watcher no longer hands out the port list of a scan that was still being
+  taken when it stopped: the scan ran on and gave its list back to the engine's lookup of a
+  port by its USB identity, as if the watcher still ran. Only while ser2netweb stops; it
+  made `tests/test_port_watcher.py` fail now and then on Windows.
+- Web UI: texts that still said a change of a mapping or a CAN bus is saved, where since 3.4.0
+  it is applied (live) now say so: the CAN bus form's *Enabled* ("the bus starts when it is
+  applied"), the continuous trace, a periodic frame's *Apply changes*, the mapping form's
+  TLS upload and retained MQTT commands, and the notices of a mapping changed or deleted
+  while its form was open. A CAN bus's *Settings* tab no longer says that what it sets is
+  not saved and lasts until the bus restarts: since 3.4.0 it is a live change of the bus.
+
 ## [3.4.0] — 2026-12-11
 **Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
 API or a cluster node, now applies at once and is *live*; `config.json` keeps its *default*,
