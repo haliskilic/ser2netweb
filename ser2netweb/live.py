@@ -96,6 +96,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import time
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
@@ -108,6 +109,10 @@ if TYPE_CHECKING:
 
 CHANGED, ADDED, REMOVED = "changed", "added", "removed"
 MAPPING, CAN_BUS = "mapping", "can_bus"
+# a CAN bus's database files that go: how long the bus's signals may still be reading them,
+# and how long a file another handle has open is tried again (Windows: a sharing violation)
+DB_LOAD_WAIT_S = 10.0
+DB_BUSY_RETRY_S = 2.0
 
 Item = Union[MappingConfig, "CanBusConfig"]
 Ids = Optional[Union[str, Iterable[str]]]
@@ -401,7 +406,10 @@ def _databases(state: AppState, bus_id: str) -> set[str]:
 
 async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> None:
     """Delete these database files of a CAN bus (neither layer attaches them any more), as
-    a DELETE of them does. Logged when one can't be deleted."""
+    a DELETE of them does. The bus's signals may still be reading one (a reload after it was
+    attached, in a parser process): that is waited for (at most DB_LOAD_WAIT_S), and a file
+    another handle still has open (Windows: PermissionError, a sharing violation) is tried
+    again for DB_BUSY_RETRY_S. Logged when one can't be deleted."""
     if not names:
         return
     extras = state.can.extras(bus_id)
@@ -410,11 +418,21 @@ async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> No
     def remove() -> None:
         from .can.signals import DatabaseStore
         store = None if signals is not None else DatabaseStore(state.can.db_folder(bus_id))
+        if signals is not None:
+            signals.wait_loaded(DB_LOAD_WAIT_S)
         for name in sorted(names):
-            if signals is not None:
-                signals.remove_database(name)
-            elif store is not None:
-                store.remove(name)
+            end = time.monotonic() + DB_BUSY_RETRY_S
+            while True:
+                try:
+                    if signals is not None:
+                        signals.remove_database(name)
+                    elif store is not None:
+                        store.remove(name)
+                    break
+                except PermissionError:
+                    if time.monotonic() >= end:
+                        raise
+                    time.sleep(0.05)
 
     try:
         await asyncio.to_thread(remove)

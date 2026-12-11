@@ -694,6 +694,40 @@ def test_can() -> None:
         print("CAN: a database file stays while the default attaches it, and goes once "
               "neither layer does (save as default, back to default)  OK")
 
+        # the same right after the attach while the file is still held open, as Windows
+        # refuses to delete a file the signals' reload (a parser process) still reads: the
+        # revert waits for that reload, and tries a held file again for a while
+        from ser2netweb.can import signals as can_signals
+        code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/databases/w.dbc",
+                                headers={**bearer, "Content-Type": "text/plain"},
+                                raw_body=DBC.encode())
+        assert code == 201, body
+        real_remove, refused = can_signals.DatabaseStore.remove, []
+        sigs = st.can.extras(BUS).signals
+        real_wait, waited = type(sigs).wait_loaded, []
+
+        def held(store, name):
+            if len(refused) < 3:   # (held: a sharing violation, as Windows answers)
+                refused.append(name)
+                raise PermissionError(13, "The process cannot access the file because it "
+                                          "is being used by another process", name)
+            return real_remove(store, name)
+
+        def wait_loaded(signals, timeout=30.0):
+            waited.append(timeout)
+            return real_wait(signals, timeout)
+        can_signals.DatabaseStore.remove = held
+        type(sigs).wait_loaded = wait_loaded
+        try:
+            rl(live.revert(st, can_buses=[BUS]))
+        finally:
+            can_signals.DatabaseStore.remove = real_remove
+            type(sigs).wait_loaded = real_wait
+        assert refused == ["w.dbc"] * 3 and waited, (refused, waited)
+        assert not os.path.exists(os.path.join(dbs, "w.dbc")), "held for a moment: deleted"
+        print("CAN: a database file still read (held open, as on Windows) right after its "
+              "attach is deleted all the same once it is free  OK")
+
         folder = os.path.join(st.can.can_dir, BUS)
         db = touch(os.path.join(folder, "db", "x.dbc"))
         code, _h, body = a.call("DELETE", f"/api/v1/can/buses/{BUS}", headers=bearer)
