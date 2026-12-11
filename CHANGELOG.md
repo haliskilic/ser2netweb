@@ -5,6 +5,13 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+**Upgrade note for 3.4.0 (a draft, to be finished at the release):** the changes of mappings
+and CAN buses through the REST API are live now, as in the web UI. **A script that changes
+mappings or CAN buses through the API must call `POST /api/v1/mappings/{id}/save-default`
+(`POST /api/v1/can/buses/{id}/save-default`, or `POST /api/v1/live-changes/save-default` for
+several) to keep a change across a restart of ser2netweb**; without it, the next start runs
+the default in `config.json` again. The requests and answers are otherwise those of 3.3
+(new fields only).
 
 ### Added
 - **Live and default settings for mappings and CAN buses** (#175): a change of a mapping or
@@ -23,6 +30,29 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   the same and says in its log line how many it dropped. Audit records `mapping_save_default`,
   `mapping_revert`, `can_bus_save_default`, `can_bus_revert`, `live_save_all`,
   `live_revert_all` (REST API: `api_…`). `config.json`'s format does not change.
+- Web UI: a **Live change** / **Added live** badge on the mappings' and CAN buses' rows, a
+  greyed **Deleted live** row for what was deleted live, **Save as default** and **Back to
+  default** per row (each asks first) and in a banner above the lists that counts the live
+  changes ("N live changes … are lost when ser2netweb restarts"); the mapping form's and the
+  CAN bus form's **Apply** and **Apply and save as default**, and their **Differences from
+  the default** (setting, default, live value; a password only as changed) with **Back to
+  default**, also on a CAN bus's page. Turkish: canlı / varsayılan.
+- REST API 1.7.0 (feature `live-settings`): `live_change` (`null`, `changed`, `added`) on
+  every mapping and CAN bus in an answer and `saved` on an edit's; `GET /api/v1/live-changes`;
+  `GET /api/v1/mappings/{id}/default`, `POST /api/v1/mappings/{id}/save-default`,
+  `POST /api/v1/mappings/{id}/revert` (operator tokens; also for a mapping deleted live);
+  `GET /api/v1/can/buses/{id}/default`, `POST …/save-default`, `POST …/revert` (admin
+  tokens; also under the web UI's `/api/can`); `POST /api/v1/live-changes/save-default` and
+  `POST /api/v1/live-changes/revert` (body `{"mappings": [...], "can_buses": [...]}`, none:
+  all; CAN buses need an admin token). `404` for an unknown id, `409` (`conflict`) naming
+  the other mapping or bus a clash is with, `412` for a stale `If-Match`, which
+  `PATCH /api/v1/mappings/{id}` now takes too. `openapi.json` describes them.
+- LAN cluster: a node's `/api/cluster/local` has each mapping's and CAN bus's `live_change`,
+  its `live_changes` and the cap `live-settings`; the fleet view shows a peer's live changes
+  (badges, its mappings deleted live) with **Save as default** and **Back to default**
+  through the new signed calls `mapping-save-default` and `mapping-revert`, and its edit
+  form's **Apply and save as default**. A peer without the cap (3.3 and older) is shown and
+  managed as before.
 
 ### Changed
 - The changes of mappings and CAN buses no longer write `config.json` (see Added): the
@@ -40,6 +70,10 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   WebSocket's `settings`) are a live change of the bus, without a restart of its hub: saved
   as default they are kept (before, they lasted until the bus started afresh); put back to
   default, the bus starts afresh with the saved ones.
+- The mapping form's *Save changes* is now *Apply* (live), next to *Apply and save as
+  default*; the CAN bus form's *Save* likewise. A delete asks with what it keeps until the
+  delete is saved as default. The audit records of live edits have `(live)` after their
+  detail (`mapping_save`, `api_mapping_patch`, `can_bus_update`, `cluster_remote_save`, …).
 
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This

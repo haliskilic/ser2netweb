@@ -36,6 +36,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [upgrading a source install](#upgrading-a-source-install) · [Docker](#docker) ·
   [moving from the classic ser2net](#moving-from-the-classic-ser2net)
 - [Usage](#usage): [serial ports shared with other programs](#serial-ports-shared-with-other-programs-linux)
+- [Live and default settings](#live-and-default-settings)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -700,7 +701,8 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 
 - **REST API:** a JSON API (`/api/v1`) for automation — mapping CRUD, start/stop/restart,
   status and ports; **bearer-token** auth (with a role — `viewer` is read-only); OpenAPI
-  3.0 (`/api/v1/openapi.json`). The token is generated in Settings.
+  3.0 (`/api/v1/openapi.json`). The token is generated in Settings. A change is live until it
+  is saved as default (`/live-changes`, `.../save-default`, `.../revert`).
 - **LAN cluster (fleet management):** nodes on the same network **auto-discover** each
   other (signed UDP broadcast — no mDNS) and one node shows **every node's mappings in a
   single table**, each row tagged with its host (name + IP) and each node's **health**
@@ -712,7 +714,8 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   Requests between nodes are **signed** with the key instead of carrying it (only nodes
   running 2.8.0 or older still get the key itself; see Security → LAN cluster). Peers are
   always contacted directly, never through an HTTP proxy (`HTTP(S)_PROXY` / `ALL_PROXY`
-  apply to webhooks and SSO only).
+  apply to webhooks and SSO only). A peer's live changes (3.4.0 and later) show as badges
+  and greyed rows of what it deleted live, with **Save as default** and **Back to default**.
 
 ### CAN
 
@@ -1209,8 +1212,10 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   parameters, network mode (server/client/udp), protocol, bind/remote IP:port, access
   rules.
 - **Start/Stop/Restart/Copy/Delete:** per row. Stop and Restart ask first while clients
-  are connected (they are disconnected; a stopped mapping stays stopped); Delete also
-  removes the mapping's log and trace files. **Copy** makes a disabled copy named
+  are connected (they are disconnected; a stopped mapping stays stopped); Delete removes
+  the mapping's log and trace files too, once the delete is saved as default (every change
+  of a mapping is live until then: [Live and default settings](#live-and-default-settings)).
+  **Copy** makes a disabled copy named
   `<name> (copy)` (`(copy 2)`, …) on the next free port (for its transport and address,
   not one of ser2netweb's own; searched downwards past 65535), with no MQTT client ID, the
   base topic `<topic>-copy` (`-copy-2`, …) and a Sparkplug B edge node ID made from its
@@ -1221,7 +1226,9 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
 - **Edit:** an edit form opened before the mapping changed (another user or tab, a start or
   stop, the REST API) is not saved: it comes back with your values and a note, and saving
   it again replaces the changes. A form whose mapping was deleted meanwhile comes back as a
-  new mapping.
+  new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
+  it the default the next start runs; when the mapping has a live change, the form shows
+  its differences from the default and **Back to default**.
 - **Log:** the mapping's history (newest first, persists across restarts).
 - **Monitor:** live serial terminal in the browser (xterm.js); operators type to the
   device on network mappings that aren't read-only (a Modbus gateway's console only
@@ -1248,8 +1255,9 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   open access with a role), admin TLS (provide paths, upload the files or generate self-signed; a previous
   generated pair is kept as `*.bak`; new connections get it at once, no restart),
   generate/revoke **REST API tokens** or change the first token's role only (a one-time
-  token has a Copy button), **Mappings export / import** (JSON), **Configuration backups**
-  (restore a saved `config.json`; *Reload config.json*), **Retention**, and the
+  token has a Copy button), **Mappings export / import** (JSON; an import is live),
+  **Configuration backups** (restore a saved `config.json`; *Reload config.json*: both set
+  the defaults, a live change is kept), **Retention**, and the
   **name of this instance** (Admin interface; or `SER2NETWEB_NODE_NAME`): notifications, the
   browser tab, the top bar and the LAN cluster's fleet view use it instead of the host name,
   which instances on one machine share; the generic JSON webhook also gets `hostname` and
@@ -1320,6 +1328,59 @@ device names, finding who holds a port, brltty and the Raspberry Pi UARTs (the P
 UART has no parity: Modbus RTU 8E1 needs the PL011) — in
 [`docs/LINUX-SERIAL.md`](LINUX-SERIAL.md).
 
+## Live and default settings
+
+A change of a mapping or a CAN bus applies at once and is **live**: the mapping form, the CAN
+bus form, a running bus's settings panel, start, stop, restart, Copy, Delete, an import, a
+cluster node's remote edit and the REST API's POST / PUT / PATCH / DELETE. `config.json`
+keeps each mapping's and bus's **default**, what ser2netweb runs after a restart. Until a
+change is **saved as default**, a restart (an update's too) goes back to the default. Every
+other setting (accounts, tokens, the Settings sections, port pools, …) is saved at once, as
+before; `config.json`'s format is unchanged.
+
+- **What shows it:** a row with a live change has a **Live change** badge (**Added live**:
+  it exists live only); a mapping or bus deleted live stays in its list as a greyed
+  **Deleted live** row, since `config.json` still has it. A banner above the list counts them
+  ("3 live changes of the mappings are not saved as default: they are lost when ser2netweb
+  restarts") with **Save all as default** and **Back to default**; the dashboard's banner
+  also points at the CAN buses' live changes. The mapping form, a CAN bus's form and its page
+  show the **Differences from the default** (the setting, its default, its live value; a
+  password only as changed).
+- **Saving and going back:** per row **Save as default** and **Back to default** (each asks
+  first), and in the forms **Apply** (live) or **Apply and save as default** (both at once;
+  when the save is refused, the change stays live and the notice says why). *Back to
+  default* puts the default back and what runs follows at once: a mapping added live is
+  deleted, one deleted live comes back, a CAN bus whose adapter settings were set live starts
+  afresh with the default ones. Whoever may change a mapping (operators) may save it or put
+  it back; a CAN bus's need an admin, as its edits do (its settings panel stays
+  operator-when-allowed).
+- **Clashes:** what is saved alone has to fit the others' defaults. If mapping A moved live
+  to the port mapping B's default still uses, saving A alone is refused, naming B: save B as
+  default too, or all of them. Going back is checked against the others' live versions the
+  same way.
+- **Files:** a live delete keeps the mapping's log and trace files (a CAN bus's folder with
+  its databases and replays) until the delete is saved as default, so *Back to default*
+  finds them; a mapping that existed live only and is put back is deleted with its files. A
+  timed capture's end is kept in the default too (it survives a restart as before).
+- **Restart, reload, restore, update:** a restart runs the defaults; the live changes it
+  drops are named in the log and in the audit log (`live_changes_dropped`). A reload of
+  `config.json` (SIGHUP, `--reload`, *Reload config.json*) and a backup restore set new
+  defaults: a mapping or bus without a live change runs its new default, one with a live
+  change keeps it (and shows it against the new default); a reload whose defaults would clash
+  with a live change kept is refused, naming it. An update's *Install* lists the live
+  changes it would drop ("N live changes are not saved as default and will be lost") and
+  goes on with *Install anyway*; the mode *Automatic* installs all the same and its log line
+  says how many it dropped.
+- **Import:** an import (Settings, `POST /api/v1/import`, a backup's mappings only) is live
+  too: save it as default to keep it after a restart. The port pools it brings are saved.
+- **REST API and cluster:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
+  ([REST API](#rest-api)); the fleet view shows a peer's live changes with the same buttons
+  (a peer running 3.4.0 or later: [LAN cluster](#rest-api-and-lan-cluster)).
+- **Audit log:** a live edit keeps its record (`mapping_save`, `api_mapping_patch`,
+  `can_bus_update`, …) with `(live)` after its detail; saving and going back are
+  `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
+  `live_save_all`, `live_revert_all` (the REST API's with `api_` in front).
+
 ## CAN buses
 
 A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
@@ -1336,7 +1397,9 @@ cross triggers. Nothing runs
 until an admin adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
-frames are acknowledged at all.
+frames are acknowledged at all. A bus's changes (its form, start and stop, the adapter
+settings set on its page) are live like a mapping's until saved as default
+([Live and default settings](#live-and-default-settings)).
 
 From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
 log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
@@ -1395,7 +1458,9 @@ curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/tra
 curl -H "Authorization: Bearer $TOKEN" -O http://HOST:8080/api/v1/mappings/<id>/traces/<id>-capture.log
 ```
 Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
-`POST /mappings/{id}/{start|stop|restart}`, `GET/DELETE /mappings/{id}/traces`,
+`POST /mappings/{id}/{start|stop|restart}`, `GET /mappings/{id}/default`,
+`POST /mappings/{id}/{save-default|revert}`, `GET /live-changes`,
+`POST /live-changes/{save-default|revert}`, `GET/DELETE /mappings/{id}/traces`,
 `GET/DELETE /mappings/{id}/traces/{name}`, `POST/DELETE /mappings/{id}/capture`,
 `POST /import`, `GET /status`, `GET /ports`,
 `GET/PUT /pools` (the port pools with their state; `PUT` replaces them all:
@@ -1404,11 +1469,12 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET /health` and `GET /openapi.json` (both unauthenticated).
 **CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
-`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`, `.../ids`,
+`POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
+`POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`, `.../ids`,
 `.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second),
 `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
-modes now, not saved), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
+modes now: a live change of the bus), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
 live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
 `ser2netweb.can.v1`) with the same token, or the web UI's sign-in. Lending a bus's USB
 adapter (exclusive mode): `GET/POST/DELETE /can/buses/{id}/lend` (`can-lend` in `features`);
@@ -1439,6 +1505,37 @@ and a blank or masked one sent back keeps the stored one (`null` removes it). Th
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 
+**Live and default settings** (`live-settings` in `features`, API 1.7.0): a change through
+the API is live, as one in the web UI ([Live and default settings](#live-and-default-settings)):
+its answer has `"saved": false`, every mapping and CAN bus in an answer has `live_change`
+(`null`, `"changed"`, `"added"`), and a restart of ser2netweb runs the default again. **A
+script that changes mappings or CAN buses has to save its change as default to keep it
+across a restart:**
+```bash
+# what differs from the defaults
+curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/live-changes
+# keep one mapping's change, or put it back to its default
+curl -X POST -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/save-default
+curl -X POST -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/revert
+# several at once (no body: every live change; CAN buses need an admin token)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"mappings": ["<id>", "<id2>"]}' http://HOST:8080/api/v1/live-changes/save-default
+```
+`GET /mappings/{id}/default` answers the default (`404` for a mapping that exists live
+only; secrets masked for a viewer token, as `GET` masks them). `POST .../save-default` and
+`.../revert` work for a mapping deleted live too and answer `{"id", "name", "change",
+"saved", "live_change"}` (`change`: the live change it had, `null`: there was nothing to
+do; `warnings`: what was put back but did not start); `GET /can/buses/{id}/default`,
+`POST .../save-default` and `.../revert` the same for a CAN bus (admin token, as its edits).
+`POST /live-changes/save-default` and `/live-changes/revert` take `{"mappings": [...],
+"can_buses": [...]}` (a kind left out: none of it, `null`: all of it, no body: everything),
+all or nothing; an operator token gets `403` when CAN buses are part of it. Errors: `404` for
+an id neither live nor saved, `409` (`conflict`) when the result would clash with the
+version of another mapping or bus that the call leaves out (the detail names it: take it
+too, or all), `500` when `config.json` can't be written. `PATCH /mappings/{id}` takes
+`If-Match` too (`412` when stale). GET /live-changes: `{"count", "mappings": [{"id", "name",
+"change"}], "can_buses": [...]}`, also what was deleted live (`"removed"`).
+
 **`PUT` replaces the whole mapping.** Every field the body leaves out gets its default, as in
 a new mapping: listen on `0.0.0.0` port 4001, no client allow-list, not read-only, enabled
 (a stopped mapping starts), TLS, MQTT and the trace off, no USB identity (`serial.match`),
@@ -1447,8 +1544,9 @@ mapping, change it and `PUT` all of it back, or use **`PATCH`**: an RFC 7396 JSO
 that changes only what the body names. An object merges into the stored one
 (`{"network":{"port":4002}}` keeps the bind address and the allow-list), a list or a value
 replaces it, and `null` resets a field to its default (`{"network":{"allowed_client_ips":null}}`).
-The result is checked like any edit; a refused patch changes nothing (HTTP 400). The
-previous configuration of every change stays in `backups/`.
+The result is checked like any edit; a refused patch changes nothing (HTTP 400). A change
+is live until it is saved as default (above); a save as default keeps the previous
+configuration in `backups/`.
 **Trace files:** `GET /mappings/{id}/traces` lists a mapping's trace files (`name`, `size`
 in bytes, `time` last written as Unix time; also `tracing`, the `file` written now and
 `capture_until`). Listing them and downloading one (`GET .../traces/{name}`, recorded in
@@ -1461,7 +1559,7 @@ new end, `DELETE .../capture` ends it; a mapping that is traced by its `trace_bo
 `POST /mappings` ignores what its body has there (a `PUT` without it keeps the capture),
 and so do imports; a copy of a mapping has no capture.
 `GET /mappings/{id}` answers the mapping's revision in `ETag`: send it back in `If-Match`
-with a `PUT` or `DELETE` to change the mapping only if nobody changed it since (else `412`,
+with a `PUT`, `PATCH` or `DELETE` to change the mapping only if nobody changed it since (else `412`,
 `precondition_failed`); without `If-Match` they work as before.
 Start and stop are idempotent: starting a mapping that already runs with its settings, or
 stopping a stopped one, changes nothing (`"changed": false`; its clients, serial port and
@@ -1483,8 +1581,8 @@ not settings are ignored and named in the response's `warnings` list. An unexpec
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
 would not validate — a start that would share a serial port, an MQTT client ID, a
 Sparkplug B edge node or a command topic with another enabled mapping, for example — and `500` (`save_failed`) when `config.json` can't be written (a full or
-read-only disk). A stop always stops; when `config.json` can't be written, the response's
-`warning` says that the mapping starts again when ser2netweb restarts.
+read-only disk; now that a change is live, only a save as default writes it). A stop
+always stops.
 
 **Many mappings in one change:** `POST /import` takes what **Settings → Mappings export / import**
 writes or `GET /mappings` answers (`{"mappings": [...]}`), a whole `config.json` (only its
@@ -1962,7 +2060,9 @@ is no account at all; later starts ignore it.
   From 2.9.0 on the fleet view tags a peer running an **older version** or a **newer
   version**, a banner lists the versions while they differ, the edit form of such a peer says
   so and leaves out the settings an older peer doesn't keep, and a peer is offered only what
-  its version can do (before 2.6.0: view only; 2.6.0: start, stop and restart, no edit).
+  its version can do (before 2.6.0: view only; 2.6.0: start, stop and restart, no edit;
+  before 3.4.0: no live and default settings, its changes are saved at once and it gets no
+  *Save as default* or *Back to default*).
 - **Edits from older nodes:** a 2.9.0 node keeps every setting an older node's form can't
   send, for example the MQTT client ID (no field before 2.9.0), the USB identity and the
   Modbus points' `writable` (before 2.8.0), RS-485 (2.6.1 / 2.6.2), and this release's
@@ -2411,9 +2511,9 @@ installed), the page says why and shows the command instead. What happens after 
 
 1. **The step before.** The page lists what an installation would interrupt: a CAN bus's
    adapter lent out over USB/IP, a running capture, replay, test job or timeline recording,
-   a mapping's timed capture, an uploaded mappings import that waits to be confirmed. It
-   goes on only with *Install anyway* (`"force": true`). It also says how many clients will
-   be disconnected.
+   a mapping's timed capture, an uploaded mappings import that waits to be confirmed, the
+   live changes not saved as default (the restart drops them). It goes on only with
+   *Install anyway* (`"force": true`). It also says how many clients will be disconnected.
 2. **Download and verification.** This installation's file of the release goes to
    `updates/staged/<version>/` in the data folder (in the mode *Download* it is there
    already): written under a temporary name and kept only with the size and SHA-256 the
@@ -2607,7 +2707,9 @@ all of this holds:
   node ID, and nothing starts in the window's last five minutes;
 - **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
   capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
-  waits); else it looks again every five minutes until the window ends, then the next window.
+  waits; live changes not saved as default don't hold it up: its log line says how many
+  the restart drops); else it looks again every five minutes until the window ends, then
+  the next window.
 
 It then installs as an admin's *Install* does (the backup, the hand-over, the new version's
 check of itself, the rollback), with `auto` as who asked in the audit log (`update_install`).

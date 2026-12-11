@@ -60,6 +60,8 @@ götürür.
 - Tek ekranda onlarca eşleme: canlı durum, arama, filtreler, toplu başlat / durdur, kopyala.
 - Tarayıcıda seri konsol (xterm.js) ve iki yönü de gösteren canlı hex görünümü.
 - Türkçe ve İngilizce; ayarlar, yedekler, dışa / içe aktarma tarayıcıdan.
+- Eşlemelerin ve CAN hatlarının değişiklikleri varsayılan olarak kaydedilene kadar canlıdır:
+  bir etiket, varsayılandan farklar, *Varsayılan olarak kaydet* ve *Varsayılana dön* (3.4).
 
 **REST API** · [ayrıntılar](docs/tr/REHBER.md#rest-api)
 - `/api/v1` altında JSON; bearer token'lar (roller, süre sonu, kişisel token'lar), OpenAPI

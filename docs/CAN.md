@@ -237,6 +237,20 @@ change the bit timing), for some minutes and with a note everybody sees (Transmi
 one. The holder is a person: the account of a browser or of a personal access token (they
 share a lock), or `api-token:NAME` for an admin-issued token.
 
+**Live and default.** A bus's changes apply at once and are **live**, as a mapping's
+([Live and default settings](GUIDE.md#live-and-default-settings)): the form (**Apply**),
+start and stop, the periodic list, its databases, and the bit timing and modes set on the
+running bus (the **Settings** tab, the *Bit timing* tab's *apply*, `ser2netweb-can set`,
+`PUT .../settings`, the stream's `settings`), which no longer last only until the bus
+starts afresh. `config.json` keeps the bus's **default**, what the next start of
+ser2netweb runs. The list and the bus's page show a **Live change** badge (a bus deleted
+live: a greyed **Deleted live** row, its folder with its databases and replays kept), the
+form and the page the **Differences from the default**; an admin keeps the change with
+**Save as default** (or the form's **Apply and save as default**) or drops it with **Back
+to default**, after which a bus whose settings were set live starts afresh with the
+default ones. The settings panel stays an operator's where the bus allows it; saving the
+bus as default needs an admin, as its edits.
+
 ## The bit rate on Linux
 
 Changing a SocketCAN interface's bit timing or modes, restarting it after bus-off and
@@ -338,7 +352,8 @@ container. More in [DOCKER.md](DOCKER.md#can-buses).
 
 **CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
 second and load, error state with the counters, and clients; Start / Stop / Restart
-(operators), Edit / Delete (admins). `/can/bittiming` is the bit-timing calculator,
+(operators), Edit / Delete (admins); a bus with a live change has its badge, with *Save as
+default* and *Back to default* for admins, and a banner counts the buses' live changes. `/can/bittiming` is the bit-timing calculator,
 `/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
 with **Blink its LED** on its bus's page when the adapter can (`POST
 /api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
@@ -367,7 +382,7 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
 | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
 | **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply or save the result (by role); the bit-rate scan |
-| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live (not saved) |
+| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
 
@@ -922,15 +937,19 @@ itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GE
 
 - **REST:** `/api/v1/can/...` with a bearer token; the whole list with the bodies and
   answers is in `GET /api/v1/openapi.json` (no token needed), and an overview in the
-  README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend` and
-  `can-record`. Frames
+  README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend`,
+  `can-record` and `live-settings`: a bus's answer has `live_change` (`null`, `changed`,
+  `added`), a change's `"saved": false`; `GET .../buses/{id}/default` is what `config.json`
+  has, `POST .../save-default` and `.../revert` (admin token; also for a bus deleted live)
+  keep or drop its live change, `GET /api/v1/live-changes` lists every live change. Frames
   in JSON: `{"id": "123" | "18DAF110x", "data": "0102", "fd": false, "brs": false, "rtr":
   false, "len": n, ...}` (a 29-bit identifier ends in `x`); a received frame also has its
   `"dlc"` (a classic frame's 9 to 15 where it carried one), and a frame to send may have
   `"dlc": 9..15` with 8 data bytes on a bus that runs cc-len8-dlc. `PUT
   .../buses/{id}/settings` takes every field of the bus's `bus` section but `manage`
   (those left out stay as wanted, the modes for driver tests and TDC too) and answers with
-  what the adapter runs, `ok: false` and the reason when it can't.
+  what the adapter runs, `ok: false` and the reason when it can't; what it sets is a live
+  change of the bus.
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests

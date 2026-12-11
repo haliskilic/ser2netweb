@@ -57,6 +57,8 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - Dozens of mappings on one screen: live status, search, filters, bulk start / stop, copy.
 - An in-browser serial console (xterm.js) and a live hex view of both directions.
 - Turkish and English; settings, backups and export / import in the browser.
+- Changes of mappings and CAN buses are live until saved as default: a badge, the
+  differences from the default, *Save as default* and *Back to default* (3.4).
 
 **REST API** · [details](docs/GUIDE.md#rest-api)
 - JSON at `/api/v1` with bearer tokens (roles, expiry, personal tokens), OpenAPI 3.0, JSON
