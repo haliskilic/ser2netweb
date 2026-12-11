@@ -4,7 +4,7 @@
 # builds it in an alpine:edge container: .github/workflows/distro-packages.yml;
 # tools/bump_recipes.py moves it to a release).
 pkgname=ser2netweb
-pkgver=3.4.1
+pkgver=3.5.0
 pkgrel=0
 pkgdesc="Serial-to-network bridge with a web UI: raw TCP, telnet, RFC 2217, UDP, Modbus, MQTT"
 url="https://github.com/haliskilic/ser2netweb"
@@ -114,7 +114,7 @@ package() {
 }
 
 sha512sums="
-98a998a828a831b624ca45a0228064180f1ab421a9c90c3edc52656a8646de1d9eeb735f65fdc74077a5f14ae3b3be1a5d5658028a7b03dcb4801d2c35fb25dd  ser2netweb-3.4.1.tar.gz
+a5f84553e9f1bd12e06a42369052eca6bdb290aa4ccaa574201e2d37feed40dc4029920440ec86a49ed66e367bbea2f79052b64246ae1ab48e2367b143f3837e  ser2netweb-3.5.0.tar.gz
 9fc69daa1f293cf60beec385eaf6f4fa289b683c23613e48192d8f5b072839ec6e5caa70163bdee1056bf3bba84f430b8138067fa3d1e09652aafa980723d15e  ser2netweb.initd
 046a2b7f124f9b372dc62c6e3fb9fbcf2999d2d6a513ebdd545f1c4a24bcbebcfcc18bf9eea6f75f84b437a3e7ccd99649c83672ca9a267b644f3cefb4f4af0a  ser2netweb.confd
 "
