@@ -3076,14 +3076,18 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   - **o düğümde oluşturulmuş bir token'ı yapıştırın:** oradaki Ayarlar → *REST API token'ı* →
     *Diğer token'lar*, rol **Filo: izleme ve güncelleme** (yalnızca izleme olarak eklenen bir
     düğüm için **Filo: izleme**);
-  - ya da **düğümde oluşturun** (3.5.0 ya da sonrası): o düğümün **yerel bir admin hesabının**
+  - ya da **düğümde oluşturun** (3.5.0 ya da sonrası; yalnızca `https://` — düz HTTP'de parola
+    ağda açık metin olarak giderdi, orada bir token yapıştırın): o düğümün **yerel bir admin
+    hesabının**
     kullanıcı adı, parolası ve iki adımlı giriş kodu. Bunlar o düğüme bir kez, onaylanan
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
     yukarıdaki kutunun istediği kapsamla bir token oluşturur (adı `fleet-<bu düğümün
     adı>-<6 onaltılık basamak>`),
     giriş sınırlarını uygular ve onu denetim kaydına yazar (`api_token_enroll`). Bir dizin
     (LDAP) ya da SSO hesabı token oluşturamaz (bir token, dizinin hesap hakkında söylediğinden
-    uzun yaşamamalı): bunun yerine bir token yapıştırın.
+    uzun yaşamamalı): bunun yerine bir token yapıştırın. Düğüm ardından eklenemezse (token'ı
+    reddedildi, sertifikası bu arada değişti), sayfa onun oluşturduğu token'ın adını söyler,
+    orada iptal etmek için; denetim kaydında `fleet_node_add_failed` vardır.
 
   Düğüm, o token'la `GET /api/v1/info` sorusuna yanıt verince eklenir; denetim kaydında
   `fleet_node_add` vardır. **Kaldır** düğümü ve token'ını burada unutur (token'ı o düğümde de
@@ -3092,7 +3096,13 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   rol olarak): **Filo: izleme** yalnızca `GET /api/v1/info`, `/status`, `/health` ve
   `/updates`'e ulaşır; **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates` (şimdi
   kontrol), `/updates/install` ve `/updates/approve`'a. REST API'nin diğer her yolu, CAN akışı
-  ve web arayüzü onları reddeder (403). Tam bir admin token'ı da çalışır, ama sayfa onun
+  ve web arayüzü onları reddeder (403). Yalnızca o düğümün **kendisinin doğruladığı** bir
+  sürümü kurar ve onaylarlar (GitHub'dan attestation'larıyla ya da GitHub'ınkiyle
+  karşılaştırılmış bir klasör ya da web sunucusu sürümü): `approve_unverified` reddedilir (403);
+  bir cluster düğümünün kefaletine dayanan, doğrulanamayan ya da GitHub ile karşılaştırılmayan
+  bir sürüm reddedilir (409 `not_verified`) — onu o düğümün kendi admin'i kurar ya da onaylar.
+  Cluster'ın başka bir düğümünden *Onayla* için de aynısı geçerlidir. Tam bir admin token'ı da
+  çalışır, ama sayfa onun
   gerektiğinden çok daha fazla yetki verdiği konusunda uyarır; bir viewer ya da operator
   token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
   (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin.

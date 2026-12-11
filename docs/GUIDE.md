@@ -2963,14 +2963,18 @@ are asked through their REST API with the token this node keeps for them.
   - **paste a token made on that node:** Settings → *REST API token* → *More tokens* there,
     role **Fleet: monitor and update** (or **Fleet: monitor** for a node added monitor
     only);
-  - or **create it on the node** (3.5.0 or later): the user name, password and two-factor
-    code of a **local admin account** of that node. They go to that node once, over the
-    connection its confirmed certificate protects, and are kept nowhere; that node makes a
+  - or **create it on the node** (3.5.0 or later; `https://` only — over plain HTTP the
+    password would cross the network in clear, so paste a token there): the user name,
+    password and two-factor code of a **local admin account** of that node. They go to that
+    node once, over the connection its confirmed certificate protects, and are kept nowhere;
+    that node makes a
     token with the scope the box above asks for (named `fleet-<this node's name>-<6 hex
     digits>`), applies
     its sign-in limits and records it in its audit log (`api_token_enroll`). A directory
     (LDAP) or SSO account can't make one (a token must not outlive what the directory says
-    of the account): paste a token instead.
+    of the account): paste a token instead. Should the node then not be added (its token
+    refused, a certificate changed meanwhile), the page names the token it made, to revoke
+    there, and the audit log has `fleet_node_add_failed`.
 
   The node is added when it answers `GET /api/v1/info` with that token; the audit log has
   `fleet_node_add`. **Remove** forgets the node and its token here (revoke the token on that
@@ -2979,7 +2983,12 @@ are asked through their REST API with the token this node keeps for them.
   as a role): **Fleet: monitor** reaches `GET /api/v1/info`, `/status`, `/health` and
   `/updates`, nothing else; **Fleet: monitor and update** also `POST /api/v1/updates` (check
   now), `/updates/install` and `/updates/approve`. Every other route of the REST API, the CAN
-  stream and the web UI refuse them (403). A full admin token works too, but the page warns
+  stream and the web UI refuse them (403). They install and approve only a release that
+  node **verified itself** (from GitHub with the attestations, or a folder's or web server's
+  release compared with GitHub's): `approve_unverified` is refused (403), and a release that
+  rests on a cluster node's vouch, was not verified or not compared with GitHub is refused
+  (409 `not_verified`) — that node's own admin installs or approves it. The same holds for
+  *Approve* from another node of the cluster. A full admin token works too, but the page warns
   that it grants far more than it needs; a viewer or operator token is monitor only. A node
   before 3.5.0 has no scopes: give it a viewer token (monitor only) or an admin token
   (monitor and update).
