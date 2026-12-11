@@ -240,10 +240,10 @@ share a lock), or `api-token:NAME` for an admin-issued token.
 **Live and default.** A bus's changes apply at once and are **live**, as a mapping's
 ([Live and default settings](GUIDE.md#live-and-default-settings)): the form (**Apply**),
 start and stop, the periodic list, its databases, and the bit timing and modes set on the
-running bus (the **Settings** tab, the *Bit timing* tab's *apply*, `ser2netweb-can set`,
-`PUT .../settings`, the stream's `settings`), which no longer last only until the bus
-starts afresh. `config.json` keeps the bus's **default**, what the next start of
-ser2netweb runs. The list and the bus's page show a **Live change** badge (a bus deleted
+running bus (the **Settings** tab, the *Bit timing* tab's *Apply while the bus runs*,
+`ser2netweb-can set`, `PUT .../settings`, the stream's `settings`), which no longer last
+only until the bus starts afresh. `config.json` keeps the bus's **default**, what the next
+start of ser2netweb runs. The list and the bus's page show a **Live change** badge (a bus deleted
 live: a greyed **Deleted live** row, its folder with its databases and replays kept), the
 form and the page the **Differences from the default**; an admin keeps the change with
 **Save as default** (or the form's **Apply and save as default**) or drops it with **Back
@@ -382,7 +382,7 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Simulation** | operators | the rest-bus simulation of a database's nodes |
 | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
 | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
-| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply the result to the running bus or to the bus's settings (by role); the bit-rate scan |
+| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; the result set on the running bus at once (*Apply while the bus runs*: admins, operators where the bus allows it) or put into the bus's settings, which starts it afresh (*Apply and start the bus afresh*: admins); the bit-rate scan |
 | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
@@ -798,8 +798,13 @@ that.
   what Linux itself would pick. For a data phase above 1 Mbit/s it says that transmitter
   delay compensation must be on and suggests `tdco`: the data sample point in CAN clock
   periods (within the controller's or the adapter's limit), and warns when the data
-  prescaler is above 2, where TDC does not work; *Apply to this bus now* and *Apply to the
-  bus's settings* can take TDC in auto mode with it. The **bit-rate scan** listens at each
+  prescaler is above 2, where TDC does not work. On a bus's tab the result can be applied two
+  ways, each a live change of the bus's settings: *Apply while the bus runs* sets it on the
+  running adapter at once, without starting the bus afresh, so its clients stay connected
+  (`PUT .../settings`; admins, and operators where the bus allows it), and *Apply and start
+  the bus afresh* puts it into the bus's settings as the form's **Apply** does, after which
+  the bus starts afresh with it and its clients are disconnected (`PATCH` of the bus;
+  admins). Both can take TDC in auto mode with it. The **bit-rate scan** listens at each
   common rate and finds the one the other nodes use (it needs the right to change the
   settings and, on Linux, the helper).
 - **Driver test tools** (Tools tab, `POST .../jobs`), each a job of the person who starts

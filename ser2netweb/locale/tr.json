@@ -2531,7 +2531,6 @@
   "Answer ID (blank: ping ID + 1)": "Cevap ID'si (boş: ping ID'si + 1)",
   "Answer ID offset": "Cevap ID'si farkı",
   "Answers frames that match its rules with a reply of its own, after a delay, at most so many times; also answers remote requests.": "Kurallarına uyan çerçevelere, bir gecikmeden sonra ve en fazla belirtilen sayıda, kendi cevabıyla karşılık verir; uzak isteklere de cevap verir.",
-  "Apply to this bus now": "Bu hatta şimdi uygula",
   "At most one notification per (s)": "En fazla şu aralıkla bir bildirim (sn)",
   "At most one value per (ms)": "En fazla şu aralıkla bir değer (ms)",
   "At most per setting (s)": "Ayar başına en fazla (sn)",
@@ -3502,12 +3501,16 @@
   "off: a command is written when it is published; the retained copy the broker sends again after a reconnect, a restart or an applied change is ignored": "kapalı: komut yayınlandığında yazılır; broker'ın yeniden bağlanma, yeniden başlatma ya da uygulanan bir değişiklikten sonra tekrar gönderdiği retained kopya yok sayılır",
   "This mapping no longer exists (it may have been deleted in the meantime). The form shows your values as a new mapping: create it to add the mapping again, or Cancel.": "Bu eşleme artık yok (bu arada silinmiş olabilir). Form, girdiğin değerleri yeni bir eşleme olarak gösteriyor: eşlemeyi yeniden eklemek için oluştur ya da İptal'e bas.",
   "This mapping was changed after this form was opened (by someone else, in another tab, or by a start or stop). The form shows your values: apply again to replace the changes, or Cancel to keep them.": "Bu eşleme, bu form açıldıktan sonra değişti (başka biri, başka bir sekme ya da bir başlatma veya durdurma tarafından). Form senin değerlerini gösteriyor: o değişikliklerin yerine bunları yazmak için yeniden uygula, korumak için İptal'e bas.",
-  "Apply to the bus’s settings": "Hattın ayarlarına uygula",
-  "Apply this bit timing to the bus’s settings? The bus starts afresh with it (its clients are disconnected).": "Bu bit zamanlaması hattın ayarlarına uygulansın mı? Hat onunla yeniden başlar (istemcilerinin bağlantısı kesilir).",
   "Applied: the bus runs with it.": "Uygulandı: hat onunla çalışıyor.",
   "Every frame of the bus into files while it runs, a new file after the size or the minutes below; files older than the days and beyond the megabytes below go (all recordings of the bus). Applied to the bus’s settings; switching it does not restart the bus.": "Hat çalışırken her çerçevesi dosyalara yazılır; aşağıdaki boyut ya da dakikadan sonra yeni bir dosyaya geçilir. Aşağıdaki günden eski dosyalar ve megabaytı aşan kısım silinir (hattın bütün kayıtları için). Hattın ayarlarına uygulanır; açıp kapatmak hattı yeniden başlatmaz.",
   "Applied.": "Uygulandı.",
   "Apply changes": "Değişiklikleri uygula",
   "Changes the adapter’s bit timing and modes now, while the bus runs, without starting it afresh. Like the form’s Apply, it is a live change of the bus’s settings.": "Adaptörün bit zamanlamasını ve modlarını hat çalışırken, onu yeniden başlatmadan hemen değiştirir. Formdaki Uygula gibi, hattın ayarlarında canlı bir değişikliktir.",
-  "Applied: the adapter runs the new settings now.": "Uygulandı: adaptör artık yeni ayarlarla çalışıyor."
+  "Applied: the adapter runs the new settings now.": "Uygulandı: adaptör artık yeni ayarlarla çalışıyor.",
+  "Apply while the bus runs": "Hat çalışırken uygula",
+  "Apply and start the bus afresh": "Uygula ve hattı yeniden başlat",
+  "Apply while the bus runs: the running adapter takes this bit timing at once, without starting the bus afresh; its clients stay connected. Admins, and operators where the bus allows it.": "Hat çalışırken uygula: çalışan adaptör bu bit zamanlamasını hattı yeniden başlatmadan hemen alır; istemcilerinin bağlantısı sürer. Adminler ve hattın izin verdiği yerde operatörler.",
+  "Apply and start the bus afresh (admins): this bit timing goes into the bus’s settings as with its form’s Apply, and the bus starts afresh with it; its clients are disconnected.": "Uygula ve hattı yeniden başlat (adminler): bu bit zamanlaması formdaki Uygula gibi hattın ayarlarına girer ve hat onunla yeniden başlar; istemcilerinin bağlantısı kesilir.",
+  "Either way it is a live change of the bus’s settings, which Save as default keeps after ser2netweb restarts.": "İki durumda da hattın ayarlarında canlı bir değişikliktir; Varsayılan olarak kaydet onu ser2netweb yeniden başladıktan sonra da korur.",
+  "Apply this bit timing and start the bus afresh with it? Its clients are disconnected.": "Bu bit zamanlaması uygulansın ve hat onunla yeniden başlatılsın mı? İstemcilerinin bağlantısı kesilir."
 }

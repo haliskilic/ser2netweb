@@ -308,7 +308,7 @@
     });
     if (save) save.addEventListener("click", function () {
       var s = settings();
-      if (!s || !window.confirm(t("q_bt_save", "Apply this bit timing to the bus’s settings? The bus starts afresh with it (its clients are disconnected)."))) return;
+      if (!s || !window.confirm(t("q_bt_save", "Apply this bit timing and start the bus afresh with it? Its clients are disconnected."))) return;
       busy(save, true);
       api("PATCH", "/buses/" + encodeURIComponent(bid), {bus: s}).then(function (res) {
         busy(save, false);

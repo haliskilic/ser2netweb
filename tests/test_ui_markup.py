@@ -1392,6 +1392,35 @@ def test_can_bus_page():
     print("CAN bus page: a tablist by role, scripts from /static only, every script text there  OK")
 
 
+def test_can_bittiming_buttons():
+    """The Bit timing tab's two ways to use a result, each for who may and each described by
+    a hint of its own: "Apply while the bus runs" (PUT .../settings: admins, operators where
+    the bus allows it) and "Apply and start the bus afresh" (a PATCH of the bus: admins)."""
+    apply_label, save_label = "Apply while the bus runs", "Apply and start the bus afresh"
+    for args, want in (((False, False, False), set()),           # viewer
+                       ((True, False, False), set()),            # operator, not allowed
+                       ((True, False, True), {"bt-apply"}),      # operator where allowed
+                       ((True, True, False), {"bt-save"}),       # admin, a lock elsewhere
+                       ((True, True, True), {"bt-apply", "bt-save"})):
+        out = can_page("can_bus.html", **bus_page_ctx(can_buses()[0], *args))
+        root = parse(out)
+        by_id = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("id")}
+        got = {i for i in ("bt-apply", "bt-save") if i in by_id}
+        assert got == want, (args, got)
+        for i in got:
+            hint = by_id[i].attrs.get("aria-describedby")
+            assert hint in by_id and by_id[hint].tag == "p", (i, hint)
+        assert (apply_label in out) == ("bt-apply" in got)
+        assert (save_label in out) == ("bt-save" in got)
+        assert ("Apply while the bus runs: the running adapter takes this bit timing at once"
+                in out) == ("bt-apply" in got)
+        assert ("Apply and start the bus afresh (admins): this bit timing goes into the bus’s "
+                "settings" in out) == ("bt-save" in got)
+        assert ("Either way it is a live change of the bus’s settings" in out) == bool(got)
+    print("CAN Bit timing tab: Apply while the bus runs / Apply and start the bus afresh by "
+          "role, each with its hint  OK")
+
+
 def test_can_form():
     """The bus form: sent by can.js only (no action, no htmx), every field it sends inside a
     label; each data-show-when names a select of the form; the listen-only / take-part choice
@@ -1547,6 +1576,7 @@ def main():
     test_can_tables()
     test_can_header()
     test_can_bus_page()
+    test_can_bittiming_buttons()
     test_can_form()
     test_can_recording()
     test_can_js_inserts_no_server_html()
