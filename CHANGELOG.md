@@ -6,6 +6,30 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Added
+- **Update rings** (#182, [guide](docs/GUIDE.md#update-rings)): in a LAN cluster, nodes in
+  the *early* ring take a release as before; a node in the *main* ring (the default)
+  installs it by itself (the mode *Automatic*) only once every early-ring node heard from
+  in the last day runs it, or a newer one, and its check of itself passed (a node updated
+  another way: after half an hour), and at least *Main ring waits at least* days
+  (`updates.ring_wait_days`, 0–60) have passed since the first one did (without an
+  early-ring node: since this node found it). An early-ring node that fails a release or is
+  rolled back from it holds that release for the main ring, remembered across its silence
+  and a restart, as does one that went silent while installing it; one silent for longer
+  than a day is not waited for. An admin's approval does not open the gate; *Install* and a
+  rollout from the cluster panel don't wait. Settings → *Updates* → *Update ring*
+  (`updates.ring`: `early` / `main`); the dashboard's banner and Settings say when this
+  node installs the release, what it waits for (each early node: yes / not yet) or what
+  holds it; the cluster panel has a *Ring* column with the early nodes first; the log and
+  the audit log say when a release's gate opens or holds it (`update_ring_open`,
+  `update_ring_hold`). The nodes tell their ring in `/api/cluster/local` (the cap
+  `update-rings`, `updates.ring`); a main-ring node keeps what the early nodes said in
+  `update-state.json`. REST API 1.8.0 with the feature `update-rings`:
+  `install.auto.ring` in `GET /api/v1/updates`, the auto state `waiting-ring`. With no
+  early-ring node and no wait — the default, and every node upgraded — nothing changes. The
+  two settings are written to `config.json` only when they are not the default; a release
+  before 3.5.0 ignores them (and leaves them out when it saves).
+
 ## [3.4.0] — 2026-12-11
 **Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
 API or a cluster node, now applies at once and is *live*; `config.json` keeps its *default*,

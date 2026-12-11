@@ -2772,11 +2772,12 @@ bu geri dönüş yolu olmadan sürer ve log bunu pip çalışmadan önce söyler
 önce (yapılandırmasını okurken ya da daha önce) başarısız olan ya da takılan yeni bir sürüm
 kendiliğinden geri dönmez: o komutu kullanın.
 
-**Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
-bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından
-kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir küme
-düğümünden*). Bir admin bir sürümü düğümlerin birinden birkaç düğüme kurdurabilir: aşağıda
-*Kümeyi güncellemek*.
+**Bir küme:** panodaki küme paneli her düğümün sürümünü, güncelleme halkasını ve güncelleme
+kontrolünün ne bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi
+kaynaklarından kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir
+küme düğümünden*). Bir admin bir sürümü düğümlerin birinden birkaç düğüme kurdurabilir:
+aşağıda *Kümeyi güncellemek*; birkaç düğüm her sürümü önce alabilir, diğerleri onu ancak
+orada iyi çalışınca kendiliğinden kurar: aşağıda *Güncelleme halkaları*.
 
 ### Kümeyi güncellemek
 
@@ -2898,11 +2899,13 @@ Kapalıyken böyle bir istek reddedilir.
 
 **REST.** `GET /api/v1/updates` yanıtında `install.auto` vardır (başka bir modda `null`):
 `state` (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`,
-`waiting-window`, `waiting-busy`, `install`, `installing`), `why`, onay nedenleri `reasons`
+`waiting-window`, `waiting-busy`, `install`, `installing` ve 3.5.0'dan beri `waiting-ring`:
+aşağıda *Güncelleme halkaları*), `why`, onay nedenleri `reasons`
 (`minor`, `major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), `window`
 (`in`, bir sonrakinin başladığı `next_at`, `ends_at`, `missed`, `catching_up` ve `node_at`:
 bu düğümün ne zamandan itibaren kurduğu, içinde bulunduğu ya da bir sonraki pencerede kendi
-başlangıcı veya telafiye başladığı an) ve `next_try_at`. Admin token'ıyla
+başlangıcı veya telafiye başladığı an), `next_try_at` ve `ring` (aşağıda *Güncelleme
+halkaları*). Admin token'ıyla
 `POST /api/v1/updates/approve` `{"version": "X.Y.Z"}` (`"approve": false` onayı geri çeker)
 durumla 200, aksi halde 409 döner: `not_auto` (başka bir mod: `POST /api/v1/updates/install`
 ile kurun), `not_found`, `not_needed` (bu düğümün kendisinin doğruladığı bir yama sürümü),
@@ -2912,6 +2915,77 @@ ile kurun), `not_found`, `not_needed` (bu düğümün kendisinin doğruladığı
 "updates": {"mode": "auto", "allow_peer_install": false,
             "window": {"days": ["mon", "tue", "wed", "thu", "fri"], "start": "02:00",
                        "length_min": 60, "missed": "at-start"}}
+```
+
+### Güncelleme halkaları
+
+Bir LAN cluster'da birkaç düğüm bir sürümü önce alabilir, diğerleri onun orada iyi
+çalışmasını bekler. Sürümler ve geldikleri yer aynı kalır (GitHub, bir klasör, bir web
+sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurduğu değişir. Ayarlar →
+*Güncellemeler* → *Güncelleme halkası* (`updates.ring`, `updates.ring_wait_days`):
+
+- **Erken** (`"ring": "early"`): bu düğüm bir sürümü eskisi gibi alır — yukarıdaki
+  *Otomatik kurulumlar*'ın kurallarıyla ya da admini kurdukça. Kümenin birkaç düğümünü erken
+  işaretleyin: bir test tezgâhı, durabilecek bir hat, her kurulum türünden bir tane.
+- **Ana** (`"ring": "main"`, varsayılan): *Otomatik* mod burada bir sürümü, yukarıdaki her
+  kuralın yanında **halka kapısı** da açıksa kendiliğinden kurar:
+  - bu düğümün son 24 saatte haber aldığı her erken halka düğümü o sürümü (ya da daha
+    yenisini) çalıştırıyor ve güncellemeden sonraki kendi kontrolünü geçti (başka bir yolla —
+    paket yöneticisi, Docker, elle — güncellenmiş bir düğümde böyle bir kontrol yoktur: sürümü
+    yarım saat çalıştırınca sayılır);
+  - hiçbir erken halka düğümünde kurulumu başarısız olmadı ya da geri alınmadı. Böyle bir
+    sürüm **bekletilir**: burada kendiliğinden kurulmaz ve bu, o düğümden ses gelmese de o
+    sürüm için hatırlanır; bunu yalnızca aynı sürümün orada daha sonra tutan bir kurulumu
+    kaldırır. Bir sonraki sürüme yeniden bakılır;
+  - ve bir erken halka düğümünün onu iyi çalıştırdığı ilk görüldüğünden beri *Ana halka en az
+    şu kadar bekler* (`ring_wait_days`, 0–60 gün, varsayılan 0) geçti — bu düğüm, bunu ilk
+    gördüğü andan sayar; bakılacak erken halka düğümü yoksa bu düğümün kontrolünün sürümü
+    bulduğu andan.
+- 24 saatten uzun süredir ses gelmeyen bir erken halka düğümü beklenmez (*ses yok* olarak
+  listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa sürümü o da bekletir.
+- Erken halka düğümü ve bekleme yoksa (varsayılan; daha eski bir sürümden yükseltilen her
+  düğümde de böyle) kapı hep açıktır: bir admin düğümleri erken işaretleyene ya da bir
+  bekleme koyana kadar hiçbir şey değişmez.
+
+Kapı bir admini bekletmez: **Kur** sürümü hemen kurar, küme panelinden bir dağıtıma
+(yukarıda *Kümeyi güncellemek*) da sorulmaz. Ara ya da büyük bir sürümün **onayı**
+(yukarıda *Onaylar*) onu açmaz: onaylanan bir sürüm de kapıyı, sonra da pencereyi bekler.
+*Bildir* ve *İndir* modlarında hiçbir şey kendiliğinden kurulmaz; kapı bilgi için gösterilir.
+
+**Ne gösterir.** Panodaki şerit ve Ayarlar → *Güncellemeler* ana halkanın neyi beklediğini
+söyler: *Bu düğüm (ana halka) ser2netweb X sürümünü <tarih> tarihinde kendiliğinden kurar*
+(beklemenin sonu ya da ondan sonraki penceredeki bu düğümün saati), *… erken halka onu
+çalıştırınca kendiliğinden kurar: A: evet, B: henüz değil (3.4.0 çalıştırıyor)* ya da
+*Bekletiliyor: erken halkadaki A düğümünde ser2netweb X geri alındı* — yanında **Kur** ile.
+Küme panelinin düğüm tablosunda bir *Halka* sütunu vardır (erken, ana; halkası olmayan 3.5.0
+öncesi bir düğüm için —) ve erken halkanın düğümleri önce listelenir. Log, bir sürümün halkayı
+beklediğini ve kapısının açıldığını ya da onu beklettiğini söyler; denetim kaydında
+`update_ring_open` ve `update_ring_hold` vardır (*Otomatik* mod).
+
+**Düğümler nereden bilir.** Her düğüm halkasını, küme panelinin zaten okuduğu yanıtında kümeye
+söyler (`/api/cluster/local`: `update-rings` yeteneği ve `updates.ring`, güncellemeleri
+*Kapalı* iken de). Ana halkadaki bir düğüm bu yanıtları bir sürüm önerilirken güncelleme
+döngüsünün her turunda (en az beş dakikada bir ve penceresinde) okur: yalnızca bağlantısı küme
+anahtarıyla imzalı düğümlerden; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına çıkmaz.
+Her erken halka düğümünün son yanıtını (adı, sürümü, kurulum durumu, son kurulumu ve ondan
+en son ne zaman ses geldiği) ve sürüm başına onu ne zaman bulduğunu, bir erken halka
+düğümünün onu ilk ne zaman iyi çalıştırdığını ve hangilerinde başarısız olduğunu
+`update-state.json`'da tutar; böylece yeniden başlatma hiçbir şeyi unutturmaz. 3.5.0 öncesi bir
+düğümün halkası yoktur ve beklemez; iki ayarı tanımaz (logu onları bilinmeyen olarak not eder)
+ve `config.json`'u kaydederken onları dışarıda bırakır; `config.json` onları yalnızca varsayılan
+değilken yazar.
+
+**REST.** `GET /api/v1/updates` yanıtında `install.auto.ring` vardır (*Otomatik* mod):
+`ring`, `wait_days`, `gate` (`open`, `waiting`, `held`), ilgili sürüm (`version`), `why`,
+`ready_at` (beklemenin bittiği ya da biteceği an), `waiting_for` (onu henüz iyi
+çalıştırmayan erken halka düğümleri), `early` (her erken halka düğümü: `id`, `node`,
+`version`, `state` — `healthy`, `checking`, `installing`, `behind`, `failed`,
+`rolled-back`, `silent` — ve `heard_at`), `held_by` ve `hold` (`failed`, `rolled-back`,
+`silent`); kapı açık değilken `install.auto.state` `waiting-ring`'dir. REST API 1.8.0'da
+`update-rings` özelliği vardır. `config.json`'da:
+
+```json
+"updates": {"mode": "auto", "ring": "main", "ring_wait_days": 3}
 ```
 
 ### Linux binary'si: güncelleyici
@@ -3091,10 +3165,13 @@ klasörünü verin:
 - `update-state.json` — güncelleme kontrolünün dosyası: sonraki kontrolün zamanı, sonuncusunun
   bulduğu, GitHub'ın ETag'i ve sürümün manifestosu ile `SHA256SUMS`'u, *Yeni ser2netweb
   sürümü* bildiriminin gönderildiği sürümler, en son çalışan sürüm, kurulumu başarısız olan
-  sürümler, son kurulumun nasıl bittiği, *Otomatik* mod için de bir adminin onayı, döngüsünün
-  en son çalıştığı pencere ve son denemesi. Yalnızca güncellemeler açıkken ya da komut
-  satırından yapılan bir güncellemeden sonra yazılır (bkz. *Güncellemeler*). Silinirse sonraki
-  kontrol, sonraki açılıştan 15 ila 45 dakika sonra yapılır.
+  sürümler, son kurulumun nasıl bittiği, *Otomatik* mod için bir adminin onayı, döngüsünün
+  en son çalıştığı pencere ve son denemesi, güncelleme halkaları için de erken halka
+  düğümlerinin son yanıtları ve sürüm başına ne zaman bulunduğu, bir erken halka düğümünün onu
+  ilk ne zaman iyi çalıştırdığı ve hangilerinde başarısız olduğu (*Güncelleme halkaları*).
+  Yalnızca güncellemeler açıkken ya da komut satırından yapılan bir güncellemeden sonra
+  yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila 45
+  dakika sonra yapılır.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
   kuruluma ait dosyası, `update-manifest.json`, `SHA256SUMS` ve `staged.json` (neyin
   doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken

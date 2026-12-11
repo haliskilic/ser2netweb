@@ -2671,10 +2671,12 @@ the update goes on without that way back, and the log says so before pip runs. A
 version that fails before its start is counted (while it loads its configuration, or before
 that), or hangs, does not go back by itself: use that command.
 
-**A cluster:** the dashboard's cluster panel lists each node's version and what its update
-check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources
-(another node among them: *From another cluster node* above). An admin can have a release
-installed on several nodes from one of them: *Updating the cluster* below.
+**A cluster:** the dashboard's cluster panel lists each node's version, its update ring and
+what its update check found (nodes before 3.3.0: a dash); each node checks for itself, from
+its own sources (another node among them: *From another cluster node* above). An admin can
+have a release installed on several nodes from one of them: *Updating the cluster* below;
+a few nodes can take each release first, the others installing it by themselves only once
+it runs well there: *Update rings* below.
 
 ### Updating the cluster
 
@@ -2790,11 +2792,12 @@ admin says so, interrupt what runs here. Off: such a request is refused.
 
 **REST.** `GET /api/v1/updates` has `install.auto` (`null` in another mode): its `state`
 (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`, `waiting-window`,
-`waiting-busy`, `install`, `installing`), `why`, the `reasons` of an approval (`minor`,
-`major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), the `window` (`in`,
+`waiting-busy`, `install`, `installing`, and since 3.5.0 `waiting-ring`: *Update rings*
+below), `why`, the `reasons` of an approval (`minor`, `major`, `relay`, `unverified`,
+`unchecked`), `approved` (`by`, `at`), the `window` (`in`,
 `next_at` when the next one begins, `ends_at`, `missed`, `catching_up`, and `node_at`: from
 when this node installs, its own start in the window it is in or the next one, or when it
-catches up) and `next_try_at`.
+catches up), `next_try_at` and `ring` (*Update rings* below).
 `POST /api/v1/updates/approve` with `{"version": "X.Y.Z"}` (`"approve": false` withdraws it;
 an admin token) answers 200 with the status, or 409: `not_auto` (another mode: install it
 with `POST /api/v1/updates/install`), `not_found`, `not_needed` (a patch release this node
@@ -2804,6 +2807,77 @@ verified itself), `updates_off`. In `config.json`:
 "updates": {"mode": "auto", "allow_peer_install": false,
             "window": {"days": ["mon", "tue", "wed", "thu", "fri"], "start": "02:00",
                        "length_min": 60, "missed": "at-start"}}
+```
+
+### Update rings
+
+In a LAN cluster, a few nodes can take a release first and the others wait until it runs
+well there. The releases and where they come from stay the same (GitHub, a folder, a web
+server, another node); only *when* the mode *Automatic* installs one differs. Settings →
+*Updates* → *Update ring* (`updates.ring`, `updates.ring_wait_days`):
+
+- **Early** (`"ring": "early"`): this node takes a release as before — by the rules of
+  *Automatic installs* above, or as its admin installs it. Mark a few nodes of the cluster
+  early: a test bench, a line that can stop, one of each kind of installation.
+- **Main** (`"ring": "main"`, the default): the mode *Automatic* installs a release here by
+  itself only when, beside every rule above, its **ring gate** is open:
+  - every early-ring node this node heard from in the last 24 hours runs that release (or a
+    newer one) and its check of itself after the update passed (a node updated another
+    way — its package manager, Docker, by hand — has no such check: it counts once it has
+    run the release for half an hour);
+  - no early-ring node failed to install it or was rolled back from it. Such a release is
+    **held**: it is not installed here by itself, and that is remembered for that release,
+    also when that node goes silent; only a later installation of the same release there
+    that holds takes it back. The next release is judged afresh;
+  - and *Main ring waits at least* (`ring_wait_days`, 0–60 days, default 0) have passed
+    since an early-ring node was first seen running it well — counted by this node, from
+    when it first saw that; with no early-ring node to go by, from when this node's check
+    found the release.
+- An early-ring node not heard from for more than 24 hours is not waited for (it is listed
+  as *not heard from*), unless the last time it was heard from it was installing that
+  release: that holds it too.
+- With no early-ring node and no wait (the default, and every node upgraded from an older
+  version) the gate is always open: nothing changes until an admin marks nodes early or
+  sets a wait.
+
+The gate does not hold up an admin: **Install** installs the release at once, and a rollout
+from the cluster panel (*Updating the cluster* above) is not asked either. An **approval**
+of a minor or major release (*Approvals* above) does not open it: an approved release
+waits for the gate as well, then for the window. In the modes *Notify* and *Download*
+nothing is installed by itself; the gate is shown for information.
+
+**What it shows.** The dashboard's banner and Settings → *Updates* say what the main ring
+waits for: *This node (main ring) installs ser2netweb X by itself on <date>* (the end of the
+wait, or this node's time in the window after it), *… once the early ring runs it: A: yes,
+B: not yet (runs 3.4.0)*, or *Held: the early-ring node A was rolled back from ser2netweb X*
+— with **Install** beside it. The cluster panel's node table has a *Ring* column (early,
+main, — for a node before 3.5.0, which has no ring) and lists the early ring's nodes first.
+The log says when a release waits for the ring and when its gate opens or holds it; the
+audit log has `update_ring_open` and `update_ring_hold` (the mode *Automatic*).
+
+**How the nodes know.** Each node tells the cluster its ring in the answer the cluster panel
+already reads (`/api/cluster/local`: the cap `update-rings` and `updates.ring`, also while
+its updates are *Off*). A main-ring node reads those answers while a release is offered, at
+every pass of its update loop (at least every five minutes, and at its window): only from
+nodes whose link is signed with the cluster key; nothing else is asked and nothing leaves
+the LAN. It keeps each early-ring node's last answer (its name, version, install state and
+last installation, and when it was heard from) and, per release, when it found it, when an
+early-ring node first ran it well and which ones failed it, in `update-state.json`, so a
+restart forgets nothing. A node before 3.5.0 has no ring and does not wait; it ignores the
+two settings (its log notes them as unknown) and leaves them out when it saves
+`config.json`, which writes them only when they are not the default.
+
+**REST.** `GET /api/v1/updates` has `install.auto.ring` (the mode *Automatic*): `ring`,
+`wait_days`, `gate` (`open`, `waiting`, `held`), the release it is about (`version`), `why`,
+`ready_at` (when the wait ends or ended), `waiting_for` (the early-ring nodes that don't run
+it well yet), `early` (each early-ring node: `id`, `node`, `version`, `state` — `healthy`,
+`checking`, `installing`, `behind`, `failed`, `rolled-back`, `silent` — and `heard_at`),
+`held_by` and `hold` (`failed`, `rolled-back`, `silent`); `install.auto.state` is
+`waiting-ring` while the gate is not open. The REST API 1.8.0 has the feature
+`update-rings`. In `config.json`:
+
+```json
+"updates": {"mode": "auto", "ring": "main", "ring_wait_days": 3}
 ```
 
 ### Linux binary: the updater
@@ -2974,8 +3048,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `update-state.json` — the update check's: when the next check is due, what the last one
   found, GitHub's ETag with the release's manifest and `SHA256SUMS`, the versions a *New
   ser2netweb release* notification went out for, the version that ran last, the versions
-  whose installation failed, how the last installation ended, and for the mode *Automatic*
-  an admin's approval, the window its loop last ran in and its last attempt. Written only
+  whose installation failed, how the last installation ended, for the mode *Automatic*
+  an admin's approval, the window its loop last ran in and its last attempt, and for the
+  update rings the early-ring nodes' last answers and, per release, when it was found, first
+  run well by an early-ring node and which ones failed it (*Update rings*). Written only
   while updates are on, or after an update from the command line (see *Updates*). Deleted,
   the next check comes 15 to 45 minutes after the next start.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds

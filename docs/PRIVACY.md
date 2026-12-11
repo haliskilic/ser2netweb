@@ -112,7 +112,9 @@ itself.
   log keeps; the coordinating node keeps the nodes' names, addresses, versions and states in
   `updates/rollout.json` until the next rollout. Every node's answer to the other nodes
   also says whether its installer restarts it, how its last installation ended and whether
-  it takes such a request.
+  it takes such a request, and since 3.5.0 its update ring (early or main); a main-ring node
+  keeps the early-ring nodes' names, versions, last installations and when it last heard
+  from them in `update-state.json`.
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message
@@ -307,7 +309,9 @@ başka hiçbiri varsayılan olarak açık değildir.
   sürümlerini ve durumlarını bir sonraki dağıtıma kadar `updates/rollout.json` içinde tutar.
   Her düğümün diğer düğümlere yanıtı, kurulum programının onu yeniden başlatıp
   başlatmadığını, son kurulumunun nasıl bittiğini ve böyle bir isteği kabul edip etmediğini
-  de söyler.
+  de söyler. 3.5.0'dan beri güncelleme halkasını da (erken ya da ana) söyler; ana halkadaki
+  bir düğüm erken halka düğümlerinin adlarını, sürümlerini, son kurulumlarını ve onlardan en
+  son ne zaman ses geldiğini `update-state.json` içinde tutar.
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
