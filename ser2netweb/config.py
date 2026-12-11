@@ -3837,6 +3837,188 @@ def _update_window(raw: Any, path: str, notes: list[FieldNote],
     return w
 
 
+# ---------------------------------------------------------------------------
+# Fleet updates (ser2netweb/updates/fleet.py): other ser2netweb nodes this one shows and
+# updates on its Fleet updates page, reached by their REST API with a token stored here
+# ---------------------------------------------------------------------------
+FLEET_NODES_MAX = 200
+FLEET_NAME_MAX = 64
+FLEET_URL_MAX = 512
+FLEET_TOKEN_MAX = 512
+_FLEET_ID = re.compile(r"[0-9a-f]{16}")
+_FLEET_TOKEN = re.compile(r"[\x21-\x7e]{1,512}")   # printable ASCII, no space
+
+
+def fleet_url_problem(url: Any) -> Optional[str]:
+    """Why `url` can't be a remote node's address (None when it can): http:// or https://
+    with a host, an optional port and an optional path (the node's public URL behind a
+    reverse proxy), no user name or password, query or fragment, no spaces."""
+    if not isinstance(url, str) or not url.strip():
+        return _("A node needs its address (https://host:port).")
+    url = url.strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        _port = parts.port   # (raises for a port that is no number or out of range)
+    except ValueError:
+        parts, host = None, None
+    if (parts is None or parts.scheme.lower() not in ("http", "https") or not host
+            or len(url) > FLEET_URL_MAX or any(c.isspace() or ord(c) < 32 for c in url)
+            or parts.query or parts.fragment or "?" in url or "#" in url):
+        return _("{0} is not an http:// or https:// address of a node (https://host:port).")\
+            .format(_shown(url))
+    if parts.username is not None or parts.password is not None:
+        return _("The address {0} has a user name or password in it: leave them out.").format(
+            _shown(url))
+    return None
+
+
+def fleet_url(url: str) -> str:
+    """A remote node's address as it is kept: the scheme and the host in lower case, no
+    trailing slash (fleet_url_problem() said it is usable)."""
+    parts = urllib.parse.urlsplit(url.strip())
+    netloc = parts.netloc.rsplit("@", 1)[-1]
+    host, sep, port = netloc.rpartition(":") if not netloc.endswith("]") else (netloc, "", "")
+    if not sep or not port.isdigit():
+        host, port = netloc, ""
+    netloc = host.lower() + (f":{port}" if port else "")
+    return urllib.parse.urlunsplit((parts.scheme.lower(), netloc, parts.path.rstrip("/"),
+                                    "", ""))
+
+
+def tls_fingerprint(value: Any) -> str:
+    """A certificate's SHA-256 fingerprint as it is kept: 64 lower-case hex digits (one
+    written with colons or spaces, in any case, is read too); "" when it is none."""
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"[\s:]", "", value).lower()
+    return text if _SHA256_HEX.fullmatch(text) else ""
+
+
+@dataclass
+class FleetNode:
+    """A remote node of the Fleet updates page: its address (`url`), the REST API token
+    this node uses there (`token`: a secret, never shown or answered back; made on that
+    node in Settings -> API tokens, ideally with a fleet scope), the SHA-256 fingerprint
+    of its TLS certificate an admin confirmed (`tls_sha256`, "" while none; a certificate
+    a CA this system trusts issued for its name is taken too), `plain_http_trusted` (an
+    http:// address is contacted only with it: the token crosses the network in clear)
+    and `may_install` (off: monitor only, no install actions)."""
+    id: str = ""
+    name: str = ""
+    url: str = ""
+    token: str = ""
+    tls_sha256: str = ""
+    plain_http_trusted: bool = False
+    may_install: bool = True
+
+    @property
+    def https(self) -> bool:
+        return self.url.lower().startswith("https://")
+
+    def problem(self) -> Optional[str]:
+        """Why this node can't be kept (None when it can)."""
+        if not _FLEET_ID.fullmatch(self.id or ""):
+            return _("A remote node needs an ID of 16 hex digits.")
+        name = self.name if isinstance(self.name, str) else ""
+        if not name.strip() or len(name) > FLEET_NAME_MAX or any(
+                ord(c) < 32 or ord(c) == 127 for c in name):
+            return _("A node's name is 1 to {0} characters, no control characters.").format(
+                FLEET_NAME_MAX)
+        if problem := fleet_url_problem(self.url):
+            return problem
+        if not isinstance(self.token, str) or not _FLEET_TOKEN.fullmatch(self.token):
+            return _("The node {0} needs its REST API token (printable characters, no "
+                     "spaces, at most {1}).").format(name, FLEET_TOKEN_MAX)
+        if self.tls_sha256 and tls_fingerprint(self.tls_sha256) != self.tls_sha256:
+            return _("The certificate fingerprint of {0} is not 64 hex digits.").format(name)
+        for flag in ("plain_http_trusted", "may_install"):
+            if not isinstance(getattr(self, flag), bool):
+                return _("{0}: use true or false (JSON booleans), not a string.").format(
+                    f"fleet.nodes.{flag}")
+        return None
+
+
+@dataclass
+class FleetSettings:
+    """The `fleet` section: the remote nodes (FleetNode). Written to config.json only when
+    it has some; a release before 3.5.0 notes it as an unknown key, does not use it and
+    leaves it out when it saves config.json."""
+    nodes: list[FleetNode] = field(default_factory=list)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "FleetSettings":
+        """The section as config.json has it: a node that can't be used is left out, with
+        a note (in `said`, English, for the log); a value it can do without (a fingerprint
+        that is none, a switch that is no boolean) is read as the safe one."""
+        said = [] if said is None else said
+        if d is None:
+            return FleetSettings()
+        raw = d.get("nodes") if isinstance(d, dict) else d
+        if not isinstance(raw, list):
+            said.append(f"fleet {_shown(d)} has no list of nodes: no remote node is used")
+            return FleetSettings()
+        nodes: list[FleetNode] = []
+        for i, item in enumerate(raw):
+            at = f"fleet.nodes[{i}]"
+            if not isinstance(item, dict):
+                said.append(f"{at} {_shown(item)} is not an object: left out")
+                continue
+            url, token = item.get("url"), item.get("token")
+            node = FleetNode(
+                id=str(item.get("id") or "").strip().lower(),
+                name=str(item.get("name") or "").strip()[:FLEET_NAME_MAX],
+                url=fleet_url(url) if isinstance(url, str) and fleet_url_problem(url) is None
+                else str(url or ""),
+                token=token if isinstance(token, str) else "",
+                tls_sha256=tls_fingerprint(item.get("tls_sha256")),
+                # (on is the less safe value: only JSON true)
+                plain_http_trusted=item.get("plain_http_trusted") is True,
+                # (monitor only is the safe value: anything but JSON true reads as it,
+                # but a node written without the key may install, the default)
+                may_install=item.get("may_install", True) is True)
+            if not _FLEET_ID.fullmatch(node.id) or any(n.id == node.id for n in nodes):
+                node.id = new_api_token_id()
+            if item.get("tls_sha256") and not node.tls_sha256:
+                said.append(f"{at}.tls_sha256 {_shown(item.get('tls_sha256'))} is not a "
+                            "SHA-256 fingerprint: the node's certificate is to be confirmed "
+                            "again")
+            for flag in ("plain_http_trusted", "may_install"):
+                if flag in item and not isinstance(item[flag], bool):
+                    said.append(f"{at}.{flag} {_shown(item[flag])} is not true or false: "
+                                f"{str(getattr(node, flag)).lower()} is used")
+            if not node.name:
+                node.name = urllib.parse.urlsplit(node.url).netloc[:FLEET_NAME_MAX] or node.id
+            with i18n.english():  # (the log's language)
+                problem = node.problem()
+            if problem:
+                said.append(f"{at} ({_shown(node.name)}): {problem} It was left out")
+                continue
+            if len(nodes) >= FLEET_NODES_MAX:
+                said.append(f"fleet: more than {FLEET_NODES_MAX} remote nodes: the rest were "
+                            "left out")
+                break
+            nodes.append(node)
+        return FleetSettings(nodes=nodes)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"nodes": [asdict(n) for n in self.nodes]}
+
+    def validate(self) -> None:
+        if len(self.nodes) > FLEET_NODES_MAX:
+            raise ConfigError(_("At most {0} remote nodes.").format(FLEET_NODES_MAX))
+        ids = set()
+        for n in self.nodes:
+            if problem := n.problem():
+                raise ConfigError(problem)
+            if n.id in ids:
+                raise ConfigError(_("Two remote nodes have the ID {0}.").format(n.id))
+            ids.add(n.id)
+
+    def get(self, node_id: str) -> Optional[FleetNode]:
+        return next((n for n in self.nodes if n.id == node_id), None)
+
+
 class AccountNameError(ValueError):
     """An LDAP/OIDC sign-in can't have an account under its name (upsert_external_user).
     The text says why, for the log."""
@@ -3990,6 +4172,68 @@ class PersonalToken(ApiToken):
     @property
     def audit_label(self) -> str:
         return f"{self.user} (token:{self.name})"
+
+
+# the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
+# "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
+# installs updates; nothing else (web/auth.py, SCOPE_ROUTES)
+API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update")
+
+
+@dataclass
+class ScopedToken(ApiToken):
+    """A REST API token that reaches only the routes of its `scope` (API_TOKEN_SCOPES;
+    auth.SCOPE_ROUTES), whatever its role says: made in Settings -> API tokens or by
+    POST /api/v1/fleet/enroll, for the Fleet updates page of another node. Its role is
+    "viewer" (the least: no code that looks at the role alone gives it more). Kept in
+    config.json's scoped_api_tokens, which a release before 3.5.0 drops: the token then
+    stops working there (it never acts beyond its scope)."""
+    scope: str = "fleet-monitor"
+
+
+def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], list[str]]:
+    """scoped_api_tokens from a config file, and notes on what was left out: an entry
+    without a valid SHA-256 or with a scope that is not one is ignored (never read as a
+    token with more rights); a name `taken` (by api_tokens) or doubled gets a new one."""
+    if raw is None:
+        return [], []
+    if not isinstance(raw, list):
+        return [], ["REST API: scoped_api_tokens is not a list, so it was ignored: those "
+                    "tokens no longer work"]
+    tokens: list[ScopedToken] = []
+    notes: list[str] = []
+    for i, item in enumerate(raw, 1):
+        digest = item.get("sha256") if isinstance(item, dict) else None
+        scope = item.get("scope") if isinstance(item, dict) else None
+        if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
+                and scope in API_TOKEN_SCOPES):
+            notes.append(f"REST API: scoped_api_tokens entry #{i} is not a token with a "
+                         f"scope ({', '.join(API_TOKEN_SCOPES)}), so it was ignored: that "
+                         "token no longer works")
+            continue
+        tid = item.get("id")
+        if not (isinstance(tid, str) and _API_TOKEN_ID.fullmatch(tid)) or any(
+                t.id == tid for t in [*taken, *tokens]):
+            tid = new_api_token_id()
+        name = item.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        if not API_TOKEN_NAME.fullmatch(name) or any(
+                t.name.casefold() == name.casefold() for t in [*taken, *tokens]):
+            new_name = f"token-{tid[:6]}"
+            notes.append(f"REST API: scoped_api_tokens entry #{i} has the name {name!r}, "
+                         "which is not 1-64 letters, digits, '.', '_' or '-' or is taken: it "
+                         f"is now named {new_name!r}")
+            name = new_name
+        tokens.append(ScopedToken(id=tid, name=name, sha256=digest.strip().lower(),
+                                  role="viewer", created=_epoch(item.get("created")),
+                                  expires=_epoch(item.get("expires")), scope=scope))
+    return tokens, notes
+
+
+def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:
+    """A scoped token as config.json keeps it (no role: the scope decides)."""
+    return {"id": t.id, "name": t.name, "sha256": t.sha256, "scope": t.scope,
+            "created": t.created, "expires": t.expires}
 
 
 def _personal_tokens(raw: Any) -> tuple[list[PersonalToken], list[str]]:
@@ -4218,6 +4462,9 @@ class AppConfig:
     # the tokens accounts made for themselves (Settings -> Access tokens; optional, written
     # only when there are any)
     personal_tokens: list[PersonalToken] = field(default_factory=list)
+    # named API tokens limited to a scope (3.5.0: another node's Fleet updates page;
+    # written only when there are any)
+    scoped_api_tokens: list[ScopedToken] = field(default_factory=list)
     # an admin's switch for them (Settings -> Access tokens): off, none can be made and
     # the existing ones are refused, but kept. On by default, as before there was a switch;
     # written only when off (a release without the switch drops the key: the tokens work
@@ -4247,6 +4494,8 @@ class AppConfig:
     # looking for a new release (written only when it differs from the default: notify,
     # from GitHub, which is also what a config.json without it reads as)
     updates: UpdateSettings = field(default_factory=UpdateSettings)
+    # the remote nodes of the Fleet updates page (3.5.0; written only when there are any)
+    fleet: FleetSettings = field(default_factory=FleetSettings)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -4280,7 +4529,7 @@ class AppConfig:
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
-               "session_timeout_s",
+               "scoped_api_tokens", "fleet", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
@@ -4301,7 +4550,10 @@ class AppConfig:
         token_role, token_note = _api_token_role(d)
         api_tokens, token_notes = _api_tokens(d.get("api_tokens"))
         personal_tokens, personal_notes = _personal_tokens(d.get("personal_tokens"))
+        scoped_tokens, scoped_notes = _scoped_tokens(d.get("scoped_api_tokens"), api_tokens)
         pools, pool_notes = _pools(d.get("pools"))
+        fleet_notes: list[str] = []
+        fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         cfg = AppConfig(
@@ -4309,6 +4561,7 @@ class AppConfig:
             api_token_role=token_role,
             api_tokens=api_tokens,
             personal_tokens=personal_tokens,
+            scoped_api_tokens=scoped_tokens,
             pools=pools,
             session_timeout_s=_session_timeout(d.get("session_timeout_s")),
             external_users_expire_days=_expire_days(d.get("external_users_expire_days")),
@@ -4319,6 +4572,7 @@ class AppConfig:
             notifications=NotificationSettings.from_dict(_section(d, "notifications"), notes,
                                                          "notifications."),
             updates=updates,
+            fleet=fleet,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -4386,12 +4640,14 @@ class AppConfig:
             cfg.load_notes.append(token_note)
         cfg.load_notes += token_notes
         cfg.load_notes += personal_notes
+        cfg.load_notes += scoped_notes
         if gone := cfg.prune_personal_tokens():
             cfg.load_notes.append(
                 f"Access tokens: {len(gone)} token(s) of accounts that no longer exist were "
                 "removed: " + ", ".join(t.audit_label for t in gone[:10]))
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
+        cfg.load_notes += fleet_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
                 "LDAP: the directory server's certificate is now checked (LDAPS / StartTLS): "
@@ -4537,6 +4793,10 @@ class AppConfig:
             # only when they are switched off (on is the default)
             **({"personal_tokens_enabled": False} if self.personal_tokens_enabled is not True
                else {}),
+            # only when there are any: a release before 3.5.0 drops the key, and the
+            # tokens stop working there (never more than their scope)
+            **({"scoped_api_tokens": [scoped_token_dict(t) for t in self.scoped_api_tokens]}
+               if self.scoped_api_tokens else {}),
             # the same for port pools (a release without them drops the key)
             **({"pools": [asdict(p) for p in self.pools]} if self.pools else {}),
             "session_timeout_s": self.session_timeout_s,
@@ -4551,6 +4811,8 @@ class AppConfig:
             # only when it is not the default (a release without it drops the key, and
             # checks nothing)
             **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
+            # only when there are remote nodes (a release before 3.5.0 drops the key)
+            **({"fleet": self.fleet.to_dict()} if self.fleet.nodes else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
@@ -4972,6 +5234,16 @@ class AppConfig:
         if not isinstance(self.personal_tokens_enabled, bool):
             raise ConfigError(_("{0} must be true or false.").format("personal_tokens_enabled"))
 
+    def _validate_scoped_tokens(self) -> None:
+        names = {t.name.casefold() for t in self.api_tokens}
+        for t in self.scoped_api_tokens:
+            if t.scope not in API_TOKEN_SCOPES:
+                raise ConfigError(_("The API token {0} has no scope of {1}.").format(
+                    t.name, _choices(API_TOKEN_SCOPES)))
+            if t.name.casefold() in names:
+                raise ConfigError(_("There is a token named '{0}' already.").format(t.name))
+            names.add(t.name.casefold())
+
     def _parts(self):
         """validate()'s checks, one per part of the config, in order: (key, label,
         content, check). content() is what tells whether a save changed the part; a
@@ -4983,8 +5255,12 @@ class AppConfig:
         # tolerates a broken admin UI setting, which a save then leaves as it is)
         yield ("personal_tokens", "access tokens", lambda: self.personal_tokens_enabled,
                self._validate_personal_tokens)
+        yield ("scoped_api_tokens", "API tokens with a scope",
+               lambda: [scoped_token_dict(t) for t in self.scoped_api_tokens],
+               self._validate_scoped_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
-                           ("notifications", "notifications"), ("updates", "updates")):
+                           ("notifications", "notifications"), ("updates", "updates"),
+                           ("fleet", "fleet updates")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:
