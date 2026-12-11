@@ -1,6 +1,6 @@
 # Template file for 'ser2netweb'
 pkgname=ser2netweb
-version=3.4.0
+version=3.4.1
 revision=1
 build_style=python3-pep517
 hostmakedepends="python3-setuptools"
@@ -16,7 +16,7 @@ license="AGPL-3.0-only, BSD-3-Clause, 0BSD, MIT"
 homepage="https://github.com/haliskilic/ser2netweb"
 changelog="https://raw.githubusercontent.com/haliskilic/ser2netweb/main/CHANGELOG.md"
 distfiles="https://github.com/haliskilic/ser2netweb/archive/refs/tags/v${version}.tar.gz"
-checksum=cfd68cd2df305c124471e75cc9a4f52d319f285e86ef176e4e6c62a0c7c35e39
+checksum=c363a43c1a40c6ef62d4868235c1fa8104b61b06a13335279cfeacbba0046f1b
 make_dirs="/var/lib/ser2netweb 0700 _ser2netweb _ser2netweb"
 system_accounts="_ser2netweb"
 _ser2netweb_homedir="/var/lib/ser2netweb"
