@@ -402,7 +402,7 @@ def test_cluster():
     nodes = out.split("cluster-nodes", 1)[1].split("</table>", 1)[0]
     rows = re.findall(r"<tr>(.*?)</tr>", nodes, re.S)[1:]
     assert ">3.1.0<" in rows[0] and '<span class="muted">—</span></td>' in rows[0], rows[0]
-    assert "9.9.9 refused" in rows[1] and rows[2].count("—") == 2, rows
+    assert "9.9.9 refused" in rows[1] and rows[2].count("—") == 3, rows
     print("cluster: caps updates, the update state in /api/cluster/local (no folder path), "
           "the fleet view's version and update columns; an older node's a dash  OK")
 

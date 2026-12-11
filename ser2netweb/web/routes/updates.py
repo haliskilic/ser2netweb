@@ -83,7 +83,7 @@ def install_view(state: AppState) -> dict[str, Any]:
             "failed_before": str(failed.get("reason") or "") if failed else "",
             "running": st["state"] in RUNNING,
             "last_when": _when((st["last"] or {}).get("at")),
-            "auto": auto_view(state)}
+            "auto": auto_view(state), "ring": ring_view(state)}
 
 
 def reason_text(reason: str, source: dict[str, Any]) -> str:
@@ -134,6 +134,56 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
             "approved_when": _when((approved or {}).get("at"))}
 
 
+def early_text(e: dict[str, Any]) -> str:
+    """An early-ring node and what it shows of the release, for the page: "A: yes",
+    "B: not yet (runs 3.4.0)" ... (policy.EARLY_STATES)."""
+    name, state = str(e.get("node") or "?"), e.get("state")
+    if state == "healthy":
+        return _("{0}: yes").format(name)
+    if state == "checking":
+        return _("{0}: not yet (it checks itself)").format(name)
+    if state == "installing":
+        return _("{0}: not yet (installing)").format(name)
+    if state == "failed":
+        return _("{0}: its installation failed").format(name)
+    if state == "rolled-back":
+        return _("{0}: rolled back").format(name)
+    if state == "silent":
+        return _("{0}: not heard from since {1}").format(name, _local(e.get("heard_at")))
+    return _("{0}: not yet (runs {1})").format(name, e.get("version") or "?")
+
+
+def ring_view(state: AppState) -> Optional[dict[str, Any]]:
+    """What the pages show of the update ring (None while updates are off): the checker's
+    ring_status() with "used" (the ring changes something here: this node in the early
+    ring, a wait, an early-ring node, a release held), "auto" (the mode auto installs the
+    release by itself here), "early_texts" (each early-ring node, early_text()),
+    "silent_since" (the held_by node's last answer, for a hold by silence) and, the
+    server's local time, "ready" (the main ring's wait ends) and "install_on" (the mode
+    auto: when this node installs it, the wait's end or its own start in the window after
+    it)."""
+    checker = state.updates
+    r = checker.ring_status()
+    if r is None:
+        return None
+    s = checker.settings
+    auto = checker.auto_status(public=False)
+    by_itself = auto is not None and auto["state"] not in ("off", "nothing", "manual")
+    install_on = ""
+    if by_itself and r["gate"] == "waiting" and r["ready_at"]:
+        at = float(r["ready_at"])
+        node = str(getattr(state.config, "instance_id", "") or "")
+        # (it runs through the windows until then: no catching up)
+        install_on = _local(max(at, _policy.node_from(s.window, at, node, at,
+                                                      checker.started_at)))
+    held = next((e for e in r["early"] if e["node"] == r["held_by"]), None)
+    return {**r, "used": r["ring"] == "early" or r["wait_days"] > 0 or bool(r["early"])
+            or r["gate"] != "open",
+            "auto": by_itself, "early_texts": [early_text(e) for e in r["early"]],
+            "silent_since": _local((held or {}).get("heard_at")),
+            "ready": _local(r["ready_at"]), "install_on": install_on}
+
+
 def banner(state: AppState) -> Optional[dict[str, Any]]:
     """What the dashboard tells an admin about a newer release (None: nothing), in the
     page's language."""
@@ -173,7 +223,8 @@ def form_values(s: UpdateSettings) -> dict[str, Any]:
             "check_every_h": s.check_every_h, "require_github_match": s.require_github_match,
             "days": list(s.window.days), "start": s.window.start,
             "length_min": s.window.length_min, "missed": s.window.missed,
-            "allow_peer_install": s.allow_peer_install is True}
+            "allow_peer_install": s.allow_peer_install is True, "ring": s.ring,
+            "ring_wait_days": s.ring_wait_days}
 
 
 def _source_label(entry: dict[str, Any]) -> str:

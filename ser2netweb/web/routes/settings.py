@@ -1753,6 +1753,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         except ValueError:
             raise ConfigError(_("The check interval and the window’s length must be whole "
                                 "numbers.")) from None
+        try:
+            wait_days = int(form.get("updates_ring_wait_days") or 0)
+        except ValueError:
+            raise ConfigError(_("The main ring’s wait must be a whole number of days.")) \
+                from None
         sources = [update_source_from_line(line)
                    for line in (form.get("updates_sources") or "").splitlines() if line.strip()]
         return UpdateSettings(
@@ -1763,7 +1768,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                 length_min=length,
                                 missed=(form.get("updates_missed") or "wait").strip()),
             require_github_match=_checkbox(form, "updates_require_github_match"),
-            allow_peer_install=_checkbox(form, "updates_allow_peer_install"))
+            allow_peer_install=_checkbox(form, "updates_allow_peer_install"),
+            ring=(form.get("updates_ring") or "main").strip(), ring_wait_days=wait_days)
 
     def _updates_sent(form: Form) -> dict:
         """What a refused form sent, to fill it in again."""
@@ -1774,7 +1780,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "start": form.get("updates_start") or "",
                 "length_min": form.get("updates_length_min") or "",
                 "missed": form.get("updates_missed") or "wait",
-                "allow_peer_install": _checkbox(form, "updates_allow_peer_install")}
+                "allow_peer_install": _checkbox(form, "updates_allow_peer_install"),
+                "ring": form.get("updates_ring") or "main",
+                "ring_wait_days": form.get("updates_ring_wait_days") or ""}
 
     def _checked_text(out: dict, asked: bool) -> str:
         """What "Check now" found, for the page."""
@@ -1813,11 +1821,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   f"{', '.join(x.kind for x in new.sources) or 'none'}, every "
                   f"{new.check_every_h} h"
                   + (f", missed windows: {new.window.missed}" if new.mode == "auto" else "")
-                  + (", peers may install" if new.allow_peer_install else "") + ")")
+                  + (", peers may install" if new.allow_peer_install else "")
+                  + (", early ring" if new.ring == "early" else
+                     f", main ring waits {new.ring_wait_days} d" if new.ring_wait_days
+                     else "") + ")")
         ctx.audit(request, "update_settings", f"mode {new.mode}; sources "
                   + (", ".join(x.label() for x in new.sources) or "none")
                   + ("; other cluster nodes may install a release this node verified"
-                     if new.allow_peer_install else ""))
+                     if new.allow_peer_install else "")
+                  + ("; early ring" if new.ring == "early" else
+                     f"; main ring, waits {new.ring_wait_days} days" if new.ring_wait_days
+                     else ""))
         ok = _("Update settings saved.")
         if form.get("then") == "check" and new.active:
             text, failed = await _check_now(request)

@@ -672,7 +672,7 @@
   {#- an installation's progress and outcome, and "Install": asked for again every 2 s
       while one is under way (286 from the server ends that) #}
   {% set hide_offer = install_preview and install_preview.valid %}
-  {% if not ui.running %}{% include "_update_auto.html" %}{% endif %}
+  {% if not ui.running %}{% include "_update_ring.html" %}{% include "_update_auto.html" %}{% endif %}
   <div id="update-install"{% if ui.running %} hx-get="{{ base }}/api/updates/install" hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
   {% include "_update_install.html" %}
   </div>
@@ -717,6 +717,18 @@
           <option value="wait" {% if uf.missed != 'at-start' %}selected{% endif %}>{{ _("wait for the next window") }}</option>
           <option value="at-start" {% if uf.missed == 'at-start' %}selected{% endif %}>{{ _("install soon after it starts (ten minutes), until the next window begins") }}</option>
         </select></label>
+    </fieldset>
+    <fieldset>
+      <legend>{{ _("Update ring") }} <span class="muted">({{ _("in a LAN cluster: the early ring’s nodes take a release first; the mode Automatic of a main-ring node installs it only once every early-ring node runs it and its check of itself passed, and none was rolled back from it. Install, and an update of the cluster from the cluster panel, don’t wait.") }})</span></legend>
+      <div class="grid2">
+        <label>{{ _("This node’s ring") }}
+          <select name="updates_ring">
+            <option value="main" {% if uf.ring != 'early' %}selected{% endif %}>{{ _("Main: waits for the early ring") }}</option>
+            <option value="early" {% if uf.ring == 'early' %}selected{% endif %}>{{ _("Early: gets releases first") }}</option>
+          </select></label>
+        <label>{{ _("Main ring waits at least (days)") }} <input type="number" name="updates_ring_wait_days" min="0" max="60" value="{{ uf.ring_wait_days }}"></label>
+      </div>
+      <p class="muted">{{ _("The days count from when the first early-ring node was seen running the release, or, without an early-ring node, from when this node found it. 0 with no early-ring node: as without rings. Nodes before 3.5.0 have no ring and don’t keep these settings.") }}</p>
     </fieldset>
     <label class="chk"><input type="checkbox" name="updates_allow_peer_install" {% if uf.allow_peer_install %}checked{% endif %}> {{ _("Let an admin of another node of the LAN cluster have a release installed here (a rollout from the cluster panel): only the release this node’s own check found and verified itself, on an installation whose installer restarts ser2netweb; also a minor or major release, and, when that admin says so, while something runs here") }}</label>
     <div class="row-actions start">
