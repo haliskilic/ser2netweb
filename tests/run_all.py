@@ -278,6 +278,7 @@ PORTABLE = [
     "test_update_follow.py",    # an update another process handed over is followed at once
     "test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
     "test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
+    "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
