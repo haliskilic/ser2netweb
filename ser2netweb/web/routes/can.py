@@ -504,8 +504,10 @@ class CanCalls:
         if gone is None:
             return _not_found(c)
         # (live, ser2netweb/live.py: its files stay until the deletion is saved as default,
-        # or the next start prunes them)
+        # or the next start prunes them; those of a bus config.json doesn't have go now)
         await self._apply()
+        if live.saved_can_bus(self.state, bid) is None:
+            await asyncio.to_thread(self.state.can.delete_files, bid)
         self._log(c, f"CAN bus deleted: {gone.label()}")
         self._audit(c, "can_bus_delete", gone.label())
         return JSONResponse({"deleted": bid})

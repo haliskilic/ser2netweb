@@ -11,9 +11,9 @@ the session cookie and the CSRF header), against a real server with simulated bu
     stays read-only); the audit log names the account and the token; a deleted account's
     token -> 401 at once; made and revoked in Settings -> Access tokens, shown once;
   * every call: adapters (the simulated bus, used_by), list / get / create (validation,
-    Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops, its files
-    stay until the deletion is saved as default: ser2netweb/live.py), start / stop /
-    restart (enabled, live), status, ids, frames (after, limit,
+    Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops; the files
+    of a bus made live go, ser2netweb/live.py), start / stop / restart (enabled, live),
+    status, ids, frames (after, limit,
     missed), send (one frame and a list: sent with seq and the echo's time stamps, the
     peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
@@ -258,8 +258,8 @@ def _all(srv: Server) -> None:
     assert os.path.isdir(data), data
     st, out = admin.delete(f"/buses/{bid}")
     assert st == 200 and out == {"deleted": bid}, out
-    assert os.path.isdir(data) and admin.get(f"/buses/{bid}")[0] == 404, "a live delete " \
-        "keeps the bus's files"
+    # (made through the API, so live only: nothing can bring it back, its files go too)
+    assert not os.path.exists(data) and admin.get(f"/buses/{bid}")[0] == 404
     assert admin.delete(f"/buses/{bid}")[0] == 404
     audit = audit_of(srv)
     for action in ("api_can_bus_create", "api_can_bus_update", "api_can_bus_stop",

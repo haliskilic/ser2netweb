@@ -226,7 +226,8 @@ def prepare_config(config_path: str, reconfigure: bool = False):
     notes.extend(f"WARNING: config.json: {p}" for p in problems)
     # also the first admin from the environment, or a config.json without secret_key /
     # instance_id (made by hand, or a downloaded backup put in its place): keep them, or
-    # every restart would sign everyone out and give this node a new cluster id
+    # every restart would sign everyone out and give this node a new cluster id (and a
+    # mapping or CAN bus without an id a new one at every load)
     if ((first_run or reconfigure or env_set or env_port) and not store.matches(config)
             or config.ids_created or admin or moved):
         try:

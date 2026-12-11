@@ -457,7 +457,7 @@ async def _replaced():
         s, _h, page = await call(app, "POST", "/settings/backups/restore", {"name": oldest},
                                  headers=headers)
         assert s == 303 and {m.id for m in state.config.mappings} == now, page[-300:]
-        await live.revert(state)
+        await live.revert(state, None, None)
         assert [m.id for m in state.config.mappings] == [first]
         assert set(state._mapping_loggers) == {first}
         assert all(not seen[mid].handlers for mid in now)

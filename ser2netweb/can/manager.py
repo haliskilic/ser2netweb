@@ -37,7 +37,7 @@ import shutil
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import lock_down_dir, mapping_file, valid_mapping_id
@@ -425,7 +425,10 @@ class CanManager:
             if running is None or running is not hub or given is None:
                 return False
             given["bus"] = bus.to_dict()["bus"]
-            running.bus.bus = copy.deepcopy(bus.bus)  # (what CanHub.update compares)
+            section = copy.deepcopy(bus.bus)
+            hub_lock = getattr(running, "_lock", None)   # (as CanHub.update sets its bus)
+            with hub_lock if hub_lock is not None else nullcontext():
+                running.bus.bus = section  # (what CanHub.update compares)
             return True
 
     async def _apply(self, buses: list[CanBusConfig]) -> CanApplied:

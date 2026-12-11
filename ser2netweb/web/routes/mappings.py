@@ -182,7 +182,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             async with state.edit_config():
                 m = state.config.get_mapping(mid)
                 if m:  # disabled, on a free port, with an MQTT identity of its own
-                    dup = ops.copy_of(state.config, m)
+                    dup = ops.copy_of(state.config, m, state.disk_config())
                     state.config.mappings.append(dup)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)

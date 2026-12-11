@@ -1991,6 +1991,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      "personal_tokens"}
         notes: list[str] = []
         moved: list[str] = []
+        dropped: list[tuple[str, str]] = []
         cur = state.config
         prepared = None
         try:
@@ -2010,7 +2011,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # the backup's mappings and CAN buses are the new defaults: what has no live
                 # change runs them (one it has as it is keeps its object, its runner's), a
                 # live change stays (live.rebase)
-                live.rebase(state, restored.mappings, restored.can_buses)
+                dropped = live.rebase(state, restored.mappings, restored.can_buses)
                 reload.keep_env_address(cur.admin_ui)
                 if moved:
                     notes.append(_("TLS files the backup names in another data directory are "
@@ -2041,6 +2042,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # clients, a changed one restarts, a removed one goes, the cluster restarts only
         # when its settings changed (and the CAN buses: CanManager.apply)
         await reload.apply_changes(state, applied_from)
+        await live.delete_dropped(state, dropped)  # (deleted live, now in neither layer)
         if state.admin_guard is not None:
             state.admin_guard.use_limits(cur.admin_ui)
         if (state.store.replaced_edit or {}).get("backup") == name:

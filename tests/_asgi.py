@@ -64,13 +64,15 @@ class App:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self, method: str, path: str, *, fields: dict | None = None, headers=None,
-             client: str = "127.0.0.1", host: str = "127.0.0.1:8080", json_body=None):
+             client: str = "127.0.0.1", host: str = "127.0.0.1:8080", json_body=None,
+             raw_body: bytes | None = None):
         """One request: (status, headers, body text). `fields`: a urlencoded form body;
-        `json_body`: a JSON one."""
+        `json_body`: a JSON one; `raw_body`: these bytes (its Content-Type in `headers`)."""
         return self.loop.run_until_complete(
-            self._call(method, path, fields, headers, client, host, json_body))
+            self._call(method, path, fields, headers, client, host, json_body, raw_body))
 
-    async def _call(self, method, path, fields, headers, client, host, json_body=None):
+    async def _call(self, method, path, fields, headers, client, host, json_body=None,
+                    raw_body=None):
         path, _, query = path.partition("?")
         body = urllib.parse.urlencode(fields or {}).encode()
         hdrs = _headers(headers)
@@ -83,6 +85,9 @@ class App:
             body = json.dumps(json_body).encode()
             hdrs += [(b"content-type", b"application/json"),
                      (b"content-length", str(len(body)).encode())]
+        elif raw_body is not None:
+            body = raw_body
+            hdrs.append((b"content-length", str(len(body)).encode()))
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
                  "http_version": "1.1", "method": method, "scheme": "http", "path": path,
                  "raw_path": path.encode(), "query_string": query.encode(), "root_path": "",
