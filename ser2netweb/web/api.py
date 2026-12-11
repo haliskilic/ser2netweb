@@ -44,10 +44,10 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.7.0"
+API_VERSION = "1.8.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
-                "update-auto", "update-rollout", "live-settings")
+                "update-auto", "update-rollout", "live-settings", "update-rings")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -1382,7 +1382,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "until saved as default: `live_change` and "
                                             "`saved` in their answers, /live-changes, "
                                             ".../default, .../save-default, .../revert, "
-                                            "`If-Match` on PATCH).")},
+                                            "`If-Match` on PATCH, `update-rings`: "
+                                            "`install.auto.ring` in GET /updates, the auto "
+                                            "state waiting-ring).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {

@@ -401,7 +401,7 @@ def test_checker():
                 await asyncio.sleep(0.8)
                 assert gh.requests == [] and not os.path.exists(c.path), "nothing while off"
                 assert c.status() == {"mode": "off", "current": __version__, "state": "off"}
-                assert c.summary() == {"mode": "off", "state": "off"}
+                assert c.summary() == {"mode": "off", "state": "off", "ring": "main"}
                 try:
                     await c.check_now()
                 except RuntimeError:

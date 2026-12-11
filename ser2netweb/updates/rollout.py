@@ -123,12 +123,14 @@ def read_updates(value: object) -> dict[str, Any]:
     """A node's "updates" of /api/cluster/local (UpdateChecker.summary) as this node uses
     it, whatever the node sent: mode, state, latest, kind, install, auto (text); restarts,
     approval, peer_install (true only when the node says so); last ({"id", "to", "state",
-    "at"} or None). A node before 3.3.0 sends none: {} then; one before the rollout
-    (3.3.0's first nodes) leaves the newer keys out: false, "" and None."""
+    "at"} or None); ring ("early", "main"; "" from a node before 3.5.0). A node before
+    3.3.0 sends none: {} then; one before the rollout (3.3.0's first nodes) leaves the
+    newer keys out: false, "" and None."""
     if not isinstance(value, dict):
         return {}
     out: dict[str, Any] = {k: _text(value.get(k), 40) for k in
                            ("mode", "state", "latest", "kind", "install", "auto")}
+    out["ring"] = value["ring"] if value.get("ring") in ("early", "main") else ""
     for k in ("restarts", "approval", "peer_install"):
         out[k] = value.get(k) is True
     last = value.get("last")

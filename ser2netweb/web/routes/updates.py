@@ -410,6 +410,50 @@ def openapi_schemas() -> dict[str, Any]:
     problem = {"type": "object", "properties": {
         "code": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
         "text": {"type": "string", "description": "the problem in words (English)"}}}
+    ring = {
+        "type": "object",
+        "description": "The update ring (API 1.8.0, feature `update-rings`): a node in the "
+                       "early ring takes a release as it comes; one in the main ring (the "
+                       "default) installs the release found by itself only while its gate "
+                       "is open: every early-ring node of the LAN cluster heard from in the "
+                       "last 24 hours runs it (or a newer one) and its check of itself "
+                       "passed, none failed it or was rolled back from it, and `wait_days` "
+                       "have passed since the first one ran it (with no early-ring node: "
+                       "since this node found it). An admin's install and a fleet rollout "
+                       "don't wait for it.",
+        "properties": {
+            "ring": {"type": "string", "enum": list(_policy.RINGS)},
+            "wait_days": {"type": "integer", "minimum": 0, "maximum": 60},
+            "gate": {"type": "string", "enum": list(_policy.GATES),
+                     "description": "open: the ring holds nothing up; waiting: for the "
+                                    "early-ring nodes `waiting_for`, or until `ready_at`; "
+                                    "held: `held_by` failed it, was rolled back from it, or "
+                                    "was installing it when it went silent (`hold`)"},
+            "version": {"type": "string", "description": "the release the gate is about "
+                                                         "(empty: none is offered)"},
+            "why": {"type": "string", "description": "in words (English)"},
+            "ready_at": {"type": "number", "nullable": True,
+                         "description": "when the main ring's wait ends or ended (epoch "
+                                        "seconds); null while the early ring does not run "
+                                        "it yet, or it is held"},
+            "waiting_for": {"type": "array", "items": {"type": "string"},
+                            "description": "the early-ring nodes (names) that don't run it "
+                                           "well yet"},
+            "early": {"type": "array", "description": "each early-ring node this node "
+                                                      "heard from",
+                      "items": {"type": "object", "properties": {
+                          "id": {"type": "string"}, "node": {"type": "string"},
+                          "version": {"type": "string"},
+                          "state": {"type": "string", "enum": list(_policy.EARLY_STATES),
+                                    "description": "what it shows of `version`: healthy "
+                                                   "(runs it or a newer one, its check of "
+                                                   "itself passed), checking, installing, "
+                                                   "behind (an older version), failed, "
+                                                   "rolled-back, silent (not heard from for "
+                                                   "24 hours: not waited for)"},
+                          "heard_at": {"type": "number"}}}},
+            "held_by": {"type": "string", "nullable": True},
+            "hold": {"type": "string", "enum": ["", "failed", "rolled-back", "silent"]}}}
     auto = {
         "type": "object", "nullable": True,
         "description": "The mode auto (null in another mode): what it does with the release "
@@ -426,7 +470,9 @@ def openapi_schemas() -> dict[str, Any]:
                                      "verified first; waiting-window: outside the "
                                      "maintenance window (`next_try_at`); waiting-busy: "
                                      "something runs that it would interrupt; install: it "
-                                     "is installed now; installing: an installation runs"},
+                                     "is installed now; installing: an installation runs; "
+                                     "waiting-ring (API 1.8.0): this node is in the main "
+                                     "ring, whose gate is not open (`ring`)"},
             "why": {"type": "string", "description": "in words (English)"},
             "reasons": {"type": "array", "items": {"type": "string",
                                                    "enum": list(_policy.REASONS)},
@@ -459,7 +505,8 @@ def openapi_schemas() -> dict[str, Any]:
                                            "while it may install now"}}},
             "next_try_at": {"type": "number", "nullable": True,
                             "description": "when it decides again (the window's start "
-                                           "for this node, a retry)"}}}
+                                           "for this node, a retry)"},
+            "ring": ring}}
     install = {
         "type": "object",
         "description": "Installing the release found by this installation itself "

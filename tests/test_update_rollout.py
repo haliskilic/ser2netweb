@@ -694,7 +694,7 @@ def test_read_updates():
     older = R.read_updates({"mode": "notify", "state": "available", "latest": X, "kind": "patch"})
     assert older == {"mode": "notify", "state": "available", "latest": X, "kind": "patch",
                      "install": "", "auto": "", "restarts": False, "approval": False,
-                     "peer_install": False, "last": None}, older
+                     "peer_install": False, "last": None, "ring": ""}, older
     odd = R.read_updates({"mode": 3, "restarts": "yes", "peer_install": 1, "state": "x" * 99,
                           "last": {"to": X, "state": "installed", "at": "soon", "id": None}})
     assert odd["mode"] == "" and odd["restarts"] is False and odd["peer_install"] is False

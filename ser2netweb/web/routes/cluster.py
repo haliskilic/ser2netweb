@@ -37,6 +37,7 @@ from ...engine import netinfo, portlist
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
+from ...updates import policy as _policy
 from ...updates import relay
 from ...updates import rollout as _rollout
 from ...updates.rollout import RolloutRefused
@@ -117,8 +118,10 @@ CAPS = ("control", "edit", LIVE_CAP)
 # row of each in "can_buses" (a key of its own: never in "mappings", which older nodes
 # would offer to start and stop); "updates" - its update checks (3.3.0): "updates" has the
 # mode, the state and the version found (UpdateChecker.summary); "rollout" - it takes a
-# fleet rollout's install request (POST /api/cluster/update/install, signed only; 3.3.0)
-NODE_CAPS = ("can", "updates", _rollout.CAP)
+# fleet rollout's install request (POST /api/cluster/update/install, signed only; 3.3.0);
+# "update-rings" - its "updates" says its update ring ("ring": early / main), which the
+# main-ring nodes go by (updates/policy.py, ring_gate; 3.5.0)
+NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP)
 
 
 class MappingRow(TypedDict):
@@ -181,9 +184,9 @@ def node_updates(value: object) -> dict[str, Any]:
     """A peer's "updates" (3.3.0+) as the fleet view shows it: its mode, state, the version
     it found and what kind of release that is; for a fleet rollout also whether its
     installer restarts it, its install and auto states, whether the release waits for an
-    approval, its last installation and whether it takes a peer's install request
-    (rollout.read_updates); {} from an older node (or nonsense), and false / "" / None for
-    what a node of 3.3.0 before the rollout leaves out."""
+    approval, its last installation and whether it takes a peer's install request, and its
+    update ring (rollout.read_updates); {} from an older node (or nonsense), and false /
+    "" / None for what an older node of 3.3.0 or later leaves out."""
     return _rollout.read_updates(value)
 
 
