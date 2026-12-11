@@ -1378,7 +1378,6 @@
   "written by 2.8.1 or older": "yazan: 2.8.1 ya da daha eski",
   "{0}: use true or false (JSON booleans), not a string.": "{0}: metin değil, true ya da false kullan (JSON boolean).",
   "Could not save config.json: {0}": "config.json kaydedilemedi: {0}",
-  "Stopped, but config.json could not be saved ({0}): it starts again when ser2netweb restarts.": "Durduruldu, ama config.json kaydedilemedi ({0}): ser2netweb yeniden başlayınca yine çalışır.",
   "Not deleted: {0}": "Silinmedi: {0}",
   "The peer did not accept the command: {0}": "Eş komutu kabul etmedi: {0}",
   "The certificate was generated, but not set up: {0}": "Sertifika üretildi, ama ayarlanamadı: {0}",

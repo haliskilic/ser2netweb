@@ -204,9 +204,8 @@ class ActionResult(NamedTuple):
     """What apply_action did with one mapping."""
     found: bool                          # a mapping has this id
     name: str = ""
-    error: Optional[ConfigError] = None  # not done: its change can't be saved
-    warning: str = ""                    # done, but config.json could not keep it
-    changed: bool = False                # False: it ran (or was stopped) already
+    error: Optional[ConfigError] = None  # not done: its change can't be made
+    changed: bool = False               # False: it ran (or was stopped) already
 
 
 async def apply_action(state: AppState, mid: str, action: str) -> ActionResult:
@@ -224,32 +223,25 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> lis
     line (it reads the config when the mapping's turn comes). Start and stop are idempotent: a
     start leaves a mapping that runs with its settings as it is, clients and serial port
     included (changed=False); restart always restarts. A start or restart that can't be
-    saved (e.g. the mapping shares a serial port with a running one, or config.json can't
-    be written) leaves that mapping as it was and gives `error`; the others go on. A stop
-    always stops: when config.json can't be written, the mappings stay stopped (in memory
-    too) and `warning` says they start again when ser2netweb restarts."""
+    made (e.g. the mapping shares a serial port with a running one) leaves that mapping as
+    it was and gives `error`; the others go on. The change writes nothing to config.json,
+    so none is lost for want of a write (until 3.3, a stop stayed in memory then, with a
+    warning)."""
     stop = action == "stop"
     ids = list(dict.fromkeys(ids))
     found: dict[str, MappingConfig] = {}
     refused: dict[str, ConfigError] = {}
-    warning = ""
     try:
-        async with state.edit_config(keep_on_failure=stop, backup=False):
+        async with state.edit_config(backup=False):
             found = {mid: m for mid in ids if (m := state.config.get_mapping(mid)) is not None}
             flipped = [m for m in found.values() if m.enabled == stop]
             for m in flipped:
                 m.enabled = not stop
             if flipped and not stop:  # starting can make a clash: find who can't
                 refused = _refuse_clashes(state.config, flipped)
-    except ConfigError as e:  # the save itself failed (only a change is saved)
-        if not stop:
-            return [ActionResult(mid in found, found[mid].name if mid in found else "",
-                                 error=e) for mid in ids]
-        state.log(f"WARNING: stopped {', '.join(repr(m.name) for m in found.values())}, but "
-                  f"config.json could not be saved ({e}): they start again when ser2netweb "
-                  "restarts, unless a later change is saved")
-        warning = _("Stopped, but config.json could not be saved ({0}): it starts again when "
-                    "ser2netweb restarts.").format(e)
+    except ConfigError as e:  # (refused as a whole: nothing changed)
+        return [ActionResult(mid in found, found[mid].name if mid in found else "", error=e)
+                for mid in ids]
     results = []
     for mid in ids:
         m = found.get(mid)
@@ -266,7 +258,7 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> lis
             changed = True
         else:  # start
             _ok, _msg, changed = await state.supervisor.ensure_running(m)
-        results.append(ActionResult(True, m.name, warning=warning, changed=changed))
+        results.append(ActionResult(True, m.name, changed=changed))
     return results
 
 

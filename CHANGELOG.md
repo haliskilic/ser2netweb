@@ -6,6 +6,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Changed
+- Starting and stopping a mapping or a CAN bus have no path for a `config.json` that can't
+  be written any more: since 3.4.0 they are live and write nothing to it. The message
+  "Stopped, but config.json could not be saved … it starts again when ser2netweb restarts"
+  is gone, and the REST API's answer to a start or stop (`POST /api/v1/mappings/{id}/stop`,
+  `POST /api/v1/can/buses/{id}/stop`, …) never has its `warning` (the API description keeps
+  the field, as not sent). A start or stop the configuration refuses changes nothing.
+
 ### Fixed
 - The serial port watcher no longer hands out the port list of a scan that was still being
   taken when it stopped: the scan ran on and gave its list back to the engine's lookup of a
