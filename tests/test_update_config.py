@@ -10,6 +10,8 @@
     such; an unreadable source list means no source (never GitHub in its place);
   * validate() (what a save enforces) refuses the same values in the UI's words, in
     Turkish too;
+  * the update ring (3.5.0): a 3.4 config without it reads as the main ring with no wait
+    and saves as it was; ring and ring_wait_days are written only when not the default;
   * Settings -> Updates' source lines: "github", "folder <path>", "url <address>",
     "peer <node>", a bare address or absolute path; anything else is refused;
   * the three update events are notification events, none of them on by default.
@@ -216,6 +218,76 @@ def test_missed_window_and_peer_install():
           "defaults, notes, read back, refused by validate()  OK")
 
 
+def test_rings():
+    # a 3.4 config.json (its updates section as 3.4 writes it): the main ring, no wait,
+    # and a save writes neither key
+    v34 = {"written_by": "3.4.0", "updates": {
+        "mode": "auto", "sources": [{"kind": "github"}], "check_every_h": 12,
+        "window": {"days": ["sat", "sun"], "start": "03:30", "length_min": 90,
+                   "missed": "at-start"},
+        "require_github_match": True, "allow_peer_install": True}}
+    cfg = AppConfig.from_dict(json.loads(json.dumps(v34)))
+    assert (cfg.updates.ring, cfg.updates.ring_wait_days) == ("main", 0), cfg.updates
+    assert not cfg.load_notes, cfg.load_notes
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ConfigStore(os.path.join(tmp, "config.json"))
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            saved = json.load(fh)["updates"]
+        assert saved == v34["updates"], "as 3.4 wrote it: nothing a 3.4 node would drop"
+        # set: written, and read back the same
+        cfg.updates.ring, cfg.updates.ring_wait_days = "early", 0
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            saved = json.load(fh)["updates"]
+        assert saved["ring"] == "early" and "ring_wait_days" not in saved, saved
+        cfg.updates.ring, cfg.updates.ring_wait_days = "main", 3
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            saved = json.load(fh)["updates"]
+        assert "ring" not in saved and saved["ring_wait_days"] == 3, saved
+        back = AppConfig.from_dict(json.loads(json.dumps(cfg.to_dict())))
+        assert back.updates == cfg.updates and not back.load_notes, back.load_notes
+    # read as written by hand
+    cfg = AppConfig.from_dict({"updates": {"ring": " Early ", "ring_wait_days": "7"}})
+    assert (cfg.updates.ring, cfg.updates.ring_wait_days) == ("early", 7)
+    cfg.updates.validate()
+    # what can't be used: the default (or the nearest days) and a note, never a refusal
+    for raw, want, words in (({"ring": "beta"}, ("main", 0), "updates.ring"),
+                             ({"ring": 5}, ("main", 0), "updates.ring"),
+                             ({"ring_wait_days": 99}, ("main", 60), "ring_wait_days"),
+                             ({"ring_wait_days": -2}, ("main", 0), "ring_wait_days"),
+                             ({"ring_wait_days": 2.5}, ("main", 2), "ring_wait_days"),
+                             ({"ring_wait_days": "soon"}, ("main", 0), "ring_wait_days")):
+        cfg = AppConfig.from_dict({"updates": raw})
+        assert (cfg.updates.ring, cfg.updates.ring_wait_days) == want, (raw, cfg.updates)
+        assert any(words in n for n in cfg.load_notes), (raw, cfg.load_notes)
+        cfg.updates.validate()
+    # what a save refuses
+    for u, words in ((UpdateSettings(ring="beta"), "The update ring must be one of early, main"),
+                     (UpdateSettings(ring_wait_days=61), "The main ring waits 0 to 60 days"),
+                     (UpdateSettings(ring_wait_days=-1), "The main ring waits 0 to 60 days"),
+                     (UpdateSettings(ring_wait_days=True), "The main ring waits 0 to 60 days")):
+        try:
+            u.validate()
+        except ConfigError as e:
+            assert words in str(e), (words, str(e))
+        else:
+            raise AssertionError(f"accepted: {u}")
+    token = i18n.set_language("tr")
+    try:
+        UpdateSettings(ring_wait_days=61).validate()
+    except ConfigError as e:
+        assert "Ana halka 0 ile 60 gün arası bekler." in str(e), str(e)
+    else:
+        raise AssertionError("accepted")
+    finally:
+        i18n.reset(token)
+    print("ring (early | main) and ring_wait_days (0..60): a 3.4 config reads as the main "
+          "ring without a wait and saves as it was; written only when not the default; "
+          "notes, never a refusal; refused by validate()  OK")
+
+
 def test_source_lines():
     for line, want in (("github", ("github", "")), ("  GitHub ", ("github", "")),
                        (f"folder {ABS}", ("folder", ABS)), (ABS, ("folder", ABS)),
@@ -258,6 +330,7 @@ def main():
     test_notes_never_a_refusal()
     test_validate()
     test_missed_window_and_peer_install()
+    test_rings()
     test_source_lines()
     test_events()
     print("\nPASS: the updates section of config.json")

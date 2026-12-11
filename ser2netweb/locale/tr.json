@@ -3509,5 +3509,7 @@
   "Accounts can make and use access tokens": "Hesaplar erişim token'ı oluşturup kullanabilir",
   "Off: no account can make a token, and every account’s tokens are refused (401) until this is on again; they are kept, not deleted. The tokens under REST API token keep working.": "Kapalıyken hiçbir hesap token oluşturamaz, bütün hesapların token'ları da bu yeniden açılana kadar reddedilir (401); silinmezler, saklanırlar. REST API token'ı altındaki token'lar çalışmaya devam eder.",
   "An admin has switched access tokens off: until they are on again, only a token an admin issues under Settings → REST API token → More tokens reaches this bus.": "Bir admin erişim token'larını kapattı: yeniden açılana kadar bu hatta yalnızca bir adminin Ayarlar → REST API token'ı → Diğer token'lar altında verdiği bir token ulaşır.",
-  "“{0}” applied and saved as default, but it could not start: {1}": "“{0}” uygulandı ve varsayılan olarak kaydedildi ama başlatılamadı: {1}"
+  "“{0}” applied and saved as default, but it could not start: {1}": "“{0}” uygulandı ve varsayılan olarak kaydedildi ama başlatılamadı: {1}",
+  "The update ring must be one of {0}.": "Güncelleme halkası şunlardan biri olmalı: {0}.",
+  "The main ring waits {0} to {1} days.": "Ana halka {0} ile {1} gün arası bekler."
 }

@@ -3491,6 +3491,10 @@ UPDATE_CHECK_H_RANGE = (1, 168)          # how often: every hour .. once a week
 UPDATE_WINDOW_MIN_RANGE = (15, 1440)     # the maintenance window's length in minutes
 # a node that was off during its window: wait for the next one, or catch up after its start
 UPDATE_WINDOW_MISSED = ("wait", "at-start")
+# update rings (3.5.0): an early node takes a release as it comes, a main-ring node installs
+# it by itself only once the cluster's early nodes run it and ring_wait_days have passed
+UPDATE_RINGS = ("early", "main")
+UPDATE_RING_WAIT_DAYS_RANGE = (0, 60)
 UPDATE_PATH_MAX = 1024
 UPDATE_URL_MAX = 2048
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -3635,7 +3639,10 @@ class UpdateSettings:
     against GitHub's files of the same release while require_github_match (and GitHub can
     be reached). allow_peer_install: another cluster node's admin may have the release
     this node verified itself installed here (a fleet rollout); off by default, and only
-    JSON true turns it on."""
+    JSON true turns it on. ring: "early" takes a release as it comes; "main" (the default)
+    installs one by itself (the mode auto) only once the cluster's early nodes run it and
+    ring_wait_days (0..60) have passed (ser2netweb/updates/policy.py, ring_gate); both are
+    written to config.json only when they are not the default."""
     mode: str = "notify"
     sources: list[UpdateSource] = field(default_factory=lambda: [UpdateSource()])
     check_every_h: int = UPDATE_CHECK_H_DEFAULT
@@ -3644,6 +3651,9 @@ class UpdateSettings:
     require_github_match: bool = field(default=True, metadata=_PROTECTIVE)
     # (on is the less safe value: anything but JSON true reads as off, with a note)
     allow_peer_install: bool = field(default=False, metadata=_ONLY_TRUE)
+    # (3.5.0; a release before it notes them as unknown and leaves them out when it saves)
+    ring: str = "main"
+    ring_wait_days: int = 0
 
     @property
     def active(self) -> bool:
@@ -3684,13 +3694,30 @@ class UpdateSettings:
             u.sources = _update_sources(raw_sources, path, notes, said)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
+        ring = u.ring.strip().lower()
+        if ring not in UPDATE_RINGS:
+            said.append(f"{path}ring {_shown(u.ring)} is not one of {_choices(UPDATE_RINGS)}: "
+                        "main is used")
+            ring = "main"
+        u.ring = ring
+        low, high = UPDATE_RING_WAIT_DAYS_RANGE
+        if not _is_int(u.ring_wait_days) or not low <= u.ring_wait_days <= high:
+            used = int(min(max(u.ring_wait_days, low), high)) if _is_number(
+                u.ring_wait_days) else 0
+            said.append(f"{path}ring_wait_days {_shown(u.ring_wait_days)} is not {low}..{high} "
+                        f"days: {used} is used")
+            u.ring_wait_days = used
         return u
 
     def to_dict(self) -> dict[str, Any]:
         return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
-                "allow_peer_install": self.allow_peer_install}
+                "allow_peer_install": self.allow_peer_install,
+                # (only when not the default: a release before 3.5.0 meets nothing new)
+                **({"ring": self.ring} if self.ring != "main" else {}),
+                **({"ring_wait_days": self.ring_wait_days} if self.ring_wait_days != 0
+                   else {})}
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3718,6 +3745,12 @@ class UpdateSettings:
         if not isinstance(self.allow_peer_install, bool):
             raise ConfigError(_("{0}: use true or false (JSON booleans), not a string.").format(
                 "updates.allow_peer_install"))
+        if self.ring not in UPDATE_RINGS:
+            raise ConfigError(_("The update ring must be one of {0}.").format(
+                _choices(UPDATE_RINGS)))
+        low, high = UPDATE_RING_WAIT_DAYS_RANGE
+        if not _is_int(self.ring_wait_days) or not low <= self.ring_wait_days <= high:
+            raise ConfigError(_("The main ring waits {0} to {1} days.").format(low, high))
         self.window.validate()
 
 
