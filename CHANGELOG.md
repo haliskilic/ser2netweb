@@ -6,6 +6,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.4.1] — 2026-12-11
+A fix for the serial port watcher as ser2netweb stops, and the web UI's texts for the live
+changes of 3.4.0. **Upgrading from 3.4.0:** nothing has to change. The REST API's answer to a
+start or stop of a mapping or a CAN bus no longer has `warning`, which since 3.4.0 could not
+happen any more.
+
 ### Changed
 - Starting and stopping a mapping or a CAN bus have no path for a `config.json` that can't
   be written any more: since 3.4.0 they are live and write nothing to it. The message
@@ -1740,7 +1746,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.4.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.4.1...HEAD
+[3.4.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.1
 [3.4.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.0
 [3.3.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.1
 [3.3.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0
