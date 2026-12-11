@@ -924,7 +924,7 @@ var CAN = (function () {
       pf("enabled").checked = j.enabled !== false;
       pf("fd").checked = !!j.fd;
       pf("brs").checked = !!j.brs;
-      pform.querySelector("[data-per-save]").textContent = t("per_save", "Save changes");
+      pform.querySelector("[data-per-save]").textContent = t("per_save", "Apply changes");
       pform.querySelector("[data-per-cancel]").hidden = false;
       pf("id").focus();
     }
@@ -1022,7 +1022,7 @@ var CAN = (function () {
         var s = (res.data && res.data.settings) || {};
         if (s.ok === false || s.differs)
           CAN.banner(out, "warn", t("set_differs", "Applied, but the adapter runs something else:") + " " + (s.warning || ""), null, true);
-        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now (until the bus restarts)."), null, true);
+        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now."), null, true);
         refreshHeader();
       });
     });

@@ -31,13 +31,13 @@ if TYPE_CHECKING:
 
 def _gone() -> str:
     return _("This mapping no longer exists (it may have been deleted in the meantime). The "
-             "form shows your values as a new mapping: save it to add the mapping again, or "
+             "form shows your values as a new mapping: create it to add the mapping again, or "
              "Cancel.")
 
 
 def _changed() -> str:
     return _("This mapping was changed after this form was opened (by someone else, in another "
-             "tab, or by a start or stop). The form shows your values: save again to replace "
+             "tab, or by a start or stop). The form shows your values: apply again to replace "
              "the changes, or Cancel to keep them.")
 
 

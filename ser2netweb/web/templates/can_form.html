@@ -106,7 +106,7 @@
 
   <div class="grid3">
     <label>{{ _("Name") }} {{ text("name", bus.name, _('e.g. %(example)s', example='lab-can'), required=true, maxlength=64) }}</label>
-    <label class="chk chk-pad"><input type="checkbox" name="enabled" data-k="enabled" data-t="bool"{% if bus.enabled is sameas true %} checked{% endif %}> {{ _("Enabled") }} <span class="muted">({{ _("the bus starts when it is saved") }})</span></label>
+    <label class="chk chk-pad"><input type="checkbox" name="enabled" data-k="enabled" data-t="bool"{% if bus.enabled is sameas true %} checked{% endif %}> {{ _("Enabled") }} <span class="muted">({{ _("the bus starts when it is applied") }})</span></label>
   </div>
 
   <fieldset>

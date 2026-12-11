@@ -461,7 +461,7 @@
         busy(go, false);
         if (!res.ok) { say(msg, "error", res.status === 401 ? "" : CAN.failText(res)); return; }
         var w = res.data.warnings || [];
-        say(msg, w.length ? "warn" : "ok", (res.data.changed === false ? t("trc_same", "Nothing changed.") : t("trc_saved", "Saved.")) +
+        say(msg, w.length ? "warn" : "ok", (res.data.changed === false ? t("trc_same", "Nothing changed.") : t("trc_saved", "Applied.")) +
             (w.length ? " " + w.join(" ") : ""));
         setTimeout(files.refresh, 800);
       });

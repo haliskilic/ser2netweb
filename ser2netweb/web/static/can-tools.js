@@ -302,18 +302,18 @@
         if (!res.ok) { if (res.status !== 401) CAN.banner(out, "error", CAN.failText(res), null, true); return; }
         var r = (res.data && res.data.settings) || {};
         if (r.ok === false || r.differs) CAN.banner(out, "warn", t("set_differs", "Applied, but the adapter runs something else:") + " " + (r.warning || ""), null, true);
-        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now (until the bus restarts)."), null, true);
+        else CAN.banner(out, "ok", t("set_done", "Applied: the adapter runs the new settings now."), null, true);
         if (window.htmx) htmx.trigger(document.body, "refreshCan");
       });
     });
     if (save) save.addEventListener("click", function () {
       var s = settings();
-      if (!s || !window.confirm(t("q_bt_save", "Save this bit timing in the bus’s settings? The bus starts afresh with it (its clients are disconnected)."))) return;
+      if (!s || !window.confirm(t("q_bt_save", "Apply this bit timing to the bus’s settings? The bus starts afresh with it (its clients are disconnected)."))) return;
       busy(save, true);
       api("PATCH", "/buses/" + encodeURIComponent(bid), {bus: s}).then(function (res) {
         busy(save, false);
         if (!res.ok) { if (res.status !== 401) CAN.banner(out, "error", CAN.failText(res), null, true); return; }
-        CAN.banner(out, "ok", t("bt_saved", "Saved: the bus runs with it."), (res.data && res.data.warnings) || [], true);
+        CAN.banner(out, "ok", t("bt_saved", "Applied: the bus runs with it."), (res.data && res.data.warnings) || [], true);
         if (window.htmx) htmx.trigger(document.body, "refreshCan");
       });
     });

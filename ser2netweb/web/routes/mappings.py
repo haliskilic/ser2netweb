@@ -320,7 +320,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         fields = {"network_tls_" + what: path for what, path in paths.items()}
         return Response(status_code=204, headers={
             "HX-Trigger": json.dumps({"tlsUploaded": fields}),  # (ASCII: \u escapes)
-            **notice(_("Uploaded and checked. The paths are in the form: save it to use "
+            **notice(_("Uploaded and checked. The paths are in the form: apply it to use "
                        "them."))})
 
     async def mapping_modbus_read(request: Request) -> Response:

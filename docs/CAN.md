@@ -382,7 +382,7 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Simulation** | operators | the rest-bus simulation of a database's nodes |
 | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
 | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
-| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply or save the result (by role); the bit-rate scan |
+| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; apply the result to the running bus or to the bus's settings (by role); the bit-rate scan |
 | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
@@ -798,10 +798,10 @@ that.
   what Linux itself would pick. For a data phase above 1 Mbit/s it says that transmitter
   delay compensation must be on and suggests `tdco`: the data sample point in CAN clock
   periods (within the controller's or the adapter's limit), and warns when the data
-  prescaler is above 2, where TDC does not work; *Apply* and *Save* can take TDC in auto
-  mode with it. The **bit-rate scan** listens at each common rate and finds
-  the one the other nodes use (it needs the right to change the settings and, on Linux, the
-  helper).
+  prescaler is above 2, where TDC does not work; *Apply to this bus now* and *Apply to the
+  bus's settings* can take TDC in auto mode with it. The **bit-rate scan** listens at each
+  common rate and finds the one the other nodes use (it needs the right to change the
+  settings and, on Linux, the helper).
 - **Driver test tools** (Tools tab, `POST .../jobs`), each a job of the person who starts
   it, through the bus's transmit policy: `canfdtest` (a host compatible with can-utils'
   `canfdtest -g`), `sequence` (counter check), `id-sweep` (acceptance filters),

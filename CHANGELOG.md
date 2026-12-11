@@ -11,6 +11,13 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   taken when it stopped: the scan ran on and gave its list back to the engine's lookup of a
   port by its USB identity, as if the watcher still ran. Only while ser2netweb stops; it
   made `tests/test_port_watcher.py` fail now and then on Windows.
+- Web UI: texts that still said a change of a mapping or a CAN bus is saved, where since 3.4.0
+  it is applied (live) now say so: the CAN bus form's *Enabled* ("the bus starts when it is
+  applied"), the *Bit timing* tab's *Apply to the bus's settings* (was *Save in the bus's
+  settings*), the continuous trace, a periodic frame's *Apply changes*, the mapping form's
+  TLS upload and retained MQTT commands, and the notices of a mapping changed or deleted
+  while its form was open. A CAN bus's *Settings* tab no longer says that what it sets is
+  not saved and lasts until the bus restarts: since 3.4.0 it is a live change of the bus.
 
 ## [3.4.0] — 2026-12-11
 **Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
