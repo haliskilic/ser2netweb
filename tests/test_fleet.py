@@ -229,6 +229,7 @@ class Stand:
         self.scheme = "http"
         if tls:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             ctx.load_cert_chain(*tls)
             self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
             self.scheme = "https"
@@ -504,6 +505,7 @@ def rest(node, method, path, body=None, token=TOKEN):
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # (the test's own nodes)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     try:
         r = urllib.request.urlopen(req, timeout=60, context=ctx)
     except urllib.error.HTTPError as e:
@@ -733,6 +735,11 @@ def test_nodes():
             assert r["state"] == "failed" and states["line-d"][0] == "rolled-back" and \
                 states["line-b"] == ("skipped", "not asked after line-d rolled back"), r
             assert [c["version"] for c in fake.calls] == [PATCH], fake.calls   # (D only)
+            # (the record is written just after the rollout's state turns "failed")
+            limit = time.monotonic() + 10
+            while not any(x["action"] == "update_rollout_end" and "failed" in x["detail"]
+                          for x in a.state.read_audit()) and time.monotonic() < limit:
+                time.sleep(0.1)
             assert any(x["action"] == "update_rollout_end" and "failed" in x["detail"]
                        for x in a.state.read_audit())
             # ---- a remote node that is this node: asked once (as this node), and last
