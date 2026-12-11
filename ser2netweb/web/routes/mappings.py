@@ -19,8 +19,8 @@ from .. import tlsupload
 from ..starlette_compat import Route as LimitedRoute
 
 from ... import capture, clock, live
-from ...config import (ConfigError, MappingConfig, ModbusPoll, console_charset, console_encoding,
-                       mapping_revision)
+from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
+                       console_encoding, mapping_revision)
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
@@ -526,12 +526,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         stored = state.config.get_mapping(saved.id)
         warnings = " ".join(filter(None, [
             not_default, *(ops.pool_warnings(state, stored) if stored is not None else [])]))
-        done = (_("“{0}” applied and saved as default.") if form.get("save_default") == "1"
-                and not not_default else _("“{0}” applied.")).format(msg)
+        as_default = form.get("save_default") == "1" and not not_default
+        done = (_("“{0}” applied and saved as default.") if as_default
+                else _("“{0}” applied.")).format(msg)
         if saved.start_error:  # saved, but it didn't start: say why, and what to do
             why, raw = _start_failure(saved.start_error, saved.retrying)
-            note = notice(" ".join(filter(None, [_("“{0}” applied, but it could not start: {1}")
-                                                 .format(msg, why), warnings])),
+            failed = (_("“{0}” applied and saved as default, but it could not start: {1}")
+                      if as_default else _("“{0}” applied, but it could not start: {1}"))
+            note = notice(" ".join(filter(None, [failed.format(msg, why), warnings])),
                           "warn", focus, raw)
         elif warnings:
             note = notice(done + " " + warnings, "warn", focus=focus)
@@ -551,6 +553,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return ""
 
     # ---------------- live and default settings (ser2netweb/live.py) ----------------
+    def live_refused(e: Exception) -> Response:
+        """Why a save as default or a revert was refused, as the REST API answers it: 404
+        for an id neither live nor saved, 500 when config.json can't be written, 409 for a
+        clash (its text names the other one)."""
+        status = (404 if isinstance(e, live.UnknownIds) else
+                  500 if isinstance(e, ConfigWriteError) else 409)
+        return PlainTextResponse(ops.live_refusal(e), status_code=status)
+
     async def _mapping_live(request: Request, save: bool) -> Response:
         """A row's (or the form's) Save as default / Back to default, also of a mapping
         deleted live. The log lines and audit records are live.py's."""
@@ -562,7 +572,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             outcome = await op(state, mappings=[mid], can_buses=(),
                                ip=ctx.client_ip(request), user=ctx.actor(request))
         except (live.UnknownIds, ConfigError) as e:
-            return PlainTextResponse(ops.live_refusal(e), status_code=409)
+            return live_refused(e)
         done = outcome.mappings[0] if outcome.mappings else None
         name = done.name if done is not None else mid
         if done is None or done.change is None:
@@ -603,7 +613,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                can_buses=None if kind == "can_buses" else (),
                                ip=ctx.client_ip(request), user=ctx.actor(request))
         except (live.UnknownIds, ConfigError) as e:
-            return PlainTextResponse(ops.live_refusal(e), status_code=409)
+            return live_refused(e)
         n = len(outcome.changed)
         if not n:
             text = _("There are no live changes.")

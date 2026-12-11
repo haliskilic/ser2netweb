@@ -83,6 +83,13 @@ def test_save() -> None:
         assert st == 200 and n["kind"] == "warn" and "could not start" in n["text"], (st, n)
         assert "give the mapping a port of its own" in n["text"] and \
             "It is started as soon as it can listen there" in n["text"], n
+        # "Apply and save as default": saved as default, and the notice says so
+        st, hdrs, _ = a.call("POST", "/api/mappings/save", headers=h, fields={
+            **form("Line <1>", port, True), "id": saved[0].id, "save_default": "1"})
+        n = notice(hdrs)
+        assert st == 200 and n["kind"] == "warn" and n["text"].startswith(
+            "“Line <1>” applied and saved as default, but it could not start: "), n
+        assert not a.state.live_changes(), "saved as default"
         # saved stopped (on a port of its own: this instance's mappings may not share one):
         # the form closes as before
         st, hdrs, body = a.call("POST", "/api/mappings/save", fields=form("Off", port + 1, False),
