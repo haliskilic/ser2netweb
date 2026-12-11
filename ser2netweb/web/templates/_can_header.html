@@ -53,6 +53,8 @@
   <span class="mono">{{ _("wanted") }} {{ bitrate(wanted.bitrate) }}{% if wanted.fd %} / {{ bitrate(wanted.data_bitrate) }}{% endif %}{{ ', ' ~ _('listens only') if wanted.listen_only }} · {{ _("adapter") }} {% if actual %}{{ bitrate(actual.bitrate) }}{% if actual.fd %} / {{ bitrate(actual.data_bitrate) }}{% endif %}{{ ', ' ~ _('listens only') if actual.listen_only }}{% else %}?{% endif %}</span>
   {% if settings.warning %}<div class="sub">{{ settings.warning }}</div>{% endif %}</div>
 {% elif settings.warning %}<div class="banner warn">{{ settings.warning }}</div>{% endif %}
+{#- its live change (ser2netweb/live.py): the settings panel's changes are one too #}
+{% if live_box %}{% set can_bid, live_name, live_buttons = bus.id, bus.label(), is_admin %}{% include "_live_box.html" %}{% endif %}
 {% for l in st.locks or [] %}
 {% set left = ((l.until - now) / 60)|round|int %}
 <div class="banner notice can-lock">{% if 'tx' in l.kinds and 'config' in l.kinds %}{{ _("%(user)s holds the transmit and settings lock", user=l.user) }}{% elif 'tx' in l.kinds %}{{ _("%(user)s holds the transmit lock", user=l.user) }}{% else %}{{ _("%(user)s holds the settings lock", user=l.user) }}{% endif %}

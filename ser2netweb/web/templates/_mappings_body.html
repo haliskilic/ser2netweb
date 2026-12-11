@@ -25,7 +25,30 @@
   'safe_values': _('the broker (or the Sparkplug primary host) was away for longer than these points’ safe_after_s: they were written to their safe value and keep it until a command changes it'),
   'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'), 'log': _('Log'),
   'monitor': _('Monitor'), 'trace': _('Trace'), 'duplicate': _('Copy'), 'delete': _('Delete'),
+  'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
+  'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
+  'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
+  'save_default': _('Save as default'), 'revert': _('Back to default'),
 } %}
+{#- the live changes of the mappings (ser2netweb/live.py; routes/mappings.py api_status):
+    `live.changes` {id: changed | added}, `live.removed` [{id, name}] (deleted live),
+    `live.bus_count` (the CAN buses', shown on their page) #}
+{% set live = live or {'changes': {}, 'removed': [], 'bus_count': 0} %}
+{% set live_n = live.changes|length + live.removed|length %}
+{% if live_n or live.bus_count %}
+<div class="banner warn live-banner" id="live-banner">
+  <p>{% if live_n %}{{ ngettext("%(num)s live change of the mappings is not saved as default: it is lost when ser2netweb restarts.", "%(num)s live changes of the mappings are not saved as default: they are lost when ser2netweb restarts.", live_n) }}{% endif %}
+  {% if live.bus_count %}<a href="{{ base }}/can" id="live-banner-can">{{ ngettext("CAN buses: %(num)s live change not saved as default", "CAN buses: %(num)s live changes not saved as default", live.bus_count) }}</a>{% endif %}</p>
+  {% if can_edit and live_n %}
+  <div class="btn-group">
+    <button class="btn sm" id="live-save-all" hx-post="{{ base }}/api/live/save-default" hx-vals='{"kind": "mappings"}' hx-swap="none" hx-disabled-elt="this"
+            hx-confirm="{{ ngettext('Save %(num)s live change of the mappings as default? ser2netweb then runs it after a restart too.', 'Save %(num)s live changes of the mappings as default? ser2netweb then runs them after a restart too.', live_n) }}">{{ _("Save all as default") }}</button>
+    <button class="btn sm" id="live-revert-all" hx-post="{{ base }}/api/live/revert" hx-vals='{"kind": "mappings"}' hx-swap="none" hx-disabled-elt="this"
+            hx-confirm="{{ ngettext('Put %(num)s live change of the mappings back to default? Mappings added live are deleted, mappings deleted live come back.', 'Put %(num)s live changes of the mappings back to default? Mappings added live are deleted, mappings deleted live come back.', live_n) }}">{{ _("Back to default") }}</button>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 <div class="table-scroll">
 <table class="grid list stackable">
   <thead>
@@ -49,7 +72,8 @@
       {# the ids: htmx puts the keyboard focus back on a control after the table's 2-second
          refresh; every row button is described by the mapping's name (screen readers) #}
       {% set rid = 'm-' ~ m.id %}
-      <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}</td>
+      <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
+        {%- set lc = live.changes.get(m.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}</td>
       <td data-label="{{ t.serial }}">
         <div class="mono">{{ m.serial.port|softbreak }}{% if m.serial.identity %} <span class="tag" title="{{ _('found by its USB identity %(id)s', id=identity_text(m.serial.match)) }}">USB-ID</span>{% endif %}</div>
         {% if st and st.device and st.device != m.serial.port %}<div class="sub mono" title="{{ t.opened_now }}">→ {{ st.device|softbreak }}</div>{% endif %}
@@ -146,16 +170,49 @@
             {% if can_edit %}
             <button class="btn sm" id="{{ rid }}-copy" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/duplicate" hx-swap="none" hx-disabled-elt="this">{{ t.duplicate }}</button>
             <button class="btn sm danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"
-                    hx-confirm="{{ _('Delete mapping “%(name)s”? Its log and trace files are deleted too (backups don’t keep them).', name=m.name) }}" hx-swap="none" hx-disabled-elt="this">{{ t.delete }}</button>
+                    hx-confirm="{{ _('Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).', name=m.name) if live.changes.get(m.id) == 'added' else _('Delete mapping “%(name)s”? It is deleted live: its log and trace files go once the deletion is saved as default (backups don’t keep them).', name=m.name) }}" hx-swap="none" hx-disabled-elt="this">{{ t.delete }}</button>
             {% endif %}
           </div>
+          {% if can_edit and lc %}
+          {#- its live change: kept as default, or the default back (a mapping added live is
+              deleted then) #}
+          <div class="btn-group live-actions">
+            <button class="btn sm" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/save-default" hx-swap="none" hx-disabled-elt="this"
+                    hx-confirm="{{ _('Save the live settings of “%(name)s” as its default? ser2netweb then runs them after a restart too.', name=m.name) }}">{{ t.save_default }}</button>
+            <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/revert" hx-swap="none" hx-disabled-elt="this"
+                    hx-confirm="{{ _('Delete “%(name)s”? It exists live only: it has no default to go back to.', name=m.name) if lc == 'added' else _('Put “%(name)s” back to its default? Its live settings are discarded.', name=m.name) }}">{{ t.revert }}</button>
+          </div>
+          {% endif %}
         </div>
       </td>
     </tr>
   {% else %}
     {# "+ Add mapping" is there for operators and admins only #}
-    <tr class="empty"><td colspan="7" class="muted">{{ _("No mappings yet. Click “Add mapping” to create one.") if can_edit else _("No mappings yet.") }}</td></tr>
+    {% if not live.removed %}<tr class="empty"><td colspan="7" class="muted">{{ _("No mappings yet. Click “Add mapping” to create one.") if can_edit else _("No mappings yet.") }}</td></tr>{% endif %}
   {% endfor %}
   </tbody>
+  {% if live.removed %}
+  {#- the mappings deleted live: config.json still has them (a tbody of their own: the
+      search, the filter, the sort and the selection are the first one's) #}
+  <tbody class="live-removed-rows">
+  {% for r in live.removed %}
+    {% set rid = 'm-' ~ r.id %}
+    <tr class="live-removed" data-removed-mid="{{ r.id }}">
+      <td class="col-name"><span id="{{ rid }}-name">{{ r.name|softbreak }}</span> <span class="tag tag-live" id="{{ rid }}-live">{{ t.live_removed }}</span></td>
+      <td colspan="5" data-label="{{ t.state }}">{{ _("Deleted live: config.json still has it, and a restart of ser2netweb brings it back unless the deletion is saved as default. Its log and trace files are kept until then.") }}</td>
+      <td class="col-actions">
+        {% if can_edit %}
+        <div class="row-actions"><div class="btn-group live-actions">
+          <button class="btn sm danger" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ r.id }}/save-default" hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Delete “%(name)s” as default too? It is deleted from config.json, and its log and trace files with it.', name=r.name) }}">{{ t.save_default }}</button>
+          <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ r.id }}/revert" hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Bring “%(name)s” back? It runs again with its default settings.', name=r.name) }}">{{ t.revert }}</button>
+        </div></div>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+  {% endif %}
 </table>
 </div>

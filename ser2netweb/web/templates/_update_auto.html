@@ -2,7 +2,8 @@
     Updates and the dashboard's banner: what it does with the release found, "Approve for
     the window" for a release that waits for an admin's approval (a minor or major one, or
     one this node did not verify itself) and "Withdraw" after it; Install (the link beside
-    this) installs it now. `why` is English, as an installer's own words. #}
+    this) installs it now; the live changes its restart would drop (`live`). `why` is
+    English, as an installer's own words. #}
 {% set a = ui.auto %}
 {% if a and a.version and a.state not in ['off', 'nothing', 'installing'] %}
 <div class="mb-sm" id="update-auto">
@@ -32,5 +33,6 @@
   </form>
   {% endif %}
 {% endif %}
+{% if a.live %}<p class="warn-text" id="update-auto-live">{{ a.live }}</p>{% endif %}
 </div>
 {% endif %}

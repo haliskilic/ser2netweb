@@ -226,6 +226,8 @@ PORTABLE = [
     "test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
     "test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
+    "test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
+    "test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
     "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls

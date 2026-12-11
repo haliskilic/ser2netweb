@@ -817,7 +817,8 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
                  hide: frozenset[str] = frozenset(), rev: str = "",
                  links: dict[str, str] | None = None, mqtt_stored: str = "",
                  tls_stored: str | None = None, form: Form | None = None,
-                 mqtt_key_stored: str | None = None) -> dict:
+                 mqtt_key_stored: str | None = None, live: dict | None = None,
+                 live_settings: bool = False) -> dict:
     """What _mapping_form.html is rendered with (every place that shows the form);
     `hide`: blocks the node that saves it doesn't read (blocks_not_read); `rev`: the
     stored mapping's revision (config.mapping_revision) on the node that saves it;
@@ -826,8 +827,12 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
     there is one (`mqtt_stored`, `tls_stored`, `mqtt_key_stored`; None: the form goes by the
     mapping it shows), and after an error what was typed and the remove boxes of the
     submitted `form` (mqtt_password_view, tls_password_view, mqtt_key_password_view) and
-    its points JSON as it was posted (_reshown_points)."""
-    out = {"mapping": mapping, "is_new": is_new,
+    its points JSON as it was posted (_reshown_points). `live`: the mapping's live change
+    and its differences from the default (ops.live_box; None: none); `live_settings`:
+    the node that saves it has live and default settings (this one; a peer with the cap
+    live-settings): the form offers "Apply and save as default"."""
+    out = {"mapping": mapping, "is_new": is_new, "live": live,
+           "live_settings": live_settings,
            "modbus_points_json": (_reshown_points(form, mapping) if form is not None
                                   else _modbus_points_json(mapping)),
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,
@@ -951,6 +956,7 @@ def _form_error(render: Callable[..., Response], request: Request, state: AppSta
     stored = state.config.get_mapping(form.get("id") or "")
     mapping = mapping_for_rerender(form, stored, ports)
     rev = mapping_revision(state.config.secret_key, stored) if stored is not None else ""
+    from .ops import mapping_live_box   # (ops imports this module)
     return render(request, "_mapping_form.html", status_code=400,
                   **form_context(mapping, ports, netinfo.list_ip_candidates(),
                                  is_new=stored is None, error=message, rev=rev,
@@ -959,4 +965,5 @@ def _form_error(render: Callable[..., Response], request: Request, state: AppSta
                                  mqtt_stored=stored.mqtt.password if stored else "",
                                  tls_stored=stored.network.tls_key_password if stored else "",
                                  mqtt_key_stored=stored.mqtt.client_key_password if stored else "",
-                                 form=form))
+                                 form=form, live_settings=True,
+                                 live=mapping_live_box(state, stored.id) if stored else None))

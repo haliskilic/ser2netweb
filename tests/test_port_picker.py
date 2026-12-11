@@ -240,7 +240,7 @@ def test_server_paths():
                   "network_bind_ip": "127.0.0.1", "network_port": str(free_port())}
         st, _h, _page = b.post("/api/mappings/save", fields)
         assert st == 200, st
-        assert any(m["serial"]["port"] == "/dev/ttyLP2" for m in srv.saved_config()["mappings"])
+        assert any(m["serial"]["port"] == "/dev/ttyLP2" for m in srv.live_config(b)["mappings"])
         st, _h, page = b.post("/api/mappings/save", dict(fields, name="bad",
                                                          serial_port="/dev/tty\tLP3"))
         assert st == 400 and "control character" in page and "banner error" in page, st

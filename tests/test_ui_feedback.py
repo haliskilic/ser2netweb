@@ -117,13 +117,13 @@ def test_notices():
                     "network_bind_ip": "127.0.0.1", "network_port": str(free_port())}
             st, h, body = b.post("/api/mappings/save", form, htmx=True)
             assert st == 200 and body == "" and h.get("HX-Trigger") == "refreshMappings"
-            assert note(h) == ("ok", "“Gamma” saved."), note(h)
+            assert note(h) == ("ok", "“Gamma” applied."), note(h)
             assert focus(h) == "m-fb0000000003-edit", "the focus goes back to the row"
             st, h, _ = b.post("/api/mappings/save", {**form, "id": "", "name": "Zeta",
                                                      "serial_port": "/dev/ser2net-feedback-z",
                                                      "network_port": str(free_port())}, htmx=True)
-            new = next(m["id"] for m in srv.saved_config()["mappings"] if m["name"] == "Zeta")
-            assert note(h) == ("ok", "“Zeta” saved.") and focus(h) == f"m-{new}-edit", \
+            new = next(m["id"] for m in srv.live_config(b)["mappings"] if m["name"] == "Zeta")
+            assert note(h) == ("ok", "“Zeta” applied.") and focus(h) == f"m-{new}-edit", \
                 "a new mapping: the focus to its row (no new form: that would add it twice)"
 
             st, h, _ = b.post("/api/mappings/fb0000000003/start", htmx=True)
@@ -152,7 +152,7 @@ def test_notices():
                               htmx=True)
             kind, text = note(h)
             assert st == 200 and kind == "warn" and \
-                text.startswith("“Delta” saved, but it could not start: "), (kind, text)
+                text.startswith("“Delta” applied, but it could not start: "), (kind, text)
 
             st, h, body = b.post("/api/mappings/bulk", {"action": "restart",
                                                         "ids": ["fb0000000003", "fb0000000004"]},

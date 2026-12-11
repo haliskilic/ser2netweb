@@ -5,8 +5,57 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+**Upgrade note for 3.4.0 (a draft, to be finished at the release):** the changes of mappings
+and CAN buses through the REST API are live now, as in the web UI. **A script that changes
+mappings or CAN buses through the API must call `POST /api/v1/mappings/{id}/save-default`
+(`POST /api/v1/can/buses/{id}/save-default`, or `POST /api/v1/live-changes/save-default` for
+several) to keep a change across a restart of ser2netweb**; without it, the next start runs
+the default in `config.json` again. The requests and answers are otherwise those of 3.3
+(new fields only).
 
 ### Added
+- **Live and default settings for mappings and CAN buses** (#175): a change of a mapping or
+  a CAN bus applies at once and is *live*; `config.json` keeps its *default*, which is what
+  the next start runs, until the change is saved as default. A mapping or bus can be saved
+  as default or put back to its default on its own, or all live changes at once; one that
+  would clash with the default or the live version of another (two mappings on one port) is
+  refused with the other one's name, and what is saved as default or put back to default is
+  held to the rules an edit is (ser2netweb's own ports, port pools, serial ports, the admin
+  UI's TLS key, MQTT client IDs and topics). A live delete keeps the mapping's logs and
+  traces and a CAN bus's folder (its databases, replays) until the delete is saved as
+  default, so going back to the default finds them; a mapping or bus that exists only live
+  goes with its files when it is deleted or put back to default. A CAN bus's database file
+  detached live stays while its default attaches it, and goes once neither does. A timed
+  capture's end is kept in the default too (it still survives a restart). Live changes that are not saved are named in the log and in the audit log
+  (`live_changes_dropped`) when ser2netweb stops, and listed by the update dialog and the
+  approval of the mode *Automatic* ("N live changes are not saved as default and will be
+  lost"); an admin's install then needs *Install anyway*, while the mode *Automatic* and a
+  fleet rollout install all the same and say in the log how many they drop. Audit records `mapping_save_default`,
+  `mapping_revert`, `can_bus_save_default`, `can_bus_revert`, `live_save_all`,
+  `live_revert_all` (REST API: `api_…`). `config.json`'s format does not change.
+- Web UI: a **Live change** / **Added live** badge on the mappings' and CAN buses' rows, a
+  greyed **Deleted live** row for what was deleted live, **Save as default** and **Back to
+  default** per row (each asks first) and in a banner above the lists that counts the live
+  changes ("N live changes … are lost when ser2netweb restarts"); the mapping form's and the
+  CAN bus form's **Apply** and **Apply and save as default**, and their **Differences from
+  the default** (setting, default, live value; a password only as changed) with **Back to
+  default**, also on a CAN bus's page. Turkish: canlı / varsayılan.
+- REST API 1.7.0 (feature `live-settings`): `live_change` (`null`, `changed`, `added`) on
+  every mapping and CAN bus in an answer and `saved` on an edit's; `GET /api/v1/live-changes`;
+  `GET /api/v1/mappings/{id}/default`, `POST /api/v1/mappings/{id}/save-default`,
+  `POST /api/v1/mappings/{id}/revert` (operator tokens; also for a mapping deleted live);
+  `GET /api/v1/can/buses/{id}/default`, `POST …/save-default`, `POST …/revert` (admin
+  tokens; also under the web UI's `/api/can`); `POST /api/v1/live-changes/save-default` and
+  `POST /api/v1/live-changes/revert` (body `{"mappings": [...], "can_buses": [...]}`, none:
+  all; CAN buses need an admin token). `404` for an unknown id, `409` (`conflict`) naming
+  the other mapping or bus a clash is with, `412` for a stale `If-Match`, which
+  `PATCH /api/v1/mappings/{id}` now takes too. `openapi.json` describes them.
+- LAN cluster: a node's `/api/cluster/local` has each mapping's and CAN bus's `live_change`,
+  its `live_changes` and the cap `live-settings`; the fleet view shows a peer's live changes
+  (badges, its mappings deleted live) with **Save as default** and **Back to default**
+  through the new signed calls `mapping-save-default` and `mapping-revert`, and its edit
+  form's **Apply and save as default**. A peer without the cap (3.3 and older) is shown and
+  managed as before.
 - Updates, pip / pipx: a way back, as the Windows exe and the Linux binary have. Before pip
   replaces it, the version that runs is kept as a wheel in `updates/previous/` of the data
   folder, made of its own files as pip installed them (each checked against the SHA-256 pip
@@ -33,6 +82,30 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 - The `.deb` / `.rpm` packages install the user guide, `GUIDE.md` and its Turkish twin
   `REHBER.md`, in `/usr/share/doc/ser2netweb`, and so do the distributions' recipes in
   `packaging/` (Debian, Fedora, openSUSE, Arch, Alpine, Gentoo) with the READMEs.
+
+### Changed
+- The changes of mappings and CAN buses no longer write `config.json` (see Added): the
+  mapping form, a cluster node's remote edit, the REST API's POST / PUT / PATCH / DELETE,
+  start, stop and restart, Copy, the CAN bus form, its periodic frames and databases. Their
+  requests and answers are as before; the messages say "applied" instead of "saved". The
+  other settings (accounts, tokens, the Settings sections, port pools, …) are saved at once
+  as before, with the default mappings and buses.
+- An import (Settings, `POST /api/v1/import`, a backup's "only its mappings") makes its
+  mappings and CAN buses live; the port pools it brings are saved. A reload of
+  `config.json` (SIGHUP, `--reload`, Settings) and a backup restore set the defaults: a
+  mapping or bus without a live change runs the new default, one with a live change keeps
+  it; a reload whose defaults would clash with a live change is refused, naming it. Port
+  pools are checked against the default mappings too, and Copy keeps clear of them.
+- A mapping or CAN bus without an id in `config.json` (written by hand) gets one at start,
+  and the start writes it into `config.json` (before, it got a new one at every load).
+- The adapter settings set on a running CAN bus (its settings panel, `PUT …/settings`, the
+  WebSocket's `settings`) are a live change of the bus, without a restart of its hub: saved
+  as default they are kept (before, they lasted until the bus started afresh); put back to
+  default, the bus starts afresh with the saved ones.
+- The mapping form's *Save changes* is now *Apply* (live), next to *Apply and save as
+  default*; the CAN bus form's *Save* likewise. A delete asks with what it keeps until the
+  delete is saved as default. The audit records of live edits have `(live)` after their
+  detail (`mapping_save`, `api_mapping_patch`, `can_bus_update`, `cluster_remote_save`, …).
 
 ### Fixed
 - Updates, mode *Automatic*: a release that waits for an admin's approval is said to be

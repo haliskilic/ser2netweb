@@ -35,7 +35,7 @@ import types
 
 from _asgi import App, cookies
 
-from ser2netweb import reload
+from ser2netweb import live, reload
 from ser2netweb.can import manager as can_manager
 from ser2netweb.can.backend import NotSupported
 from ser2netweb.can.manager import STOP_TIMEOUT_S, CanApplied
@@ -397,6 +397,8 @@ def test_restore_import_export():
             async with st.edit_config():
                 st.config.can_buses.clear()
             await st.can.apply(st.config.can_buses)
+            # (a deletion is live, ser2netweb/live.py: here saved as default too)
+            await live.save_default(st, mappings=(), can_buses=None)
 
         run(drop())
         assert st.can.hub("a") is None and ("stop", STOP_TIMEOUT_S) in first.calls

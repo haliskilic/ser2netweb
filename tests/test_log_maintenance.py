@@ -415,6 +415,7 @@ async def _replaced():
 
     from test_login_throttle import CSRF, call
 
+    from ser2netweb import live
     from ser2netweb.web import auth
     from ser2netweb.web.server import build_app
 
@@ -449,11 +450,15 @@ async def _replaced():
         assert len(gone) == 5 and all(not lg.handlers for lg in gone.values()), gone
         assert all(os.path.exists(state.mapping_log_path(mid)) for mid in gone), \
             "the files stay until the next start"
-        # restoring the first backup brings "First" back and closes the imported ones
+        # restoring the first backup sets the defaults (the imports are live changes, which
+        # stay: ser2netweb/live.py); going back to them brings "First" back and closes the
+        # imported ones
         oldest = state.store.backup_names()[-1]
         s, _h, page = await call(app, "POST", "/settings/backups/restore", {"name": oldest},
                                  headers=headers)
-        assert s == 303 and [m.id for m in state.config.mappings] == [first], page[-300:]
+        assert s == 303 and {m.id for m in state.config.mappings} == now, page[-300:]
+        await live.revert(state, None, None)
+        assert [m.id for m in state.config.mappings] == [first]
         assert set(state._mapping_loggers) == {first}
         assert all(not seen[mid].handlers for mid in now)
         await state.supervisor.stop_all()

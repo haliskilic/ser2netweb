@@ -122,7 +122,7 @@ def main():
         token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
         st, _, page = admin.post("/settings/config/import/apply", {"token": token, "mode": "merge"})
         assert "Imported: 2 added" in page, page[page.find("banner"):][:300]
-        saved = {m["name"]: m for m in srv.saved_config()["mappings"]}
+        saved = {m["name"]: m for m in srv.live_config(admin)["mappings"]}
         assert saved["plc"]["enabled"] is True
         assert saved["console"]["enabled"] is False, "a connection whose login is lost must not start"
         print("classic import: the preview says why a connection is held, and applying it keeps "
@@ -178,23 +178,23 @@ def main():
             f"2 mappings (ser2net.yaml (ser2net 4.x)); {warned} warnings: "), (warned, detail)
         assert "rotator r: imported as the port pool r" in detail and len(detail) <= 500
         assert [p["name"] for p in srv.saved_config()["pools"]] == ["r"]
-        assert {m["name"]: m["network"]["pool"] for m in srv.saved_config()["mappings"]
+        assert {m["name"]: m["network"]["pool"] for m in srv.live_config(admin)["mappings"]
                 if m["name"] in ("lab", "bench")} == {"lab": "r", "bench": ""}
         print("preview: each mapping as it will be, its warnings in its row (protection first); "
               "applied from a Turkish page: warnings in all.log and the audit log in English  OK")
 
         # a 2.7 script's one-step import only ever sent JSON: a classic file goes through
         # the preview
-        before = srv.saved_config()["mappings"]
+        before = srv.live_config(admin)["mappings"]
         st, _, page = admin.post("/settings/config/import", {"mode": "replace"},
                                  files={"file": ("ser2net.yaml", classic)})
         assert st == 400 and "imported through the preview" in page, (st, page[:300])
-        assert srv.saved_config()["mappings"] == before
+        assert srv.live_config(admin)["mappings"] == before
         print("one-step import of a classic file: refused, pointing to the preview  OK")
 
-        before = srv.saved_config()["mappings"]
+        before = srv.live_config(admin)["mappings"]
         assert post_announcing(admin, "/settings/config/import", MAX_FILE_BYTES + 2**20) == 413
-        assert srv.saved_config()["mappings"] == before and admin.get("/settings")[0] == 200
+        assert srv.live_config(admin)["mappings"] == before and admin.get("/settings")[0] == 200
         print("an upload over the import size limit is refused (413) before it is read  OK")
     print("\nPASS: imports never open a connection wider, and oversized files are refused")
 

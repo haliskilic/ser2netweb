@@ -52,6 +52,9 @@ def main():
         def csrf():
             return next((c.value for c in jar if c.name == ui_cookie("ser2net_csrf", UI)), "")
 
+        def live():  # the mappings that run (a change is live: ser2netweb/live.py)
+            return json.loads(op.open(BASE + "/settings/config/export").read().decode())
+
         def post(path, data, header=True):
             req = urllib.request.Request(BASE + path,
                                          data=urllib.parse.urlencode(data).encode(), method="POST")
@@ -74,7 +77,7 @@ def main():
             "network_mode": "server", "network_protocol": "raw", "network_bind_ip": "127.0.0.1",
             "network_port": str(free_port()), "network_max_connections": "1",
             "mqtt_client_id": "s2n-mx"})
-        cfgdoc = json.load(open(cfg))
+        cfgdoc = live()
         mid = cfgdoc["mappings"][0]["id"]
 
         # 1) metrics endpoint (auth-protected)
@@ -92,20 +95,20 @@ def main():
         # 3) duplicate
         r = post(f"/api/mappings/{mid}/duplicate", {"_csrf": csrf()})
         assert r.status == 200
-        names = [m["name"] for m in json.load(open(cfg))["mappings"]]
+        names = [m["name"] for m in live()["mappings"]]
         assert "MX (copy)" in names, names
         # the copy must have bumped its port (no clash)
-        ports = [m["network"]["port"] for m in json.load(open(cfg))["mappings"]]
+        ports = [m["network"]["port"] for m in live()["mappings"]]
         assert len(set(ports)) == len(ports), ports
         # ...and no MQTT client id of its own: a broker drops one of two connections
         # with the same id
-        ids = {m["name"]: m["mqtt"]["client_id"] for m in json.load(open(cfg))["mappings"]}
+        ids = {m["name"]: m["mqtt"]["client_id"] for m in live()["mappings"]}
         assert ids == {"MX": "s2n-mx", "MX (copy)": ""}, ids
         print("duplicate: copy created with bumped port, without the MQTT client id  OK")
 
         # 3b) regression: deleting a mapping that never created a log file must NOT 500
         #     (the disabled "(copy)" never started, so data/logs/<id>.log doesn't exist)
-        copy_id = next(m["id"] for m in json.load(open(cfg))["mappings"]
+        copy_id = next(m["id"] for m in live()["mappings"]
                        if m["name"] == "MX (copy)")
         dreq = urllib.request.Request(BASE + f"/api/mappings/{copy_id}", method="DELETE")
         dreq.add_header("X-CSRF-Token", csrf())
@@ -115,7 +118,7 @@ def main():
         except urllib.error.HTTPError as e:
             code = e.code
         assert code == 200, f"delete of no-log mapping should be 200, got {code}"
-        assert "MX (copy)" not in [m["name"] for m in json.load(open(cfg))["mappings"]]
+        assert "MX (copy)" not in [m["name"] for m in live()["mappings"]]
         print("delete: mapping with no log file deleted cleanly (no 500)  OK")
 
         # 4) import (multipart) — replace with a single different mapping
@@ -132,7 +135,7 @@ def main():
         req = urllib.request.Request(BASE + "/settings/config/import", data=bodyb, method="POST")
         req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
         op.open(req, timeout=10)
-        names = [m["name"] for m in json.load(open(cfg))["mappings"]]
+        names = [m["name"] for m in live()["mappings"]]
         assert names == ["IMPORTED"], names
         print("import: mappings replaced from uploaded JSON  OK")
 

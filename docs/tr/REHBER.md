@@ -39,6 +39,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
   [klasik ser2net'ten geçiş](#klasik-ser2netten-geçiş)
 - [Kullanım](#kullanım):
   [başka programlarla paylaşılan seri portlar](#başka-programlarla-paylaşılan-seri-portlar-linux)
+- [Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)
 - [CAN hatları](#can-hatları)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
@@ -713,7 +714,9 @@ düzenlemeye gerek yok.
 
 - **REST API:** otomasyon için JSON API (`/api/v1`) — eşleme CRUD, başlat/durdur/yeniden,
   durum ve portlar; **bearer-token** kimlik doğrulama (rol seçilebilir — `viewer`
-  salt-okunur); OpenAPI 3.0 (`/api/v1/openapi.json`). Token, Ayarlar'dan üretilir.
+  salt-okunur); OpenAPI 3.0 (`/api/v1/openapi.json`). Token, Ayarlar'dan üretilir. Bir
+  değişiklik varsayılan olarak kaydedilene kadar canlıdır (`/live-changes`,
+  `.../save-default`, `.../revert`).
 - **LAN cluster (filo yönetimi):** aynı ağdaki düğümler birbirini **otomatik bulur**
   (imzalı UDP broadcast — mDNS yok) ve bir düğüm **tüm düğümlerin eşlemelerini tek
   tabloda** gösterir; her satır hangi bilgisayara ait olduğunu (ad + IP) ve her düğümün
@@ -727,7 +730,8 @@ düzenlemeye gerek yok.
   **imzalanır** (anahtarın kendisini yalnızca 2.8.0 ya da daha eski sürümle çalışan düğümler
   alır; bkz. Güvenlik → LAN cluster). Eşlere her zaman doğrudan bağlanılır, hiçbir zaman HTTP
   proxy üzerinden bağlanılmaz (`HTTP(S)_PROXY` / `ALL_PROXY` yalnızca webhook ve SSO için
-  geçerlidir).
+  geçerlidir). Bir eşin canlı değişiklikleri (3.4.0 ve sonrası) etiketlerle, canlı sildikleri
+  gri satırlarla, **Varsayılan olarak kaydet** ve **Varsayılana dön** düğmeleriyle görünür.
 
 ### CAN
 
@@ -1245,7 +1249,9 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   ağ modu (server/client/udp), protokol, bind/remote IP:port, erişim kuralları.
 - **Başlat/Durdur/Yeniden başlat/Kopyala/Sil:** her satırda. Bağlı istemci varken
   Durdur ve Yeniden başlat önce sorar (istemcilerin bağlantısı kesilir; durdurulan eşleme
-  durdurulmuş kalır); Sil, eşlemenin log ve trace dosyalarını da siler. **Kopyala**,
+  durdurulmuş kalır); Sil, silme varsayılan olarak kaydedilince eşlemenin log ve trace
+  dosyalarını da siler (bir eşlemenin her değişikliği o zamana kadar canlıdır:
+  [Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)). **Kopyala**,
   `<ad> (copy)` (`(copy 2)`, …) adlı kapalı bir kopya oluşturur: bir sonraki boş port
   (taşıma protokolü ve adresine göre, ser2netweb'in kendi portlarından biri değil; 65535'ten
   sonra aşağı doğru aranır), MQTT client ID'si yok, base topic `<topic>-copy` (`-copy-2`,
@@ -1257,7 +1263,10 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
 - **Düzenle:** eşleme değişmeden önce açılmış bir düzenleme formu (başka bir kullanıcı ya da
   sekme, bir başlatma ya da durdurma, REST API) kaydedilmez: girdiğin değerler ve bir notla
   geri gelir; yeniden kaydetmek o değişikliklerin yerine bunları yazar. Eşlemesi bu arada
-  silinmiş bir form yeni bir eşleme olarak geri gelir.
+  silinmiş bir form yeni bir eşleme olarak geri gelir. **Uygula** eşlemeyi canlı değiştirir;
+  **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
+  da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
+  **Varsayılana dön**'ü gösterir.
 - **Log:** eşlemenin geçmiş logu (en yeni üstte, restart sonrası kalıcı).
 - **İzle:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
   eşlemelerinde operator'ler cihaza yazabilir (Modbus gateway konsolu yalnızca hattı izler
@@ -1285,8 +1294,9 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   parolasız rol), admin TLS (yol ver, dosyaları yükle veya self-signed üret; daha önce üretilen çift `*.bak`
   olarak saklanır; yeni bağlantılar hemen kullanır, yeniden başlatma gerekmez), **REST API
   token'ları** üret/iptal et ya da ilk token'ın yalnızca rolünü değiştir (tek seferlik
-  token'ın Kopyala düğmesi var), **Eşlemeleri dışa / içe aktar** (JSON), **Yapılandırma
-  yedekleri** (kayıtlı bir `config.json`'u geri yükle; *config.json'u yeniden yükle*),
+  token'ın Kopyala düğmesi var), **Eşlemeleri dışa / içe aktar** (JSON; içe aktarma
+  canlıdır), **Yapılandırma yedekleri** (kayıtlı bir `config.json`'u geri yükle;
+  *config.json'u yeniden yükle*: ikisi de varsayılanları koyar, canlı değişiklik korunur),
   **Saklama süresi** ve **bu kurulumun
   adı** (Yönetim arayüzü; ya da `SER2NETWEB_NODE_NAME`): bildirimler, tarayıcı sekmesi, üst bar
   ve LAN cluster'ın filo görünümü, aynı makinedeki kurulumların paylaştığı host adı yerine
@@ -1368,6 +1378,69 @@ kimliği), portu kimin tuttuğu (`fuser`, `lsof`, `LCK..` dosyaları), ModemMana
 mini UART'ı parity desteklemez, Modbus RTU 8E1 için `dtoverlay=disable-bt` ile PL011
 gerekir).
 
+## Canlı ve varsayılan ayarlar
+
+Bir eşlemenin ya da CAN hattının değişikliği hemen uygulanır ve **canlıdır**: eşleme formu,
+CAN hattı formu, çalışan bir hattın ayar paneli, başlatma, durdurma, yeniden başlatma,
+Kopyala, Sil, bir içe aktarma, bir küme düğümünün uzaktan düzenlemesi ve REST API'nin POST /
+PUT / PATCH / DELETE çağrıları. `config.json` her eşlemenin ve hattın **varsayılanını**
+tutar: ser2netweb'in yeniden başlayınca çalıştırdığı. Bir değişiklik **varsayılan olarak
+kaydedilene** kadar yeniden başlatma (bir güncellemeninki de) varsayılana döner. Diğer bütün
+ayarlar (hesaplar, token'lar, Ayarlar bölümleri, port havuzları, …) eskisi gibi hemen
+kaydedilir; `config.json`'un biçimi değişmez.
+
+- **Nerede görünür:** canlı değişikliği olan bir satırda **Canlı değişiklik** etiketi vardır
+  (**Canlı eklendi**: yalnızca canlı olarak var); canlı silinen bir eşleme ya da hat,
+  `config.json`'da hâlâ olduğu için listesinde gri bir **Canlı silindi** satırı olarak
+  kalır. Listenin üstündeki bir uyarı bunları sayar ("Eşlemelerin 3 canlı değişikliği
+  varsayılan olarak kaydedilmedi: ser2netweb yeniden başlayınca kaybolur") ve **Tümünü
+  varsayılan olarak kaydet** ile **Varsayılana dön** düğmelerini sunar; panonun uyarısı CAN
+  hatlarının canlı değişikliklerini de gösterir. Eşleme formu, bir CAN hattının formu ve
+  sayfası **Varsayılandan farklar**ı gösterir (ayar, varsayılanı, canlı değeri; bir parola
+  yalnızca değişti diye).
+- **Kaydetme ve geri dönme:** her satırda **Varsayılan olarak kaydet** ve **Varsayılana dön**
+  (ikisi de önce sorar), formlarda **Uygula** (canlı) ya da **Uygula ve varsayılan olarak
+  kaydet** (ikisi birden; kaydetme reddedilirse değişiklik canlı kalır ve bildirim nedenini
+  söyler). *Varsayılana dön* varsayılanı geri getirir ve çalışan hemen ona uyar: canlı
+  eklenen bir eşleme silinir, canlı silinen geri gelir, adaptör ayarları canlı değiştirilmiş
+  bir CAN hattı varsayılan ayarlarla yeniden başlar. Bir eşlemeyi değiştirebilen (operator)
+  onu kaydedebilir ya da geri döndürebilir; bir CAN hattınınki, düzenlemeleri gibi admin
+  ister (ayar paneli izin verildiğinde operator'lere açık kalır).
+- **Çakışmalar:** kaydedilen ya da geri döndürülen, bir düzenlemenin uyduğu kurallara uyar
+  (ser2netweb'in kendi portları, port havuzları, etkin başka bir eşlemenin kullandığı seri
+  port, yönetim arayüzünün TLS anahtarı, MQTT client ID'leri ve topic'leri); tek başına
+  kaydedilen, diğerlerinin varsayılanlarına da uymalıdır. A eşlemesi
+  canlı olarak B eşlemesinin varsayılanının hâlâ kullandığı porta geçtiyse A'yı tek başına
+  kaydetmek B'nin adıyla reddedilir: B'yi de varsayılan olarak kaydedin ya da hepsini.
+  Varsayılana dönmek de diğerlerinin canlı hâllerine göre aynı şekilde denetlenir.
+- **Dosyalar:** canlı bir silme, eşlemenin log ve trace dosyalarını (bir CAN hattının
+  veritabanları ve oynatmalarıyla klasörünü) silme varsayılan olarak kaydedilene kadar
+  korur; böylece *Varsayılana dön* onları bulur. Yalnızca canlı olarak var olan bir eşleme
+  ya da hat, silinince ya da varsayılana döndürülünce dosyalarıyla gider. Bir CAN hattının
+  canlı olarak ayrılan veritabanı dosyası, hattın varsayılanı onu bağladıkça kalır (REST
+  yanıtında `"kept": true`) ve hiçbiri bağlamayınca gider. Süreli bir kaydın bitişi varsayılanda da
+  tutulur (yeniden başlatmadan eskisi gibi sağ çıkar).
+- **Yeniden başlatma, yeniden yükleme, geri yükleme, güncelleme:** yeniden başlatma
+  varsayılanları çalıştırır; düşürdüğü canlı değişiklikler log'da ve denetim kaydında
+  (`live_changes_dropped`) adlarıyla yazılır. `config.json`'u yeniden yüklemek (SIGHUP,
+  `--reload`, *config.json'u yeniden yükle*) ve bir yedeği geri yüklemek yeni varsayılanlar
+  koyar: canlı değişikliği olmayan bir eşleme ya da hat yeni varsayılanını çalıştırır,
+  olan canlı değişikliğini korur (ve onu yeni varsayılana göre gösterir); varsayılanları
+  korunan bir canlı değişiklikle çakışacak bir yeniden yükleme onun adıyla reddedilir. Bir
+  güncellemenin *Kur*'u düşüreceği canlı değişiklikleri listeler ("N canlı değişiklik
+  varsayılan olarak kaydedilmedi ve kaybolacak") ve *Yine de kur* ile devam eder;
+  *Otomatik* mod yine de kurar ve log satırı kaç tanesini düşürdüğünü söyler.
+- **İçe aktarma:** bir içe aktarma (Ayarlar, `POST /api/v1/import`, bir yedeğin yalnızca
+  eşlemeleri) de canlıdır: yeniden başlatmadan sonra da kalması için varsayılan olarak
+  kaydedin. Getirdiği port havuzları kaydedilir.
+- **REST API ve küme:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
+  ([REST API](#rest-api)); filo görünümü bir eşin canlı değişikliklerini aynı düğmelerle
+  gösterir (3.4.0 ya da sonrasını çalıştıran bir eş: [LAN cluster](#rest-api-ve-lan-cluster)).
+- **Denetim kaydı:** canlı bir düzenleme kaydını korur (`mapping_save`, `api_mapping_patch`,
+  `can_bus_update`, …), ayrıntısının sonunda `(live)` ile; kaydetme ve geri dönme
+  `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
+  `live_save_all`, `live_revert_all` (REST API'ninkiler başında `api_` ile).
+
 ## CAN hatları
 
 ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
@@ -1384,7 +1457,10 @@ konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi. Bi
 eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
-tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler.
+tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Bir
+hattın değişiklikleri (formu, başlatma ve durdurma, sayfasında ayarlanan adaptör ayarları)
+varsayılan olarak kaydedilene kadar bir eşlemeninki gibi canlıdır
+([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)).
 
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
 kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
@@ -1457,7 +1533,9 @@ curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/tra
 curl -H "Authorization: Bearer $TOKEN" -O http://HOST:8080/api/v1/mappings/<id>/traces/<id>-capture.log
 ```
 Uç noktalar: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
-`POST /mappings/{id}/{start|stop|restart}`, `GET/DELETE /mappings/{id}/traces`,
+`POST /mappings/{id}/{start|stop|restart}`, `GET /mappings/{id}/default`,
+`POST /mappings/{id}/{save-default|revert}`, `GET /live-changes`,
+`POST /live-changes/{save-default|revert}`, `GET/DELETE /mappings/{id}/traces`,
 `GET/DELETE /mappings/{id}/traces/{name}`, `POST/DELETE /mappings/{id}/capture`,
 `POST /import`, `GET /status`, `GET /ports`,
 `GET/PUT /pools` (port havuzları ve durumları; `PUT` hepsinin yerine geçer:
@@ -1466,11 +1544,12 @@ Uç noktalar: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET /health` ve `GET /openapi.json` (ikisi de kimlik doğrulamasız).
 **CAN hatları** (`features` içinde `can`): `GET /can/adapters`, `GET/POST /can/buses` (bir
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
-/can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/status`,
+/can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
+`POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`,
 `.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
 bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
 bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings`
-(bit zamanlaması ve modlar hemen, kaydedilmeden), `POST .../flush`, `POST .../busrestart`,
+(bit zamanlaması ve modlar hemen: hattın canlı bir değişikliği), `POST .../flush`, `POST .../busrestart`,
 `POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
 (alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
 hattın USB adaptörünü ödünç verme (özel mod): `GET/POST/DELETE /can/buses/{id}/lend`
@@ -1504,6 +1583,40 @@ noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen 
 ya da yalnızca değişen sayaçlarla yanıt verir) tarayıcı içindir: script'ler `/api/v1`
 kullanır.
 
+**Canlı ve varsayılan ayarlar** (`features` içinde `live-settings`, API 1.7.0): API'den
+yapılan bir değişiklik, web arayüzündeki gibi canlıdır
+([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)): yanıtında `"saved": false`
+vardır, yanıttaki her eşleme ve CAN hattının `live_change` alanı vardır (`null`,
+`"changed"`, `"added"`) ve ser2netweb yeniden başlayınca varsayılan yine çalışır. **Eşlemeleri
+ya da CAN hatlarını değiştiren bir betik, değişikliğin yeniden başlatmadan sonra da kalması
+için onu varsayılan olarak kaydetmelidir:**
+```bash
+# varsayılanlardan farklı olan
+curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/live-changes
+# bir eşlemenin değişikliğini tut ya da varsayılanına döndür
+curl -X POST -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/save-default
+curl -X POST -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/mappings/<id>/revert
+# birkaçı birden (gövde yok: bütün canlı değişiklikler; CAN hatları admin token'ı ister)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"mappings": ["<id>", "<id2>"]}' http://HOST:8080/api/v1/live-changes/save-default
+```
+`GET /mappings/{id}/default` varsayılanı döndürür (yalnızca canlı olarak var olan bir eşleme
+için `404`; gizli değerler viewer token'ına `GET`'teki gibi maskelenir). `POST
+.../save-default` ve `.../revert` canlı silinmiş bir eşleme için de çalışır ve `{"id", "name",
+"change", "saved", "live_change"}` döndürür (`change`: sahip olduğu canlı değişiklik,
+`null`: yapılacak bir şey yoktu; `warnings`: geri getirilen ama başlamayan); `GET
+/can/buses/{id}/default`, `POST .../save-default` ve `.../revert` bir CAN hattı için de aynı
+(düzenlemeleri gibi admin token'ı). `POST /live-changes/save-default` ve
+`/live-changes/revert` `{"mappings": [...], "can_buses": [...]}` alır (verilmeyen tür:
+hiçbiri, `null`: hepsi, gövde yok: her şey; başka bir anahtar: `400`), ya hepsi ya hiçbiri;
+CAN hatları işin içindeyse operator token'ı `403` alır ve onun çağrısı hiçbir CAN hattına
+dokunmaz. Hatalar: ne canlı ne kayıtlı olan bir kimlik için `404`, sonuç
+çağrının dışarıda bıraktığı başka bir eşlemenin ya da hattın hâliyle çakışacaksa `409`
+(`conflict`; ayrıntı onun adını verir: onu da ya da hepsini alın), `config.json`
+yazılamıyorsa `500`. `PATCH /mappings/{id}` de `If-Match` alır (eskiyse `412`). GET
+/live-changes: `{"count", "mappings": [{"id", "name", "change"}], "can_buses": [...]}`,
+canlı silinenler de (`"removed"`).
+
 **`PUT` eşlemenin tamamını değiştirir.** Gövdenin içermediği her alan, yeni bir eşlemedeki
 gibi varsayılanını alır: `0.0.0.0` üzerinde 4001 portunu dinler, istemci izin listesi yoktur,
 salt okunur değildir, etkindir (durdurulmuş bir eşleme başlar), TLS, MQTT ve trace kapalıdır,
@@ -1513,8 +1626,9 @@ gönderin, ya da **`PATCH`** kullanın: yalnızca gövdenin adını verdiği ala
 RFC 7396 JSON merge patch. Bir nesne kayıtlı olanla birleşir (`{"network":{"port":4002}}` bind
 adresini ve izin listesini korur), bir liste ya da değer eskisinin yerine geçer, `null` ise
 alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Sonuç her düzenleme
-gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Her değişiklikten
-önceki yapılandırma `backups/` içinde kalır.
+gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Bir değişiklik
+varsayılan olarak kaydedilene kadar canlıdır (aşağıda); varsayılan olarak kaydetme önceki
+yapılandırmayı `backups/` içinde tutar.
 **Trace dosyaları:** `GET /mappings/{id}/traces` bir eşlemenin trace dosyalarını listeler
 (`name`, bayt olarak `size`, son yazılma zamanı Unix zamanı olarak `time`; ayrıca `tracing`,
 şu an yazılan `file` ve `capture_until`). Listelemek ve bir dosyayı indirmek
@@ -1528,8 +1642,8 @@ bitirir; `trace_both` ile zaten kaydedilen bir eşleme `409` yanıtı verir.
 `options.trace_until` (kaydın bitiş zamanı) salt okunurdur: `PUT`, `PATCH` ya da
 `POST /mappings` gövdesindeki değeri yok sayar (onu içermeyen bir `PUT` kaydı korur), içe
 aktarmalar da öyle; bir eşlemenin kopyasında süreli kayıt olmaz.
-`GET /mappings/{id}` eşlemenin revizyonunu `ETag` olarak verir: bunu bir `PUT` ya da
-`DELETE` ile `If-Match` olarak geri gönderirsen eşleme yalnızca o zamandan beri kimse
+`GET /mappings/{id}` eşlemenin revizyonunu `ETag` olarak verir: bunu bir `PUT`, `PATCH`
+ya da `DELETE` ile `If-Match` olarak geri gönderirsen eşleme yalnızca o zamandan beri kimse
 değiştirmediyse değişir (yoksa `412`, `precondition_failed`); `If-Match` olmadan eskisi gibi
 çalışır.
 Başlatma ve durdurma idempotenttir: ayarlarıyla zaten çalışan bir eşlemeyi başlatmak ya da
@@ -1556,8 +1670,8 @@ Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğ
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya
 da komut topic'ini kullanacak bir başlatmada — `400` (`validation`),
 `config.json` yazılamıyorsa (dolu ya da salt okunur disk) `500` (`save_failed`) döner.
-Durdurma her zaman durdurur; `config.json` yazılamıyorsa yanıttaki `warning`, eşlemenin
-ser2netweb yeniden başlayınca yine çalışacağını söyler.
+(Değişiklik artık canlı olduğundan bunu yalnızca varsayılan olarak kaydetme yazar.)
+Durdurma her zaman durdurur.
 
 **Tek değişiklikte çok sayıda eşleme:** `POST /import`, **Ayarlar → Eşlemeleri dışa / içe aktar**'ın
 yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`), bütün bir
@@ -2048,7 +2162,14 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
   yeni sürüm** çalıştıran bir eşi etiketler, sürümler farklı olduğu sürece bir uyarı onları
   listeler, böyle bir eşin düzenleme formu bunu söyler ve eski bir eşin saklamadığı ayarları
   göstermez; bir eşe yalnızca sürümünün yapabildikleri sunulur (2.6.0'dan önce: yalnızca
-  izleme; 2.6.0: başlat, durdur, yeniden başlat, düzenleme yok).
+  izleme; 2.6.0: başlat, durdur, yeniden başlat, düzenleme yok; 3.4.0'dan önce: canlı ve
+  varsayılan ayar yok, değişiklikleri hemen kaydedilir ve *Varsayılan olarak kaydet* ya da
+  *Varsayılana dön* sunulmaz).
+- **3.4.0'dan eski bir düğüm bir 3.4 düğümünü düzenlerken:** onun bir 3.4 düğümünün
+  eşlemesini uzaktan düzenlemesi, başlatması, durdurması ya da yeniden başlatması o düğümde
+  canlıdır: eski düğüm "kaydedildi" der, ama orada biri onu varsayılan olarak kaydetmezse
+  (panosundan ya da bir 3.4 düğümünün filo görünümünden) değişiklik 3.4 düğümü yeniden
+  başlayınca kaybolur. Önce eski düğümleri yükseltin.
 - **Eski düğümlerden gelen düzenlemeler:** 2.9.0 düğümü, eski bir düğümün formunun
   gönderemediği her ayarı korur; örneğin MQTT client ID'si (2.9.0'dan önce alanı yok), USB
   kimliği ve Modbus noktalarının `writable` değeri (2.8.0'dan önce), RS-485 (2.6.1 / 2.6.2)
@@ -2509,7 +2630,8 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
 1. **Önceki adım.** Sayfa bir kurulumun neleri yarıda keseceğini listeler: USB/IP üzerinden
    ödünç verilmiş bir CAN hattı adaptörü, süren bir yakalama, oynatma, test işi ya da zaman
    çizelgesi kaydı, bir eşlemenin süreli kaydı, onay bekleyen yüklenmiş bir eşleme içe
-   aktarması. Ancak *Yine de kur* (`"force": true`) ile devam eder. Kaç istemcinin
+   aktarması, varsayılan olarak kaydedilmemiş canlı değişiklikler (yeniden başlatma onları
+   düşürür). Ancak *Yine de kur* (`"force": true`) ile devam eder. Kaç istemcinin
    bağlantısının kesileceğini de söyler.
 2. **İndirme ve doğrulama.** Sürümün bu kuruluma ait dosyası veri klasöründe
    `updates/staged/<sürüm>/` içine konur (*İndir* modunda zaten oradadır): geçici bir adla
@@ -2737,7 +2859,9 @@ kurar:
   son beş dakikasında hiçbir şey başlamaz;
 - **yarıda keseceği hiçbir şey çalışmıyordur** (*Kur*'un listeledikleri: ödünç verilmiş bir
   CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş, bir zaman çizelgesi kaydı, bir
-  eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma); öyleyse pencere bitene kadar
+  eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma; varsayılan olarak
+  kaydedilmemiş canlı değişiklikler onu bekletmez: log satırı yeniden başlatmanın kaç
+  tanesini düşürdüğünü söyler); öyleyse pencere bitene kadar
   beş dakikada bir yeniden bakar, sonra bir sonraki pencereyi bekler.
 
 Sonra bir adminin *Kur*'u gibi kurar (yedek, devir, yeni sürümün kendi kontrolü, geri alma);

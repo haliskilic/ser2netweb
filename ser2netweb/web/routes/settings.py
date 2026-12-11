@@ -21,7 +21,9 @@ from urllib.parse import urlencode
 from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
-from ... import clock, console, envvars, i18n, importer, optional, reload, storage, tlsreload
+from ... import (
+    clock, console, envvars, i18n, importer, live, optional, reload, storage, tlsreload,
+)
 from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKENS_MAX, BACKUPS_MIN_KEPT,
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
@@ -1636,7 +1638,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                             legacy: bool = False) -> Response:
         """`legacy`: the one-step import of 2.7 scripts, answered with the page as before."""
         try:
-            rows, new_maps, backed_up = await ops.import_mappings(state, plan, mode)
+            rows, new_maps, edit = await ops.import_mappings(state, plan, mode)
         except ConfigError as e:
             error = _("Import rejected: {0}").format(e)
             if legacy:
@@ -1658,8 +1660,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         else:
             ok = _("Imported: {0} added, {1} updated, {2} unchanged.").format(
                 count["add"], count["update"], count["same"])
-        ok += " " + (_("The previous configuration was kept as a backup.") if backed_up else
-                     _("The previous configuration could not be kept as a backup (see all.log)."))
+        if edit.live:  # (its mappings and CAN buses: live.py)
+            ok += " " + _("The import is live: save it as default to keep it after a restart.")
+        if edit.saved:  # (port pools it brings)
+            ok += " " + (_("The previous configuration was kept as a backup.")
+                         if edit.backed_up else
+                         _("The previous configuration could not be kept as a backup (see "
+                           "all.log)."))
         if legacy:
             return await settings_get(request, section="import", ok=ok)
         return _done(request, "import", ok=ok)
@@ -2015,29 +2022,28 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      "personal_tokens", "personal_tokens_enabled"}
         notes: list[str] = []
         moved: list[str] = []
+        dropped: list[tuple[str, str]] = []
         cur = state.config
         prepared = None
         try:
             async with state.edit_config() as edit:
                 previous = {f.name: getattr(cur, f.name) for f in dataclasses.fields(AppConfig)}
+                previous["mappings"] = list(cur.mappings)    # (rebased in place below)
+                previous["can_buses"] = list(cur.can_buses)
                 applied_from = reload.capture(cur)
                 usable_before = cur.usable_admin_count()
-                for f in dataclasses.fields(AppConfig):
-                    if f.name not in keep:
-                        setattr(cur, f.name, getattr(restored, f.name))
-                # a mapping the backup has as it is keeps its object (its runner's), and so
-                # does a CAN bus
-                kept = {m.id: m for m in previous["mappings"]}
-                cur.mappings = [kept[m.id] if m.id in kept and kept[m.id].to_dict() == m.to_dict()
-                                else m for m in cur.mappings]
-                buses = {b.id: b for b in previous["can_buses"]}
-                cur.can_buses = [buses[b.id] if b.id in buses
-                                 and buses[b.id].to_dict() == b.to_dict() else b
-                                 for b in cur.can_buses]
-                reload.keep_env_address(cur.admin_ui)
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
-                moved = cur.find_moved_tls_files(state.data_dir)
+                # (the backup's own admin UI and mappings, before they are taken)
+                moved = restored.find_moved_tls_files(state.data_dir)
+                for f in dataclasses.fields(AppConfig):
+                    if f.name not in keep | {"mappings", "can_buses"}:
+                        setattr(cur, f.name, getattr(restored, f.name))
+                # the backup's mappings and CAN buses are the new defaults: what has no live
+                # change runs them (one it has as it is keeps its object, its runner's), a
+                # live change stays (live.rebase)
+                dropped = live.rebase(state, restored.mappings, restored.can_buses)
+                reload.keep_env_address(cur.admin_ui)
                 if moved:
                     notes.append(_("TLS files the backup names in another data directory are "
                                    "used from this one's tls folder."))
@@ -2067,6 +2073,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # clients, a changed one restarts, a removed one goes, the cluster restarts only
         # when its settings changed (and the CAN buses: CanManager.apply)
         await reload.apply_changes(state, applied_from)
+        await live.delete_dropped(state, dropped)  # (deleted live, now in neither layer)
         if state.admin_guard is not None:
             state.admin_guard.use_limits(cur.admin_ui)
         if (state.store.replaced_edit or {}).get("backup") == name:

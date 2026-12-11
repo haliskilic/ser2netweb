@@ -338,11 +338,55 @@ def test_endpoints():
         assert urllib.request.urlopen(legacy, timeout=10).status == 200
         users = [ln.split("\t")[4] for ln in open(os.path.join(tmp, "audit.log"),
                                                    encoding="utf-8").read().splitlines()
-                 if "\tcluster_remote_stop\tEDGE1\t" in ln]
+                 if "\tcluster_remote_stop\tEDGE1 (live)\t" in ln]
         assert users == ["cluster-peer:plcgw2/Ayşe İlker", "cluster-peer:tester01/op/1",
                          "cluster-peer", "cluster-peer"], users
         print("remote action: the sending node's user is recorded as its claim "
               "(cluster-peer:NODE/USER); without one, or with the raw key: cluster-peer  OK")
+
+        # live and default settings (3.4.0, ser2netweb/live.py): the payload says how each
+        # mapping differs from its default, the cap says the node takes mapping-save-default
+        # and mapping-revert, which are key-guarded (signed as mapping-save)
+        _, body = raw_request(ui, "/api/cluster/local", {"X-Cluster-Key": key})
+        data = json.loads(body)
+        assert "live-settings" in data["caps"], data["caps"]
+        rows = {m["name"]: m for m in data["mappings"]}
+        assert rows["EDGE1"]["live_change"] == rows["EDGE1 (copy)"]["live_change"] == "added"
+        assert data["live_changes"]["count"] == 2 and {
+            (r["name"], r["change"]) for r in data["live_changes"]["mappings"]} == {
+            ("EDGE1", "added"), ("EDGE1 (copy)", "added")}, data["live_changes"]
+        for path in ("/api/cluster/mapping-save-default", "/api/cluster/mapping-revert"):
+            assert raw_request(ui, path, method="POST")[0] == 403, path
+            # the raw key of a node running 2.8.0 or older (accepted elsewhere while legacy
+            # authentication is on): never, as /update/install - a node that can ask signs
+            st, body = raw_request(ui, path, {"X-Cluster-Key": key}, method="POST")
+            assert st == 403 and json.loads(body)["reason"] == "signed-only", (path, st, body)
+        body = urllib.parse.urlencode({"mapping_id": edge, "_actor": "op1",
+                                       "_actor_node": "plc gw/2"}).encode()
+        st, answer, _reply, _h, ok = signed_call(ui, key, "/api/cluster/mapping-save-default",
+                                                 "POST", body, to=node_id)
+        assert st == 200 and ok and answer == {"ok": True, "name": "EDGE1", "change": "added",
+                                               "saved": True, "failed": []}, (st, answer)
+        saved = json.load(open(os.path.join(tmp, "config.json"), encoding="utf-8"))
+        assert [m["name"] for m in saved["mappings"]] == ["EDGE1"], saved["mappings"]
+        assert "\tmapping_save_default\tEDGE1 (added)\tcluster-peer:plcgw2/op1\n" in open(
+            os.path.join(tmp, "audit.log"), encoding="utf-8").read()
+        body = urllib.parse.urlencode({"mapping_id": copy["id"]}).encode()
+        st, answer, _reply, _h, ok = signed_call(ui, key, "/api/cluster/mapping-revert", "POST",
+                                                 body, to=node_id)
+        assert st == 200 and ok and answer["change"] == "added", (st, answer)
+        _, body = raw_request(ui, "/api/cluster/local", {"X-Cluster-Key": key})
+        data = json.loads(body)
+        assert [(m["name"], m["live_change"]) for m in data["mappings"]] == [
+            ("EDGE1", None)] and data["live_changes"]["count"] == 0, data
+        body = urllib.parse.urlencode({"mapping_id": "nosuchmapping1"}).encode()
+        st, answer, _reply, _h, ok = signed_call(ui, key, "/api/cluster/mapping-revert", "POST",
+                                                 body, to=node_id)
+        assert st == 400 and ok and answer["ok"] is False and "no longer exists" in \
+            answer["error"], (st, answer)
+        print("cluster/local: live_change per mapping, live_changes and the cap live-settings; "
+              "mapping-save-default / mapping-revert key-guarded, signed only, audited with the "
+              "claim  OK")
 
         # the aggregated table (session-authed) renders this node + mapping
         html = op.open(f"http://127.0.0.1:{ui}/api/cluster/status", timeout=10).read().decode()
@@ -557,7 +601,7 @@ def test_manual_peer_and_remote_control():
         host = re.sub(r"[\s/]+", "", socket.gethostname())[:64]
         claim = f"cluster-peer:{host}/admin"   # A's host name and user, as A states them
         audit_b = open(os.path.join(tb, "audit.log"), encoding="utf-8").read()
-        assert f"\tcluster_remote_start\tREMOTE1\t{claim}\n" in audit_b, audit_b
+        assert f"\tcluster_remote_start\tREMOTE1 (live)\t{claim}\n" in audit_b, audit_b
         audit_a = open(os.path.join(ta, "audit.log"), encoding="utf-8").read()
         assert f"\tcluster_control_start\t127.0.0.1:{ui_b}/REMOTE1\tadmin\n" in audit_a, audit_a
         print("remote start of a peer's mapping via the unified view; both nodes' audit logs "
@@ -567,7 +611,13 @@ def test_manual_peer_and_remote_control():
         # few seconds was dropped by the remote action
         html = op.open(f"http://127.0.0.1:{ui_a}/api/cluster/status", timeout=10).read().decode()
         acts = rendered_actions(html, mid)
-        assert set(acts) == {"stop", "restart", "edit"}, f"stale fleet view after start: {acts}"
+        # (a start is a live change on B, ser2netweb/live.py: its badge, and the buttons
+        # that save it as default or put it back to default)
+        assert set(acts) == {"stop", "restart", "edit", "save-default", "revert"}, \
+            f"stale fleet view after start: {acts}"
+        assert acts["save-default"] == {"host": "127.0.0.1", "port": ui_b, "mid": mid,
+                                        "action": "save-default"}, acts
+        assert ">Live change</span>" in html and "1 live change<" in html, html
 
         # remote STOP via A's proxy -> B's mapping becomes disabled. A scheme in the
         # request is not used: the call goes to the peer's own address, never elsewhere.
@@ -622,16 +672,55 @@ def test_manual_peer_and_remote_control():
             time.sleep(0.1)
         assert json.loads(body)["mappings"][0]["serial"] == "/dev/ttyEDITED", \
             "remote edit did not change the peer's mapping"
-        assert notice() == ("ok", f"“REMOTE1” saved on 127.0.0.1:{ui_b}."), notice()
+        assert notice() == ("ok", f"“REMOTE1” applied on 127.0.0.1:{ui_b}."), notice()
         html = op.open(f"http://127.0.0.1:{ui_a}/api/cluster/status", timeout=10).read().decode()
         assert "ttyEDITED" in html, "A's fleet view must show the edit at once"
-        assert json.load(open(os.path.join(tb, "config.json")))["mappings"][0]["mqtt"][
-            "password"] == "remote1-broker-pw", "a blank password field keeps the peer's"
+        # (the edit is live on the peer, ser2netweb/live.py: its mapping as it runs)
+        _, body = raw_request(ui_b, f"/api/cluster/mapping-data?mid={mid}", hdr)
+        assert json.loads(body)["mapping"]["mqtt"]["password"] == "remote1-broker-pw", \
+            "a blank password field keeps the peer's"
         assert not trapped(trap), "the edit must be saved on the peer itself"
-        assert f"\tcluster_remote_save\tREMOTE1\t{claim}\n" in open(
+        assert f"\tcluster_remote_save\tREMOTE1 (live)\t{claim}\n" in open(
             os.path.join(tb, "audit.log"), encoding="utf-8").read()
         trap.close()
         print("remote edit of a peer's mapping took effect on the peer  OK")
+
+        # the edit is live on B: A's fleet view saves it as default there (B's
+        # mapping-save-default); B's config.json has it then, and the badge is gone
+        def b_saved_port():
+            return json.load(open(os.path.join(tb, "config.json"),
+                                  encoding="utf-8"))["mappings"][0]["serial"]["port"]
+        assert b_saved_port() == "/dev/ttyTEST", "a remote edit is live, not saved"
+        html = op.open(f"http://127.0.0.1:{ui_a}/api/cluster/status", timeout=10).read().decode()
+        acts = rendered_actions(html, mid)
+        assert "save-default" in acts and "revert" in acts, acts
+        assert post_a("/api/cluster/live-peer", acts["save-default"]) == 200
+        assert notice() == ("ok", f"“REMOTE1” saved as default on 127.0.0.1:{ui_b}."), notice()
+        assert b_saved_port() == "/dev/ttyEDITED"
+        assert f"\tmapping_save_default\tREMOTE1 (changed)\t{claim}\n" in open(
+            os.path.join(tb, "audit.log"), encoding="utf-8").read()
+        assert f"\tcluster_live_save_default\t127.0.0.1:{ui_b}/REMOTE1\tadmin\n" in open(
+            os.path.join(ta, "audit.log"), encoding="utf-8").read()
+        html = op.open(f"http://127.0.0.1:{ui_a}/api/cluster/status", timeout=10).read().decode()
+        assert "save-default" not in rendered_actions(html, mid), "the badge goes at once"
+        # nothing to do: said so; an unknown peer: refused (anti-SSRF, as control-peer)
+        assert post_a("/api/cluster/live-peer", {**acts["revert"]}) == 200
+        assert notice() == ("ok", f"“REMOTE1” on 127.0.0.1:{ui_b} has no live change."), \
+            notice()
+        assert post_a("/api/cluster/live-peer", {**acts["revert"], "host": "9.9.9.9"}) == 403
+        assert post_a("/api/cluster/live-peer", {**acts["revert"], "action": "bogus"}) == 400
+        # the peer's edit form: "Apply and save as default" (save_default goes along)
+        code, page = get_a(acts["edit"])
+        assert code == 200 and 'name="save_default"' in page, page[:400]
+        assert post_a("/api/cluster/peer-save", {**edit, "serial_baudrate": "38400",
+                                                 "save_default": "1"}) == 200
+        assert notice() == ("ok", f"“REMOTE1” applied and saved as default on "
+                                  f"127.0.0.1:{ui_b}."), notice()
+        assert json.load(open(os.path.join(tb, "config.json"), encoding="utf-8"))[
+            "mappings"][0]["serial"]["baudrate"] == 38400
+        print("a peer's live change saved as default through the fleet view (signed "
+              "mapping-save-default; the edit form's Apply and save as default); both audit "
+              "logs name it  OK")
 
         def post_page(path, fields):
             req = urllib.request.Request(
@@ -645,16 +734,21 @@ def test_manual_peer_and_remote_control():
                 r = e
             return r.status if hasattr(r, "status") else r.code, r.read().decode()
 
+        def b_mappings():  # B's mappings as they run (an edit is live: ser2netweb/live.py)
+            ids = [m["id"] for m in json.load(open(os.path.join(tb, "config.json")))["mappings"]]
+            return [json.loads(raw_request(ui_b, f"/api/cluster/mapping-data?mid={i}",
+                                           hdr)[1])["mapping"] for i in ids]
+
         # every setting survives an unchanged edit of the form A renders, posted as a
         # browser posts it (and A, reading the mapping back, finds nothing B didn't keep)
-        before = json.load(open(os.path.join(tb, "config.json")))["mappings"]
+        before = b_mappings()
         for sink in form_cases.mappings():
             q = urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": sink["id"]})
             code, page = get_a(f"/api/cluster/peer-form?{q}")
             assert code == 200, (sink["name"], code, page[:300])
             got = post_page("/api/cluster/peer-save", browser_post(page))
             assert got == (200, ""), (sink["name"], got)
-        after = json.load(open(os.path.join(tb, "config.json")))["mappings"]
+        after = b_mappings()
         assert form_cases.relevant(after) == form_cases.relevant(before), [
             (a["name"], a, b_) for a, b_ in zip(form_cases.relevant(before),
                                                 form_cases.relevant(after), strict=True)
@@ -692,14 +786,14 @@ def test_manual_peer_and_remote_control():
         # a trace path typed into the form reaches the peer only as a bare file name
         trace_edit = {**edit, "serial_port": "/dev/ttyEDITED", "opt_trace_both": "/data/config.json"}
         assert post_a("/api/cluster/peer-save", trace_edit) == 200
-        bcfg = {}
+        bm: dict = {}
         for _ in range(20):
-            bcfg = json.load(open(os.path.join(tb, "config.json")))
-            if bcfg["mappings"][0]["options"]["trace_both"]:
+            bm = json.loads(raw_request(ui_b, f"/api/cluster/mapping-data?mid={mid}",
+                                        hdr)[1])["mapping"]
+            if bm["options"]["trace_both"]:
                 break
             time.sleep(0.1)
-        assert bcfg["mappings"][0]["options"]["trace_both"] == "config.json", \
-            bcfg["mappings"][0]["options"]["trace_both"]
+        assert bm["options"]["trace_both"] == "config.json", bm["options"]["trace_both"]
 
         # editing a mapping id the peer doesn't have is refused (no create via the proxy)
         ghost = {**edit, "id": "nosuchid9999"}
@@ -729,7 +823,7 @@ def test_manual_peer_and_remote_control():
                           {**edit, "network_port": str(busy.getsockname()[1])}) == 200
             kind, text = notice()
             assert kind == "warn" and text.startswith(
-                f"“REMOTE1” saved on 127.0.0.1:{ui_b}, but it could not start: "), (kind, text)
+                f"“REMOTE1” applied on 127.0.0.1:{ui_b}, but it could not start: "), (kind, text)
             assert post_a("/api/cluster/control-peer", {**acts["stop"], "action": "restart"}) == 200
             kind, text = notice()
             assert kind == "warn" and text.startswith(

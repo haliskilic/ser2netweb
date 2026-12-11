@@ -173,11 +173,15 @@ def test_import_warns(pki: Pki):
 
 
 def test_api_masks_the_password():
+    from ser2netweb.live import SavedLayer
     from ser2netweb.web import api
     m = mapping(tls_cert="/c.pem", tls_key="/k.pem", tls_key_password="secret")
     for role, shown in (("viewer", api.REDACTED), ("operator", "secret"), ("admin", "secret")):
-        state = types.SimpleNamespace(config=types.SimpleNamespace(api_token_role=role),
-                                      supervisor=types.SimpleNamespace(status=lambda _mid: {}))
+        # (the answer says how the mapping differs from its default too: live.py)
+        state = types.SimpleNamespace(config=types.SimpleNamespace(api_token_role=role,
+                                                                   get_mapping=lambda _mid: m),
+                                      supervisor=types.SimpleNamespace(status=lambda _mid: {}),
+                                      saved=SavedLayer())
         assert api._mapping_view(m, state)["network"]["tls_key_password"] == shown, role
     print("REST API: a viewer token gets the TLS key password masked  OK")
 
@@ -437,8 +441,8 @@ def form(port: int, pki: Pki, **fields) -> dict:
     return out
 
 
-def stored(srv: Server) -> dict:
-    return next(m for m in srv.saved_config()["mappings"] if m["name"] == "tls-form")
+def stored(srv: Server, b: Browser) -> dict:  # (as it runs: ser2netweb/live.py)
+    return next(m for m in srv.live_config(b)["mappings"] if m["name"] == "tls-form")
 
 
 def https_browser(srv: Server) -> Browser:
@@ -481,7 +485,7 @@ def test_form_and_api(pki: Pki):
         st, _h, body = b.post("/api/mappings/save",
                               form(port, pki, network_tls_key_password=PASSWORD))
         assert st == 200, (st, body[-1500:])
-        m = stored(srv)
+        m = stored(srv, b)
         assert m["network"]["tls_key_password"] == PASSWORD, m["network"]
         st, _h, page = b.get(f"/api/mappings/{m['id']}/form")
         assert st == 200 and PASSWORD not in page, "the stored password is in the edit form"
@@ -489,17 +493,17 @@ def test_form_and_api(pki: Pki):
         # a blank field keeps it (also a form without the field: an older node's)
         st, _h, body = b.post("/api/mappings/save", form(port, pki, id=m["id"], name="tls-form",
                                                          network_tls_key_password=""))
-        assert st == 200 and stored(srv)["network"]["tls_key_password"] == PASSWORD, body[-800:]
+        assert st == 200 and stored(srv, b)["network"]["tls_key_password"] == PASSWORD, body[-800:]
         fields = form(port, pki, id=m["id"])
         st, _h, body = b.post("/api/mappings/save", fields)
-        assert st == 200 and stored(srv)["network"]["tls_key_password"] == PASSWORD, body[-800:]
+        assert st == 200 and stored(srv, b)["network"]["tls_key_password"] == PASSWORD, body[-800:]
         # the remove box: refused while the key needs it, done with a plain key
         st, _h, body = b.post("/api/mappings/save", form(
             port, pki, id=m["id"], network_tls_key_password_clear="on"))
         assert st == 400 and "password-protected" in body, (st, body[-800:])
         st, _h, body = b.post("/api/mappings/save", form(
             port, pki, id=m["id"], network_tls_key=pki.key, network_tls_key_password_clear="on"))
-        assert st == 200 and stored(srv)["network"]["tls_key_password"] == "", body[-800:]
+        assert st == 200 and stored(srv, b)["network"]["tls_key_password"] == "", body[-800:]
 
         # REST API: refused when the key does not load; a PUT with the mask keeps the password
         st, created = api(srv, "POST", "/mappings", {

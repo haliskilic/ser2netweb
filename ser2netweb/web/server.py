@@ -62,6 +62,8 @@ PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")  # /auth/oidc/*: the SSO flow;
 # (The *-peer / peer-* proxies are browser-facing and keep the normal session + CSRF.)
 _CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                        "/api/cluster/mapping-data", "/api/cluster/mapping-save",
+                       # a mapping saved as default, put back to default (3.4.0)
+                       "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                        "/api/cluster/update",
                        # a fleet rollout's install request (signed only: routes/cluster.py)
                        "/api/cluster/update/install"}

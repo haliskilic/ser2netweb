@@ -569,7 +569,7 @@ def test_live():
         st, _, _ = b.post("/api/mappings/save", dict(fields, opt_console_encoding="iso-8859-9"),
                           htmx=True)
         assert st == 200
-        saved = next(m for m in srv.saved_config()["mappings"] if m["id"] == "cf0000000001")
+        saved = next(m for m in srv.live_config(b)["mappings"] if m["id"] == "cf0000000001")
         assert saved["options"]["console_encoding"] == "iso-8859-9", saved["options"]
         st, _, page = b.get("/api/mappings/cf0000000001/console-view")
         table = re.search(r'data-charset="([^"]*)"', page).group(1)

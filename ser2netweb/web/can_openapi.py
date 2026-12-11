@@ -173,6 +173,13 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             props["warnings"] = {"type": "array", "items": {"type": "string"},
                                  "readOnly": True, "description": "In the answer to a "
                                  "create / update, when there are any."}
+            props["live_change"] = {
+                "type": "string", "nullable": True, "readOnly": True,
+                "description": "How the live bus differs from its default (config.json): "
+                               "null, changed, added (1.7.0)"}
+            props["saved"] = {"type": "boolean", "readOnly": True,
+                              "description": "In the answer to a change: false (it is "
+                                             "live until POST .../save-default)"}
         out[name] = {"type": "object", "properties": props, "additionalProperties": True}
     out["CanBus"]["description"] = (
         "A CAN bus: its adapter, bit timing and modes, transmit policy, network services, "
@@ -265,27 +272,35 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "id": {"type": "string"},
             "action": {"type": "string"},
             "changed": {"type": "boolean"},
+            "saved": {"type": "boolean", "description": "start, stop: false (live)"},
+            "live_change": {"type": "string", "nullable": True},
             "status": {"$ref": "#/components/schemas/CanBusStatus"},
             "warning": {"type": "string"},
             "ok": {"type": "boolean"},
             "flushed": {"type": "integer"},
             "seconds": {"type": "integer"},
             "settings": _OPEN}},
-        "CanDeleted": {"type": "object", "properties": {"deleted": {"type": "string"}}},
+        "CanDeleted": {"type": "object", "properties": {
+            "deleted": {"type": "string"}, "saved": {"type": "boolean"},
+            "live_change": {"type": "string", "nullable": True, "description": (
+                "removed: config.json still has it (save-default deletes it there and its "
+                "files with it); null: it existed live only")}}},
     })
     out.update(tool_schemas())
     out.update(record_schemas())
     return out
 
 
-def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any]:
+def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str = "",
+          revert_text: str = "") -> dict[str, Any]:
     """The CAN paths (relative to /api/v1); `op`: api.openapi_spec's operation maker,
-    `body(schema)`: a JSON request body of that schema."""
+    `body(schema)`: a JSON request body of that schema; `save_text`, `revert_text`: what
+    save-default and revert do (api.LIVE_SAVE_TEXT, api.LIVE_REVERT_TEXT)."""
     bid = {"name": "bid", "in": "path", "required": True, "schema": {"type": "string"},
            "description": "the bus's id"}
-    lifecycle = ("start: switch the bus on (saved as enabled) and start it; stop: stop it "
-                 "and switch it off; restart: start its engine afresh (its clients are "
-                 "closed). `changed`: false when it was so already.")
+    lifecycle = ("start: switch the bus on (enabled: a live change) and start it; stop: "
+                 "stop it and switch it off; restart: start its engine afresh (its clients "
+                 "are closed). `changed`: false when it was so already.")
     return {
         "/can/adapters": {"get": op(
             "CAN adapters a bus can use", ("200", "CanAdapters", "adapters"),
@@ -323,6 +338,25 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict]) -> dict[str, Any
             "post": op(f"{action.capitalize()} a CAN bus", ("200", "CanAction", "done"),
                        "BadRequest", "NotFound", "Conflict", "SaveFailed", write=True,
                        description=lifecycle)} for action in ("start", "stop", "restart")},
+        "/can/buses/{bid}/default": {"parameters": [bid], "get": op(
+            "A CAN bus's default (what config.json has)",
+            ("200", "CanBus", "the default; `live_change`: how the live bus differs from it"),
+            "NotFound", description="What the next start of ser2netweb runs, its secrets "
+            "masked. 404 for a bus that exists live only (added and not saved yet). The "
+            "adapter settings set on the running bus (PUT .../settings) are a live change "
+            "of its `bus` section.")},
+        "/can/buses/{bid}/save-default": {"parameters": [bid], "post": op(
+            "Save a CAN bus's live settings as its default (admin token)",
+            ("200", "LiveResult", "saved (`change`: null when it had no live change)"),
+            "NotFound", "LiveConflict", "SaveFailed", write=True,
+            description=save_text + " The adapter settings set on the running bus are "
+            "kept too. Admin tokens only (403).")},
+        "/can/buses/{bid}/revert": {"parameters": [bid], "post": op(
+            "Put a CAN bus back to its default (admin token)",
+            ("200", "LiveResult", "put back (`change`: null when it had no live change)"),
+            "NotFound", "LiveConflict", write=True,
+            description=revert_text + " A bus whose adapter settings were set live starts "
+            "afresh with the default ones. Admin tokens only (403).")},
         "/can/buses/{bid}/status": {"parameters": [bid], "get": op(
             "A CAN bus's live status", ("200", "CanBusStatus", "status"), "NotFound")},
         "/can/buses/{bid}/ids": {"parameters": [bid], "get": op(
@@ -531,7 +565,12 @@ def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                   "attached to the bus unless attach=false."),
             "delete": op("Remove a database file (admin token)", ("200", "CanDatabases",
                                                                  "removed"),
-                         "NotFound", "SaveFailed", write=True),
+                         "NotFound", "SaveFailed", write=True,
+                         description="Detached live (a live change of the bus); the file "
+                                     "is deleted at once unless the bus's default "
+                                     "(config.json) still attaches it: then the answer has "
+                                     "`\"kept\": true`, and the file goes once neither "
+                                     "attaches it (POST .../save-default)."),
         },
         "/can/buses/{bid}/signals": {"parameters": [bid], "get": op(
             "Decoded signals, latest values", ("200", "CanSignalValues", "values"),

@@ -52,6 +52,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from starlette.responses import JSONResponse
 from starlette.routing import WebSocketRoute
 
+from ... import live
 from ...can import stream
 from ...can.frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest
 from ...config import ROLE_RANK, valid_mapping_id
@@ -505,6 +506,8 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 unused_settings_off(wanted, merged)   # (as PUT .../settings)
                 settings = _read_settings(merged)
                 result = await asyncio.to_thread(conn.hub.settings_set, conn.session, settings)
+                # (a live change of the bus, as PUT .../settings makes it)
+                await live.can_settings_live(state, conn.bus_id, conn.hub, result.get("wanted"))
                 parts = {k: result.get(k) for k in ("wanted", "actual", "differs")}
                 if result.get("ok"):
                     await reply(conn, d, True, settings=parts)

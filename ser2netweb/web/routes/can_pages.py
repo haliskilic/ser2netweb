@@ -30,6 +30,7 @@ from ...can.backend import TEST_MODES
 from ...can.config import CAN_BUSES_MAX, RING_MAX, SERVICE_PORTS, CanBusConfig, bus_settings
 from ...config import WILDCARDS, valid_mapping_id
 from ...i18n import _
+from . import ops
 from .common import Ctx, current_user, has_role, unchanged_or
 
 if TYPE_CHECKING:
@@ -144,14 +145,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # polled every 2 s: 204 while the table the browser has is the same
         buses = list(state.config.can_buses)
         statuses = {b.id: _status(state, b) for b in buses}
+        changes, removed = ops.can_bus_changes(state)   # (live.py: badges, deleted rows)
         resp = await ctx.arender(request, "_can_buses_body.html", buses=buses,
-                                 statuses=statuses, **roles(request))
+                                 statuses=statuses, live={"changes": changes,
+                                                          "removed": removed},
+                                 **roles(request))
         return unchanged_or(request, resp)
 
     def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
         from ...can.backend import default_backend
         offered = modes_offered({} if is_new else _status(state, bus), bus)
         return ctx.render(request, "can_form.html", bus=bus, is_new=is_new,
+                          live_box=None if is_new else ops.can_bus_live_box(state, bus.id),
                           auto_is=default_backend(), offered=offered,
                           bitrates=BITRATES, data_bitrates=DATA_BITRATES,
                           service_names=tuple(SERVICE_PORTS), **form_choices(),
@@ -202,7 +207,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(),
             me=caller.user if caller is not None else "",
             personal_tokens_off=state.config.personal_tokens_enabled is not True,
-            mappings=list(state.config.mappings), **roles(request))
+            mappings=list(state.config.mappings), live_box=ops.can_bus_live_box(state, bus.id),
+            **roles(request))
 
     async def header(request: Request) -> Response:
         bus = bus_of(request)
@@ -217,7 +223,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             except Exception as e:  # (the header shows the state without it)
                 state.log(f"[{bus.label()}] ERROR: the diagnosis failed: {e!r}")
         resp = await ctx.arender(request, "_can_header.html", bus=bus, st=st,
-                                 findings=findings, **roles(request))
+                                 findings=findings, live_box=ops.can_bus_live_box(state, bus.id),
+                                 **roles(request))
         return unchanged_or(request, resp)
 
     async def clients(request: Request) -> Response:

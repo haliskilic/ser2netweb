@@ -170,13 +170,15 @@ docker exec s2n-smoke grep -q '"tls_cert": "/certs/console.pem"' /data/config.js
 code=$(sign_in admin old-admin-pass-1)
 [ "$code" = 303 ] || fail "could not sign in ($code)"
 code=$(ui_post /api/mappings/aaaa00000001/stop)
-[ "$code" = 200 ] || fail "stopping a mapping was not saved ($code)"
-docker exec s2n-smoke python -c 'import json, sys
-m = json.load(open("/data/config.json"))["mappings"][0]
+[ "$code" = 200 ] || fail "stopping a mapping was refused ($code)"
+# (a stop is live, ser2netweb/live.py: the mapping as it runs, from the mappings export)
+curl -fsS -c "$JAR" -b "$JAR" "http://127.0.0.1:$PORT/settings/config/export" \
+    | docker exec -i s2n-smoke python -c 'import json, sys
+m = json.load(sys.stdin)["mappings"][0]
 sys.exit(0 if m["id"] == "aaaa00000001" and m["enabled"] is False else 1)' \
-    || fail "the stopped mapping is not saved as disabled"
+    || fail "the stopped mapping does not run stopped"
 docker rm -f s2n-smoke >/dev/null
-echo "rejected setting: logged and kept, healthy, the UI signs in and saves other changes  OK"
+echo "rejected setting: logged and kept, healthy, the UI signs in and stops a mapping  OK"
 
 echo "== 5. an unusable SER2NETWEB_BIND_IP / SER2NET_BIND_IP"
 for var in SER2NETWEB_BIND_IP SER2NET_BIND_IP; do

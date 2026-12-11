@@ -3,12 +3,12 @@
 The save answered as if all was well even when the mapping could not start (its port held
 by another program - another ser2netweb instance on the machine - or its TLS files missing):
 only the dashboard row showed it. Checks:
-  * a mapping saved on a port another socket listens on: kept in config.json, the form
+  * a mapping saved on a port another socket listens on: kept (live), the form
     closes (empty answer, the table refreshed) and the answer's notice (X-Notice, the
     dashboard's feedback area) warns that it didn't start, with the reason in the page's
     language and the error as its tooltip, what to do about a taken port and that it is
     tried again (the supervisor's bind retry); the row says error;
-  * Start on such a mapping says the same; a mapping saved stopped just says "saved";
+  * Start on such a mapping says the same; a mapping saved stopped just says "applied";
   * which errors count as a taken port (Linux, macOS, Windows texts).
 
 Calls the web app in this process. Run: python3 tests/test_save_start_result.py
@@ -64,15 +64,15 @@ def test_save() -> None:
         assert st == 200 and body == "" and header(hdrs, "hx-trigger") == "refreshMappings", \
             (st, hdrs, body[:300])
         n = notice(hdrs)
-        assert n["kind"] == "warn" and n["text"].startswith("“Line <1>” saved, but it could not "
-                                                            "start: "), n
+        assert n["kind"] == "warn" and n["text"].startswith("“Line <1>” applied, but it could "
+                                                            "not start: "), n
         assert "The port is already in use by another program" in n["text"], n
         assert "listens on that port: give the mapping a port of its own." in n["text"], n
         assert "It is started as soon as it can listen there" in n["text"], n
         assert any(w in n["detail"].lower() for w in IN_USE), ("the error itself: the tooltip",
                                                                n["detail"])
         saved = [m for m in a.state.config.mappings if m.name == "Line <1>"]
-        assert len(saved) == 1 and a.state.store.load().mappings[0].name == "Line <1>"
+        assert len(saved) == 1 and a.state.live_changes().mappings == {saved[0].id: "added"}
         assert n["focus"] == f"m-{saved[0].id}-edit", n
         status = a.state.supervisor.status(saved[0].id)
         assert status is not None and status["state"] == "error" and status["retrying"], status
@@ -83,17 +83,24 @@ def test_save() -> None:
         assert st == 200 and n["kind"] == "warn" and "could not start" in n["text"], (st, n)
         assert "give the mapping a port of its own" in n["text"] and \
             "It is started as soon as it can listen there" in n["text"], n
+        # "Apply and save as default": saved as default, and the notice says so
+        st, hdrs, _ = a.call("POST", "/api/mappings/save", headers=h, fields={
+            **form("Line <1>", port, True), "id": saved[0].id, "save_default": "1"})
+        n = notice(hdrs)
+        assert st == 200 and n["kind"] == "warn" and n["text"].startswith(
+            "“Line <1>” applied and saved as default, but it could not start: "), n
+        assert not a.state.live_changes(), "saved as default"
         # saved stopped (on a port of its own: this instance's mappings may not share one):
         # the form closes as before
         st, hdrs, body = a.call("POST", "/api/mappings/save", fields=form("Off", port + 1, False),
                                 headers=h)
         assert st == 200 and body == "" and header(hdrs, "hx-trigger") == "refreshMappings", \
             (st, body[:300])
-        assert notice(hdrs) == {"kind": "ok", "text": "“Off” saved.",
+        assert notice(hdrs) == {"kind": "ok", "text": "“Off” applied.",
                                 "focus": notice(hdrs)["focus"]}, notice(hdrs)
     print("mapping save / start: a mapping that didn't start is kept and the notice says why "
           "(a taken port: what to do, and that it is tried again); one saved stopped says "
-          "saved  OK")
+          "applied  OK")
 
 
 def test_port_taken() -> None:

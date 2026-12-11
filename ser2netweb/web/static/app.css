@@ -498,3 +498,20 @@ input.edited { border-color: var(--amber); }
 .tl-table tr.tl-tx td { color: var(--info); }
 .tl-table tr.tl-err td { color: var(--err); }
 .tl-table tr.tl-mark td, .tl-table tr.tl-lost td { color: var(--warn); font-weight: 600; }
+/* live and default settings (ser2netweb/live.py): a row's "Live change" badge, a row of a
+   mapping or CAN bus deleted live (greyed, its buttons not), the lists' banner, the forms'
+   buttons and differences from the default */
+.tag-live { color: var(--info); white-space: normal; }   /* (two words: may wrap) */
+tr.live-removed td { color: var(--muted); }
+tr.live-removed td.col-name > span:first-child { text-decoration: line-through; }
+.live-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.live-banner > p { flex: 1 1 18rem; min-width: 0; margin: 0; }
+.live-box p { margin: 0 0 8px; }
+.live-box table.grid { margin-bottom: 8px; color: var(--text); }
+.live-box table.grid caption { text-align: left; font-size: 12px; color: var(--muted); padding-bottom: 4px; }
+.live-box table.grid td { padding: 4px 8px; font-size: 12px; }
+.form-actions .muted { flex: 1 1 16rem; min-width: 0; font-size: 12px; }
+/* a row's Save as default / Back to default: one under the other, their words on two lines,
+   where the column is narrow */
+.btn-group.live-actions { flex-wrap: wrap; justify-content: flex-end; }
+.row-actions .live-actions .btn { white-space: normal; text-align: center; }

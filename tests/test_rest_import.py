@@ -5,7 +5,8 @@
     /metrics still needs a web UI session;
   * a dry run answers what the import would do (add / update / same / remove rows and
     whether the result could be saved) and changes nothing — not even a backup;
-  * a real merge import adds and updates in one save (one backup), audited; what
+  * a real merge import adds and updates in one change, live (ser2netweb/live.py: config.json
+    and its backups are not written until it is saved as default), audited; what
     GET /api/v1/mappings answers can be sent back as the body;
   * replace with a result that is not valid (two mappings on one port) is refused as a
     whole: nothing changes, no backup; the dry run names the problem;
@@ -19,7 +20,7 @@ import os
 import urllib.error
 import urllib.request
 
-from _server import Server, free_port
+from _server import Browser, Server, free_port
 
 from ser2netweb.web.auth import hash_password, hash_token
 
@@ -109,21 +110,25 @@ def main():
             "a dry run changed the configuration"
         print("import dry run: rows and summary, valid; nothing saved, no backup  OK")
 
-        # ---- the real merge: one save, one backup ----
+        # ---- the real merge: one change, live (config.json keeps the defaults) ----
         st, _, res = call(base, "POST", "/api/v1/import", doc)  # mode: merge by default
         assert st == 200 and res["applied"] is True and res["mode"] == "merge", (st, res)
-        after = srv.saved_config()
+        browser = Browser(base)
+        browser.login("admin", "importpass1")
+        after = srv.live_config(browser)
         names = {m["name"]: m for m in after["mappings"]}
         assert sorted(names) == ["alpha", "beta", "gamma"], names
         assert names["alpha"]["serial"]["baudrate"] == 115200
         assert names["alpha"]["id"] == "alpha0000001", "a merge keeps the id of what it updates"
-        assert backup_count() == n_backups + 1, "an import must be one save (one backup)"
+        assert srv.saved_config() == before and backup_count() == n_backups, \
+            "an import of mappings is live: nothing written"
         with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
             rec = next(ln.rstrip("\n").split("\t") for ln in fh
                        if "\tapi_config_import_merge\t" in ln)
         # (with what the import left as it was: the settings the body doesn't have)
         assert rec[3].startswith("3 mappings (ser2netweb export)") and rec[4] == "api-token", rec
-        print("import merge: added + updated in one save (one backup), ids kept, audited  OK")
+        print("import merge: added + updated in one live change (nothing written), ids kept, "
+              "audited  OK")
 
         # ---- replace with a clash: refused as a whole ----
         clash = {"mappings": [mapping("one", port_a), mapping("two", port_a)]}

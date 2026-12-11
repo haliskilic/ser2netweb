@@ -198,17 +198,17 @@ def test_server():
                                                metrics)) == sorted(ids), metrics
         print("dashboard and /metrics render every mapping by its valid id  OK")
 
-        count = len(srv.saved_config()["mappings"])
+        count = len(srv.live_config(b)["mappings"])
         for bad in ("../audit", "nosuchid1", "a\x00b"):
             st, _, body = b.post("/api/mappings/save", form_fields("x", free_port(), id=bad))
             assert st == 400 and "no longer exists" in body, (bad, st, body[:300])
-        assert len(srv.saved_config()["mappings"]) == count, "an unknown id must not add a mapping"
+        assert len(srv.live_config(b)["mappings"]) == count, "an unknown id must not add a mapping"
         st, _, _ = b.post("/api/mappings/save", form_fields("fresh", free_port()))
         assert st == 200
-        fresh = next(m for m in srv.saved_config()["mappings"] if m["name"] == "fresh")
+        fresh = next(m for m in srv.live_config(b)["mappings"] if m["name"] == "fresh")
         assert re.fullmatch(r"[0-9a-f]{12}", fresh["id"]), fresh["id"]
         st, _, _ = b.post("/api/mappings/save", form_fields("fresh2", free_port(), id=fresh["id"]))
-        assert st == 200 and fresh["id"] in [m["id"] for m in srv.saved_config()["mappings"]
+        assert st == 200 and fresh["id"] in [m["id"] for m in srv.live_config(b)["mappings"]
                                              if m["name"] == "fresh2"]
         print("form: an unknown id is refused, a new mapping gets a server id, an edit keeps it  OK")
 
@@ -221,7 +221,7 @@ def test_server():
             raise AssertionError("cluster mapping-save accepted an unknown id")
         except urllib.error.HTTPError as e:
             assert e.code == 400, e.code
-        assert len(srv.saved_config()["mappings"]) == count + 1
+        assert len(srv.live_config(b)["mappings"]) == count + 1
         print("cluster mapping-save: an unknown id is refused  OK")
 
         assert api(srv, "PUT", "/api/v1/mappings/..%5Caudit", {"name": "x"})[0] == 404
@@ -229,10 +229,12 @@ def test_server():
         for mid in ids:
             st, _, _ = b.post(f"/api/mappings/{mid}", {}, method="DELETE")
             assert st == 200
-        left = [m["id"] for m in srv.saved_config()["mappings"]]
+        left = [m["id"] for m in srv.live_config(b)["mappings"]]
         assert not set(ids) & set(left), left
-        assert sorted(os.listdir(os.path.join(data, "traces"))) == [], "traces left behind"
-        print("REST: PUT with an invalid id is 404; deleting the mappings removes their "
+        # (a delete is live, ser2netweb/live.py: the files stay until it is saved as default)
+        assert sorted(os.listdir(os.path.join(data, "traces"))) == sorted(
+            f"{i}-t.log" for i in ids), "a live delete keeps the traces"
+        print("REST: PUT with an invalid id is 404; deleting the mappings (live) keeps their "
               "files  OK")
 
 

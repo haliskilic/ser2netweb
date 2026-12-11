@@ -2,16 +2,17 @@
 update relay and the fleet rollout of an update.
 
 Two kinds of endpoint live here. Peer-facing ones (``/api/cluster/local``,
-``/control``, ``/mapping-data``, ``/mapping-save``, ``/update``, ``/update/file/...``,
-``/update/install``) are called by OTHER nodes and are authenticated by the shared
-cluster key, not a session or an API token: a request signed with it (or, from a node
-running 2.8.0 or older while legacy authentication is on, the raw key; never for
-``/update/install``), and their replies are signed for that request (a relayed file's is
-not: its SHA-256 is the manifest's). Browser-facing ones (status, ``control-peer``,
-``peer-form``, ``peer-save``) need a signed-in operator and proxy to a peer the browser
-names by host + port: it must be a discovered or configured peer, and the call goes to
-that peer's own address and scheme; the rollout's (``rollout``, ``rollout-form``,
-``rollout/stop``) need a signed-in admin.
+``/control``, ``/mapping-data``, ``/mapping-save``, ``/mapping-save-default``,
+``/mapping-revert``, ``/update``, ``/update/file/...``, ``/update/install``) are called by
+OTHER nodes and are authenticated by the shared cluster key, not a session or an API
+token: a request signed with it (or, from a node running 2.8.0 or older while legacy
+authentication is on, the raw key; never for ``/update/install``), and their replies are
+signed for that request (a relayed file's is not: its SHA-256 is the manifest's).
+Browser-facing ones (status, ``control-peer``, ``peer-form``, ``peer-save``,
+``live-peer``) need a signed-in operator and proxy to a peer the browser names by host +
+port: it must be a discovered or configured peer, and the call goes to that peer's own
+address and scheme; the rollout's (``rollout``, ``rollout-form``, ``rollout/stop``) need a
+signed-in admin.
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ from starlette.responses import (
     HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse,
 )
 
-from ... import __version__
+from ... import __version__, live
 from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
@@ -63,7 +64,8 @@ if TYPE_CHECKING:
 # The mapping form's own field names (bare ones + these prefixes). cluster_peer_save
 # forwards only these to a peer, so a value the browser adds beyond the form is never
 # relayed with the shared key.
-_PEER_FORM_FIELDS = {"id", "name", "kind", "enabled", "rev"}
+_PEER_FORM_FIELDS = {"id", "name", "kind", "enabled", "rev",
+                     "save_default"}   # (3.4.0: "Apply and save as default")
 _PEER_FORM_PREFIXES = ("serial_", "network_", "opt_", "mqtt_", "modbus_")
 # Not forwarded as posted: the MQTT password goes as the value to store (_peer_save_fields)
 _PEER_PASSWORD_FIELDS = {"mqtt_password", MQTT_PASSWORD_WRITE_ONLY, MQTT_PASSWORD_CLEAR}
@@ -105,7 +107,12 @@ def _peer_older(version: object, than: tuple[int, int, int]) -> bool:
 
 # What other nodes may ask this one to do with its mappings: its /api/cluster/local and
 # mapping-data answers list them as "caps" (nodes before 2.9.0 send none, see peer_caps).
-CAPS = ("control", "edit")
+# "live-settings" (3.4.0, ser2netweb/live.py): a change of its mappings is live until saved
+# as default; its rows say how they differ from the default ("live_change", and
+# "live_changes" in /api/cluster/local), and it takes mapping-save-default and
+# mapping-revert (signed as mapping-save) and a mapping form's save_default.
+LIVE_CAP = "live-settings"
+CAPS = ("control", "edit", LIVE_CAP)
 # what else its /api/cluster/local answer says it has: "can" - CAN buses (3.2.0), a short
 # row of each in "can_buses" (a key of its own: never in "mappings", which older nodes
 # would offer to start and stop); "updates" - its update checks (3.3.0): "updates" has the
@@ -127,12 +134,16 @@ class MappingRow(TypedDict):
     client_count: int
     bytes_in: int
     bytes_out: int
+    live_change: str | None   # (3.4.0) null, "changed" or "added" (live.mapping_change)
 
 
 class _NodeExtras(TypedDict, total=False):
     """What a node's /api/cluster/local answer has only at times."""
-    can_buses: list[dict[str, Any]]   # (3.2.0+, only while it has CAN buses)
+    can_buses: list[dict[str, Any]]   # (3.2.0+, only while it has CAN buses; 3.4.0: each
+                                      # with its live_change)
     updates: dict[str, Any]           # (3.3.0+) UpdateChecker.summary()
+    live_changes: dict[str, Any]      # (3.4.0) live.LiveChanges.to_json(): also what was
+                                      # deleted live (change "removed")
 
 
 class NodePayload(_NodeExtras):
@@ -174,6 +185,23 @@ def node_updates(value: object) -> dict[str, Any]:
     (rollout.read_updates); {} from an older node (or nonsense), and false / "" / None for
     what a node of 3.3.0 before the rollout leaves out."""
     return _rollout.read_updates(value)
+
+
+def node_live(payload: object) -> dict[str, Any]:
+    """What the fleet view shows of a node's live changes (3.4.0, its "live_changes"):
+    "count" and the mappings deleted live ("removed": [{"id", "name"}], which its
+    "mappings" no longer has); a count of 0 and none from an older node (or nonsense)."""
+    data = payload.get("live_changes") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return {"count": 0, "removed": []}
+    count = data.get("count")
+    rows = data.get("mappings")
+    removed = [{"id": r["id"], "name": r.get("name") if isinstance(r.get("name"), str)
+                else r["id"]} for r in rows if isinstance(r, dict)
+               and r.get("change") == "removed" and isinstance(r.get("id"), str) and r["id"]
+               ] if isinstance(rows, list) else []
+    return {"count": count if isinstance(count, int) and not isinstance(count, bool) else 0,
+            "removed": removed[:500]}
 
 
 def _version_label(version: object) -> str:
@@ -306,7 +334,7 @@ def _remote(target: dict, peer_id: object, mapping: MappingConfig, version: obje
                  "this form, and it keeps them as they are. Upgrade this node too "
                  "(docs/GUIDE.md: Upgrading a cluster).").format(addr, version, __version__)
     return {"host": target["ip"], "port": target["port"], "addr": addr, "id": peer_id,
-            "version_note": note}
+            "version_note": note, "live_settings": False}
 
 
 def _peer_form(target: dict, mapping: MappingConfig, version: object, peer_id: object,
@@ -315,9 +343,24 @@ def _peer_form(target: dict, mapping: MappingConfig, version: object, peer_id: o
     peer running *version* doesn't read left out, and the revision of the mapping its
     mapping-data answer (*data*) gave (2.9.0+)."""
     rev = data.get("rev") if isinstance(data, dict) else ""
-    return {"remote": _remote(target, peer_id, mapping, version),
-            "hide": blocks_not_read(_peer_version(version)),
-            "rev": rev if isinstance(rev, str) else ""}
+    remote = _remote(target, peer_id, mapping, version)
+    remote["live_settings"] = LIVE_CAP in peer_caps(data)
+    return {"remote": remote, "hide": blocks_not_read(_peer_version(version)),
+            "rev": rev if isinstance(rev, str) else "",
+            "live_settings": remote["live_settings"], "live": _peer_live_box(data)}
+
+
+def _peer_live_box(data: object) -> dict | None:
+    """The live change of a peer's mapping (its mapping-data's "live_change" and
+    "default", 3.4.0) as the form shows it (ops.live_box); None from an older peer."""
+    if not isinstance(data, dict):
+        return None
+    change = data.get("live_change")
+    if change not in (live.CHANGED, live.ADDED):
+        return None
+    default = data.get("default")
+    return ops.live_box(change, default if isinstance(default, dict) else None,
+                        data.get("mapping"))
 
 
 def _peer_links(data: dict | None) -> dict:
@@ -438,6 +481,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         cfg = state.config
         ip, port, scheme = state.cluster.advertised()
         statuses = state.supervisor.all_status()
+        changes = live.live_changes(state)   # (live.py)
         maps: list[MappingRow] = []
         running = 0
         for m in cfg.mappings:
@@ -452,6 +496,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "link": st.get("link", ""),  # connect-out: connecting / up / down
                 "client_count": st.get("client_count", 0),
                 "bytes_in": st.get("bytes_in", 0), "bytes_out": st.get("bytes_out", 0),
+                "live_change": changes.mappings.get(m.id),
             })
         payload: NodePayload = {
             "id": cfg.instance_id, "name": node_label(cfg.admin_ui),
@@ -460,8 +505,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "uptime_s": int(time.monotonic() - state.started_mono),
             "mapping_count": len(maps), "running_count": running, "mappings": maps}
         if cfg.can_buses:  # (only with some: older nodes read no such key anyway)
-            payload["can_buses"] = state.can.summary()
+            payload["can_buses"] = [{**b, "live_change": changes.can_buses.get(b["id"])}
+                                    for b in state.can.summary()]
         payload["updates"] = state.updates.summary()
+        payload["live_changes"] = changes.to_json()
         return payload
 
     async def _peer_auth(request: Request) -> tuple[PeerAuth | None, JSONResponse | None]:
@@ -523,7 +570,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return {**base, "online": False, "id": target.get("id", ""),
                     "name": target.get("name", base["addr"]),
                     "uptime": "", "version": "", "mapping_count": 0, "running_count": 0,
-                    "mappings": [], "caps": frozenset(), "age": "", "updates": {}}
+                    "mappings": [], "caps": frozenset(), "age": "", "updates": {},
+                    "live": node_live(None)}
         maps = data.get("mappings")
         maps = [m for m in maps if isinstance(m, dict)] if isinstance(maps, list) else []
         own_ip, own_port = peer_host(data.get("ip", "")), peer_port(data.get("port"))
@@ -534,6 +582,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         base["can_buses"] = [b for b in buses if isinstance(b, dict)] if isinstance(
             buses, list) else []
         base["updates"] = node_updates(data.get("updates"))
+        base["live"] = node_live(data)
         return {**base, "online": True, "id": data.get("id", target.get("id", "")),
                 "name": data.get("name", base["addr"]),
                 "uptime": _fmt_uptime(data.get("uptime_s", 0)), "version": version,
@@ -553,7 +602,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         nodes = [{**local, "self": True, "online": True, "source": "self",
                   "addr": peer_addr(local["ip"], local["port"]),
                   "uptime": _fmt_uptime(local["uptime_s"]),
-                  "updates": node_updates(local.get("updates"))}]
+                  "updates": node_updates(local.get("updates")), "live": node_live(local)}]
         # refreshed every 5 s: 204 while the fleet view is what the browser shows already,
         # only the In / Out counters when only they changed (see LiveTable)
         if is_anonymous(request):  # other nodes' data needs a real login here
@@ -609,7 +658,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = res.name
         ip = client_ip(request)
         state.log(f"cluster: remote {action} of '{name}' from {ip}")
-        state.audit(ip, f"cluster_remote_{action}", name, user=_peer_actor(a, form))
+        state.audit(ip, f"cluster_remote_{action}", f"{name} (live)", user=_peer_actor(a, form))
         # start_error: why it did not start; changed: False when it ran (or was stopped)
         # already (both ignored by nodes older than 2.9)
         why = start_failed(state, mid) if action != "stop" else ""
@@ -666,11 +715,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ports = await state.ports.current()
         # (nodes before 2.9.0 read only mapping, ports and ips; "rev" goes back with the
         # form, so this node can tell whether the mapping changed since)
+        saved = live.saved_mapping(state, m.id)
         return _peer_json(a, {"mapping": m.to_dict(), "ports": ports,
                               "ips": netinfo.list_ip_candidates(),
                               "links": portlist.links(ports, (m.serial.port, m.serial_b.port)),
                               "version": __version__, "caps": list(CAPS),
-                              "rev": mapping_revision(cfg.secret_key, m)})
+                              "rev": mapping_revision(cfg.secret_key, m),
+                              # (3.4.0) how it differs from its default, and the default
+                              "live_change": live.mapping_change(state, m.id),
+                              "default": saved.to_dict() if saved is not None else None})
 
     async def cluster_mapping_save(request: Request) -> Response:
         """Peer-facing: validate + persist + apply an edited mapping on THIS node, run
@@ -683,11 +736,99 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not ok or saved is None:
             return _peer_json(a, {"ok": False, "error": msg}, 400)
         ip = client_ip(request)
+        actor = _peer_actor(a, form)
         state.log(f"cluster: remote edit of '{msg}' from {ip}")
-        state.audit(ip, "cluster_remote_save", msg, user=_peer_actor(a, form))
+        state.audit(ip, "cluster_remote_save", f"{msg} (live)", user=actor)
+        # "Apply and save as default" (3.4.0): refused, the change stays live
+        out: dict[str, Any] = {"ok": True, "name": msg, "saved": False}
+        if form.get("save_default") == "1":
+            try:
+                await live.save_default(state, mappings=[saved.id], can_buses=(), ip=ip,
+                                        user=actor)
+                out["saved"] = True   # (it is the default now: config.json may have it so)
+            except (live.UnknownIds, ConfigError) as e:
+                out["save_error"] = ops.live_refusal(e)
         # start_error: why it did not start (ignored by nodes older than 2.9)
-        return _peer_json(a, {"ok": True, "name": msg,
-                              **({"start_error": saved.start_error} if saved.start_error else {})})
+        if saved.start_error:
+            out["start_error"] = saved.start_error
+        return _peer_json(a, out)
+
+    async def _cluster_live(request: Request, save: bool) -> Response:
+        """Peer-facing (3.4.0): save one of OUR mappings as default, or put it back to
+        default, for another cluster node (its fleet view's buttons); also one deleted
+        live. Key-guarded, signed requests only (a node that can ask this signs: the raw
+        key of a node running 2.8.0 or older is refused, as for /update/install). 200
+        {"ok": true, "name", "change" (what it had), "saved", "failed"}, 400 {"ok": false,
+        "error"} (post_peer passes a 400 on)."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "signed-only"}, 403)
+        form = await read_form(request)
+        mid = form.get("mapping_id", "")
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
+                               user=_peer_actor(a, form))
+        except (live.UnknownIds, ConfigError) as e:
+            return _peer_json(a, {"ok": False, "error": ops.live_refusal(e)}, 400)
+        done = outcome.mappings[0] if outcome.mappings else None
+        return _peer_json(a, {"ok": True, "name": done.name if done else mid,
+                              "change": done.change if done else None,
+                              "saved": outcome.saved, "failed": list(outcome.failed)})
+
+    async def cluster_mapping_save_default(request: Request) -> Response:
+        return await _cluster_live(request, save=True)
+
+    async def cluster_mapping_revert(request: Request) -> Response:
+        return await _cluster_live(request, save=False)
+
+    async def cluster_live_peer(request: Request) -> Response:
+        """Browser-facing proxy (3.4.0): the fleet view's Save as default / Back to default
+        of a peer's mapping, sent to its mapping-save-default / mapping-revert with the
+        shared key. Only to a peer that says it can (caps: live-settings). From the peer's
+        edit form (hx-target the form panel), the answer is empty: the form closes."""
+        if deny := require_peer_access(request):
+            return deny
+        form = await read_form(request)
+        action, mid = form.get("action", ""), form.get("mid", "")
+        if action not in ("save-default", "revert"):
+            return PlainTextResponse(_("Unknown action"), status_code=400)
+        target = _peer_target(form.get)
+        if isinstance(target, PlainTextResponse):
+            return target
+        payload = await state.cluster.fetch_peer(target)
+        if payload is None:   # (no answer: nothing is known of what it can do)
+            return PlainTextResponse(_("Peer did not accept the command "
+                                       "(unreachable or rejected)."), status_code=502)
+        if LIVE_CAP not in peer_caps(payload):
+            return PlainTextResponse(_("This node runs a version without live and default "
+                                       "settings: upgrade it."), status_code=409)
+        res = await state.cluster.post_peer(target, f"/api/cluster/mapping-{action}",
+                                            {"mapping_id": mid}, actor=ctx.actor(request))
+        if not res or not res.get("ok"):
+            why = res.get("error") if res and res.get("ok") is False else None
+            if isinstance(why, str) and why:
+                return PlainTextResponse(_("The peer did not accept the command: {0}").format(
+                    why[:500]), status_code=502)
+            return PlainTextResponse(_("Peer did not accept the command "
+                                       "(unreachable or rejected)."), status_code=502)
+        state.cluster.forget(target)   # the refresh this triggers shows the change
+        addr = peer_addr(target["ip"], target["port"])
+        name = str(res.get("name", mid))[:200]
+        state.log(f"cluster: sent {action} to {addr} for '{name}'")
+        ctx.audit(request, f"cluster_live_{action.replace('-', '_')}", f"{addr}/{name}")
+        change = res.get("change")
+        if change is None:
+            text = _("“{0}” on {1} has no live change.").format(name, addr)
+        elif action == "save-default":
+            text = _("“{0}” saved as default on {1}.").format(name, addr)
+        else:
+            text = _("“{0}” is back to default on {1}.").format(name, addr)
+        failed = [str(f)[:300] for f in res.get("failed") or [] if isinstance(f, str)]
+        return Response("", headers={"HX-Trigger": "refreshCluster", **notice(
+            " ".join([text, *failed[:3]]), "warn" if failed else "ok")})
 
     def _peer_target(getter: Callable[[str, str], str]) -> dict | PlainTextResponse:
         """The peer a browser request names by host + port (as the fleet view shows them)
@@ -788,9 +929,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             ctx.audit(request, "cluster_edit", f"{addr}/{name}")
             why = res.get("start_error")   # from a 2.9+ peer
             why, raw = reason(why) if isinstance(why, str) else ("", "")
-            note = (notice(_("“{0}” saved on {1}, but it could not start: {2}").format(
-                        name, addr, why), "warn", detail=raw) if why
-                    else notice(_("“{0}” saved on {1}.").format(name, addr)))
+            # "Apply and save as default" (a 3.4.0+ peer): refused there, it stays live
+            save_error = res.get("save_error")
+            not_default = (" " + _("It was applied live, but not saved as default: {0}").format(
+                save_error[:500]) if isinstance(save_error, str) and save_error else "")
+            done = (_("“{0}” applied and saved as default on {1}.") if res.get("saved") is True
+                    else _("“{0}” applied on {1}.")).format(name, addr)
+            note = (notice(_("“{0}” applied on {1}, but it could not start: {2}").format(
+                        name, addr, why) + not_default, "warn", detail=raw) if why
+                    else notice(done + not_default, "warn" if not_default else "ok"))
             # read it back: what the peer didn't keep of what was sent (an older version)
             after = await state.cluster.get_peer(target, "/api/cluster/mapping-data",
                                                  {"mid": form.get("id", "")})
@@ -802,7 +949,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return Response("", headers={"HX-Trigger": "refreshCluster", **note})
             state.log(f"cluster: {addr} (version {version or '?'}) did not keep "
                       f"{', '.join(lost)} of '{name}'")
-            text = _("Saved on {0} (version {1}), but it did not keep: {2}.").format(
+            text = _("Applied on {0} (version {1}), but it did not keep: {2}.").format(
                 addr, version or "?", ", ".join(lost[:12]) + (" …" if len(lost) > 12 else ""))
             return HTMLResponse(f'<div class="banner warn">{escape(text)} <button type="button" '
                                 f'class="btn sm" data-cancel>{escape(_("Close"))}</button></div>',
@@ -985,8 +1132,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/cluster/mapping-data", cluster_mapping_data, max_body_size=PEER_MAX_BODY),
         Route("/api/cluster/mapping-save", cluster_mapping_save, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
+        Route("/api/cluster/mapping-save-default", cluster_mapping_save_default,
+              methods=["POST"], max_body_size=PEER_MAX_BODY),
+        Route("/api/cluster/mapping-revert", cluster_mapping_revert, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
         Route("/api/cluster/peer-form", cluster_peer_form),
         Route("/api/cluster/peer-save", cluster_peer_save, methods=["POST"]),
+        Route("/api/cluster/live-peer", cluster_live_peer, methods=["POST"]),
         Route(relay.OFFER_PATH, cluster_update, max_body_size=PEER_MAX_BODY),
         Route(relay.FILE_PATH + "/{version}/{name}", cluster_update_file,
               max_body_size=PEER_MAX_BODY),

@@ -8,7 +8,29 @@
   'tx_on': _('may send'), 'fps': _('frames/s'), 'load': _('bus load'),
   'start': _('Start'), 'stop': _('Stop'), 'restart': _('Restart'), 'open': _('Open'),
   'edit': _('Edit'), 'delete': _('Delete'), 'lent_title': _('the adapter is lent to a PC over USB/IP: the bus is not shared meanwhile'),
+  'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
+  'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
+  'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
+  'save_default': _('Save as default'), 'revert': _('Back to default'),
 } %}
+{#- the live changes of the buses (ser2netweb/live.py; routes/can_pages.py can_table):
+    `live.changes` {id: changed | added}, `live.removed` [{id, name}] (deleted live);
+    saved as default or put back by admins, as the buses' edits #}
+{% set live = live or {'changes': {}, 'removed': []} %}
+{% set live_n = live.changes|length + live.removed|length %}
+{% if live_n %}
+<div class="banner warn live-banner" id="live-banner">
+  <p>{{ ngettext("%(num)s live change of the CAN buses is not saved as default: it is lost when ser2netweb restarts.", "%(num)s live changes of the CAN buses are not saved as default: they are lost when ser2netweb restarts.", live_n) }}</p>
+  {% if is_admin %}
+  <div class="btn-group">
+    <button class="btn sm" type="button" id="live-save-all" hx-post="{{ base }}/api/live/save-default" hx-vals='{"kind": "can_buses"}' hx-swap="none" hx-disabled-elt="this"
+            hx-confirm="{{ ngettext('Save %(num)s live change of the CAN buses as default? ser2netweb then runs it after a restart too.', 'Save %(num)s live changes of the CAN buses as default? ser2netweb then runs them after a restart too.', live_n) }}">{{ _("Save all as default") }}</button>
+    <button class="btn sm" type="button" id="live-revert-all" hx-post="{{ base }}/api/live/revert" hx-vals='{"kind": "can_buses"}' hx-swap="none" hx-disabled-elt="this"
+            hx-confirm="{{ ngettext('Put %(num)s live change of the CAN buses back to default? Buses added live are deleted, buses deleted live come back.', 'Put %(num)s live changes of the CAN buses back to default? Buses added live are deleted, buses deleted live come back.', live_n) }}">{{ _("Back to default") }}</button>
+  </div>
+  {% endif %}
+</div>
+{% endif %}
 <div class="table-scroll">
 <table class="grid list stackable can-list">
   <thead>
@@ -27,7 +49,8 @@
     {% set rid = 'cb-' ~ b.id %}
     {% set n = (st.sessions or [])|rejectattr('kind', 'in', ['job', 'signals', 'tool'])|list|length %}
     <tr data-bid="{{ b.id }}" data-name="{{ b.name }}" data-state="{{ state }}">
-      <td class="col-name"><a href="{{ base }}/can/{{ b.id }}" id="{{ rid }}-name">{{ b.label()|softbreak }}</a>{% if not b.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}</td>
+      <td class="col-name"><a href="{{ base }}/can/{{ b.id }}" id="{{ rid }}-name">{{ b.label()|softbreak }}</a>{% if not b.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
+        {%- set lc = live.changes.get(b.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}</td>
       <td data-label="{{ t.state }}">
         <span class="state state-{{ state }}">{{ can_state_label(state) }}</span>
         {% if st.error and state in ('error', 'adapter-missing') %}<div class="err-small" title="{{ st.error }}">{{ st.error|softbreak }}</div>{% endif %}
@@ -69,18 +92,40 @@
             <a class="btn sm" id="{{ rid }}-open" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}">{{ t.open }}</a>
             {% if is_admin %}
             <a class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}/edit">{{ t.edit }}</a>
-            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.delete }}</button>
+            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}"{% if live.changes.get(b.id) == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.', name=b.label()) }}"{% endif %}>{{ t.delete }}</button>
             {% endif %}
           </div>
+          {% if is_admin and lc %}
+          <div class="btn-group live-actions">
+            <button class="btn sm" type="button" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="save-default" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.save_default }}</button>
+            <button class="btn sm" type="button" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="revert" data-bid="{{ b.id }}" data-name="{{ b.label() }}"{% if lc == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: it has no default to go back to.', name=b.label()) }}"{% endif %}>{{ t.revert }}</button>
+          </div>
+          {% endif %}
         </div>
       </td>
     </tr>
   {% else %}
-    <tr class="empty"><td colspan="8">
+    {% if not live.removed %}<tr class="empty"><td colspan="8">
       <p class="mb-sm">{{ _("No CAN buses yet.") }}</p>
       <p class="muted mb-sm">{{ _("A CAN bus here is a CAN adapter plugged into this computer (a USB-CAN adapter such as a Kvaser, PEAK or CANable, or a CAN interface of the board) that ser2netweb shares: watch its frames in the browser, send frames, and reach it from your own PC over the network as if it were plugged in there. The simulated bus inside ser2netweb works without an adapter, to try it out.") }}</p>
       <p class="muted">{{ _("Plug the adapter in first: it is offered in the form once this computer sees it.") if is_admin else _("An admin adds the buses: plug the adapter in and ask them.") }}</p>
-    </td></tr>
+    </td></tr>{% endif %}
+  {% endfor %}
+  {#- the buses deleted live: config.json still has them #}
+  {% for r in live.removed %}
+    {% set rid = 'cb-' ~ r.id %}
+    <tr class="live-removed" data-removed-bid="{{ r.id }}">
+      <td class="col-name"><span id="{{ rid }}-name">{{ r.name|softbreak }}</span> <span class="tag tag-live" id="{{ rid }}-live">{{ t.live_removed }}</span></td>
+      <td colspan="6" data-label="{{ t.state }}">{{ _("Deleted live: config.json still has it, and a restart of ser2netweb brings it back unless the deletion is saved as default. Its files are kept until then.") }}</td>
+      <td class="col-actions">
+        {% if is_admin %}
+        <div class="row-actions"><div class="btn-group live-actions">
+          <button class="btn sm danger" type="button" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="save-default" data-bid="{{ r.id }}" data-name="{{ r.name }}" data-question="{{ _('Delete CAN bus “%(name)s” as default too? It is deleted from config.json, and the files kept for it with it.', name=r.name) }}">{{ t.save_default }}</button>
+          <button class="btn sm" type="button" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="revert" data-bid="{{ r.id }}" data-name="{{ r.name }}" data-question="{{ _('Bring “%(name)s” back? It runs again with its default settings.', name=r.name) }}">{{ t.revert }}</button>
+        </div></div>
+        {% endif %}
+      </td>
+    </tr>
   {% endfor %}
   </tbody>
 </table>

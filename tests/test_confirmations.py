@@ -55,7 +55,9 @@ def test_rows():
     assert confirms(out, "m-idle-run") is None and confirms(out, "m-idle-restart") is None, \
         "no clients: no question"
     assert confirms(out, "m-off-run") is None, "Start never asks"
-    assert "Its log and trace files are deleted too" in confirms(out, "m-idle-delete")
+    # (a delete is live: its files go once it is saved as default, ser2netweb/live.py)
+    assert "its log and trace files go once the deletion is saved as default" in confirms(
+        out, "m-idle-delete")
 
     peer = {"name": "peer", "self": False, "source": "auto", "ip": "10.0.0.2", "port": 8080,
             "addr": "10.0.0.2:8080", "online": True, "caps": ["control", "edit"],

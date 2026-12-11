@@ -339,12 +339,12 @@ def test_saves_refuse_the_admin_port():
         st, _h, page = b.post("/settings/config/import", {},
                               files={"file": ("m.json", export.encode())})
         assert "Import rejected" in page, page[-2000:]
-        names = [m["name"] for m in srv.saved_config()["mappings"]]
+        names = [m["name"] for m in srv.live_config(b)["mappings"]]
         assert "Imported" not in names and "Api" not in names and "Form" in names, names
 
         st, _h, _body = b.post(f"/api/mappings/{near['id']}/duplicate", {}, htmx=True)
         assert st == 200, st
-        copy = next(m for m in srv.saved_config()["mappings"] if m["name"] == "Near (copy)")
+        copy = next(m for m in srv.live_config(b)["mappings"] if m["name"] == "Near (copy)")
         assert copy["network"]["port"] == srv.port + 1, (copy["network"]["port"], srv.port)
     print("the mapping form, the REST API and an import refuse a mapping on the admin UI's "
           "port; a copy's port bump skips it  OK")

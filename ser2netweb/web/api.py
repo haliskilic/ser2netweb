@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import typing
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -18,7 +19,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
-from .. import __version__, capture, config, importer
+from .. import __version__, capture, config, importer, live
 from ..config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, MappingConfig,
                       mapping_revision, valid_mapping_id)
 from . import can_openapi, proxy
@@ -36,15 +37,17 @@ if TYPE_CHECKING:
     from ..state import AppState
 
 API_PREFIX = "/api/v1"
+# the largest body of POST /live-changes/...: two lists of ids
+LIVE_BODY_MAX = 256 * 1024
 # the values a true/false query parameter may have
 _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.6.0"
+API_VERSION = "1.7.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
-                "update-auto", "update-rollout")
+                "update-auto", "update-rollout", "live-settings")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -71,13 +74,13 @@ _TRACES_FORBIDDEN = {"error": "forbidden", "detail": "trace files hold what is s
                      "device: an operator or admin token is needed"}
 
 
-def _mapping_view(mapping: MappingConfig, state: AppState,
-                  request: Optional[Request] = None) -> dict:
-    """A mapping's full config plus its live runtime status. A read-only (viewer)
-    token doesn't get stored secrets (the MQTT password and client key password, the
-    TLS key password) — the same rule as the web UI, where viewers can't open the edit
-    form or the export. Operator/admin tokens see the real value, so a GET -> PUT round
-    trip keeps working for them (a PUT that sends the mask back keeps the stored TLS key
+def _settings_view(mapping: MappingConfig, state: AppState,
+                   request: Optional[Request] = None) -> dict:
+    """A mapping's config as the calling token may see it. A read-only (viewer) token
+    doesn't get stored secrets (the MQTT password and client key password, the TLS key
+    password) — the same rule as the web UI, where viewers can't open the edit form or
+    the export. Operator/admin tokens see the real value, so a GET -> PUT round trip
+    keeps working for them (a PUT that sends the mask back keeps the stored TLS key
     password). The role is the calling token's (GuardMiddleware puts it on the request)."""
     view = mapping.to_dict()
     token = getattr(request.state, "api_token", None) if request is not None else None
@@ -87,7 +90,16 @@ def _mapping_view(mapping: MappingConfig, state: AppState,
                                 ("network", "tls_key_password")):
             if view[section].get(secret):
                 view[section][secret] = REDACTED
+    return view
+
+
+def _mapping_view(mapping: MappingConfig, state: AppState,
+                  request: Optional[Request] = None) -> dict:
+    """A mapping's full config (_settings_view) plus its live runtime status and its live
+    change (live.mapping_change: null, "changed" or "added"; 1.7.0)."""
+    view = _settings_view(mapping, state, request)
     view["status"] = state.supervisor.status(mapping.id)
+    view["live_change"] = live.mapping_change(state, mapping.id)
     return view
 
 
@@ -128,6 +140,7 @@ def _edit_view(mapping: MappingConfig, state: AppState,
                 + ops.pool_warnings(state, mapping))
     if warnings:
         view["warnings"] = warnings
+    view["saved"] = False   # (a change is live: POST .../save-default keeps it, 1.7.0)
     return view
 
 
@@ -164,6 +177,48 @@ def _not_saved(e: ConfigError) -> JSONResponse:
     if isinstance(e, ConfigWriteError):
         return JSONResponse({"error": "save_failed", "detail": str(e)}, status_code=500)
     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
+
+
+def _live_refused(e: Exception) -> JSONResponse:
+    """A save as default or a revert that was refused, and so not made (live.py): 404 for
+    an id neither live nor saved, 500 when config.json can't be written, 409 when the
+    result would clash with another mapping's or CAN bus's version that the call leaves
+    out (the detail names it)."""
+    if isinstance(e, live.UnknownIds):
+        return JSONResponse({"error": "not_found", "detail": "no mapping or CAN bus has "
+                             f"this id, live or saved: {e}"}, status_code=404)
+    if isinstance(e, ConfigWriteError):
+        return JSONResponse({"error": "save_failed", "detail": str(e)}, status_code=500)
+    return JSONResponse({"error": "conflict", "detail": str(e)}, status_code=409)
+
+
+def live_answer(kind: str, item_id: str, outcome: live.Outcome, change_now: Optional[str],
+                ) -> dict:
+    """The answer of a save as default or a revert of one mapping or CAN bus (1.7.0): its
+    id and name, the live change it had ("change"; null: none, nothing done), whether
+    config.json was written ("saved"), its live change now ("live_change"), and
+    "warnings" when what was put back did not start."""
+    done = next((d for d in outcome.done if d.kind == kind and d.id == item_id), None)
+    out: dict[str, Any] = {"id": item_id, "name": done.name if done else item_id,
+                           "change": done.change if done else None, "saved": outcome.saved,
+                           "live_change": change_now}
+    if outcome.failed:
+        out["warnings"] = list(outcome.failed)
+    return out
+
+
+def live_ids(body: Any, key: str) -> Optional[tuple[str, ...]] | str:
+    """The ids `key` ("mappings", "can_buses") of a body of POST /live-changes/...: a list
+    of ids -> those, null -> every one with a live change (None), left out -> none (()).
+    A string: what is wrong with it."""
+    if key not in body:
+        return ()
+    value = body[key]
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(i, str) for i in value):
+        return f"{key}: a list of ids (or null: all) is expected"
+    return tuple(value)
 
 
 def build_api_routes(state: AppState) -> list[Route]:
@@ -205,7 +260,8 @@ def build_api_routes(state: AppState) -> list[Route]:
             return _not_saved(e)
         await state.supervisor.apply_mapping(mapping)
         state.log(f"api: mapping created: {mapping.name}")
-        state.audit(_client_ip(request), "api_mapping_create", mapping.name, user=_caller(request))
+        state.audit(_client_ip(request), "api_mapping_create", f"{mapping.name} (live)",
+                    user=_caller(request))
         return JSONResponse(_edit_view(mapping, state, request), status_code=201,
                             headers={"Location": proxy.url(request,
                                                            f"{API_PREFIX}/mappings/{mapping.id}"),
@@ -260,7 +316,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         same = existing.to_dict() == mapping.to_dict()
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping updated: {mapping.name}")
-        state.audit(_client_ip(request), "api_mapping_update", mapping.name, user=_caller(request))
+        state.audit(_client_ip(request), "api_mapping_update", f"{mapping.name} (live)",
+                    user=_caller(request))
         view = _edit_view(mapping, state, request)
         view["changed"] = not same or restarted  # False: the same settings, still running
         return JSONResponse(view, headers={"ETag": _etag(state, mapping)})
@@ -284,12 +341,16 @@ def build_api_routes(state: AppState) -> list[Route]:
         if not isinstance(body, dict):
             return JSONResponse({"error": "invalid_json", "detail": "object expected"}, status_code=400)
         body.pop("id", None)         # the path names the mapping
-        body.pop("status", None)     # read-only field
+        body.pop("status", None)     # read-only fields
+        body.pop("live_change", None)
+        body.pop("saved", None)
         try:
             async with state.edit_config():
                 existing = state.config.get_mapping(mid)
                 if not existing:
                     return JSONResponse({"error": "not_found"}, status_code=404)
+                if not _if_match(request, state, existing):   # (1.7.0)
+                    raise ops.StaleRevision(mid)
                 merged = merge_patch(existing.to_dict(), body)
                 merged["id"] = mid
                 try:
@@ -317,9 +378,12 @@ def build_api_routes(state: AppState) -> list[Route]:
                         raise ConfigError(conflict)
         except ConfigError as e:  # not saved: not changed either
             return _not_saved(e)
+        except ops.StaleRevision:
+            return JSONResponse(_STALE, status_code=412)
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping patched: {mapping.name}")
-        state.audit(_client_ip(request), "api_mapping_patch", mapping.name, user=_caller(request))
+        state.audit(_client_ip(request), "api_mapping_patch", f"{mapping.name} (live)",
+                    user=_caller(request))
         view = _edit_view(mapping, state, request)
         view["changed"] = not same or restarted
         return JSONResponse(view, headers={"ETag": _etag(state, mapping)})
@@ -336,8 +400,98 @@ def build_api_routes(state: AppState) -> list[Route]:
         if removed is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
         state.log(f"api: mapping deleted: {removed.name}")
-        state.audit(_client_ip(request), "api_mapping_delete", removed.name, user=_caller(request))
-        return JSONResponse({"deleted": mid})
+        state.audit(_client_ip(request), "api_mapping_delete", f"{removed.name} (live)",
+                    user=_caller(request))
+        return JSONResponse({"deleted": mid, "saved": False,
+                             "live_change": live.mapping_change(state, mid)})
+
+    # ---------------- live and default settings (ser2netweb/live.py; 1.7.0) ----------------
+    async def live_changes(request: Request) -> JSONResponse:
+        """GET /live-changes: what differs from the defaults now (live.LiveChanges)."""
+        return JSONResponse(live.live_changes(state).to_json())
+
+    async def mapping_default(request: Request) -> JSONResponse:
+        """GET .../default: the mapping as config.json has it (what the next start runs),
+        its secrets masked as GET masks them; 404 for a mapping that exists live only."""
+        mid = request.path_params["mid"]
+        saved = live.saved_mapping(state, mid) if valid_mapping_id(mid) else None
+        if saved is None:
+            return JSONResponse(_NOT_FOUND, status_code=404)
+        return JSONResponse({**_settings_view(saved, state, request),
+                             "live_change": live.mapping_change(state, mid)})
+
+    async def _mapping_live(request: Request, save: bool) -> JSONResponse:
+        """POST .../save-default, .../revert: of one mapping, also one deleted live (in
+        the saved layer only). The log lines and audit records are live.py's."""
+        mid = request.path_params["mid"]
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(state, mappings=[mid], can_buses=(), ip=_client_ip(request),
+                               user=_caller(request), api=True)
+        except (live.UnknownIds, ConfigError) as e:
+            return _live_refused(e)
+        return JSONResponse(live_answer(live.MAPPING, mid, outcome,
+                                        live.mapping_change(state, mid)))
+
+    async def mapping_save_default(request: Request) -> JSONResponse:
+        return await _mapping_live(request, save=True)
+
+    async def mapping_revert(request: Request) -> JSONResponse:
+        return await _mapping_live(request, save=False)
+
+    async def _all_live(request: Request, save: bool) -> JSONResponse:
+        """POST /live-changes/save-default, /live-changes/revert: the body {"mappings":
+        [ids], "can_buses": [ids]} names what (a kind left out: none of it, null: all of
+        it; another key: 400); no body (or {}): every live change. CAN buses need an admin
+        token, as their edits do: another token's call takes no CAN bus at all, also not one
+        whose live change comes about while the call waits for the configuration lock."""
+        raw = await request.body()   # (over the route's size limit: 413)
+        mids: Optional[tuple[str, ...]] = None
+        bids: Optional[tuple[str, ...]] = None
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+            except ValueError:
+                return JSONResponse({"error": "invalid_json"}, status_code=400)
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "invalid_json", "detail": "object expected"},
+                                    status_code=400)
+            if unknown := sorted(set(body) - {"mappings", "can_buses"}):
+                return JSONResponse({"error": "validation", "detail": "not a part of the "
+                                     "body: " + ", ".join(unknown) + " (mappings, can_buses)"},
+                                    status_code=400)
+            if body:
+                m_ids, b_ids = live_ids(body, "mappings"), live_ids(body, "can_buses")
+                if isinstance(m_ids, str) or isinstance(b_ids, str):
+                    return JSONResponse({"error": "validation", "detail": m_ids if isinstance(
+                        m_ids, str) else b_ids}, status_code=400)
+                mids, bids = m_ids, b_ids
+        if _token_role(request, state) != "admin":
+            if bids if bids is not None else live.live_changes(state).can_buses:
+                return JSONResponse({"error": "forbidden", "detail": "CAN buses have live "
+                                     "changes: an admin token is needed for them (or name "
+                                     "the mappings only: {\"mappings\": null})"},
+                                    status_code=403)
+            # ("all" is decided under the configuration lock: a CAN bus's live change made
+            # meanwhile is not this token's to save or drop)
+            bids = ()
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(state, mappings=mids, can_buses=bids, ip=_client_ip(request),
+                               user=_caller(request), api=True)
+        except (live.UnknownIds, ConfigError) as e:
+            return _live_refused(e)
+        out: dict[str, Any] = {**outcome.to_json(), "count": len(outcome.changed),
+                               "live_changes": live.live_changes(state).count}
+        if outcome.failed:
+            out["warnings"] = list(outcome.failed)
+        return JSONResponse(out)
+
+    async def save_all_default(request: Request) -> JSONResponse:
+        return await _all_live(request, save=True)
+
+    async def revert_all(request: Request) -> JSONResponse:
+        return await _all_live(request, save=False)
 
     async def mapping_action(request: Request) -> Response:
         mid = request.path_params["mid"]
@@ -350,9 +504,11 @@ def build_api_routes(state: AppState) -> list[Route]:
         if res.error is not None:  # nothing changed
             return _not_saved(res.error)
         state.log(f"api: mapping {action}: {res.name}")
-        state.audit(_client_ip(request), f"api_mapping_{action}", res.name, user=_caller(request))
+        state.audit(_client_ip(request), f"api_mapping_{action}", f"{res.name} (live)",
+                    user=_caller(request))
         out = {"id": mid, "action": action, "status": state.supervisor.status(mid),
-               "changed": res.changed}
+               "changed": res.changed, "saved": False,
+               "live_change": live.mapping_change(state, mid)}
         if res.warning:  # stopped, but config.json could not keep it
             out["warning"] = res.warning
         return JSONResponse(out)
@@ -513,7 +669,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({**answer, "rows": rows, "summary": ops.import_counts(rows),
                                  "valid": problem is None, "problem": problem, "applied": False})
         try:
-            rows, _new, _backed_up = await ops.import_mappings(state, plan, mode)
+            rows, _new, _edit = await ops.import_mappings(state, plan, mode)
         except ConfigError as e:
             return JSONResponse({**answer, "error": "validation", "detail": str(e),
                                  "applied": False}, status_code=400)
@@ -597,6 +753,11 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/ports", ports, methods=["GET"]),
         Route(f"{API_PREFIX}/pools", list_pools, methods=["GET"]),
         Route(f"{API_PREFIX}/pools", put_pools, methods=["PUT"]),
+        Route(f"{API_PREFIX}/live-changes", live_changes, methods=["GET"]),
+        Route(f"{API_PREFIX}/live-changes/save-default", save_all_default, methods=["POST"],
+              max_body_size=LIVE_BODY_MAX),
+        Route(f"{API_PREFIX}/live-changes/revert", revert_all, methods=["POST"],
+              max_body_size=LIVE_BODY_MAX),
         Route(f"{API_PREFIX}/mappings", list_mappings, methods=["GET"]),
         Route(f"{API_PREFIX}/mappings", create_mapping, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}", get_mapping, methods=["GET"]),
@@ -608,9 +769,13 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/traces/{{name}}", get_trace, methods=["GET"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/traces/{{name}}", delete_traces,
               methods=["DELETE"]),
-        # (before {action}: "capture" is not one)
+        # (before {action}: "capture", "save-default" and "revert" are not one)
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", start_capture, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/capture", stop_capture, methods=["DELETE"]),
+        Route(f"{API_PREFIX}/mappings/{{mid}}/default", mapping_default, methods=["GET"]),
+        Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
+              methods=["POST"]),
+        Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
         # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
         *can_routes.api_routes(state),
@@ -720,6 +885,18 @@ _NOTES = {
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
 }
+# what the save-default and revert calls do (a mapping's; the CAN bus's alike)
+LIVE_SAVE_TEXT = (
+    "The live settings become the default (config.json, with a backup): a restart runs them. "
+    "Also for an id deleted live (it is then deleted from config.json, and its log and "
+    "trace files with it) and one added live. 409 when the default would clash with "
+    "another one's default that is not saved (e.g. a port the other one's default still "
+    "uses): save that one too, or all (POST /live-changes/save-default).")
+LIVE_REVERT_TEXT = (
+    "The default (config.json) becomes the live settings again, and what runs follows at "
+    "once; one deleted live comes back, one added live is deleted (with its files). "
+    "config.json is not written. 409 when the default would clash with another one's live "
+    "settings: put that one back too, or all (POST /live-changes/revert).")
 _ENUMS.update(can_openapi.ENUMS)
 _NOTES.update(can_openapi.NOTES)
 # fields the server sets: what a request body has for them is ignored
@@ -789,6 +966,8 @@ def mapping_schemas() -> dict:
             props["status"] = {"allOf": [{"$ref": "#/components/schemas/MappingStatus"}],
                                "readOnly": True, "nullable": True,
                                "description": "Live state (null: the mapping has no runner)."}
+            props["live_change"] = LIVE_CHANGE_FIELD
+            props["saved"] = SAVED_FIELD
         out[name] = {"type": "object", "properties": props, "additionalProperties": True}
     out["Mapping"]["description"] = (
         "A serial<->network (kind net) or serial<->serial (kind serialbridge) mapping. In a "
@@ -806,6 +985,63 @@ def mapping_schemas() -> dict:
     return out
 
 
+# the fields every mapping and CAN bus answer has since 1.7.0 (ser2netweb/live.py)
+LIVE_CHANGE_FIELD = {
+    "type": "string", "nullable": True, "enum": ["changed", "added", None], "readOnly": True,
+    "description": "How the live settings differ from the default (config.json, what the next "
+                   "start runs): null - not at all; changed; added - it exists live only "
+                   "(\"removed\": deleted live, in GET /live-changes and the answer of a "
+                   "DELETE). A change through the API is live until POST .../save-default."}
+SAVED_FIELD = {"type": "boolean", "readOnly": True,
+               "description": "In the answer to a change: whether it was saved as default "
+                              "(config.json). false: it is live, and a restart of ser2netweb "
+                              "drops it unless POST .../save-default keeps it."}
+_LIVE_ROW = {"type": "object", "properties": {
+    "id": {"type": "string"}, "name": {"type": "string"},
+    "change": {"type": "string", "nullable": True, "enum": ["changed", "added", "removed", None],
+               "description": "live: the live change (changed, added, removed); a save or "
+                              "revert: the one it had (null: none, nothing done)"}}}
+
+
+def live_schemas() -> dict:
+    """The schemas of the live and default settings' calls (1.7.0)."""
+    return {
+        "LiveChanges": {"type": "object", "properties": {
+            "count": {"type": "integer", "description": "mappings and CAN buses whose live "
+                                                       "settings differ from the default"},
+            "mappings": {"type": "array", "items": _LIVE_ROW},
+            "can_buses": {"type": "array", "items": _LIVE_ROW}}},
+        "LiveResult": {"type": "object", "properties": {
+            "id": {"type": "string"}, "name": {"type": "string"},
+            "change": {"type": "string", "nullable": True,
+                       "enum": ["changed", "added", "removed", None],
+                       "description": "the live change it had (null: none, nothing done)"},
+            "saved": {"type": "boolean", "description": "config.json was written"},
+            "live_change": {"type": "string", "nullable": True,
+                            "description": "its live change now (null after a save or a "
+                                           "revert)"},
+            "warnings": {"type": "array", "items": {"type": "string"},
+                         "description": "a revert: what was put back but did not start"}}},
+        "LiveOutcome": {"type": "object", "properties": {
+            "saved": {"type": "boolean", "description": "config.json was written"},
+            "count": {"type": "integer", "description": "mappings and CAN buses done"},
+            "live_changes": {"type": "integer", "description": "live changes left"},
+            "mappings": {"type": "array", "items": _LIVE_ROW},
+            "can_buses": {"type": "array", "items": _LIVE_ROW},
+            "warnings": {"type": "array", "items": {"type": "string"}}}},
+        "LiveIds": {"type": "object", "properties": {
+            "mappings": {"type": "array", "nullable": True, "items": {"type": "string"},
+                         "description": "these mappings (null: every one with a live "
+                                        "change; left out: none)"},
+            "can_buses": {"type": "array", "nullable": True, "items": {"type": "string"},
+                          "description": "these CAN buses (null: every one with a live "
+                                         "change; left out: none). An admin token only."}},
+            "description": "No body (or {}): every live change. Another key: 400. A "
+                           "token other than an admin's never takes a CAN bus: 403 when one "
+                           "has a live change and the body does not leave them out."},
+    }
+
+
 def _json(schema_ref: str, description: str) -> dict:
     return {"description": description, "content": {"application/json": {
         "schema": {"$ref": f"#/components/schemas/{schema_ref}"}}}}
@@ -821,6 +1057,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(can_lend.openapi_schemas())
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
+    schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
             "state": {"type": "string",
@@ -945,6 +1182,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                        "nullable": True},
             "changed": {"type": "boolean",
                         "description": "false: it ran (or was stopped) already"},
+            "saved": SAVED_FIELD,
+            "live_change": LIVE_CHANGE_FIELD,
             "warning": {"type": "string",
                         "description": "a stop that config.json could not keep"}}},
         "Info": {"type": "object", "properties": {
@@ -952,7 +1191,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "api": {"type": "string", "description": "this API's version (info.version)"},
             "features": {"type": "array", "items": {"type": "string"},
                          "description": "what it offers beyond 1.0.0"}}},
-        "Deleted": {"type": "object", "properties": {"deleted": {"type": "string"}}},
+        "Deleted": {"type": "object", "properties": {
+            "deleted": {"type": "string"}, "saved": SAVED_FIELD,
+            "live_change": {**LIVE_CHANGE_FIELD, "enum": ["removed", None],
+                            "description": "removed: config.json still has it (a restart "
+                                           "brings it back unless POST "
+                                           ".../save-default deletes it there too); null: "
+                                           "it existed live only"}}},
         "TraceList": {"type": "object", "properties": {
             "id": {"type": "string", "description": "the mapping"},
             "tracing": {"type": "boolean", "description": "its traffic is traced now"},
@@ -1038,6 +1283,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
                                              "(precondition_failed): GET it again."),
+        "LiveConflict": _json("Error", "The live settings can't be saved as default, or put "
+                                       "back to default, alone (conflict): the result would "
+                                       "clash with another mapping's or CAN bus's version "
+                                       "that the call leaves out (the detail names it): take "
+                                       "it too, or all."),
         "SaveFailed": _json("Error", "config.json could not be written (save_failed): "
                                      "nothing changed."),
     }
@@ -1054,7 +1304,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         resp = {ok[0]: _json(ok[1], ok[2])}
         for name in errors:
             code = {"BadRequest": "400", "NotFound": "404", "Conflict": "409",
-                    "PreconditionFailed": "412",
+                    "LiveConflict": "409", "PreconditionFailed": "412",
                     "TooLarge": "413", "SaveFailed": "500"}[name]
             resp[code] = ref(name)
         resp["401"] = ref("Unauthorized")
@@ -1127,7 +1377,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`install.auto` in GET /updates and "
                                             "POST /updates/approve, `update-rollout`: "
                                             "GET / POST /updates/rollout and "
-                                            "POST /updates/rollout/stop).")},
+                                            "POST /updates/rollout/stop, `live-settings`: "
+                                            "the changes of mappings and CAN buses are live "
+                                            "until saved as default: `live_change` and "
+                                            "`saved` in their answers, /live-changes, "
+                                            ".../default, .../save-default, .../revert, "
+                                            "`If-Match` on PATCH).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1205,12 +1460,15 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                       "is replaced whatever its revision."),
                 "patch": op("Change some fields of a mapping (JSON merge patch, RFC 7396)",
                             ("200", "Mapping", "updated (see `warnings`; ETag header)"),
-                            "BadRequest", "NotFound", "TooLarge", "SaveFailed", write=True,
+                            "BadRequest", "NotFound", "PreconditionFailed", "TooLarge",
+                            "SaveFailed", write=True,
                             body=mapping_body("MergePatch", ("application/merge-patch+json",
                                                              "application/json")),
+                            parameters=[if_match],
                             description="Only the fields the body names change; null resets "
                                         "one to its default. A patch that makes the mapping "
-                                        "invalid changes nothing."),
+                                        "invalid changes nothing. With `If-Match` (1.7.0) "
+                                        "only a mapping still at that revision."),
                 "delete": op("Delete a mapping", ("200", "Deleted", "deleted"), "NotFound",
                              "PreconditionFailed", "SaveFailed", write=True,
                              parameters=[if_match]),
@@ -1265,6 +1523,63 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                              description="Never turns off a trace that is on by "
                                          "options.trace_both."),
             },
+            "/mappings/{mid}/default": {
+                "parameters": [mid],
+                "get": op("A mapping's default (what config.json has)",
+                          ("200", "Mapping", "the default; `live_change`: how the live "
+                                             "mapping differs from it"), "NotFound",
+                          description="What the next start of ser2netweb runs. The "
+                                      "secrets are masked for a viewer token, as GET "
+                                      "/mappings/{mid} masks them. 404 for a mapping that "
+                                      "exists live only (added and not saved yet)."),
+            },
+            "/mappings/{mid}/save-default": {
+                "parameters": [mid],
+                "post": op("Save a mapping's live settings as its default",
+                           ("200", "LiveResult", "saved (`change`: null when it had no live "
+                                                 "change: nothing done)"),
+                           "NotFound", "LiveConflict", "SaveFailed", write=True,
+                           description=LIVE_SAVE_TEXT),
+            },
+            "/mappings/{mid}/revert": {
+                "parameters": [mid],
+                "post": op("Put a mapping back to its default",
+                           ("200", "LiveResult", "put back (`change`: null when it had no "
+                                                 "live change: nothing done)"),
+                           "NotFound", "LiveConflict", write=True,
+                           description=LIVE_REVERT_TEXT),
+            },
+            "/live-changes": {
+                "get": op("The live changes not saved as default",
+                          ("200", "LiveChanges", "the mappings and CAN buses whose live "
+                                                 "settings differ from the default"),
+                          description="A change of a mapping or a CAN bus (POST, PUT, "
+                                      "PATCH, DELETE, start, stop) is live: it runs at "
+                                      "once, and a restart of ser2netweb drops it, unless "
+                                      "it is saved as default (POST .../save-default)."),
+            },
+            "/live-changes/save-default": {
+                "post": op("Save live changes as default", ("200", "LiveOutcome", "saved"),
+                           "BadRequest", "NotFound", "LiveConflict", "TooLarge", "SaveFailed",
+                           write=True, body={"required": False, "content": {
+                               "application/json": {"schema": {
+                                   "$ref": "#/components/schemas/LiveIds"}}}},
+                           description="All or nothing, one write of config.json (with a "
+                                       "backup). CAN buses need an admin token (403 when "
+                                       "they are part of it, also as the live changes of "
+                                       "\"all\")."),
+            },
+            "/live-changes/revert": {
+                "post": op("Put live changes back to default", ("200", "LiveOutcome",
+                                                                  "put back"),
+                           "BadRequest", "NotFound", "LiveConflict", "TooLarge", write=True,
+                           body={"required": False, "content": {
+                               "application/json": {"schema": {
+                                   "$ref": "#/components/schemas/LiveIds"}}}},
+                           description="All or nothing; what runs follows at once. CAN "
+                                       "buses need an admin token (403 when they are part "
+                                       "of it, also as the live changes of \"all\")."),
+            },
             "/mappings/{mid}/{action}": {
                 "parameters": [
                     mid,
@@ -1284,7 +1599,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                        "`warning` says it starts again at the next start of "
                                        "ser2netweb."),
             },
-            **can_openapi.paths(op, mapping_body),
+            **can_openapi.paths(op, mapping_body, LIVE_SAVE_TEXT, LIVE_REVERT_TEXT),
             **can_lend.openapi_paths(op),
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),

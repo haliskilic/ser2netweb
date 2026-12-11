@@ -11,8 +11,9 @@ the session cookie and the CSRF header), against a real server with simulated bu
     stays read-only); the audit log names the account and the token; a deleted account's
     token -> 401 at once; made and revoked in Settings -> Access tokens, shown once;
   * every call: adapters (the simulated bus, used_by), list / get / create (validation,
-    Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops, its files
-    go), start / stop / restart (enabled saved), status, ids, frames (after, limit,
+    Location, warnings, the hub starts) / PUT / PATCH / DELETE (the hub stops; the files
+    of a bus made live go, ser2netweb/live.py), start / stop / restart (enabled, live),
+    status, ids, frames (after, limit,
     missed), send (one frame and a list: sent with seq and the echo's time stamps, the
     peer bus receives it; refusals listen-only, tx-disabled, id-not-allowed, bad-length,
     fd-on-classic-bus, locked; a bad body 400), the periodic list (added, sent, removed),
@@ -229,7 +230,7 @@ def _all(srv: Server) -> None:
     bid = made["id"]
     assert made["warnings"], "takes part, no transmission: the form's warning"
     running(admin, bid)
-    assert any(b["id"] == bid for b in srv.saved_config()["can_buses"])
+    assert any(b["id"] == bid for b in admin.get("/buses")[1]["buses"])  # (live: live.py)
     st, out = admin.patch(f"/buses/{bid}", {"notes": "patched", "tx": {"rate_limit": 5}})
     assert st == 200 and out["notes"] == "patched" and out["tx"]["rate_limit"] == 5, out
     assert out["bus"]["bitrate"] == 125000 and out["changed"] is True, out
@@ -242,7 +243,7 @@ def _all(srv: Server) -> None:
     assert out["notes"] == "", "PUT replaces the whole bus"
     st, out = admin.post(f"/buses/{bid}/stop")
     assert st == 200 and out["changed"] is True and out["status"]["state"] == "stopped", out
-    assert next(b for b in srv.saved_config()["can_buses"] if b["id"] == bid)["enabled"] is False
+    assert admin.get(f"/buses/{bid}")[1]["enabled"] is False  # (live: ser2netweb/live.py)
     st, out = admin.post(f"/buses/{bid}/stop")
     assert st == 200 and out["changed"] is False, out
     st, out = admin.post(f"/buses/{bid}/restart")
@@ -256,7 +257,9 @@ def _all(srv: Server) -> None:
     data = os.path.join(srv.data, "can", bid)
     assert os.path.isdir(data), data
     st, out = admin.delete(f"/buses/{bid}")
-    assert st == 200 and out == {"deleted": bid}, out
+    # (live: saved false; live_change null - it was never saved as default)
+    assert st == 200 and out == {"deleted": bid, "saved": False, "live_change": None}, out
+    # (made through the API, so live only: nothing can bring it back, its files go too)
     assert not os.path.exists(data) and admin.get(f"/buses/{bid}")[0] == 404
     assert admin.delete(f"/buses/{bid}")[0] == 404
     audit = audit_of(srv)
@@ -344,7 +347,7 @@ def _all(srv: Server) -> None:
                                                        "period_ms": 20, "note": "beat"})
     assert st == 201 and out["job"]["can_id"] == "1A0", out
     job = out["job"]["id"]
-    stored = next(b for b in srv.saved_config()["can_buses"] if b["id"] == LAB)
+    stored = admin.get(f"/buses/{LAB}")[1]  # (live: ser2netweb/live.py)
     assert [j["id"] for j in stored["tx"]["periodic"]] == [job], stored["tx"]
 
     def sent() -> int:
@@ -425,7 +428,7 @@ def _all(srv: Server) -> None:
 
     # ---------------------------------------------------------------- info, health, metrics
     st, info = viewer.get("/api/v1/info")
-    assert "can" in info["features"] and info["api"] == "1.6.0", info
+    assert "can" in info["features"] and info["api"] == "1.7.0", info
     st, health = Api(base).get("/api/v1/health")
     assert health == {"status": "ok", "mappings": 0, "can_buses": 4}, health
     st, metrics = viewer.get("/api/v1/metrics")

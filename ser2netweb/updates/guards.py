@@ -7,7 +7,11 @@ good, each as a sentence in the current language (a page's, else English):
   * a CAN bus's adapter that is lent out over USB/IP (the lease ends with the process);
   * a capture, a replay, a test job or a timeline recording on a CAN bus, and a timed
     capture of a mapping (it would go on after the restart, with a gap);
-  * a mappings import that was uploaded and waits to be confirmed.
+  * a mappings import that was uploaded and waits to be confirmed;
+  * live changes of mappings and CAN buses that are not saved as default (ser2netweb/live.py:
+    a restart drops them) — not for the mode auto and a fleet rollout (busy(live=False),
+    UpdateChecker.install(drop_live=True)), which install all the same and log how many
+    they drop (live_count).
 
 While that list is not empty, an install an admin asks for needs `force`. counts() are
 for information only: the clients that would be disconnected (they connect again).
@@ -20,7 +24,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from ..i18n import _
+from ..i18n import _, ngettext
 
 # how long an uploaded mappings import waits for its confirmation
 # (ser2netweb/web/routes/settings.py: PENDING_TTL_S)
@@ -47,8 +51,31 @@ def _job_text(name: str, kind: str) -> str:
     return _("CAN bus “{0}”: a job is running ({1}).").format(name, kind)
 
 
-def busy(state: Any) -> list[str]:
-    """What an installation now would interrupt for good ([]: nothing)."""
+def live_count(state: Any) -> int:
+    """How many live changes are not saved as default (0 without them, or for a stand-in
+    without live settings)."""
+    changes = getattr(state, "live_changes", None)
+    if changes is None:
+        return 0
+    try:
+        return int(changes().count)
+    except Exception:  # (a state that can't tell stops no update)
+        return 0
+
+
+def live_changes_text(state: Any) -> str:
+    """The sentence about the live changes a restart would drop ("" when there are none)."""
+    n = live_count(state)
+    if not n:
+        return ""
+    return ngettext("{0} live change is not saved as default and will be lost.",
+                    "{0} live changes are not saved as default and will be lost.", n).format(n)
+
+
+def busy(state: Any, live: bool = True) -> list[str]:
+    """What an installation now would interrupt for good ([]: nothing). live=False: not
+    the live changes that are not saved as default (the mode auto installs all the
+    same)."""
     out: list[str] = []
     for row in _can_rows(state):
         name = str(row.get("name") or row.get("id") or "?")
@@ -80,6 +107,8 @@ def busy(state: Any) -> list[str]:
         if isinstance(item, dict) and now - float(item.get("created") or 0.0) <= IMPORT_WAIT_S:
             out.append(_("A mappings import was uploaded and waits to be confirmed "
                          "({0}).").format(item.get("user") or "?"))
+    if live and (text := live_changes_text(state)):
+        out.append(text)
     return out
 
 

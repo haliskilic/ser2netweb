@@ -391,8 +391,11 @@ def test_invalid_settings_still_start():
                                                      "password2": "admin-pass-2"})
         assert st == 200 and "Password updated" in page, (st, page[-800:])
         saved = srv.saved_config()
+        # (the stops are live, ser2netweb/live.py: config.json keeps the defaults)
         assert [m["enabled"] for m in saved["mappings"] if m["name"] in ("ok", "tls-on")] \
-            == [False, False]
+            == [True, True]
+        assert [api(srv, "GET", f"/mappings/{mid[name]}")[1]["enabled"]
+                for name in ("ok", "tls-on")] == [False, False]
         assert saved["users"][0]["pwd_version"] == 2
         st, baud = api(srv, "GET", f"/mappings/{mid['baud-typo']}")
         baud["name"] = "baud-typo-renamed"  # still 0: refused, with its own error
@@ -407,12 +410,12 @@ def test_invalid_settings_still_start():
         assert st == 400 and "both use TCP port" in body["detail"], (st, body)
         st, body = api(srv, "DELETE", f"/mappings/{mid['acl-typo']}")
         assert st == 200, (st, body)
-        saved = srv.saved_config()
-        assert [m["name"] for m in saved["mappings"]] == ["ok", "tls-off", "tls-on",
-                                                          "baud-typo-renamed"]
+        listing = api(srv, "GET", "/mappings")[1]["mappings"]   # (live: ser2netweb/live.py)
+        assert [m["name"] for m in listing] == ["ok", "tls-off", "tls-on", "baud-typo-renamed"]
         assert "Traceback" not in srv.output(), srv.output()[-3000:]
-    print("with problems accepted: stopping (valid or broken), a password change, fixing one "
-          "part, deleting another are saved; an unfixed edit and a new clash are refused  OK")
+    print("with problems accepted: stopping (valid or broken), fixing one part, deleting "
+          "another are made, a password change is saved; an unfixed edit and a new clash are "
+          "refused  OK")
 
 
 def test_accounts_saved_once():

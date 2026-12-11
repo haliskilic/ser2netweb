@@ -1,0 +1,43 @@
+{#- A mapping's or a CAN bus's live change (ser2netweb/live.py), with its differences from
+    the default: `live_box` {"change": changed | added, "rows": [{"field", "default",
+    "live"}], "more"} (routes/ops.py live_box). Shown by the mapping form (this node's: its
+    Back to default; a peer's, `remote`: through /api/cluster/live-peer when the peer has
+    live settings), a CAN bus's form and its page's header (`can_bid`, `live_name`; its
+    buttons through can.js for admins, `live_buttons`). #}
+{% set is_can = can_bid is defined and can_bid %}
+{% set lid = 'live-box-' ~ (can_bid if is_can else (remote.id if remote else mapping.id))|domid %}
+{% set added = live_box.change == 'added' %}
+<section class="banner warn live-box" id="{{ lid }}" aria-labelledby="{{ lid }}-title">
+  <p id="{{ lid }}-title"><strong>{{ _("Live change") }}:</strong>
+  {% if added %}{{ _("this exists live only: a restart of ser2netweb deletes it unless it is saved as default.") }}
+  {% else %}{{ _("these settings differ from the default; a restart of ser2netweb goes back to the default unless they are saved as default.") }}{% endif %}</p>
+  {% if live_box.rows %}
+  <div class="table-scroll">
+  <table class="grid live-diff">
+    <caption>{{ _("Differences from the default") }}</caption>
+    <thead><tr><th scope="col">{{ _("Setting") }}</th><th scope="col">{{ _("Default") }}</th><th scope="col">{{ _("Live") }}</th></tr></thead>
+    <tbody>
+    {% for r in live_box.rows %}<tr><td class="mono">{{ r.field|softbreak }}</td><td class="mono">{{ r.default|softbreak }}</td><td class="mono">{{ r.live|softbreak }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if live_box.more %}<p class="sub">{{ ngettext("and %(num)s more difference", "and %(num)s more differences", live_box.more) }}</p>{% endif %}
+  {% endif %}
+  {% if is_can %}
+  {% if live_buttons %}<div class="btn-group live-actions">
+    <button class="btn sm" type="button" id="{{ lid }}-save" data-can-action="save-default" data-bid="{{ can_bid }}" data-name="{{ live_name }}" data-after="reload">{{ _("Save as default") }}</button>
+    <button class="btn sm" type="button" id="{{ lid }}-revert" data-can-action="revert" data-bid="{{ can_bid }}" data-name="{{ live_name }}"{% if added %} data-after="list" data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: it has no default to go back to.', name=live_name) }}"{% else %} data-after="reload"{% endif %}>{{ _("Back to default") }}</button>
+  </div>{% endif %}
+  {% elif not remote or remote.live_settings %}
+  {#- (the form closes: what it shows is no longer so) #}
+  {% set question = _('Delete “%(name)s”? It exists live only: it has no default to go back to.', name=mapping.name) if added else _('Put “%(name)s” back to its default? Its live settings are discarded.', name=mapping.name) %}
+  <div class="btn-group live-actions">
+    {% if remote %}
+    <button class="btn sm" type="button" id="{{ lid }}-revert" hx-post="{{ base }}/api/cluster/live-peer" hx-params="host,port,mid,action" hx-vals='{{ {"mid": remote.id, "action": "revert"}|tojson }}' hx-target="#form-panel" hx-swap="innerHTML" hx-disabled-elt="this" hx-confirm="{{ question }}">{{ _("Back to default") }}</button>
+    {% else %}
+    <button class="btn sm" type="button" id="{{ lid }}-revert" hx-post="{{ base }}/api/mappings/{{ mapping.id }}/revert" hx-params="none" hx-target="#form-panel" hx-swap="innerHTML" hx-disabled-elt="this" hx-confirm="{{ question }}">{{ _("Back to default") }}</button>
+    {% endif %}
+  </div>
+  {% endif %}
+</section>

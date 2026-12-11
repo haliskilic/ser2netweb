@@ -7,16 +7,17 @@ running mapping (what Copy makes) left it enabled in memory, so the dashboard sh
 running, and every later save — a password change, an LDAP/OIDC sign-in — failed on that
 clash. Checks:
   * edit_config: a block that raises or a save that fails puts every field back, in
-    place (the same objects); a block that changes nothing saves nothing; a save runs to
-    its end when the request is cancelled meanwhile, and keeps the lock until then;
-    keep_on_failure keeps a change that can't be saved;
+    place (the same objects); a block that changes nothing saves nothing, nor does one that
+    changes the mappings only (live: ser2netweb/live.py); a save runs to its end when the
+    request is cancelled meanwhile, and keeps the lock until then; keep_on_failure keeps a
+    change that can't be saved;
   * a start that would share a serial port is refused with the reason (UI 400, REST 400
     validation, bulk 400 naming how many) and nothing stays enabled; later saves work;
   * a TLS file that goes missing while ser2netweb runs no longer blocks other saves; an
     edit of that mapping is still refused;
-  * config.json can't be written: the password, the API token, a deletion stay as they
-    were, with "Could not save config.json" (REST: 500 save_failed); a stop still stops
-    (with a warning), and the next save that works keeps it;
+  * config.json can't be written: the password and the API token stay as they were, with
+    "Could not save config.json"; a deletion, a stop and a start of mappings are live and
+    work, and the next save that works writes the mappings' defaults;
   * config.json in use for a moment (Windows refuses to replace a file that is open, as
     an antivirus scan or ser2netweb's own look for outside edits has it): the save waits
     for it (config.REPLACE_WAIT_S) instead of failing, here with a stand-in for the
@@ -131,9 +132,15 @@ async def test_edit_config():
             m.name = "A"  # the same as before: nothing to save
         assert not calls and not edit.saved
         async with state.edit_config() as edit:
-            m.name = "B"
-        assert calls == [1] and edit.saved and json.loads(read(store.path))["mappings"][0]["name"] == "B"
-        print("edit_config: a change that changes nothing is not saved  OK")
+            m.name = "B"   # (live: ser2netweb/live.py)
+        assert not calls and not edit.saved and edit.live
+        async with state.edit_config() as edit:
+            cfg.trace_max_age_days = 3
+        disk = json.loads(read(store.path))
+        assert calls == [1] and edit.saved and not edit.live and disk["trace_max_age_days"] == 3
+        assert disk["mappings"][0]["name"] == "A", "the mappings' defaults are written"
+        print("edit_config: a change that changes nothing is not saved, nor is a live change of "
+              "a mapping  OK")
 
         with full_disk():
             try:
@@ -156,7 +163,7 @@ async def test_edit_config():
 
         async def edit_c():
             async with state.edit_config():
-                m.name = "C"
+                cfg.log_max_age_days = 9
 
         task = asyncio.ensure_future(edit_c())
         while not entered.is_set():
@@ -176,7 +183,7 @@ async def test_edit_config():
             raise AssertionError("the cancellation was not passed on")
         await waited
         state.config_lock.release()
-        assert m.name == "C" and json.loads(read(store.path))["mappings"][0]["name"] == "C"
+        assert cfg.log_max_age_days == 9 and json.loads(read(store.path))["log_max_age_days"] == 9
         print("edit_config: a cancelled request's save ends, and its change is kept  OK")
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -238,7 +245,7 @@ def test_server():
                              htmx=True)
         assert st == 400 and text.startswith("1 of 2 selected mappings not changed: "), text
         assert mapping_of(srv, "A (copy)")["enabled"] is False
-        assert srv.saved_config()["mappings"][1]["enabled"] is False
+        assert len(srv.saved_config()["mappings"]) == 1, "the copy is live"
         # ... and a later, unrelated change is saved
         st, _, page = b.post("/settings/password", {"current": PW, "password": NEW_PW,
                                                     "password2": NEW_PW})
@@ -286,31 +293,33 @@ def test_server():
             st, _, page = b.post("/settings/api-token", {"api_token_role": "viewer"})
             assert "Could not save config.json" in page and "Copy it now" not in page
             assert api(srv, "GET", "/mappings")[0] == 200, "the token in use must keep working"
+            # the mappings' changes are live (ser2netweb/live.py): they write nothing, and
+            # work while config.json can't be written
             st, _, text = b.post(f"/api/mappings/{dup['id']}", htmx=True, method="DELETE")
-            assert st == 400 and text.startswith("Not deleted: Could not save config.json"), text
-            assert mapping_of(srv, "A (copy)")
-            code, err = api(srv, "DELETE", f"/mappings/{other['id']}")
-            assert code == 500 and err["error"] == "save_failed", err
-            # a stop stops anyway, and says that it isn't kept
+            assert st == 200, (st, text)
+            code, out = api(srv, "POST", f"/mappings/{other['id']}/start")
+            assert code == 200 and mapping_of(srv, "U")["enabled"] is True, out
+            code, out = api(srv, "DELETE", f"/mappings/{other['id']}")
+            assert code == 200, out
             wait_state(srv, "A", ALIVE)
             st, h, _text = b.post(f"/api/mappings/{a_id}/stop", htmx=True)
             notice = json.loads(urllib.parse.unquote(h.get("X-Notice") or "{}"))
-            assert st == 200 and notice.get("kind") == "warn" and notice.get("text", "").startswith(
-                "Stopped, but config.json could not be saved"), (st, notice)
+            assert st == 200 and notice.get("kind") == "ok", (st, notice)
             wait_state(srv, "A", ("stopped",))
             assert mapping_of(srv, "A")["enabled"] is False
-            code, err = api(srv, "POST", f"/mappings/{other['id']}/start")
-            assert code == 500 and err["error"] == "save_failed", err
-            assert mapping_of(srv, "U")["enabled"] is False
             assert srv.saved_config() == saved, "nothing may have been written"
         finally:
             os.chmod(srv.data, 0o700)
-        code, _ = api(srv, "POST", f"/mappings/{other['id']}/start")  # a save that works ...
-        assert code == 200
-        assert srv.saved_config()["mappings"][0]["enabled"] is False  # ... keeps A's stop
-        assert "WARNING: stopped 'A', but config.json could not be saved" in srv.output()
-        print("config.json unwritable: password, token, deletions unchanged with the reason "
-              "(REST 500 save_failed); a stop still stops, kept by the next save  OK")
+        st, _, page = b.post("/settings/password", {"current": NEW_PW, "password": PW,
+                                                    "password2": PW})  # a save that works ...
+        assert "Password updated." in page, page[-800:]
+        saved = srv.saved_config()
+        assert [m["name"] for m in saved["mappings"]] == ["A"] and \
+            saved["mappings"][0]["enabled"] is True, "... writes the mappings' defaults"
+        assert mapping_of(srv, "A")["enabled"] is False, "A's stop stays live"
+        print("config.json unwritable: password, token unchanged with the reason; deleting, "
+              "stopping and starting mappings are live and work; the next save writes their "
+              "defaults  OK")
 
 
 def test_replace_in_use():

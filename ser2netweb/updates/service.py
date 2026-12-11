@@ -502,8 +502,8 @@ class UpdateChecker:
         version = str(((offered or {}).get("latest") or {}).get("version") or "")
         ok, why = self._available
         inst = self.installer
-        with i18n.english():
-            busy = _guards.busy(self.state)
+        with i18n.english():  # (not the live changes: the mode auto installs all the same)
+            busy = _guards.busy(self.state, live=False)
         d = _policy.decide(
             mode=s.mode, offered=offered, staged=self.staged(), installer_kind=inst.kind,
             restarts=bool(inst.restarts), available=ok, why_not=why, trusted=self._trusted,
@@ -1084,7 +1084,7 @@ class UpdateChecker:
         try:
             await self.install(version, by=by, ip="local", force=False,
                                approve_unverified=approval is not None,
-                               verified_only=approval is None)
+                               verified_only=approval is None, drop_live=True)
         except InstallRefused as e:
             if e.code == "busy":   # (retried, not counted)
                 return now + _policy.AUTO_RETRY_S
@@ -1222,7 +1222,8 @@ class UpdateChecker:
                                                     "approve it")
         kind = classify(__version__, version)
         by = f"{who} (rollout {rollout})"
-        out = await self.install(version, by=by, force=force, ip=ip, verified_only=True)
+        out = await self.install(version, by=by, force=force, ip=ip, verified_only=True,
+                                 drop_live=True)
         if kind in (MINOR, MAJOR):
             self._audit(ip, "update_approve",
                         f"{version} ({kind}) through rollout {rollout} by {who}", who)
@@ -1231,14 +1232,16 @@ class UpdateChecker:
 
     async def install(self, version: str, *, by: str, force: bool = False,
                       approve_unverified: bool = False, ip: str = "local",
-                      verified_only: bool = False) -> dict[str, Any]:
+                      verified_only: bool = False, drop_live: bool = False) -> dict[str, Any]:
         """An admin's "Install <version>": `version` must be the release the check offers.
         `by`: who asks (an account, a token's label), `ip`: from where (the audit log);
         `force`: also when it interrupts something (guards.busy); `approve_unverified`:
         the admin's approval of this version when it could not be verified completely;
         `verified_only` (an automatic install, a cluster node's request): the staged
         release must be one this node verified itself (policy.self_verified), else the
-        installation ends failed and nothing is handed over.
+        installation ends failed and nothing is handed over. `drop_live`: live changes not
+        saved as default don't hold the installation up (guards.busy): the mode auto's own,
+        a fleet rollout's (an admin started it); the log says how many its restart drops.
         Returns the status once the installation has started: the download and the
         hand-over go on by themselves (install_status() says how far they are). Raises
         InstallRefused."""
@@ -1280,10 +1283,14 @@ class UpdateChecker:
             pending = await asyncio.to_thread(_install.read_pending, self.state.data_dir)
             if pending is not None and not _install.stale(pending):
                 raise InstallRefused("busy", f"an update to {pending['to']} is under way")
-            interrupts = _guards.busy(self.state)
+            interrupts = _guards.busy(self.state, live=not drop_live)
             if interrupts and not force:
                 raise InstallRefused("busy", "installing now would interrupt what runs: "
                                      + " ".join(interrupts), busy=interrupts)
+            if drop_live and (dropped := _guards.live_count(self.state)):
+                self.state.log(f"updates: installing ser2netweb {version} ({by}): {dropped} "
+                               "live change(s) not saved as default are dropped by its "
+                               "restart")
             self._set("downloading", version)
             self._progress = (0, 0)
             self._work = asyncio.create_task(

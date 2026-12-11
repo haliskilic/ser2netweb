@@ -26,7 +26,7 @@ import typing
 import urllib.error
 import urllib.request
 
-from _server import Server, free_port
+from _server import Browser, Server, free_port
 
 from ser2netweb import config
 from ser2netweb.web.api import API_PREFIX, build_api_routes, mapping_schemas, merge_patch, openapi_spec
@@ -191,9 +191,14 @@ def test_patch():
               "mappings": [stored]}
     with Server(config) as srv:
         base = srv.base
+        b = Browser(base)
+        b.login("admin", "patchpass1")
+
+        def live():  # (the mappings that run: a change is live, ser2netweb/live.py)
+            return srv.live_config(b)
 
         def saved():
-            return next(m for m in srv.saved_config()["mappings"] if m["id"] == MID)
+            return next(m for m in live()["mappings"] if m["id"] == MID)
 
         before = saved()
         st, doc = call(base, "PATCH", f"/api/v1/mappings/{MID}", {"name": "plc-renamed"})
@@ -220,7 +225,7 @@ def test_patch():
         m = saved()
         assert m["network"]["allowed_client_ips"] == [] and m["network"]["read_only"] is True
         assert m["options"]["trace_both"] == "", "null resets a section to its defaults"
-        assert [x["id"] for x in srv.saved_config()["mappings"]] == [MID]
+        assert [x["id"] for x in live()["mappings"]] == [MID]
         print("PATCH: a nested object merges, null resets a field or section to its default; "
               "the id in the body is ignored  OK")
 
@@ -264,7 +269,7 @@ def test_patch():
 
         with open(srv.data + "/audit.log", encoding="utf-8") as fh:
             audit = fh.read()
-        assert "\tapi_mapping_patch\tplc-renamed\tapi-token" in audit, audit[-500:]
+        assert "\tapi_mapping_patch\tplc-renamed (live)\tapi-token" in audit, audit[-500:]
         print("PATCH is audited  OK")
 
 
@@ -282,8 +287,14 @@ def test_patch_checks():
               "api_token_hash": hash_token(TOKEN), "api_token_role": "operator",
               "mappings": [other, mine]}
     with Server(config) as srv:
+        b = Browser(srv.base)
+        b.login("admin", "patchpass1")
+
+        def live():  # (the mappings that run: a change is live, ser2netweb/live.py)
+            return srv.live_config(b)
+
         def saved():
-            return next(m for m in srv.saved_config()["mappings"] if m["id"] == MID)
+            return next(m for m in live()["mappings"] if m["id"] == MID)
 
         good = saved()
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{MID}",

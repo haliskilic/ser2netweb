@@ -141,16 +141,18 @@ def sinks() -> list[MappingConfig]:
 # ---- the form, as the routes render and parse it -------------------------------------
 
 def render(mapping, *, error=None, remote=None, ports=None, hide=frozenset(), rev="r3v",
-           stored=None, form=None) -> str:
+           stored=None, form=None, live=None, live_settings=False) -> str:
     """The form as the routes draw it: the stored passwords are not shown, only that
     there are some; shown again after an error (`stored`: the stored mapping, `form`: what
-    was posted), what was typed."""
+    was posted), what was typed. `live`, `live_settings`: its live change, and whether
+    its node has live and default settings (routes/cluster.py _peer_form)."""
     return TEMPLATE.render(request=REQUEST, **forms.form_context(
         mapping, cases.PORTS if ports is None else ports, cases.IPS, is_new=False,
         error=error, remote=remote, hide=hide, rev=rev,
         mqtt_stored=(mapping if stored is None else stored).mqtt.password,
         tls_stored=None if stored is None else stored.network.tls_key_password, form=form,
-        mqtt_key_stored=None if stored is None else stored.mqtt.client_key_password))
+        mqtt_key_stored=None if stored is None else stored.mqtt.client_key_password,
+        live=live, live_settings=live_settings))
 
 
 class Recorder(FormData):

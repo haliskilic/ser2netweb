@@ -369,7 +369,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return  # changed meanwhile
             user.password_hash = new
             try:  # only this hash changes: an unrelated setting must not stop it
-                await asyncio.to_thread(state.store.save, state.config, validate=False)
+                await state.write_config(validate=False)
             except OSError as e:
                 user.password_hash = old
                 state.log(f"could not save the renewed password hash of {user.username!r}: {e}")

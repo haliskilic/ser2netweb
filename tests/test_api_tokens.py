@@ -147,8 +147,8 @@ def test_tokens():
         assert st == 200 and "ser2net_up 1" in text
         with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
             audit = fh.read()
-        assert "\tapi_mapping_create\td-made\tapi-token:deploy" in audit, audit[-600:]
-        assert "\tapi_mapping_create\tmain-made\tapi-token\n" in audit, audit[-600:]
+        assert "\tapi_mapping_create\td-made (live)\tapi-token:deploy" in audit, audit[-600:]
+        assert "\tapi_mapping_create\tmain-made (live)\tapi-token\n" in audit, audit[-600:]
         print("tokens: viewer reads (MQTT password masked), operator and the main token write; "
               "the audit log names the token; metrics for any token  OK")
 

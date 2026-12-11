@@ -245,7 +245,7 @@ def test_capture_live():
         assert st == 201 and made["options"]["trace_until"] == 0, (st, body[:300])
         assert api(srv, "DELETE", f"/mappings/{made['id']}")[0] == 200
         assert op.post(f"/api/mappings/{B}/duplicate", htmx=True)[0] == 200
-        copy = next(m for m in srv.saved_config()["mappings"] if m["name"] == "B2 (copy)")
+        copy = next(m for m in srv.live_config(op)["mappings"] if m["name"] == "B2 (copy)")
         assert copy["options"]["trace_until"] == 0, copy["options"]
         assert api(srv, "DELETE", f"/mappings/{copy['id']}")[0] == 200
         st, _, body = api(srv, "DELETE", f"/mappings/{B}/capture", VIEW)

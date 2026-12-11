@@ -166,14 +166,29 @@ def removed_mappings():
         if fds is not None:
             assert b_trace in fds and b_log in fds, sorted(fds)
 
-        replace_import(b, [a])  # B is gone
-        assert [m["id"] for m in srv.saved_config()["mappings"]] == [A]
+        replace_import(b, [a])  # B is gone (live: ser2netweb/live.py)
+        assert [m["id"] for m in srv.live_config(b)["mappings"]] == [A]
         fds = open_files(srv)
         if fds is not None:
             assert b_trace not in fds and b_log not in fds, sorted(fds)
             assert a_trace in fds, "A is running again"
         assert os.path.isfile(b_trace) and os.path.isfile(b_log), "files stay until the next start"
         print("replace import: the removed mapping's trace and log are closed, kept on disk  OK")
+
+        # back as its default is (a live delete then a reload without it would be gone for
+        # good, files and all); then the default drops it (config.json written without it
+        # and reloaded: B, without a live change, follows), saved with another change: a
+        # backup without B
+        replace_import(b, srv.saved_config()["mappings"])
+        assert [m["id"] for m in srv.live_config(b)["mappings"]] == [A, B], "back"
+        cfg = srv.saved_config()
+        cfg["mappings"] = [m for m in cfg["mappings"] if m["id"] == A]
+        with open(srv.config_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        st, _, page = b.post("/settings/config/reload", {})
+        assert "config.json was read again and applied" in page, page[page.find("banner"):][:300]
+        b.post("/settings/retention", {"trace_max_age_days": "3650", "log_max_age_days": "0"})
+        assert os.path.isfile(b_trace) and os.path.isfile(b_log)
 
         restore(b, srv, 2)  # back with B
         st, _, page = b.get(f"/api/mappings/{B}/traces")

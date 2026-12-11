@@ -155,6 +155,11 @@ ROUTES = {
     ("GET", "/api/v1/ports"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/pools"): (TOKEN_READ, NONE),
     ("PUT", "/api/v1/pools"): (TOKEN_WRITE, NONE),
+    # live and default settings (ser2netweb/live.py): as the edits; CAN buses in the
+    # save / revert of several need an admin token (refused by the handler)
+    ("GET", "/api/v1/live-changes"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/live-changes/save-default"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/live-changes/revert"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/mappings"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/mappings"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/mappings/{mid}"): (TOKEN_READ, NONE),
@@ -168,6 +173,9 @@ ROUTES = {
     ("DELETE", "/api/v1/mappings/{mid}/traces/{name}"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/capture"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/mappings/{mid}/default"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/mappings/{mid}/save-default"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/revert"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
@@ -191,6 +199,9 @@ ROUTES = {
     ("POST", "/api/v1/can/buses/{bid}/start"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/stop"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/restart"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/default"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/save-default"): (TOKEN_ADMIN, NONE),  # as its edits
+    ("POST", "/api/v1/can/buses/{bid}/revert"): (TOKEN_ADMIN, NONE),
     ("GET", "/api/v1/can/buses/{bid}/status"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses/{bid}/ids"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses/{bid}/frames"): (TOKEN_READ, NONE),
@@ -278,6 +289,9 @@ ROUTES = {
     ("POST", "/api/can/buses/{bid}/start"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/stop"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/restart"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/default"): (VIEWER, NONE),
+    ("POST", "/api/can/buses/{bid}/save-default"): (ADMIN, HEADER),  # as its edits
+    ("POST", "/api/can/buses/{bid}/revert"): (ADMIN, HEADER),
     ("GET", "/api/can/buses/{bid}/status"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/ids"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/frames"): (VIEWER, NONE),
@@ -378,6 +392,12 @@ ROUTES = {
     ("POST", "/api/mappings/{mid}/capture"): (OPERATOR, HEADER),  # a timed capture
     ("DELETE", "/api/mappings/{mid}/capture"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/save"): (OPERATOR, HEADER),
+    # live and default settings: a row's, and the banners' (kind=can_buses: admins only,
+    # refused by the handler)
+    ("POST", "/api/mappings/{mid}/save-default"): (OPERATOR, HEADER),
+    ("POST", "/api/mappings/{mid}/revert"): (OPERATOR, HEADER),
+    ("POST", "/api/live/save-default"): (OPERATOR, HEADER),
+    ("POST", "/api/live/revert"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/{action}"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
@@ -391,8 +411,11 @@ ROUTES = {
     ("POST", "/api/cluster/control-peer"): (PEER, HEADER),
     ("GET", "/api/cluster/mapping-data"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/mapping-save"): (CLUSTER_KEY, NONE),
+    ("POST", "/api/cluster/mapping-save-default"): (CLUSTER_KEY, NONE),
+    ("POST", "/api/cluster/mapping-revert"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/peer-form"): (PEER, NONE),
     ("POST", "/api/cluster/peer-save"): (PEER, HEADER),
+    ("POST", "/api/cluster/live-peer"): (PEER, HEADER),
     # the update relay (updates/relay.py): other nodes only, never a session or a token
     ("GET", "/api/cluster/update"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/update/file/{version}/{name}"): (CLUSTER_KEY, NONE),
@@ -430,6 +453,7 @@ ACCOUNT_REFUSALS = {
 PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")
 CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
+                      "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                       "/api/cluster/update", "/api/cluster/update/install"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS

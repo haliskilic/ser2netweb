@@ -18,9 +18,9 @@ from starlette.routing import BaseRoute, Route
 from .. import tlsupload
 from ..starlette_compat import Route as LimitedRoute
 
-from ... import capture, clock
-from ...config import (ConfigError, MappingConfig, ModbusPoll, console_charset, console_encoding,
-                       mapping_revision)
+from ... import capture, clock, live
+from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
+                       console_encoding, mapping_revision)
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
@@ -182,13 +182,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             async with state.edit_config():
                 m = state.config.get_mapping(mid)
                 if m:  # disabled, on a free port, with an MQTT identity of its own
-                    dup = ops.copy_of(state.config, m)
+                    dup = ops.copy_of(state.config, m, state.disk_config())
                     state.config.mappings.append(dup)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
-        ctx.audit(request, "mapping_duplicate", dup.name)
+        ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)")
         return Response("", headers={**TRIGGER, **notice(
             _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name))})
 
@@ -199,14 +199,23 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # changed, else the table rendered off the event loop (see LiveTable). On a
         # snapshot: an edit replaces a mapping object, a delete removes it from the list.
         mappings, statuses = list(state.config.mappings), state.supervisor.all_status()
+        saved = list(state.saved.mappings)
         edit = can_edit(request)
+        # the live changes (ser2netweb/live.py): a badge, a deleted one's row, the banner;
+        # the CAN buses' count only (few: here)
+        bus_changes, buses_removed = ops.can_bus_changes(state)
+        live_view: dict = {"bus_count": len(bus_changes) + len(buses_removed)}
 
         def snapshot() -> tuple[object, dict[str, str]]:
-            return ((edit, [_row_shape(m, statuses.get(m.id)) for m in mappings]),
+            live_view["changes"], live_view["removed"] = ops.mapping_changes(mappings, saved)
+            return ((edit, [_row_shape(m, statuses.get(m.id)) for m in mappings],
+                     sorted(live_view["changes"].items()), live_view["removed"],
+                     live_view["bus_count"]),
                     {f"m-{m.id}-bytes": _in_out(statuses.get(m.id)) for m in mappings})
         # the server's clock: the browser counts the clients' connection times on from it
         return await table.answer(request, snapshot, headers={"X-Server-Time": f"{time.time():.3f}"},
-                                  mappings=mappings, statuses=statuses, can_edit=edit)
+                                  mappings=mappings, statuses=statuses, can_edit=edit,
+                                  live=live_view)
 
     async def mapping_bulk(request: Request) -> Response:
         """Start / stop / restart several mappings at once (the dashboard's selection)."""
@@ -227,7 +236,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 state.log(f"bulk {action}: {res.error}")
             elif res.found:
                 done.append(res.name)
-                ctx.audit(request, f"mapping_{action}", res.name)
+                ctx.audit(request, f"mapping_{action}", f"{res.name} (live)")
                 if action != "stop" and start_failed(state, mid):
                     failed.append(res.name)
         state.log(f"bulk {action}: {len(done)} mapping(s)"
@@ -260,7 +269,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         return render(request, "_mapping_form.html", **form_context(
             MappingConfig(name=""), await state.ports.current(), netinfo.list_ip_candidates(),
-            is_new=True))
+            is_new=True, live_settings=True))
 
     async def mapping_form_edit(request: Request) -> Response:
         if deny := require_role(request, "operator"):
@@ -273,7 +282,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             m, ports, netinfo.list_ip_candidates(), is_new=False,
             rev=mapping_revision(state.config.secret_key, m),
             links=portlist.links(portlist.visible(ports), (m.serial.port, m.serial_b.port)),
-            mqtt_stored=m.mqtt.password))
+            mqtt_stored=m.mqtt.password, live_settings=True,
+            live=ops.mapping_live_box(state, m.id)))
 
     async def mapping_tls_upload(request: Request) -> Response:
         """TLS files uploaded in the mapping form (admins; tlsupload.py): a certificate
@@ -497,6 +507,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       charset=console_charset(console_encoding(m.options)))
 
     async def mapping_save(request: Request) -> Response:
+        """The mapping form: Apply (live), or "Apply and save as default" (save_default=1:
+        live.save_default of it after; when that is refused the change stays live, and
+        the notice says so)."""
         if deny := require_role(request, "operator"):
             return deny
         form = await read_form(request)
@@ -504,21 +517,121 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not ok or saved is None:
             return _form_error(render, request, state, form, msg)
         state.log(f"mapping saved: {msg}")
-        ctx.audit(request, "mapping_save", msg)
+        ctx.audit(request, "mapping_save", f"{msg} (live)")
+        not_default = ""
+        if form.get("save_default") == "1":
+            not_default = await save_as_default(request, [saved.id])
         # the focus then: the mapping's Edit button (a new one's, once the table shows it)
         focus = f"m-{saved.id}-edit"
         stored = state.config.get_mapping(saved.id)
-        warnings = " ".join(ops.pool_warnings(state, stored)) if stored is not None else ""
+        warnings = " ".join(filter(None, [
+            not_default, *(ops.pool_warnings(state, stored) if stored is not None else [])]))
+        as_default = form.get("save_default") == "1" and not not_default
+        done = (_("“{0}” applied and saved as default.") if as_default
+                else _("“{0}” applied.")).format(msg)
         if saved.start_error:  # saved, but it didn't start: say why, and what to do
             why, raw = _start_failure(saved.start_error, saved.retrying)
-            note = notice(" ".join(filter(None, [_("“{0}” saved, but it could not start: {1}")
-                                                 .format(msg, why), warnings])),
+            failed = (_("“{0}” applied and saved as default, but it could not start: {1}")
+                      if as_default else _("“{0}” applied, but it could not start: {1}"))
+            note = notice(" ".join(filter(None, [failed.format(msg, why), warnings])),
                           "warn", focus, raw)
         elif warnings:
-            note = notice(_("“{0}” saved.").format(msg) + " " + warnings, "warn", focus=focus)
+            note = notice(done + " " + warnings, "warn", focus=focus)
         else:
-            note = notice(_("“{0}” saved.").format(msg), focus=focus)
+            note = notice(done, focus=focus)
         return Response("", headers={**TRIGGER, **note})
+
+    async def save_as_default(request: Request, mids: list[str]) -> str:
+        """live.save_default of these mappings after the form applied them: "" when done,
+        else why not (the change stays live)."""
+        try:
+            await live.save_default(state, mappings=mids, can_buses=(),
+                                    ip=ctx.client_ip(request), user=ctx.actor(request))
+        except (live.UnknownIds, ConfigError) as e:
+            return _("It was applied live, but not saved as default: {0}").format(
+                ops.live_refusal(e))
+        return ""
+
+    # ---------------- live and default settings (ser2netweb/live.py) ----------------
+    def live_refused(e: Exception) -> Response:
+        """Why a save as default or a revert was refused, as the REST API answers it: 404
+        for an id neither live nor saved, 500 when config.json can't be written, 409 for a
+        clash (its text names the other one)."""
+        status = (404 if isinstance(e, live.UnknownIds) else
+                  500 if isinstance(e, ConfigWriteError) else 409)
+        return PlainTextResponse(ops.live_refusal(e), status_code=status)
+
+    async def _mapping_live(request: Request, save: bool) -> Response:
+        """A row's (or the form's) Save as default / Back to default, also of a mapping
+        deleted live. The log lines and audit records are live.py's."""
+        if deny := require_role(request, "operator"):
+            return deny
+        mid = request.path_params["mid"]
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(state, mappings=[mid], can_buses=(),
+                               ip=ctx.client_ip(request), user=ctx.actor(request))
+        except (live.UnknownIds, ConfigError) as e:
+            return live_refused(e)
+        done = outcome.mappings[0] if outcome.mappings else None
+        name = done.name if done is not None else mid
+        if done is None or done.change is None:
+            note = notice(_("“{0}” has no live change.").format(name))
+        elif save:
+            note = notice(_("“{0}” deleted as default too.").format(name)
+                          if done.change == live.REMOVED else
+                          _("“{0}” saved as default.").format(name))
+        else:
+            text = (_("“{0}” is deleted: it existed live only.") if done.change == live.ADDED
+                    else _("“{0}” is back to default.")).format(name)
+            note = notice(" ".join([text, *outcome.failed]), "warn" if outcome.failed else "ok")
+        # (a form open on it: emptied when it asked, hx-target #form-panel; what it shows
+        # is no longer so)
+        return Response("", headers={"HX-Trigger": "refreshMappings", **note})
+
+    async def mapping_save_default(request: Request) -> Response:
+        return await _mapping_live(request, save=True)
+
+    async def mapping_revert(request: Request) -> Response:
+        return await _mapping_live(request, save=False)
+
+    async def live_all(request: Request, save: bool) -> Response:
+        """The banners' "Save all as default" / "Back to default" (POST
+        /api/live/save-default, /api/live/revert; kind=mappings: every mapping's live
+        change; can_buses: every CAN bus's, admins only, as their edits)."""
+        if deny := require_role(request, "operator"):
+            return deny
+        form = await read_form(request)
+        kind = form.get("kind", "mappings")
+        if kind not in ("mappings", "can_buses"):
+            return PlainTextResponse(_("Unknown action"), status_code=400)
+        if kind == "can_buses" and (deny := require_role(request, "admin")):
+            return deny
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(state, mappings=None if kind == "mappings" else (),
+                               can_buses=None if kind == "can_buses" else (),
+                               ip=ctx.client_ip(request), user=ctx.actor(request))
+        except (live.UnknownIds, ConfigError) as e:
+            return live_refused(e)
+        n = len(outcome.changed)
+        if not n:
+            text = _("There are no live changes.")
+        elif save:
+            text = ngettext("{0} live change saved as default.",
+                            "{0} live changes saved as default.", n).format(n)
+        else:
+            text = ngettext("{0} live change put back to default.",
+                            "{0} live changes put back to default.", n).format(n)
+        note = notice(" ".join([text, *outcome.failed]), "warn" if outcome.failed else "ok")
+        return Response("", headers={"HX-Trigger": "refreshMappings, refreshCan",
+                                     **note})
+
+    async def live_save_all(request: Request) -> Response:
+        return await live_all(request, save=True)
+
+    async def live_revert_all(request: Request) -> Response:
+        return await live_all(request, save=False)
 
     async def mapping_delete(request: Request) -> Response:
         if deny := require_role(request, "operator"):
@@ -530,7 +643,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if removed is None:
             return Response("", headers=TRIGGER)
         state.log(f"mapping deleted: {removed.name}")
-        ctx.audit(request, "mapping_delete", removed.name)
+        ctx.audit(request, "mapping_delete", f"{removed.name} (live)")
         return Response("", headers={**TRIGGER, **notice(_("“{0}” deleted.").format(removed.name))})
 
     async def mapping_action(request: Request) -> Response:
@@ -546,7 +659,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if res.error is not None:  # nothing changed (a serial port in use, config.json, ...)
             return PlainTextResponse(str(res.error), status_code=400)
         state.log(f"mapping {action}: {res.name}")
-        ctx.audit(request, f"mapping_{action}", res.name)
+        ctx.audit(request, f"mapping_{action}", f"{res.name} (live)")
         if res.warning:  # stopped, but config.json could not keep it
             note = notice(res.warning, "warn")
         elif error := (start_failed(state, mid) if action != "stop" else ""):
@@ -579,6 +692,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/mappings/{mid}/capture", mapping_capture_start, methods=["POST"]),
         Route("/api/mappings/{mid}/capture", mapping_capture_stop, methods=["DELETE"]),
         Route("/api/mappings/save", mapping_save, methods=["POST"]),
+        # live and default settings (before /api/mappings/{mid}/{action})
+        Route("/api/mappings/{mid}/save-default", mapping_save_default, methods=["POST"]),
+        Route("/api/mappings/{mid}/revert", mapping_revert, methods=["POST"]),
+        Route("/api/live/save-default", live_save_all, methods=["POST"]),
+        Route("/api/live/revert", live_revert_all, methods=["POST"]),
         Route("/api/mappings/{mid}", mapping_delete, methods=["DELETE"]),
         Route("/api/mappings/{mid}/{action}", mapping_action, methods=["POST"]),
     ]

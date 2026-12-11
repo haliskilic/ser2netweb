@@ -41,6 +41,7 @@ from ...can.frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_RAW_
                           Frame, TxRequest, dlc_of, fmt_id, parse_id)
 from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coerce, _new_id,
                        valid_mapping_id)
+from ... import live
 from ...i18n import _
 from .. import proxy
 from .common import Ctx, client_ip, current_user
@@ -336,9 +337,11 @@ class CanCalls:
         return self.state.can.hub(bus.id)
 
     def _view(self, bus: CanBusConfig) -> dict[str, Any]:
-        """A bus's config (its secrets masked) and, as `status`, its hub's snapshot
-        (CanManager.status)."""
-        return {**masked(bus.to_dict()), "status": self.state.can.status(bus.id)}
+        """A bus's config (its secrets masked), as `status` its hub's snapshot
+        (CanManager.status) and its live change (live.can_bus_change: null, "changed",
+        "added")."""
+        return {**masked(bus.to_dict()), "status": self.state.can.status(bus.id),
+                "live_change": live.can_bus_change(self.state, bus.id)}
 
     def _audit(self, c: Caller, action: str, detail: str) -> None:
         self.state.audit(c.ip, f"api_{action}" if c.rest else action, detail, user=c.label)
@@ -404,6 +407,7 @@ class CanCalls:
         if warnings := bus.input_warnings() + [f for f in failed if f.startswith(
                 f"{bus.label()}:")]:
             view["warnings"] = warnings
+        view["saved"] = False   # (live: .../save-default keeps it)
         view.update(extra)
         return JSONResponse(view, status_code=status)
 
@@ -414,7 +418,8 @@ class CanCalls:
         if bad is not None or (bad := _object(body)) is not None:
             return bad
         body.pop("id", None)
-        body.pop("status", None)
+        for key in ("status", "live_change", "saved"):   # (what an answer has besides)
+            body.pop(key, None)
         cleared = _secrets_cleared(body)
         for section, key in cleared:   # (null: none; from_dict would note a wrong type)
             body[section].pop(key)
@@ -433,7 +438,7 @@ class CanCalls:
             return _not_saved(e)
         failed = await self._apply()
         self._log(c, f"CAN bus created: {bus.label()}")
-        self._audit(c, "can_bus_create", bus.label())
+        self._audit(c, "can_bus_create", f"{bus.label()} (live)")
         resp = self._edited(bus, failed, 201)
         resp.headers["Location"] = proxy.url(request, f"{API_BASE if c.rest else UI_BASE}"
                                                       f"/buses/{bus.id}")
@@ -446,7 +451,8 @@ class CanCalls:
         body, bad = await _json_body(request)
         if bad is not None or (bad := _object(body)) is not None:
             return bad
-        body.pop("status", None)
+        for key in ("status", "live_change", "saved"):   # (what an answer has besides)
+            body.pop(key, None)
         cleared = _secrets_cleared(body)
         for section, key in cleared:   # (null: removed; from_dict would note a wrong type)
             body[section].pop(key)
@@ -478,7 +484,7 @@ class CanCalls:
         failed = [] if same else await self._apply()
         if not same:
             self._log(c, f"CAN bus {'patched' if patch else 'updated'}: {bus.label()}")
-            self._audit(c, "can_bus_update", bus.label())
+            self._audit(c, "can_bus_update", f"{bus.label()} (live)")
         return self._edited(bus, failed, changed=not same)
 
     async def update_bus(self, request: Request, c: Caller) -> Response:
@@ -502,14 +508,19 @@ class CanCalls:
             return _not_saved(e)
         if gone is None:
             return _not_found(c)
+        # (live, ser2netweb/live.py: its files stay until the deletion is saved as default,
+        # or the next start prunes them; those of a bus config.json doesn't have go now)
         await self._apply()
-        await asyncio.to_thread(self.state.can.delete_files, bid)
+        if live.saved_can_bus(self.state, bid) is None:
+            await asyncio.to_thread(self.state.can.delete_files, bid)
         self._log(c, f"CAN bus deleted: {gone.label()}")
-        self._audit(c, "can_bus_delete", gone.label())
-        return JSONResponse({"deleted": bid})
+        self._audit(c, "can_bus_delete", f"{gone.label()} (live)")
+        return JSONResponse({"deleted": bid, "saved": False,
+                             "live_change": live.can_bus_change(self.state, bid)})
 
     async def _lifecycle(self, request: Request, c: Caller, action: str) -> Response:
-        """start / stop (saved as the bus's `enabled`, as a mapping's) and restart."""
+        """start / stop (the bus's `enabled`, live as a mapping's: ser2netweb/live.py) and
+        restart."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -541,15 +552,56 @@ class CanCalls:
             await self._apply()
             changed = was_running == stop
         self._log(c, f"CAN bus {action}: {bus.label()}")
-        self._audit(c, f"can_bus_{action}", bus.label())
+        # (a restart changes no setting)
+        self._audit(c, f"can_bus_{action}", bus.label() + (" (live)" if action != "restart"
+                                                           else ""))
         out: dict[str, Any] = {"id": bus.id, "action": action,
-                               "status": self.state.can.status(bus.id), "changed": changed}
+                               "status": self.state.can.status(bus.id), "changed": changed,
+                               "saved": False,
+                               "live_change": live.can_bus_change(self.state, bus.id)}
         if warning:
             out["warning"] = warning
         return JSONResponse(out)
 
     async def start_bus(self, request: Request, c: Caller) -> Response:
         return await self._lifecycle(request, c, "start")
+
+    # ------------------------------------------------------------ live and default settings
+    async def bus_default(self, request: Request, c: Caller) -> Response:
+        """GET .../default: the bus as config.json has it (what the next start runs), its
+        secrets masked; 404 for a bus that exists live only."""
+        bid = request.path_params["bid"]
+        saved = live.saved_can_bus(self.state, bid) if valid_mapping_id(bid) else None
+        if saved is None:
+            return _not_found(c)
+        return JSONResponse({**masked(saved.to_dict()),
+                             "live_change": live.can_bus_change(self.state, bid)})
+
+    async def _bus_live(self, request: Request, c: Caller, save: bool) -> Response:
+        """POST .../save-default, .../revert (live.py): of one bus, also one deleted live.
+        The log lines and audit records are live.py's."""
+        bid = request.path_params["bid"]
+        if not valid_mapping_id(bid):
+            return _not_found(c)
+        op = live.save_default if save else live.revert
+        try:
+            outcome = await op(self.state, mappings=(), can_buses=[bid], ip=c.ip,
+                               user=c.label, api=c.rest)
+        except live.UnknownIds:
+            return _not_found(c)
+        except ConfigError as e:
+            if isinstance(e, ConfigWriteError):
+                return _error(500, "save_failed", str(e))
+            return _error(409, "conflict", str(e))
+        from ..api import live_answer  # (api.py imports this module)
+        return JSONResponse(live_answer(live.CAN_BUS, bid, outcome,
+                                        live.can_bus_change(self.state, bid)))
+
+    async def bus_save_default(self, request: Request, c: Caller) -> Response:
+        return await self._bus_live(request, c, save=True)
+
+    async def bus_revert(self, request: Request, c: Caller) -> Response:
+        return await self._bus_live(request, c, save=False)
 
     async def stop_bus(self, request: Request, c: Caller) -> Response:
         return await self._lifecycle(request, c, "stop")
@@ -775,7 +827,7 @@ class CanCalls:
         failed = await self._apply()
         detail = f"{bus.label()}: {job.can_id} every {job.period_ms:g} ms"
         self._log(c, f"CAN periodic frame added: {detail}")
-        self._audit(c, "can_periodic_add", detail)
+        self._audit(c, "can_periodic_add", f"{detail} (live)")
         view = {**self._jobs_view(bus), "job": dataclasses.asdict(job)}
         warnings = [w for w in failed if w.startswith(f"{bus.label()}:")]
         if not bus.tx.enabled or bus.bus.listen_only:
@@ -807,7 +859,7 @@ class CanCalls:
             await self._apply()
             detail = f"{bus.label()}: {gone.can_id} every {gone.period_ms:g} ms"
             self._log(c, f"CAN periodic frame removed: {detail}")
-            self._audit(c, "can_periodic_remove", detail)
+            self._audit(c, "can_periodic_remove", f"{detail} (live)")
             return JSONResponse({**self._jobs_view(bus), "deleted": job_id})
         hub = self._hub(bus)
         if hub is None or job_id not in {j["id"] for j in hub.periodic_list()}:
@@ -851,9 +903,11 @@ class CanCalls:
 
     async def settings(self, request: Request, c: Caller) -> Response:
         """PUT .../settings: the adapter's bit timing and modes (BusSettings' fields; those
-        left out stay as wanted now), applied now and not saved: the hub keeps them while
-        it runs (its status: settings.wanted). Admins; operators where the bus allows it
-        (tx.operators_may_configure) and nobody else holds its settings lock."""
+        left out stay as wanted now), applied now (its status: settings.wanted) and written
+        into the live bus's `bus` section without a restart of the hub (live.py
+        can_settings_live): a live change of the bus, which save-default keeps and revert
+        undoes. Admins; operators where the bus allows it (tx.operators_may_configure) and
+        nobody else holds its settings lock."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -876,8 +930,17 @@ class CanCalls:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
             return _error(400, "validation", str(e))
-        return await self._blocking(request, c,
-                                    lambda hub, s: {"settings": hub.settings_set(s, settings)})
+        took: list[tuple[Any, dict[str, Any]]] = []   # (the hub, what it took)
+
+        def set_them(hub: Any, s: Any) -> dict[str, Any]:
+            result = hub.settings_set(s, settings)
+            took.append((hub, result))
+            return {"settings": result}
+
+        resp = await self._blocking(request, c, set_them)
+        for hub, result in took:
+            await live.can_settings_live(self.state, bus.id, hub, result.get("wanted"))
+        return resp
 
     async def flush(self, request: Request, c: Caller) -> Response:
         """POST .../flush: drop what is not on the wire yet (the adapter's queue and every
@@ -1036,6 +1099,10 @@ CALLS: tuple[tuple[str, str, str, str], ...] = (
     ("POST", "/buses/{bid}/start", "operator", "start_bus"),
     ("POST", "/buses/{bid}/stop", "operator", "stop_bus"),
     ("POST", "/buses/{bid}/restart", "operator", "restart_bus"),
+    # live and default settings (ser2netweb/live.py): as an edit of the bus
+    ("GET", "/buses/{bid}/default", "viewer", "bus_default"),
+    ("POST", "/buses/{bid}/save-default", "admin", "bus_save_default"),
+    ("POST", "/buses/{bid}/revert", "admin", "bus_revert"),
     ("GET", "/buses/{bid}/status", "viewer", "status"),
     ("GET", "/buses/{bid}/ids", "viewer", "ids"),
     ("GET", "/buses/{bid}/frames", "viewer", "frames"),

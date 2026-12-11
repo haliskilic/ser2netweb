@@ -154,7 +154,8 @@ def main():
         print("bridge forwards bytes bidirectionally OK")
 
         # 7) stop the mapping via API
-        cfg = json.load(open(cfg_path))
+        # (the mapping is live, ser2netweb/live.py: what runs, from the mappings export)
+        cfg = json.load(c.get("/settings/config/export"))
         mid = cfg["mappings"][0]["id"]
         r = c.post(f"/api/mappings/{mid}/stop", {"_csrf": c.csrf()})
         assert r.status == 200

@@ -101,6 +101,8 @@
   </div>
   {#- what the save said (refused: why; saved with warnings: those), filled by can.js #}
   <div data-form-msg></div>
+  {#- its live change (ser2netweb/live.py): the differences from the default #}
+  {% if live_box %}{% set can_bid, live_name, live_buttons = bus.id, bus.label(), is_admin %}{% include "_live_box.html" %}{% endif %}
 
   <div class="grid3">
     <label>{{ _("Name") }} {{ text("name", bus.name, _('e.g. %(example)s', example='lab-can'), required=true, maxlength=64) }}</label>
@@ -411,8 +413,11 @@
       <textarea name="notes" data-k="notes" data-t="text" rows="2">{{ bus.notes }}</textarea></label>
   </fieldset>
 
+  {#- Apply: live (ser2netweb/live.py), a restart runs the default; the second button saves
+      it as default too (can.js) #}
   <div class="form-actions">
-    <button type="submit" class="btn primary" id="can-form-save">{{ _("Save") }}</button>
+    <button type="submit" class="btn primary" id="can-form-save">{{ _("Create CAN bus") if is_new else _("Apply") }}</button>
+    <button type="submit" class="btn" id="can-form-save-default" data-save-default>{{ _("Create and save as default") if is_new else _("Apply and save as default") }}</button>
     <a class="btn" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>
     {% if not is_new %}<button type="button" class="btn danger" id="can-form-delete" data-can-action="delete" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-after="list">{{ _("Delete") }}</button>{% endif %}
   </div>

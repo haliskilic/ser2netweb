@@ -133,7 +133,7 @@ def test_api_and_pages():
             st, _h, info = a.call("GET", "/api/v1/info",
                                   headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
             info = json.loads(info)
-            assert "updates" in info["features"] and info["api"] == "1.6.0", info
+            assert "updates" in info["features"] and info["api"] == "1.7.0", info
             st, _h, spec = a.call("GET", "/api/v1/openapi.json")
             spec = json.loads(spec)
             assert set(spec["paths"]["/updates"]) == {"get", "post"}

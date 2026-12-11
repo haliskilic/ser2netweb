@@ -78,6 +78,8 @@
         {% if n.online %}
           <span class="muted"> · {{ _("up %(uptime)s", uptime=n.uptime) }}{% if n.version %} · v{{ n.version }}{% endif %} · {{ _("%(running)s/%(total)s running", running=n.running_count, total=n.mapping_count) }}{% if n.can_buses %} · {{ _("CAN: %(running)s/%(total)s running", running=n.can_buses|selectattr("state", "equalto", "running")|list|length, total=n.can_buses|length) }}{% endif %}</span>
           {% if n.age == 'older' %}<span class="tag tag-warn">{{ _("older version") }}</span>{% elif n.age == 'newer' %}<span class="tag tag-warn">{{ _("newer version") }}</span>{% endif %}
+          {#- its live changes not saved as default (3.4.0, routes/cluster.py node_live) #}
+          {% if n.live and n.live.count %}<span class="tag tag-live" title="{{ _('lost when that node restarts, unless they are saved as default') }}">{{ ngettext("%(num)s live change", "%(num)s live changes", n.live.count) }}</span>{% endif %}
           {% if not n.self and 'control' not in n.caps %}<span class="tag" title="{{ _('This node runs a version before 2.6.0, which can’t be managed from another node. Upgrade it.') }}">{{ _("view only") }}</span>
           {% elif not n.self and 'edit' not in n.caps %}<span class="tag" title="{{ _('This node runs a version that can’t be edited from another node (2.6.0). Upgrade it.') }}">{{ _("no remote edit") }}</span>{% endif %}
           {% if n.auth == 'legacy' %}<span class="tag tag-warn" title="{{ _('A node running 2.8.0 or older: it gets the cluster key unsigned in every request. Upgrade it.') }}">{{ _("unsigned key") }}</span>{% endif %}
@@ -105,7 +107,10 @@
        in this table too #}
     {% set rid = 'c-' ~ ((n.addr ~ '-' ~ m.id)|domid) %}
     <tr>
-      <td class="indent col-name"><span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}</td>
+      {#- a mapping's live change (3.4.0): its badge; the buttons for a peer that has them #}
+      {% set lc = m.live_change if m.live_change in ('changed', 'added') else '' %}
+      <td class="indent col-name"><span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}
+        {%- if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ _('it exists live only: a restart of that node deletes it unless it is saved as default') if lc == 'added' else _('its live settings differ from the default: a restart of that node goes back to the default unless they are saved as default') }}">{{ _("Added live") if lc == 'added' else _("Live change") }}</span>{% endif %}</td>
       <td class="mono" data-label="{{ _('Serial') }}">{{ m.serial|softbreak }}</td>
       <td data-label="{{ _('Network') }}">
         <div class="mono">{{ m.endpoint|softbreak }}</div>
@@ -129,12 +134,40 @@
             <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="start")|tojson }}' hx-swap="none" hx-disabled-elt="this">{{ _("Start") }}</button>
           {% endif %}
           {% if 'edit' in n.caps %}<button class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/cluster/peer-form?{{ peer|urlencode }}" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Edit") }}</button>{% endif %}
+        </div>
+        {% if lc and 'live-settings' in n.caps %}
+        <div class="btn-group live-actions">
+          <button class="btn sm" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="save-default")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Save the live settings of “%(name)s” as its default on %(node)s? That node then runs them after a restart too.', name=m.name, node=n.addr) }}">{{ _("Save as default") }}</button>
+          <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="revert")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Delete “%(name)s” on %(node)s? It exists live only: it has no default to go back to.', name=m.name, node=n.addr) if lc == 'added' else _('Put “%(name)s” on %(node)s back to its default? Its live settings are discarded.', name=m.name, node=n.addr) }}">{{ _("Back to default") }}</button>
+        </div>
+        {% endif %}
+        </div>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    {#- its mappings deleted live (3.4.0): that node's config.json still has them #}
+    {% for r in (n.live.removed if n.live else []) %}
+    {% set rid = 'c-' ~ ((n.addr ~ '-' ~ r.id)|domid) %}
+    <tr class="live-removed">
+      <td class="indent col-name"><span id="{{ rid }}-name">{{ r.name|softbreak }}</span> <span class="tag tag-live" id="{{ rid }}-live">{{ _("Deleted live") }}</span></td>
+      <td colspan="5" data-label="{{ _('State') }}">{{ _("Deleted live: a restart of that node brings it back unless the deletion is saved as default.") }}</td>
+      <td class="col-actions">
+        {% if can_edit and not n.self and 'live-settings' in n.caps %}
+        {% set peer = {"host": n.ip, "port": n.port, "mid": r.id} %}
+        <div class="row-actions"><div class="btn-group live-actions">
+          <button class="btn sm danger" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="save-default")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Delete “%(name)s” as default too on %(node)s? It is deleted from that node’s config.json, and its log and trace files with it.', name=r.name, node=n.addr) }}">{{ _("Save as default") }}</button>
+          <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="revert")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                  hx-confirm="{{ _('Bring “%(name)s” back on %(node)s? It runs again with its default settings.', name=r.name, node=n.addr) }}">{{ _("Back to default") }}</button>
         </div></div>
         {% endif %}
       </td>
     </tr>
     {% endfor %}
-    {% if n.online and not n.mappings %}
+    {% if n.online and not n.mappings and not (n.live and n.live.removed) %}
     <tr><td class="indent muted" colspan="7">{{ _("no mappings on this node") }}</td></tr>
     {% endif %}
   {% else %}

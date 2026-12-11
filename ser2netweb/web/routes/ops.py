@@ -1,14 +1,19 @@
 """Mapping operations shared by several entry points (web UI, cluster peers, REST API):
-validate + persist + apply, without any HTTP concerns."""
+validate + persist + apply, without any HTTP concerns.
+
+A change of a mapping or a CAN bus is live (ser2netweb/live.py): it changes what runs and
+the live configuration, not config.json, until it is saved as default (save_default) or
+put back to default (revert); the other settings are saved at once."""
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import itertools
-from collections.abc import Callable, Iterable
+import json
+from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from ... import i18n, importer
+from ... import i18n, importer, live
 from ...config import (
     ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
     sparkplug_identity, valid_mapping_id,
@@ -20,7 +25,7 @@ from .forms import mapping_from_form
 if TYPE_CHECKING:
     from ...can.config import CanBusConfig
     from ...config import AppConfig, PortPool
-    from ...state import AppState
+    from ...state import AppState, ConfigEdit
     from .forms import Form
 
 
@@ -128,7 +133,8 @@ def mqtt_conflict(config: AppConfig, m: MappingConfig) -> str:
     return next((c.text() for c in mqtt_clashes(m, config.mappings) if c.refused), "")
 
 
-def copy_of(config: AppConfig, m: MappingConfig) -> MappingConfig:
+def copy_of(config: AppConfig, m: MappingConfig,
+            defaults: Optional[AppConfig] = None) -> MappingConfig:
     """The dashboard's Copy: ``m``'s settings under a new id, disabled, and nothing in it
     that clashes with ``m`` (or another mapping) when it is enabled next to it, once its
     serial port is changed: the name "<name> (copy)" ("(copy 2)", … when taken), the next
@@ -136,14 +142,16 @@ def copy_of(config: AppConfig, m: MappingConfig) -> MappingConfig:
     (AppConfig.own_port_conflict; searched down from ``m``'s once 65535 is reached), no
     MQTT client ID (a broker keeps one connection per ID), the base
     topic "<topic>-copy" ("-copy-2", …) so a /set is not written by both, and a Sparkplug
-    B edge node ID made from the new name; not ``m``'s timed capture. Raises ConfigError
-    when no port is free."""
+    B edge node ID made from the new name; not ``m``'s timed capture. ``defaults``: what
+    config.json holds (AppState.disk_config()), whose mappings count as well, so the copy
+    can be saved as default next to them. Raises ConfigError when no port is free."""
+    others = config.mappings + (defaults.mappings if defaults is not None else [])
     d = m.to_dict()
     d.pop("id", None)
     d["enabled"] = False  # don't auto-start a duplicate
     dup = MappingConfig.from_dict(d)
     dup.options.trace_until = 0.0  # (a timed capture of m is m's own)
-    names = {x.name for x in config.mappings}
+    names = {x.name for x in others}
     dup.name, k = f"{m.name} (copy)", 1
     while dup.name in names:
         k += 1
@@ -152,14 +160,14 @@ def copy_of(config: AppConfig, m: MappingConfig) -> MappingConfig:
     mq.client_id = ""
     base = str(mq.base_topic).rstrip("/")
     if base:
-        topics = {str(x.mqtt.base_topic).rstrip("/") for x in config.mappings}
+        topics = {str(x.mqtt.base_topic).rstrip("/") for x in others}
         mq.base_topic, k = f"{base}-copy", 1
         while mq.base_topic in topics:
             k += 1
             mq.base_topic = f"{base}-copy-{k}"
     mq.sparkplug_node_id = ""  # made from the name, unless another mapping has that one
     if mq.payload_format == "sparkplug_b":
-        nodes = {sparkplug_identity(x) for x in config.mappings
+        nodes = {sparkplug_identity(x) for x in others
                  if x.mqtt.payload_format == "sparkplug_b"}
         group, node = sparkplug_identity(dup)
         k = 1
@@ -169,7 +177,7 @@ def copy_of(config: AppConfig, m: MappingConfig) -> MappingConfig:
     net = dup.network
     if dup.kind == "net" and net.listens:
         proto = "udp" if net.mode == "udp" else "tcp"
-        taken = {x.network.port for x in config.mappings
+        taken = {x.network.port for x in others
                  if x.kind == "net" and x.network.listens
                  and ("udp" if x.network.mode == "udp" else "tcp") == proto
                  and _ip_overlaps(x.network.bind_ip, net.bind_ip, x.network.both_families,
@@ -177,7 +185,8 @@ def copy_of(config: AppConfig, m: MappingConfig) -> MappingConfig:
 
         def free(port: int) -> bool:  # (not ser2netweb's own ports either: own_port_conflict)
             net.port = port
-            return port not in taken and not config.own_port_conflict(dup)
+            return port not in taken and not config.own_port_conflict(dup) and not (
+                defaults is not None and defaults.own_port_conflict(dup))
 
         start = net.port
         if not free(start):
@@ -208,11 +217,11 @@ async def apply_action(state: AppState, mid: str, action: str) -> ActionResult:
 
 async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> list[ActionResult]:
     """Start/stop/restart the mappings with these ids (once each, in this order; the
-    dashboard's bulk action) with one save.
+    dashboard's bulk action) in one change.
 
-    The enabled flags are saved first (when one changes; a start or stop takes no backup
-    of its own, see ConfigStore.save), then the supervisor brings each runner in line (it
-    reads the config when the mapping's turn comes). Start and stop are idempotent: a
+    The enabled flags are changed first (when one changes; live, ser2netweb/live.py: a
+    restart of ser2netweb runs the default's), then the supervisor brings each runner in
+    line (it reads the config when the mapping's turn comes). Start and stop are idempotent: a
     start leaves a mapping that runs with its settings as it is, clients and serial port
     included (changed=False); restart always restarts. A start or restart that can't be
     saved (e.g. the mapping shares a serial port with a running one, or config.json can't
@@ -305,10 +314,12 @@ def _refuse_clashes(config: AppConfig, started: list[MappingConfig]) -> dict[str
 async def delete_mapping(state: AppState, mid: str,
                          expected: Callable[[MappingConfig], bool] | None = None,
                          ) -> MappingConfig | None:
-    """Remove a mapping from the config, stop it and drop its log and traces. Returns the removed
-    MappingConfig, or None when no mapping has that id. Raises ConfigError when the deletion
-    can't be saved (then nothing is deleted), StaleRevision when `expected` (a test of the
-    mapping, e.g. its revision) fails."""
+    """Remove a mapping from the (live) config and stop it. Its log and traces stay until
+    the deletion is saved as default (live.save_default; a revert finds them), or the next
+    start prunes them; those of a mapping config.json doesn't have (made live, never saved
+    as default) go at once, as nothing can bring it back. Returns the removed MappingConfig, or None when no mapping has that
+    id. Raises ConfigError when the deletion can't be made (then nothing is deleted),
+    StaleRevision when `expected` (a test of the mapping, e.g. its revision) fails."""
     removed = None
     async with state.edit_config():
         m = state.config.get_mapping(mid)
@@ -318,9 +329,10 @@ async def delete_mapping(state: AppState, mid: str,
             state.config.mappings.remove(m)
             removed = m
     if removed is not None:  # by the stored id, never the id from the request
-        await state.supervisor.remove_mapping(removed.id)
-        state.delete_mapping_log(removed.id)
-        state.delete_mapping_traces(removed.id)
+        await state.forget_mappings([removed.id])  # (its runner and open log file)
+        if state.saved.get_mapping(removed.id) is None:
+            state.delete_mapping_log(removed.id)
+            state.delete_mapping_traces(removed.id)
     return removed
 
 
@@ -346,8 +358,8 @@ def import_preview(state: AppState, plan: importer.ImportPlan,
     except ConfigError as e:
         return rows, str(e)
     return rows, (import_conflict(state.config, touched, candidate)
-                  or _pools_conflict(result, plan) or _can_conflict(result, touched_buses)
-                  or None)
+                  or _pools_conflict(result, plan) or _pools_conflict(state.disk_config(), plan)
+                  or _can_conflict(result, touched_buses) or None)
 
 
 def _can_conflict(result: AppConfig, buses: list[CanBusConfig]) -> str:
@@ -366,12 +378,14 @@ def _pools_conflict(result: AppConfig, plan: importer.ImportPlan) -> str:
 
 
 async def import_mappings(state: AppState, plan: importer.ImportPlan,
-                          mode: str) -> tuple[list[dict], list[MappingConfig], bool]:
-    """Import `plan` in `mode` as one change: one save (so one backup of the configuration it
-    replaces), then the mappings it added or changed are (re)started; replace restarts them
-    all. A mapping a merge updates keeps what its file doesn't say (importer.apply_import).
-    Returns (the preview rows, the new mapping list, whether the configuration it replaced
-    is in backups/). Raises ConfigError when the result can't be saved, and nothing has
+                          mode: str) -> tuple[list[dict], list[MappingConfig], ConfigEdit]:
+    """Import `plan` in `mode` as one change: its mappings and CAN buses are live
+    (ser2netweb/live.py: saved as default by live.save_default), the port pools it brings
+    are saved (one backup of the configuration they replace); then the mappings it added or
+    changed are (re)started; replace restarts them all. A mapping a merge updates keeps what
+    its file doesn't say (importer.apply_import). Returns (the preview rows, the new mapping
+    list, the ConfigEdit: whether config.json was written and the configuration it replaced
+    is in backups/). Raises ConfigError when the result can't be kept, and nothing has
     changed then. Shared by the import form and the REST API."""
     async with state.edit_config() as edit:
         before = {m.id for m in state.config.mappings}
@@ -386,8 +400,10 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan,
             raise ConfigError(conflict)
         state.config.mappings = new_maps
         state.config.can_buses = buses
-        if conflict := _pools_conflict(state.config, plan) or _can_conflict(state.config,
-                                                                             touched_buses):
+        # (the pools it brings are saved: next to the default mappings too)
+        if conflict := (_pools_conflict(state.config, plan)
+                        or _pools_conflict(state.disk_config(), plan)
+                        or _can_conflict(state.config, touched_buses)):
             raise ConfigError(conflict)
         state.config.pools[:] = importer.merged_pools(state.config.pools, plan.pools)
     if plan.can_buses is not None:  # (the CAN buses: side by side with the mappings)
@@ -400,7 +416,7 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan,
         for m in touched:
             await state.supervisor.apply_mapping(m)
         await state.supervisor.apply_pools(state.config.pools)
-    return rows, new_maps, edit.backed_up
+    return rows, new_maps, edit
 
 
 def import_conflict(config: AppConfig, mappings: list[MappingConfig],
@@ -423,10 +439,12 @@ def import_counts(rows: list[dict]) -> dict[str, int]:
 async def save_pools(state: AppState, pools: list[PortPool]) -> list[str]:
     """Replace the port pools (config.PortPool) and run them as they are now: the Settings
     form and the REST API. Raises ConfigError when they can't be saved (AppConfig.
-    pools_problem, a failed write): nothing changed then. Returns the warnings about them
+    pools_problem next to the mappings that run and to the default ones config.json holds,
+    a failed write): nothing changed then. Returns the warnings about them
     (AppConfig.pool_exposures), which are logged too."""
     async with state.edit_config():
-        if problem := state.config.pools_problem(pools):
+        if problem := (state.config.pools_problem(pools)
+                       or state.disk_config().pools_problem(pools)):
             raise ConfigError(problem)
         state.config.pools[:] = pools
     await state.supervisor.apply_pools(state.config.pools)
@@ -458,3 +476,135 @@ def pool_rows(state: AppState) -> list[dict]:
                    "busy": 0, "handed": 0, "refused": 0, "last_refused": 0}
         rows.append(row)
     return rows
+
+
+# ---------------- live and default settings (ser2netweb/live.py) ----------------
+def live_changes(state: AppState) -> live.LiveChanges:
+    """The live changes of the mappings and CAN buses (live.live_changes)."""
+    return live.live_changes(state)
+
+
+async def save_default(state: AppState, mappings: live.Ids = (), can_buses: live.Ids = (),
+                       *, ip: str = "local", user: str = "", api: bool = False) -> live.Outcome:
+    """Save live changes as default (live.save_default: its arguments, result and
+    errors; None, passed explicitly, takes every one of that kind)."""
+    return await live.save_default(state, mappings, can_buses, ip=ip, user=user, api=api)
+
+
+async def revert(state: AppState, mappings: live.Ids = (), can_buses: live.Ids = (),
+                 *, ip: str = "local", user: str = "", api: bool = False) -> live.Outcome:
+    """Put live changes back to default (live.revert: its arguments, result and errors;
+    None, passed explicitly, takes every one of that kind)."""
+    return await live.revert(state, mappings, can_buses, ip=ip, user=user, api=api)
+
+
+# what the differences from the default never show the value of (the forms don't either)
+SECRET_FIELDS = frozenset({"mqtt.password", "mqtt.client_key_password",
+                           "network.tls_key_password"})
+# the most differences a form lists (the rest: "and N more")
+DIFFERENCES_SHOWN = 40
+
+
+def _leaves(d: object, path: str = "") -> Iterator[tuple[str, object]]:
+    """(path, value) of every setting of a mapping's or a CAN bus's JSON: "serial.baudrate",
+    "modbus_poll.points[2].fn"; a USB identity (match) and a list of values are one value
+    each."""
+    if not isinstance(d, dict):
+        return
+    for k, v in d.items():
+        p = path + str(k)
+        if isinstance(v, dict) and k != "match":
+            yield from _leaves(v, p + ".")
+        elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+            for i, x in enumerate(v):
+                yield from _leaves(x, f"{p}[{i}].")
+        else:
+            yield p, v
+
+
+def _shown(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def differences(default: object, current: object) -> list[dict[str, str]]:
+    """The settings in which `current` (a mapping's or a CAN bus's live JSON) differs from
+    `default` (its saved JSON), in the order of the settings: [{"field", "default",
+    "live"}], a value as JSON ("—": that side has no such setting; a secret: only whether
+    it is set, "secret": "1"). A timed capture's end is no setting (live.content)."""
+    old, new = dict(_leaves(default)), dict(_leaves(current))
+    out = []
+    for path in [*old, *(p for p in new if p not in old)]:
+        if path == "options.trace_until" or old.get(path, ...) == new.get(path, ...):
+            continue
+        if path in SECRET_FIELDS:
+            out.append({"field": path, "default": _("(set)") if old.get(path) else "—",
+                        "live": _("(changed)") if new.get(path) else "—", "secret": "1"})
+            continue
+        out.append({"field": path, "default": _shown(old[path]) if path in old else "—",
+                    "live": _shown(new[path]) if path in new else "—"})
+    return out
+
+
+def live_box(change: Optional[str], default: object, current: object) -> Optional[dict]:
+    """What a form or a CAN bus's page shows of an item's live change (None: it has none):
+    the change ("changed", "added") and its differences from the default, at most
+    DIFFERENCES_SHOWN of them ("more": how many are left out)."""
+    if change is None:
+        return None
+    rows = differences(default, current) if default is not None else []
+    return {"change": change, "rows": rows[:DIFFERENCES_SHOWN],
+            "more": max(0, len(rows) - DIFFERENCES_SHOWN)}
+
+
+def mapping_live_box(state: AppState, mapping_id: str) -> Optional[dict]:
+    """live_box of a mapping of this node (the mapping form's)."""
+    m = state.config.get_mapping(mapping_id)
+    saved = live.saved_mapping(state, mapping_id)
+    return live_box(live.mapping_change(state, mapping_id),
+                    saved.to_dict() if saved is not None else None,
+                    m.to_dict() if m is not None else None)
+
+
+def can_bus_live_box(state: AppState, bus_id: str) -> Optional[dict]:
+    """live_box of a CAN bus of this node (its form's and its page's)."""
+    b = state.config.get_can_bus(bus_id)
+    saved = live.saved_can_bus(state, bus_id)
+    return live_box(live.can_bus_change(state, bus_id),
+                    saved.to_dict() if saved is not None else None,
+                    b.to_dict() if b is not None else None)
+
+
+def mapping_changes(current: list[MappingConfig], saved: list[MappingConfig],
+                    ) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """The live changes of the mappings `current` against `saved`, as live.live_changes
+    tells them, from copies of the two lists (so in a worker thread too, where the
+    dashboard's table is rendered): ({id: "changed" | "added"}, [{"id", "name"} of each
+    one deleted live, in saved order])."""
+    by_id = {m.id: m for m in saved}
+    changes: dict[str, str] = {}
+    for m in current:
+        s = by_id.pop(m.id, None)
+        if s is None:
+            changes[m.id] = live.ADDED
+        # (the same repr: no change - the usual case, and cheaper than to_dict twice)
+        elif repr(m) != repr(s) and live.content(m) != live.content(s):
+            changes[m.id] = live.CHANGED
+    return changes, [{"id": s.id, "name": s.name or s.id} for s in by_id.values()]
+
+
+def can_bus_changes(state: AppState) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """mapping_changes of the CAN buses (few: on the event loop)."""
+    changes = {b.id: c for b in state.config.can_buses
+               if (c := live.can_bus_change(state, b.id)) is not None}
+    live_ids = {b.id for b in state.config.can_buses}
+    return changes, [{"id": b.id, "name": b.label()} for b in state.saved.can_buses
+                     if b.id not in live_ids]
+
+
+def live_refusal(e: Exception) -> str:
+    """Why a save as default or a revert was refused, in the page's language (UnknownIds:
+    the item is gone; a ConfigError says why itself)."""
+    if isinstance(e, live.UnknownIds):
+        return _("It no longer exists, as a live setting or as a default (it may have been "
+                 "saved or put back to default meanwhile).")
+    return str(e)

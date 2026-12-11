@@ -498,7 +498,7 @@ def main():
         st, _, page = admin.post("/settings/config/import", {"step": "preview", "mode": "merge"},
                                  files={"file": ("m.json", export)})
         assert st == 200 and "Import preview" in page, page[:300]
-        assert [m["name"] for m in srv.saved_config()["mappings"]] == ["A", "B"], "preview changed config"
+        assert [m["name"] for m in srv.live_config(admin)["mappings"]] == ["A", "B"], "preview changed config"
         token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
         op = Browser(srv.base)
         op.login("op", PW)
@@ -506,7 +506,7 @@ def main():
         assert "expired" in page, "another user must not apply someone else's preview"
         st, _, page = admin.post("/settings/config/import/apply", {"token": token, "mode": "merge"})
         assert "Imported: 1 added, 1 updated, 0 unchanged" in page, page[page.find("banner"):][:300]
-        maps = {m["name"]: m for m in srv.saved_config()["mappings"]}
+        maps = {m["name"]: m for m in srv.live_config(admin)["mappings"]}
         assert sorted(maps) == ["A", "B", "C"] and maps["A"]["id"] == "aaaaaaaaaaa1"
         assert maps["A"]["network"]["port"] == p3
         st, _, page = admin.post("/settings/config/import/apply", {"token": token, "mode": "merge"})
@@ -515,7 +515,7 @@ def main():
 
         st, _, page = admin.post("/settings/config/import", {}, files={"file": ("m.json", export)})
         assert "Imported 2 mappings (replaced the existing ones)" in page, page[:300]
-        assert sorted(m["name"] for m in srv.saved_config()["mappings"]) == ["A", "C"]
+        assert sorted(m["name"] for m in srv.live_config(admin)["mappings"]) == ["A", "C"]
         print("legacy one-step import (no preview step) still replaces everything  OK")
 
         port = free_port()
@@ -528,7 +528,7 @@ def main():
         token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
         st, _, page = admin.post("/settings/config/import/apply", {"token": token, "mode": "merge"})
         assert "Imported: 1 added" in page, page[page.find("banner"):][:300]
-        plc = next(m for m in srv.saved_config()["mappings"] if m["name"] == "plc")
+        plc = next(m for m in srv.live_config(admin)["mappings"] if m["name"] == "plc")
         assert plc["serial"]["port"] == "/dev/ser2net-test-missing" and plc["serial"]["baudrate"] == 19200
         assert plc["network"]["protocol"] == "rfc2217" and plc["network"]["port"] == port
         st, _, page = admin.post("/settings/config/import", {"step": "preview", "mode": "merge"},
@@ -542,10 +542,19 @@ def main():
         st, _, page = admin.post("/settings/config/import", {"step": "preview", "mode": "replace"},
                                  files={"file": ("ser2net.conf", b"# only comments\n")})
         assert "is not a ser2net configuration" in page and "Import preview" not in page
-        assert "plc" in [m["name"] for m in srv.saved_config()["mappings"]], "a refused import changes nothing"
+        assert "plc" in [m["name"] for m in srv.live_config(admin)["mappings"]], "a refused import changes nothing"
         print("UI import of a classic ser2net.yaml: the preview names the format, merge adds it, "
               "the same file again is unchanged; a file with nothing to import is refused  OK")
 
+        # the imports are live (ser2netweb/live.py): made the defaults here by writing them into
+        # config.json and reloading it, then saved with another change (backups of both)
+        cfg = srv.saved_config()
+        cfg["mappings"] = srv.live_config(admin)["mappings"]
+        with open(srv.config_path, "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        st, _, page = admin.post("/settings/config/reload", {})
+        assert "config.json was read again and applied" in page, page[page.find("banner"):][:300]
+        admin.post("/settings/retention", {"trace_max_age_days": "6", "log_max_age_days": "0"})
         st, _, page = admin.get("/settings")
         backups = ConfigStore(srv.config_path).backups()
         assert len(backups) >= 3 and backups[0]["name"] in page
@@ -561,6 +570,8 @@ def main():
         st, _, page = admin.post("/settings/backups/restore", {"name": target["name"]})
         assert "Restored" in page, page[page.find("banner"):][:300]
         assert sorted(m["name"] for m in srv.saved_config()["mappings"]) == ["A", "B"]
+        assert sorted(m["name"] for m in srv.live_config(admin)["mappings"]) == ["A", "B"], \
+            "mappings without a live change run the restored defaults"
         assert admin.get("/settings")[0] == 200, "the admin's session must survive the restore"
         assert any(b["mappings"] == 2 and b["name"] != target["name"]
                    for b in ConfigStore(srv.config_path).backups()), "restore must be undoable"
@@ -603,15 +614,18 @@ def test_start_stop_backups():
 
     with Server(config) as srv:
         store = ConfigStore(srv.config_path)
-        view = call("GET", f"/mappings/{b}")
-        call("PUT", f"/mappings/{b}", dict(view, name="B2"))  # a real change
+        admin = Browser(srv.base)
+        admin.login("admin", PW)
+        admin.post("/settings/retention", {"trace_max_age_days": "6",  # a real change
+                                           "log_max_age_days": "0"})
         names = store.backup_names()
         before_change = names[1]
+        # (a mapping's change is live, ser2netweb/live.py: it writes nothing at all)
+        view = call("GET", f"/mappings/{b}")
+        call("PUT", f"/mappings/{b}", dict(view, name="B2"))
         for _ in range(25):
             call("POST", f"/mappings/{a}/start")
             call("POST", f"/mappings/{a}/stop")
-        admin = Browser(srv.base)
-        admin.login("admin", PW)
         for action in ("start", "stop", "start", "stop"):
             st, _, _ = admin.post("/api/mappings/bulk", {"action": action, "ids": [a, b]},
                                   htmx=True)
@@ -629,10 +643,16 @@ def test_start_stop_backups():
         os.rename(store.backup_dir, away)
         open(store.backup_dir, "w").close()  # backups/ can't be written
         try:
-            export = json.dumps({"version": 1, "mappings": [mapping("ffffffffff07", "C",
-                                                                    free_port())]}).encode()
+            # (its mapping is live; the port pool it brings is saved)
+            classic = ("connection: &c7\n"
+                       f"  accepter: tcp,127.0.0.1,{free_port()}\n"
+                       "  connector: serialdev,/dev/ser2net-test-c7,9600n81\n"
+                       "  enable: off\n"
+                       "rotator: &r7\n"
+                       f"  accepter: tcp,127.0.0.1,{free_port()}\n"
+                       "  connections: [ c7 ]\n").encode()
             st, _, page = admin.post("/settings/config/import", {"step": "preview", "mode": "merge"},
-                                     files={"file": ("m.json", export)})
+                                     files={"file": ("ser2net.yaml", classic)})
             token_ = page.split('name="token" value="', 1)[1].split('"', 1)[0]
             st, _, page = admin.post("/settings/config/import/apply", {"token": token_,
                                                                        "mode": "merge"})
@@ -734,13 +754,13 @@ def test_restore_accounts():
 
         export = json.dumps({"version": 1, "mappings": [mapping("aaaaaaaaaaa1", "A", free_port())]})
         st, _, page = admin.post("/settings/config/import", {}, files={"file": ("m.json", export.encode())})
-        assert [m["name"] for m in srv.saved_config()["mappings"]] == ["A"]
+        assert [m["name"] for m in srv.live_config(admin)["mappings"]] == ["A"]  # (live)
         st, _, page = admin.post("/settings/backups/restore-mappings", {"name": name})
         assert st == 200 and "Import preview" in page and "configuration backup (" in page, page[:300]
         token = page.split('name="token" value="', 1)[1].split('"', 1)[0]
         st, _, page = admin.post("/settings/config/import/apply", {"token": token, "mode": "replace"})
         assert "Imported 2 mappings" in page, page[page.find("banner"):][:300]
-        cfg = srv.saved_config()
+        cfg = srv.live_config(admin)
         assert [m["name"] for m in cfg["mappings"]] == ["A", "B"] and account(cfg, "gone")
         print("Only its mappings: through the import preview; accounts and settings untouched  OK")
 
