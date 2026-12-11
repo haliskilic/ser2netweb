@@ -95,7 +95,12 @@ WHY_NOT = {
                    "(updates.allow_peer_install is off there)",
     "not-offered": "this node's update check does not offer this version",
     "not-installable": "this installation can't install the update by itself now",
+    "monitor-only": "it was added monitor only, or its token may not install updates",
+    "twice": "it is another row's node (the same node id): choose it once",
 }
+# the id of a remote node of the Fleet updates page in a rollout (and on that page):
+# this prefix and its id in config.json's fleet section (updates/fleet.py)
+REMOTE = "fleet:"
 
 
 class RolloutRefused(Exception):
@@ -131,8 +136,19 @@ def read_updates(value: object) -> dict[str, Any]:
     out: dict[str, Any] = {k: _text(value.get(k), 40) for k in
                            ("mode", "state", "latest", "kind", "install", "auto")}
     out["ring"] = value["ring"] if value.get("ring") in ("early", "main") else ""
-    for k in ("restarts", "approval", "peer_install"):
+    # (3.5.0: the main ring's wait, -1 when the node does not say; peer_manage: a Fleet
+    # updates page may check and approve there; how: the commands of an installation
+    # that does not update itself)
+    wait = value.get("ring_wait_days")
+    out["ring_wait_days"] = wait if isinstance(wait, int) and not isinstance(wait, bool) \
+        and 0 <= wait <= 60 else -1
+    for k in ("restarts", "approval", "peer_install", "peer_manage"):
         out[k] = value.get(k) is True
+    how = value.get("how")
+    commands = how.get("commands") if isinstance(how, dict) else None
+    out["how"] = {"kind": _text(how.get("kind"), 40), "label": _text(how.get("label"), 80),
+                  "commands": [_text(c, 300) for c in commands[:8] if isinstance(c, str)]
+                  if isinstance(commands, list) else []} if isinstance(how, dict) else None
     last = value.get("last")
     out["last"] = {"id": _text(last.get("id"), 40), "to": _text(last.get("to"), 40),
                    "state": _text(last.get("state"), 40), "at": _number(last.get("at"))} \
@@ -177,7 +193,9 @@ def why_not(node: dict[str, Any], version: str) -> str:
     if not newer(version, node.get("version")):
         return "current"
     if not updates.get("peer_install"):
-        return "not-allowed"
+        # (a remote node: added monitor only, its token can't, or its installer can't now)
+        return ("monitor-only" if not node.get("may_install") else "not-installable") \
+            if node.get("remote") else "not-allowed"
     return ""
 
 
@@ -307,23 +325,27 @@ class Rollout:
                 "caps": [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else [],
                 "updates": read_updates(data.get("updates")), "target": target}
 
-    async def survey(self, fresh: bool = False) -> list[dict[str, Any]]:
+    async def survey(self, fresh: bool = False, remote: bool = False) -> list[dict[str, Any]]:
         """The nodes in the panel's order (this node first), each with what a rollout needs
         to know; `fresh`: the peers asked again now (not their answers of the last few
-        seconds)."""
+        seconds); `remote`: the remote nodes of the Fleet updates page too, last (their
+        ids REMOTE + their id in config.json: updates/fleet.py)."""
         cluster = self.state.cluster
         nodes = [self.own()]
-        if not self.state.config.cluster.active:
-            return nodes
-        targets = cluster.all_targets()
-        if fresh:
-            for t in targets:
-                cluster.forget(t)
-        answers = await asyncio.gather(*[cluster.fetch_peer(t) for t in targets]) \
-            if targets else []
-        for t, data in zip(targets, answers, strict=True):
-            signed = (cluster.peer_state(t) or {}).get("auth") == "v2"
-            nodes.append(self.peer(t, data if isinstance(data, dict) else None, signed))
+        fleet = getattr(self.state, "fleet", None)
+        far = fleet.rollout_rows(fresh) if remote and fleet is not None else None
+        if self.state.config.cluster.active:
+            targets = cluster.all_targets()
+            if fresh:
+                for t in targets:
+                    cluster.forget(t)
+            answers = await asyncio.gather(*[cluster.fetch_peer(t) for t in targets]) \
+                if targets else []
+            for t, data in zip(targets, answers, strict=True):
+                signed = (cluster.peer_state(t) or {}).get("auth") == "v2"
+                nodes.append(self.peer(t, data if isinstance(data, dict) else None, signed))
+        if far is not None:
+            nodes += await far
         return nodes
 
     async def eligible(self, version: str) -> dict[str, str]:
@@ -343,13 +365,14 @@ class Rollout:
         if self._starting is None:
             self._starting = asyncio.Lock()
         async with self._starting:
-            if not self.state.config.cluster.active:
+            far = any(isinstance(i, str) and i.startswith(REMOTE) for i in node_ids)
+            if not self.state.config.cluster.active and not far:
                 raise RolloutRefused("cluster-off", "the LAN cluster is off on this node")
             if self.running():
                 d = self._data or {}
                 raise RolloutRefused("busy", f"rollout {d.get('id')} of {d.get('version')} "
                                      "is under way")
-            nodes = await self.survey(fresh=True)
+            nodes = await self.survey(fresh=True, remote=far)
             if version not in candidates(nodes):
                 raise RolloutRefused("not-found", f"{version} is not a release this node or "
                                      "a cluster node's update check found")
@@ -361,6 +384,13 @@ class Rollout:
             rows = {n["id"]: n for n in nodes if n["id"]}
             bad = {i: (WHY_NOT.get(c, c) if (c := why_not(rows[i], version)) else "")
                    if i in rows else "not a node of this cluster" for i in chosen}
+            # a remote node that is this node or a cluster node chosen too: once only
+            same = {rows[i].get("instance") or i for i in chosen if i in rows
+                    and not rows[i].get("remote")}
+            for i in chosen:
+                if i in rows and rows[i].get("remote") and not bad.get(i) \
+                        and rows[i].get("instance") in same:
+                    bad[i] = WHY_NOT["twice"]
             bad = {i: why for i, why in bad.items() if why}
             if bad:
                 raise RolloutRefused("not-eligible", "not every node chosen can be updated: "
@@ -389,7 +419,8 @@ class Rollout:
                 "nodes": [{"id": n["id"], "name": _text(n["name"]), "addr": n["addr"],
                            "self": bool(n["self"]), "canary": n["id"] == canary,
                            "state": "waiting", "from": n["version"], "asked_at": None,
-                           "detail": "", "at": now} for n in plan]}
+                           "detail": "", "at": now,
+                           **({"remote": True} if n.get("remote") else {})} for n in plan]}
             self._data, self._ip = data, ip or "local"
             await self._save()
             names = ", ".join(f"{n['name']} ({n['addr']})" for n in data["nodes"])
@@ -502,7 +533,7 @@ class Rollout:
             if await self._install_own(n):
                 await self._wait(n)
             return
-        if not self.state.config.cluster.active:
+        if not n.get("remote") and not self.state.config.cluster.active:
             await self._set(n, "skipped", "the LAN cluster is off on this node")
             return
         if await self._ask(n):
@@ -515,7 +546,11 @@ class Rollout:
 
     async def _local(self, n: dict[str, Any]) -> Optional[dict[str, Any]]:
         """The node's /api/cluster/local, asked now; None when it does not answer, or a
-        node with another id answers at its address."""
+        node with another id answers at its address. A remote node: the same made of its
+        REST API's answers (updates/fleet.py)."""
+        if n.get("remote"):
+            fleet = getattr(self.state, "fleet", None)
+            return await fleet.payload(n["id"][len(REMOTE):]) if fleet is not None else None
         target = self._target(n)
         if target is None:
             return None
@@ -531,8 +566,15 @@ class Rollout:
         d = self._data or {}
         first = self.clock()
         while True:
-            target = self._target(n) if await self._local(n) is not None else None
-            answer = None
+            fleet = getattr(self.state, "fleet", None)
+            if n.get("remote"):   # (its REST API, with the token this node keeps for it)
+                answer = await fleet.ask_install(n["id"][len(REMOTE):], d["version"],
+                                                 force=bool(d["force"]), by=d["by"]) \
+                    if fleet is not None else None
+                target = None
+            else:
+                target = self._target(n) if await self._local(n) is not None else None
+                answer = None
             if target is not None:
                 answer = await self.state.cluster.post_peer(
                     target, PEER_PATH, {"version": d["version"], "rollout": d["id"],

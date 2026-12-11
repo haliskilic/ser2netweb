@@ -1,0 +1,401 @@
+"""The requests of the Fleet updates page (ser2netweb/updates/fleet.py) to other ser2netweb
+nodes: their REST API with the token this node keeps for them, the probe of a node being
+added, and the subnet scan. Standard library only.
+
+What goes out, and where:
+  * only to an address an admin entered (a remote node's, or one they are adding) or to the
+    addresses of a scan an admin started; a direct connection, never through a proxy of
+    the environment (as the cluster's requests: the page is about the LAN);
+  * https:// - the certificate the node presents is compared with the fingerprint an admin
+    confirmed (FleetNode.tls_sha256, SHA-256 of the DER) before anything is sent; one
+    that differs is taken only when a CA this system trusts issued it for the address's
+    host name, else the request is refused (NodeError "tls-changed", or "tls-unconfirmed"
+    while none was confirmed) and the token is never sent;
+  * http:// - only for a node an admin ticked "I trust this network" for (the token
+    crosses the network in clear), else nothing is sent ("plain-http");
+  * no redirect is followed (an answer 3xx is an error: the node's address is what an
+    admin entered); every answer is read up to a limit; every request has short timeouts;
+  * the request says User-Agent: ser2netweb, and Authorization: Bearer <token> only to the
+    node the token is for.
+Blocking (http.client and ssl): the page's code runs these in worker threads, except
+scan(), which is a coroutine with at most SCAN_PARALLEL connections at a time.
+"""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import email.utils
+import hashlib
+import http.client
+import ipaddress
+import json
+import socket
+import ssl
+import urllib.parse
+from typing import Any, Optional
+
+from . import USER_AGENT
+
+TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
+REPLY_MAX = 1024 * 1024         # a node's REST answer, at most
+PROBE_TIMEOUT_S = 1.5           # the scan: connect / TLS handshake / answer, each
+PROBE_REPLY_MAX = 8192          # the scan: GET /api/v1/health's answer, at most
+SCAN_PARALLEL = 32              # the scan: connections at a time
+SCAN_ADDRESSES_MAX = 256        # a /24 (IPv4) or a /120 (IPv6), at most
+SCAN_PORTS_MAX = 4
+SCAN_PORTS_DEFAULT = (8080, 8443, 443)   # ser2netweb's default port, the usual TLS ones
+HEALTH_PATH = "/api/v1/health"
+
+# NodeError codes
+CODES = ("unreachable", "plain-http", "tls-unconfirmed", "tls-changed", "redirect",
+         "too-large", "not-ser2netweb", "token-refused", "http")
+
+
+class NodeError(Exception):
+    """A request that got no usable answer. `code` (CODES); `status`: the HTTP status, if
+    there was one; `fingerprint`: the SHA-256 of the certificate the node presented (hex,
+    "" over http:// or before the handshake); `ca_valid`: that certificate was issued for
+    the host name by a CA this system trusts."""
+
+    def __init__(self, code: str, text: str, *, status: Optional[int] = None,
+                 fingerprint: str = "", ca_valid: bool = False) -> None:
+        super().__init__(text)
+        self.code = code
+        self.status = status
+        self.fingerprint = fingerprint
+        self.ca_valid = ca_valid
+
+
+@dataclasses.dataclass
+class Reply:
+    status: int
+    data: Any                    # the JSON answer (None when it is not JSON)
+    date: Optional[float]        # the node's clock (its Date header), epoch seconds
+    fingerprint: str             # its certificate's SHA-256 ("" over http://)
+    tls: str                     # "pinned", "ca" (issued by a trusted CA), "" (http://)
+
+
+@dataclasses.dataclass
+class Where:
+    """A node's address, split: scheme, host, port, the path its routes are under."""
+    scheme: str
+    host: str
+    port: int
+    base: str
+
+    @property
+    def https(self) -> bool:
+        return self.scheme == "https"
+
+
+def where(url: str) -> Where:
+    """The parts of a node's address (config.fleet_url_problem() said it is usable).
+    Raises NodeError("unreachable") for one that is not."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        host, port, parts = None, None, None
+    if parts is None or not host or parts.scheme.lower() not in ("http", "https"):
+        raise NodeError("unreachable", f"not an http(s) address: {url[:200]}")
+    scheme = parts.scheme.lower()
+    return Where(scheme, host, port or (443 if scheme == "https" else 80),
+                 parts.path.rstrip("/"))
+
+
+def _no_check() -> ssl.SSLContext:
+    """TLS without a certificate check: the fingerprint is compared instead."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def _ca_check() -> ssl.SSLContext:
+    """TLS with the certificate checked against this system's CAs and the host name."""
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def _sha256(sock: Any) -> str:
+    der = sock.getpeercert(binary_form=True) if sock is not None else None
+    return hashlib.sha256(der).hexdigest() if der else ""
+
+
+def _connect(w: Where, pin: str, timeout: float) -> tuple[http.client.HTTPConnection, str, str]:
+    """A connection to the node whose certificate is the one pinned, or one a trusted CA
+    issued for its host name: (connection, fingerprint, "pinned" / "ca"). Raises
+    NodeError ("unreachable", "tls-changed", "tls-unconfirmed")."""
+    conn = http.client.HTTPSConnection(w.host, w.port, timeout=timeout, context=_no_check())
+    try:
+        conn.connect()
+    except (OSError, ssl.SSLError) as e:
+        conn.close()
+        raise NodeError("unreachable", _reason(e)) from None
+    seen = _sha256(conn.sock)
+    if pin and seen == pin:
+        return conn, seen, "pinned"
+    conn.close()
+    # not the certificate confirmed: one a CA this system trusts issued for the name will do
+    verified = http.client.HTTPSConnection(w.host, w.port, timeout=timeout, context=_ca_check())
+    try:
+        verified.connect()
+    except ssl.SSLError:
+        verified.close()
+        if pin:
+            raise NodeError("tls-changed", "the node presents another certificate than the "
+                            "one confirmed: confirm its new fingerprint", fingerprint=seen) \
+                from None
+        raise NodeError("tls-unconfirmed", "the node's certificate is not confirmed yet",
+                        fingerprint=seen) from None
+    except OSError as e:
+        verified.close()
+        raise NodeError("unreachable", _reason(e)) from None
+    return verified, _sha256(verified.sock), "ca"
+
+
+def _reason(e: BaseException) -> str:
+    """A short English text for a failed connection."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return f"certificate not accepted: {e.verify_message or e}"
+    if isinstance(e, ssl.SSLError):
+        return f"TLS failed: {e.reason or e}"
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return "timed out"
+    if isinstance(e, socket.gaierror):
+        return "the name could not be resolved"
+    if isinstance(e, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(e, OSError) and e.strerror:
+        return e.strerror
+    return str(e) or type(e).__name__
+
+
+def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
+         plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
+         limit: int = REPLY_MAX) -> Reply:
+    """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
+    says. A 401 is NodeError("token-refused"); any other status is the Reply's (the
+    caller reads its JSON). Raises NodeError."""
+    w = where(url)
+    if w.https:
+        conn, seen, tls = _connect(w, pin, timeout)
+    else:
+        if not plain_ok:
+            raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
+                            "trusted network")
+        conn = http.client.HTTPConnection(w.host, w.port, timeout=timeout)
+        seen, tls = "", ""
+    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    raw = None
+    if body is not None:
+        raw = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    try:
+        conn.request(method, w.base + path, body=raw, headers=headers)
+        resp = conn.getresponse()
+        status = resp.status
+        if 300 <= status < 400:
+            raise NodeError("redirect", f"the node answered with a redirect ({status}) to "
+                            f"{(resp.getheader('Location') or '?')[:200]}: enter the address "
+                            "it leads to", status=status, fingerprint=seen)
+        length = (resp.getheader("Content-Length") or "").strip()
+        if length.isdigit() and int(length) > limit:
+            raise NodeError("too-large", f"the answer is larger than {limit} bytes",
+                            status=status, fingerprint=seen)
+        data = resp.read(limit + 1)
+        if len(data) > limit:
+            raise NodeError("too-large", f"the answer is larger than {limit} bytes",
+                            status=status, fingerprint=seen)
+        date = resp.getheader("Date")
+    except NodeError:
+        raise
+    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+        raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
+    finally:
+        conn.close()
+    if status == 401:
+        raise NodeError("token-refused", "the node refused the token", status=status,
+                        fingerprint=seen)
+    try:
+        parsed = json.loads(data.decode("utf-8")) if data else None
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        parsed = None
+    when = None
+    if date:
+        try:
+            when = email.utils.parsedate_to_datetime(date).timestamp()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            when = None
+    return Reply(status, parsed, when, seen, tls)
+
+
+def certificate(url: str, timeout: float = TIMEOUT_S) -> tuple[str, bool]:
+    """(the SHA-256 of the certificate an https:// node presents now, whether a CA this
+    system trusts issued it for the host name) - nothing is sent. Raises NodeError
+    ("unreachable")."""
+    w = where(url)
+    conn = http.client.HTTPSConnection(w.host, w.port, timeout=timeout, context=_no_check())
+    try:
+        conn.connect()
+        seen = _sha256(conn.sock)
+    except (OSError, ssl.SSLError) as e:
+        raise NodeError("unreachable", _reason(e)) from None
+    finally:
+        conn.close()
+    verified = http.client.HTTPSConnection(w.host, w.port, timeout=timeout, context=_ca_check())
+    try:
+        verified.connect()
+        ca = _sha256(verified.sock) == seen
+    except (OSError, ssl.SSLError):
+        ca = False
+    finally:
+        verified.close()
+    return seen, ca
+
+
+def looks_like_health(data: Any) -> bool:
+    """Is this GET /api/v1/health's answer of a ser2netweb? ({"status": "ok", "mappings":
+    a count}.)"""
+    return isinstance(data, dict) and data.get("status") == "ok" and isinstance(
+        data.get("mappings"), int) and not isinstance(data.get("mappings"), bool)
+
+
+# ---------------------------------------------------------------------------- the scan
+class ScanRefused(ValueError):
+    """A range or ports a scan does not take (the text: English)."""
+
+
+def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
+    """(address, port) of each probe of a scan of `cidr` on `ports`: at most
+    SCAN_ADDRESSES_MAX addresses (a /24 or a smaller IPv4 range, a /120 or a smaller IPv6
+    one), not a public range (a scan is for this site's own network: enter a node
+    elsewhere by its address), at most SCAN_PORTS_MAX ports. The network's own address
+    and its broadcast address are left out of an IPv4 range larger than a /31. Raises
+    ScanRefused."""
+    try:
+        net = ipaddress.ip_network(cidr.strip(), strict=False)
+    except ValueError:
+        raise ScanRefused(f"{cidr[:60]!r} is not an address range such as 192.168.1.0/24") \
+            from None
+    if net.num_addresses > SCAN_ADDRESSES_MAX:
+        raise ScanRefused(f"{net} has {net.num_addresses} addresses: a scan covers at most "
+                          f"{SCAN_ADDRESSES_MAX} (a /24)")
+    if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved:
+        raise ScanRefused(f"{net} is not a private, link-local or loopback range: a scan "
+                          "covers this site's own network only")
+    if not ports or len(ports) > SCAN_PORTS_MAX or any(not 1 <= p <= 65535 for p in ports):
+        raise ScanRefused(f"1 to {SCAN_PORTS_MAX} ports of 1..65535")
+    hosts = list(net.hosts()) if net.version == 4 and net.prefixlen < 31 else list(net)
+    return [(str(a), p) for a in hosts for p in dict.fromkeys(ports)]
+
+
+async def _exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, host: str,
+                    port: int, timeout: float) -> Optional[dict]:
+    """GET /api/v1/health on an open connection: its JSON object, or None."""
+    hostname = f"[{host}]" if ":" in host else host
+    writer.write(f"GET {HEALTH_PATH} HTTP/1.1\r\nHost: {hostname}:{port}\r\nUser-Agent: "
+                 f"{USER_AGENT}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+                 .encode("ascii"))
+    await asyncio.wait_for(writer.drain(), timeout)
+    raw = b""
+    while len(raw) <= PROBE_REPLY_MAX:
+        chunk = await asyncio.wait_for(reader.read(PROBE_REPLY_MAX + 1 - len(raw)), timeout)
+        if not chunk:
+            break
+        raw += chunk
+    if len(raw) > PROBE_REPLY_MAX:
+        return None
+    head, _sep, body = raw.partition(b"\r\n\r\n")
+    status_line = head.split(b"\r\n", 1)[0].split()
+    if len(status_line) < 2 or status_line[1] != b"200":
+        return None
+    if b"transfer-encoding: chunked" in head.lower():
+        body = _unchunk(body)
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _unchunk(body: bytes) -> bytes:
+    out, rest = b"", body
+    while rest:
+        size_line, _sep, rest = rest.partition(b"\r\n")
+        try:
+            size = int(size_line.split(b";")[0], 16)
+        except ValueError:
+            return b""
+        if size == 0:
+            break
+        out, rest = out + rest[:size], rest[size + 2:]
+    return out
+
+
+async def _close(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await asyncio.wait_for(writer.wait_closed(), 1.0)
+    except (OSError, asyncio.TimeoutError, ssl.SSLError):
+        pass
+
+
+async def probe(host: str, port: int, timeout: float = PROBE_TIMEOUT_S) -> Optional[dict]:
+    """Does a ser2netweb answer at host:port? {"address", "port", "scheme", "url",
+    "fingerprint" (https), "mappings"}, else None. HTTPS is tried first, then plain HTTP
+    (GET /api/v1/health only: no token, no credentials)."""
+    for scheme in ("https", "http"):
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(
+                host, port, ssl=_no_check() if scheme == "https" else None,
+                server_hostname="" if scheme == "https" else None), timeout)
+        except ssl.SSLError:
+            continue   # (no TLS there: plain HTTP may answer)
+        except (ConnectionRefusedError, asyncio.TimeoutError):
+            return None   # (nothing listens, or nothing answers in time)
+        except OSError:
+            if scheme == "https":
+                continue   # (closed during the handshake: a plain HTTP server may)
+            return None
+        try:
+            obj = writer.get_extra_info("ssl_object")
+            seen = _sha256(obj) if obj is not None else ""
+            data = await _exchange(reader, writer, host, port, timeout)
+        except (OSError, asyncio.TimeoutError, ssl.SSLError, ValueError):
+            data = None
+        finally:
+            await _close(writer)
+        if data is not None and looks_like_health(data):
+            hostname = f"[{host}]" if ":" in host else host
+            return {"address": host, "port": port, "scheme": scheme,
+                    "url": f"{scheme}://{hostname}:{port}", "fingerprint": seen,
+                    "mappings": data["mappings"]}
+        if scheme == "https" and seen:
+            return None   # (TLS answered: something else, not a ser2netweb)
+    return None
+
+
+async def scan(targets: list[tuple[str, int]], parallel: int = SCAN_PARALLEL,
+               timeout: float = PROBE_TIMEOUT_S, progress: Optional[Any] = None) -> list[dict]:
+    """probe() every (address, port), at most `parallel` at a time; what answers, in the
+    order of `targets`. `progress(done, total)` after each probe."""
+    gate = asyncio.Semaphore(max(1, parallel))
+    done = 0
+
+    async def one(host: str, port: int) -> Optional[dict]:
+        nonlocal done
+        async with gate:
+            try:
+                return await probe(host, port, timeout)
+            finally:
+                done += 1
+                if progress is not None:
+                    progress(done, len(targets))
+
+    found = await asyncio.gather(*[one(h, p) for h, p in targets])
+    return [f for f in found if f is not None]

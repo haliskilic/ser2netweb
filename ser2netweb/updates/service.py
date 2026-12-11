@@ -352,7 +352,9 @@ class UpdateChecker:
         may read that answer): no folder, address or other path in it; what names one has
         "…" in its place. An admin's own calls (the POSTs) get it whole."""
         s = self.settings
-        out: dict[str, Any] = {"mode": s.mode, "current": __version__, "state": "off"}
+        # (the update ring in every mode, also off: a Fleet updates page shows it, 3.5.0)
+        out: dict[str, Any] = {"mode": s.mode, "current": __version__, "state": "off",
+                               "ring": s.ring, "ring_wait_days": s.ring_wait_days}
         if not s.active:
             return out
         r = recheck(self.result) if self.result else {}
@@ -389,10 +391,15 @@ class UpdateChecker:
         state, at) and whether this node takes a cluster node's request to install the
         release it verified ("peer_install": updates.allow_peer_install, and it can); its
         update ring ("ring": early / main, also while updates are off; the main-ring nodes
-        go by it). Nothing about the sources."""
+        go by it). 3.5.0: "ring_wait_days"; "peer_manage" (updates.allow_peer_install: a
+        cluster node's Fleet updates page may check, approve and install here) and, while
+        a release is offered that this installation does not install by itself, "how"
+        (its kind, label and the commands to run, in English). Nothing about the
+        sources."""
         s = self.settings
         if not s.active:
-            return {"mode": s.mode, "state": "off", "ring": s.ring}
+            return {"mode": s.mode, "state": "off", "ring": s.ring,
+                    "ring_wait_days": s.ring_wait_days, "peer_manage": False}
         r = recheck(self.result) if self.result else {}
         latest = r.get("latest") or {}
         inst = self.installer
@@ -400,7 +407,15 @@ class UpdateChecker:
         ist = self.install_status()
         auto = ist["auto"]
         can = self._available[0] and bool(inst.restarts)
+        how = None
+        version = latest.get("version") or ""
+        if version and r.get("state") in ("available", "unverified") and not can:
+            with i18n.english():   # (another node shows it: the REST API's language)
+                h = _howto.howto(version, service_name=getattr(self.state, "service_name", ""))
+            how = {"kind": h.kind, "label": h.label, "commands": list(h.commands)}
         return {"mode": s.mode, "state": r.get("state", "pending"),
+                "ring_wait_days": s.ring_wait_days,
+                "peer_manage": s.allow_peer_install is True, "how": how,
                 "latest": latest.get("version", ""), "kind": latest.get("kind") or "",
                 "checked_at": r.get("checked_at"), "asset": self.asset_key() or "",
                 "installer": inst.kind, "restarts": bool(inst.restarts),
@@ -1304,6 +1319,42 @@ class UpdateChecker:
                        f"for the maintenance window by {by}")
         self.nudge()
         return self.status(public=False)
+
+    def _peer_allowed(self) -> None:
+        """A cluster node may manage this node's updates (a Fleet updates page, a fleet
+        rollout) only with updates.allow_peer_install. Raises InstallRefused."""
+        if self.settings.allow_peer_install is not True:
+            raise InstallRefused("not-allowed", "this node does not take update requests from "
+                                                "other cluster nodes "
+                                                "(updates.allow_peer_install is off)")
+        if not self.settings.active:
+            raise InstallRefused("off", "updates are off (updates.mode)")
+
+    async def peer_check(self, *, actor: str, node: str, ip: str) -> dict[str, Any]:
+        """A cluster node's Fleet updates page asks this node to check now (3.5.0): only
+        with updates.allow_peer_install; at most once a minute, as Check now. Returns
+        {"checked": whether the sources were asked, "state", "latest"}. Raises
+        InstallRefused ("not-allowed", "off")."""
+        self._peer_allowed()
+        out, asked = await self.check_now()
+        who = f"{actor}@{node}"
+        if asked:
+            self._audit(ip, "update_check", f"{out.get('state', '')} (asked by {who})", who)
+        latest = out.get("latest") or {}
+        return {"checked": asked, "state": out.get("state", ""),
+                "latest": latest.get("version", "") if isinstance(latest, dict) else ""}
+
+    async def peer_approve(self, version: str, *, approve: bool, actor: str, node: str,
+                           ip: str) -> dict[str, Any]:
+        """A cluster node's Fleet updates page approves `version` for this node's
+        maintenance window (or withdraws that; 3.5.0): only with
+        updates.allow_peer_install, otherwise as an admin's approval here (approve()).
+        Raises InstallRefused ("not-allowed", "off", "not-auto", "not-found",
+        "not-needed")."""
+        self._peer_allowed()
+        out = await self.approve(version, by=f"{actor}@{node}", ip=ip, approve=approve)
+        auto = (out.get("install") or {}).get("auto") or {}
+        return {"state": auto.get("state", ""), "approved": bool(auto.get("approved"))}
 
     async def peer_install(self, version: str, *, actor: str, node: str, rollout: str,
                            force: bool, ip: str) -> dict[str, Any]:
