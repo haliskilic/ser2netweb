@@ -14,7 +14,9 @@ What goes out, and where:
   * http:// - only for a node an admin ticked "I trust this network" for (the token
     crosses the network in clear), else nothing is sent ("plain-http");
   * no redirect is followed (an answer 3xx is an error: the node's address is what an
-    admin entered); every answer is read up to a limit; every request has short timeouts;
+    admin entered); every answer is read up to a limit; every request has short timeouts
+    and a deadline for the whole of it (DEADLINE_S: a node that answers a byte at a time
+    can't hold a worker for longer; the scan's probes PROBE_DEADLINE_S);
   * the request says User-Agent: ser2netweb, and Authorization: Bearer <token> only to the
     node the token is for.
 Blocking (http.client and ssl): the page's code runs these in worker threads, except
@@ -31,15 +33,20 @@ import ipaddress
 import json
 import socket
 import ssl
+import threading
+import time
 import urllib.parse
 from typing import Any, Optional
 
 from . import USER_AGENT
 
 TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
+DEADLINE_S = 20.0               # a node's REST call as a whole, at most
 REPLY_MAX = 1024 * 1024         # a node's REST answer, at most
 PROBE_TIMEOUT_S = 1.5           # the scan: connect / TLS handshake / answer, each
+PROBE_DEADLINE_S = 4.0          # the scan: one probe's request and answer as a whole
 PROBE_REPLY_MAX = 8192          # the scan: GET /api/v1/health's answer, at most
+_CHUNK = 64 * 1024
 SCAN_PARALLEL = 32              # the scan: connections at a time
 SCAN_ADDRESSES_MAX = 256        # a /24 (IPv4) or a /120 (IPv6), at most
 SCAN_PORTS_MAX = 4
@@ -156,6 +163,39 @@ def _connect(w: Where, pin: str, timeout: float) -> tuple[http.client.HTTPConnec
     return verified, _sha256(verified.sock), "ca"
 
 
+class _Deadline:
+    """Ends a request that is not done by its deadline: its connection's socket is shut
+    down (from a timer thread), which makes the read under way fail at once."""
+
+    def __init__(self, seconds: float) -> None:
+        self.end = time.monotonic() + seconds
+        self.fired = False
+        self._conn: Optional[http.client.HTTPConnection] = None
+        self._timer = threading.Timer(max(0.0, seconds), self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, conn: http.client.HTTPConnection) -> None:
+        self._conn = conn
+        if self.fired:
+            self._fire()
+
+    def _fire(self) -> None:
+        self.fired = True
+        sock = getattr(self._conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def left(self) -> float:
+        return self.end - time.monotonic()
+
+    def cancel(self) -> None:
+        self._timer.cancel()
+
+
 def _reason(e: BaseException) -> str:
     """A short English text for a failed connection."""
     if isinstance(e, ssl.SSLCertVerificationError):
@@ -175,19 +215,33 @@ def _reason(e: BaseException) -> str:
 
 def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
          plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
-         limit: int = REPLY_MAX) -> Reply:
+         limit: int = REPLY_MAX, deadline: float = DEADLINE_S) -> Reply:
     """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
-    says. A 401 is NodeError("token-refused"); any other status is the Reply's (the
-    caller reads its JSON). Raises NodeError."""
+    says, done within `deadline` seconds as a whole. A 401 is NodeError("token-refused");
+    any other status is the Reply's (the caller reads its JSON). Raises NodeError."""
     w = where(url)
+    if not w.https and not plain_ok:
+        raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
+                        "trusted network")
+    end = _Deadline(deadline)
+    try:
+        return _call(w, method, path, token, pin, body, timeout, limit, end)
+    except NodeError:
+        if end.fired:
+            raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
+        raise
+    finally:
+        end.cancel()
+
+
+def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional[dict],
+          timeout: float, limit: int, end: _Deadline) -> Reply:
     if w.https:
-        conn, seen, tls = _connect(w, pin, timeout)
+        conn, seen, tls = _connect(w, pin, min(timeout, max(0.1, end.left())))
     else:
-        if not plain_ok:
-            raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
-                            "trusted network")
         conn = http.client.HTTPConnection(w.host, w.port, timeout=timeout)
         seen, tls = "", ""
+    end.watch(conn)
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -197,6 +251,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
         headers["Content-Type"] = "application/json"
     try:
         conn.request(method, w.base + path, body=raw, headers=headers)
+        end.watch(conn)   # (a plain connection has its socket now)
         resp = conn.getresponse()
         status = resp.status
         if 300 <= status < 400:
@@ -207,10 +262,18 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
         if length.isdigit() and int(length) > limit:
             raise NodeError("too-large", f"the answer is larger than {limit} bytes",
                             status=status, fingerprint=seen)
-        data = resp.read(limit + 1)
-        if len(data) > limit:
-            raise NodeError("too-large", f"the answer is larger than {limit} bytes",
-                            status=status, fingerprint=seen)
+        parts: list[bytes] = []
+        got = 0
+        while chunk := resp.read1(min(_CHUNK, limit + 1 - got)):   # (what came, at once)
+            parts.append(chunk)
+            got += len(chunk)
+            if got > limit:
+                raise NodeError("too-large", f"the answer is larger than {limit} bytes",
+                                status=status, fingerprint=seen)
+            if end.left() <= 0:
+                raise NodeError("unreachable", "the answer took too long", status=status,
+                                fingerprint=seen)
+        data = b"".join(parts)
         date = resp.getheader("Date")
     except NodeError:
         raise
@@ -270,6 +333,14 @@ class ScanRefused(ValueError):
     """A range or ports a scan does not take (the text: English)."""
 
 
+# IPv6 ranges that stand for IPv4 addresses (IPv4-mapped and -compatible, NAT64, 6to4,
+# Teredo): a scan of one would reach IPv4 hosts its own checks never saw - scan those as
+# IPv4; and IPv4's "this network", which is no host's
+_STANDS_FOR_IPV4 = tuple(ipaddress.ip_network(n) for n in (
+    "::ffff:0:0/96", "::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32"))
+_NO_HOSTS = (ipaddress.ip_network("0.0.0.0/8"),)
+
+
 def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     """(address, port) of each probe of a scan of `cidr` on `ports`: at most
     SCAN_ADDRESSES_MAX addresses (a /24 or a smaller IPv4 range, a /120 or a smaller IPv6
@@ -285,7 +356,11 @@ def scan_targets(cidr: str, ports: list[int]) -> list[tuple[str, int]]:
     if net.num_addresses > SCAN_ADDRESSES_MAX:
         raise ScanRefused(f"{net} has {net.num_addresses} addresses: a scan covers at most "
                           f"{SCAN_ADDRESSES_MAX} (a /24)")
-    if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved:
+    if net.version == 6 and not net.is_loopback and any(net.overlaps(n) for n in _STANDS_FOR_IPV4):
+        raise ScanRefused(f"{net} stands for IPv4 addresses (IPv4-mapped, 6to4, Teredo, "
+                          "NAT64): scan the IPv4 range itself")
+    if net.is_global or net.is_multicast or net.is_unspecified or net.is_reserved \
+            or any(net.overlaps(n) for n in _NO_HOSTS if n.version == net.version):
         raise ScanRefused(f"{net} is not a private, link-local or loopback range: a scan "
                           "covers this site's own network only")
     if not ports or len(ports) > SCAN_PORTS_MAX or any(not 1 <= p <= 65535 for p in ports):
@@ -365,7 +440,8 @@ async def probe(host: str, port: int, timeout: float = PROBE_TIMEOUT_S) -> Optio
         try:
             obj = writer.get_extra_info("ssl_object")
             seen = _sha256(obj) if obj is not None else ""
-            data = await _exchange(reader, writer, host, port, timeout)
+            data = await asyncio.wait_for(_exchange(reader, writer, host, port, timeout),
+                                          PROBE_DEADLINE_S)
         except (OSError, asyncio.TimeoutError, ssl.SSLError, ValueError):
             data = None
         finally:

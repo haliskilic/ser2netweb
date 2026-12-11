@@ -35,8 +35,10 @@ over the connection its confirmed certificate protects, and are never kept or lo
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import copy
+import functools
 import hashlib
 import secrets
 import time
@@ -131,7 +133,11 @@ class Fleet:
     def __init__(self, state: Any, clock: Callable[[], float] = time.time) -> None:
         self.state = state
         self.clock = clock
-        self.offload: Callable[..., Awaitable[Any]] = asyncio.to_thread
+        # the blocking requests run in a pool of their own (not the shared default one,
+        # where serial ports are opened and config.json is saved); each ends by its
+        # deadline (fleetnet.DEADLINE_S)
+        self.offload: Callable[..., Awaitable[Any]] = self._offload
+        self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._seen: dict[str, dict[str, Any]] = {}       # remote id -> its last answers
         self._looking: dict[str, asyncio.Task] = {}      # remote id -> the look under way
         self._peer_seen: dict[str, float] = {}           # cluster node id -> last answer
@@ -140,6 +146,13 @@ class Fleet:
         self._scan: Optional[dict[str, Any]] = None
         self._scan_task: Optional[asyncio.Task] = None
         self._gate: Optional[asyncio.Semaphore] = None
+
+    async def _offload(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        if self._pool is None:
+            self._pool = concurrent.futures.ThreadPoolExecutor(
+                max_workers=PARALLEL + 2, thread_name_prefix="fleet-http")
+        return await asyncio.get_running_loop().run_in_executor(
+            self._pool, functools.partial(fn, *args, **kwargs))
 
     # ------------------------------------------------------------------ remote nodes
     @property
@@ -456,8 +469,15 @@ class Fleet:
             raise FleetRefused("not-found", "not a node of this page: " + ", ".join(
                 k[:64] for k in unknown[:5]))
         now = self.clock()
-        plan = [rows[k] for k in chosen]
-        plan.sort(key=lambda r: bool(r["self"]))   # (this node last: an install restarts it)
+        plan = [dict(rows[k]) for k in chosen]
+        # a remote node that is this node or a cluster node the action takes too (the same
+        # node id): asked once, as that one; one that is this node alone is this node (last)
+        ids = {r["id"]: r for r in plan if not r.get("remote") and r.get("id")}
+        for r in plan:
+            same = ids.get(r.get("instance") or "") if r.get("remote") else None
+            if same is not None:
+                r["twice"] = same["name"]
+        plan.sort(key=_this_node)   # (this node last: an install restarts it)
         self._action = {"id": secrets.token_hex(8), "action": action, "version": version,
                         "force": bool(force), "by": _text(by, 100), "started_at": now,
                         "ended_at": None, "state": "running",
@@ -493,6 +513,9 @@ class Fleet:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
+        pool, self._pool = self._pool, None
+        if pool is not None:   # (a request under way ends by its deadline)
+            pool.shutdown(wait=False, cancel_futures=True)
 
     async def _run(self, action: str, plan: list[dict[str, Any]], version: str, force: bool,
                    by: str, ip: str) -> None:
@@ -500,8 +523,8 @@ class Fleet:
         if d is None:
             return
         entries = {n["key"]: n for n in d["nodes"]}
-        others = [r for r in plan if not r["self"]]
-        mine = [r for r in plan if r["self"]]
+        others = [r for r in plan if not _this_node(r)]
+        mine = [r for r in plan if _this_node(r)]
 
         async def one(row: dict[str, Any]) -> None:
             entry = entries[row["key"]]
@@ -532,6 +555,8 @@ class Fleet:
                    by: str, ip: str, action_id: str) -> tuple[str, str]:
         """One node's part of an action: (result state, detail in English)."""
         kind = row.get("kind")
+        if row.get("twice"):
+            return "skipped", f"the same node as {row['twice']}, which this action takes too"
         if action == "refresh":
             return await self._refresh(row)
         why = (row.get("can") or {}).get(action, "")
@@ -696,8 +721,13 @@ class Fleet:
         """Have the node make a token for this page (POST /api/v1/fleet/enroll there, 3.5.0
         and later) with its admin's user name, password (and two-factor code): the token.
         The credentials go to that node once, over the connection its confirmed
-        certificate protects, and are kept nowhere. Raises FleetRefused ("unreachable",
-        "tls-mismatch", "credentials", "too-many", "forbidden", "old", "invalid")."""
+        certificate protects, and are kept nowhere: only to an https:// address, never
+        over plain HTTP (a token is pasted there). Raises FleetRefused ("https-only",
+        "unreachable", "tls-mismatch", "credentials", "too-many", "forbidden", "old",
+        "invalid")."""
+        if not url.lower().startswith("https://"):
+            raise FleetRefused("https-only", "a user name and password are sent only over "
+                               "https://: over plain HTTP, paste a token made on the node")
         body = {"user": user, "password": password, "scope": scope, "label": label,
                 **({"totp": totp} if totp else {})}
         try:
@@ -911,6 +941,11 @@ class Fleet:
         ip, port, scheme = self.state.cluster.advertised()
         host = f"[{ip}]" if ":" in str(ip) else str(ip)
         return f"{scheme}://{host}:{port}"
+
+
+def _this_node(row: dict[str, Any]) -> bool:
+    """Is the row this node: its own, or a remote node with this node's id."""
+    return bool(row.get("self") or row.get("same_self"))
 
 
 # why an action does not take a node (_can's codes), in English (results, REST); the page
