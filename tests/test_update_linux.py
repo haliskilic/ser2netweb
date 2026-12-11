@@ -133,7 +133,8 @@ class Box:
             binary=self.bin, data_dir=self.data, unit_dir=self.units,
             trust_file=self.trust_file, cgroup_file=os.path.join(self.tmp, "cgroup"),
             run=self.systemctl, root=os.getuid(), version=OLD, asset_key=KEY,
-            health_timeout=0.6, poll=0.02, lock_wait=0.0, cool_down=0.0)
+            health_timeout=0.6, poll=0.02, lock_wait=0.0, cool_down=0.0,
+            executable=self.bin)   # (the updater runs the installed binary)
         self.trust({"sources": [{"kind": "github"}]})
 
     def close(self) -> None:
@@ -1243,7 +1244,8 @@ def _child(args: dict) -> None:
     system = linux.System(binary=args["binary"], data_dir=args["data"], unit_dir=args["units"],
                           trust_file=args["trust"], cgroup_file=args["cgroup"], run=run,
                           root=os.getuid(), version=OLD, asset_key=KEY, health_timeout=5,
-                          poll=0.02, lock_wait=0.0, cool_down=0.0)
+                          poll=0.02, lock_wait=0.0, cool_down=0.0,
+                          executable=args["binary"])
     raise SystemExit(linux.apply_update(args["data"], system=system))
 
 
@@ -1325,13 +1327,24 @@ def test_one_at_a_time():
             held = os.open(os.path.join(folder, ".ser2netweb.lock"),
                            os.O_RDWR | os.O_CREAT, 0o600)
             fcntl.flock(held, fcntl.LOCK_EX)
-            # another update holds the lock: nothing at all happens, the request stays
+            # another update holds the lock: nothing at all happens, the request stays, and
+            # the exit code says "busy" (the unit's command never hands that over to the
+            # binary before)
             request = box.ask()
-            assert box.apply() == 1 and box.unchanged(), box.log
+            assert box.apply() == linux.BUSY_EXIT == 75 and box.unchanged(), box.log
             assert install.read_json(box.path(install.REQUEST_FILE)) == request
             assert box.outcome() is None and gh.requests == []
             assert box.log == ["update: another update is in progress: nothing done, the "
                                "request stays"], box.log
+            # ... also while that update's note is there (sudo ser2netweb --update at work)
+            note = {"format": 1, "id": "ef" * 8, "from": OLD, "to": "3.2.9",
+                    "sha256": "0" * 64, "size": 1, "phase": "restart", "helper": False,
+                    "snapshot": {}, "at": time.time()}
+            write(box.note_file, json.dumps(note).encode())
+            assert box.apply() == linux.BUSY_EXIT and box.calls == [], box.log
+            assert box.note()["id"] == "ef" * 8, "the other update's note stays as it is"
+            assert install.read_json(box.path(install.REQUEST_FILE)) == request
+            os.remove(box.note_file)
             # ... the command line's entry likewise
             staged = os.path.join(box.tmp, "root-staged")
             write(staged, every[NAME])
@@ -1345,6 +1358,31 @@ def test_one_at_a_time():
             assert box.apply(lock_wait=10.0) == 0, box.log
             assert 0.2 < time.monotonic() - t0 < 8 and box.program() == every[NAME]
             os.close(held)
+            # the binary before (the unit's fallback) takes no request: it only finishes an
+            # update the installed binary could not
+            previous = dict(executable=box.bin + ".previous")
+            os.remove(box.path(install.OUTCOME_FILE))
+            write(box.bin, OLD_PROGRAM, 0o755)
+            os.remove(box.bin + ".previous")
+            write(box.bin + ".previous", b"the binary before", 0o755)
+            request = box.ask()
+            assert box.apply(**previous) == 0 and box.calls == [], box.log
+            assert install.read_json(box.path(install.REQUEST_FILE)) == request
+            assert box.program() == OLD_PROGRAM and box.outcome() is None
+            assert "takes no request" in box.log[0], box.log
+            assert box.apply() == 0 and box.program() == every[NAME], box.log
+            os.remove(box.path(install.OUTCOME_FILE))
+            write(box.bin, OLD_PROGRAM, 0o755)
+            box.ask()
+            box.pending()
+            box.killed("restart ser2netweb.service")   # (its note: the binary before ends it)
+            box.result = "none"
+            assert box.apply(**previous) == 1, box.log
+            assert box.outcome()["state"] == "rolled-back" and box.note() is None
+            assert box.program() == OLD_PROGRAM
+            box.result = "ok"
+            os.remove(box.path(install.OUTCOME_FILE))
+            install.remove(box.path(install.PENDING_FILE))
             # a lock in the data folder is nobody's business here: the service account
             # could hold or remove it
             write(box.bin, OLD_PROGRAM, 0o755)
@@ -1371,8 +1409,10 @@ def test_one_at_a_time():
                 assert box.unchanged() and not os.path.lexists(box.path(install.REQUEST_FILE))
         finally:
             box.close()
-    print("one update at a time: a second run does nothing and leaves the request, or waits "
-          "for the first; the lock is root's own, not the data folder's  OK")
+    print("one update at a time: a second run does nothing and leaves the request (exit "
+          "code 75, also beside the other update's note), or waits for the first; the lock "
+          "is root's own, not the data folder's; the binary before takes no request, it only "
+          "finishes an update  OK")
 
 
 def test_outcome_file():

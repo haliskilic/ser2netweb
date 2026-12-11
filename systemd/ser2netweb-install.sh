@@ -321,8 +321,9 @@ Type=oneshot
 # The installed binary. Should it end with an error while root's note of an update it began
 # is still there (after the swap the binary is the new release, which may not run here at
 # all), the binary before, ser2netweb.previous, finishes that update: it waits for the new
-# version's report and puts itself back without one.
-ExecStart=/bin/sh -c '/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb && exit 0; rc=$$?; if [ -e /usr/local/bin/.ser2netweb.update ] && [ -f /usr/local/bin/ser2netweb.previous ]; then echo "update: /usr/local/bin/ser2netweb ended with exit code $$rc, and an update it began did not end: /usr/local/bin/ser2netweb.previous finishes it"; exec /usr/local/bin/ser2netweb.previous --apply-update --data-dir /var/lib/ser2netweb; fi; exit $$rc'
+# version's report and puts itself back without one; it takes no request. Not on exit code
+# 75: another update holds the lock (its note is its own, and it is at work).
+ExecStart=/bin/sh -c '/usr/local/bin/ser2netweb --apply-update --data-dir /var/lib/ser2netweb && exit 0; rc=$$?; if [ "$$rc" != 75 ] && [ -e /usr/local/bin/.ser2netweb.update ] && [ -f /usr/local/bin/ser2netweb.previous ]; then echo "update: /usr/local/bin/ser2netweb ended with exit code $$rc, and an update it began did not end: /usr/local/bin/ser2netweb.previous finishes it"; exec /usr/local/bin/ser2netweb.previous --apply-update --data-dir /var/lib/ser2netweb; fi; exit $$rc'
 # the checks, the restart, two minutes for the new version's report, a rollback (twice,
 # with the binary before); an update that finds another in progress waits up to five
 # minutes for it
@@ -390,7 +391,7 @@ install_update_units() {
 }
 remove_update_units() {  # succeeds when there was something of the updater's to remove
     [ -e "$root$UPDATE_PATH_DEST" ] || [ -e "$root$UPDATE_SERVICE_DEST" ] || return 1
-    if [ "$live" = 1 ]; then systemctl disable --now "$UPDATE.path" 2>/dev/null || true; fi
+    if [ "$live" = 1 ]; then systemctl disable --now "$UPDATE.path" 9>&- 2>/dev/null || true; fi
     rm -f "$root$UPDATE_PATH_DEST" "$root$UPDATE_SERVICE_DEST" "$root$UPDATE_DROPIN_DIR/tmpdir.conf"
     rmdir "$root$UPDATE_DROPIN_DIR" 2>/dev/null || true
     return 0
@@ -413,7 +414,8 @@ write_trust() {  # --update-source: what root's updater accepts besides GitHub
 # One change of the binary at a time: the updater's lock (the file root's updater takes with
 # flock), held from here until this script ends. A note of an update the updater began and
 # did not end goes: the binary this script installs (or removes) takes the place of that
-# update, which a next run of the updater would otherwise finish on this binary.
+# update, which a next run of the updater would otherwise finish on this binary. The lock's
+# descriptor (9) is not handed on to systemctl and runuser (9>&-): none of them may hold it.
 updater_lock() {
     lock_dir=$root$(dirname "$BIN_DEST")
     [ -d "$lock_dir" ] || return 0
@@ -442,7 +444,7 @@ if [ "$uninstall" = 1 ]; then
         if old_binary_ours; then old_bin=1; fi
     fi
     if [ "$live" = 1 ] && [ -e "$UNIT_DEST" ]; then
-        systemctl disable --now "$NAME.service" || true
+        systemctl disable --now "$NAME.service" 9>&- || true
     fi
     rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$DROPIN_DIR/tmpdir.conf" "$root$BIN_DEST"
     rmdir "$root$DROPIN_DIR" 2>/dev/null || true
@@ -454,7 +456,7 @@ if [ "$uninstall" = 1 ]; then
     removed="$BIN_DEST and $UNIT_DEST"
     kept="$DATA and the user $USER_NAME"
     if [ "$old_install" = 1 ]; then  # 2.9.x's, never moved over: it goes as well
-        if [ "$live" = 1 ]; then systemctl disable --now "$OLD.service" || true; fi
+        if [ "$live" = 1 ]; then systemctl disable --now "$OLD.service" 9>&- || true; fi
         for f in "$root$OLD_DROPIN_DIR/listen.conf" "$root$OLD_DROPIN_DIR/tmpdir.conf"; do
             if [ -f "$f" ] && old_dropin_ours "$f"; then rm -f "$f"; fi
         done
@@ -469,7 +471,7 @@ if [ "$uninstall" = 1 ]; then
         fi
         kept="$kept, and $OLD_DATA"
     fi
-    [ "$live" = 0 ] || systemctl daemon-reload
+    [ "$live" = 0 ] || systemctl daemon-reload 9>&-
     if [ "$remove_old_user" = 1 ]; then drop_old_user; fi
     if [ "$old_install" = 1 ] && [ "$old_user_removed" = 0 ]; then kept="$kept and the user $OLD_USER"; fi
     say "removed $removed; kept $kept"
@@ -648,7 +650,7 @@ fi
 moved=0
 if [ "$migrate" = 1 ]; then
     if [ "$live" = 1 ]; then
-        systemctl disable --now "$OLD.service" || true
+        systemctl disable --now "$OLD.service" 9>&- || true
         recover="2.9.x's $OLD.service is still installed, stopped. To go back to it: sudo systemctl disable --now $NAME; sudo systemctl enable --now $OLD"
         say "stopped and disabled 2.9.x's $OLD.service"
     fi
@@ -718,7 +720,7 @@ finish_migration() {  # the new service is in place: 2.9.x's unit and binary go
         find "$root$OLD_CACHE" -mindepth 1 -maxdepth 1 -name '_MEI*' -exec rm -rf {} + || true
         rmdir "$root$OLD_CACHE" 2>/dev/null || true
     fi
-    [ "$live" = 0 ] || systemctl daemon-reload
+    [ "$live" = 0 ] || systemctl daemon-reload 9>&-
     recover=""
     say "removed 2.9.x's $gone"
     for d in $VENDOR_DIRS; do
@@ -759,9 +761,9 @@ if [ "$live" = 0 ]; then
 fi
 
 # --- systemd ------------------------------------------------------------------------
-systemctl daemon-reload
-systemctl enable "$NAME.service"
-if [ "$self_update" = 1 ]; then systemctl enable "$UPDATE.path"; fi
+systemctl daemon-reload 9>&-
+systemctl enable "$NAME.service" 9>&-
+if [ "$self_update" = 1 ]; then systemctl enable "$UPDATE.path" 9>&-; fi
 if [ "$start" = 0 ]; then
     finish_migration
     old_user_only
@@ -772,17 +774,17 @@ if [ "$start" = 0 ]; then
     fi
     exit 0
 fi
-systemctl restart "$NAME.service"
+systemctl restart "$NAME.service" 9>&-
 say "started; waiting for it to answer ..."
 tmp=/tmp
 [ "$noexec_tmp" = 0 ] || tmp=$CACHE
 answer=""
 for _ in $(seq 1 60); do
-    if systemctl is-failed --quiet "$NAME.service"; then
+    if systemctl is-failed --quiet "$NAME.service" 9>&-; then
         journalctl -u "$NAME.service" -n 30 --no-pager || true
         die "the service failed to start (above: journalctl -u $NAME)"
     fi
-    if answer=$(runuser -u "$USER_NAME" -- env TMPDIR="$tmp" "$BIN_DEST" --data-dir "$DATA" --healthcheck 2>&1); then
+    if answer=$(runuser -u "$USER_NAME" -- env TMPDIR="$tmp" "$BIN_DEST" --data-dir "$DATA" --healthcheck 9>&- 2>&1); then
         break
     fi
     answer=""
@@ -795,7 +797,7 @@ fi
 say "running: $answer"
 if [ "$self_update" = 1 ]; then
     # (restart: a path unit that ran already takes the new file's settings)
-    systemctl restart "$UPDATE.path"
+    systemctl restart "$UPDATE.path" 9>&-
     say "updates: an admin installs a new release in Settings -> Updates ($UPDATE.service does it as root; to switch that off: sudo systemctl disable --now $UPDATE.path)"
 fi
 finish_migration

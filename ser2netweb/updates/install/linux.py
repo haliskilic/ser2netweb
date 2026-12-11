@@ -137,6 +137,8 @@ INSTALL_SCRIPT = "ser2netweb-install.sh"
 # where systemctl is looked for: the system's folders, never $PATH
 PROGRAM_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 LOCK_WAIT_S = 300.0          # a run that finds another update in progress waits this long
+BUSY_EXIT = 75               # ... and then ends with this (EX_TEMPFAIL): the unit's command
+                             # never hands such a run over to the binary before
 COOL_DOWN_S = 30.0           # ... and one that could not take the request away, before it ends
 SYSTEMCTL_TIMEOUT_S = 150.0  # a restart (the service's stop may take its 90 s)
 TRUST_PATH_MAX, TRUST_URL_MAX = 1024, 2048
@@ -972,6 +974,17 @@ class _Run:
                 or os.path.lexists(self.note_path()):
             time.sleep(self.s.cool_down)
 
+    def running(self) -> str:
+        """The program this process runs."""
+        s = self.s
+        return os.path.abspath(sys.executable if s.executable is None else s.executable)
+
+    def installed(self) -> bool:
+        """Whether this process runs the installed binary (not ser2netweb.previous, which
+        the unit runs only to finish an update the installed one could not)."""
+        return posixpath.normpath(self.running()) == \
+            posixpath.normpath(os.path.abspath(self.s.binary))
+
     def note_path(self) -> str:
         folder, name = os.path.split(os.path.abspath(self.s.binary))
         return os.path.join(folder, f".{name}.update")
@@ -1359,7 +1372,7 @@ class _Run:
                 self.say("another update is in progress: nothing done"
                          + (", the request stays" if before is not None else ""))
                 self.cool_down()
-                return 1
+                return BUSY_EXIT
         except OSError as e:   # (a read-only /usr/local: the request is answered below)
             locked = f"{os.path.dirname(s.binary)} can't be written ({_why(e)})"
         if self.program is not None and not locked:
@@ -1372,6 +1385,13 @@ class _Run:
                 elif before is not None:
                     self._say("update: the request that waits is taken up by the next run")
                 return finished
+        if not self.installed():
+            # the binary before, run by the unit for an update the installed one could not
+            # finish: that was all it was for; a request is the installed binary's to take
+            if before is not None:
+                self._say(f"update: {self.running()} is not {s.binary}: it takes no request "
+                          "(the request stays for the installed binary)")
+            return 0
         if before is None:
             if locked:
                 self.say(f"an update a run before began did not end, and {locked}: it can't "
@@ -1506,7 +1526,10 @@ def apply_update(data_dir: str, *, system: Optional[System] = None,
     """--apply-update, as root from ser2netweb-update.service: install what request.json
     in <data_dir>/updates/ asks for, when it is a genuine newer release (module
     docstring). Exit code 0: installed, or there was no request; 1: refused (nothing
-    changed) or rolled back; outcome.json says which, the journal why."""
+    changed) or rolled back; outcome.json says which, the journal why; BUSY_EXIT: another
+    update holds the lock (nothing done). A process that is not the installed binary (the
+    unit's fallback, ser2netweb.previous) only finishes an update a run before began, and
+    takes no request."""
     run = _Run(system or System(), data_dir, say or _print)
     try:
         with _stoppable(run):

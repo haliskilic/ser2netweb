@@ -481,17 +481,26 @@ def test_updater_lock(shell: str):
         write(note + ".0123456789abcdef.tmp", "{}", 0o600)
         fd = os.open(rel.path(LOCK), os.O_RDWR)
         fcntl.flock(fd, fcntl.LOCK_EX)   # (root's updater is at work)
+        before = read(rel.path(BIN))
+        fake_binary(rel.binary, version="3.0.1")   # (an upgrade: another binary)
+        rel.sums()
         done: list = []
-        t0 = time.monotonic()
         runs = threading.Thread(target=lambda: done.append(rel.run()))
         runs.start()
-        time.sleep(1.5)
-        assert not done and os.path.exists(note), "it waits for the updater"
+        # the new binary is ready next to the old one, and stays there while the lock is
+        # held: the script waits for it before it puts the binary in place
+        end = time.monotonic() + 30
+        while not os.path.exists(rel.path(BIN + ".new")) and time.monotonic() < end:
+            time.sleep(0.05)
+        assert os.path.exists(rel.path(BIN + ".new")), "the script did not get that far"
+        time.sleep(1.0)
+        assert not done and runs.is_alive(), "it waits for the updater"
+        assert read(rel.path(BIN)) == before and os.path.exists(note)
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
         runs.join(60)
         out = ok(done[0])
-        assert time.monotonic() - t0 >= 1.5
+        assert "3.0.1" in read(rel.path(BIN)) and read(rel.path(BIN)) != before
         assert "removed the note of an update root's updater did not end " \
                "(/usr/local/bin/.ser2netweb.update): the binary installed now takes its " \
                "place" in out, out

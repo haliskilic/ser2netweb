@@ -2722,7 +2722,8 @@ the new version's report; without it the binary before is put back and started a
   of itself again where that report is not there), it keeps the new binary or puts the one
   before back; a binary not replaced yet stays as it was. Should the new binary not run here
   at all, the unit has the binary before (`ser2netweb.previous`) finish it, which puts
-  itself back. The units of `ser2netweb-install.sh` 3.4.0 or later do that (run the script
+  itself back and does nothing else (a request waits for the installed binary; nor while
+  another update holds the updater's lock). The units of `ser2netweb-install.sh` 3.4.0 or later do that (run the script
   of the release once more for them); with older ones the updater finishes it at the next
   update. Another update
   asked for since means the new binary was never checked: it is kept only when the new

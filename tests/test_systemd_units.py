@@ -327,6 +327,9 @@ def _fallback(exec_start: str, program: str, note: str, data: str) -> None:
             in said and "ended with exit code 1" in said, said
         code, said = run("139", noted=True, previous=False)
         assert code == 139 and ".previous" not in said, said
+        # another update holds the lock (its note is its own, and it is at work): never
+        code, said = run("75", noted=True, previous=True)
+        assert code == 75 and ".previous" not in said, said
 
 
 def test_update_units():
@@ -357,7 +360,8 @@ def test_update_units():
     run = f"{program} --apply-update --data-dir {data}"
     previous = f"{program}.previous --apply-update --data-dir {data}"
     assert one(unit, "ExecStart") == (
-        f"/bin/sh -c '{run} && exit 0; rc=$$?; if [ -e {note} ] && [ -f {program}.previous ]; "
+        f"/bin/sh -c '{run} && exit 0; rc=$$?; if [ \"$$rc\" != 75 ] && [ -e {note} ] "
+        f"&& [ -f {program}.previous ]; "
         f"then echo \"update: {program} ended with exit code $$rc, and an update it began "
         f"did not end: {program}.previous finishes it\"; exec {previous}; fi; exit $$rc'")
     _fallback(one(unit, "ExecStart"), program, note, data)
@@ -365,6 +369,7 @@ def test_update_units():
         from ser2netweb.updates.install import linux
 
         assert (linux.BINARY, linux.DATA_DIR, linux.NOTE_FILE) == (program, data, note)
+        assert linux.BUSY_EXIT == 75, "the exit code the unit's command never hands over"
         assert (linux.UPDATE_PATH_UNIT, linux.UPDATE_SERVICE_UNIT, linux.SERVICE) == (
             os.path.basename(UPDATER_PATH), os.path.basename(UPDATER), "ser2netweb.service")
         assert linux.HELPER == "ser2netweb-helper.service"
