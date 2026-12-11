@@ -1543,8 +1543,9 @@ only; secrets masked for a viewer token, as `GET` masks them). `POST .../save-de
 do; `warnings`: what was put back but did not start); `GET /can/buses/{id}/default`,
 `POST .../save-default` and `.../revert` the same for a CAN bus (admin token, as its edits).
 `POST /live-changes/save-default` and `/live-changes/revert` take `{"mappings": [...],
-"can_buses": [...]}` (a kind left out: none of it, `null`: all of it, no body: everything),
-all or nothing; an operator token gets `403` when CAN buses are part of it. Errors: `404` for
+"can_buses": [...]}` (a kind left out: none of it, `null`: all of it, no body: everything;
+another key: `400`), all or nothing; an operator token gets `403` when CAN buses are part
+of it, and its call never takes a CAN bus. Errors: `404` for
 an id neither live nor saved, `409` (`conflict`) when the result would clash with the
 version of another mapping or bus that the call leaves out (the detail names it: take it
 too, or all), `500` when `config.json` can't be written. `PATCH /mappings/{id}` takes
@@ -2078,6 +2079,10 @@ is no account at all; later starts ignore it.
   its version can do (before 2.6.0: view only; 2.6.0: start, stop and restart, no edit;
   before 3.4.0: no live and default settings, its changes are saved at once and it gets no
   *Save as default* or *Back to default*).
+- **A node before 3.4.0 editing a 3.4 node:** its remote edit, start, stop or restart of a
+  3.4 node's mapping is live on that node: the older node says "saved", but the change is
+  lost when the 3.4 node restarts unless someone saves it as default there (its dashboard,
+  or the fleet view of a 3.4 node). Upgrade the older nodes first.
 - **Edits from older nodes:** a 2.9.0 node keeps every setting an older node's form can't
   send, for example the MQTT client ID (no field before 2.9.0), the USB identity and the
   Modbus points' `writable` (before 2.8.0), RS-485 (2.6.1 / 2.6.2), and this release's

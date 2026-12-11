@@ -1608,8 +1608,9 @@ için `404`; gizli değerler viewer token'ına `GET`'teki gibi maskelenir). `POS
 /can/buses/{id}/default`, `POST .../save-default` ve `.../revert` bir CAN hattı için de aynı
 (düzenlemeleri gibi admin token'ı). `POST /live-changes/save-default` ve
 `/live-changes/revert` `{"mappings": [...], "can_buses": [...]}` alır (verilmeyen tür:
-hiçbiri, `null`: hepsi, gövde yok: her şey), ya hepsi ya hiçbiri; CAN hatları işin içindeyse
-operator token'ı `403` alır. Hatalar: ne canlı ne kayıtlı olan bir kimlik için `404`, sonuç
+hiçbiri, `null`: hepsi, gövde yok: her şey; başka bir anahtar: `400`), ya hepsi ya hiçbiri;
+CAN hatları işin içindeyse operator token'ı `403` alır ve onun çağrısı hiçbir CAN hattına
+dokunmaz. Hatalar: ne canlı ne kayıtlı olan bir kimlik için `404`, sonuç
 çağrının dışarıda bıraktığı başka bir eşlemenin ya da hattın hâliyle çakışacaksa `409`
 (`conflict`; ayrıntı onun adını verir: onu da ya da hepsini alın), `config.json`
 yazılamıyorsa `500`. `PATCH /mappings/{id}` de `If-Match` alır (eskiyse `412`). GET
@@ -2164,6 +2165,11 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
   izleme; 2.6.0: başlat, durdur, yeniden başlat, düzenleme yok; 3.4.0'dan önce: canlı ve
   varsayılan ayar yok, değişiklikleri hemen kaydedilir ve *Varsayılan olarak kaydet* ya da
   *Varsayılana dön* sunulmaz).
+- **3.4.0'dan eski bir düğüm bir 3.4 düğümünü düzenlerken:** onun bir 3.4 düğümünün
+  eşlemesini uzaktan düzenlemesi, başlatması, durdurması ya da yeniden başlatması o düğümde
+  canlıdır: eski düğüm "kaydedildi" der, ama orada biri onu varsayılan olarak kaydetmezse
+  (panosundan ya da bir 3.4 düğümünün filo görünümünden) değişiklik 3.4 düğümü yeniden
+  başlayınca kaybolur. Önce eski düğümleri yükseltin.
 - **Eski düğümlerden gelen düzenlemeler:** 2.9.0 düğümü, eski bir düğümün formunun
   gönderemediği her ayarı korur; örneğin MQTT client ID'si (2.9.0'dan önce alanı yok), USB
   kimliği ve Modbus noktalarının `writable` değeri (2.8.0'dan önce), RS-485 (2.6.1 / 2.6.2)
