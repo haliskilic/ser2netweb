@@ -207,11 +207,18 @@ def _features_3_3_1(d: dict) -> None:
     d["notifications"]["events"] += ["update_available", "update_installed", "update_failed"]
 
 
+def _features_3_4_0(d: dict) -> None:
+    """What 3.4.0 added to config.json: the admin's switch for the accounts' access tokens,
+    off (its live and default settings changed nothing in the file's format)."""
+    d["personal_tokens_enabled"] = False
+
+
 # version -> (the fixture it builds on, what the release added, an account made by it)
 FEATURES = {
     "2.8.0": ("2.7.1", _features_2_8_0, ("op28", "operator", "new-in-2.8.0-pass-1")),
     "3.2.0": ("2.8.0", _features_3_2_0, ("can32", "operator", "new-in-3.2.0-pass-1")),
     "3.3.1": ("3.2.0", _features_3_3_1, ("upd33", "admin", "new-in-3.3.1-pass-1")),
+    "3.4.0": ("3.3.1", _features_3_4_0, ("live34", "operator", "new-in-3.4.0-pass-1")),
 }
 
 
