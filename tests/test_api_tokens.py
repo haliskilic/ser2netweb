@@ -27,7 +27,8 @@
     (and a CAN bus's page, which tells how a client connects), the change is audited; on
     again, the same tokens work. Only an admin switches it, only JSON true is on, it is
     saved while start-up tolerates a broken admin UI setting (a part of its own), and a
-    restore's preview names the change.
+    backup restore takes it only with the accounts and credentials (its preview names it
+    among those).
 
 Run: python3 tests/test_api_tokens.py
 """
@@ -455,15 +456,29 @@ def test_personal_tokens_switch():
             log = fh.read()
         assert "personal access tokens switched off (1 kept, refused until switched on " \
             "again)" in log, log[-800:]
-        # restoring a backup from while they were off says so first
+        # a backup from while they were off: the switch goes with the accounts and
+        # credentials, so its preview names it among those, and only a restore of them
+        # takes it from the backup
         store = ConfigStore(srv.config_path)
         off = next(n for n in store.backup_names()
                    if json.loads(store.read_backup(n)).get("personal_tokens_enabled") is False)
         page = admin.get(f"/settings?restore={off}")[2]
-        assert "Access tokens: enabled → disabled" in page, page[-2000:]
+        line = "<li>Access tokens: enabled → disabled</li>"
+        assert page.count(line) == 1 and page.index(line) > page.index('name="accounts"'), \
+            page[-3000:]
+        st, _h, page = admin.post("/settings/backups/restore", {"name": off})
+        assert st == 200 and "Restored" in page, page[:300]
+        assert "personal_tokens_enabled" not in srv.saved_config()
+        assert call(base, "GET", "/api/v1/status", raw)[0] == 200, "still on"
+        st, _h, page = admin.post("/settings/backups/restore", {"name": off, "accounts": "on"})
+        assert st == 200 and "Restored" in page, page[:300]
+        assert srv.saved_config()["personal_tokens_enabled"] is False
+        st, doc = call(base, "GET", "/api/v1/status", raw)
+        assert st == 401 and doc["detail"] == "personal access tokens are switched off", doc
     print("Settings -> Access tokens: an admin switches every account's tokens off (kept, "
           "refused with 401, none made, the page and a CAN bus's say so; audited) and on "
-          "again (the same tokens work); not an operator; a restore names the change  OK")
+          "again (the same tokens work); not an operator; a restore takes the switch only "
+          "with the accounts, and its preview names it there  OK")
 
 
 def main():

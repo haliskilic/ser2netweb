@@ -2721,8 +2721,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   list shows which release wrote each one. Download or restore one under Settings →
   *Configuration backups*. A restore first shows what changes
   for sign-in and access, then brings back the mappings and settings; the user accounts
-  and passwords, the REST API tokens and the cluster key stay as they are unless you tick
-  the box to restore them too (that also signs everyone else out). *Only its mappings*
+  and passwords, the REST API tokens (the accounts' own too, and whether they are switched
+  on) and the cluster key stay as they are unless you tick the box to restore them too
+  (that also signs everyone else out). *Only its mappings*
   (and its CAN buses) goes through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address

@@ -2818,9 +2818,9 @@ klasörünü verin:
   sürümün yazdığını gösterir. Ayarlar → *Yapılandırma yedekleri*'nden indirilir ya da geri
   yüklenir. Geri yükleme önce giriş ve
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
-  kullanıcı hesapları ve parolaları, REST API token'ları ve cluster anahtarı, onları da geri
-  yüklemek için kutu işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin
-  oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
+  kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları ve
+  bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
+  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki

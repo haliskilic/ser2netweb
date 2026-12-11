@@ -2010,8 +2010,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
                 "unknown_keys", "newer_writer"}
         if not with_accounts:
+            # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",
-                     "personal_tokens"}
+                     "personal_tokens", "personal_tokens_enabled"}
         notes: list[str] = []
         moved: list[str] = []
         cur = state.config
@@ -2464,8 +2465,6 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
 
     diff(_("Remove LDAP / OIDC accounts not signed in for"),
          days(old.external_users_expire_days), days(new.external_users_expire_days))
-    diff(_("Access tokens"), onoff(old.personal_tokens_enabled),
-         onoff(new.personal_tokens_enabled))
     # the cluster's settings (its keys are credentials: _account_changes)
     oc, nc = old.cluster, new.cluster
     cluster = _("LAN cluster")
@@ -2504,6 +2503,12 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
     if ({(t.sha256, t.role, t.expires, t.user) for t in getattr(old, "personal_tokens", [])}
             != {(t.sha256, t.role, t.expires, t.user) for t in new.personal_tokens}):
         out.append(_("The accounts’ access tokens as they were then"))
+    if old.personal_tokens_enabled != new.personal_tokens_enabled:  # (their switch)
+        def onoff(on: bool) -> str:
+            return _("enabled") if on else _("disabled")
+
+        out.append(f"{_('Access tokens')}: {onoff(old.personal_tokens_enabled)} → "
+                   f"{onoff(new.personal_tokens_enabled)}")
     if (old.cluster.key, old.cluster.previous_key) != (new.cluster.key, new.cluster.previous_key):
         out.append(_("The cluster key as it was then"))
     return out
