@@ -1379,8 +1379,11 @@ can switch them off for every account (the switch at the end of *Access tokens*;
 tokens there are refused with 401 (`personal access tokens are switched off`), an open CAN
 stream's too, until they are switched on again; they are kept, not deleted, and a CAN
 adapter lent over USB/IP with one of them goes back. On is the
-default; the tokens under *REST API token* are not affected, and a version without the
-switch (3.3 and older) ignores it.
+default, and the tokens under *REST API token* are not affected. A version without the
+switch (3.3 and older) doesn't know it: there the accounts' tokens work again, and its first
+save of `config.json` drops the key, so after upgrading again the switch is on until an
+admin switches it off once more. That goes for an update that puts the version before back
+by itself (*rolled back*, see [Updates](#updates)) too: after one, look at the switch.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings

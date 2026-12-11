@@ -1429,8 +1429,12 @@ herkesinkini görür ve iptal edebilir; bunları bütün hesaplar için kapatabi
 token'lar da yeniden açılana kadar 401 ile reddedilir (`personal access tokens are switched
 off`), açık bir CAN akışınınki de; silinmezler, saklanırlar, bunlardan biriyle USB/IP
 üzerinden ödünç alınmış bir CAN adaptörü de geri döner. Varsayılan açıktır; *REST API
-token'ı* altındaki token'lar etkilenmez, anahtarı tanımayan bir sürüm (3.3 ve öncesi) onu yok
-sayar.
+token'ı* altındaki token'lar etkilenmez. Anahtarı tanımayan bir sürümde (3.3 ve öncesi)
+hesapların token'ları yeniden çalışır, o sürüm `config.json`'u ilk kaydettiğinde de anahtarı
+atar; yeniden yükseltildiğinde anahtar, bir admin onu tekrar kapatana kadar açık olur. Önceki
+sürümü kendiliğinden geri getiren bir güncelleme (*geri alındı*, bkz.
+[Güncellemeler](#güncellemeler)) için de bu geçerlidir: böyle bir güncellemeden sonra anahtara
+bakın.
 
 ```bash
 TOKEN="s2n_..."   # Ayarlar'dan üretilen token
