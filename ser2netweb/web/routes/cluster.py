@@ -37,6 +37,7 @@ from ...engine import netinfo, portlist
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
+from ...updates import fleet as _fleet
 from ...updates import policy as _policy
 from ...updates import relay
 from ...updates import rollout as _rollout
@@ -120,8 +121,10 @@ CAPS = ("control", "edit", LIVE_CAP)
 # mode, the state and the version found (UpdateChecker.summary); "rollout" - it takes a
 # fleet rollout's install request (POST /api/cluster/update/install, signed only; 3.3.0);
 # "update-rings" - its "updates" says its update ring ("ring": early / main), which the
-# main-ring nodes go by (updates/policy.py, ring_gate; 3.5.0)
-NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP)
+# main-ring nodes go by (updates/policy.py, ring_gate; 3.5.0); "fleet" - it takes a Fleet
+# updates page's check and approval (POST /api/cluster/update/check, .../approve, signed
+# only, while its updates.allow_peer_install is on: "updates": {"peer_manage"}; 3.5.0)
+NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP, _fleet.PEER_CAP)
 
 
 class MappingRow(TypedDict):
@@ -188,6 +191,24 @@ def node_updates(value: object) -> dict[str, Any]:
     update ring (rollout.read_updates); {} from an older node (or nonsense), and false /
     "" / None for what an older node of 3.3.0 or later leaves out."""
     return _rollout.read_updates(value)
+
+
+def ring_ahead(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """When the nodes run different versions only because the update rings work (3.5.0):
+    the main ring's nodes all run one version and every node that runs another is in the
+    early ring and runs a newer one — {"main": that version, "early": the early nodes'
+    versions, oldest first}; None otherwise (the fleet view warns then)."""
+    online = [n for n in nodes if n.get("online") and isinstance(n.get("version"), str)]
+    early = {n["version"] for n in online if (n.get("updates") or {}).get("ring") == "early"}
+    main = {n["version"] for n in online if (n.get("updates") or {}).get("ring") != "early"}
+    if len(main) != 1 or not early or early == main:
+        return None
+    (base,) = main
+    mine = _peer_version(base)
+    if mine is None or any((_peer_version(v) or (0, 0, 0)) < mine for v in early):
+        return None
+    ahead = sorted(early - main, key=lambda v: _peer_version(v) or (0, 0, 0))
+    return {"main": base, "early": ahead} if ahead else None
 
 
 def node_live(payload: object) -> dict[str, Any]:
@@ -622,7 +643,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         notes = {"copies": c.copies(), "shared": c.shared_ids(), "other_key": c.other_key_nodes(),
                  "legacy": c.legacy_nodes(),
                  "versions": sorted(versions, key=lambda v: _peer_version(v) or (0, 0, 0))
-                 if len(versions) > 1 or "" in versions else []}
+                 if len(versions) > 1 or "" in versions else [], "ahead": ring_ahead(nodes)}
+        if notes["ahead"]:   # (the update rings at work: a note instead of the warning)
+            notes["versions"] = []
         view = {"nodes": nodes, "can_edit": can_edit(request),
                 "discovery_error": state.cluster.discovery_error, "notes": notes,
                 "rollout_ui": _rollout_ui(request, nodes)}
@@ -1032,6 +1055,45 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      else {}).get("state", "")
         return _peer_json(a, {"ok": True, "at": time.time(), "state": now_state})
 
+    async def _peer_update_call(request: Request, approve: bool) -> Response:
+        """Peer-facing (3.5.0): another node's Fleet updates page asks this node to check
+        now, or approves the release offered for its maintenance window. Signed requests
+        only; done only while updates.allow_peer_install is on (UpdateChecker.peer_check /
+        peer_approve), audited here with who asked. 200 {"ok": true, ...}, 400 {"ok":
+        false, "error": a refusal's code, "detail"} (post_peer passes a 400 on); signed."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "signed-only"}, 403)
+        form = await read_form(request)
+        user = _CONTROL.sub("", str(form.get(ACTOR_FIELD) or "")).strip()[:ACTOR_MAX]
+        node = re.sub(r"[\s/]+", "", str(form.get(ACTOR_NODE_FIELD) or ""))[:64]
+        who = {"actor": user or "?", "node": node or a.sender[:16] or "?",
+               "ip": client_ip(request)}
+        try:
+            if approve:
+                version = form.get("version", "").strip()
+                if not _RELEASE.fullmatch(version) or form.get("approve", "1") not in ("0", "1"):
+                    return _peer_json(a, {"ok": False, "error": "invalid",
+                                          "detail": "version (X.Y.Z) and approve (0 or 1) "
+                                                    "are needed"}, 400)
+                out = await state.updates.peer_approve(
+                    version, approve=form.get("approve", "1") == "1", **who)
+            else:
+                out = await state.updates.peer_check(**who)
+        except InstallRefused as e:
+            return _peer_json(a, {"ok": False, "error": e.code, "detail": str(e)[:500]}, 400)
+        except RuntimeError as e:   # (check_now while the mode is off)
+            return _peer_json(a, {"ok": False, "error": "off", "detail": str(e)[:500]}, 400)
+        return _peer_json(a, {"ok": True, **out})
+
+    async def cluster_update_check(request: Request) -> Response:
+        return await _peer_update_call(request, approve=False)
+
+    async def cluster_update_approve(request: Request) -> Response:
+        return await _peer_update_call(request, approve=True)
+
     def _rollout_denied(request: Request) -> Response | None:
         """The rollout's browser routes: a signed-in admin (they act on other nodes)."""
         if deny := ctx.require_role(request, "admin"):
@@ -1146,6 +1208,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route(relay.FILE_PATH + "/{version}/{name}", cluster_update_file,
               max_body_size=PEER_MAX_BODY),
         Route(_rollout.PEER_PATH, cluster_update_install, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
+        Route(_fleet.CHECK_PATH, cluster_update_check, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
+        Route(_fleet.APPROVE_PATH, cluster_update_approve, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
         Route("/api/cluster/rollout", cluster_rollout),
         Route("/api/cluster/rollout-form", cluster_rollout_form),

@@ -17,6 +17,8 @@
 {% endif %}
 {% if notes.versions %}
 <div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (docs/GUIDE.md: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
+{% elif notes.ahead %}
+<div class="banner notice" id="cluster-ring-ahead">{{ _("The early ring runs %(early)s, ahead of the main ring’s %(main)s: the main-ring nodes follow once the early ring runs it well and their wait is over (Settings → Updates: Update ring). Until then a node can’t edit the settings only the newer version has.", early=notes.ahead.early|join(", "), main=notes.ahead.main) }}</div>
 {% endif %}
 {% if notes.legacy %}
 <div class="banner warn">{{ _("Nodes running 2.8.0 or older get the cluster key unsigned in every request: %(addrs)s. Upgrade them, then turn off legacy authentication under Settings → LAN cluster.", addrs=notes.legacy|join(", ")) }}</div>
