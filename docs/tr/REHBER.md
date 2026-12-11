@@ -2487,7 +2487,7 @@ kur…*, admin token'ıyla `POST /api/v1/updates/install` ya da komut satırınd
 | Windows servisi (exe'den `--install-service`) | servisin kurulum programı olarak yeni exe: servisi durdurur, exe'yi değiştirir ve servisi başlatır | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki exe geri gelir |
 | `ser2netweb-install.sh` ile kurulan Linux binary'si | root'un güncelleme unit'i; sürümü root'un güvendiği kaynaklardan bir kez daha doğrular | kendiliğinden; yeni sürüm önceki gibi çalışmazsa önceki binary geri gelir |
 | Elle çalıştırılan Windows exe'si ya da Linux binary'si | program dosyası yerinde değiştirilir (önceki `<ad>.previous` olarak kalır) | ser2netweb'i siz yeniden başlatırsınız |
-| pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız |
+| pip / pipx (sanal ortam ya da kullanıcının kendi paketleri) | ser2netweb'i çalıştıran Python ile `python -m pip install --upgrade <doğrulanmış wheel>`; pip değişen bağımlılıkları ayarlı olduğu dizinden alır | ser2netweb'i siz yeniden başlatırsınız; yeni sürüm önceki gibi çalışmazsa önceki sürüm yeniden kurulur (bir sonraki yeniden başlatmadan itibaren o çalışır) |
 | diğer her şey (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, bir dağıtımın paketi, kaynak kod kopyası) | ser2netweb değil: kendi aracı, şeridin gösterdiği komutla (aşağıda *Elle güncelleme*) | |
 
 İlk dördünden biri bunu o an yapamıyorsa (pip yok, sistemin yönettiği bir Python ya da
@@ -2518,8 +2518,10 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
    hatları yeniden çalışana ve yönetim arayüzü dinlemeye başlayana kadar en çok 90 saniye
    bekler ve bunu bildirir. Bir servisin kurulum programı bu bildirimi 120 saniye bekler:
    gelmezse ya da "önceki gibi değil" derse önceki sürümü geri koyar ve başlatır (*geri
-   alındı*). Kurulum sürerken kendini yenileyen sayfa sonunda *X.Y.Z sürümüne güncellendi* ya
-   da neden olmadığını gösterir; pano da bir gün boyunca gösterir. Bildirimler *ser2netweb
+   alındı*); bir pip / pipx kurulumunun yeni sürümü önceki sürümü kendisi yeniden kurar
+   (aşağıda *pip / pipx: geri dönüş yolu*). Kurulum sürerken kendini yenileyen sayfa sonunda
+   *X.Y.Z sürümüne güncellendi* ya da neden olmadığını gösterir; pano da bir gün boyunca
+   gösterir. Bildirimler *ser2netweb
    güncellendi* (`update_installed`) ve *Güncelleme başarısız* (`update_failed`, nedeniyle);
    denetim kaydında `update_installed` ya da `update_failed` bulunur.
 
@@ -2613,6 +2615,29 @@ dönmek*). Elle çalıştırılan bir exe, klasörüne yazılabiliyorsa kendi do
 ser2netweb yeniden başlatılana kadar eski sürüm olarak çalışmayı sürdürür; geri dönmek için
 onu durdurup iki dosyaya eski adlarını verin.
 
+**pip / pipx: geri dönüş yolu.** pip onu değiştirmeden önce çalışan sürüm, veri klasöründe
+`updates/previous/` içinde bir wheel olarak saklanır; wheel, pip'in kurduğu haliyle sürümün
+kendi dosyalarından yapılır (her biri pip'in onun için not ettiği SHA-256 ile karşılaştırılır;
+bunun için hiçbir şey indirilmez). Bu klasör ve içindekiler hiçbir zaman bir bağlantı
+üzerinden kullanılmaz, yalnızca hesabın kendisine aitse ve başka kimse yazamıyorsa
+kullanılır; root olarak çalıştırılan `ser2netweb --update` bunları veri klasörünün sahibi
+olarak yazar. pip'in kurduğu, sürüm de kopya da, dosyanın önce SHA-256'sı kontrol edilen özel
+bir kopyasıdır. Yeni sürüm, güncellemeden sonraki açılışında önceki gibi
+çalışmazsa (kendi kontrolü, yukarıda 4. adım) bu kopyayı yeniden kurar
+(`python -m pip install --force-reinstall --no-deps --no-index`), bunu söyler (*geri alındı*,
+`update_failed`) ve yeniden başlatılana kadar çalışmayı sürdürür: önceki sürüm bir sonraki
+yeniden başlatmadan itibaren çalışır. Yeni sürümün her açılışı, yapılandırması okunur okunmaz,
+eşlemeleri ve CAN hatları başlamadan sayılır; o kontrolü bitiremeyen (ilk 90 saniyesinde
+durdurulan ya da çöken) iki açılıştan sonraki üçüncü açılış kopyayı orada, hiçbir şey
+çalışmadan yeniden kurar ve yukarıdaki gibi sürer. Başarılı geçmiş bir kontrolü sayım asla
+geri almaz. pip'in yeni sürüm için değiştirdiği bağımlılıklar olduğu gibi kalır. Kopya bir
+sonraki güncellemeye kadar kalır; ona elle dönmek için ser2netweb durdurulmuşken:
+`python -m pip install --force-reinstall --no-deps <veri klasörü>/updates/previous/ser2netweb-<sürüm>-py3-none-any.whl`.
+Kopya yapılamıyorsa (paketin bir dosyası pip onu kurduktan sonra değiştirilmiş), güncelleme
+bu geri dönüş yolu olmadan sürer ve log bunu pip çalışmadan önce söyler. Açılışı sayılmadan
+önce (yapılandırmasını okurken ya da daha önce) başarısız olan ya da takılan yeni bir sürüm
+kendiliğinden geri dönmez: o komutu kullanın.
+
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından
 kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir küme
@@ -2695,8 +2720,9 @@ kurar:
   saatiyle) *Uzunluk* dakika boyunca; gece yarısını geçen bir pencere başladığı güne aittir,
   saatin değiştiği bir günde bir saat kısa ya da uzun olabilir. Her gün 1440 dakika, her zaman
   demektir. Aynı pencereli düğümler hep birden yeniden başlamaz: her biri pencerenin en çok
-  yarısı (en çok 30 dakika) kadar sonra başlar, düğüm kimliğine göre hep aynı; pencerenin son
-  beş dakikasında hiçbir şey başlamaz;
+  yarısı (en çok 30 dakika) kadar sonra başlar, düğüm kimliğine göre hep aynı (Ayarlar →
+  *Güncellemeler*'in ve şeridin gösterdiği saat bu düğümün kendi başlangıcıdır); pencerenin
+  son beş dakikasında hiçbir şey başlamaz;
 - **yarıda keseceği hiçbir şey çalışmıyordur** (*Kur*'un listeledikleri: ödünç verilmiş bir
   CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş, bir zaman çizelgesi kaydı, bir
   eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma); öyleyse pencere bitene kadar
@@ -2738,7 +2764,9 @@ Kapalıyken böyle bir istek reddedilir.
 `state` (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`,
 `waiting-window`, `waiting-busy`, `install`, `installing`), `why`, onay nedenleri `reasons`
 (`minor`, `major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), `window`
-(`in`, `next_at`, `ends_at`, `missed`, `catching_up`) ve `next_try_at`. Admin token'ıyla
+(`in`, bir sonrakinin başladığı `next_at`, `ends_at`, `missed`, `catching_up` ve `node_at`:
+bu düğümün ne zamandan itibaren kurduğu, içinde bulunduğu ya da bir sonraki pencerede kendi
+başlangıcı veya telafiye başladığı an) ve `next_try_at`. Admin token'ıyla
 `POST /api/v1/updates/approve` `{"version": "X.Y.Z"}` (`"approve": false` onayı geri çeker)
 durumla 200, aksi halde 409 döner: `not_auto` (başka bir mod: `POST /api/v1/updates/install`
 ile kurun), `not_found`, `not_needed` (bu düğümün kendisinin doğruladığı bir yama sürümü),
@@ -2781,6 +2809,23 @@ geri koyup yeniden başlatır. Her adım `journalctl -u ser2netweb-update` ile g
   `sudo install -m 0755 /usr/local/bin/ser2netweb.previous /usr/local/bin/ser2netweb &&
   sudo systemctl restart ser2netweb` (helper çalışıyorsa:
   `sudo systemctl try-restart ser2netweb-helper`).
+- **Yarıda kalırsa:** güncelleyici binary'yi değiştirdiği andan güncelleme bitene kadar
+  yanında root'a ait bir not tutar (`/usr/local/bin/.ser2netweb.update`). Arada öldürülürse
+  ya da makine kapanırsa `ser2netweb-update.path` onu bu not için hemen ya da bir sonraki
+  açılışta yeniden başlatır; o çalışma her şeyden önce güncellemeyi bitirir: yeni sürümün
+  raporuna göre (rapor yoksa ser2netweb'i yeniden başlatıp kendi kontrolünü yeniden ister)
+  yeni binary'yi tutar ya da öncekini geri koyar; henüz değiştirilmemiş bir binary olduğu
+  gibi kalır. Yeni binary burada hiç çalışamıyorsa unit bunu önceki binary'ye
+  (`ser2netweb.previous`) bitirtir, o da kendini geri koyar ve başka bir şey yapmaz (bir
+  istek kurulu binary'yi bekler; başka bir güncelleme güncelleyicinin kilidini tutarken de
+  yapmaz). Bunu `ser2netweb-install.sh`
+  3.4.0 ve sonrasının unit'leri yapar (bunun için sürümün betiğini bir kez daha çalıştırın);
+  daha eskileriyle güncelleyici bunu bir sonraki güncellemede bitirir. O arada başka bir güncelleme istenmişse yeni binary hiç kontrol
+  edilmemiş demektir: yalnızca o güncellemeyi yeni sürümün kendisi istediyse (yani çalıştıysa)
+  tutulur, aksi halde önceki geri konur, ser2netweb yeniden başlatılır ve o güncelleme
+  ardından gelir. `ser2netweb-install.sh` süren bir güncellemeyi bekler (güncelleyicinin
+  kilidini, `/usr/local/bin/.ser2netweb.lock`, alır) ve böyle bir notu siler: kurduğu binary o
+  güncellemenin yerini alır.
 - **Proxy:** `sudo systemctl edit ser2netweb-update`, ardından `[Service]` ve
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Kapatmak:** `sudo systemctl disable --now ser2netweb-update.path` (yeniden açmak:

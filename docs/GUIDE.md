@@ -2402,7 +2402,7 @@ banner or in Settings → *Updates*, `POST /api/v1/updates/install` with an admi
 | Windows service (`--install-service` from the exe) | the new exe as the service's installer: it stops the service, replaces the exe and starts it | by itself; the exe before comes back when the new version does not run as before |
 | Linux binary with `ser2netweb-install.sh` | root's updater unit, which verifies the release once more from the sources root trusts | by itself; the binary before comes back when the new version does not run as before |
 | Windows exe or Linux binary run by hand | the program file is replaced where it is (the one before stays as `<name>.previous`) | restart ser2netweb yourself |
-| pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself |
+| pip / pipx (a virtual environment, or a user's own packages) | `python -m pip install --upgrade <the verified wheel>` with the Python that runs ser2netweb; pip takes dependencies that changed from the index it is configured with | restart ser2netweb yourself; the version before is installed again when the new version does not run as before (it runs from the next restart) |
 | everything else (`.deb` / `.rpm`, AUR, winget, Scoop, Chocolatey, Homebrew, snap, Docker, a distribution's package, a source checkout) | not ser2netweb: its own tool, with the command the banner shows (*Updating by hand* below) | |
 
 Where one of the first four can't do it now (no pip, a Python the system manages or a
@@ -2432,9 +2432,11 @@ installed), the page says why and shows the command instead. What happens after 
 4. **The new version checks itself.** At its first start it waits, at most 90 seconds, until
    the mappings and CAN buses that ran before run again and its admin UI listens, and
    reports that. A service's installer waits 120 seconds for the report: without it, or with
-   "not as before", it puts the version before back and starts it (*rolled back*). The
-   page, which keeps asking while the installation runs, then shows *Updated to X.Y.Z* or why
-   not, and so does the dashboard for a day; the notifications are *ser2netweb updated*
+   "not as before", it puts the version before back and starts it (*rolled back*); a pip /
+   pipx installation's new version installs the version before again itself (*pip / pipx:
+   the way back* below). The page, which keeps asking while the installation runs, then
+   shows *Updated to X.Y.Z* or why not, and so does the dashboard for a day; the
+   notifications are *ser2netweb updated*
    (`update_installed`) and *Update failed* (`update_failed`, with the reason), the audit
    log has `update_installed` or `update_failed`.
 
@@ -2526,6 +2528,29 @@ own file when its folder can be written: the running exe is renamed to
 `ser2netweb.exe.previous`, the new one takes its name, and ser2netweb runs on as the old
 version until it is restarted; to go back, stop it and give the two files their names back.
 
+**pip / pipx: the way back.** Before pip replaces it, the version that runs is kept as a
+wheel in `updates/previous/` in the data folder, made of its own files as pip installed
+them (each one checked against the SHA-256 pip noted for it; nothing is downloaded for it).
+That folder and what is in it are never used through a link, and only when they are the
+account's own and nobody else can write them; `ser2netweb --update` run as root writes them
+as the data folder's owner. What pip installs, the release as the copy, is a private copy
+of the file, checked against its SHA-256 first.
+When the new version, at its start after the update, does not run as the one before did
+(its check of itself, step 4 above), it installs that copy again
+(`python -m pip install --force-reinstall --no-deps --no-index`), says so (*rolled back*,
+`update_failed`) and runs on until it is restarted: the version before runs from the next
+restart. Each start of the new version is counted as soon as its configuration is read,
+before its mappings and CAN buses start; the third start after two that did not finish that
+check (they stopped or crashed within their first 90 seconds) installs the copy again right
+there, before anything runs, and goes on as above. A check that went well is never undone
+by the count. The dependencies pip changed for the new version stay as they are.
+The copy stays until the next update; to go back to it by hand, with ser2netweb stopped:
+`python -m pip install --force-reinstall --no-deps <data folder>/updates/previous/ser2netweb-<version>-py3-none-any.whl`.
+Where the copy can't be made (a file of the package was changed after pip installed it),
+the update goes on without that way back, and the log says so before pip runs. A new
+version that fails before its start is counted (while it loads its configuration, or before
+that), or hangs, does not go back by itself: use that command.
+
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources
 (another node among them: *From another cluster node* above). An admin can have a release
@@ -2604,7 +2629,8 @@ all of this holds:
   day it began, and on a day the clock changes it may be an hour shorter or longer. Every
   day for 1440 minutes is any time. Nodes with the same window don't all restart at once:
   each starts up to half the window (at most 30 minutes) into it, always the same for its
-  node ID, and nothing starts in the window's last five minutes;
+  node ID — the time Settings → *Updates* and the banner show is this node's own — and
+  nothing starts in the window's last five minutes;
 - **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
   capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
   waits); else it looks again every five minutes until the window ends, then the next window.
@@ -2644,7 +2670,9 @@ admin says so, interrupt what runs here. Off: such a request is refused.
 (`off`, `nothing`, `manual`, `approval-needed`, `waiting-download`, `waiting-window`,
 `waiting-busy`, `install`, `installing`), `why`, the `reasons` of an approval (`minor`,
 `major`, `relay`, `unverified`, `unchecked`), `approved` (`by`, `at`), the `window` (`in`,
-`next_at`, `ends_at`, `missed`, `catching_up`) and `next_try_at`.
+`next_at` when the next one begins, `ends_at`, `missed`, `catching_up`, and `node_at`: from
+when this node installs, its own start in the window it is in or the next one, or when it
+catches up) and `next_try_at`.
 `POST /api/v1/updates/approve` with `{"version": "X.Y.Z"}` (`"approve": false` withdraws it;
 an admin token) answers 200 with the status, or 409: `not_auto` (another mode: install it
 with `POST /api/v1/updates/install`), `not_found`, `not_needed` (a patch release this node
@@ -2686,6 +2714,23 @@ the new version's report; without it the binary before is put back and started a
   that holds. Back by hand: `sudo install -m 0755 /usr/local/bin/ser2netweb.previous
   /usr/local/bin/ser2netweb && sudo systemctl restart ser2netweb` (with the helper:
   `sudo systemctl try-restart ser2netweb-helper`).
+- **Stopped halfway:** from the moment it replaces the binary until the update has ended,
+  the updater keeps a note of root's next to it (`/usr/local/bin/.ser2netweb.update`). When
+  it is killed or the machine goes down in between, `ser2netweb-update.path` starts it again
+  for that note, at once or at the next boot, and that run finishes the update before
+  anything else: by the new version's report (it restarts ser2netweb and asks for its check
+  of itself again where that report is not there), it keeps the new binary or puts the one
+  before back; a binary not replaced yet stays as it was. Should the new binary not run here
+  at all, the unit has the binary before (`ser2netweb.previous`) finish it, which puts
+  itself back and does nothing else (a request waits for the installed binary; nor while
+  another update holds the updater's lock). The units of `ser2netweb-install.sh` 3.4.0 or later do that (run the script
+  of the release once more for them); with older ones the updater finishes it at the next
+  update. Another update
+  asked for since means the new binary was never checked: it is kept only when the new
+  version itself asked for that update (it ran), else the one before is put back and
+  ser2netweb restarted, and that update follows. `ser2netweb-install.sh` waits for an update
+  at work (it takes the updater's lock, `/usr/local/bin/.ser2netweb.lock`) and drops such a
+  note: the binary it installs takes that update's place.
 - **A proxy:** `sudo systemctl edit ser2netweb-update`, then `[Service]` and
   `Environment=HTTPS_PROXY=http://proxy.example:3128`.
 - **Off:** `sudo systemctl disable --now ser2netweb-update.path` (on again: `enable --now`),
