@@ -134,7 +134,7 @@ def test_rest() -> None:
         start(a)
         view, op, admin = Client(a, VIEW_T), Client(a, OP_T), Client(a, ADMIN_T)
         st, info, _h = view.call("GET", "/api/v1/info")
-        assert st == 200 and info["api"] == API_VERSION == "1.8.0" and \
+        assert st == 200 and info["api"] == API_VERSION == "1.9.0" and \
             "live-settings" in info["features"], info
         st, out, _h = view.call("GET", "/api/v1/live-changes")
         assert st == 200 and out == {"count": 0, "mappings": [], "can_buses": []}, out
@@ -304,7 +304,7 @@ def test_rest() -> None:
     assert {"live_change", "saved"} <= set(schemas["Mapping"]["properties"])
     assert {"live_change", "saved"} <= set(schemas["CanBus"]["properties"])
     assert {"LiveChanges", "LiveResult", "LiveOutcome", "LiveIds"} <= set(schemas)
-    assert spec["info"]["version"] == "1.8.0"
+    assert spec["info"]["version"] == "1.9.0"
     print("openapi.json: the live settings' calls, their schemas, If-Match on PATCH  OK")
 
 

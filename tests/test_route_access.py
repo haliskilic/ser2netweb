@@ -18,6 +18,10 @@ made from another site:
                         handler) / an admin token (a change an operator token is refused
                         by its handler; token-admin-read: a GET only an admin token may
                         make, refused by its handler); never a session cookie
+           token-credentials
+                        the REST API without a token: an admin's user name and password in
+                        the body instead (POST /api/v1/fleet/enroll), with the sign-in's
+                        limits; refused without them
   csrf     form    the _csrf form field, checked by the handler
            header  the X-CSRF-Token header, checked by GuardMiddleware for /api/
            origin  a WebSocket: a browser's Origin must be this server
@@ -69,8 +73,9 @@ CLUSTER_KEY = "cluster-key"
 TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-write"
 TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
+TOKEN_CREDENTIALS = "token-credentials"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -188,6 +193,16 @@ ROUTES = {
     ("GET", "/api/v1/updates/rollout"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/updates/rollout"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/updates/rollout/stop"): (TOKEN_ADMIN, NONE),
+    # ---- routes/fleet.py: the Fleet updates page's REST API (it acts on other nodes with
+    #      the tokens kept here: admins), and the enrolment of another node's page (no
+    #      token: an admin's user name and password, the sign-in's limits)
+    ("GET", "/api/v1/fleet/nodes"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/fleet/nodes"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/fleet/nodes/{nid}"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/fleet/nodes/{nid}/certificate"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -422,6 +437,22 @@ ROUTES = {
     # a fleet rollout (updates/rollout.py): the install request other nodes send (signed
     # only), and an admin's panel of it
     ("POST", "/api/cluster/update/install"): (CLUSTER_KEY, NONE),
+    # a Fleet updates page's Check now and Approve (3.5.0; signed only, the same way)
+    ("POST", "/api/cluster/update/check"): (CLUSTER_KEY, NONE),
+    ("POST", "/api/cluster/update/approve"): (CLUSTER_KEY, NONE),
+    # ---- routes/fleet.py: the Fleet updates page (admins: it acts on other nodes; its
+    #      GETs that ask the nodes check the CSRF header in their handler)
+    ("GET", "/fleet"): (ADMIN, NONE),
+    ("GET", "/api/fleet/table"): (ADMIN, NONE),
+    ("GET", "/api/fleet/results"): (ADMIN, NONE),
+    ("GET", "/api/fleet/add-form"): (ADMIN, NONE),
+    ("GET", "/api/fleet/scan-form"): (ADMIN, NONE),
+    ("GET", "/api/fleet/scan"): (ADMIN, NONE),
+    ("POST", "/api/fleet/action"): (ADMIN, HEADER),
+    ("POST", "/api/fleet/add"): (ADMIN, HEADER),
+    ("POST", "/api/fleet/remove"): (ADMIN, HEADER),
+    ("POST", "/api/fleet/confirm"): (ADMIN, HEADER),
+    ("POST", "/api/fleet/scan"): (ADMIN, HEADER),
     ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
@@ -454,7 +485,8 @@ PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")
 CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
                       "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
-                      "/api/cluster/update", "/api/cluster/update/install"}
+                      "/api/cluster/update", "/api/cluster/update/install",
+                      "/api/cluster/update/check", "/api/cluster/update/approve"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
 
@@ -531,7 +563,8 @@ def test_inventory():
             continue
         if path.startswith("/api/v1"):  # token auth in the middleware, no cookies, no CSRF
             assert access in TOKEN_CLASSES and csrf == NONE, where
-            assert (access in (TOKEN_WRITE, TOKEN_ADMIN)) == (method in WRITE_METHODS), where
+            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS)) == (
+                method in WRITE_METHODS), where
             continue
         assert access not in TOKEN_CLASSES, where
         assert gate_public(path) == (access in (PUBLIC, SETUP, CLUSTER_KEY)), \
@@ -593,7 +626,7 @@ VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
-          "version": "9.9.9"}
+          "version": "9.9.9", "nid": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:
@@ -852,6 +885,13 @@ def _live(srv) -> None:
             probe = probe_path(method, path)
             if access == TOKEN_PUBLIC:
                 assert api(method, probe)[0] == 200, path
+                continue
+            if access == TOKEN_CREDENTIALS:   # (no user name and password: refused, a
+                for bad in (None, token):     # token or not)
+                    st, text = api(method, probe, bad)
+                    assert st in (400, 401, 415) and json.loads(text)["error"] in (
+                        "invalid_json", "invalid_request", "unauthorized"), \
+                        f"{method} {probe} -> {st} {text[:80]}"
                 continue
             for bad, who in ((None, None), ("s2n_wrong", None), (None, admin)):
                 st, text = api(method, probe, bad, who)

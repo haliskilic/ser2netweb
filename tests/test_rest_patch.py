@@ -92,11 +92,14 @@ def test_spec():
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
             # (the trace files and the CAN timelines are the GETs a viewer token may not
-            # make, a fleet rollout's status the one only an admin token may)
+            # make, a fleet rollout's status and the Fleet updates page's GETs the ones only
+            # an admin token may)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
-                                        or rel == "/updates/rollout"), (method, rel)
+                                        or rel == "/updates/rollout"
+                                        or rel in ("/fleet/nodes", "/fleet/actions")),\
+                (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":
                     assert r["$ref"].startswith("#/components/responses/"), (method, rel, code)

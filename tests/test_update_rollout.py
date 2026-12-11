@@ -694,7 +694,15 @@ def test_read_updates():
     older = R.read_updates({"mode": "notify", "state": "available", "latest": X, "kind": "patch"})
     assert older == {"mode": "notify", "state": "available", "latest": X, "kind": "patch",
                      "install": "", "auto": "", "restarts": False, "approval": False,
-                     "peer_install": False, "last": None, "ring": ""}, older
+                     "peer_install": False, "last": None, "ring": "",
+                     # (3.5.0's Fleet updates page: what an older node does not say)
+                     "ring_wait_days": -1, "peer_manage": False, "how": None}, older
+    how = R.read_updates({"how": {"kind": "docker", "label": "x" * 99,
+                                  "commands": ["docker compose pull", 3, "y" * 400]},
+                          "ring_wait_days": 61, "peer_manage": "yes"})
+    assert how["how"] == {"kind": "docker", "label": "x" * 80,
+                          "commands": ["docker compose pull", "y" * 300]}, how
+    assert how["ring_wait_days"] == -1 and how["peer_manage"] is False, how
     odd = R.read_updates({"mode": 3, "restarts": "yes", "peer_install": 1, "state": "x" * 99,
                           "last": {"to": X, "state": "installed", "at": "soon", "id": None}})
     assert odd["mode"] == "" and odd["restarts"] is False and odd["peer_install"] is False

@@ -656,7 +656,8 @@ def test_checker_other_modes():
             # updates off: the ring is still told to the cluster
             st = make_state(tmp, peers, mode="off", ring="early")
             c = service.UpdateChecker(st)
-            assert c.summary() == {"mode": "off", "state": "off", "ring": "early"}
+            assert c.summary() == {"mode": "off", "state": "off", "ring": "early",
+                                   "ring_wait_days": 0, "peer_manage": False}
             assert c.ring_status() is None
         asyncio.run(scenario())
     print("the mode notify shows the gate and installs nothing; an early-ring node asks "
@@ -720,9 +721,9 @@ def test_rest_and_pages():
                 "install"]["properties"]["auto"]["properties"]
             assert set(auto_props["ring"]["properties"]) == set(r), auto_props["ring"]
             assert "waiting-ring" in auto_props["state"]["enum"]
-            assert spec["info"]["version"] == "1.8.0"
+            assert spec["info"]["version"] == "1.9.0"
             st, out = _api(a, "GET", "viewer", path="/api/v1/info")
-            assert out["api"] == "1.8.0" and "update-rings" in out["features"], out
+            assert out["api"] == "1.9.0" and "update-rings" in out["features"], out
             # the pages: the notice and the fields
             cookie = _sign_in(a)
             st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})
