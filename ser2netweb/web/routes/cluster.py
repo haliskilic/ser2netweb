@@ -756,11 +756,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def _cluster_live(request: Request, save: bool) -> Response:
         """Peer-facing (3.4.0): save one of OUR mappings as default, or put it back to
         default, for another cluster node (its fleet view's buttons); also one deleted
-        live. Key-guarded as mapping-save. 200 {"ok": true, "name", "change" (what it
-        had), "saved", "failed"}, 400 {"ok": false, "error"} (post_peer passes a 400 on)."""
+        live. Key-guarded, signed requests only (a node that can ask this signs: the raw
+        key of a node running 2.8.0 or older is refused, as for /update/install). 200
+        {"ok": true, "name", "change" (what it had), "saved", "failed"}, 400 {"ok": false,
+        "error"} (post_peer passes a 400 on)."""
         a, deny = await _peer_auth(request)
         if deny:
             return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "signed-only"}, 403)
         form = await read_form(request)
         mid = form.get("mapping_id", "")
         op = live.save_default if save else live.revert
@@ -794,7 +798,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         target = _peer_target(form.get)
         if isinstance(target, PlainTextResponse):
             return target
-        if LIVE_CAP not in peer_caps(await state.cluster.fetch_peer(target)):
+        payload = await state.cluster.fetch_peer(target)
+        if payload is None:   # (no answer: nothing is known of what it can do)
+            return PlainTextResponse(_("Peer did not accept the command "
+                                       "(unreachable or rejected)."), status_code=502)
+        if LIVE_CAP not in peer_caps(payload):
             return PlainTextResponse(_("This node runs a version without live and default "
                                        "settings: upgrade it."), status_code=409)
         res = await state.cluster.post_peer(target, f"/api/cluster/mapping-{action}",

@@ -357,6 +357,10 @@ def test_endpoints():
             ("EDGE1", "added"), ("EDGE1 (copy)", "added")}, data["live_changes"]
         for path in ("/api/cluster/mapping-save-default", "/api/cluster/mapping-revert"):
             assert raw_request(ui, path, method="POST")[0] == 403, path
+            # the raw key of a node running 2.8.0 or older (accepted elsewhere while legacy
+            # authentication is on): never, as /update/install - a node that can ask signs
+            st, body = raw_request(ui, path, {"X-Cluster-Key": key}, method="POST")
+            assert st == 403 and json.loads(body)["reason"] == "signed-only", (path, st, body)
         body = urllib.parse.urlencode({"mapping_id": edge, "_actor": "op1",
                                        "_actor_node": "plc gw/2"}).encode()
         st, answer, _reply, _h, ok = signed_call(ui, key, "/api/cluster/mapping-save-default",
@@ -381,7 +385,7 @@ def test_endpoints():
         assert st == 400 and ok and answer["ok"] is False and "no longer exists" in \
             answer["error"], (st, answer)
         print("cluster/local: live_change per mapping, live_changes and the cap live-settings; "
-              "mapping-save-default / mapping-revert key-guarded, signed, audited with the "
+              "mapping-save-default / mapping-revert key-guarded, signed only, audited with the "
               "claim  OK")
 
         # the aggregated table (session-authed) renders this node + mapping
