@@ -11,7 +11,8 @@ saves back as it was but for the version that wrote it; the server boots on it a
 it as it is, keeps every value through a save, takes the old passwords and tokens and has
 the CAN buses), and:
   * the update check runs with those settings (GET /api/v1/updates: mode auto, the next
-    window on a Saturday or Sunday at 03:30), and Settings -> Updates shows them as saved.
+    window on a Saturday or Sunday at 03:30; 3.5.0's update ring: the main ring without a
+    wait, its gate open), and Settings -> Updates shows them as saved.
 
 Run: python3 tests/test_upgrade_from_3_3.py
 """
@@ -35,6 +36,9 @@ def check_updates(base: str, boot: dict) -> None:
     assert st == 200 and doc["mode"] == "auto", (st, doc)
     window = doc["install"]["auto"]["window"]
     assert window["missed"] == "at-start" and window["next_at"], window
+    # (3.5.0's update rings: the main ring without a wait, the gate open as before)
+    ring = doc["install"]["auto"]["ring"]
+    assert (ring["ring"], ring["wait_days"], ring["gate"]) == ("main", 0, "open"), ring
     begins = time.localtime(window["next_at"])
     assert (begins.tm_wday in (5, 6) and (begins.tm_hour, begins.tm_min) == (3, 30)), \
         time.strftime("%a %H:%M", begins)
@@ -54,8 +58,11 @@ def check_updates(base: str, boot: dict) -> None:
     assert re.search(r'<option value="at-start"[^>]*selected', page), "missed: at-start"
     assert not re.search(r'name="updates_require_github_match" checked', page)
     assert re.search(r'name="updates_allow_peer_install" checked', page)
-    print("updates: the check runs in mode auto with the weekend window (03:30), and "
-          "Settings -> Updates shows every source and setting as 3.3.1 saved them  OK")
+    assert re.search(r'<option value="main"[^>]*selected', page) and \
+        'name="updates_ring_wait_days" min="0" max="60" value="0"' in page, "main ring, 0"
+    print("updates: the check runs in mode auto with the weekend window (03:30), the main "
+          "ring without a wait, and Settings -> Updates shows every source and setting as "
+          "3.3.1 saved them  OK")
 
 
 def main() -> None:

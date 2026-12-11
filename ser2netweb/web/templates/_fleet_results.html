@@ -1,0 +1,32 @@
+{#- The last action of the Fleet updates page (routes/fleet.py; `r`: Fleet.status(), None
+    before the first): each node's result. Asked for again every 2 s while it runs; each
+    node's `detail` is in English, as the nodes say it. #}
+{% set actions = {'refresh': _("Refresh"), 'check': _("Check now"), 'approve': _("Approve"), 'install': _("Install")} %}
+{% set states = {'waiting': _("waiting"), 'running': _("asked"), 'ok': _("done"), 'skipped': _("skipped"), 'failed': _("failed")} %}
+<div id="fleet-results"{% if running %} hx-get="{{ base }}/api/fleet/results?running=1" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{% if r %}{{ actions.get(r.action, r.action) }}{% if r.version %} {{ r.version }}{% endif %}{% else %}{{ _("Last action") }}{% endif %}</h3>
+    <button type="button" class="btn sm" id="fleet-results-close" data-cancel>{{ _("Close") }}</button>
+  </div>
+  {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
+  {% if not r %}
+  {% if not error %}<p class="muted">{{ _("No action yet.") }}</p>{% endif %}
+  {% else %}
+  <p class="muted">{{ _("Started by %(user)s %(ago)s ago.", user=r.by, ago=r.started_at|since) }}{% if r.ended_at %} {{ _("Ended %(ago)s ago.", ago=r.ended_at|since) }}{% else %} <span role="status">{{ _("Under way…") }}</span>{% endif %}</p>
+  <div class="table-scroll">
+  <table class="grid list stackable" id="fleet-result-table">
+    <thead><tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Result") }}</th><th>{{ _("Detail") }}</th></tr></thead>
+    <tbody>
+    {% for n in r.nodes %}
+      <tr>
+        <td class="col-name"><strong>{{ n.name }}</strong></td>
+        <td class="mono" data-label="{{ _('Address') }}">{{ n.addr }}</td>
+        <td data-label="{{ _('Result') }}"><span class="state{% if n.state == 'failed' %} state-error{% elif n.state == 'ok' %} state-running{% elif n.state == 'skipped' %} state-stopped{% endif %}">{{ states.get(n.state, n.state) }}</span></td>
+        <td data-label="{{ _('Detail') }}">{% if n.detail %}{{ n.detail }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</div>

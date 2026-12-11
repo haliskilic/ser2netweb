@@ -635,7 +635,7 @@ def test_rest():
             auto_ = out["install"]["auto"]
             assert auto_["state"] == "approval-needed" and auto_["reasons"] == ["minor"], auto_
             assert set(auto_) == {"state", "why", "reasons", "approved", "window",
-                                  "next_try_at"}, auto_
+                                  "next_try_at", "ring"}, auto_
             assert set(auto_["window"]) == {"in", "next_at", "ends_at", "missed",
                                             "catching_up", "node_at"}
             # (the window begins at T0; this node installs from its own start in it)
@@ -683,7 +683,7 @@ def test_rest():
             st, _h, info = a.call("GET", "/api/v1/info",
                                   headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
             info = json.loads(info)
-            assert info["api"] == "1.7.0" and "update-auto" in info["features"], info
+            assert info["api"] == "1.9.0" and "update-auto" in info["features"], info
             a.loop.run_until_complete(u.stop())
         # 409: another mode, updates off; a release that needs no approval
         for updates, error in (({"mode": "download"}, "not_auto"), ({"mode": "off"},

@@ -400,8 +400,11 @@ def test_checker():
                 await c.start()
                 await asyncio.sleep(0.8)
                 assert gh.requests == [] and not os.path.exists(c.path), "nothing while off"
-                assert c.status() == {"mode": "off", "current": __version__, "state": "off"}
-                assert c.summary() == {"mode": "off", "state": "off"}
+                # (3.5.0: the ring in every mode, for a Fleet updates page)
+                assert c.status() == {"mode": "off", "current": __version__, "state": "off",
+                                      "ring": "main", "ring_wait_days": 0}
+                assert c.summary() == {"mode": "off", "state": "off", "ring": "main",
+                                       "ring_wait_days": 0, "peer_manage": False}
                 try:
                     await c.check_now()
                 except RuntimeError:

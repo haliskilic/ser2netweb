@@ -52,6 +52,7 @@ from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
 from .signins import SignIns
+from .updates.fleet import Fleet
 from .updates.rollout import Rollout
 from .updates.service import UpdateChecker
 from .web.auth import LoginRateLimiter, RevokedSessions, SlowWork
@@ -719,6 +720,11 @@ class AppState:
         # password hashing and checks, directory (LDAP) sign-ins: a few at a time
         self.password_work = SlowWork(limit=2, queue=8)
         self.directory_work = SlowWork(limit=4, queue=16)
+        # two-factor codes: the wrong ones per account (5 in 5 minutes, then it waits) and
+        # the time step of the last one taken (none is taken twice); the sign-in's code
+        # step and the Fleet updates enrolment share them (web/routes/totp.py, fleet.py)
+        self.totp_limiter = LoginRateLimiter(max_attempts=5, window_s=300)
+        self.totp_steps: dict[str, int] = {}
         self.failed_logins = FailedLoginRecords(self.audit)  # their audit records
         self.view_records = ViewRecords(self.audit)          # console / hex view opens
         self.console_writes = BoundedRecords(self.audit, VIEW_RECORDS, FAILED_LOGIN_WINDOW_S,
@@ -757,6 +763,9 @@ class AppState:
         self.updates = UpdateChecker(self)
         # a fleet rollout this node coordinates (ser2netweb/updates/rollout.py)
         self.rollout = Rollout(self)
+        # the Fleet updates page: this node, the cluster's, the remote nodes
+        # (ser2netweb/updates/fleet.py)
+        self.fleet = Fleet(self)
         # steps of the system clock while this runs (ser2netweb/clockwatch.py)
         self.clockwatch = clockwatch.ClockWatch(clockwatch.Reporter(self))
         self.config_lock = asyncio.Lock()
@@ -1568,6 +1577,7 @@ class AppState:
         for records in (self.view_records, self.console_writes, self.api_auth_failures):
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
+        await self.fleet.stop_task()     # (an action or a scan under way ends here)
         await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()

@@ -32,6 +32,7 @@ from ...updates import install as _install
 from ...updates import policy as _policy
 from ...updates.check import problem_text
 from ...updates.service import MANUAL_MIN_S, InstallRefused, recheck
+from .. import auth
 from ..starlette_compat import Route
 
 if TYPE_CHECKING:
@@ -83,7 +84,7 @@ def install_view(state: AppState) -> dict[str, Any]:
             "failed_before": str(failed.get("reason") or "") if failed else "",
             "running": st["state"] in RUNNING,
             "last_when": _when((st["last"] or {}).get("at")),
-            "auto": auto_view(state)}
+            "auto": auto_view(state), "ring": ring_view(state)}
 
 
 def reason_text(reason: str, source: dict[str, Any]) -> str:
@@ -134,6 +135,62 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
             "approved_when": _when((approved or {}).get("at"))}
 
 
+def early_text(e: dict[str, Any]) -> str:
+    """An early-ring node and what it shows of the release, for the page: "A: yes",
+    "B: not yet (runs 3.4.0)" ... (policy.EARLY_STATES)."""
+    name, state = str(e.get("node") or "?"), e.get("state")
+    if state == "healthy":
+        return _("{0}: yes").format(name)
+    if state == "checking":
+        return _("{0}: not yet (just started, or checking itself)").format(name)
+    if state == "shared":
+        return _("{0}: not taken (another node uses its node ID too)").format(name)
+    if state == "installing":
+        return _("{0}: not yet (installing)").format(name)
+    if state == "failed":
+        return _("{0}: its installation failed").format(name)
+    if state == "rolled-back":
+        return _("{0}: rolled back").format(name)
+    if state == "silent":
+        return _("{0}: not heard from since {1}").format(name, _local(e.get("heard_at")))
+    return _("{0}: not yet (runs {1})").format(name, e.get("version") or "?")
+
+
+def ring_view(state: AppState) -> Optional[dict[str, Any]]:
+    """What the pages show of the update ring (None while updates are off): the checker's
+    ring_status() with "used" (the ring changes something here: this node in the early
+    ring, a wait, an early-ring node, a release held), "auto" (the mode auto installs the
+    release by itself here), "approval" (... once an admin approved it), "early_texts"
+    (each early-ring node, early_text()),
+    "silent_since" (the held_by node's last answer, for a hold by silence) and, the
+    server's local time, "ready" (the main ring's wait ends) and "install_on" (the mode
+    auto: when this node installs it, the wait's end or its own start in the window after
+    it)."""
+    checker = state.updates
+    r = checker.ring_status()
+    if r is None:
+        return None
+    s = checker.settings
+    auto = checker.auto_status(public=False)
+    by_itself = auto is not None and auto["state"] not in ("off", "nothing", "manual")
+    install_on = ""
+    if by_itself and r["gate"] == "waiting" and r["ready_at"]:
+        at = float(r["ready_at"])
+        node = str(getattr(state.config, "instance_id", "") or "")
+        # (it runs through the windows until then: no catching up)
+        install_on = _local(max(at, _policy.node_from(s.window, at, node, at,
+                                                      checker.started_at)))
+    held = next((e for e in r["early"] if e["node"] == r["held_by"]), None)
+    return {**r, "used": r["ring"] == "early" or r["wait_days"] > 0 or bool(r["early"])
+            or r["gate"] != "open",
+            "auto": by_itself,
+            # (it waits for an admin's approval first: installed by itself once approved)
+            "approval": auto is not None and auto["state"] == "approval-needed",
+            "early_texts": [early_text(e) for e in r["early"]],
+            "silent_since": _local((held or {}).get("heard_at") or r.get("held_at")),
+            "ready": _local(r["ready_at"]), "install_on": install_on}
+
+
 def banner(state: AppState) -> Optional[dict[str, Any]]:
     """What the dashboard tells an admin about a newer release (None: nothing), in the
     page's language."""
@@ -173,7 +230,8 @@ def form_values(s: UpdateSettings) -> dict[str, Any]:
             "check_every_h": s.check_every_h, "require_github_match": s.require_github_match,
             "days": list(s.window.days), "start": s.window.start,
             "length_min": s.window.length_min, "missed": s.window.missed,
-            "allow_peer_install": s.allow_peer_install is True}
+            "allow_peer_install": s.allow_peer_install is True, "ring": s.ring,
+            "ring_wait_days": s.ring_wait_days}
 
 
 def _source_label(entry: dict[str, Any]) -> str:
@@ -279,9 +337,18 @@ def approval_refusal_text(e: InstallRefused, version: str) -> str:
 
 
 def _admin_token(request: Request, state: AppState) -> bool:
+    """An admin token, or one with the scope fleet-update (3.5.0: another node's Fleet
+    updates page; its scope lets it reach these routes and nothing else)."""
     token = getattr(request.state, "api_token", None)
     role = token.role if token is not None else state.config.api_token_role
-    return role == "admin"
+    return role == "admin" or auth.scope_may_install(token)
+
+
+def _admin_role(request: Request, state: AppState) -> bool:
+    """An admin token, by its role alone (no scope gives what only an admin may do)."""
+    token = getattr(request.state, "api_token", None)
+    role = token.role if token is not None else state.config.api_token_role
+    return role == "admin" and not auth.token_scope(token)
 
 
 def _caller(request: Request) -> str:
@@ -365,11 +432,15 @@ def api_routes(state: AppState) -> list[Route]:
                 "version: the release to approve (text); approve: true (the default) or "
                 "false (withdraw the approval)")}, status_code=400)
         try:
-            await state.updates.approve(version.strip()[:64], by=_caller(request),
-                                        ip=client_ip(request), approve=approve)
+            # (a token with a scope approves only what this node verified itself)
+            await state.updates.approve(
+                version.strip()[:64], by=_caller(request), ip=client_ip(request),
+                approve=approve,
+                verified_only=bool(auth.token_scope(getattr(request.state, "api_token", None))))
         except InstallRefused as e:
             error = {"off": "updates_off", "not-auto": "not_auto", "not-found": "not_found",
-                     "not-needed": "not_needed"}.get(e.code, "not_found")
+                     "not-needed": "not_needed",
+                     "not-verified": "not_verified"}.get(e.code, "not_found")
             return JSONResponse({"error": error, "detail": str(e)}, status_code=409)
         return JSONResponse(answer(state.updates.status(public=False)))
 
@@ -390,9 +461,24 @@ def api_routes(state: AppState) -> list[Route]:
                 f"unknown field(s): {', '.join(unknown)}" if unknown else
                 "version: the release to install (text); force, approve_unverified: true "
                 "or false")}, status_code=400)
+        # a token with a scope (another node's Fleet updates page) installs only a release
+        # this node verified itself: approve_unverified is an admin token's
+        scoped = bool(auth.token_scope(getattr(request.state, "api_token", None)))
+        if scoped and flags["approve_unverified"]:
+            return JSONResponse({"error": "forbidden", "detail": (
+                "a token with a scope installs only a release this node verified itself: "
+                "approve_unverified needs an admin token")}, status_code=403)
+        if scoped:
+            await state.updates.refresh()
+            mine, why = state.updates.verified_here(version.strip())
+            offered = state.updates.offered() or {}
+            if not mine and (offered.get("latest") or {}).get("version") == version.strip():
+                return JSONResponse({"error": "not_verified", "detail": (
+                    f"ser2netweb {version.strip()} is not verified by this node itself "
+                    f"({why}): only an admin token installs it")}, status_code=409)
         try:
             await state.updates.install(version.strip(), by=_caller(request),
-                                        ip=client_ip(request), **flags)
+                                        ip=client_ip(request), verified_only=scoped, **flags)
         except InstallRefused as e:
             error = {"off": "updates_off", "busy": "busy", "not-found": "not_found",
                      "approval-needed": "approval_needed"}.get(e.code, "not_installable")
@@ -410,6 +496,59 @@ def openapi_schemas() -> dict[str, Any]:
     problem = {"type": "object", "properties": {
         "code": {"type": "string"}, "args": {"type": "array", "items": {"type": "string"}},
         "text": {"type": "string", "description": "the problem in words (English)"}}}
+    ring = {
+        "type": "object",
+        "description": "The update ring (API 1.8.0, feature `update-rings`): a node in the "
+                       "early ring takes a release as it comes; one in the main ring (the "
+                       "default) installs the release found by itself only while its gate "
+                       "is open: every early-ring node of the LAN cluster heard from in the "
+                       "last 24 hours runs it (or a newer one) and its check of itself "
+                       "passed, none failed it or was rolled back from it, one was seen "
+                       "running it at all (silence opens nothing), and `wait_days` have "
+                       "passed since then (with no early-ring node, or all of them silent "
+                       "for 7 days: since this node found it). An admin's install and a "
+                       "fleet rollout don't wait for it.",
+        "properties": {
+            "ring": {"type": "string", "enum": list(_policy.RINGS)},
+            "wait_days": {"type": "integer", "minimum": 0, "maximum": 60},
+            "gate": {"type": "string", "enum": list(_policy.GATES),
+                     "description": "open: the ring holds nothing up; waiting: for the "
+                                    "early-ring nodes `waiting_for`, or until `ready_at`; "
+                                    "held: `held_by` failed it, was rolled back from it, or "
+                                    "was installing it when it went silent (`hold`)"},
+            "version": {"type": "string", "description": "the release the gate is about "
+                                                         "(empty: none is offered)"},
+            "why": {"type": "string", "description": "in words (English)"},
+            "ready_at": {"type": "number", "nullable": True,
+                         "description": "when the main ring's wait ends or ended (epoch "
+                                        "seconds); null while the early ring does not run "
+                                        "it yet, or it is held"},
+            "waiting_for": {"type": "array", "items": {"type": "string"},
+                            "description": "the early-ring nodes (names) that don't run it "
+                                           "well yet"},
+            "early": {"type": "array", "description": "each early-ring node this node "
+                                                      "heard from",
+                      "items": {"type": "object", "properties": {
+                          "id": {"type": "string"}, "node": {"type": "string"},
+                          "version": {"type": "string"},
+                          "state": {"type": "string", "enum": list(_policy.EARLY_STATES),
+                                    "description": "what it shows of `version`: healthy "
+                                                   "(runs it or a newer one, its check of "
+                                                   "itself passed, up 30 minutes), "
+                                                   "checking, installing, behind (an older "
+                                                   "version), failed, rolled-back, shared "
+                                                   "(another node uses its node ID: not "
+                                                   "taken), silent (not heard from for 24 "
+                                                   "hours: not waited for; forgotten after "
+                                                   "7 days)"},
+                          "heard_at": {"type": "number"}}}},
+            "held_by": {"type": "string", "nullable": True},
+            "hold": {"type": "string", "enum": ["", "failed", "rolled-back", "silent"]},
+            "held_at": {"type": "number", "nullable": True,
+                        "description": "a hold by silence: when `held_by` was last heard "
+                                       "from (it stays held after the node is forgotten: "
+                                       "only its own later installation of the release "
+                                       "that holds lifts it)"}}}
     auto = {
         "type": "object", "nullable": True,
         "description": "The mode auto (null in another mode): what it does with the release "
@@ -426,7 +565,9 @@ def openapi_schemas() -> dict[str, Any]:
                                      "verified first; waiting-window: outside the "
                                      "maintenance window (`next_try_at`); waiting-busy: "
                                      "something runs that it would interrupt; install: it "
-                                     "is installed now; installing: an installation runs"},
+                                     "is installed now; installing: an installation runs; "
+                                     "waiting-ring (API 1.8.0): this node is in the main "
+                                     "ring, whose gate is not open (`ring`)"},
             "why": {"type": "string", "description": "in words (English)"},
             "reasons": {"type": "array", "items": {"type": "string",
                                                    "enum": list(_policy.REASONS)},
@@ -459,7 +600,8 @@ def openapi_schemas() -> dict[str, Any]:
                                            "while it may install now"}}},
             "next_try_at": {"type": "number", "nullable": True,
                             "description": "when it decides again (the window's start "
-                                           "for this node, a retry)"}}}
+                                           "for this node, a retry)"},
+            "ring": ring}}
     install = {
         "type": "object",
         "description": "Installing the release found by this installation itself "
@@ -514,6 +656,13 @@ def openapi_schemas() -> dict[str, Any]:
         "properties": {
             "mode": {"type": "string", "enum": ["off", "notify", "download", "auto"]},
             "current": {"type": "string", "description": "the version this node runs"},
+            "ring": {"type": "string", "enum": list(_policy.RINGS),
+                     "description": "this node's update ring (API 1.9.0, in every mode, "
+                                    "also off; `install.auto.ring` says more in the mode "
+                                    "auto)"},
+            "ring_wait_days": {"type": "integer", "minimum": 0, "maximum": 60,
+                               "description": "how many days the main ring waits (API "
+                                              "1.9.0)"},
             "state": {"type": "string", "enum": ["off", "pending", "current", "available",
                                                  "unverified", "rejected", "failed"],
                       "description": "pending: not checked yet; current: no newer release; "
@@ -603,7 +752,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "or a refused release); `not_installable`: this installation "
                                "or release can't (`detail` says why); `approval_needed`: an "
                                "unverified release without `approve_unverified`; "
-                               "`updates_off`. 403 for an operator or viewer token."),
+                               "`updates_off`; `not_verified` (API 1.9.0): a token with "
+                               "a scope (Fleet: monitor and update) installs only a release "
+                               "this node verified itself. 403 for an operator or viewer "
+                               "token, and for `approve_unverified` with a token with a "
+                               "scope."),
     }, APPROVE_PATH: {
         "post": op("Approve the release found for the maintenance window (an admin token)",
                    ("200", "UpdateStatus", "the status: `install.auto` says what happens"),
@@ -625,6 +778,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "`approve`: false withdraws it. 409 `not_auto` (another "
                                "mode: install it with POST /updates/install), `not_found` "
                                "(not the release that is offered), `not_needed` (it needs "
-                               "no approval), `updates_off`. 403 for an operator or viewer "
-                               "token."),
+                               "no approval), `updates_off`, `not_verified` (API 1.9.0: "
+                               "a token with a scope approves only a release this node "
+                               "verified itself, a minor or major one). 403 for an operator "
+                               "or viewer token."),
     }}

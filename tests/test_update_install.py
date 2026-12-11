@@ -1347,7 +1347,7 @@ def test_after_a_restart():
                     ("update_installed", f"update:{__version__}", f"{OLDER} → {__version__}")]
                 assert [a[1] for a in st.audits] == ["update_installed"], st.audits
                 assert gh.requests == [] and c.status() == {
-                    "mode": "off", "current": __version__, "state": "off"}
+                    "mode": "off", "current": __version__, "state": "off", "ring": "main", "ring_wait_days": 0}
                 # its installer reads the result, says how it ended, and the files go
                 assert "pending.json" in files_of(tmp) and "result.json" in files_of(tmp)
                 install.write_json(install.file_path(tmp, install.OUTCOME_FILE),
@@ -1931,7 +1931,7 @@ def test_rest_api():
                 st, _h, info = a.call("GET", "/api/v1/info",
                                       headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
                 info = json.loads(info)
-                assert info["api"] == "1.7.0" and "update-install" in info["features"], info
+                assert info["api"] == "1.9.0" and "update-install" in info["features"], info
                 _stop(a)
 
             # a release that could not be verified completely: only with the approval
@@ -1967,7 +1967,7 @@ def test_rest_api():
                 st, out = _api(a, "POST", "admin", {"version": MINOR}, path)
                 assert st == 409 and out["error"] == "updates_off", (st, out)
                 assert _api(a, "GET", "viewer")[1] == {"mode": "off", "current": __version__,
-                                                       "state": "off"}
+                                                       "state": "off", "ring": "main", "ring_wait_days": 0}
                 a.state.config.updates.mode = "notify"
                 gh.down = False
                 a.state.updates.api = a.state.updates.site = gh.url

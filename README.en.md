@@ -83,6 +83,9 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - One click installs it where the install can update itself (the Windows exe and service,
   the Linux binary, pip): downloaded, checked against GitHub's checksums and attestations,
   and, for a service, rolled back when the new version does not run as the one before.
+- [Fleet updates](docs/GUIDE.md#fleet-updates) (3.5): one page shows and updates this node,
+  the LAN cluster's and remote nodes (added by address and a scoped token, their certificate
+  pinned): check, approve, install, or roll out one node first and stop at a failure.
 
 **Modbus and MQTT** · [details](docs/GUIDE.md#modbus-and-mqtt), [reference](docs/MODBUS-MQTT.md)
 - **Modbus gateway:** several Modbus/TCP masters on one RTU bus, a `0x0B` exception for a

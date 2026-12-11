@@ -118,6 +118,7 @@ PORTABLE = [
     "test_upgrade_from_2_8.py",  # a 2.8.0 config.json (tests/make_config_fixture.py) and data/
     "test_upgrade_from_3_2.py",  # a 3.2.0 config.json with CAN buses and access tokens
     "test_upgrade_from_3_3.py",  # a 3.3.1 config.json with the updates section
+    "test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
     "test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
@@ -278,6 +279,9 @@ PORTABLE = [
     "test_update_follow.py",    # an update another process handed over is followed at once
     "test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
     "test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
+    "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
+    "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
+    "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

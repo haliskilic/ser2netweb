@@ -1,0 +1,41 @@
+{#- "Scan the network…" of the Fleet updates page (routes/fleet.py; `s`: Fleet.scan_status(),
+    None before the first): a range of this site's own network, a few ports; what answers
+    GET /api/v1/health as ser2netweb, each with Add. Asked for again every 2 s while it
+    runs. #}
+<div id="fleet-scan-panel"{% if running %} hx-get="{{ base }}/api/fleet/scan" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{{ _("Scan the network") }}</h3>
+    <button type="button" class="btn sm" id="fleet-scan-close" data-cancel>{{ _("Close") }}</button>
+  </div>
+  {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
+  <p class="muted">{{ _("Asks GET /api/v1/health (no token, no password) of every address of the range on these ports, a few at a time with short timeouts, and lists what answers as ser2netweb. At most %(num)s addresses (a /24) of a private, link-local or loopback range. It runs only when you start it, and the audit log records it.", num=max_addresses) }}</p>
+  <form class="toolbar" id="fleet-scan-form" hx-post="{{ base }}/api/fleet/scan" hx-target="#fleet-scan-panel" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+    <label>{{ _("Range") }} <input type="text" name="cidr" id="fleet-scan-cidr" value="{{ cidr }}" placeholder="192.168.1.0/24" required autocomplete="off"></label>
+    <label>{{ _("Ports") }} <input type="text" name="ports" id="fleet-scan-ports" value="{{ ports }}" autocomplete="off"></label>
+    <button type="submit" class="btn primary" id="fleet-scan-start"{% if running %} disabled{% endif %}>{{ _("Scan") }}</button>
+  </form>
+  {% if s %}
+  {% if running %}
+  <p role="status">{{ _("Scanning %(cidr)s: %(done)s of %(total)s probes…", cidr=s.cidr, done=s.done, total=s.total) }}</p>
+  {% else %}
+  <p class="muted">{{ ngettext("%(cidr)s: %(num)s node answered as ser2netweb.", "%(cidr)s: %(num)s nodes answered as ser2netweb.", s.found|length, cidr=s.cidr) }} {{ _("Started by %(user)s %(ago)s ago.", user=s.by, ago=s.started_at|since) }}</p>
+  {% endif %}
+  {% if s.found %}
+  <div class="table-scroll">
+  <table class="grid list stackable" id="fleet-scan-found">
+    <thead><tr><th>{{ _("Address") }}</th><th>{{ _("Protocol") }}</th><th>{{ _("Certificate") }}</th><th></th></tr></thead>
+    <tbody>
+    {% for f in s.found %}
+      <tr>
+        <td class="mono col-name">{{ f.url }}</td>
+        <td data-label="{{ _('Protocol') }}">{% if f.scheme == 'https' %}HTTPS{% else %}HTTP <span class="tag tag-warn">{{ _("no TLS") }}</span>{% endif %}</td>
+        <td class="mono" data-label="{{ _('Certificate') }}">{% if f.fingerprint %}{{ f.fingerprint[:16]|upper }}…{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td>{% if f.self %}<span class="muted">{{ _("this node") }}</span>{% elif f.known %}<span class="muted">{{ _("added already") }}</span>{% else %}<button type="button" class="btn sm" hx-get="{{ base }}/api/fleet/add-form?url={{ f.url|urlencode }}" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Add") }}</button>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% endif %}
+</div>

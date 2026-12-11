@@ -17,6 +17,8 @@
 {% endif %}
 {% if notes.versions %}
 <div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (docs/GUIDE.md: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
+{% elif notes.ahead %}
+<div class="banner notice" id="cluster-ring-ahead">{{ _("The early ring runs %(early)s, ahead of the main ring’s %(main)s: the main-ring nodes follow once the early ring runs it well and their wait is over (Settings → Updates: Update ring). Until then a node can’t edit the settings only the newer version has.", early=notes.ahead.early|join(", "), main=notes.ahead.main) }}</div>
 {% endif %}
 {% if notes.legacy %}
 <div class="banner warn">{{ _("Nodes running 2.8.0 or older get the cluster key unsigned in every request: %(addrs)s. Upgrade them, then turn off legacy authentication under Settings → LAN cluster.", addrs=notes.legacy|join(", ")) }}</div>
@@ -39,21 +41,25 @@
 </div>
 {% endif %}
 {% if nodes %}
-{#- each node's version and what its update check found (3.3.0+; "—" from an older node) #}
-<div class="table-scroll">
-<table class="grid list cluster-nodes stackable">
-  <thead>
-    <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version") }}</th><th>{{ _("Updates") }}</th></tr>
-  </thead>
-  <tbody>
-  {% for n in nodes %}
+{#- each node's version, update ring (3.5.0+) and what its update check found (3.3.0+; "—"
+    from an older node); the early ring's nodes first #}
+{% macro version_row(n) %}
     <tr>
       <td class="col-name"><strong>{{ n.name }}</strong>{% if n.self %} <span class="tag">{{ _("this node") }}</span>{% endif %}</td>
       <td class="mono" data-label="{{ _('Address') }}">{{ n.addr }}</td>
       <td class="mono" data-label="{{ _('Version') }}">{% if n.online and n.version %}{{ n.version }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('Ring') }}">{% set ring = (n.updates or {}).ring if n.online else '' %}{% if ring == 'early' %}<span class="tag">{{ _("early") }}</span>{% elif ring == 'main' %}{{ _("main") }}{% else %}<span class="muted">—</span>{% endif %}</td>
       <td data-label="{{ _('Updates') }}">{% if n.online %}{{ update_state_label(n.updates) }}{% else %}<span class="muted">—</span>{% endif %}</td>
     </tr>
-  {% endfor %}
+{% endmacro %}
+<div class="table-scroll">
+<table class="grid list cluster-nodes stackable">
+  <thead>
+    <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version") }}</th><th title="{{ _('Update ring: an early node takes a release as it comes; a main-ring node installs one by itself once the early ring runs it (Settings → Updates)') }}">{{ _("Ring") }}</th><th>{{ _("Updates") }}</th></tr>
+  </thead>
+  <tbody>
+  {% for n in nodes if n.online and (n.updates or {}).ring == 'early' %}{{ version_row(n) }}{% endfor %}
+  {% for n in nodes if not (n.online and (n.updates or {}).ring == 'early') %}{{ version_row(n) }}{% endfor %}
   </tbody>
 </table>
 </div>

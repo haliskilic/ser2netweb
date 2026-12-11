@@ -160,6 +160,9 @@ table.grid tr.notes-row td { padding-top: 0; }
 .dot { display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px; }
 .dot.on { background: var(--green); }
 .dot.off { background: var(--border); }
+.dot.warn { background: var(--warn); }
+.dot.err { background: var(--err); }
+.fleet-how pre { margin: 4px 0 0; white-space: pre-wrap; }
 
 /* forms */
 .mform, .authform { display: block; }

@@ -133,7 +133,7 @@ def test_api_and_pages():
             st, _h, info = a.call("GET", "/api/v1/info",
                                   headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
             info = json.loads(info)
-            assert "updates" in info["features"] and info["api"] == "1.7.0", info
+            assert "updates" in info["features"] and info["api"] == "1.9.0", info
             st, _h, spec = a.call("GET", "/api/v1/openapi.json")
             spec = json.loads(spec)
             assert set(spec["paths"]["/updates"]) == {"get", "post"}
@@ -206,7 +206,7 @@ def test_api_and_pages():
             st, out = _api(a, "POST", "admin", {})
             assert st == 409 and out["error"] == "updates_off", out
             assert _api(a, "GET", "viewer")[1] == {"mode": "off", "current": __version__,
-                                                   "state": "off"}
+                                                   "state": "off", "ring": "main", "ring_wait_days": 0}
             st, _h, page = a.call("GET", "/", headers={"Cookie": admin})
             assert 'id="update-banner"' not in page, "off: no banner"
             st, h, _ = a.call("POST", "/settings/updates/check", headers={"Cookie": admin},
@@ -402,7 +402,7 @@ def test_cluster():
     nodes = out.split("cluster-nodes", 1)[1].split("</table>", 1)[0]
     rows = re.findall(r"<tr>(.*?)</tr>", nodes, re.S)[1:]
     assert ">3.1.0<" in rows[0] and '<span class="muted">—</span></td>' in rows[0], rows[0]
-    assert "9.9.9 refused" in rows[1] and rows[2].count("—") == 2, rows
+    assert "9.9.9 refused" in rows[1] and rows[2].count("—") == 3, rows
     print("cluster: caps updates, the update state in /api/cluster/local (no folder path), "
           "the fleet view's version and update columns; an older node's a dash  OK")
 

@@ -70,6 +70,19 @@ updates.allow_peer_install.
 Whatever the mode, an update another process handed over (`ser2netweb --update`) is
 followed at once: the task update-follow looks at pending.json every FOLLOW_S and adopts a
 new one (and notes what runs here in it when the command line could not).
+
+Update rings (policy.py: ring_gate): while a release is offered, a node in the main ring
+(updates.ring, the default) looks at the cluster's early-ring nodes (_ring_look: their
+/api/cluster/local answers, signed links only; nothing else is asked): in the mode auto from
+its loop, at most every RING_POLL_S (RING_IDLE_POLL_S while the ring changes nothing) and
+once more just before an automatic install; in the modes notify and download only when a
+page or the REST API asks (refresh()), with the same limit; an early-ring node never. What
+they said is kept in update-state.json ("rings": each early-ring node as it last answered,
+and per release when this node found it, when an early-ring node was first seen running it
+well and which ones failed it). The mode auto installs a release by itself only while its
+gate is open (decide(): waiting-ring); the log and the audit log say when the gate of a
+release opens (update_ring_open) or holds it (update_ring_hold). In the other modes the gate
+is shown for information. An admin's Install and a fleet rollout don't ask it.
 """
 from __future__ import annotations
 
@@ -119,6 +132,11 @@ PEER_RETRY_S = 300.0     # a `peer` source without this node's file: checked aga
 SAID_KEPT = 100          # the relay's log lines remembered (each is said once)
 AUTO_MIN_SLEEP_S = 30.0  # the mode auto: the loop looks again at most this often
 FOLLOW_S = 3.0           # how often pending.json is looked at (another process's hand-over)
+RING_SAVE_S = 3600.0     # when the early-ring nodes were heard from: saved at most this often
+RING_POLL_S = 900.0      # a main-ring node asks the cluster's nodes at most this often ...
+RING_IDLE_POLL_S = 3600.0  # ... and this often while the ring changes nothing (no wait, no
+                           # early-ring node known, no failure noted)
+RING_FRESH_S = 60.0      # just before an automatic install: asked again unless this recent
 # the install states in which this process has an update of its own under way
 UNDER_WAY = ("downloading", "installing", "waiting-restart")
 _lock = threading.Lock()
@@ -313,6 +331,8 @@ class UpdateChecker:
         self._follow: Optional[asyncio.Task] = None
         self._follow_sig: Optional[tuple[int, int, int]] = None  # pending.json last adopted
         self._snapshot_said = False
+        self._ring_saved_at = 0.0     # (self.clock) the early-ring nodes' answers last saved
+        self._ring_polled_at = 0.0    # (self.clock) the cluster's nodes last asked (rings)
 
     # ---- what the others read ----
     @property
@@ -339,7 +359,9 @@ class UpdateChecker:
         may read that answer): no folder, address or other path in it; what names one has
         "…" in its place. An admin's own calls (the POSTs) get it whole."""
         s = self.settings
-        out: dict[str, Any] = {"mode": s.mode, "current": __version__, "state": "off"}
+        # (the update ring in every mode, also off: a Fleet updates page shows it, 3.5.0)
+        out: dict[str, Any] = {"mode": s.mode, "current": __version__, "state": "off",
+                               "ring": s.ring, "ring_wait_days": s.ring_wait_days}
         if not s.active:
             return out
         r = recheck(self.result) if self.result else {}
@@ -374,11 +396,19 @@ class UpdateChecker:
         auto mode's state ("auto", "" in another mode), whether the release found waits
         for an admin's approval ("approval"), the last installation ("last": id, to,
         state, at) and whether this node takes a cluster node's request to install the
-        release it verified ("peer_install": updates.allow_peer_install, and it can).
+        release it verified ("peer_install": updates.allow_peer_install, and it can); its
+        update ring ("ring": early / main, also while updates are off; the main-ring nodes
+        go by it) and the versions whose installation failed here ("failed": [{"version",
+        "at"}], without the reasons: a main-ring node holds such a release even when this
+        node runs a newer one since). 3.5.0 too: "ring_wait_days"; "peer_manage"
+        (updates.allow_peer_install: a cluster node's Fleet updates page may check, approve
+        and install here) and, while a release is offered that this installation does not
+        install by itself, "how" (its kind, label and the commands to run, in English).
         Nothing about the sources."""
         s = self.settings
         if not s.active:
-            return {"mode": s.mode, "state": "off"}
+            return {"mode": s.mode, "state": "off", "ring": s.ring,
+                    "ring_wait_days": s.ring_wait_days, "peer_manage": False}
         r = recheck(self.result) if self.result else {}
         latest = r.get("latest") or {}
         inst = self.installer
@@ -386,7 +416,15 @@ class UpdateChecker:
         ist = self.install_status()
         auto = ist["auto"]
         can = self._available[0] and bool(inst.restarts)
+        how = None
+        version = latest.get("version") or ""
+        if version and r.get("state") in ("available", "unverified") and not can:
+            with i18n.english():   # (another node shows it: the REST API's language)
+                h = _howto.howto(version, service_name=getattr(self.state, "service_name", ""))
+            how = {"kind": h.kind, "label": h.label, "commands": list(h.commands)}
         return {"mode": s.mode, "state": r.get("state", "pending"),
+                "ring_wait_days": s.ring_wait_days,
+                "peer_manage": s.allow_peer_install is True, "how": how,
                 "latest": latest.get("version", ""), "kind": latest.get("kind") or "",
                 "checked_at": r.get("checked_at"), "asset": self.asset_key() or "",
                 "installer": inst.kind, "restarts": bool(inst.restarts),
@@ -395,7 +433,11 @@ class UpdateChecker:
                 "approval": auto is not None and auto["state"] == "approval-needed",
                 "last": {k: last.get(k) for k in ("id", "to", "state", "at")}
                 if last is not None else None,
-                "peer_install": bool(s.allow_peer_install is True and can)}
+                "peer_install": bool(s.allow_peer_install is True and can),
+                "ring": s.ring,
+                "failed": [{"version": f["version"], "at": f.get("at")}
+                           for f in self._data.get("failed") or []
+                           if isinstance(f, dict) and isinstance(f.get("version"), str)]}
 
     # ---- installing: what the others read ----
     @property
@@ -512,7 +554,7 @@ class UpdateChecker:
             window=s.window, seen=_number(self._auto_data().get("seen")),
             started_at=self.started_at, now=now,
             node_id=str(getattr(self.state.config, "instance_id", "") or ""),
-            current=__version__)
+            current=__version__, gate=self._gate(now))
         if d.state == "waiting-download":
             if work is not None:
                 return _policy.Decision(d.state, f"ser2netweb {version} is being downloaded "
@@ -538,8 +580,9 @@ class UpdateChecker:
         mode): what it does now ("state", policy.AUTO_STATES), "why", the "reasons" an
         approval is needed for, the "approved" release ({"by", "at"}), the "window" ("in",
         "next_at", "ends_at", "missed", "catching_up", and "node_at": from when this node
-        installs in it, policy.node_from) and when it looks again ("next_try_at").
-        `public`: no folder, address or other path in "why"."""
+        installs in it, policy.node_from), when it looks again ("next_try_at") and the
+        update ring ("ring": ring_status()). `public`: no folder, address or other path in
+        "why"."""
         s = self.settings
         if not s.active or s.mode != "auto":
             return None
@@ -562,7 +605,143 @@ class UpdateChecker:
                            "missed": w.missed,
                            "catching_up": _policy.catching_up(w, now, seen, self.started_at),
                            "node_at": _policy.node_from(w, now, node, seen, self.started_at)},
-                "next_try_at": d.at}
+                "next_try_at": d.at, "ring": self.ring_status(now)}
+
+    # ---- update rings: what the others read ----
+    def _ring_version(self) -> str:
+        """The release the ring gate is about: the one the check offers (not a refused
+        one), else ""."""
+        offered = self.offered()
+        if offered is None or offered.get("state") not in ("available", "unverified"):
+            return ""
+        return str((offered.get("latest") or {}).get("version") or "")
+
+    def _cluster_on(self) -> bool:
+        cluster = getattr(self.state, "cluster", None)
+        return cluster is not None and bool(cluster.cluster.active)
+
+    def _gate(self, now: float) -> _policy.Gate:
+        """The ring gate of the release offered (policy.ring_gate), by what the early-ring
+        nodes said last (the state file's "rings")."""
+        s = self.settings
+        return _policy.ring_gate(ring=s.ring, wait_days=s.ring_wait_days,
+                                 version=self._ring_version(), record=self._data.get("rings"),
+                                 now=now, cluster=self._cluster_on())
+
+    def ring_status(self, now: Optional[float] = None) -> Optional[dict[str, Any]]:
+        """The update ring as GET /api/v1/updates shows it (`install.auto.ring`; the pages
+        in every mode; None while updates are off): this node's "ring" and "wait_days", the
+        "gate" of the release offered ("version"; policy.GATES), "why" (English),
+        "ready_at" (when the main ring's wait ends or ended), "waiting_for" (the early-ring
+        nodes that don't run it well yet), "early" (each early-ring node: "id", "node",
+        "version", "state" (policy.EARLY_STATES), "heard_at"), "held_by" (the node that
+        holds it, or null) and how ("hold": failed, rolled-back, silent; "" unless held).
+        Names no folder or address."""
+        s = self.settings
+        if not s.active:
+            return None
+        g = self._gate(self.clock() if now is None else now)
+        return {"ring": s.ring, "wait_days": s.ring_wait_days, "gate": g.state,
+                "version": g.version, "why": g.why, "ready_at": g.ready_at,
+                "waiting_for": list(g.waiting_for), "early": [dict(e) for e in g.early],
+                "held_by": g.held_by or None, "hold": g.hold, "held_at": g.held_at}
+
+    def _ring_due(self, now: float, fresh: bool) -> bool:
+        """Whether the cluster's nodes are asked again now (_ring_look): at most every
+        RING_POLL_S while the ring is in use (policy.in_use), every RING_IDLE_POLL_S while
+        it is not; `fresh` (just before an automatic install): unless asked within
+        RING_FRESH_S. The first time, and after the clock went back, at once."""
+        since = now - self._ring_polled_at
+        if not self._ring_polled_at or since < 0:
+            return True
+        if fresh:
+            return since >= RING_FRESH_S
+        s = self.settings
+        busy = _policy.in_use(self._data.get("rings"), s.ring_wait_days, now)
+        return since >= (RING_POLL_S if busy else RING_IDLE_POLL_S)
+
+    async def _ring_look(self, fresh: bool = False) -> None:
+        """A main-ring node, while a release is offered: note when the check found it; when
+        due (_ring_due), what the cluster's nodes say of their ring (their
+        /api/cluster/local answers, shared with the fleet view: a link that is not signed
+        is not taken; an id that several nodes use is marked); and say once when the gate
+        of the release opens or holds it (the mode auto). The mode auto's loop calls it on
+        every pass, refresh() in the modes notify and download (the pages, the REST API);
+        an early-ring node never. The state file is saved when more than the times they
+        were heard from changed, and those at most every RING_SAVE_S."""
+        s = self.settings
+        if not s.active or s.ring != "main":
+            return
+        now = self.clock()
+        version = self._ring_version()
+        cluster = getattr(self.state, "cluster", None)
+        reports: list[dict[str, Any]] = []
+        shared: set[str] = set()
+        # (only while a release is offered: what the nodes say of it is all the gate needs)
+        if version and cluster is not None and self._cluster_on() \
+                and self._ring_due(now, fresh):
+            self._ring_polled_at = now
+            reports, shared = await self._ring_reports(cluster)
+        # (the record as it is now: a check may have noted a release meanwhile)
+        rec, changed = _policy.note_found(self._data.get("rings"), version, now)
+        heard = bool(reports)
+        if reports:
+            own = str(getattr(self.state.config, "instance_id", "") or "")
+            rec, new = _policy.observe(rec, reports, now, own, shared=shared)
+            changed = changed or new
+        if rec["early"] or rec["versions"] or "rings" in self._data:   # (else: nothing)
+            self._data["rings"] = rec
+        changed = self._ring_said(self._gate(now)) or changed
+        if changed or (heard and now - self._ring_saved_at >= RING_SAVE_S):
+            self._ring_saved_at = now
+            await self._save()
+
+    async def _ring_reports(self, cluster: Any) -> tuple[list[dict[str, Any]], set[str]]:
+        """The cluster nodes' answers (fetch_peer: shared with the fleet view, reused for
+        a few seconds) as policy.ring_report reads them, only from a signed link; and the
+        ids the cluster saw used by more than one node (shared_ids)."""
+        targets = cluster.all_targets()
+        shared_ids = getattr(cluster, "shared_ids", None)
+        shared = {str(r.get("id")) for r in shared_ids() if isinstance(r, dict)} \
+            if callable(shared_ids) else set()
+        if not targets:
+            return [], shared
+        answers = await asyncio.gather(*[cluster.fetch_peer(t) for t in targets],
+                                       return_exceptions=True)
+        out = []
+        for target, data in zip(targets, answers, strict=True):
+            if not isinstance(data, dict) or \
+                    (cluster.peer_state(target) or {}).get("auth") != "v2":
+                continue
+            report = _policy.ring_report(data)
+            if report is not None:
+                out.append(report)
+        return out, shared
+
+    def _ring_said(self, gate: _policy.Gate) -> bool:
+        """The mode auto, while the ring is in use (a wait, an early-ring node, a failure
+        noted): the log line and the audit record of a gate that opens (update_ring_open)
+        or holds the release (update_ring_hold), once per release and change; whether the
+        record changed."""
+        s = self.settings
+        rec = self._data.get("rings")
+        if s.mode != "auto" or not gate.version or not isinstance(rec, dict):
+            return False
+        x = rec["versions"].get(gate.version)
+        if x is None or x["said"] == gate.state or not _policy.in_use(
+                rec, s.ring_wait_days, self.clock()):
+            return False
+        before, x["said"] = x["said"], gate.state
+        if gate.state == "open":
+            self.state.log(f"updates: ring: the gate of ser2netweb {gate.version} is open: "
+                           f"{gate.why}")
+            self._audit("local", "update_ring_open", gate.why, "auto")
+        elif gate.state == "held":
+            self.state.log(f"WARNING: updates: ring: {gate.why}")
+            self._audit("local", "update_ring_hold", f"{gate.version}: {gate.why}", "auto")
+        elif before:
+            self.state.log(f"updates: ring: {gate.why}")
+        return True
 
     # ---- running ----
     async def before_start(self) -> None:
@@ -713,7 +892,7 @@ class UpdateChecker:
                     continue
                 await self._load()
                 if self._installer is None:   # (its kind: other nodes are told it)
-                    await self.refresh()
+                    await self.refresh(ring=False)
                 self._relay_found()
                 try:
                     at = await self._auto()
@@ -846,6 +1025,12 @@ class UpdateChecker:
         self._data["next_at"] = self.next_at
         self._report(previous, result)
         self._drop_approval(result=result)
+        version = str((result.get("latest") or {}).get("version") or "")
+        if self.settings.ring == "main" and result.get("state") in ("available", "unverified") \
+                and newer(version, __version__):
+            # (the main ring's wait counts from it when no early-ring node runs it)
+            self._data["rings"], _new = _policy.note_found(self._data.get("rings"), version,
+                                                           self.clock())
         await self._save()
         self.result = result   # (shown once it is kept)
 
@@ -938,9 +1123,19 @@ class UpdateChecker:
         if audit is not None:
             audit(ip, action, detail, user=user)
 
-    async def refresh(self, force: bool = False) -> None:
+    async def refresh(self, force: bool = False, ring: bool = True) -> None:
         """Ask this installation's installer again what it can do, and read what is
-        staged (off the event loop; at most every ASK_AGAIN_S unless `force`)."""
+        staged (off the event loop; at most every ASK_AGAIN_S unless `force`). In the
+        modes notify and download, with `ring` (the pages, the REST API), the update ring
+        is looked at too (_ring_look: the cluster's nodes at most every RING_POLL_S); the
+        mode auto's loop does that itself."""
+        if ring and self.settings.active and self.settings.mode in ("notify", "download") \
+                and self.settings.ring == "main":
+            try:
+                await self._load()
+                await self._ring_look()
+            except Exception as e:  # (the ring stops no page)
+                self.state.log(f"WARNING: updates: ring: {type(e).__name__}: {e}")
         now = time.monotonic()
         if not force and self._installer is not None and now - self._asked_at < ASK_AGAIN_S:
             return
@@ -1051,14 +1246,19 @@ class UpdateChecker:
     # ---- the mode auto ----
     async def _auto(self) -> Optional[float]:
         """One pass of the mode auto (the loop): note the window this pass runs in, drop
-        an approval that is no longer of use, decide (policy.decide), log a change once,
-        and install when the decision says so. Returns when to decide again (None: at the
-        next check or IDLE_S)."""
+        an approval that is no longer of use, look at the update ring (_ring_look: the
+        cluster's nodes when due, and again just before an install), decide
+        (policy.decide), log a change once, and install when the decision says so. Returns
+        when to decide again (None: at the next check or IDLE_S)."""
         s = self.settings
         if not s.active or s.mode != "auto":
             self._auto_said = ("", "", "")
             return None
         await self.refresh()
+        try:
+            await self._ring_look()
+        except Exception as e:  # (decided by what the record says)
+            self.state.log(f"WARNING: updates: ring: {type(e).__name__}: {e}")
         now = self.clock()
         auto = self._auto_data()
         cur = _policy.window_at(s.window, now)
@@ -1069,6 +1269,13 @@ class UpdateChecker:
         if changed:
             await self._save()
         d = self._decision(now)
+        if d.state == "install" and s.ring == "main" and self._cluster_on():
+            # (what the early ring says, asked again just before it installs)
+            try:
+                await self._ring_look(fresh=True)
+            except Exception as e:  # (decided by what the record says)
+                self.state.log(f"WARNING: updates: ring: {type(e).__name__}: {e}")
+            d = self._decision(now)
         offered = self.offered()
         version = str(((offered or {}).get("latest") or {}).get("version") or "")
         if (version, d.state, d.why) != self._auto_said and d.state not in ("off", "install"):
@@ -1100,15 +1307,36 @@ class UpdateChecker:
                        f"window ({by})")
         return None
 
+    def verified_here(self, version: str) -> tuple[bool, str]:
+        """Whether `version` is the release offered and this node verified it itself
+        (policy.self_verified: the check's result, else the staged release's), and why
+        not."""
+        offered = self.offered()
+        if offered is None or offered.get("state") == "rejected" \
+                or (offered.get("latest") or {}).get("version") != version:
+            return False, f"ser2netweb {version} is not the release the update check offers"
+        mine, why = _policy.self_verified(str((offered.get("source") or {}).get("kind") or ""),
+                                          str(offered.get("state") or ""),
+                                          offered.get("verification"))
+        staged = self.staged()
+        if not mine and staged is not None and staged["version"] == version:
+            mine, _why = _policy.self_verified(
+                str(staged["source"].get("kind") or ""), staged["state"],
+                staged.get("verification"), str(staged.get("approved_by") or ""), staged=True)
+        return mine, why
+
     async def approve(self, version: str, *, by: str, ip: str,
-                      approve: bool = True) -> dict[str, Any]:
+                      approve: bool = True, verified_only: bool = False) -> dict[str, Any]:
         """An admin's approval of `version` (the offered release) for the maintenance
         window, in the auto mode; `approve=False` withdraws it. Kept in update-state.json
         ("approved": one release; dropped when it is installed or another is offered) and
         the audit log (update_approve / update_unapprove); a release that could not be
         verified completely and is staged gets `by` in its staged.json. Returns the status
-        (public=False). Raises InstallRefused ("off", "not-auto", "not-found",
-        "not-needed")."""
+        (public=False). `verified_only` (a token with a scope, another cluster node): only a
+        release this node verified itself - a minor or major one - is approved, never one
+        that rests on a relay's vouch, was not verified or not compared with GitHub.
+        Raises InstallRefused ("off", "not-auto", "not-found", "not-needed",
+        "not-verified")."""
         s = self.settings
         if not s.active:
             raise InstallRefused("off", "updates are off (updates.mode): nothing is approved")
@@ -1148,6 +1376,12 @@ class UpdateChecker:
         if not reasons:
             raise InstallRefused("not-needed", f"ser2netweb {version} needs no approval: it is "
                                                "installed in the maintenance window by itself")
+        if verified_only and set(reasons) - {"minor", "major"}:
+            raise InstallRefused("not-verified", f"ser2netweb {version} is not verified by this "
+                                 "node itself (" + ", ".join(
+                                     _policy.REASON_TEXTS.get(r, r) for r in reasons
+                                     if r not in ("minor", "major")) + "): only an admin of "
+                                 "this node approves it")
         self._data["approved"] = {"version": version, "by": by, "at": self.clock(),
                                   "reasons": reasons}
         await self._save()
@@ -1161,6 +1395,43 @@ class UpdateChecker:
                        f"for the maintenance window by {by}")
         self.nudge()
         return self.status(public=False)
+
+    def _peer_allowed(self) -> None:
+        """A cluster node may manage this node's updates (a Fleet updates page, a fleet
+        rollout) only with updates.allow_peer_install. Raises InstallRefused."""
+        if self.settings.allow_peer_install is not True:
+            raise InstallRefused("not-allowed", "this node does not take update requests from "
+                                                "other cluster nodes "
+                                                "(updates.allow_peer_install is off)")
+        if not self.settings.active:
+            raise InstallRefused("off", "updates are off (updates.mode)")
+
+    async def peer_check(self, *, actor: str, node: str, ip: str) -> dict[str, Any]:
+        """A cluster node's Fleet updates page asks this node to check now (3.5.0): only
+        with updates.allow_peer_install; at most once a minute, as Check now. Returns
+        {"checked": whether the sources were asked, "state", "latest"}. Raises
+        InstallRefused ("not-allowed", "off")."""
+        self._peer_allowed()
+        out, asked = await self.check_now()
+        who = f"{actor}@{node}"
+        if asked:
+            self._audit(ip, "update_check", f"{out.get('state', '')} (asked by {who})", who)
+        latest = out.get("latest") or {}
+        return {"checked": asked, "state": out.get("state", ""),
+                "latest": latest.get("version", "") if isinstance(latest, dict) else ""}
+
+    async def peer_approve(self, version: str, *, approve: bool, actor: str, node: str,
+                           ip: str) -> dict[str, Any]:
+        """A cluster node's Fleet updates page approves `version` for this node's
+        maintenance window (or withdraws that; 3.5.0): only with
+        updates.allow_peer_install, otherwise as an admin's approval here (approve()).
+        Raises InstallRefused ("not-allowed", "off", "not-auto", "not-found",
+        "not-needed")."""
+        self._peer_allowed()
+        out = await self.approve(version, by=f"{actor}@{node}", ip=ip, approve=approve,
+                                 verified_only=True)
+        auto = (out.get("install") or {}).get("auto") or {}
+        return {"state": auto.get("state", ""), "approved": bool(auto.get("approved"))}
 
     async def peer_install(self, version: str, *, actor: str, node: str, rollout: str,
                            force: bool, ip: str) -> dict[str, Any]:
@@ -1475,7 +1746,7 @@ class UpdateChecker:
         self._download_tried = tried
 
     async def _download(self, version: str) -> None:
-        await self.refresh()
+        await self.refresh(ring=False)
         if not self._available[0]:
             return   # (the command for this kind of installation stays)
         pending = await asyncio.to_thread(_install.read_pending, self.state.data_dir)

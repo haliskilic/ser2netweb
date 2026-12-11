@@ -672,7 +672,7 @@
   {#- an installation's progress and outcome, and "Install": asked for again every 2 s
       while one is under way (286 from the server ends that) #}
   {% set hide_offer = install_preview and install_preview.valid %}
-  {% if not ui.running %}{% include "_update_auto.html" %}{% endif %}
+  {% if not ui.running %}{% include "_update_ring.html" %}{% include "_update_auto.html" %}{% endif %}
   <div id="update-install"{% if ui.running %} hx-get="{{ base }}/api/updates/install" hx-trigger="every 2s" hx-swap="innerHTML"{% endif %}>
   {% include "_update_install.html" %}
   </div>
@@ -718,6 +718,18 @@
           <option value="at-start" {% if uf.missed == 'at-start' %}selected{% endif %}>{{ _("install soon after it starts (ten minutes), until the next window begins") }}</option>
         </select></label>
     </fieldset>
+    <fieldset>
+      <legend>{{ _("Update ring") }} <span class="muted">({{ _("in a LAN cluster: the early ring’s nodes take a release first; the mode Automatic of a main-ring node installs it only once every early-ring node runs it and its check of itself passed, and none was rolled back from it. Install, and an update of the cluster from the cluster panel, don’t wait.") }})</span></legend>
+      <div class="grid2">
+        <label>{{ _("This node’s ring") }}
+          <select name="updates_ring">
+            <option value="main" {% if uf.ring != 'early' %}selected{% endif %}>{{ _("Main: waits for the early ring") }}</option>
+            <option value="early" {% if uf.ring == 'early' %}selected{% endif %}>{{ _("Early: gets releases first") }}</option>
+          </select></label>
+        <label>{{ _("Main ring waits at least (days)") }} <input type="number" name="updates_ring_wait_days" min="0" max="60" value="{{ uf.ring_wait_days }}"></label>
+      </div>
+      <p class="muted">{{ _("The days count from when the first early-ring node was seen running the release, or, without an early-ring node, from when this node found it. 0 with no early-ring node: as without rings. Nodes before 3.5.0 have no ring and don’t keep these settings.") }}</p>
+    </fieldset>
     <label class="chk"><input type="checkbox" name="updates_allow_peer_install" {% if uf.allow_peer_install %}checked{% endif %}> {{ _("Let an admin of another node of the LAN cluster have a release installed here (a rollout from the cluster panel): only the release this node’s own check found and verified itself, on an installation whose installer restarts ser2netweb; also a minor or major release, and, when that admin says so, while something runs here") }}</label>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save updates") }}</button>
@@ -737,7 +749,8 @@
   {% elif cert %}
   <p class="mb-sm">{{ _('Certificate: <span class="mono">%(subject)s</span>', subject=cert.subject|softbreak) }}{% if cert.self_signed %} <span class="tag">{{ _("self-signed") }}</span>{% endif %}
     {% if cert.state == 'expired' %}<span class="tag tag-danger">{{ _("expired") }}</span>{% elif cert.state == 'not_yet_valid' %}<span class="tag tag-danger">{{ _("not valid yet") }}</span>{% elif cert.state == 'expiring' %}<span class="tag tag-warn">{{ ngettext("ends in %(num)s day", "ends in %(num)s days", cert.days) }}</span>{% else %}<span class="tag">{{ ngettext("%(num)s day left", "%(num)s days left", cert.days) }}</span>{% endif %}<br>
-    <span class="muted">{{ _("Valid from %(start)s to %(end)s UTC", start=cert.start, end=cert.end) }}{% if cert.names %} · {{ _("names: %(names)s", names=cert.names|softbreak) }}{% endif %}</span></p>
+    <span class="muted">{{ _("Valid from %(start)s to %(end)s UTC", start=cert.start, end=cert.end) }}{% if cert.names %} · {{ _("names: %(names)s", names=cert.names|softbreak) }}{% endif %}</span>
+    {%- if cert.sha256 %}<br><span class="muted" id="tls-fingerprint">{{ _("SHA-256 fingerprint (what another node’s Fleet updates page asks to confirm):") }} <span class="mono">{{ cert.sha256|softbreak }}</span></span>{% endif %}</p>
   {% if cert.state == 'expired' %}<div class="banner warn">{{ _("By this server’s clock the certificate ended at %(end)s UTC: browsers and clients that check it refuse the connection. Renew it, or generate a new self-signed one.", end=cert.end) }}</div>
   {% elif cert.state == 'not_yet_valid' %}<div class="banner warn">{{ _("The certificate starts at %(start)s UTC, later than this server’s clock reads: the clock is behind (see Admin interface), or the certificate was made while a clock was ahead. Clients whose clock reads earlier refuse it.", start=cert.start) }}</div>{% endif %}
   {% endif %}
@@ -848,7 +861,7 @@
     {% for t in api_token_rows %}
       <tr>
         <td class="mono">{{ t.name }}{% if t.expired %} <span class="tag">{{ _("expired") }}</span>{% endif %}<br><span class="muted">{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</span></td>
-        <td class="mono">{{ t.role }}</td>
+        <td class="mono">{% if t.scope %}{{ {'fleet-monitor': _("Fleet: monitor"), 'fleet-update': _("Fleet: monitor and update")}.get(t.scope, t.scope) }}{% else %}{{ t.role }}{% endif %}</td>
         <td>
           <form method="post" action="{{ base }}/settings/api-tokens/revoke" class="inline"
                 data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401; the other tokens keep working.', name=t.name) }}">
@@ -870,9 +883,12 @@
     <div class="grid2">
       <label>{{ _("Name") }} <input type="text" name="name" value="{{ nt.name }}" placeholder="{{ _('e.g. %(example)s', example='prometheus') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
       <label>{{ _("Role") }} <span class="muted">({{ _("viewer = read-only") }})</span>
-        <select name="role"><option value="viewer"{% if nt.role != 'operator' %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option></select>
+        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
+          <option value="fleet-monitor"{% if nt.role == 'fleet-monitor' %} selected{% endif %}>{{ _("Fleet: monitor") }}</option>
+          <option value="fleet-update"{% if nt.role == 'fleet-update' %} selected{% endif %}>{{ _("Fleet: monitor and update") }}</option></select>
       </label>
     </div>
+    <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }}</p>
     <label>{{ _("Expires after (days)") }} <span class="muted">({{ _("empty or 0 = never · at most %(max)s", max=api_token_days_max) }})</span>
       <input type="number" name="expires_days" min="0" max="{{ api_token_days_max }}" value="{{ nt.expires_days }}">
     </label>

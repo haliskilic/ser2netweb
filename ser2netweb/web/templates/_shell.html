@@ -10,8 +10,9 @@
   <nav>
     <a href="{{ base }}/">{{ _("Mappings") }}</a>
     <a href="{{ base }}/can" title="{{ _('CAN buses') }}">CAN</a>
-    <a href="{{ base }}/settings">{{ _("Settings") }}</a>
     {% set u = request.state.user %}
+    {% if u and u.role == 'admin' and u.source != 'anonymous' %}<a href="{{ base }}/fleet" title="{{ _('The updates of this node, the cluster’s nodes and other nodes') }}">{{ _("Fleet updates") }}</a>{% endif %}
+    <a href="{{ base }}/settings">{{ _("Settings") }}</a>
     {% if u and u.source == 'anonymous' %}<span class="muted mono who" title="{{ _('login is switched off — open access') }}">{{ _("no login · %(role)s", role=u.role) }}</span>
     {%- if login_notice_url %} <a href="{{ login_notice_url }}" target="_blank" rel="noopener noreferrer">{{ _("Notice") }}</a>
     {%- elif login_notice %} <a href="{{ base }}/login#notice">{{ _("Notice") }}</a>{% endif %}

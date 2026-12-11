@@ -1,0 +1,79 @@
+{#- The Fleet updates page's table (routes/fleet.py: rows of updates/fleet.py Fleet.survey)
+    and its actions: the nodes ticked go with the button pressed to /api/fleet/action; the
+    results (or a rollout's progress) open in the panel above. #}
+{% from "_macros.html" import update_state_label %}
+{% set autos = {'approval-needed': _("approval needed"), 'waiting-ring': _("waits for the early ring"), 'waiting-window': _("waits for its window"), 'waiting-busy': _("waits: busy"), 'waiting-download': _("downloading"), 'install': _("installs now"), 'installing': _("installing"), 'manual': _("an admin installs it")} %}
+{% set installs = {'downloading': _("downloading"), 'installing': _("installing"), 'waiting-restart': _("waits for a restart"), 'failed': _("failed"), 'rolled-back': _("rolled back"), 'staged': _("downloaded")} %}
+<form id="fleet-form" hx-post="{{ base }}/api/fleet/action" hx-target="#form-panel" hx-swap="innerHTML show:top" hx-disabled-elt="find button">
+<div class="table-scroll">
+<table class="grid list stackable fleet-nodes" id="fleet-nodes">
+  <thead>
+    <tr><th>{{ _("Node") }}</th><th>{{ _("Address") }}</th><th>{{ _("Version") }}</th><th>{{ _("Installation") }}</th><th>{{ _("Updates") }}</th><th>{{ _("Ring") }}</th><th>{{ _("Last seen") }}</th><th>{{ _("State") }}</th></tr>
+  </thead>
+  <tbody>
+  {% for n in rows %}
+    {% set u = n.updates or {} %}
+    <tr id="fleet-row-{{ n.dom }}">
+      <td class="col-name">{% if n.key %}<label class="chk"><input type="checkbox" name="node" value="{{ n.key }}" id="fleet-node-{{ n.dom }}"{% if n.key in chosen %} checked{% endif %}> <strong>{{ n.name }}</strong></label>{% else %}<strong>{{ n.name }}</strong>{% endif %}
+        {%- if n.kind == 'self' %} <span class="tag">{{ _("this node") }}</span>{% elif n.kind == 'peer' %} <span class="tag">{{ _("cluster") }}</span>{% else %} <span class="tag">{{ _("remote") }}</span>{% endif %}
+        {%- if n.kind == 'remote' and not n.may_install %} <span class="tag">{{ _("monitor only") }}</span>{% endif %}
+        {%- if n.same_as %}{% set other = _("this node") if n.same_self else n.same_as %} <span class="tag tag-warn" title="{{ _('The same node (its id) as %(other)s', other=other) }}">{{ _("same as %(other)s", other=other) }}</span>{% endif %}</td>
+      <td class="mono" data-label="{{ _('Address') }}">{% if n.url %}<a href="{{ n.url }}" rel="noopener noreferrer" target="_blank">{{ n.addr }}</a>{% else %}{{ n.addr }}{% endif %}
+        {%- if n.plain_http %} <span class="tag tag-warn" title="{{ _('Plain HTTP: the token crosses the network in clear') }}">HTTP</span>{% endif %}</td>
+      <td class="mono" data-label="{{ _('Version') }}">{% if n.version %}{{ n.version }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('Installation') }}">{% if n.install_kind %}<span class="mono">{{ n.install_kind }}</span>{% endif %}
+        {%- if n.online %}{% if n.self_update and n.restarts %} <span class="muted">· {{ _("updates itself") }}</span>{% elif n.self_update %} <span class="muted">· {{ _("installs, then a restart by hand") }}</span>{% elif n.how %} <span class="muted">· {{ _("by hand") }}</span>{% endif %}{% endif %}
+        {%- if n.how and n.how.commands %}<details class="fleet-how"><summary>{{ _("Command") }}</summary><pre class="mono">{{ n.how.commands|join("\n") }}</pre></details>{% endif %}
+        {%- if n.scope_text %}<br><span class="muted{% if n.token and n.token.full %} warn-text{% endif %}" title="{{ _('What this node’s token may do there') }}">{{ _("token: %(what)s", what=n.scope_text) }}</span>{% endif %}</td>
+      <td data-label="{{ _('Updates') }}">{% if n.online %}{{ update_state_label(u) }}
+        {%- if u.auto and u.auto in autos %} <span class="muted">· {{ autos[u.auto] }}</span>{% endif %}
+        {%- if u.install and u.install in installs %} <span class="tag">{{ installs[u.install] }}</span>{% endif %}
+        {%- if u.last and u.last.to %}<br><span class="muted">{{ _("last: %(version)s %(state)s", version=u.last.to, state=u.last.state) }}</span>{% endif %}
+        {%- else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('Ring') }}">{% if n.ring == 'early' %}<span class="tag">{{ _("early") }}</span>{% elif n.ring == 'main' %}{{ _("main") }}{% if n.ring_wait_days and n.ring_wait_days > 0 %} <span class="muted">({{ ngettext("waits %(num)s day", "waits %(num)s days", n.ring_wait_days) }})</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('Last seen') }}">{% if n.seen_at %}{{ _("%(ago)s ago", ago=n.seen_at|since) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td data-label="{{ _('State') }}"><span class="dot {% if n.status == 'ok' and n.online %}on{% elif n.status in ['tls-changed', 'tls-unconfirmed'] %}warn{% elif n.status in ['token-refused', 'plain-http', 'not-ser2netweb', 'error'] %}err{% else %}off{% endif %}"></span>{{ n.status_text }}
+        {%- if n.detail and n.status != 'ok' %}<br><span class="muted">{{ n.detail }}</span>{% endif %}
+        {%- if n.kind == 'remote' and n.status in ['tls-changed', 'tls-unconfirmed'] and n.fingerprint %}<br><span class="muted">{{ _("It presents:") }} <span class="mono">{{ n.fingerprint|softbreak }}</span></span>
+        <button type="button" class="btn sm" id="fleet-confirm-{{ n.dom }}" hx-post="{{ base }}/api/fleet/confirm" hx-vals='{"id": "{{ n.remote }}", "fingerprint": "{{ n.fingerprint }}"}' hx-swap="none"
+                hx-confirm="{{ _('Trust this certificate for %(name)s from now on? Compare its fingerprint with Settings → Admin TLS on that node first.', name=n.name) }}">{{ _("Confirm this certificate") }}</button>{% endif %}
+        {%- if n.kind == 'remote' %}<br><button type="button" class="btn sm danger" id="fleet-remove-{{ n.dom }}" hx-post="{{ base }}/api/fleet/remove" hx-vals='{"id": "{{ n.remote }}"}' hx-swap="none"
+                hx-confirm="{{ _('Remove %(name)s from this page? Its token is forgotten here (revoke it on that node too).', name=n.name) }}">{{ _("Remove") }}</button>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<div class="toolbar fleet-actions" id="fleet-actions">
+  <label>{{ _("Release") }}
+    <select name="version" id="fleet-version">
+      <option value="">{{ _("each node’s own") }}</option>
+      {% for v in versions %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>{{ _("Roll out: nodes at a time after the first") }}
+    <select name="batch" id="fleet-batch">
+      {% for b in range(1, batch_max + 1) %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="chk"><input type="checkbox" name="force" value="1" id="fleet-force"> {{ _("Also when something runs on a node that the installation interrupts") }}</label>
+</div>
+<div class="toolbar">
+  <button type="submit" class="btn sm" name="action" value="refresh" id="fleet-refresh">{{ _("Refresh") }}</button>
+  <button type="submit" class="btn sm" name="action" value="check" id="fleet-check">{{ _("Check now") }}</button>
+  <button type="submit" class="btn sm" name="action" value="approve" id="fleet-approve"
+          hx-confirm="{{ _('Approve the release for the maintenance window of the nodes ticked?') }}">{{ _("Approve") }}</button>
+  <button type="submit" class="btn sm" name="action" value="install" id="fleet-install"
+          hx-confirm="{{ _('Install the release on every node ticked now? Each one restarts, this node last.') }}">{{ _("Install") }}</button>
+  <button type="submit" class="btn sm primary" name="action" value="rollout" id="fleet-rollout"
+          hx-confirm="{{ _('Roll the release out to the nodes ticked: one first, then a few at a time, stopping at the first failure?') }}">{{ _("Roll out") }}</button>
+</div>
+{% set notes = rows|selectattr("why")|list %}
+{% if notes %}
+<details class="mt-sm" id="fleet-why"><summary>{{ _("What each node does not take, and why") }}</summary>
+  <ul>
+  {% for n in notes %}<li><strong>{{ n.name }}</strong>: {% for a, w in n.why.items() %}{{ {'check': _("Check now"), 'approve': _("Approve"), 'install': _("Install"), 'refresh': _("Refresh")}[a] }}: {{ w }}{% if not loop.last %}; {% endif %}{% endfor %}</li>{% endfor %}
+  </ul>
+</details>
+{% endif %}
+</form>

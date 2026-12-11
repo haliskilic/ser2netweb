@@ -1,0 +1,57 @@
+{#- "Add a node…" of the Fleet updates page (routes/fleet.py): step 1, its address; step 2,
+    what it answered - its certificate's fingerprint to confirm - and its token, pasted or
+    made on the node with its admin's user name and password (sent to it once, not kept).
+    A password or a token is never put back into the form. #}
+<form class="fleet-add authform" id="fleet-add-form" hx-post="{{ base }}/api/fleet/add" hx-target="#form-panel" hx-swap="innerHTML show:top"
+      hx-disabled-elt="find button[type=submit]">
+  <div class="form-head">
+    <h3 id="panel-title" tabindex="-1">{{ _("Add a node") }}</h3>
+    <button type="button" class="btn sm" id="fleet-add-cancel" data-cancel>{{ _("Cancel") }}</button>
+  </div>
+  {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
+  <input type="hidden" name="step" value="{{ step }}">
+  {% if step == 1 %}
+  <label>{{ _("Address") }} <span class="muted">({{ _("its web UI: https://host:port") }})</span>
+    <input type="text" name="url" id="fleet-add-url" value="{{ url }}" placeholder="https://192.168.1.20:8080" required autocomplete="off"></label>
+  <label>{{ _("Name") }} <span class="muted">({{ _("optional: its own name otherwise") }})</span>
+    <input type="text" name="name" id="fleet-add-name" value="{{ label }}" maxlength="64" autocomplete="off"></label>
+  <label class="chk"><input type="checkbox" name="may_install" value="1" id="fleet-add-may-install"{% if may_install %} checked{% endif %}> {{ _("May install updates") }}</label>
+  <p class="muted">{{ _("Unticked: monitor only — this page shows the node but checks, approves and installs nothing there.") }}</p>
+  <label class="chk"><input type="checkbox" name="plain_http_trusted" value="1" id="fleet-add-plain"{% if plain_http_trusted %} checked{% endif %}> {{ _("I trust this network (plain HTTP)") }}</label>
+  <p class="muted">{{ _("Only for an http:// address: the node’s token then crosses the network in clear, readable by anyone on the way. Turn on Admin TLS on the node instead if you can.") }}</p>
+  <div class="actions">
+    <button type="submit" class="btn primary" id="fleet-add-connect">{{ _("Connect") }}</button>
+  </div>
+  {% else %}
+  <input type="hidden" name="url" value="{{ url }}">
+  <input type="hidden" name="name" value="{{ label }}">
+  {% if may_install %}<input type="hidden" name="may_install" value="1">{% endif %}
+  {% if plain_http_trusted %}<input type="hidden" name="plain_http_trusted" value="1">{% endif %}
+  <p><span class="mono">{{ url }}</span> {{ _("answers as ser2netweb.") }} {% if may_install %}{{ _("It may install updates.") }}{% else %}<span class="tag">{{ _("monitor only") }}</span>{% endif %}</p>
+  {% if fingerprint %}
+  <input type="hidden" name="tls_sha256" value="{{ fingerprint }}">
+  <p>{{ _("Its certificate’s SHA-256 fingerprint:") }}<br><span class="mono" id="fleet-add-fingerprint">{{ fingerprint|upper|softbreak }}</span>{% if ca_valid %} <span class="tag">{{ _("issued for this name by a CA this system trusts") }}</span>{% endif %}</p>
+  <label class="chk"><input type="checkbox" name="confirm" value="1" id="fleet-add-confirm"> {{ _("This is the node’s certificate (its Settings → Admin TLS shows the same fingerprint)") }}</label>
+  <p class="muted">{{ _("From now on this node talks to it only while it presents this certificate (or one a trusted CA issued for its name); after a change, the table asks you to confirm the new one.") }}</p>
+  {% else %}
+  <div class="banner warn">{{ _("Plain HTTP: the token crosses the network in clear.") }}</div>
+  {% endif %}
+  <fieldset class="fleet-token">
+    <legend>{{ _("Its REST API token") }}</legend>
+    <label class="chk"><input type="radio" name="how" value="paste" id="fleet-add-paste"{% if how != 'create' %} checked{% endif %}> {{ _("Paste a token made on the node") }}</label>
+    <p class="muted">{{ _("On the node: Settings → REST API token, role “Fleet: monitor and update” (or “Fleet: monitor” for monitor only). A full admin token works too, but grants far more than this page needs.") }}</p>
+    <label>{{ _("Token") }} <input type="password" name="token" id="fleet-add-token" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore></label>
+    {#- (a user name and password only over https://: never in clear) #}
+    {% set off = '' if fingerprint else ' disabled' %}
+    <label class="chk"><input type="radio" name="how" value="create" id="fleet-add-create"{% if how == 'create' and fingerprint %} checked{% endif %}{{ off }}> {{ _("Create it on the node (3.5.0 or later)") }}</label>
+    {% if fingerprint %}<p class="muted">{{ _("With an admin’s local account of that node: the user name, password and two-factor code are sent to it once, over this connection, and kept nowhere. Its sign-in limits apply, and its audit log records the token made.") }}</p>
+    {% else %}<p class="muted" id="fleet-add-create-off">{{ _("A user name and password are sent only over https://: for an http:// address, paste a token made on the node.") }}</p>{% endif %}
+    <label>{{ _("User name") }} <input type="text" name="user" id="fleet-add-user" value="{{ user }}" autocomplete="off"{{ off }}></label>
+    <label>{{ _("Password") }} <input type="password" name="password" id="fleet-add-password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore{{ off }}></label>
+    <label>{{ _("Two-factor code") }} <span class="muted">({{ _("when the account has it") }})</span> <input type="text" name="totp" id="fleet-add-totp" inputmode="numeric" autocomplete="off" maxlength="12"{{ off }}></label>
+  </fieldset>
+  <div class="actions">
+    <button type="submit" class="btn primary" id="fleet-add-submit">{{ _("Add the node") }}</button>
+  </div>
+  {% endif %}
+</form>

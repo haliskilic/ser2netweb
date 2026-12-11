@@ -69,19 +69,33 @@ def challenge(ctx: Ctx, request: Request, user: User, nxt: str = "") -> Redirect
 def routes(ctx: Ctx) -> list[BaseRoute]:
     state, render, client_ip = ctx.state, ctx.render, ctx.client_ip
     current_user, set_session = ctx.current_user, ctx.set_session
-    code_limiter = LoginRateLimiter(CODE_ATTEMPTS, CODE_WINDOW_S)   # per account
     # what turning it on or off said, for the page its redirect leads to (as Settings does:
     # Post/Redirect/Get), by the browser's CSRF token and the account
     flash = _Flash()
-    last_step: dict[str, int] = {}   # account -> the time step of its last accepted code
+
+    class _Shared:
+        """The wrong codes per account (CODE_ATTEMPTS in CODE_WINDOW_S) and the time step
+        of each account's last accepted code: AppState's, shared with the Fleet updates
+        enrolment (routes/fleet.py), so a wrong code there counts here too (looked up when
+        used: building the routes reads no state)."""
+
+        @property
+        def limiter(self) -> LoginRateLimiter:
+            return state.totp_limiter
+
+        @property
+        def steps(self) -> dict[str, int]:
+            return state.totp_steps
+
+    shared = _Shared()
 
     def _check(user: User, code: object) -> bool:
         """Is `code` a valid code of `user`'s secret now, and not one used before? Then it
         is used up."""
-        step = totp.verify(user.totp_secret, code, last_step.get(user.username, -1))
+        step = totp.verify(user.totp_secret, code, shared.steps.get(user.username, -1))
         if step is None:
             return False
-        last_step[user.username] = step
+        shared.steps[user.username] = step
         return True
 
     # ---------------- the code step of a sign-in ----------------
@@ -137,12 +151,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if state.rate_limiter.blocked(ip):  # wrong passwords and codes from this address
             return _start_again(request, 429, _("Too many attempts. Wait a few minutes and "
                                                 "try again."))
-        if code_limiter.blocked(user.username):
+        if shared.limiter.blocked(user.username):
             return _start_again(request, 429, _("Too many wrong codes. Wait a few minutes "
                                                 "and sign in again."))
         if not _check(user, form.get("code")):
             state.rate_limiter.record_failure(ip)
-            code_limiter.record_failure(user.username)
+            shared.limiter.record_failure(user.username)
             state.log(f"failed two-factor code for {user.username!r} from {ip}")
             state.failed_logins.add(ip, user.username, "login_failed", "two-factor code")
             state.notifier.emit("login_failed", ip, "", notify.sign_in_detail(
@@ -152,7 +166,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "works, the clock of this server or of your device is off."))
         state.rate_limiter.reset(ip)
         state.name_limiter.reset(user.username)  # as a sign-in with the password alone
-        code_limiter.reset(user.username)
+        shared.limiter.reset(user.username)
         state.log(f"login: {user.username} ({user.role}, local, two-factor) from {ip}")
         ctx.audit(request, "login", f"{user.role}, local, two-factor", user=user.username)
         resp = proxy.redirect(request, _pending_next(request) or "/")
@@ -248,7 +262,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "it never works, the clock of this server or of your device is off."))
         if failed := await _store(request, me, secret):
             return failed
-        last_step[me.username] = step
+        shared.steps[me.username] = step
         state.log(f"two-factor sign-in turned on for {me.username}; their other sessions "
                   "were signed out")
         ctx.audit(request, "totp_enable", me.username)
@@ -266,11 +280,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return proxy.redirect(request, PAGE)  # off already: the page says so
         if not await _password_ok(me, form.get("password")):
             return _page(request, 400, error=_("Current password is incorrect."))
-        if code_limiter.blocked(me.username):
+        if shared.limiter.blocked(me.username):
             return _page(request, 429, error=_("Too many wrong codes. Wait a few minutes and "
                                                "try again."))
         if not _check(me, form.get("code")):
-            code_limiter.record_failure(me.username)
+            shared.limiter.record_failure(me.username)
             return _page(request, 400, error=_("That code is not right. Enter the code your "
                                                "app shows now."))
         if failed := await _store(request, me, ""):
