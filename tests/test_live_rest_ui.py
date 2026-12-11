@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from _asgi import App, cookies, header
 
+from ser2netweb import live
 from ser2netweb.web.api import API_VERSION, openapi_spec
 from ser2netweb.web.auth import hash_password, hash_token
 
@@ -67,11 +68,14 @@ def config(**extra) -> dict:
                            token("00000000000000e2", "robot", OP_T, "operator"),
                            token("00000000000000e3", "root", ADMIN_T, "admin")],
             "mappings": [mapping(A, "alpha", 45101,
-                                 mqtt={"host": "broker", "password": "broker-secret"}),
+                                 mqtt={"host": "broker", "password": "broker-secret",
+                                       "client_key_password": "client-key-secret"}),
                          mapping(B, "beta", 45102)],
             "can_buses": [{"id": BUS, "name": "lab", "enabled": False,
                            "adapter": {"backend": "sim", "channel": "s2n-live-ui"},
-                           "bus": {"bitrate": 125000, "listen_only": True}}],
+                           "bus": {"bitrate": 125000, "listen_only": True},
+                           "mqtt": {"host": "broker", "password": "bus-secret",
+                                    "client_key_password": "bus-key-secret"}}],
             **extra}
 
 
@@ -159,11 +163,17 @@ def test_rest() -> None:
               "If-Match (412 when stale); a GET -> PUT round trip warns of nothing  OK")
 
         # the default: what config.json has; its secrets masked for a viewer token
+        a.state.saved.get_mapping(A).network.tls_key_password = "tls-key-secret"
         st, out, _h = view.call("GET", f"/api/v1/mappings/{A}/default")
         assert st == 200 and out["name"] == "alpha" and out["live_change"] == "changed" \
-            and out["mqtt"]["password"] == "********" and "status" not in out, out
+            and out["mqtt"]["password"] == out["mqtt"]["client_key_password"] == \
+            out["network"]["tls_key_password"] == "********" and "status" not in out, out
+        assert not {"broker-secret", "client-key-secret", "tls-key-secret"} & set(
+            json.dumps(out).split('"')), out
         st, out, _h = op.call("GET", f"/api/v1/mappings/{A}/default")
-        assert out["mqtt"]["password"] == "broker-secret", out
+        assert out["mqtt"]["password"] == "broker-secret" and out["mqtt"][
+            "client_key_password"] == "client-key-secret" and out["network"][
+            "tls_key_password"] == "tls-key-secret", out
         st, made, _h = op.call("POST", "/api/v1/mappings", mapping("x", "gamma", 45103))
         assert st == 201 and made["live_change"] == "added" and made["saved"] is False, made
         assert view.call("GET", f"/api/v1/mappings/{made['id']}/default")[0] == 404
@@ -214,7 +224,8 @@ def test_rest() -> None:
                               {"mappings": [A, B]})
         assert st == 200 and out["saved"] and out["count"] == 2 and \
             {m["id"] for m in out["mappings"]} == {A, B}, out
-        for bad in ({"mappings": "a"}, {"can_buses": [1]}, [A]):
+        for bad in ({"mappings": "a"}, {"can_buses": [1]}, [A], {"mapping": [A]},
+                    {"mappings": [A], "buses": None}):
             st, out, _h = op.call("POST", "/api/v1/live-changes/save-default", bad)
             assert st == 400, (bad, st, out)
         st, out, _h = op.call("POST", "/api/v1/live-changes/save-default", {"mappings": ["nope"]})
@@ -225,15 +236,38 @@ def test_rest() -> None:
         # CAN buses: an admin token's; the bus's answers say how it differs too
         st, out, _h = admin.call("PATCH", f"/api/v1/can/buses/{BUS}", {"notes": "x"})
         assert st == 200 and out["live_change"] == "changed" and out["saved"] is False, out
-        st, out, _h = view.call("GET", f"/api/v1/can/buses/{BUS}/default")
-        assert st == 200 and out["notes"] == "" and out["live_change"] == "changed", out
+        for who in (view, admin):   # (a bus's secrets: in no answer)
+            st, out, _h = who.call("GET", f"/api/v1/can/buses/{BUS}/default")
+            assert st == 200 and out["notes"] == "" and out["live_change"] == "changed" \
+                and out["mqtt"]["password"] == out["mqtt"]["client_key_password"] == \
+                "********", out
         st, out, _h = op.call("POST", f"/api/v1/can/buses/{BUS}/save-default")
         assert st == 403, out
         st, out, _h = op.call("POST", "/api/v1/live-changes/save-default")
         assert st == 403 and "admin token" in out["detail"], out
+        # an operator token's call takes no CAN bus, also not one whose live change comes
+        # about while it waits for the configuration lock (here: hidden from its check)
+        real, seen = live.live_changes, []
+
+        def bus_change_after_the_check(state):
+            out = real(state)
+            if not seen:
+                seen.append(1)
+                out.can_buses.clear()
+            return out
+        for path in ("/api/v1/live-changes/save-default", "/api/v1/live-changes/revert"):
+            seen.clear()
+            live.live_changes = bus_change_after_the_check
+            try:
+                st, out, _h = op.call("POST", path)
+            finally:
+                live.live_changes = real
+            assert st == 200 and out["can_buses"] == [] and seen, (path, out)
+            assert live.can_bus_change(a.state, BUS) == "changed", path
+        assert on_disk(a)["can_buses"][0]["notes"] == ""
         st, out, _h = op.call("PATCH", f"/api/v1/mappings/{A}", {"name": "alpha3"})
         st, out, _h = op.call("POST", "/api/v1/live-changes/save-default", {"mappings": None})
-        assert st == 200 and out["count"] == 2 and out["live_changes"] == 1, out   # (+ gamma)
+        assert st == 200 and out["count"] == 1 and out["live_changes"] == 1, out
         st, out, _h = op.call("POST", "/api/v1/live-changes/revert", {"can_buses": [BUS]})
         assert st == 403, out
         st, out, _h = admin.call("POST", f"/api/v1/can/buses/{BUS}/revert")
@@ -241,14 +275,18 @@ def test_rest() -> None:
         assert admin.call("POST", "/api/v1/can/buses/nosuchbus0001/revert")[0] == 404
         st, out, _h = admin.call("DELETE", f"/api/v1/can/buses/{BUS}")
         assert st == 200 and out["live_change"] == "removed", out
+        for path in ("/api/v1/live-changes/save-default", "/api/v1/live-changes/revert"):
+            st, out, _h = op.call("POST", path)   # (a bus deleted live is one too)
+            assert st == 403 and live.can_bus_change(a.state, BUS) == "removed", (path, out)
         st, out, _h = op.call("PATCH", f"/api/v1/mappings/{A}", {"name": "alpha4"})
         st, out, _h = admin.call("POST", "/api/v1/live-changes/save-default")
         assert st == 200 and out["count"] == 2 and "can_buses" not in on_disk(a), out
         assert "\tapi_live_save_all\t2: " in audit(a), audit(a)[-600:]
         st, out, _h = admin.call("POST", "/api/v1/live-changes/revert")
         assert st == 200 and out["count"] == 0, out
-        print("REST: CAN buses' save-default / revert (admin tokens), GET .../default; "
-              "several with CAN buses in them need an admin token (403)  OK")
+        print("REST: CAN buses' save-default / revert (admin tokens), GET .../default "
+              "(secrets masked); several with CAN buses in them need an admin token (403), "
+              "and an operator token's takes none, also one changed meanwhile  OK")
 
     spec = json.loads(json.dumps(openapi_spec(None)))
     paths = spec["paths"]
@@ -347,6 +385,10 @@ def test_dashboard() -> None:
         assert [m["id"] for m in on_disk(a)["mappings"]] == [A]
         st, _out, h = view.call("POST", f"/api/mappings/{A}/save-default")
         assert st == 403
+        for path in ("/api/mappings/nosuchmap0001/save-default",
+                     "/api/mappings/nosuchmap0001/revert"):
+            st, out, _h = op.call("POST", path)
+            assert st == 404 and "no longer exists" in out, (path, st, out)
         st, _out, h = op.call("POST", "/api/live/revert", fields={"kind": "mappings"})
         assert st == 200 and notice(h) == ("ok", "1 live change put back to default."), notice(h)
         assert a.state.config.get_mapping(copy_id) is None
@@ -422,6 +464,9 @@ def test_can_pages() -> None:
             assert f'data-can-action="save-default" data-bid="{BUS}"' in page, path
         st, page, _h = view.call("GET", f"/api/can/buses/{BUS}/header")
         assert f'id="live-box-{BUS}"' in page and "data-can-action" not in page
+        assert not {"bus-pw", "bus-secret", "bus-key-secret"} & set(re.split(r'[\s<>"]', page)) \
+            and "mqtt.password" in html.unescape(page).replace("<wbr>", ""), \
+            "a secret's change is named, never shown"
         # the dashboard points at them
         st, page, _h = op.call("GET", "/api/status")
         assert 'id="live-banner-can"' in page and "CAN buses: 1 live change not saved as " \
@@ -453,17 +498,24 @@ class FakePeers:
 
     def __init__(self, cluster, payloads: dict) -> None:
         self.payloads, self.posted = payloads, []
+        self.data: dict | None = None   # (its mapping-data answer)
         self.targets = [{"ip": ip, "port": 8080, "scheme": "http", "source": "manual"}
                         for ip in payloads]
         cluster.all_targets = lambda: list(self.targets)
         cluster.fetch_peer = self.fetch_peer
         cluster.post_peer = self.post_peer
+        cluster.get_peer = self.get_peer
         cluster.find_target = lambda host, port: next(
             (dict(t) for t in self.targets if t["ip"] == host and t["port"] == port), None)
         cluster.peer_state = lambda t: {"auth": "v2", "problem": "", "previous_key": False}
         cluster.forget = lambda t=None: None
 
     async def fetch_peer(self, target, timeout=2.5):
+        return self.payloads[target["ip"]]
+
+    async def get_peer(self, target, path, query=None, timeout=3.0, *, signed=False):
+        if path == "/api/cluster/mapping-data":
+            return self.data
         return self.payloads[target["ip"]]
 
     async def post_peer(self, target, path, fields, timeout=6.0, actor="", *, signed=False):
@@ -484,6 +536,18 @@ def payload(caps: list[str], live: bool) -> dict:
         out["live_changes"] = {"count": 2, "mappings": [
             {"id": "r1", "name": "remote-a", "change": "changed"},
             {"id": "r2", "name": "remote-<b>", "change": "removed"}], "can_buses": []}
+    return out
+
+
+def peer_data(caps: list[str]) -> dict:
+    """A peer's /api/cluster/mapping-data answer for its mapping r1 (live: renamed)."""
+    mapping = {"id": "r1", "name": "remote-a", "serial": {"port": "/dev/ttyS0"},
+               "network": {"bind_ip": "127.0.0.1", "port": 4001}}
+    out = {"mapping": mapping, "ports": [], "ips": [], "version": "3.3.1", "caps": caps,
+           "rev": "r3v"}
+    if "live-settings" in caps:
+        out.update(version="3.4.0", live_change="changed",
+                   default=dict(mapping, name="remote-old"))
     return out
 
 
@@ -542,6 +606,33 @@ def test_fleet_view() -> None:
         print("fleet view: a peer's badge, its mappings deleted live, the buttons through "
               "live-peer (signed mapping-save-default on the peer), audited  OK")
 
+        # the peer's edit form: Apply and save as default, its differences from the default
+        # and its own Back to default (through live-peer, with only host, port, mid, action)
+        new.data = peer_data(["control", "edit", "live-settings"])
+        new.posted.clear()
+        st, page, _h = op.call("GET", "/api/cluster/peer-form?host=10.0.0.9&port=8080&mid=r1")
+        text = html.unescape(page).replace("<wbr>", "")
+        assert st == 200 and 'name="save_default" value="1"' in page and \
+            "Differences from the default" in text and '"remote-old"' in text, page[:3000]
+        box = text[text.index('id="live-box-r1"'):]
+        assert 'hx-post="/api/cluster/live-peer" hx-params="host,port,mid,action"' in box \
+            and '"action": "revert"' in box and '"mid": "r1"' in box \
+            and 'hx-target="#form-panel"' in box
+        st, body, h = op.call("POST", "/api/cluster/live-peer", fields={
+            "host": "10.0.0.9", "port": "8080", "mid": "r1", "action": "revert"})
+        assert st == 200 and body == "" and notice(h)[1] == "“remote-a” is back to default on " \
+            "10.0.0.9:8080.", (st, body, notice(h))
+        assert new.posted == [("10.0.0.9", "/api/cluster/mapping-revert", {"mapping_id": "r1"},
+                               "op")], new.posted
+        # a peer that does not answer: unreachable, not "an older version"
+        new.payloads["10.0.0.9"] = None
+        st, out, _h = op.call("POST", "/api/cluster/live-peer", fields={
+            "host": "10.0.0.9", "port": "8080", "mid": "r1", "action": "revert"})
+        assert st == 502 and "unreachable" in out and len(new.posted) == 1, (st, out)
+        print("fleet view: a peer's edit form has Apply and save as default, the differences "
+              "from the default and its own Back to default; a peer that does not answer is "
+              "unreachable (502)  OK")
+
         # an older peer (3.3): as before - no badge, no buttons; live-peer refuses it
         old = FakePeers(a.state.cluster, {"10.0.0.9": payload(["control", "edit"], False)})
         st, panel, _h = op.call("GET", "/api/cluster/status")
@@ -551,6 +642,10 @@ def test_fleet_view() -> None:
         st, out, _h = op.call("POST", "/api/cluster/live-peer", fields={
             "host": "10.0.0.9", "port": "8080", "mid": "r1", "action": "revert"})
         assert st == 409 and "without live and default settings" in out and not old.posted
+        old.data = peer_data(["control", "edit"])
+        st, page, _h = op.call("GET", "/api/cluster/peer-form?host=10.0.0.9&port=8080&mid=r1")
+        assert st == 200 and 'name="save_default"' not in page and "live-box" not in page, \
+            "a 3.3 peer's form: one button, no differences (it has no defaults)"
         print("fleet view: a peer without the cap (3.3 and older) as before; live-peer "
               "refuses it  OK")
 
