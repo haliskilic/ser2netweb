@@ -644,7 +644,7 @@ class UpdateChecker:
         return {"ring": s.ring, "wait_days": s.ring_wait_days, "gate": g.state,
                 "version": g.version, "why": g.why, "ready_at": g.ready_at,
                 "waiting_for": list(g.waiting_for), "early": [dict(e) for e in g.early],
-                "held_by": g.held_by or None, "hold": g.hold}
+                "held_by": g.held_by or None, "hold": g.hold, "held_at": g.held_at}
 
     def _ring_due(self, now: float, fresh: bool) -> bool:
         """Whether the cluster's nodes are asked again now (_ring_look): at most every

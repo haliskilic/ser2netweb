@@ -453,10 +453,35 @@ def test_all_silent_and_forgotten():
     rec, _c = policy.observe(None, [report("e1", "E1", version=PATCH,
                                            install_state="installing")], NOW)
     assert gate(rec, now=later).hold == "silent"
+    # ... and stays held once it is forgotten (a week): its silence may be the release's doing
+    for installing in (dict(version=PATCH, install_state="installing"),   # checking itself
+                       dict(install_state="installing", latest=PATCH)):  # installing it
+        rec, _c = policy.observe(None, [report("e1", "E1", **installing)], NOW)
+        rec, _c = policy.note_found(rec, PATCH, NOW)
+        gone = NOW + policy.RING_FORGET_S + 60
+        g = gate(rec, now=gone, days=1)   # (not forgotten by the record yet: held all the same)
+        assert g.state == "held" and g.hold == "silent" and g.held_at == NOW, g
+        rec, _c = policy.note_found(rec, PATCH, gone)   # (forgets it: a lasting failure)
+        assert rec["early"] == {} and rec["versions"][PATCH]["failed"]["e1"] == {
+            "name": "E1", "state": "silent", "at": NOW, "seen": gone}, rec
+        for when in (gone, gone + 30 * DAY):
+            g = gate(json.loads(json.dumps(rec)), now=when, days=1)
+            assert g.state == "held" and g.held_by == "E1" and g.hold == "silent" and \
+                g.held_at == NOW and "went silent while installing" in g.why, g
+        assert gate(rec, now=gone, cluster=False).state == "held", "the cluster off too"
+        assert gate(rec, now=gone, version=PATCH2).state == "open", "only that release"
+        # its own later installation of it that held lifts it (in whatever ring it is now)
+        back = gone + DAY
+        rec, changed = policy.observe(rec, [report("e1", "E1", ring="main", version=PATCH,
+                                                   last=installed(PATCH, at=back))], back)
+        assert changed and rec["versions"][PATCH]["failed"] == {}, rec
+        assert gate(rec, now=back, days=1).state == "open"
     rec, _c = policy.observe(None, [report("e1", "E1", version=PATCH, last=installed(PATCH),
                                            uptime_s=60)], NOW)
     g = gate(rec, now=later)
     assert g.state == "waiting" and not g.hold, g
+    print("silent while installing, then forgotten after a week: still held (a lasting "
+          "failure, kept in the state file), lifted only by its own later installation  OK")
     print("an early ring that is only silent opens nothing (unless one was seen running the "
           "release well); a week of silence forgets a node; silence holds only an install "
           "or a check of itself under way  OK")
@@ -641,7 +666,7 @@ def test_checker_waits_then_installs():
                              "waiting_for": ["early-1"],
                              "early": [{"id": "e1", "node": "early-1", "version": OLD,
                                         "state": "behind", "heard_at": NOW}],
-                             "held_by": None, "hold": ""}, r
+                             "held_by": None, "hold": "", "held_at": None}, r
                 assert c.summary()["ring"] == "main" and not fake.calls
                 assert any("auto: waiting-ring: the main ring waits for the early ring" in x
                            for x in st.lines), st.lines
@@ -1001,7 +1026,7 @@ def test_rest_and_pages():
             r = auto_["ring"]
             assert st == 200 and auto_["state"] == "waiting-ring", auto_
             assert set(r) == {"ring", "wait_days", "gate", "version", "why", "ready_at",
-                              "waiting_for", "early", "held_by", "hold"}, r
+                              "waiting_for", "early", "held_by", "hold", "held_at"}, r
             assert (r["ring"], r["wait_days"], r["gate"], r["version"], r["ready_at"]) == (
                 "main", 3, "waiting", PATCH, NOW + 3 * DAY), r
             st, _h, spec = a.call("GET", "/api/v1/openapi.json")
@@ -1095,6 +1120,7 @@ def test_rest_and_pages():
 def _ring_ui(**ring):
     r = {"ring": "main", "wait_days": 0, "gate": "waiting", "version": PATCH, "why": "",
          "ready_at": None, "waiting_for": [], "early": [], "held_by": None, "hold": "",
+         "held_at": None,
          "used": True, "auto": True, "approval": False, "early_texts": [],
          "silent_since": "", "ready": "", "install_on": ""}
     r.update(ring)

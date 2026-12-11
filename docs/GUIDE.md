@@ -2850,8 +2850,10 @@ server, another node); only *when* the mode *Automatic* installs one differs. Se
 - An early-ring node not heard from for more than 24 hours is not waited for (it is listed
   as *not heard from*), unless the last time it was heard from it was installing that
   release, or running it with its check of itself still under way: that holds it. One not
-  heard from for a week is forgotten (what it failed stays remembered); once every early-ring
-  node is forgotten, the cluster counts as having no early ring.
+  heard from for a week is forgotten (what it failed stays remembered, and so does a release
+  it went silent installing: that release stays held until that node's own later
+  installation of it holds); once every early-ring node is forgotten, the cluster counts as
+  having no early ring.
 - With no early-ring node and no wait (the default, and every node upgraded from an older
   version) the gate is always open, as before: nothing is held up until an admin marks
   nodes early or sets a wait. A main-ring node in the mode *Automatic* with the LAN cluster

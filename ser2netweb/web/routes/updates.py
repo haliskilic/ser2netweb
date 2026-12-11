@@ -187,7 +187,7 @@ def ring_view(state: AppState) -> Optional[dict[str, Any]]:
             # (it waits for an admin's approval first: installed by itself once approved)
             "approval": auto is not None and auto["state"] == "approval-needed",
             "early_texts": [early_text(e) for e in r["early"]],
-            "silent_since": _local((held or {}).get("heard_at")),
+            "silent_since": _local((held or {}).get("heard_at") or r.get("held_at")),
             "ready": _local(r["ready_at"]), "install_on": install_on}
 
 
@@ -524,7 +524,12 @@ def openapi_schemas() -> dict[str, Any]:
                                                    "7 days)"},
                           "heard_at": {"type": "number"}}}},
             "held_by": {"type": "string", "nullable": True},
-            "hold": {"type": "string", "enum": ["", "failed", "rolled-back", "silent"]}}}
+            "hold": {"type": "string", "enum": ["", "failed", "rolled-back", "silent"]},
+            "held_at": {"type": "number", "nullable": True,
+                        "description": "a hold by silence: when `held_by` was last heard "
+                                       "from (it stays held after the node is forgotten: "
+                                       "only its own later installation of the release "
+                                       "that holds lifts it)"}}}
     auto = {
         "type": "object", "nullable": True,
         "description": "The mode auto (null in another mode): what it does with the release "

@@ -300,6 +300,11 @@ RING_EARLY_KEPT = 64             # early-ring nodes the record keeps (the last h
 RING_VERSIONS_KEPT = 10          # releases it keeps (the newest)
 RING_FAILED_KEPT = 10            # versions a node's answer lists as failed there, at most
 _FAILED = ("failed", "rolled-back")
+# what holds a release in the record's failures: those, and "silent" - an early-ring node
+# forgotten after RING_FORGET_S while it was installing the release or checking itself
+# after it (its later silence must not reopen the gate: only its own installation of the
+# release that held lifts it, _lift)
+_HOLDS = (*_FAILED, "silent")
 _UNDER_WAY = ("installing", "waiting-restart")   # a node's install states of an update
 _DAY_S = 86400.0
 
@@ -312,7 +317,8 @@ class Gate:
     installed it or checked itself after it: `hold` "failed", "rolled-back" or "silent");
     `why` in words (English, one line); `early`: each early-ring node not forgotten
     ({"id", "node", "version", "state" (EARLY_STATES), "heard_at"}); `ready_at`: when the
-    wait ends or ended (None while the early ring does not run it, or it is held)."""
+    wait ends or ended (None while the early ring does not run it, or it is held);
+    `held_at`: for a hold by silence, when `held_by` was last heard from."""
     state: str
     why: str = ""
     version: str = ""
@@ -321,6 +327,7 @@ class Gate:
     held_by: str = ""
     early: tuple[dict[str, Any], ...] = ()
     hold: str = ""
+    held_at: Optional[float] = None
 
 
 def _word(value: Any, limit: int = 64) -> str:
@@ -418,7 +425,7 @@ def ring_record(value: Any, now: Optional[float] = None) -> dict[str, Any]:
         failed = {}
         raw_failed = x["failed"] if isinstance(x.get("failed"), dict) else {}
         for nid, f in raw_failed.items():
-            if isinstance(f, dict) and _word(nid) and f.get("state") in _FAILED:
+            if isinstance(f, dict) and _word(nid) and f.get("state") in _HOLDS:
                 failed[_word(nid)] = {"name": _word(f.get("name")) or _word(nid),
                                       "state": f["state"], "at": _time(f.get("at")),
                                       "seen": _when(f.get("seen"), now)}
@@ -441,14 +448,32 @@ def _order(version: str) -> tuple:
 
 def _trim(rec: dict[str, Any], now: float) -> None:
     """Forget the early-ring nodes not heard from for RING_FORGET_S (what they failed
-    stays under versions), keep the last RING_EARLY_KEPT and the newest
-    RING_VERSIONS_KEPT releases."""
+    stays under versions, and so does each release of the record such a node was
+    installing or checking itself after when it went silent: a lasting "silent" failure,
+    _forget_silent), keep the last RING_EARLY_KEPT and the newest RING_VERSIONS_KEPT
+    releases."""
+    for nid, e in list(rec["early"].items()):
+        if now - (e["heard_at"] or 0.0) > RING_FORGET_S:
+            _forget_silent(rec, nid, e, now)
     early = sorted(((nid, e) for nid, e in rec["early"].items()
                     if now - (e["heard_at"] or 0.0) <= RING_FORGET_S),
                    key=lambda kv: kv[1]["heard_at"] or 0.0)
     rec["early"] = dict(early[-RING_EARLY_KEPT:])
     keep = sorted(rec["versions"], key=_order)[-RING_VERSIONS_KEPT:]
     rec["versions"] = {v: rec["versions"][v] for v in keep}
+
+
+def _forget_silent(rec: dict[str, Any], nid: str, e: dict[str, Any], now: float) -> bool:
+    """Before an early-ring node silent for RING_FORGET_S is forgotten: each release of the
+    record it was installing (or checking itself after) when it was last heard from is
+    noted as a failure of that node, state "silent", at that time - the release may be
+    what silenced it. Returns whether one was noted."""
+    noted = False
+    for version in list(rec["versions"]):
+        if _installs(e, version):
+            noted = _note_failure(rec, nid, str(e.get("name") or nid), version, "silent",
+                                  e.get("heard_at"), now) or noted
+    return noted
 
 
 def _installs(e: dict[str, Any], version: str) -> bool:
@@ -646,17 +671,22 @@ def ring_gate(*, ring: str, wait_days: Any, version: str, record: Any, now: floa
     failed = sorted(x["failed"].values(), key=lambda f: f.get("seen") or 0.0)
     if failed:
         f = failed[0]
-        how = "was rolled back from" if f["state"] == "rolled-back" else "failed to install"
+        how = {"rolled-back": "was rolled back from",
+               "silent": "went silent while installing"}.get(f["state"], "failed to install")
         return Gate("held", f"early-ring node {f['name']} {how} ser2netweb {version}: the main "
                             "ring does not install it by itself", version,
-                    held_by=f["name"], early=out, hold=f["state"])
-    for e in silent:
+                    held_by=f["name"], early=out, hold=f["state"],
+                    held_at=f.get("at") if f["state"] == "silent" else None)
+    # (one silent for longer than RING_FORGET_S that the record has not forgotten yet holds
+    # it the same way: _trim notes it as a lasting failure when it forgets it)
+    gone = [e for e in rec["early"].values() if now - (e["heard_at"] or 0.0) > RING_FORGET_S]
+    for e in silent + gone:
         if cluster and _installs(e, version):
             return Gate("held", f"early-ring node {e['name']} was installing ser2netweb "
                                 f"{version} (or checking itself after it) when it was last "
                                 f"heard from ({local_text(e['heard_at'] or 0.0, localtime)}): "
                                 "the main ring does not install it by itself", version,
-                        held_by=e["name"], early=out, hold="silent")
+                        held_by=e["name"], early=out, hold="silent", held_at=e["heard_at"])
     shared = [e for e, state in fresh if state == "shared"]
     if shared:
         ids = ", ".join(sorted(nid for nid, e in known if any(e is s for s in shared)))

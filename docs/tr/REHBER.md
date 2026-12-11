@@ -2960,7 +2960,9 @@ sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurdu�
 - 24 saatten uzun süredir ses gelmeyen bir erken halka düğümü beklenmez (*ses yok* olarak
   listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa ya da onu çalıştırıp kendi
   kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir haftadır ses gelmeyen düğüm unutulur
-  (başarısız olduğu sürümler hatırlanmaya devam eder); bütün erken halka düğümleri
+  (başarısız olduğu sürümler hatırlanmaya devam eder, kurarken sesi kesildiği sürüm de:
+  o sürüm, o düğümün daha sonra onu tutan bir kurulumuna kadar bekletilir); bütün erken halka
+  düğümleri
   unutulunca kümenin erken halkası yok sayılır.
 - Erken halka düğümü ve bekleme yoksa (varsayılan; daha eski bir sürümden yükseltilen her
   düğümde de böyle) kapı eskisi gibi hep açıktır: bir admin düğümleri erken işaretleyene ya da
