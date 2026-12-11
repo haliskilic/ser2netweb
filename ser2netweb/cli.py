@@ -554,17 +554,26 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
             return fail(str(e))
         audit("update_install", f"{__version__} → {new} ({installer.kind}, request "
               f"{request['id']})")
+        if hasattr(installer, "as_owner"):
+            # (pip: what it keeps in the data folder is written as the folder's owner, as
+            # everything else there; pip itself runs as whoever runs this)
+            installer.as_owner = lambda: _as_owner_of(data_dir)
         try:
             installer.begin(data_dir, request)
-        except install.InstallError as e:
+        except Exception as e:  # InstallError, or an installer's fault: nothing was changed
+            why = str(e) if isinstance(e, install.InstallError) else f"{type(e).__name__}: {e}"
+            with _as_owner_of(data_dir):
+                if datalock.holder(data_dir) is None:
+                    install.clean_up(data_dir)
+                else:   # the ser2netweb that runs reports it, and removes the files
+                    install.write_json(install.file_path(data_dir, install.OUTCOME_FILE),
+                                       install.new_outcome(request, install.FAILED, why))
             if datalock.holder(data_dir) is None:
-                install.clean_up(data_dir)
-                audit("update_failed", f"{__version__} → {new}: failed: {e} (request "
+                audit("update_failed", f"{__version__} → {new}: failed: {why} (request "
                       f"{request['id']})")
-            else:   # the ser2netweb that runs reports it, and removes the files
-                install.write_json(install.file_path(data_dir, install.OUTCOME_FILE),
-                                   install.new_outcome(request, install.FAILED, str(e)))
-            return fail(f"ser2netweb {new} was not installed: {e}")
+            return fail(f"ser2netweb {new} was not installed: {why}")
+        for line in getattr(installer, "notes", None) or []:   # (pip: the way back)
+            say(line)
         if not installer.restarts:
             running = datalock.holder(data_dir)
             say(f"ser2netweb {new} is in place"

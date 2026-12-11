@@ -33,11 +33,16 @@ request.json and hands over to the installer. Its states, for the pages and the 
   installed        the new version runs as the one before did
   failed           it could not be downloaded or installed (nothing was changed), or the
                    new version does not run as the one before did
-  rolled-back      the installer put the version before back
+  rolled-back      the installer put the version before back (pip: the new version
+                   installed it again; it runs from the next restart)
 
 An instance that finds pending.json at its start deals with it, whatever the mode
 (selfcheck.py): the new version checks itself and writes result.json; the old one waits for
-the installer's outcome. A version whose installation failed is kept in the state file
+the installer's outcome. A pip update's new version that does not run as the one before
+did, or whose earlier starts never finished that check (pip.STARTS_MAX; counted and acted
+on first thing at a start, before the engine: before_start), installs the version before
+again from the copy kept at the hand-over (_pip_back, pip.roll_back). A
+version whose installation failed is kept in the state file
 ("failed") and never downloaded by itself again; an admin may still install it. The last
 installation's outcome is kept too ("last").
 
@@ -81,6 +86,7 @@ from collections.abc import Iterable
 from typing import Any, Optional
 
 from .. import __version__, i18n
+from .. import sdnotify as _sdnotify
 from . import REPO
 from . import check as _check
 from . import guards as _guards
@@ -91,6 +97,7 @@ from . import relay as _relay
 from . import selfcheck as _selfcheck
 from . import stage as _stage
 from .check import Cache
+from .install import pip as _pip
 from .manifest import parse_sums
 from .version import MAJOR, MINOR, classify, newer
 
@@ -300,6 +307,7 @@ class UpdateChecker:
         # ---- the mode auto, following another process's hand-over ----
         self.clock = time.time        # what the window is decided by (tests replace it)
         self.started_at = 0.0         # when start() ran (self.clock), for catching up
+        self._began = False           # before_start() ran
         self._nudge: Optional[asyncio.Event] = None    # the loop decides again now
         self._auto_said: tuple[str, str, str] = ("", "", "")   # (version, state, why) logged
         self._follow: Optional[asyncio.Task] = None
@@ -529,8 +537,9 @@ class UpdateChecker:
         """The mode auto, as GET /api/v1/updates shows it (`install.auto`; None in another
         mode): what it does now ("state", policy.AUTO_STATES), "why", the "reasons" an
         approval is needed for, the "approved" release ({"by", "at"}), the "window" ("in",
-        "next_at", "ends_at", "missed", "catching_up") and when it looks again
-        ("next_try_at"). `public`: no folder, address or other path in "why"."""
+        "next_at", "ends_at", "missed", "catching_up", and "node_at": from when this node
+        installs in it, policy.node_from) and when it looks again ("next_try_at").
+        `public`: no folder, address or other path in "why"."""
         s = self.settings
         if not s.active or s.mode != "auto":
             return None
@@ -542,6 +551,8 @@ class UpdateChecker:
         version = str(((offered or {}).get("latest") or {}).get("version") or "")
         a = self.approved(version) if version else None
         why = without_places(d.why, self._places()) if public else d.why
+        seen = _number(self._auto_data().get("seen"))
+        node = str(getattr(self.state.config, "instance_id", "") or "")
         return {"state": d.state, "why": why, "reasons": list(d.reasons),
                 "approved": {"by": str(a.get("by") or ""), "at": a.get("at")}
                 if a is not None else None,
@@ -549,13 +560,62 @@ class UpdateChecker:
                            "next_at": _policy.next_window(w, now).start,
                            "ends_at": cur.end if cur is not None else None,
                            "missed": w.missed,
-                           "catching_up": _policy.catching_up(
-                               w, now, _number(self._auto_data().get("seen")),
-                               self.started_at)},
+                           "catching_up": _policy.catching_up(w, now, seen, self.started_at),
+                           "node_at": _policy.node_from(w, now, node, seen, self.started_at)},
                 "next_try_at": d.at}
 
     # ---- running ----
+    async def before_start(self) -> None:
+        """First thing at a start, before anything runs (AppState.start_engine calls it
+        before the mappings and CAN buses start; start() otherwise): the new version of a
+        pip update counts this start in pending.json, and one whose STARTS_MAX - 1 starts
+        before never finished its check of itself installs the version before again now,
+        awaited, before the crash that ended those starts could come again in the middle
+        of pip's work. A start that ends before this point is never counted; one whose
+        check of itself went well (its result.json, or the state file's last update) is
+        not counted either: it checks itself again (_check_itself). systemd's start timeout
+        is extended for pip's work (EXTEND_TIMEOUT_USEC; pip.ROLLBACK_TIMEOUT_S bounds it),
+        and a fault here is logged: the start goes on."""
+        if self._began:
+            return
+        self._began = True
+        try:
+            await self._before_start()
+        except Exception as e:  # (a fault here must not keep the mappings from starting)
+            self.state.log(f"WARNING: updates: what an update left at the start could not be "
+                           f"dealt with ({type(e).__name__}: {e}): the start goes on")
+
+    async def _before_start(self) -> None:
+        data_dir = self.state.data_dir
+        pending = await asyncio.to_thread(_install.read_pending, data_dir)
+        if pending is None or pending["to"] != __version__ \
+                or pending["installer"] != _install.PIP:
+            return
+        if await asyncio.to_thread(self._checked_before, pending):
+            return
+        starts = await asyncio.to_thread(self._started, pending)
+        if starts < _pip.STARTS_MAX - 1:
+            return
+        self._pending = pending   # (this version's own update: no update_installed of _read)
+        # (systemd's start timeout must not end pip halfway: it is extended for it)
+        _sdnotify.notify(f"EXTEND_TIMEOUT_USEC={int((_pip.ROLLBACK_TIMEOUT_S + 60) * 1e6)}",
+                         f"STATUS=installing ser2netweb {pending['from']} again (updates)")
+        await self._pip_back(pending, f"{__version__} was started {starts} times before and "
+                                      "never finished its check of itself")
+
+    def _checked_before(self, pending: dict[str, Any]) -> bool:
+        """Blocking: whether this version checked itself for `pending` already and it went
+        well (its result.json, or the state file's last update): a passed check wins over
+        the count of starts (pending.json may still be there when its removal failed)."""
+        result = _install.read_result(self.state.data_dir, pending["id"])
+        if result is not None and result["ok"] is True and result.get("version") == __version__:
+            return True
+        last = load_state(self.path).get("last")
+        return isinstance(last, dict) and last.get("id") == pending["id"] \
+            and last.get("state") == _install.INSTALLED
+
     async def start(self) -> None:
+        await self.before_start()   # (when the engine did not call it first)
         self._wake = asyncio.Event()
         self._nudge = asyncio.Event()
         self._check_lock = asyncio.Lock()
@@ -1375,6 +1435,11 @@ class UpdateChecker:
         except Exception as e:  # InstallError, or an installer's bug: nothing was handed over
             await self._ended(pending, _install.FAILED, str(e) or type(e).__name__)
             return
+        finally:
+            for line in getattr(installer, "notes", None) or []:   # (pip: the way back)
+                warn = line.startswith("WARNING: ")
+                log(f"{'WARNING: ' if warn else ''}updates: request {request['id']}: "
+                    f"{line[len('WARNING: '):] if warn else line}")
         if installer.restarts:
             log(f"updates: request {request['id']}: handed over to the installer, which "
                 "restarts ser2netweb")
@@ -1615,7 +1680,18 @@ class UpdateChecker:
         except OSError as e:
             log(f"WARNING: updates: request {pending['id']}: result.json could not be written "
                 f"({e.strerror or e}): the installer will take the update for failed")
-        if problems:
+        await self._load()
+        last = self.last() or {}
+        state = _install.FAILED if problems else _install.INSTALLED
+        if last.get("id") == pending["id"] and last.get("state") == state:
+            # (checked again for the same update: root's updater, stopped before it said
+            # how it ended, asked for it: reported once)
+            log(f"updates: request {pending['id']}: checked again, as before: {state}")
+            self._set(state, __version__, "; ".join(problems))
+        elif problems and pending["installer"] == _install.PIP:
+            await self._pip_back(pending, f"{__version__} does not run as {pending['from']} "
+                                          f"did: {'; '.join(problems)}", clean=False)
+        elif problems:
             why = "; ".join(problems)
             _selfcheck.report_failed(self.state, pending, _install.FAILED,
                                      f"{__version__} does not run as {pending['from']} did: "
@@ -1639,6 +1715,56 @@ class UpdateChecker:
                 await asyncio.sleep(WATCH_S)
         await asyncio.to_thread(self._clean, "")
         self._staged = None
+
+    def _started(self, pending: dict[str, Any]) -> int:
+        """Blocking, at a start of the new version of a pip update: how many starts of it
+        before this one did not finish its check of itself (pending.json's "starts"); this
+        one is counted there too (best effort)."""
+        starts = pending.get("starts")
+        before = starts if isinstance(starts, int) and not isinstance(starts, bool) \
+            and starts >= 0 else 0
+        try:
+            _install.write_json(_install.file_path(self.state.data_dir, _install.PENDING_FILE),
+                                dict(pending, starts=before + 1))
+        except OSError as e:
+            self.state.log(f"updates: request {pending['id']}: this start could not be counted "
+                           f"in pending.json ({e.strerror or e})")
+        return before
+
+    async def _pip_back(self, pending: dict[str, Any], why: str, clean: bool = True) -> None:
+        """A pip update whose new version does not run as the one before did: the version
+        before, kept when the update was handed over, is installed again (pip.roll_back);
+        it runs from the next restart of ser2netweb. Reported, remembered (the new version
+        is not installed by itself again) and, with `clean`, the update's files removed."""
+        data_dir, log = self.state.data_dir, self.state.log
+        before = pending["from"]
+        log(f"updates: request {pending['id']}: {why}: {before} is installed again, from the "
+            "copy kept when the update was handed over")
+
+        def back() -> str:
+            inst = _install.installer_for(self.state)
+            roll_back = getattr(inst, "roll_back", None)
+            if not callable(roll_back):
+                raise _install.InstallError("this is not the pip installation it was")
+            return str(roll_back(data_dir, pending))
+        try:
+            await asyncio.to_thread(back)
+        except Exception as e:  # InstallError, or a bug: what to do by hand is said
+            said = str(e) if isinstance(e, _install.InstallError) else \
+                f"{type(e).__name__}: {e}"
+            detail = (f"{why}; and {before} could not be installed again ({said}): by hand, "
+                      f"{_pip.back_command(data_dir, before)}, then restart ser2netweb")
+            _selfcheck.report_failed(self.state, pending, _install.FAILED, detail)
+            self._set("failed", pending["to"], detail)
+            await self._remember(pending, _install.FAILED, detail)
+        else:
+            detail = f"{why}; {before} is installed again: restart ser2netweb to run it"
+            _selfcheck.report_failed(self.state, pending, _install.ROLLED_BACK, detail)
+            self._set(_install.ROLLED_BACK, pending["to"], detail)
+            await self._remember(pending, _install.ROLLED_BACK, detail)
+        if clean:
+            await asyncio.to_thread(self._clean, "")
+            self._staged = None
 
     async def _watch(self, pending: dict[str, Any]) -> None:
         """The version an update was to replace: wait for what became of it."""

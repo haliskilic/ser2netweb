@@ -8,7 +8,7 @@
 {% if a and a.version and a.state not in ['off', 'nothing', 'installing'] %}
 <div class="mb-sm" id="update-auto">
 {% if a.state == 'approval-needed' %}
-  <p>{{ _("ser2netweb %(version)s needs an admin’s approval (%(reasons)s): once approved, it is installed by itself in the maintenance window, from %(start)s (the server’s time). Install installs it now.", version=a.version, reasons=a.reason_texts|join(', '), start=a.next_window) }}</p>
+  <p>{{ _("ser2netweb %(version)s needs an admin’s approval (%(reasons)s): once approved, it is installed by itself in the maintenance window, from %(start)s (the server’s time). Install installs it now.", version=a.version, reasons=a.reason_texts|join(', '), start=a.node_window) }}</p>
   <form method="post" action="{{ base }}/settings/updates/approve" class="inline mb-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="version" value="{{ a.version }}">

@@ -81,6 +81,33 @@ the default in `config.json` again. The requests and answers are otherwise those
   delete is saved as default. The audit records of live edits have `(live)` after their
   detail (`mapping_save`, `api_mapping_patch`, `can_bus_update`, `cluster_remote_save`, …).
 
+### Added
+- Updates, pip / pipx: a way back, as the Windows exe and the Linux binary have. Before pip
+  replaces it, the version that runs is kept as a wheel in `updates/previous/` of the data
+  folder, made of its own files as pip installed them (each checked against the SHA-256 pip
+  noted; nothing is downloaded for it). A new version that does not run as the one before
+  did (its check of itself after the restart), or that is started a third time after two
+  starts that did not finish that check, installs that copy again
+  (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
+  `update_failed`); the version before runs from the next restart. The copy stays until the
+  next update, for going back by hand ([guide](docs/GUIDE.md#updates)).
+
+### Fixed
+- Updates, mode *Automatic*: a release that waits for an admin's approval is said to be
+  installed from this node's own start in the maintenance window (the window's start plus
+  the node's spread), as the text after the approval says, not from the window's start.
+  `GET /api/v1/updates` has that time as `install.auto.window.node_at`.
+- Updates, the Linux binary under systemd: when root's updater is killed, or the machine
+  goes down, after it put the new binary in place, its next run finishes the update: the new
+  version's check of itself (asked for again where its report is missing), then the new
+  binary kept or the one before put back. Until now the new binary stayed without that
+  check. The updater keeps a note for it next to the binary (`.ser2netweb.update`), and
+  `ser2netweb-update.path` starts it for that note at once and at boot; should the new
+  binary not run there at all, `ser2netweb-update.service` has the binary before finish
+  it. Run `ser2netweb-install.sh` of this release once for these units (with older ones
+  the update is finished at the next update). It covers the updates this release's
+  updater installs (the installed binary is the updater): from 3.4.0 to a later release.
+
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This
 is the first release 3.3.0's update check can offer: admins see it, and nodes set to

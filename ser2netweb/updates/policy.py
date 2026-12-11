@@ -232,6 +232,29 @@ def catching_up(w: Any, now: float, seen: float, started_at: float, *,
     return begins is not None and now >= begins
 
 
+def node_from(w: Any, now: float, node_id: str, seen: float, started_at: float, *,
+              localtime=time.localtime, mktime=time.mktime) -> float:
+    """From when this node installs a release by itself (the window's rules only: what it
+    waits for besides is decide()'s): its own start in the window it is in (the window's
+    start plus spread_s), while that start has passed and the window's last
+    AUTO_END_MARGIN_S have not begun; else catching up (w.missed "at-start"), from
+    catch_up_from(); else its start in the next window, or the catch-up's when that comes
+    first. "Any time": `now`. A time <= `now` means it may install now."""
+    if any_time(w):
+        return now
+    spread = spread_s(node_id, w)
+    cur = window_at(w, now, localtime=localtime, mktime=mktime)
+    opens = cur.start + spread if cur is not None else None
+    if cur is not None and opens is not None and opens <= now < cur.end - AUTO_END_MARGIN_S:
+        return opens
+    begins = catch_up_from(w, now, seen, started_at, localtime=localtime, mktime=mktime)
+    if begins is not None and now >= begins:
+        return begins
+    nxt = next_window(w, now, localtime=localtime, mktime=mktime)
+    at = opens if opens is not None and now < opens else nxt.start + spread
+    return min(at, begins) if begins is not None else at
+
+
 def window_key(w: Any, now: float, *, localtime=time.localtime,
                mktime=time.mktime) -> float:
     """Which window `now` belongs to, for "one automatic attempt per window": the start of
@@ -369,24 +392,12 @@ def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
                                                 f"verified by this node ({why}): it is "
                                                 "downloaded again")
 
-    # ---- the window ----
-    if not any_time(window):
-        spread = spread_s(node_id, window)
-        cur = window_at(window, now, localtime=localtime, mktime=mktime)
-        opens = cur.start + spread if cur is not None else None
-        inside = cur is not None and opens is not None and \
-            opens <= now < cur.end - AUTO_END_MARGIN_S
-        if not inside:
-            begins = catch_up_from(window, now, seen, started_at, localtime=localtime,
-                                   mktime=mktime)
-            if begins is None or now < begins:
-                nxt = next_window(window, now, localtime=localtime, mktime=mktime)
-                at = opens if opens is not None and now < opens else nxt.start + spread
-                if begins is not None:
-                    at = min(at, begins)
-                return Decision("waiting-window", f"ser2netweb {version} is installed in the "
-                                                  "maintenance window, from "
-                                                  f"{local_text(at, localtime)}", at=at)
+    # ---- the window (this node's part of it) ----
+    at = node_from(window, now, node_id, seen, started_at, localtime=localtime, mktime=mktime)
+    if at > now:
+        return Decision("waiting-window", f"ser2netweb {version} is installed in the "
+                                          f"maintenance window, from {local_text(at, localtime)}",
+                        at=at)
 
     # ---- nothing that an installation would interrupt ----
     if busy:

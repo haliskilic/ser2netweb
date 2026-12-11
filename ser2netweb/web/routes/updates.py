@@ -111,7 +111,8 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
     auto_status (whole: admins only) with the release it is about ("version"), the reasons
     an approval is needed for in words ("reason_texts"), the live changes its restart
     would drop ("live": a sentence, "" when none), and its times as the server's local time
-    ("next_try", "next_window", "ends") or UTC ("approved_when")."""
+    ("next_try", "next_window", "node_window": from when this node installs in the window,
+    "ends") or UTC ("approved_when")."""
     checker = state.updates
     a = checker.auto_status(public=False)
     if a is None:
@@ -128,6 +129,7 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
             "live": _guards.live_changes_text(state),
             "next_try": _local(a.get("next_try_at")),
             "next_window": _local((a.get("window") or {}).get("next_at")),
+            "node_window": _local((a.get("window") or {}).get("node_at")),
             "ends": _local((a.get("window") or {}).get("ends_at")),
             "approved_when": _when((approved or {}).get("at"))}
 
@@ -446,7 +448,15 @@ def openapi_schemas() -> dict[str, Any]:
                 "missed": {"type": "string", "enum": ["wait", "at-start"]},
                 "catching_up": {"type": "boolean",
                                 "description": "it was off during its last window and "
-                                               "catches up (missed: at-start)"}}},
+                                               "catches up (missed: at-start)"},
+                "node_at": {"type": "number",
+                            "description": "from when this node installs a release by "
+                                           "itself (epoch seconds): its own start in the "
+                                           "window it is in or the next one (the window's "
+                                           "start plus a spread of up to half the window, "
+                                           "at most 30 minutes, the same for its node ID), "
+                                           "or when it catches up; a time that has passed "
+                                           "while it may install now"}}},
             "next_try_at": {"type": "number", "nullable": True,
                             "description": "when it decides again (the window's start "
                                            "for this node, a retry)"}}}

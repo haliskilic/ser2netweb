@@ -368,6 +368,37 @@ def test_decide():
           "catching up, any time), waiting-busy, install  OK")
 
 
+def test_node_from():
+    """From when this node installs: its own start in the window (the spread), not the
+    window's start; what decide() waits for in "waiting-window"."""
+    nxt = local(2026, 1, 8, 2, 0, **ZONE)
+
+    def node(now, w=W, seen=0.0, started_at=T0 - 86400, node_id=NODE):
+        return policy.node_from(w, now, node_id, seen, started_at, **ZONE)
+    assert 0 < SPREAD, "the test's node starts some time into the window"
+    assert node(T0 - 3600) == T0 + SPREAD, "before the window: this node's start in it"
+    assert node(T0 + SPREAD - 1) == T0 + SPREAD, "in the window, before its own start"
+    assert node(INSIDE) == T0 + SPREAD <= INSIDE, "inside its part: since then (now)"
+    assert node(T0 + 3600 - policy.AUTO_END_MARGIN_S + 1) == nxt + SPREAD, "the end margin"
+    assert node(T0 + 7200) == nxt + SPREAD
+    other = "fedcba9876543210"
+    assert node(T0 - 3600, node_id=other) == T0 + policy.spread_s(other, W) != T0 + SPREAD
+    # catching up: from ten minutes after the start, and from then on
+    w = window(missed="at-start")
+    late = T0 + 6 * 3600
+    assert node(late, w, T0 - 86400, late - 10) == late - 10 + policy.CATCH_UP_DELAY_S
+    assert node(late, w, T0 - 86400, late - 601) == late - 601 + policy.CATCH_UP_DELAY_S
+    assert node(late, w, T0, late - 601) == nxt + SPREAD, "it ran in its last window"
+    # any time: now
+    assert node(T0 - 3600, window(length=1440)) == T0 - 3600
+    # decide() waits for exactly that
+    for now in (T0 - 3600, T0 + SPREAD - 1, T0 + 7200):
+        d = decide(now=now)
+        assert d.state == "waiting-window" and d.at == node(now), (now - T0, d)
+    print("node_from(): this node's own start in the window it is in or the next (the "
+          "spread), the catch-up, now for any time; decide() waits for it  OK")
+
+
 def test_service_window_texts():
     # the times decide() names are the server's local times
     assert policy.local_text(T0, zone_localtime) == "2026-01-07 02:00"
@@ -386,6 +417,7 @@ def main():
     test_window()
     test_spread_and_catching_up()
     test_decide()
+    test_node_from()
     test_service_window_texts()
     print("\nPASS: what the auto mode may install by itself, and when")
 

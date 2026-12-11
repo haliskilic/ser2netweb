@@ -637,7 +637,10 @@ def test_rest():
             assert set(auto_) == {"state", "why", "reasons", "approved", "window",
                                   "next_try_at"}, auto_
             assert set(auto_["window"]) == {"in", "next_at", "ends_at", "missed",
-                                            "catching_up"}
+                                            "catching_up", "node_at"}
+            # (the window begins at T0; this node installs from its own start in it)
+            assert (auto_["window"]["next_at"], auto_["window"]["node_at"]) == (
+                T0, T0 + SPREAD), auto_["window"]
             # an admin token's only; a body that says what
             for role in ("viewer", "operator"):
                 st, out = _api(a, "POST", role, {"version": MINOR})
@@ -735,6 +738,10 @@ def test_pages():
             section = _section(page)
             assert st == 200 and 'id="update-approve"' in section, section[:3000]
             assert f"ser2netweb {MINOR} needs an admin’s approval (a minor release)" in section
+            # from this node's own start in the window (its spread), as after the approval
+            assert "once approved, it is installed by itself in the maintenance window, " \
+                   f"from {policy.local_text(T0 + SPREAD)} " in section, section[:3000]
+            assert f"from {policy.local_text(T0)} " not in section, "not the window's start"
             assert 'action="/settings/updates/approve"' in section
             assert f'href="/settings?install={MINOR}#updates"' in section
             st, _h, dash = a.call("GET", "/", headers={"Cookie": cookie})

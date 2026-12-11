@@ -33,7 +33,8 @@ and any other one added later; the privileged helper's, below):
   (`systemctl enable --now ser2netweb-helper`, which its comment says);
 - the updater of the binary (ser2netweb-update.path and ser2netweb-update.service, which
   ser2netweb-install.sh installs): the path unit watches request.json in the data folder's
-  updates/ and starts the service, root's oneshot run of the INSTALLED binary with
+  updates/ and root's note of an update it did not end (beside the binary) and starts the
+  service, root's oneshot run of the INSTALLED binary with
   --apply-update; of root's capabilities only the three its work needs, nothing writable
   but the binary's folder and the data folder (as a whole: a subfolder's name is the
   service account's to replace with a link), AF_INET / AF_INET6 / AF_UNIX, the helper's
@@ -44,8 +45,10 @@ What only a real start shows (the sandbox around a running server) is the CI job
 
 Run: python3 tests/test_systemd_units.py   (stdlib only)
 """
+import contextlib
 import glob
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -280,6 +283,55 @@ def test_helper_units():
           "-m ser2netweb.helper / ser2netweb helper; enabled by hand  OK")
 
 
+def _fallback(exec_start: str, program: str, note: str, data: str) -> None:
+    """The updater's ExecStart= run by sh in a scratch folder, its programs stand-ins that
+    note how they were run: the binary before runs only when the installed one failed and
+    the note is there."""
+    sh = shutil.which("sh")
+    if sh is None or os.name != "posix":
+        return
+    assert exec_start.startswith("/bin/sh -c '") and exec_start.endswith("'")
+    script = exec_start[len("/bin/sh -c '"):-1].replace("$$", "$")
+    assert "'" not in script
+    with tempfile.TemporaryDirectory() as tmp:
+        stand_in = {program: os.path.join(tmp, "ser2netweb"),
+                    note: os.path.join(tmp, ".ser2netweb.update"),
+                    data: os.path.join(tmp, "data")}
+        for real in sorted(stand_in, key=len, reverse=True):   # (the longest first)
+            script = script.replace(real, stand_in[real])
+        log = os.path.join(tmp, "log")
+
+        def program_file(path: str, code: str) -> None:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(f'#!/bin/sh\necho "$0 $*" >> {log}\nexit {code}\n')
+            os.chmod(path, 0o755)
+
+        def run(main: str, noted: bool, previous: bool) -> tuple[int, str]:
+            for name in ("log", ".ser2netweb.update", "ser2netweb.previous"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(tmp, name))
+            program_file(stand_in[program], main)
+            if previous:
+                program_file(stand_in[program] + ".previous", "7")
+            if noted:
+                open(stand_in[note], "w").close()
+            p = subprocess.run([sh, "-c", script], capture_output=True, text=True, timeout=30)
+            with open(log, encoding="utf-8") as fh:
+                return p.returncode, fh.read() + p.stdout
+        code, said = run("0", noted=True, previous=True)
+        assert code == 0 and ".previous" not in said, said
+        code, said = run("1", noted=False, previous=True)
+        assert code == 1 and ".previous" not in said, said
+        code, said = run("1", noted=True, previous=True)
+        assert code == 7 and f"ser2netweb.previous --apply-update --data-dir {tmp}/data" \
+            in said and "ended with exit code 1" in said, said
+        code, said = run("139", noted=True, previous=False)
+        assert code == 139 and ".previous" not in said, said
+        # another update holds the lock (its note is its own, and it is at work): never
+        code, said = run("75", noted=True, previous=True)
+        assert code == 75 and ".previous" not in said, said
+
+
 def test_update_units():
     sys.path.insert(0, ROOT)
     from ser2netweb.updates import install  # (constants only: the standard library)
@@ -287,11 +339,15 @@ def test_update_units():
     assert any(os.path.samefile(u, UPDATER) for u in ALL_UNITS) and os.path.isfile(UPDATER_PATH)
     binary = parse(os.path.join(ROOT, "systemd", "ser2netweb-standalone.service"))
     data = data_dir(binary)
-    # the path unit: the request in the binary unit's data folder starts the updater
+    # the path unit: the request in the binary unit's data folder starts the updater, and
+    # so does root's note of an update it began and did not end (beside the binary)
+    program = one(binary, "ExecStart").split()[0]
+    note = posixpath.join(posixpath.dirname(program), f".{posixpath.basename(program)}.update")
     path = parse(UPDATER_PATH)
     assert set(path) == {"Unit", "Path", "Install"}, set(path)
     assert path["Path"] == [
         ("PathExists", f"{data}/{install.UPDATES_DIR}/{install.REQUEST_FILE}"),
+        ("PathExists", note),
         ("Unit", "ser2netweb-update.service")], path["Path"]
     assert values(path, "WantedBy", "Install") == ["paths.target"]
     # the updater: root's, once, the installed binary (the same file the service runs)
@@ -299,12 +355,21 @@ def test_update_units():
     assert set(unit) == {"Unit", "Service"}, "started by the path unit only: nothing to enable"
     assert not values(unit, "User") and not values(unit, "Group"), "root"
     assert one(unit, "Type") == "oneshot" and not values(unit, "Restart")
-    program = one(binary, "ExecStart").split()[0]
-    assert one(unit, "ExecStart") == f"{program} --apply-update --data-dir {data}"
+    # the installed binary; should it fail while root's note of an update it began is still
+    # there, the binary before finishes that update
+    run = f"{program} --apply-update --data-dir {data}"
+    previous = f"{program}.previous --apply-update --data-dir {data}"
+    assert one(unit, "ExecStart") == (
+        f"/bin/sh -c '{run} && exit 0; rc=$$?; if [ \"$$rc\" != 75 ] && [ -e {note} ] "
+        f"&& [ -f {program}.previous ]; "
+        f"then echo \"update: {program} ended with exit code $$rc, and an update it began "
+        f"did not end: {program}.previous finishes it\"; exec {previous}; fi; exit $$rc'")
+    _fallback(one(unit, "ExecStart"), program, note, data)
     if sys.platform.startswith("linux"):
         from ser2netweb.updates.install import linux
 
-        assert (linux.BINARY, linux.DATA_DIR) == (program, data)
+        assert (linux.BINARY, linux.DATA_DIR, linux.NOTE_FILE) == (program, data, note)
+        assert linux.BUSY_EXIT == 75, "the exit code the unit's command never hands over"
         assert (linux.UPDATE_PATH_UNIT, linux.UPDATE_SERVICE_UNIT, linux.SERVICE) == (
             os.path.basename(UPDATER_PATH), os.path.basename(UPDATER), "ser2netweb.service")
         assert linux.HELPER == "ser2netweb-helper.service"
