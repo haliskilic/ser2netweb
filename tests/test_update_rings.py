@@ -5,15 +5,19 @@ updates.ring_wait_days have passed.
 
   * the gate, pure: the defaults (main ring, no wait, no early-ring node) open at once; the
     early ring is never held up; what an early-ring node shows of a release (healthy by its
-    check of itself, or up RING_SETTLE_S when updated another way; checking, installing,
-    behind, failed, rolled back, silent); every early-ring node heard from within a day must
-    run it well (waiting_for); one silent longer is not waited for but listed, unless it went
-    silent while it installed the release (held); a failure or a rollback holds the release,
-    remembered per version (a later silence does not reopen it; only a later installation
-    of it there that held does); the days count from the first early-ring node seen running
-    it (or a newer one) well, else from when this node found it; the cluster off: no node
-    waited for, a failure still holds; a clock set back; a node's answer as the ring reads
-    it (no cap: no ring) and the record as the state file keeps it (whatever it holds);
+    check of itself or updated another way, and up RING_SETTLE_S: a crash loop never is;
+    checking, installing, behind, failed, rolled back, shared, silent); every early-ring
+    node heard from within a day must run it well (waiting_for); one silent longer is not
+    waited for but listed, unless it went silent while it installed the release or checked
+    itself after it (held); an early ring that is only silent opens nothing; a week of
+    silence forgets a node; a failure or a rollback holds the release, remembered per
+    version, also when seen only in the node's list of failed versions after it went on to
+    a newer one (no proof then); only a later installation of it on that node that held
+    lifts it, whatever its ring; an id several nodes use keeps it waiting; the days count
+    from the first early-ring node seen running it (or a newer one) well, else from when
+    this node found it; the cluster off: no node waited for, a failure still holds; a clock
+    set back, times stored ahead of the clock; a node's answer as the ring reads it (no
+    cap: no ring) and the record as the state file keeps it (whatever it holds);
   * decide(): waiting-ring after the approval and the download, before the window; an
     approval does not open the gate;
   * the checker with stand-in cluster nodes (signed answers only; a node before 3.5.0 has
@@ -21,8 +25,13 @@ updates.ring_wait_days have passed.
     log and audit lines (update_ring_open, update_ring_hold); a rollback holds the release
     across the node's silence and a restart of this node (update-state.json); an admin's
     Install and a fleet rollout's request are not held; one silent while installing holds
-    it; a minor release approved still waits; the mode notify shows the gate and installs
-    nothing; an early node asks nobody; the cluster off asks nobody;
+    it; a minor release approved still waits ("once approved"); the mode notify shows the
+    gate and installs nothing; an early node asks nobody; the cluster off asks nobody; the
+    versions that failed here go to the cluster without their reasons;
+  * how often the nodes are asked: a main-ring node in the mode auto at most every 15
+    minutes (hourly while the ring changes nothing) and once more just before an install;
+    the mode notify only when a page asks (its loop never), at most every 15 minutes; an
+    early-ring node never;
   * REST (API 1.8.0, feature update-rings): install.auto.ring, the state waiting-ring, in
     openapi.json; /api/cluster/local: the cap update-rings and updates.ring;
   * the pages: Settings -> Updates' ring fields (saved, refused, written to config.json only
@@ -120,13 +129,15 @@ class Clock:
 
 # ---------------------------------------------------------------------------- the gate
 def report(nid, name, *, ring="early", version=OLD, install_state="idle", latest="",
-           last=None, uptime_s=7200.0, caps=None):
-    """A node's /api/cluster/local answer as ring_report() reads it."""
+           last=None, uptime_s=7200.0, caps=None, failed=()):
+    """A node's /api/cluster/local answer as ring_report() reads it (`failed`: the
+    versions whose installation failed there, [(version, at)])."""
     return policy.ring_report({
         "id": nid, "name": name, "version": version, "uptime_s": uptime_s,
         "caps": list(CAPS if caps is None else caps),
         "updates": {"mode": "auto", "state": "current", "latest": latest,
-                    "install": install_state, "last": last, "ring": ring}})
+                    "install": install_state, "last": last, "ring": ring,
+                    "failed": [{"version": v, "at": at} for v, at in failed]}})
 
 
 def installed(version, at=5000.0, state="installed"):
@@ -143,11 +154,16 @@ def states(g):
 
 
 def test_report_and_record():
-    r = report("n1", "plant-1", version=PATCH, last=installed(PATCH))
+    r = report("n1", "plant-1", version=PATCH, last=installed(PATCH), failed=[(OLD, 40.0)])
     assert r == {"id": "n1", "name": "plant-1", "ring": "early", "version": PATCH,
                  "install": "idle", "latest": "", "last": {"to": PATCH, "state": "installed",
                                                             "at": 5000.0},
-                 "uptime_s": 7200.0}, r
+                 "failed": {OLD: 40.0}, "uptime_s": 7200.0}, r
+    # the list of failed versions: only versions, the last 10
+    many = [{"version": f"1.0.{i}", "at": i + 1} for i in range(14)] + ["x", 5, {"v": 1}]
+    r = policy.ring_report({"id": "n1", "updates": {"failed": many}})
+    assert list(r["failed"]) == [f"1.0.{i}" for i in range(4, 14)], r["failed"]
+    assert policy.ring_report({"id": "n1", "updates": {"failed": "x"}})["failed"] == {}
     # no cap (a node before 3.5.0) or a ring that is none: no ring
     assert report("n1", "x", caps=CAPS[:-1])["ring"] == ""
     assert report("n1", "x", ring="beta")["ring"] == ""
@@ -201,7 +217,11 @@ def test_early_states():
     assert one(version=PATCH, install_state="installing") == "installing"
     assert one(version=PATCH, last=installed(PATCH)) == "healthy"
     assert one(version=PATCH2, last=installed(PATCH2)) == "healthy", "a newer one counts"
+    assert one(version=PATCH2, last=installed(PATCH2), failed=[(PATCH, 40.0)]) == "failed", \
+        "... unless its list of failed versions has this one"
     assert one(version=PATCH, last=installed(PATCH, state="")) == "checking"
+    # its check of itself passed, but it has not been up long (a crash loop never is)
+    assert one(version=PATCH, last=installed(PATCH), uptime_s=60) == "checking"
     # updated another way (a package manager): up long enough
     assert one(version=PATCH, last=installed(OLD), uptime_s=60) == "checking"
     assert one(version=PATCH, last=None, uptime_s=policy.RING_SETTLE_S) == "healthy"
@@ -210,10 +230,10 @@ def test_early_states():
     rec, _c = policy.observe(None, [report("e1", "E1")], NOW)
     assert states(gate(rec, now=NOW + policy.RING_HEARD_S + 1))["E1"] == "silent"
     assert set(policy.EARLY_STATES) >= {"healthy", "checking", "installing", "behind",
-                                        "failed", "rolled-back", "silent"}
-    print("what an early-ring node shows of a release: healthy (its check of itself, or up "
-          "half an hour when updated another way), checking, installing, behind, failed, "
-          "rolled back, silent  OK")
+                                        "failed", "rolled-back", "shared", "silent"}
+    print("what an early-ring node shows of a release: healthy (its check of itself or "
+          "updated another way, and up half an hour), checking, installing, behind, failed "
+          "(also a newer version when its failed list has this one), rolled back, silent  OK")
 
 
 def test_proof_and_days():
@@ -314,6 +334,154 @@ def test_silence_and_holds():
     print("silence: not waited for after a day, unless it went silent while installing it "
           "(held); a rollback or failure holds that release, remembered (silence, the "
           "cluster off), lifted only by a later installation there that held  OK")
+
+
+def test_failed_list_and_crash_loop():
+    """A failure seen only through the node's list of failed versions, after it moved on
+    to a newer release (or after this node was away for a week); a crash loop after a
+    check of itself that passed."""
+    week = NOW + 7 * DAY
+    e = report("e1", "E1", version=PATCH2, last=installed(PATCH2, at=6000.0),
+               failed=[(PATCH, 5000.0)])
+    rec, changed = policy.observe(None, [e], week)
+    assert changed and rec["versions"][PATCH]["failed"]["e1"] == {
+        "name": "E1", "state": "failed", "at": 5000.0, "seen": week}, rec["versions"]
+    g = gate(rec, now=week)
+    assert g.state == "held" and g.held_by == "E1" and g.hold == "failed", g
+    assert f"E1 failed to install ser2netweb {PATCH}" in g.why
+    assert rec["versions"][PATCH2]["healthy_at"] == week, "PATCH2 itself runs well"
+    assert gate(rec, version=PATCH2, now=week).state == "open"
+    # the same answer again: nothing new; the rollback the last installation names keeps
+    # its state (the list has the same time)
+    assert policy.observe(rec, [e], week + 60)[1] is False
+    rb = report("e2", "E2", last=installed(PATCH, at=5000.0, state="rolled-back"),
+                failed=[(PATCH, 5000.0)])
+    rec2, _c = policy.observe(None, [rb], NOW)
+    assert rec2["versions"][PATCH]["failed"]["e2"]["state"] == "rolled-back"
+    # a crash loop: its check of itself passed, but it never stays up for half an hour
+    rec3 = None
+    for i, up in enumerate((40.0, 300.0, 25.0, 1700.0, 60.0)):
+        rec3, _c = policy.observe(rec3, [report("e1", "E1", version=PATCH,
+                                                last=installed(PATCH), uptime_s=up)],
+                                  NOW + i * 900)
+        g = gate(rec3, now=NOW + i * 900)
+        assert g.state == "waiting" and states(g) == {"E1": "checking"}, (up, g)
+    assert rec3["versions"].get(PATCH, {}).get("healthy_at") is None, rec3["versions"]
+    rec3, _c = policy.observe(rec3, [report("e1", "E1", version=PATCH, last=installed(PATCH),
+                                            uptime_s=policy.RING_SETTLE_S)], NOW + 5 * 900)
+    assert gate(rec3, now=NOW + 5 * 900).state == "open"
+    print("a release that failed on an early-ring node is held also when the node runs a "
+          "newer one since (its list of failed versions), a newer version is no proof "
+          "then; a node that keeps restarting after a check of itself that passed is "
+          "never healthy  OK")
+
+
+def test_lift_after_ring_change():
+    rec, _c = policy.observe(None, [report("e1", "E1", last=installed(
+        PATCH, at=5000.0, state="rolled-back"), failed=[(PATCH, 5000.0)])], NOW)
+    rec, _c = policy.note_found(rec, PATCH, NOW)
+    assert gate(rec).state == "held"
+    # E1 moves to the main ring: no longer waited for, its rollback still holds
+    rec, changed = policy.observe(rec, [report("e1", "E1", ring="main", last=installed(
+        PATCH, at=5000.0, state="rolled-back"), failed=[(PATCH, 5000.0)])], NOW + 60)
+    assert changed and rec["early"] == {} and gate(rec, now=NOW + 60).state == "held"
+    # ... until it installs that release there and it holds: whatever its ring now
+    rec, changed = policy.observe(rec, [report("e1", "E1", ring="main", version=PATCH,
+                                               last=installed(PATCH, at=9000.0))], NOW + 120)
+    assert changed and rec["versions"][PATCH]["failed"] == {}, rec["versions"][PATCH]
+    assert gate(rec, now=NOW + 120).state == "open"
+    # a node before 3.5.0 (no ring) lifts its own failure too; its failed list still
+    # naming the version does not
+    rec, _c = policy.observe(None, [report("e1", "E1", failed=[(PATCH, 5000.0)])], NOW)
+    still = report("e1", "E1", caps=CAPS[:-1], version=PATCH,
+                   last=installed(PATCH, at=9000.0), failed=[(PATCH, 5000.0)])
+    rec, _c = policy.observe(rec, [still], NOW + 60)
+    assert rec["versions"][PATCH]["failed"], "its list still has it"
+    rec, _c = policy.observe(rec, [report("e1", "E1", caps=CAPS[:-1], version=PATCH,
+                                          last=installed(PATCH, at=9000.0))], NOW + 120)
+    assert rec["versions"][PATCH]["failed"] == {}
+    print("a node that moved to the main ring (or runs a release without rings) lifts its "
+          "own failure of a release by a later installation of it that held  OK")
+
+
+def test_shared_ids():
+    a = report("e1", "plant-a", version=PATCH, last=installed(PATCH))
+    b = report("e1", "plant-b")   # (a copy of the same installation: the same id)
+    rec, _c = policy.observe(None, [a, b], NOW)
+    assert rec["early"]["e1"]["shared"] is True
+    g = gate(rec)
+    assert g.state == "waiting" and g.waiting_for == ("plant-a",), g
+    assert "the node ID e1 of the early ring is used by more than one node" in g.why, g.why
+    assert states(g) == {"plant-a": "shared"}
+    assert rec["versions"].get(PATCH, {}).get("healthy_at") is None, "no proof from it"
+    # the cluster's own list of ids that several nodes use (their beacons)
+    rec, _c = policy.observe(None, [a], NOW, shared=["e1"])
+    assert gate(rec).state == "waiting" and rec["early"]["e1"]["shared"]
+    rec, _c = policy.observe(rec, [a], NOW + 60)
+    assert gate(rec, now=NOW + 60).state == "open", "no longer shared: taken again"
+    # copies of one id lift nothing
+    rec, _c = policy.observe(None, [report("e1", "E1", failed=[(PATCH, 5000.0)])], NOW)
+    rec, _c = policy.observe(rec, [report("e1", "E1", ring="main", version=PATCH,
+                                          last=installed(PATCH, at=9000.0)),
+                                   report("e1", "E1 copy", ring="main")], NOW + 60)
+    assert rec["versions"][PATCH]["failed"], rec["versions"][PATCH]
+    print("an early-ring node ID several nodes use (in one look, or in the cluster's list): "
+          "the gate waits and names the id; no proof from it, and it lifts nothing  OK")
+
+
+def test_all_silent_and_forgotten():
+    # E1 was heard from (running an older version), then nothing: silence opens nothing
+    rec, _c = policy.observe(None, [report("e1", "E1")], NOW)
+    rec, _c = policy.note_found(rec, PATCH, NOW)
+    later = NOW + 2 * DAY
+    g = gate(rec, now=later)
+    assert g.state == "waiting" and g.waiting_for == ("E1",) and states(g) == {
+        "E1": "silent"}, g
+    assert "waits for an early-ring node to be heard from running" in g.why, g.why
+    # forgotten after a week: no early ring any more, the days from when this node found it
+    gone = NOW + policy.RING_FORGET_S + 60
+    g = gate(rec, now=gone, days=1)
+    assert g.state == "open" and g.early == () and "this node found it" in g.why, g
+    rec2, _c = policy.note_found(rec, PATCH, gone)
+    assert rec2["early"] == {}, "the record forgets it too"
+    # one that was seen running it well and then went silent: that was the proof
+    rec, _c = policy.observe(None, [report("e1", "E1", version=PATCH,
+                                           last=installed(PATCH))], NOW)
+    g = gate(rec, now=later, days=1)
+    assert g.state == "open" and states(g) == {"E1": "silent"}, g
+    # silent while its check of itself was pending: held; merely not up long enough: not
+    rec, _c = policy.observe(None, [report("e1", "E1", version=PATCH,
+                                           install_state="installing")], NOW)
+    assert gate(rec, now=later).hold == "silent"
+    rec, _c = policy.observe(None, [report("e1", "E1", version=PATCH, last=installed(PATCH),
+                                           uptime_s=60)], NOW)
+    g = gate(rec, now=later)
+    assert g.state == "waiting" and not g.hold, g
+    print("an early ring that is only silent opens nothing (unless one was seen running the "
+          "release well); a week of silence forgets a node; silence holds only an install "
+          "or a check of itself under way  OK")
+
+
+def test_future_times():
+    """Stored times later than now (the clock ran ahead, and was set right since) are now."""
+    ahead = NOW + 30 * DAY
+    stored = {"early": {"e1": {"name": "E1", "version": PATCH, "install": "idle",
+                               "last": installed(PATCH), "uptime_s": 7200,
+                               "heard_at": ahead}},
+              "versions": {PATCH: {"found_at": ahead, "healthy_at": ahead,
+                                   "failed": {}, "said": ""}}}
+    rec = policy.ring_record(stored, NOW)
+    assert rec["early"]["e1"]["heard_at"] == NOW and \
+        rec["versions"][PATCH]["found_at"] == rec["versions"][PATCH]["healthy_at"] == NOW
+    assert policy.ring_record(stored)["early"]["e1"]["heard_at"] == ahead, "(without now)"
+    g = gate(stored, days=2)
+    assert g.state == "waiting" and g.ready_at == NOW + 2 * DAY, g
+    rec, _c = policy.observe(stored, [], NOW)
+    assert rec["versions"][PATCH]["found_at"] == NOW, "kept as now"
+    rec, _c = policy.note_found(stored, PATCH, NOW)   # (as the checker keeps it, at a look)
+    assert rec["versions"][PATCH]["found_at"] == rec["versions"][PATCH]["healthy_at"] == NOW
+    assert gate(rec, days=2, now=NOW + 2 * DAY).state == "open"
+    print("times later than now in the record read as now: the gate is not kept waiting  OK")
 
 
 def test_record_kept_small():
@@ -477,28 +645,29 @@ def test_checker_waits_then_installs():
                 assert c.summary()["ring"] == "main" and not fake.calls
                 assert any("auto: waiting-ring: the main ring waits for the early ring" in x
                            for x in st.lines), st.lines
-                # it installs, then runs it and checks itself
+                # it installs, then runs it and checks itself (looked at every 15 minutes)
+                p = service.RING_POLL_S
                 peers.set("e1", install_state="installing", latest=PATCH)
-                c.clock.t = NOW + 600
+                c.clock.t = NOW + p
                 await c._auto()
                 assert c.auto_status()["ring"]["early"][0]["state"] == "installing"
                 peers.set("e1", version=PATCH, install_state="installing", latest=PATCH)
-                c.clock.t = NOW + 900
+                c.clock.t = NOW + 2 * p
                 await c._auto()
                 assert c.auto_status()["ring"]["early"][0]["state"] == "installing"
                 peers.set("e1", version=PATCH, install_state="installed", latest=PATCH,
                           last=installed(PATCH))
-                c.clock.t = NOW + 1200
+                c.clock.t = NOW + 3 * p
                 at = await c._auto()
                 a = c.auto_status()
                 assert a["state"] == "waiting-ring" and a["ring"]["ready_at"] == \
-                    NOW + 1200 + 2 * DAY == at == a["next_try_at"], a
+                    NOW + 3 * p + 2 * DAY == at == a["next_try_at"], a
                 saved = service.load_state(c.path)["rings"]
-                assert saved["versions"][PATCH]["healthy_at"] == NOW + 1200, saved
+                assert saved["versions"][PATCH]["healthy_at"] == NOW + 3 * p, saved
                 assert list(saved["early"]) == ["e1"], "only the signed early-ring node"
                 assert not fake.calls and not actions(st, "update_ring_open")
                 # two days later (heard from all the while): installed by itself
-                for t in (NOW + DAY, NOW + 1200 + 2 * DAY):
+                for t in (NOW + DAY, NOW + 3 * p + 2 * DAY):
                     c.clock.t = t
                     await c._auto()
                 await c.wait_installing()
@@ -589,7 +758,12 @@ def test_checker_silent_installing_and_approval():
                 await c._auto()
                 assert c.auto_status()["state"] == "approval-needed"
                 assert c.auto_status()["ring"]["gate"] == "waiting"
+                # the notice: installed by itself once approved (not "by itself" alone)
+                st.updates = c
+                view = updates_view.ring_view(st)
+                assert view["approval"] is True and view["auto"] is True, view
                 await c.approve(MINOR, by="admin", ip="10.0.0.1")
+                assert updates_view.ring_view(st)["approval"] is False
                 await c._auto()
                 assert c.auto_status()["state"] == "waiting-ring", "approved, still waiting"
                 peers.set("e1", online=False)
@@ -623,11 +797,15 @@ def test_checker_other_modes():
                 r = c.ring_status()
                 assert r["gate"] == "waiting" and r["waiting_for"] == ["early-1"], r
                 assert not [a for a in st.audits if "ring" in a[1]], st.audits
-                assert c.summary()["ring"] == "main"
+                assert c.summary()["ring"] == "main" and c.summary()["failed"] == []
+                # the versions that failed here, told to the cluster without the reasons
+                c._data["failed"] = [{"version": PATCH, "at": 5.0, "reason": "/srv/x: boom"},
+                                     "nonsense"]
+                assert c.summary()["failed"] == [{"version": PATCH, "at": 5.0}]
+                del c._data["failed"]
                 await c.stop()
             # an early-ring node asks nobody and installs as before
-            os.remove(os.path.join(tmp, service.STATE_FILE))
-            st = make_state(tmp, peers, ring="early", ring_wait_days=9)
+            st = make_state(tempfile.mkdtemp(dir=tmp), peers, ring="early", ring_wait_days=9)
             with installer(Fake()) as fake:
                 c = checker(st, gh)
                 await found(c)
@@ -639,10 +817,8 @@ def test_checker_other_modes():
                 assert c.summary()["ring"] == "early" and c.ring_status()["gate"] == "open"
                 await c.stop()
             # the cluster off: nobody asked; no early-ring node, no wait: as before
-            os.remove(os.path.join(tmp, service.STATE_FILE))
-            install.clean_up(tmp)
             peers.cluster.active = False
-            st = make_state(tmp, peers)
+            st = make_state(tempfile.mkdtemp(dir=tmp), peers)
             with installer(Fake()) as fake:
                 c = checker(st, gh)
                 await found(c)
@@ -663,6 +839,119 @@ def test_checker_other_modes():
     print("the mode notify shows the gate and installs nothing; an early-ring node asks "
           "nobody; the cluster off asks nobody (no ring in use: as before); updates off: "
           "the ring is still told  OK")
+
+
+def _count_looks(c):
+    """The times (c.clock) the checker asks the cluster's nodes for the ring."""
+    calls: list = []
+    ask = c._ring_reports
+
+    async def counted(cluster):
+        calls.append(c.clock())
+        return await ask(cluster)
+    c._ring_reports = counted
+    return calls
+
+
+def test_polling_cadence():
+    """When the cluster's nodes are asked for the ring: in the mode auto by a main-ring
+    node's loop at most every 15 minutes (hourly while the ring changes nothing) and once
+    more just before an install; in the modes notify and download only when a page or the
+    REST API asks, at most every 15 minutes; by an early-ring node never."""
+    p = service.RING_POLL_S
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh:
+        gh.publish(PATCH)
+
+        async def scenario():
+            peers = Peers()
+            peers.add("e1", "early-1")
+            # the mode auto, the ring in use (an early-ring node): every 15 minutes
+            st = make_state(tmp, peers)
+            with installer(Fake()):
+                c = checker(st, gh)
+                calls = _count_looks(c)
+                await found(c)
+                for dt in (0, 60, 300, p - 1, p, p + 60, 2 * p):
+                    c.clock.t = NOW + dt
+                    await c._auto()
+                assert calls == [NOW, NOW + p, NOW + 2 * p], calls
+                await c.refresh(force=True)   # (a page: the loop asks in the mode auto)
+                assert len(calls) == 3
+                await c.stop()
+            # ... while the ring changes nothing (no wait, no early-ring node): hourly;
+            # outside the window, so nothing is installed
+            quiet = Peers()
+            quiet.add("m1", "main-1", ring="main")
+            w = UpdateWindow(start="02:00", length_min=60)
+            t0 = policy.next_window(w, NOW).start - 4 * 3600
+            st = make_state(tempfile.mkdtemp(dir=tmp), quiet, window=w)
+            with installer(Fake()) as fake:
+                c = checker(st, gh, t0)
+                calls = _count_looks(c)
+                await found(c)
+                for dt in (0, p, 2 * p, 3599, 3600, 3600 + p):
+                    c.clock.t = t0 + dt
+                    await c._auto()
+                assert calls == [t0, t0 + 3600] and not fake.calls, calls
+                await c.stop()
+            # just before an install: asked again (it rolled back meanwhile: not installed)
+            ok = Peers()
+            ok.add("e1", "early-1", version=PATCH, last=installed(PATCH))
+            st = make_state(tempfile.mkdtemp(dir=tmp), ok, window=w)
+            with installer(Fake()) as fake:
+                c = checker(st, gh, t0)
+                calls = _count_looks(c)
+                await found(c)
+                await c._auto()
+                assert c.auto_status()["state"] == "waiting-window" and calls == [t0]
+                ok.set("e1", last=installed(PATCH, at=7000.0, state="rolled-back"))
+                st.config.updates.window = UpdateWindow(**vars(ANY_TIME))
+                c.clock.t = t0 + 120
+                await c._auto()
+                await c.wait_installing()
+                assert calls == [t0, t0 + 120] and not fake.calls, (calls, fake.calls)
+                assert c.auto_status()["ring"]["gate"] == "held"
+                await c.stop()
+            # the mode notify: the loop asks nobody; a page does, at most every 15 minutes
+            st = make_state(tempfile.mkdtemp(dir=tmp), peers, mode="notify")
+            kept = service.FIRST_DELAY_S, service.IDLE_S
+            service.FIRST_DELAY_S, service.IDLE_S = (0.0, 0.0), 0.1
+            try:
+                c = checker(st, gh)
+                calls = _count_looks(c)
+                await c.start()
+                for _ in range(100):
+                    if c.result.get("state") == "available":
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.5)   # (passes of the loop)
+                assert c.result.get("state") == "available" and calls == [], calls
+                await c.refresh()
+                assert calls == [NOW], "a page asks"
+                c.clock.t = NOW + 300
+                await c.refresh()
+                c.clock.t = NOW + p
+                await c.refresh()
+                assert calls == [NOW, NOW + p], calls
+                assert c.ring_status()["waiting_for"] == ["early-1"]
+                await c.stop()
+            finally:
+                service.FIRST_DELAY_S, service.IDLE_S = kept
+            # an early-ring node never asks for the ring
+            st = make_state(tempfile.mkdtemp(dir=tmp), peers, ring="early")
+            with installer(Fake()):
+                c = checker(st, gh)
+                calls = _count_looks(c)
+                await found(c)
+                await c._auto()
+                await c.refresh(force=True)
+                assert calls == [], calls
+                await c.stop()
+        asyncio.run(scenario())
+    print("polling: a main-ring node in the mode auto asks at most every 15 minutes "
+          "(hourly while the ring changes nothing) and once more just before installing; "
+          "in the mode notify only a page asks, at most every 15 minutes; an early-ring node "
+          "never  OK")
 
 
 # ---------------------------------------------------------------------------- REST, pages
@@ -806,8 +1095,8 @@ def test_rest_and_pages():
 def _ring_ui(**ring):
     r = {"ring": "main", "wait_days": 0, "gate": "waiting", "version": PATCH, "why": "",
          "ready_at": None, "waiting_for": [], "early": [], "held_by": None, "hold": "",
-         "used": True, "auto": True, "early_texts": [], "silent_since": "", "ready": "",
-         "install_on": ""}
+         "used": True, "auto": True, "approval": False, "early_texts": [],
+         "silent_since": "", "ready": "", "install_on": ""}
     r.update(ring)
     return {"ring": r, "offer": PATCH}
 
@@ -833,6 +1122,14 @@ def test_notice_markup():
         in out, out
     out = render(ready_at=NOW, ready="2027-01-15 08:00", auto=False)
     assert f"The main ring’s wait for ser2netweb {PATCH} ends on 2027-01-15 08:00" in out
+    # a release that waits for an admin's approval too: installed once approved
+    out = render(ready_at=NOW, ready="2027-01-15 08:00", install_on="2027-01-15 08:00",
+                 approval=True)
+    assert f"installs ser2netweb {PATCH} once approved, on 2027-01-15 08:00 (the server’s " \
+           "time)" in out and "by itself on" not in out, out
+    out = render(waiting_for=["B"], early=early, early_texts=texts, approval=True)
+    assert f"Once approved, this node (main ring) installs ser2netweb {PATCH} when the early " \
+           "ring runs it:" in out and "by itself" not in out, out
     out = render(gate="held", held_by="A", hold="rolled-back")
     assert f"Held: the early-ring node A was rolled back from ser2netweb {PATCH}. This node " \
            "(main ring) does not install it by itself. Install installs it now all the " \
@@ -842,17 +1139,19 @@ def test_notice_markup():
     assert f"Held: installing ser2netweb {PATCH} failed on the early-ring node A. The main " \
            "ring does not install it by itself." in out, out
     out = render(gate="held", held_by="A", hold="silent", silent_since="2027-01-14 02:10")
-    assert "was installing ser2netweb" in out and "(2027-01-14 02:10, the server’s time)" in out
+    assert f"was installing ser2netweb {PATCH}, or checking itself after it, when it was " \
+           "last heard from (2027-01-14 02:10, the server’s time)" in out, out
     out = render(ring="early", gate="open")
     assert f"This node is in the early ring: it takes ser2netweb {PATCH}" in out
     out = render(gate="open", early_texts=["A: yes"])
     assert f"The early ring runs ser2netweb {PATCH}: A: yes." in out
     assert 'id="update-ring"' not in render(used=False) and \
         'id="update-ring"' not in render(version="")
-    for state, text in (("checking", "not yet (it checks itself)"),
+    for state, text in (("checking", "not yet (just started, or checking itself)"),
                         ("installing", "not yet (installing)"), ("failed", "its installation "
                                                                            "failed"),
-                        ("rolled-back", "rolled back"), ("silent", "not heard from since")):
+                        ("rolled-back", "rolled back"), ("silent", "not heard from since"),
+                        ("shared", "not taken (another node uses its node ID too)")):
         assert text in updates_view.early_text({"node": "C", "state": state,
                                                 "heard_at": NOW}), state
     token = i18n.set_language("tr")
@@ -966,8 +1265,10 @@ def test_two_nodes():
             b.updates.api = b.updates.site = gh.url
 
             def look():
-                """A's pass of the mode auto, with fresh answers of B."""
+                """A's pass of the mode auto, with fresh answers of B (as 15 minutes
+                later: A asks the cluster for the ring at most that often)."""
                 a.state.cluster.forget()
+                a.updates._ring_polled_at = 0.0
                 a.run(a.updates._auto())
                 return a.updates.auto_status()
 
@@ -1016,6 +1317,9 @@ def test_two_nodes():
                                            "state": "installed", "detail": "",
                                            "at": time.time()}
                 st = look()
+                assert st["ring"]["early"][0]["state"] == "checking", "just started"
+                b.state.started_mono -= policy.RING_SETTLE_S   # (up half an hour)
+                st = look()
             finally:
                 cluster_routes.__version__ = kept
             a.run(a.updates.wait_installing())
@@ -1038,12 +1342,18 @@ def main():
     test_early_states()
     test_proof_and_days()
     test_silence_and_holds()
+    test_failed_list_and_crash_loop()
+    test_lift_after_ring_change()
+    test_shared_ids()
+    test_all_silent_and_forgotten()
+    test_future_times()
     test_record_kept_small()
     test_decide()
     test_checker_waits_then_installs()
     test_checker_holds()
     test_checker_silent_installing_and_approval()
     test_checker_other_modes()
+    test_polling_cadence()
     test_rest_and_pages()
     test_notice_markup()
     test_fleet_view()

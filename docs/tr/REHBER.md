@@ -2936,22 +2936,37 @@ sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurdu�
 - **Ana** (`"ring": "main"`, varsayılan): *Otomatik* mod burada bir sürümü, yukarıdaki her
   kuralın yanında **halka kapısı** da açıksa kendiliğinden kurar:
   - bu düğümün son 24 saatte haber aldığı her erken halka düğümü o sürümü (ya da daha
-    yenisini) çalıştırıyor ve güncellemeden sonraki kendi kontrolünü geçti (başka bir yolla —
-    paket yöneticisi, Docker, elle — güncellenmiş bir düğümde böyle bir kontrol yoktur: sürümü
-    yarım saat çalıştırınca sayılır);
-  - hiçbir erken halka düğümünde kurulumu başarısız olmadı ya da geri alınmadı. Böyle bir
-    sürüm **bekletilir**: burada kendiliğinden kurulmaz ve bu, o düğümden ses gelmese de o
-    sürüm için hatırlanır; bunu yalnızca aynı sürümün orada daha sonra tutan bir kurulumu
-    kaldırır. Bir sonraki sürüme yeniden bakılır;
+    yenisini) iyi çalıştırıyor: güncellemeden sonraki kendi kontrolünü geçti (başka bir yolla —
+    paket yöneticisi, Docker, elle — güncellenmiş bir düğümde böyle bir kontrol yoktur) ve son
+    açılışından beri yarım saattir çalışıyor; durmadan yeniden başlayan bir düğüm hiç sayılmaz.
+    Daha yeni bir sürüm, ancak o düğümde bu sürümün kurulumu başarısız olmadıysa sayılır;
+  - hiçbir erken halka düğümünde kurulumu başarısız olmadı ya da geri alınmadı. Her düğüm,
+    kurulumu kendisinde başarısız olan sürümleri (nedenini değil) kümeye söyler; böylece bu,
+    düğüm o arada daha yeni bir sürüme geçmiş ya da bu düğüm o sırada uzakta olsa da görülür.
+    Böyle bir sürüm **bekletilir**: burada kendiliğinden kurulmaz ve bu, o düğümden ses gelmese
+    ya da düğüm erken halkadan çıksa da o sürüm için hatırlanır; bunu yalnızca aynı sürümün o
+    düğümde, o zaman hangi halkada olursa olsun, daha sonra tutan bir kurulumu kaldırır. Bir
+    sonraki sürüme yeniden bakılır;
+  - bir erken halka düğümünün onu iyi çalıştırdığı hiç görüldü: bu düğümün hiç ses alamadığı
+    bir erken halka hiçbir şeyi açmaz (yoksa LAN'ı kesebilen herkes kapıyı açabilirdi);
+  - ses alınan hiçbir erken halka düğümü, başka bir düğümün de kullandığı bir düğüm kimliği
+    kullanmıyor (tek bir kurulumun kopyaları; küme paneli bunu gösterir): yanıtları
+    birbirinden ayırt edilemez, bu yüzden kapı bekler ve her kopyaya kendi kimliği verilene
+    kadar o kimliği söyler;
   - ve bir erken halka düğümünün onu iyi çalıştırdığı ilk görüldüğünden beri *Ana halka en az
     şu kadar bekler* (`ring_wait_days`, 0–60 gün, varsayılan 0) geçti — bu düğüm, bunu ilk
     gördüğü andan sayar; bakılacak erken halka düğümü yoksa bu düğümün kontrolünün sürümü
     bulduğu andan.
 - 24 saatten uzun süredir ses gelmeyen bir erken halka düğümü beklenmez (*ses yok* olarak
-  listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa sürümü o da bekletir.
+  listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa ya da onu çalıştırıp kendi
+  kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir haftadır ses gelmeyen düğüm unutulur
+  (başarısız olduğu sürümler hatırlanmaya devam eder); bütün erken halka düğümleri
+  unutulunca kümenin erken halkası yok sayılır.
 - Erken halka düğümü ve bekleme yoksa (varsayılan; daha eski bir sürümden yükseltilen her
-  düğümde de böyle) kapı hep açıktır: bir admin düğümleri erken işaretleyene ya da bir
-  bekleme koyana kadar hiçbir şey değişmez.
+  düğümde de böyle) kapı eskisi gibi hep açıktır: bir admin düğümleri erken işaretleyene ya da
+  bir bekleme koyana kadar hiçbir şey bekletilmez. LAN cluster'ı açık, *Otomatik* moddaki ana
+  halka düğümü yine de bir sürüm önerilirken diğer düğümlerin yanıtlarını saatte bir okur
+  (aşağıda *Düğümler nereden bilir*).
 
 Kapı bir admini bekletmez: **Kur** sürümü hemen kurar, küme panelinden bir dağıtıma
 (yukarıda *Kümeyi güncellemek*) da sorulmaz. Ara ya da büyük bir sürümün **onayı**
@@ -2960,7 +2975,8 @@ Kapı bir admini bekletmez: **Kur** sürümü hemen kurar, küme panelinden bir 
 
 **Ne gösterir.** Panodaki şerit ve Ayarlar → *Güncellemeler* ana halkanın neyi beklediğini
 söyler: *Bu düğüm (ana halka) ser2netweb X sürümünü <tarih> tarihinde kendiliğinden kurar*
-(beklemenin sonu ya da ondan sonraki penceredeki bu düğümün saati), *… erken halka onu
+(beklemenin sonu ya da ondan sonraki penceredeki bu düğümün saati; bir adminin onayını da
+bekleyen bir sürüm için *onaylandıktan sonra, <tarih> tarihinde*), *… erken halka onu
 çalıştırınca kendiliğinden kurar: A: evet, B: henüz değil (3.4.0 çalıştırıyor)* ya da
 *Bekletiliyor: erken halkadaki A düğümünde ser2netweb X geri alındı* — yanında **Kur** ile.
 Küme panelinin düğüm tablosunda bir *Halka* sütunu vardır (erken, ana; halkası olmayan 3.5.0
@@ -2969,14 +2985,20 @@ beklediğini ve kapısının açıldığını ya da onu beklettiğini söyler; d
 `update_ring_open` ve `update_ring_hold` vardır (*Otomatik* mod).
 
 **Düğümler nereden bilir.** Her düğüm halkasını, küme panelinin zaten okuduğu yanıtında kümeye
-söyler (`/api/cluster/local`: `update-rings` yeteneği ve `updates.ring`, güncellemeleri
-*Kapalı* iken de). Ana halkadaki bir düğüm bu yanıtları bir sürüm önerilirken güncelleme
-döngüsünün her turunda (en az beş dakikada bir ve penceresinde) okur: yalnızca bağlantısı küme
-anahtarıyla imzalı düğümlerden; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına çıkmaz.
-Her erken halka düğümünün son yanıtını (adı, sürümü, kurulum durumu, son kurulumu ve ondan
-en son ne zaman ses geldiği) ve sürüm başına onu ne zaman bulduğunu, bir erken halka
-düğümünün onu ilk ne zaman iyi çalıştırdığını ve hangilerinde başarısız olduğunu
-`update-state.json`'da tutar; böylece yeniden başlatma hiçbir şeyi unutturmaz. 3.5.0 öncesi bir
+söyler (`/api/cluster/local`: `update-rings` yeteneği, `updates.ring` — güncellemeleri
+*Kapalı* iken de — ve `updates.failed`, kurulumu kendisinde başarısız olan sürümler). Ana
+halkadaki bir düğüm bu yanıtları yalnızca bir sürüm önerilirken ve yalnızca bağlantısı küme
+anahtarıyla imzalı düğümlerden okur; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına
+çıkmaz. *Otomatik* modda en çok 15 dakikada bir sorar — halka hiçbir şeyi değiştirmezken
+(bekleme yok, bilinen erken halka düğümü yok, not edilmiş başarısızlık yok) saatte bir — ve bir
+sürümü kendiliğinden kurmadan hemen önce bir kez daha. *Bildir* ve *İndir* modlarında yalnızca
+panosu, Ayarlar → *Güncellemeler* ya da REST API halkayı gösterirken, en çok 15 dakikada bir
+sorar; erken halkadaki bir düğüm hiç sormaz. Her erken halka düğümünün son yanıtını (adı,
+sürümü, kurulum durumu, son kurulumu, kendisinde başarısız olan sürümler ve ondan en son ne
+zaman ses geldiği) ve sürüm başına onu ne zaman bulduğunu, bir erken halka düğümünün onu ilk
+ne zaman iyi çalıştırdığını ve hangilerinde başarısız olduğunu `update-state.json`'da tutar;
+böylece yeniden başlatma hiçbir şeyi unutturmaz (saat ileri gitmişse oradaki saatten sonraki bir
+zaman şimdi sayılır). 3.5.0 öncesi bir
 düğümün halkası yoktur ve beklemez; iki ayarı tanımaz (logu onları bilinmeyen olarak not eder)
 ve `config.json`'u kaydederken onları dışarıda bırakır; `config.json` onları yalnızca varsayılan
 değilken yazar.
@@ -2984,9 +3006,10 @@ değilken yazar.
 **REST.** `GET /api/v1/updates` yanıtında `install.auto.ring` vardır (*Otomatik* mod):
 `ring`, `wait_days`, `gate` (`open`, `waiting`, `held`), ilgili sürüm (`version`), `why`,
 `ready_at` (beklemenin bittiği ya da biteceği an), `waiting_for` (onu henüz iyi
-çalıştırmayan erken halka düğümleri), `early` (her erken halka düğümü: `id`, `node`,
-`version`, `state` — `healthy`, `checking`, `installing`, `behind`, `failed`,
-`rolled-back`, `silent` — ve `heard_at`), `held_by` ve `hold` (`failed`, `rolled-back`,
+çalıştırmayan erken halka düğümleri), `early` (unutulmamış her erken halka düğümü: `id`,
+`node`, `version`, `state` — `healthy`, `checking`, `installing`, `behind`, `failed`,
+`rolled-back`, `shared` (düğüm kimliğini başka bir düğüm de kullanıyor), `silent` — ve
+`heard_at`), `held_by` ve `hold` (`failed`, `rolled-back`,
 `silent`); kapı açık değilken `install.auto.state` `waiting-ring`'dir. REST API 1.8.0'da
 `update-rings` özelliği vardır. `config.json`'da:
 

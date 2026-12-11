@@ -142,7 +142,9 @@ def early_text(e: dict[str, Any]) -> str:
     if state == "healthy":
         return _("{0}: yes").format(name)
     if state == "checking":
-        return _("{0}: not yet (it checks itself)").format(name)
+        return _("{0}: not yet (just started, or checking itself)").format(name)
+    if state == "shared":
+        return _("{0}: not taken (another node uses its node ID too)").format(name)
     if state == "installing":
         return _("{0}: not yet (installing)").format(name)
     if state == "failed":
@@ -158,7 +160,8 @@ def ring_view(state: AppState) -> Optional[dict[str, Any]]:
     """What the pages show of the update ring (None while updates are off): the checker's
     ring_status() with "used" (the ring changes something here: this node in the early
     ring, a wait, an early-ring node, a release held), "auto" (the mode auto installs the
-    release by itself here), "early_texts" (each early-ring node, early_text()),
+    release by itself here), "approval" (... once an admin approved it), "early_texts"
+    (each early-ring node, early_text()),
     "silent_since" (the held_by node's last answer, for a hold by silence) and, the
     server's local time, "ready" (the main ring's wait ends) and "install_on" (the mode
     auto: when this node installs it, the wait's end or its own start in the window after
@@ -180,7 +183,10 @@ def ring_view(state: AppState) -> Optional[dict[str, Any]]:
     held = next((e for e in r["early"] if e["node"] == r["held_by"]), None)
     return {**r, "used": r["ring"] == "early" or r["wait_days"] > 0 or bool(r["early"])
             or r["gate"] != "open",
-            "auto": by_itself, "early_texts": [early_text(e) for e in r["early"]],
+            "auto": by_itself,
+            # (it waits for an admin's approval first: installed by itself once approved)
+            "approval": auto is not None and auto["state"] == "approval-needed",
+            "early_texts": [early_text(e) for e in r["early"]],
             "silent_since": _local((held or {}).get("heard_at")),
             "ready": _local(r["ready_at"]), "install_on": install_on}
 
@@ -478,10 +484,11 @@ def openapi_schemas() -> dict[str, Any]:
                        "default) installs the release found by itself only while its gate "
                        "is open: every early-ring node of the LAN cluster heard from in the "
                        "last 24 hours runs it (or a newer one) and its check of itself "
-                       "passed, none failed it or was rolled back from it, and `wait_days` "
-                       "have passed since the first one ran it (with no early-ring node: "
-                       "since this node found it). An admin's install and a fleet rollout "
-                       "don't wait for it.",
+                       "passed, none failed it or was rolled back from it, one was seen "
+                       "running it at all (silence opens nothing), and `wait_days` have "
+                       "passed since then (with no early-ring node, or all of them silent "
+                       "for 7 days: since this node found it). An admin's install and a "
+                       "fleet rollout don't wait for it.",
         "properties": {
             "ring": {"type": "string", "enum": list(_policy.RINGS)},
             "wait_days": {"type": "integer", "minimum": 0, "maximum": 60},
@@ -508,10 +515,13 @@ def openapi_schemas() -> dict[str, Any]:
                           "state": {"type": "string", "enum": list(_policy.EARLY_STATES),
                                     "description": "what it shows of `version`: healthy "
                                                    "(runs it or a newer one, its check of "
-                                                   "itself passed), checking, installing, "
-                                                   "behind (an older version), failed, "
-                                                   "rolled-back, silent (not heard from for "
-                                                   "24 hours: not waited for)"},
+                                                   "itself passed, up 30 minutes), "
+                                                   "checking, installing, behind (an older "
+                                                   "version), failed, rolled-back, shared "
+                                                   "(another node uses its node ID: not "
+                                                   "taken), silent (not heard from for 24 "
+                                                   "hours: not waited for; forgotten after "
+                                                   "7 days)"},
                           "heard_at": {"type": "number"}}}},
             "held_by": {"type": "string", "nullable": True},
             "hold": {"type": "string", "enum": ["", "failed", "rolled-back", "silent"]}}}

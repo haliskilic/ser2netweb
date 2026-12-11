@@ -2827,23 +2827,36 @@ server, another node); only *when* the mode *Automatic* installs one differs. Se
 - **Main** (`"ring": "main"`, the default): the mode *Automatic* installs a release here by
   itself only when, beside every rule above, its **ring gate** is open:
   - every early-ring node this node heard from in the last 24 hours runs that release (or a
-    newer one) and its check of itself after the update passed (a node updated another
-    way — its package manager, Docker, by hand — has no such check: it counts once it has
-    run the release for half an hour);
-  - no early-ring node failed to install it or was rolled back from it. Such a release is
-    **held**: it is not installed here by itself, and that is remembered for that release,
-    also when that node goes silent; only a later installation of the same release there
-    that holds takes it back. The next release is judged afresh;
+    newer one) well: its check of itself after the update passed (a node updated another
+    way — its package manager, Docker, by hand — has no such check), and it has been up for
+    half an hour since it last started, so a node that keeps restarting never counts. A
+    newer release counts only when that node's installation of this one did not fail;
+  - no early-ring node failed to install it or was rolled back from it. Each node tells
+    the cluster the releases whose installation failed there (not why), so this is seen
+    also when it has gone on to a newer release since, or this node was away meanwhile.
+    Such a release is **held**: it is not installed here by itself, and that is remembered
+    for that release, also when that node goes silent or leaves the early ring; only a
+    later installation of the same release on that node that holds, in whatever ring it is
+    then, takes it back. The next release is judged afresh;
+  - an early-ring node was seen running it well at all: an early ring this node only hears
+    nothing from opens nothing (whoever can block the LAN could open the gate otherwise);
+  - no early-ring node it hears from uses a node ID that another node uses too (copies of
+    one installation, which the cluster panel points out): their answers can't be told
+    apart, so the gate waits and names the ID until each copy has an identity of its own;
   - and *Main ring waits at least* (`ring_wait_days`, 0–60 days, default 0) have passed
     since an early-ring node was first seen running it well — counted by this node, from
     when it first saw that; with no early-ring node to go by, from when this node's check
     found the release.
 - An early-ring node not heard from for more than 24 hours is not waited for (it is listed
   as *not heard from*), unless the last time it was heard from it was installing that
-  release: that holds it too.
+  release, or running it with its check of itself still under way: that holds it. One not
+  heard from for a week is forgotten (what it failed stays remembered); once every early-ring
+  node is forgotten, the cluster counts as having no early ring.
 - With no early-ring node and no wait (the default, and every node upgraded from an older
-  version) the gate is always open: nothing changes until an admin marks nodes early or
-  sets a wait.
+  version) the gate is always open, as before: nothing is held up until an admin marks
+  nodes early or sets a wait. A main-ring node in the mode *Automatic* with the LAN cluster
+  on does read the other nodes' answers while a release is offered: once an hour (*How the
+  nodes know* below).
 
 The gate does not hold up an admin: **Install** installs the release at once, and a rollout
 from the cluster panel (*Updating the cluster* above) is not asked either. An **approval**
@@ -2853,30 +2866,37 @@ nothing is installed by itself; the gate is shown for information.
 
 **What it shows.** The dashboard's banner and Settings → *Updates* say what the main ring
 waits for: *This node (main ring) installs ser2netweb X by itself on <date>* (the end of the
-wait, or this node's time in the window after it), *… once the early ring runs it: A: yes,
-B: not yet (runs 3.4.0)*, or *Held: the early-ring node A was rolled back from ser2netweb X*
-— with **Install** beside it. The cluster panel's node table has a *Ring* column (early,
+wait, or this node's time in the window after it; *once approved, on <date>* for a release
+that waits for an admin's approval too), *… once the early ring runs it: A: yes, B: not yet
+(runs 3.4.0)*, or *Held: the early-ring node A was rolled back from ser2netweb X* — with
+**Install** beside it. The cluster panel's node table has a *Ring* column (early,
 main, — for a node before 3.5.0, which has no ring) and lists the early ring's nodes first.
 The log says when a release waits for the ring and when its gate opens or holds it; the
 audit log has `update_ring_open` and `update_ring_hold` (the mode *Automatic*).
 
 **How the nodes know.** Each node tells the cluster its ring in the answer the cluster panel
-already reads (`/api/cluster/local`: the cap `update-rings` and `updates.ring`, also while
-its updates are *Off*). A main-ring node reads those answers while a release is offered, at
-every pass of its update loop (at least every five minutes, and at its window): only from
-nodes whose link is signed with the cluster key; nothing else is asked and nothing leaves
-the LAN. It keeps each early-ring node's last answer (its name, version, install state and
-last installation, and when it was heard from) and, per release, when it found it, when an
-early-ring node first ran it well and which ones failed it, in `update-state.json`, so a
-restart forgets nothing. A node before 3.5.0 has no ring and does not wait; it ignores the
+already reads (`/api/cluster/local`: the cap `update-rings`, `updates.ring` — also while its
+updates are *Off* — and `updates.failed`, the releases whose installation failed there). A
+main-ring node reads those answers only while a release is offered, and only from nodes
+whose link is signed with the cluster key; nothing else is asked and nothing leaves the
+LAN. In the mode *Automatic* it asks at most every 15 minutes — once an hour while the ring
+changes nothing (no wait, no early-ring node known, no failure noted) — and once more just
+before it installs a release by itself. In the modes *Notify* and *Download* it asks only
+when its dashboard, Settings → *Updates* or the REST API shows the ring, at most every 15
+minutes; an early-ring node never asks. It keeps each early-ring node's last answer (its
+name, version, install state, last installation, the releases that failed there and when
+it was heard from) and, per release, when it found it, when an early-ring node first ran it
+well and which ones failed it, in `update-state.json`, so a restart forgets nothing (a time
+there later than the clock, after the clock ran ahead, counts as now). A node before 3.5.0 has no ring and does not wait; it ignores the
 two settings (its log notes them as unknown) and leaves them out when it saves
 `config.json`, which writes them only when they are not the default.
 
 **REST.** `GET /api/v1/updates` has `install.auto.ring` (the mode *Automatic*): `ring`,
 `wait_days`, `gate` (`open`, `waiting`, `held`), the release it is about (`version`), `why`,
 `ready_at` (when the wait ends or ended), `waiting_for` (the early-ring nodes that don't run
-it well yet), `early` (each early-ring node: `id`, `node`, `version`, `state` — `healthy`,
-`checking`, `installing`, `behind`, `failed`, `rolled-back`, `silent` — and `heard_at`),
+it well yet), `early` (each early-ring node not forgotten: `id`, `node`, `version`, `state` —
+`healthy`, `checking`, `installing`, `behind`, `failed`, `rolled-back`, `shared` (its node
+ID is used by another node too), `silent` — and `heard_at`),
 `held_by` and `hold` (`failed`, `rolled-back`, `silent`); `install.auto.state` is
 `waiting-ring` while the gate is not open. The REST API 1.8.0 has the feature
 `update-rings`. In `config.json`:
