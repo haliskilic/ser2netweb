@@ -5,13 +5,24 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
-**Upgrade note for 3.4.0 (a draft, to be finished at the release):** the changes of mappings
-and CAN buses through the REST API are live now, as in the web UI. **A script that changes
-mappings or CAN buses through the API must call `POST /api/v1/mappings/{id}/save-default`
-(`POST /api/v1/can/buses/{id}/save-default`, or `POST /api/v1/live-changes/save-default` for
-several) to keep a change across a restart of ser2netweb**; without it, the next start runs
-the default in `config.json` again. The requests and answers are otherwise those of 3.3
-(new fields only).
+
+## [3.4.0] — 2026-12-11
+**Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
+API or a cluster node, now applies at once and is *live*; `config.json` keeps its *default*,
+which the next start runs, until the change is saved as default or put back to its default
+(#175). Also new: a way back for pip / pipx updates, an admin's switch for the accounts'
+access tokens, the user guide in the distribution packages, and fixes for the Linux
+updater, the CAN helper and CAN adapter loans.
+
+**Upgrading from 3.3.x:** **a script that changes mappings or CAN buses through the REST API
+must call `POST /api/v1/mappings/{id}/save-default`** (`POST /api/v1/can/buses/{id}/save-default`,
+or `POST /api/v1/live-changes/save-default` for several) **to keep a change across a restart
+of ser2netweb**; without it, the next start runs the default in `config.json` again. The
+requests and answers are otherwise those of 3.3 (new fields only). The same holds for a 3.3
+cluster node that edits, starts or stops a 3.4 node's mapping: the change is live there. On
+the Linux binary under systemd, run this release's `ser2netweb-install.sh` once for the
+updater's new units. Nothing else has to change: `config.json` keeps its format, and the
+accounts' access tokens stay on.
 
 ### Added
 - **Live and default settings for mappings and CAN buses** (#175): a change of a mapping or
@@ -1703,7 +1714,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.3.1...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.4.0...HEAD
+[3.4.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.0
 [3.3.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.1
 [3.3.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.3.0
 [3.2.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.2.0

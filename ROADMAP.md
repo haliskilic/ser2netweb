@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.3.1**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.4.0**. CI is green across Linux + Windows × Python 3.10–3.14.
 
 ## Shipped
 
@@ -298,6 +298,19 @@
 - A CAN bus's signal databases are read again when they change just as the previous
   reading ends (the change was dropped before).
 - The CAN replay and signals tests hold on slow Windows runners.
+
+### v3.4.0 — live and default settings (issue [#175](https://github.com/haliskilic/ser2netweb/issues/175), PRs [#176](https://github.com/haliskilic/ser2netweb/pull/176)–[#178](https://github.com/haliskilic/ser2netweb/pull/178))
+- **Live and default settings (#175):** changes of mappings and CAN buses apply live;
+  `config.json` keeps the defaults the next start runs; save as default and back to default
+  per item or for all, in the web UI, the REST API (1.7.0) and the fleet view; a CAN bus's
+  settings panel joins the model.
+- **Updates:** pip / pipx go back by themselves when a new version fails its check; a Linux
+  update whose updater was killed after the swap is finished by the next run; the approval
+  text names this node's own start in the window.
+- **Access tokens:** an admin's switch for the accounts' personal access tokens; CAN adapter
+  loans end with the token or account they were taken with.
+- The user guide in the `.deb` / `.rpm` packages and the distribution recipes; 3.2 and 3.3
+  upgrade fixtures; a signal-safe stop of the CAN helper.
 
 ---
 
