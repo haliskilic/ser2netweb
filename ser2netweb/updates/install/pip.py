@@ -29,32 +29,43 @@ the new version stays. A copy that can't be made (a file changed since pip insta
 no RECORD) leaves the update without that way back, and the log says so. The copy stays
 until the next update: back by hand with the command back_command() gives.
 
+previous/ and what is in it are reached through the folder's descriptor (never through a
+link) and used only when they are this account's own and writable by nobody else
+(_Previous); only ser2netweb's wheels and this code's own temporary files are removed
+there. root's `ser2netweb --update` writes them as the data folder's owner (as_owner).
+What pip installs, a release or the kept copy, is a private copy (tempfile) of the file,
+checked against its size and SHA-256 first: nothing can change it after that check.
+
 Standard library only.
 """
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import importlib.metadata
 import importlib.util
+import json
 import os
 import re
 import secrets
+import shutil
 import site
 import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import time
 import zipfile
-from typing import Any, Callable, Optional
+from typing import Any, Callable, ContextManager, Optional
 
 from ... import layout
 from ..manifest import NAME
 from ..version import pep440
-from . import (PIP, InstallError, Installer, read_json, remove, staged_dir, updates_dir,
-               write_json)
+from . import (FORMAT, JSON_MAX_BYTES, PIP, InstallError, Installer, remove, staged_dir,
+               updates_dir)
 
 PIP_TIMEOUT_S = 900.0   # pip may have dependencies to download
 TAIL_CHARS = 1500       # of pip's output, in the reason of a failed installation
@@ -113,28 +124,184 @@ def tail(output: str, limit: int = TAIL_CHARS) -> str:
     return text if len(text) <= limit else "… " + text[-limit:]
 
 
-def _checked(path: str, sha256: str, size: int, what: str = "the staged wheel",
-             was: str = "the file that was verified") -> None:
-    """InstallError unless `path` is a regular file (no link) of that size and SHA-256."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+_O = os.O_NOFOLLOW if hasattr(os, "O_NOFOLLOW") else 0
+_BIN = getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+_READ = os.O_RDONLY | _O | _BIN
+_NEW = os.O_RDWR | os.O_CREAT | os.O_EXCL | _O | _BIN   # (the wheel is read back)
+# where a folder can be held by its descriptor and what is in it reached through that
+_AT = bool(hasattr(os, "O_DIRECTORY") and _O
+           and {os.open, os.mkdir, os.unlink, os.rename} <= os.supports_dir_fd)
+_KEPT_WHEEL = re.compile(r"ser2netweb-[A-Za-z0-9_.+-]+\.whl")
+_OWN_TMP = re.compile(r"(?:ser2netweb-[A-Za-z0-9_.+-]+\.whl|previous\.json)\.[0-9a-f]{8}\.tmp")
+_REPARSE_POINT = 0x400   # (FILE_ATTRIBUTE_REPARSE_POINT: a link or a junction on Windows)
+
+
+def _opened(path: str, what: str) -> int:
+    """The descriptor of the regular file `path`, never through a link (InstallError)."""
     try:
-        fd = os.open(path, flags)
+        fd = os.open(path, _READ)
     except OSError as e:
         raise InstallError(f"{what} can't be read ({e.strerror or e})") from None
-    h, got = hashlib.sha256(), 0
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-            raise InstallError(f"{what} is not a regular file")
-        while chunk := fh.read(1 << 20):
-            h.update(chunk)
-            got += len(chunk)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise InstallError(f"{what} is not a regular file")
+    return fd
+
+
+def _private_copy(src: int, name: str, sha256: str, size: int, what: str,
+                  was: str) -> tuple[str, str]:
+    """Copy the file `src` (a descriptor, closed here) into a new folder of this account's
+    own (tempfile), hashing it: (that folder, the copy's path) when it has that size and
+    SHA-256, which pip then installs (nothing can change the copy after it was checked);
+    else InstallError, and nothing is left."""
+    folder = tempfile.mkdtemp(prefix="ser2netweb-wheel-")
+    path = os.path.join(folder, name)
+    try:
+        with os.fdopen(src, "rb") as fh, os.fdopen(os.open(path, _NEW, 0o600), "wb") as out:
+            h, got = hashlib.sha256(), 0
+            while chunk := fh.read(1 << 20):
+                h.update(chunk)
+                got += len(chunk)
+                out.write(chunk)
+    except OSError as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise InstallError(f"{what} can't be copied ({e.strerror or e})") from None
     if (h.hexdigest(), got) != (sha256, size):
+        shutil.rmtree(folder, ignore_errors=True)
         raise InstallError(f"{what} is not {was} (its size or SHA-256 differs)")
+    return folder, path
 
 
 # ---- the version before, kept as a wheel (module docstring) ----
 def previous_dir(data_dir: str) -> str:
     return os.path.join(updates_dir(data_dir), PREVIOUS_DIR)
+
+
+def _mine(st: os.stat_result, what: str) -> None:
+    """InstallError unless `st` is this account's and no one else can write it (POSIX;
+    elsewhere the folder's own permissions decide)."""
+    if sys.platform == "win32":
+        return
+    if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        raise InstallError(f"{what} is not this account's own, or others can write it: it "
+                           "is not used")
+
+
+class _Previous:
+    """<data>/updates/previous/, the folder of the kept copy: never reached through a link
+    and this account's own (InstallError otherwise). Where the system has them, it is held
+    by its descriptor and everything in it reached through that, so that nothing renamed
+    or linked meanwhile leads elsewhere."""
+
+    def __init__(self, data_dir: str, create: bool = False) -> None:
+        self.path = previous_dir(data_dir)
+        self.fd = -1
+        try:
+            if _AT:
+                flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | _O \
+                    | getattr(os, "O_CLOEXEC", 0)
+                up = os.open(updates_dir(data_dir), flags)
+                try:
+                    if create:
+                        with contextlib.suppress(FileExistsError):
+                            os.mkdir(PREVIOUS_DIR, 0o700, dir_fd=up)
+                    self.fd = os.open(PREVIOUS_DIR, flags, dir_fd=up)
+                finally:
+                    os.close(up)
+                st = os.fstat(self.fd)
+            else:
+                if create:
+                    os.makedirs(self.path, mode=0o700, exist_ok=True)
+                st = os.lstat(self.path)
+                if not stat.S_ISDIR(st.st_mode) or \
+                        getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+                    raise OSError(0, "a link, or not a folder")
+            _mine(st, self.path)
+        except OSError as e:
+            self.close()
+            raise InstallError(f"{self.path} can't be used ({e.strerror or e}; never through "
+                               "a link)") from None
+        except BaseException:
+            self.close()
+            raise
+
+    def __enter__(self) -> _Previous:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        if self.fd >= 0:
+            os.close(self.fd)
+            self.fd = -1
+
+    def _at(self, name: str) -> tuple[str, Optional[int]]:
+        return (name, self.fd) if self.fd >= 0 else (os.path.join(self.path, name), None)
+
+    def open_read(self, name: str, what: str) -> int:
+        """A regular file of the folder, this account's own (InstallError)."""
+        path, at = self._at(name)
+        try:
+            fd = os.open(path, _READ, dir_fd=at)
+        except OSError as e:
+            raise InstallError(f"{what} can't be read ({e.strerror or e})") from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise InstallError(f"{what} is not a regular file")
+            _mine(st, what)
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def read_json(self, name: str) -> Optional[dict[str, Any]]:
+        """One of the folder's JSON files (install.read_json's rules), None when it can't
+        be used."""
+        try:
+            fd = self.open_read(name, name)
+        except InstallError:
+            return None
+        with os.fdopen(fd, "rb") as fh:
+            raw = fh.read(JSON_MAX_BYTES + 1)
+        try:
+            data = json.loads(raw.decode("utf-8")) if len(raw) <= JSON_MAX_BYTES else None
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) and data.get("format") == FORMAT else None
+
+    def open_new(self, name: str) -> int:
+        """A new file of the folder (0600; never an existing one). Raises OSError."""
+        path, at = self._at(name)
+        return os.open(path, _NEW, 0o600, dir_fd=at)
+
+    def replace(self, src: str, dst: str) -> None:
+        (a, at), (b, _at) = self._at(src), self._at(dst)
+        os.replace(a, b, src_dir_fd=at, dst_dir_fd=at)
+
+    def remove(self, name: str) -> None:
+        path, at = self._at(name)
+        with contextlib.suppress(OSError):
+            os.unlink(path, dir_fd=at)
+
+    def names(self) -> list[str]:
+        return os.listdir(self.fd if self.fd >= 0 else self.path)
+
+    def write_json(self, name: str, data: dict[str, Any]) -> None:
+        """Write one of the folder's JSON files whole (a new file renamed over it). Raises
+        OSError."""
+        tmp = f"{name}.{secrets.token_hex(4)}.tmp"
+        try:
+            with os.fdopen(self.open_new(tmp), "wb") as fh:
+                fh.write((json.dumps({**data, "format": FORMAT}, sort_keys=True) + "\n")
+                         .encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())
+            self.replace(tmp, name)
+        except BaseException:
+            self.remove(tmp)
+            raise
 
 
 def _record_hash(data: bytes) -> str:
@@ -145,7 +312,7 @@ def _record_hash(data: bytes) -> str:
 
 def _read_regular(path: str) -> bytes:
     """A file's bytes, never through a link. Raises OSError."""
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+    fd = os.open(path, _READ)
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise OSError(0, "not a regular file")
@@ -162,12 +329,16 @@ def _installed(site_dir: str) -> Any:
     return None
 
 
-def wheel_of_installed(site_dir: str, version: str, out_dir: str) -> tuple[str, str, int]:
-    """Make a wheel of the ser2netweb `version` that `site_dir` has, from its files as
-    pip's RECORD lists them (each one checked against the SHA-256 there; compiled files,
-    what lies outside the folder, such as the console script, and pip's own notes left
-    out: pip makes them again), in `out_dir`. Returns (its path, SHA-256, size). Raises
-    InstallError."""
+def _outside(rel: str) -> bool:
+    """Whether a RECORD entry lies outside the site folder (the console script, data
+    files): above it, or an absolute path (a drive's too)."""
+    parts = rel.split("/")
+    return rel.startswith(("/", "\\")) or bool(re.match(r"[A-Za-z]:", rel)) or ".." in parts
+
+
+def _wheel_of(site_dir: str, version: str) -> tuple[Any, str, str]:
+    """(the distribution, its .dist-info folder, the wheel's name) of the ser2netweb
+    `version` in `site_dir`. Raises InstallError."""
     dist = _installed(site_dir)
     if dist is None:
         raise InstallError(f"{site_dir} has no ser2netweb as pip installs it (.dist-info)")
@@ -183,56 +354,96 @@ def wheel_of_installed(site_dir: str, version: str, out_dir: str) -> tuple[str, 
     if not tags or not _TAG.fullmatch(tags[0]):
         raise InstallError(f"{info}/WHEEL names no tag")
     name = f"{info[:-len('.dist-info')]}-{tags[0]}.whl"
-    if not NAME.fullmatch(name):
+    if not _KEPT_WHEEL.fullmatch(name) or not NAME.fullmatch(name):
         raise InstallError(f"{name!r} is not a wheel's name")
-    path = os.path.join(out_dir, name)
-    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    return dist, info, name
+
+
+def _zip_into(fh: Any, site_dir: str, dist: Any, info: str) -> None:
+    """Write the wheel of `dist` into the file `fh`, from its files as pip's RECORD lists
+    them (each one checked against the SHA-256 there; compiled files, what lies outside
+    the folder, such as the console script, and pip's own notes left out: pip makes them
+    again). Raises InstallError, OSError."""
     record: list[str] = []
+    with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in dist.files:
+            rel = str(f).replace("\\", "/")
+            parts = rel.split("/")
+            if _outside(rel) or "__pycache__" in parts or rel.endswith(".pyc") \
+                    or (parts[0] == info and len(parts) == 2 and parts[1] in _INSTALLERS_OWN):
+                continue
+            if f.hash is None or f.hash.mode != "sha256":
+                raise InstallError(f"pip's RECORD has no SHA-256 for {rel}")
+            try:
+                data = _read_regular(os.path.join(site_dir, *parts))
+            except OSError as e:
+                raise InstallError(f"{rel} can't be read ({e.strerror or e})") from None
+            digest = _record_hash(data)
+            if digest != f"sha256={f.hash.value}":
+                raise InstallError(f"{rel} was changed after pip installed it")
+            zf.writestr(zipfile.ZipInfo(rel, (1980, 1, 1, 0, 0, 0)), data,
+                        zipfile.ZIP_DEFLATED)
+            record.append(f"{rel},{digest},{len(data)}")
+        record.append(f"{info}/RECORD,,")
+        zf.writestr(zipfile.ZipInfo(f"{info}/RECORD", (1980, 1, 1, 0, 0, 0)),
+                    "\n".join(record) + "\n", zipfile.ZIP_DEFLATED)
+
+
+def _written(fd: int, site_dir: str, dist: Any, info: str) -> tuple[str, int]:
+    """Write the wheel into the new file `fd` (closed here): (its SHA-256, size). Raises
+    InstallError."""
     try:
-        with zipfile.ZipFile(tmp, "x", zipfile.ZIP_DEFLATED) as zf:
-            for f in files:
-                rel = str(f).replace("\\", "/")
-                parts = rel.split("/")
-                if rel.startswith("/") or ".." in parts or "__pycache__" in parts \
-                        or rel.endswith(".pyc") or (parts[0] == info and len(parts) == 2
-                                                    and parts[1] in _INSTALLERS_OWN):
-                    continue
-                if f.hash is None or f.hash.mode != "sha256":
-                    raise InstallError(f"pip's RECORD has no SHA-256 for {rel}")
-                try:
-                    data = _read_regular(os.path.join(site_dir, *parts))
-                except OSError as e:
-                    raise InstallError(f"{rel} can't be read ({e.strerror or e})") from None
-                digest = _record_hash(data)
-                if digest != f"sha256={f.hash.value}":
-                    raise InstallError(f"{rel} was changed after pip installed it")
-                zf.writestr(zipfile.ZipInfo(rel, (1980, 1, 1, 0, 0, 0)), data,
-                            zipfile.ZIP_DEFLATED)
-                record.append(f"{rel},{digest},{len(data)}")
-            record.append(f"{info}/RECORD,,")
-            zf.writestr(zipfile.ZipInfo(f"{info}/RECORD", (1980, 1, 1, 0, 0, 0)),
-                        "\n".join(record) + "\n", zipfile.ZIP_DEFLATED)
-        raw = _read_regular(tmp)
-        os.replace(tmp, path)
+        with os.fdopen(fd, "w+b") as fh:
+            _zip_into(fh, site_dir, dist, info)
+            fh.flush()
+            os.fsync(fh.fileno())
+            fh.seek(0)
+            h, size = hashlib.sha256(), 0
+            while chunk := fh.read(1 << 20):
+                h.update(chunk)
+                size += len(chunk)
     except (OSError, zipfile.BadZipFile, ValueError) as e:
-        remove(tmp)
         why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
         raise InstallError(f"the wheel could not be written ({why})") from None
+    return h.hexdigest(), size
+
+
+def wheel_of_installed(site_dir: str, version: str, out_dir: str) -> tuple[str, str, int]:
+    """Make a wheel of the ser2netweb `version` that `site_dir` has (_zip_into), in the
+    folder `out_dir`. Returns (its path, SHA-256, size). Raises InstallError."""
+    dist, info, name = _wheel_of(site_dir, version)
+    path = os.path.join(out_dir, name)
+    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    try:
+        sha256, size = _written(os.open(tmp, _NEW, 0o600), site_dir, dist, info)
+        os.replace(tmp, path)
+    except OSError as e:
+        remove(tmp)
+        raise InstallError(f"the wheel could not be written ({e.strerror or e})") from None
     except BaseException:
         remove(tmp)
         raise
-    return path, hashlib.sha256(raw).hexdigest(), len(raw)
+    return path, sha256, size
+
+
+def _valid_kept(data: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    if data is None or not all(isinstance(data.get(k), str) for k in
+                               ("version", "name", "sha256", "request")) \
+            or not _KEPT_WHEEL.fullmatch(data["name"]) or not NAME.fullmatch(data["name"]) \
+            or not isinstance(data.get("size"), int) or isinstance(data.get("size"), bool):
+        return None
+    return data
 
 
 def read_kept(data_dir: str) -> Optional[dict[str, Any]]:
     """previous.json: {"version", "name", "sha256", "size", "request", "kept_at"} of the
-    version kept before the last update, else None."""
-    data = read_json(os.path.join(previous_dir(data_dir), KEPT_FILE))
-    if data is None or not all(isinstance(data.get(k), str) for k in
-                               ("version", "name", "sha256", "request")) \
-            or not NAME.fullmatch(data["name"]) or not isinstance(data.get("size"), int):
+    version kept before the last update, else None (none, or a folder or file that is
+    not this account's own)."""
+    try:
+        with _Previous(data_dir) as prev:
+            return _valid_kept(prev.read_json(KEPT_FILE))
+    except InstallError:
         return None
-    return data
 
 
 def back_command(data_dir: str, version: str, python: str = "") -> str:
@@ -258,6 +469,8 @@ class PipInstaller(Installer):
     run: Optional[Callable[[list[str], float], tuple[int, str]]] = None
     # what begin() has to say besides (English lines, for the log)
     notes: list[str] = dataclasses.field(default_factory=list)
+    # inside it, the data folder is written as its owner's (root's --update: cli.py)
+    as_owner: Optional[Callable[[], ContextManager[None]]] = None
 
     def _python(self) -> str:
         return self.executable or sys.executable
@@ -307,52 +520,71 @@ class PipInstaller(Installer):
 
     def keep(self, data_dir: str, request: dict[str, Any]) -> str:
         """Keep the version that runs (the request's "from") as a wheel in
-        <data>/updates/previous/, with previous.json; the copy of the update before goes.
+        <data>/updates/previous/, with previous.json; the copy of the update before goes
+        (only ser2netweb's wheels and this code's own temporary files are removed there).
         Returns the wheel's path. Raises InstallError."""
-        folder = previous_dir(data_dir)
         version = str(request.get("from") or "")
-        try:
-            os.makedirs(folder, mode=0o700, exist_ok=True)
-        except OSError as e:
-            raise InstallError(f"{folder} can't be made ({e.strerror or e})") from None
-        path, sha256, size = wheel_of_installed(os.path.dirname(self._package()), version,
-                                                folder)
-        name = os.path.basename(path)
-        try:
-            write_json(os.path.join(folder, KEPT_FILE), {
-                "version": version, "name": name, "sha256": sha256, "size": size,
-                "request": str(request.get("id") or ""), "kept_at": time.time()})
-        except OSError as e:
-            raise InstallError(f"{KEPT_FILE} could not be written ({e.strerror or e})") \
-                from None
-        for other in os.listdir(folder):   # (the copy of the update before)
-            if other not in (name, KEPT_FILE):
-                remove(os.path.join(folder, other))
-        return path
+        site_dir = os.path.dirname(self._package())
+        dist, info, name = _wheel_of(site_dir, version)
+        with _Previous(data_dir, create=True) as prev:
+            prev.remove(KEPT_FILE)   # (no copy is named until this one is there)
+            tmp = f"{name}.{secrets.token_hex(4)}.tmp"
+            try:
+                sha256, size = _written(prev.open_new(tmp), site_dir, dist, info)
+                prev.replace(tmp, name)
+                prev.write_json(KEPT_FILE, {
+                    "version": version, "name": name, "sha256": sha256, "size": size,
+                    "request": str(request.get("id") or ""), "kept_at": time.time()})
+            except OSError as e:
+                prev.remove(tmp)
+                raise InstallError(f"the copy could not be written ({e.strerror or e})") \
+                    from None
+            except BaseException:
+                prev.remove(tmp)
+                raise
+            for other in prev.names():   # (the copy of the update before)
+                if other != name and (_KEPT_WHEEL.fullmatch(other) or _OWN_TMP.fullmatch(other)):
+                    prev.remove(other)
+            return os.path.join(prev.path, name)
+
+    def _installs(self, wheel: str, name: str, version: str, *, again: bool) -> None:
+        """pip installs the wheel file `wheel` (`name`) of `version`; `again`: the version
+        before, from its copy (--force-reinstall --no-deps --no-index). Raises
+        InstallError."""
+        cmd = [self._python(), "-m", "pip", "install", "--force-reinstall", "--no-deps",
+               "--no-index", "--no-input", "--disable-pip-version-check",
+               *(["--user"] if self._user_site() else []), wheel] if again \
+            else self.command(wheel)
+        code, said = (self.run or _run)(cmd, PIP_TIMEOUT_S)
+        if code != 0:
+            raise InstallError(f"pip could not install {name} (exit code {code}): "
+                               f"{tail(said) or 'no output'}")
+        now = self.installed_version()
+        if now is not None and now != pep440(version):
+            raise InstallError(f"pip installed {name}, but this environment "
+                               f"{'has' if again else 'still has'} ser2netweb {now}: "
+                               f"{tail(said) or 'no output'}")
 
     def roll_back(self, data_dir: str, pending: dict[str, Any]) -> str:
         """Install the version that ran before the update `pending` describes again, from
-        the copy keep() made of it at the hand-over (no index; no dependency changed).
-        Returns the wheel's path. Raises InstallError."""
+        the copy keep() made of it at the hand-over (no index; no dependency changed): a
+        private copy of it, checked against previous.json, both this account's own.
+        Returns the kept wheel's path. Raises InstallError."""
         before = str(pending.get("from") or "")
-        kept = read_kept(data_dir)
-        if kept is None or kept["version"] != before or kept["request"] != pending.get("id"):
-            raise InstallError(f"no copy of {before or 'the version before'} was kept when "
-                               "the update was handed over")
-        path = os.path.join(previous_dir(data_dir), kept["name"])
-        _checked(path, kept["sha256"], kept["size"], f"the kept copy of {before}",
-                 "the one kept")
-        cmd = [self._python(), "-m", "pip", "install", "--force-reinstall", "--no-deps",
-               "--no-index", "--no-input", "--disable-pip-version-check",
-               *(["--user"] if self._user_site() else []), path]
-        code, said = (self.run or _run)(cmd, PIP_TIMEOUT_S)
-        if code != 0:
-            raise InstallError(f"pip could not install {kept['name']} (exit code {code}): "
-                               f"{tail(said) or 'no output'}")
-        now = self.installed_version()
-        if now is not None and now != pep440(before):
-            raise InstallError(f"pip installed {kept['name']}, but this environment has "
-                               f"ser2netweb {now}: {tail(said) or 'no output'}")
+        with _Previous(data_dir) as prev:
+            kept = _valid_kept(prev.read_json(KEPT_FILE))
+            if kept is None or kept["version"] != before \
+                    or kept["request"] != pending.get("id"):
+                raise InstallError(f"no copy of {before or 'the version before'} was kept "
+                                   "when the update was handed over")
+            what = f"the kept copy of {before}"
+            folder, copy = _private_copy(prev.open_read(kept["name"], what), kept["name"],
+                                         kept["sha256"], kept["size"], what, "the one kept")
+            path = os.path.join(prev.path, kept["name"])
+        try:
+            self._installs(copy, kept["name"], before, again=True)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
         return path
 
     def begin(self, data_dir: str, request: dict[str, Any]) -> None:
@@ -363,23 +595,22 @@ class PipInstaller(Installer):
         name = asset["name"]
         if asset.get("key") != "wheel" or not NAME.fullmatch(name) or not name.endswith(".whl"):
             raise InstallError(f"{name!r} is not the wheel of a release")
-        wheel = os.path.join(staged_dir(data_dir, request["version"]), name)
-        _checked(wheel, asset["sha256"], asset["size"])
-        self.notes = []
+        staged = os.path.join(staged_dir(data_dir, request["version"]), name)
+        # (what pip installs is a private copy, checked: not the data folder's file)
+        folder, wheel = _private_copy(_opened(staged, "the staged wheel"), name,
+                                      asset["sha256"], asset["size"], "the staged wheel",
+                                      "the file that was verified")
         try:
-            kept = self.keep(data_dir, request)
-            self.notes.append(f"{request.get('from')} is kept as {kept}, for the way back")
-        except InstallError as e:
-            remove(os.path.join(previous_dir(data_dir), KEPT_FILE))
-            self.notes.append(f"WARNING: {request.get('from')} could not be kept for the way "
-                              f"back ({e}): should {request['version']} not run as it did, "
-                              "it is not rolled back")
-        code, said = (self.run or _run)(self.command(wheel), PIP_TIMEOUT_S)
-        if code != 0:
-            raise InstallError(f"pip could not install {name} (exit code {code}): "
-                               f"{tail(said) or 'no output'}")
-        want = pep440(request["version"])
-        now = self.installed_version()
-        if now is not None and now != want:
-            raise InstallError(f"pip installed {name}, but this environment still has "
-                               f"ser2netweb {now}: {tail(said) or 'no output'}")
+            self.notes = []
+            try:
+                with self.as_owner() if self.as_owner is not None else contextlib.nullcontext():
+                    kept = self.keep(data_dir, request)
+                self.notes.append(f"{request.get('from')} is kept as {kept}, for the way back")
+            except Exception as e:  # (InstallError, or what nobody thought of: no way back)
+                said = str(e) if isinstance(e, InstallError) else f"{type(e).__name__}: {e}"
+                self.notes.append(f"WARNING: {request.get('from')} could not be kept for the "
+                                  f"way back ({said}): should {request['version']} not run as "
+                                  "it did, it is not rolled back")
+            self._installs(wheel, name, request["version"], again=False)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)

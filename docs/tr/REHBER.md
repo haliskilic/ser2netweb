@@ -2618,7 +2618,11 @@ onu durdurup iki dosyaya eski adlarını verin.
 **pip / pipx: geri dönüş yolu.** pip onu değiştirmeden önce çalışan sürüm, veri klasöründe
 `updates/previous/` içinde bir wheel olarak saklanır; wheel, pip'in kurduğu haliyle sürümün
 kendi dosyalarından yapılır (her biri pip'in onun için not ettiği SHA-256 ile karşılaştırılır;
-bunun için hiçbir şey indirilmez). Yeni sürüm, güncellemeden sonraki açılışında önceki gibi
+bunun için hiçbir şey indirilmez). Bu klasör ve içindekiler hiçbir zaman bir bağlantı
+üzerinden kullanılmaz, yalnızca hesabın kendisine aitse ve başka kimse yazamıyorsa
+kullanılır; root olarak çalıştırılan `ser2netweb --update` bunları veri klasörünün sahibi
+olarak yazar. pip'in kurduğu, sürüm de kopya da, dosyanın önce SHA-256'sı kontrol edilen özel
+bir kopyasıdır. Yeni sürüm, güncellemeden sonraki açılışında önceki gibi
 çalışmazsa (kendi kontrolü, yukarıda 4. adım) ya da o kontrolü bitiremeyen (ilk 90 saniyesinde
 durdurulan ya da çöken) iki açılıştan sonra üçüncü kez başlatılırsa bu kopyayı yeniden kurar
 (`python -m pip install --force-reinstall --no-deps --no-index`), bunu söyler (*geri alındı*,

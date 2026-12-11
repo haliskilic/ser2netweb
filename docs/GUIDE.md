@@ -2531,6 +2531,10 @@ version until it is restarted; to go back, stop it and give the two files their 
 **pip / pipx: the way back.** Before pip replaces it, the version that runs is kept as a
 wheel in `updates/previous/` in the data folder, made of its own files as pip installed
 them (each one checked against the SHA-256 pip noted for it; nothing is downloaded for it).
+That folder and what is in it are never used through a link, and only when they are the
+account's own and nobody else can write them; `ser2netweb --update` run as root writes them
+as the data folder's owner. What pip installs, the release as the copy, is a private copy
+of the file, checked against its SHA-256 first.
 When the new version, at its start after the update, does not run as the one before did
 (its check of itself, step 4 above), or is started a third time after two starts that did
 not finish that check (it stopped or crashed within its first 90 seconds), it installs

@@ -47,6 +47,7 @@ import importlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -276,9 +277,13 @@ def test_pip():
         try:
             runs: list = []
             answers: list = []
+            installed: list = []   # (what the wheel pip is given holds when it runs)
 
             def run(cmd, timeout):
                 runs.append((cmd, timeout))
+                if cmd[-1].endswith(".whl"):
+                    with open(cmd[-1], "rb") as fh:
+                        installed.append(fh.read())
                 return answers.pop(0)
             inst = pipmod.PipInstaller(executable=python, package_dir=package, run=run)
             assert (inst.kind, inst.restarts) == (install.PIP, False)
@@ -296,8 +301,13 @@ def test_pip():
             request = install.new_request("9.9.9", asset, "admin", running="9.9.8")
             answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
             inst.begin(data_dir, request)
+            # pip is given a private copy of the staged wheel, checked (the data folder's
+            # file can't change under it), which goes afterwards
+            copy = runs[0][0][-1]
             assert runs[0] == ([python, "-m", "pip", "install", "--upgrade", "--no-input",
-                                "--disable-pip-version-check", path], pipmod.PIP_TIMEOUT_S), runs
+                                "--disable-pip-version-check", copy], pipmod.PIP_TIMEOUT_S), runs
+            assert os.path.basename(copy) == name and copy != path and installed == [content]
+            assert not os.path.exists(os.path.dirname(copy)), "the copy goes"
             assert runs[1][0][:2] == [python, "-c"] and "ser2netweb" in runs[1][0][2]
 
             def fails(*words, req=request):
@@ -469,8 +479,13 @@ def test_pip_way_back():
         runs: list = []
         answers: list = []
 
+        given: list = []   # (what the wheel pip is given holds when it runs)
+
         def run(cmd, timeout):
             runs.append(cmd)
+            if cmd[-1].endswith(".whl"):
+                with open(cmd[-1], "rb") as fh:
+                    given.append(fh.read())
             return answers.pop(0)
         python = os.path.join(tmp, "venv", "bin", "python")
         inst = pipmod.PipInstaller(executable=python,
@@ -493,27 +508,36 @@ def test_pip_way_back():
             request = install.new_request("9.9.9", asset, "admin", running="9.9.8")
             folder = pipmod.previous_dir(data_dir)
             os.makedirs(folder)
+            os.chmod(folder, 0o700)   # (as keep() makes it: this account's own)
             with open(os.path.join(folder, "ser2netweb-9.9.7-py3-none-any.whl"), "wb") as fh:
                 fh.write(b"the copy of the update before")
             answers[:] = [(0, "Successfully installed ser2netweb-9.9.9\n"), (0, "9.9.9\n")]
             inst.begin(data_dir, request)
             keep = pipmod.read_kept(data_dir)
+            assert keep is not None, inst.notes
             assert (keep["version"], keep["name"], keep["request"]) == (
                 "9.9.8", "ser2netweb-9.9.8-py3-none-any.whl", request["id"]), keep
             assert sorted(os.listdir(folder)) == ["previous.json",
                                                   "ser2netweb-9.9.8-py3-none-any.whl"]
             assert inst.notes == [f"9.9.8 is kept as {os.path.join(folder, keep['name'])}, "
                                   "for the way back"], inst.notes
-            assert runs[0][-1] == new and len(runs) == 2
-            # the way back
+            assert os.path.basename(runs[0][-1]) == wheel("9.9.9") and runs[0][-1] != new
+            assert given == [content] and len(runs) == 2
+            # the way back: a private copy of the kept wheel, checked, is installed
             pending = install.new_pending(request, install.PIP, {})
             runs.clear()
+            given.clear()
             answers[:] = [(0, "Successfully installed ser2netweb-9.9.8\n"), (0, "9.9.8\n")]
             back = inst.roll_back(data_dir, pending)
             assert back == os.path.join(folder, keep["name"])
+            copy = runs[0][-1]
             assert runs[0] == [python, "-m", "pip", "install", "--force-reinstall", "--no-deps",
                                "--no-index", "--no-input", "--disable-pip-version-check",
-                               back], runs
+                               copy], runs
+            assert copy != back and os.path.basename(copy) == keep["name"]
+            with open(back, "rb") as fh:
+                assert given == [fh.read()]
+            assert not os.path.exists(copy), "the copy goes"
             assert pipmod.back_command(data_dir, "9.9.8", python) == \
                 f'{python} -m pip install --force-reinstall --no-deps "{back}"'
             assert pipmod.back_command(data_dir, "9.9.7", python) == \
@@ -549,13 +573,89 @@ def test_pip_way_back():
                                             " (ser2netweb/locale/tr.json was changed after pip "
                                             "installed it): should 9.9.9 not run as it did, it "
                                             "is not rolled back"), inst.notes
+            with open(changed, "wb") as fh:
+                fh.write(files["ser2netweb/locale/tr.json"])
+            # ... nor a fault nobody thought of: the update goes on, said
+            real_wheel_of = pipmod._wheel_of
+            pipmod._wheel_of = lambda *a: (_ for _ in ()).throw(ValueError("odd RECORD"))
+            try:
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+            finally:
+                pipmod._wheel_of = real_wheel_of
+            assert "(ValueError: odd RECORD)" in inst.notes[0], inst.notes
+            # what lies outside the site folder (a console script, a drive's path) is no
+            # file of the wheel's
+            for rel in ("../../../bin/ser2netweb", "/usr/bin/x", "C:/Python/Scripts/x.exe",
+                        "c:\\\\x", "\\\\server\\\\x"):
+                assert pipmod._outside(rel), rel
+            assert not pipmod._outside("ser2netweb/web/static/app.js")
+            # written as the data folder's owner where root runs it (as_owner); in it only
+            # ser2netweb's wheels and its own temporary files go
+            entered: list = []
+
+            @contextlib.contextmanager
+            def owner():
+                entered.append(True)
+                yield
+            inst.as_owner = owner
+            for left in ("notes.txt", "ser2netweb-9.9.7-py3-none-any.whl",
+                         "previous.json.0123abcd.tmp"):
+                with open(os.path.join(folder, left), "wb") as fh:
+                    fh.write(b"x")
+            answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+            inst.begin(data_dir, request)
+            assert entered == [True] and "is kept as" in inst.notes[0], inst.notes
+            assert sorted(os.listdir(folder)) == ["notes.txt", "previous.json",
+                                                  "ser2netweb-9.9.8-py3-none-any.whl"]
+            inst.as_owner = None
+            if os.name == "posix":
+                # never through a link: previous/ (or the kept wheel) a link is not used,
+                # and nothing is written or removed where it points
+                elsewhere = os.path.join(tmp, "elsewhere")
+                os.makedirs(elsewhere)
+                with open(os.path.join(elsewhere, "ser2netweb-1.0.0-py3-none-any.whl"),
+                          "wb") as fh:
+                    fh.write(b"someone else's")
+                shutil.rmtree(folder)
+                os.symlink(elsewhere, folder)
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                assert "never through a link" in inst.notes[0], inst.notes
+                assert os.listdir(elsewhere) == ["ser2netweb-1.0.0-py3-none-any.whl"]
+                assert pipmod.read_kept(data_dir) is None
+                refused("can't be used", "never through a link")
+                os.remove(folder)
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                os.rename(back, back + ".real")
+                os.symlink(back + ".real", back)
+                refused("the kept copy of 9.9.8 can't be read")
+                os.remove(back)
+                os.rename(back + ".real", back)
+                # this account's own, and nobody else may write it
+                os.chmod(folder, 0o777)
+                assert pipmod.read_kept(data_dir) is None
+                refused("not this account's own, or others can write it")
+                answers[:] = [(0, "ok\n"), (0, "9.9.9\n")]
+                inst.begin(data_dir, request)
+                assert "others can write it" in inst.notes[0], inst.notes
+                os.chmod(folder, 0o700)
+                os.chmod(back, 0o666)
+                refused("the kept copy of 9.9.8 is not this account's own")
+                os.chmod(back, 0o600)
+                answers[:] = [(0, "ok\n"), (0, "9.9.8\n")]
+                inst.roll_back(data_dir, pending)
         finally:
             (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
              pipmod._has_pip, pipmod._externally_managed) = kept
     print("pip's way back: the version that runs kept as a wheel of its own files (each as "
           "pip's RECORD has it; one pip installs as the original) before pip runs; installed "
-          "again with --force-reinstall --no-deps --no-index; a copy that is not the one kept, "
-          "another update's or none: not; can't be kept: the update goes on, said  OK")
+          "again with --force-reinstall --no-deps --no-index from a private copy; a copy that "
+          "is not the one kept, another update's or none: not; previous/ or the copy a link, "
+          "not this account's own or writable by others: not used; only ser2netweb's wheels "
+          "removed there; written as the data folder's owner (as_owner); can't be kept, for "
+          "whatever reason: the update goes on, said  OK")
 
 
 # ---------------------------------------------------------------------------- guards
@@ -2012,6 +2112,7 @@ def test_command_line():
         assert code == 1 and "by itself: no pip here" in out and os.listdir(data) == []
 
         fake = Fake(kind=install.PIP, restarts=False)
+        fake.as_owner = None   # (pip's: what it keeps in the data folder, as its owner)
         with installer(fake):
             # it asks first: not without a terminal, and "no" installs nothing
             data, config = fresh("asks", {"admin_ui": {"port": 8080}})
@@ -2023,6 +2124,9 @@ def test_command_line():
             assert files_of(data) == [] and _audit_log(data) == []
             code, out, err = _update(config, stdin=_Terminal("y\n"), **where)
             assert code == 0 and len(fake.calls) == 1, (out, err)
+            assert callable(fake.as_owner), "the data folder is written as its owner's"
+            with fake.as_owner():   # (not root here: nothing changes)
+                pass
             assert f"ser2netweb {MINOR} is in place" in out and "next start" in out, out
             assert "release notes: https://github.com/haliskilic/ser2netweb/releases/tag/v" in out
             request = fake.calls[0]
