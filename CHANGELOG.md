@@ -56,6 +56,15 @@ the default in `config.json` again. The requests and answers are otherwise those
   through the new signed calls `mapping-save-default` and `mapping-revert`, and its edit
   form's **Apply and save as default**. A peer without the cap (3.3 and older) is shown and
   managed as before.
+- Updates, pip / pipx: a way back, as the Windows exe and the Linux binary have. Before pip
+  replaces it, the version that runs is kept as a wheel in `updates/previous/` of the data
+  folder, made of its own files as pip installed them (each checked against the SHA-256 pip
+  noted; nothing is downloaded for it). A new version that does not run as the one before
+  did (its check of itself after the restart), or that is started a third time after two
+  starts that did not finish that check, installs that copy again
+  (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
+  `update_failed`); the version before runs from the next restart. The copy stays until the
+  next update, for going back by hand ([guide](docs/GUIDE.md#updates)).
 
 ### Changed
 - The changes of mappings and CAN buses no longer write `config.json` (see Added): the
@@ -80,17 +89,6 @@ the default in `config.json` again. The requests and answers are otherwise those
   default*; the CAN bus form's *Save* likewise. A delete asks with what it keeps until the
   delete is saved as default. The audit records of live edits have `(live)` after their
   detail (`mapping_save`, `api_mapping_patch`, `can_bus_update`, `cluster_remote_save`, …).
-
-### Added
-- Updates, pip / pipx: a way back, as the Windows exe and the Linux binary have. Before pip
-  replaces it, the version that runs is kept as a wheel in `updates/previous/` of the data
-  folder, made of its own files as pip installed them (each checked against the SHA-256 pip
-  noted; nothing is downloaded for it). A new version that does not run as the one before
-  did (its check of itself after the restart), or that is started a third time after two
-  starts that did not finish that check, installs that copy again
-  (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
-  `update_failed`); the version before runs from the next restart. The copy stays until the
-  next update, for going back by hand ([guide](docs/GUIDE.md#updates)).
 
 ### Fixed
 - Updates, mode *Automatic*: a release that waits for an admin's approval is said to be
