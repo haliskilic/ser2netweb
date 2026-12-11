@@ -410,8 +410,11 @@ ROUTES = {
     ("POST", "/api/cluster/control-peer"): (PEER, HEADER),
     ("GET", "/api/cluster/mapping-data"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/mapping-save"): (CLUSTER_KEY, NONE),
+    ("POST", "/api/cluster/mapping-save-default"): (CLUSTER_KEY, NONE),
+    ("POST", "/api/cluster/mapping-revert"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/peer-form"): (PEER, NONE),
     ("POST", "/api/cluster/peer-save"): (PEER, HEADER),
+    ("POST", "/api/cluster/live-peer"): (PEER, HEADER),
     # the update relay (updates/relay.py): other nodes only, never a session or a token
     ("GET", "/api/cluster/update"): (CLUSTER_KEY, NONE),
     ("GET", "/api/cluster/update/file/{version}/{name}"): (CLUSTER_KEY, NONE),
@@ -449,6 +452,7 @@ ACCOUNT_REFUSALS = {
 PUBLIC_PREFIXES = ("/static", "/auth/", "/lang/")
 CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
+                      "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                       "/api/cluster/update", "/api/cluster/update/install"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
