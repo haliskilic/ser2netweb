@@ -733,13 +733,18 @@ It ends when its holder or an admin gives it back (the Lending tab, `DELETE
 /api/v1/can/buses/{id}/lend`), at its time, when the PC detached and did not attach again
 within the re-attach time (usbip-win2 attaches again by itself after a short network
 glitch), at once when the adapter is unplugged, and when lending is switched off or the bus
-deleted. A lease taken with a personal access token also ends within a second once that
-token no longer works: revoked, expired, its account deleted or unable to sign in, or the
-accounts' tokens switched off (*Access tokens*). A PC that vanished without detaching is
-noticed by the connection's keepalive within about 30 seconds, and the re-attach time runs
-from then. The helper keeps an attached lease while ser2netweb restarts, and ser2netweb
-takes it over again (without the token it was taken with: such a lease then runs to its
-end); a lease that was never attached is lost on a restart.
+deleted. A lease also ends within a second once its holder may not hold it any more: one
+taken with a personal access token when that token no longer works (revoked, expired, its
+account deleted or unable to sign in, the accounts' tokens switched off under *Access
+tokens*) or acts below operator, one taken in the web UI when its account is deleted, can't
+sign in or drops below operator. Such a lease is held by whatever extended it last (another
+token, or the web UI), never runs past its token's expiry (its end says so), and a change
+of these that could not be saved ends nothing; the audit record names the token. A PC that
+vanished without detaching is noticed by the connection's keepalive within about 30
+seconds, and the re-attach time runs from then. The helper keeps an attached lease while
+ser2netweb restarts, and ser2netweb takes it over again (not knowing the token it was taken
+with: an account's lease then follows its account, as a web UI one does); a lease that was
+never attached is lost on a restart.
 
 ### Security
 

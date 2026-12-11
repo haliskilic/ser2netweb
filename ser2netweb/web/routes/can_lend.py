@@ -9,7 +9,8 @@ USB/IP (ser2netweb/can/lend.py). Under /api/v1, bearer token as the rest of the 
 
 The holder is the token (its audit label; a personal access token: its account); the
 lease is for the address the request came from, unless the body names another. A lease
-taken with a personal access token ends once that token no longer works (lend.py). The
+taken with a personal access token ends once that token no longer works, and never runs
+past its expiry (lend.holder_problem). The
 routes and their OpenAPI part are built here and included by ser2netweb/web/api.py.
 The web UI's bus page has the same three at /api/can/buses/{bid}/lend (ui_routes).
 """
@@ -46,12 +47,12 @@ def _caller(request: Request) -> str:
     return token.audit_label if token is not None else "api-token"
 
 
-def _personal(request: Request) -> str:
-    """The id of the personal access token the request came with ("" for another)."""
+def _personal(request: Request) -> Any:
+    """The personal access token the request came with (None for another)."""
     from ...config import PersonalToken
 
     token = getattr(request.state, "api_token", None)
-    return token.id if isinstance(token, PersonalToken) else ""
+    return token if isinstance(token, PersonalToken) else None
 
 
 def _label(request: Request) -> str:
@@ -212,9 +213,11 @@ def ui_routes(ctx: Ctx) -> list[Route]:
         except Exception:
             body = {}
         minutes = body.get("minutes") if isinstance(body, dict) else None
+        me = ctx.current_user(request)
         try:
-            lease, new = await state.can.lend.take(bus.id, user=c.user, client=c.ip,
-                                                   minutes=minutes)
+            lease, new = await state.can.lend.take(
+                bus.id, user=c.user, client=c.ip, minutes=minutes,
+                account=me is not None and me.source != "anonymous")
         except LendError as e:
             return refused(e, _("The adapter can’t be lent: {0}"))
         if new:

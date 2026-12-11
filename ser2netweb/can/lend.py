@@ -17,15 +17,19 @@ How a lending goes:
   3. It ends when the user gives it back (DELETE), when its time is over, or when the
      client went away (usbip_status) and did not attach again within lend.reattach_seconds
      (usbip-win2 attaches again by itself after a network glitch); a device unplugged ends
-     it at once, and so does a lease taken with a personal access token once that token
-     no longer works (switched off, revoked, expired, its account gone or unable to sign
-     in: token_problem). The helper gives the device back to its driver, the CAN interface comes
-     back and the bus's hub starts again with the bus's settings.
+     it at once. A lease taken with a personal access token also ends once the REST API
+     refuses that token (switched off, revoked, expired, its account gone or unable to
+     sign in) or it acts below operator, and one taken in the web UI once its account is
+     gone, can't sign in or is below operator (holder_problem; looked at every second, but
+     not while a change of the configuration is under way, which may still be rolled
+     back). Such a lease never runs past its token's expiry. The helper gives the device
+     back to its driver, the CAN interface comes back and the bus's hub starts again with
+     the bus's settings.
 
 The helper keeps an export going on its own (and ends it at its time) while ser2netweb
 restarts; a restarted ser2netweb takes such leases over from the helper's usb.status (not
-the personal access token one was taken with: such a lease then runs to its end). A lease
-nobody attached yet lives in ser2netweb only.
+the personal access token one was taken with: such a lease follows its account then, as a
+web UI one, or runs to its end). A lease nobody attached yet lives in ser2netweb only.
 
 After the import the client talks to kernel code without authentication or encryption
 (USB/IP has neither): lend to trusted machines on the LAN, or through an SSH tunnel
@@ -47,14 +51,14 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..config import canonical_ip, client_networks, host_port
+from ..config import ROLE_RANK, canonical_ip, client_networks, host_port
 from ..engine.netguard import RefusalLog
 from . import helperclient
 from .config import LEND_PORT, CanBusConfig
 from .usbip import ST_DEV_BUSY, ST_NA, ST_NODEV, ST_OK, UsbipServer
 
 if TYPE_CHECKING:
-    from ..config import AppConfig
+    from ..config import AppConfig, PersonalToken
     from .manager import CanManager
 
 TICK_S = 1.0           # how often leases are looked at
@@ -130,18 +134,40 @@ def usb_behind(iface: str, sysfs: str = "/sys") -> Optional[bool]:
     return False
 
 
-def token_problem(cfg: AppConfig, token_id: str) -> str:
-    """Why the personal access token with this id no longer works, as a lease's end gives
-    it ("" while it does): what the REST API refuses it for (web/auth.acting_token)."""
-    if cfg.personal_tokens_enabled is not True:
-        return "personal access tokens were switched off"
-    token = next((t for t in cfg.personal_tokens if t.id == token_id), None)
-    if token is None:
-        return "the access token it was taken with was revoked"
-    if token.expired():
-        return "the access token it was taken with expired"
-    if cfg.token_owner(token) is None:
-        return "the access token it was taken with can't sign in any more"
+def holder_problem(cfg: AppConfig, lease: Lease, now: float) -> str:
+    """Why the holder of `lease` may not hold it any more ("" while it may), for the end's
+    reason: a lease taken with a personal access token ends once the REST API refuses that
+    token (web/auth.acting_token) or it acts below operator; one taken in the web UI (or
+    taken over after a restart by an account) once its account is gone, can't sign in or is
+    below operator. A named API token's lease and an open-access visitor's have no check."""
+    operator = ROLE_RANK["operator"]
+    if lease.token:
+        if cfg.personal_tokens_enabled is not True:
+            why = "personal access tokens were switched off"
+        elif (token := next((t for t in cfg.personal_tokens if t.id == lease.token),
+                            None)) is None:
+            why = ("the token was revoked" if cfg.get_user(lease.user) is not None else
+                   "the token's account was deleted")
+        elif token.expired(now):
+            why = "the token expired"
+        elif (owner := cfg.token_owner(token)) is None:
+            why = "the token's account is gone or can't sign in"
+        elif min(ROLE_RANK.get(owner.role, 0), ROLE_RANK.get(token.role, 0)) < operator:
+            why = "the token acts below operator now"
+        else:
+            return ""
+        return f"{lease.token_label or lease.user}: {why}"
+    if lease.account:
+        user = cfg.get_user(lease.user)
+        if user is None:
+            why = "the account was deleted"
+        elif not cfg.source_enabled(user):
+            why = "the account can't sign in"
+        elif ROLE_RANK.get(user.role, 0) < operator:
+            why = "the account is below operator now"
+        else:
+            return ""
+        return f"{lease.user}: {why}"
     return ""
 
 
@@ -175,7 +201,10 @@ class Lease:
     attaches: int = 0
     record: dict[str, Any] = dataclasses.field(default_factory=dict)  # the USB/IP record
     implicit: bool = False            # made by an attach without a lease (require_lease off)
-    token: str = ""                   # the personal access token it was taken with (its id)
+    # the personal access token it was taken (or last extended) with: its id and audit name
+    token: str = ""
+    token_label: str = ""
+    account: bool = False             # taken (or last extended) by a signed-in account
 
     def text(self) -> str:
         return f"lent to {self.user} from {self.client} until {clock_text(self.until)}"
@@ -511,7 +540,10 @@ class LendService:
                           serial=str(d.get("serial", "")), product=str(d.get("product", "")),
                           since=float(e.get("since") or 0), until=float(e.get("until") or 0),
                           state="attached", attached_since=float(e.get("since") or 0),
-                          attaches=1, record=d.get("record") or {})
+                          attaches=1, record=d.get("record") or {},
+                          # (an account's: it follows its account, as a web UI one)
+                          account=self.manager.state.config.get_user(
+                              str(e.get("user", ""))) is not None)
             with self._lock:
                 self.leases[lease.bus] = lease
             self._bus_log(lease.bus, f"still {lease.text()} (taken over from the helper)")
@@ -596,15 +628,17 @@ class LendService:
         self._task = None
 
     async def tick(self) -> None:
-        """One look at the leases: their time, what the helper says of attached ones, a
-        detached one past lend.reattach_seconds; a listener that could not bind."""
+        """One look at the leases: their holders (holder_problem), their time, what the
+        helper says of attached ones, a detached one past lend.reattach_seconds; a listener
+        that could not bind."""
         now = self.clock()
-        cfg = self.manager.state.config
+        if not self._editing():  # (first: a token's expiry is also its lease's end)
+            cfg = self.manager.state.config
+            for lease in [x for x in self.leases.values() if holder_problem(cfg, x, now)]:
+                await self._end_for_holder(lease)
         for lease in list(self.leases.values()):
             if now >= lease.until:
                 await self._end(lease, "its time is over")
-            elif lease.token and (why := token_problem(cfg, lease.token)):
-                await self._end(lease, why)
         attached = [x for x in self.leases.values() if x.state == "attached"]
         if attached and now - self._last_poll >= POLL_S:
             self._last_poll = now
@@ -623,6 +657,22 @@ class LendService:
                 await self._end(lease, f"its client did not attach it again within {grace} s")
         if self.bind_errors and now - self._last_bind >= RETRY_BIND_S:
             await self._listen()
+
+    def _editing(self) -> bool:
+        """Is a change of the configuration under way (state.edit_config)? Until it is
+        saved it may still be rolled back, so what it says of the holders waits."""
+        lock = getattr(self.manager.state, "config_lock", None)
+        return lock is not None and lock.locked()
+
+    async def _end_for_holder(self, lease: Lease) -> None:
+        """End `lease` for what holder_problem finds, under the lending's lock (an
+        extension part-way through finishes first and may have changed the holder's
+        token), if it is still the bus's lease and that still holds."""
+        async with self._ops_lock():
+            if self.leases.get(lease.bus) is not lease or self._editing():
+                return
+            if why := holder_problem(self.manager.state.config, lease, self.clock()):
+                await self._end(lease, why)
 
     async def _seen(self, status: dict[str, Any], now: float, ids: set[str]) -> None:
         """What the helper says of the attached leases `ids` whose device is not in use:
@@ -648,11 +698,13 @@ class LendService:
 
     # ---------------------------------------------------------------- take, give back, end
     async def take(self, bus_id: str, *, user: str, client: str = "",
-                   minutes: Optional[int] = None, token: str = "") -> tuple[Lease, bool]:
+                   minutes: Optional[int] = None, token: Optional[PersonalToken] = None,
+                   account: bool = False) -> tuple[Lease, bool]:
         """A lease of the bus's adapter for `user` at the address `client` (the lease, and
-        whether it is new: the holder asking again extends it). `token`: the id of the
-        personal access token it is taken with, which it then ends with (tick). Raises
-        LendError."""
+        whether it is new: the holder asking again extends it). `token`: the personal access
+        token it is taken or extended with, `account`: by a signed-in account in the web UI;
+        the lease then ends with them (holder_problem), and never runs past the token's
+        expiry. Raises LendError."""
         async with self._ops_lock():
             self._loop = asyncio.get_running_loop()
             bus = self.manager.state.config.get_can_bus(bus_id)
@@ -676,11 +728,18 @@ class LendService:
                 raise LendError("invalid_parameter", f"minutes must be 1 to {top} "
                                                      "(lend.max_minutes).")
             now = self.clock()
+            until = now + minutes * 60
+            if token is not None and token.expires:
+                until = min(until, token.expires)
             existing = self.leases.get(bus_id)
             if existing is not None:
                 if existing.user != user or existing.client != ip:
                     raise LendError("conflict", f"The adapter is {existing.text()}.")
-                await self._renew(existing, now + minutes * 60)
+                await self._renew(existing, until)
+                # (held from now on by what extended it: another token, or the web UI)
+                existing.token = token.id if token is not None else ""
+                existing.token_label = token.audit_label if token is not None else ""
+                existing.account = account
                 return existing, False
             helper = await asyncio.to_thread(self.helper)
             if helper is None:
@@ -697,9 +756,11 @@ class LendService:
                           name=f"{dev['busid']}.{new_token()}", busid=str(dev["busid"]),
                           vid=str(dev.get("vid", "")), pid=str(dev.get("pid", "")),
                           serial=str(dev.get("serial", "")),
-                          product=str(dev.get("product", "")), since=now,
-                          until=now + minutes * 60, record=dev.get("record") or {},
-                          token=token)
+                          product=str(dev.get("product", "")), since=now, until=until,
+                          record=dev.get("record") or {},
+                          token=token.id if token is not None else "",
+                          token_label=token.audit_label if token is not None else "",
+                          account=account)
             await self._begin(lease)
             return lease, True
 
