@@ -59,7 +59,8 @@ POINTS = [
 class Slave:
     """A fake RTU slave behind a TCP socket, unit 1: input registers 0/1 (float32 23.5),
     holding registers, coils; answers FC1/3/4/5/6/16. ``silent``: it takes requests and
-    answers none. ``requests``: the (unit, PDU) of each one."""
+    answers none. ``requests``: the (unit, PDU) of each one. Like a device it finds each
+    request on the line by its length and CRC (_frames), also two that came at once."""
 
     def __init__(self):
         self.regs = {0: 0x41BC, 1: 0, 10: 5}
@@ -103,14 +104,36 @@ class Slave:
             return pdu[:5]
         return bytes([fn | 0x80, 1])
 
+    @staticmethod
+    def _frames(buf: bytearray):
+        """The requests at the start of ``buf``, each taken out of it as it is found: one
+        after another when a read got two at once (a stalled runner: the gateway gave up
+        on the first and sent the next), and from the next byte on past what is no
+        request, as a device finds the next frame. (Taking only a buffer that is one whole
+        request, as before, left this slave deaf for good after such a read.)"""
+        while len(buf) >= 4:
+            if buf[1] in (15, 16):  # unit, fn, address, quantity, byte count, data, CRC
+                if len(buf) < 7:
+                    return
+                size = 9 + buf[6]
+            else:                   # unit, fn, two 16-bit fields, CRC
+                size = 8
+            if len(buf) < size:
+                return
+            try:
+                unit, pdu = modbus.rtu_unwrap(bytes(buf[:size]))
+            except ValueError:
+                del buf[0]
+                continue
+            del buf[:size]
+            yield unit, pdu
+
     async def _serve(self, reader, writer):
         buf = bytearray()
         with contextlib.suppress(ConnectionError, OSError):
             while data := await reader.read(512):
                 buf += data
-                with contextlib.suppress(ValueError):
-                    unit, pdu = modbus.rtu_unwrap(bytes(buf))
-                    buf.clear()
+                for unit, pdu in self._frames(buf):
                     self.requests.append((unit, pdu))
                     if self.silent:
                         continue
@@ -122,9 +145,12 @@ class Slave:
 
 @contextlib.asynccontextmanager
 async def gateway(broker, slave, fmt="plain", logs=None, mqtt=None, points=POINTS,
-                  timeout=0.3):
+                  timeout=3.0):
     """A gateway started by its own start(), with paho connecting to ``broker`` (paho
-    retries 0.2-0.5 s after a lost link); its serial port is a connection to ``slave``."""
+    retries 0.2-0.5 s after a lost link); its serial port is a connection to ``slave``.
+    ``timeout``: the response timeout, well above what a slow runner stalls for: a write
+    that misses it is answered with an error and not tried again (a CI run lost a /set of
+    the pulse checks so, "no reply from unit 1 within 0.3 s")."""
     m = MappingConfig.from_dict({
         "name": "edge", "kind": "net", "serial": {"port": "fake", "baudrate": 9600},
         "network": {"mode": "server", "protocol": "modbus", "bind_ip": "127.0.0.1",
@@ -220,7 +246,7 @@ async def plain_checks(broker):
 async def stop_checks(broker):
     result, status = "plant/a/setpoint/set/result", "plant/a/status"
     async with Slave() as slave:
-        async with gateway(broker, slave):
+        async with gateway(broker, slave, timeout=0.3):  # (its error text is checked below)
             assert await until(lambda: broker.topics(status)
                                and "plant/a/setpoint/set" in broker.subscriptions)
             slave.silent = True

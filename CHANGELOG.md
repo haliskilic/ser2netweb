@@ -65,6 +65,23 @@ the default in `config.json` again. The requests and answers are otherwise those
   (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
   `update_failed`); the version before runs from the next restart. The copy stays until the
   next update, for going back by hand ([guide](docs/GUIDE.md#updates)).
+- **A switch for the accounts' access tokens** (Settings → *Access tokens*, for admins;
+  `personal_tokens_enabled` in `config.json`, [guide](docs/GUIDE.md#rest-api)): off, no
+  account can make a personal access token, and the ones there are refused with 401
+  (`personal access tokens are switched off`), an open CAN stream's too, until it is on
+  again; they are kept, not deleted. A CAN adapter lent over USB/IP with such a token goes
+  back then, as when that token is revoked or expires (the lease never runs past it), and
+  one lent in the web UI goes back once its account is deleted or drops below operator
+  ([CAN.md](docs/CAN.md#when-a-lease-ends)). On by default, as before: a `config.json`
+  without the key reads as on, and the key is written only while the switch is off. A
+  change is in the audit log (`access_tokens_switch`); a backup restore takes the switch from
+  the backup only with its accounts and credentials. **Going back to 3.3 or older** (also an
+  update rolled back by itself): the accounts' tokens work there again, and its first save
+  of `config.json` drops the key, so after upgrading again the switch is on until an admin
+  switches it off once more.
+- The `.deb` / `.rpm` packages install the user guide, `GUIDE.md` and its Turkish twin
+  `REHBER.md`, in `/usr/share/doc/ser2netweb`, and so do the distributions' recipes in
+  `packaging/` (Debian, Fedora, openSUSE, Arch, Alpine, Gentoo) with the READMEs.
 
 ### Changed
 - The changes of mappings and CAN buses no longer write `config.json` (see Added): the
@@ -105,6 +122,10 @@ the default in `config.json` again. The requests and answers are otherwise those
   it. Run `ser2netweb-install.sh` of this release once for these units (with older ones
   the update is finished at the next update). It covers the updates this release's
   updater installs (the installed binary is the updater): from 3.4.0 to a later release.
+- The CAN helper (`ser2netweb helper`, `ser2netweb-helper.service`) stops cleanly when
+  another SIGTERM or SIGINT comes while it writes its line about the first one (a busy
+  journal): it ended with `RuntimeError: reentrant call` and exit status 120 instead. Its
+  signal handler now only asks it to stop; the line is written as it ends.
 
 ## [3.3.1] — 2026-12-06
 A fix for decoding a CAN bus's signals. **Upgrading from 3.3.0:** nothing has to change. This

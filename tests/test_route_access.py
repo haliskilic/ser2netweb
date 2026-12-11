@@ -110,6 +110,7 @@ ROUTES = {
     # an account's own access tokens (an admin also revokes the others')
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
+    ("POST", "/settings/access-tokens/enabled"): (ADMIN, FORM),  # every account's: on / off
     ("POST", "/settings/users"): (ADMIN, FORM),
     ("POST", "/settings/users/password"): (ADMIN, FORM),
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field

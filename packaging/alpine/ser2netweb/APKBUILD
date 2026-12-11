@@ -109,7 +109,8 @@ package() {
 	install -Dm644 "$srcdir"/$pkgname.confd "$pkgdir"/etc/conf.d/$pkgname
 	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname \
 		LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.en.md README.md CHANGELOG.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.en.md README.md CHANGELOG.md \
+		docs/GUIDE.md docs/tr/REHBER.md
 }
 
 sha512sums="

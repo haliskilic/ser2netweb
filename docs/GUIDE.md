@@ -909,8 +909,9 @@ sudo systemctl enable --now ser2netweb             # installing it doesn't start
 It installs the binary as `/usr/bin/ser2netweb`, its unit as
 `/usr/lib/systemd/system/ser2netweb.service` (`ser2netweb-standalone.service` with that path:
 the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser2netweb`
-(0700), and the licence texts in `/usr/share/doc/ser2netweb`. Installing it neither enables
-nor starts the service; `sudo systemctl enable --now ser2netweb` does, and the web UI then
+(0700), and the licence texts and this guide (`GUIDE.md`, the Turkish `REHBER.md`) in
+`/usr/share/doc/ser2netweb`. Installing it neither enables nor starts the service;
+`sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
 a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets
 the bit rate and modes of the CAN interfaces `/etc/ser2netweb/helper.json` names, off as well
@@ -1439,7 +1440,17 @@ Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate w
 for itself (a script, the `ser2netweb-can` client): such a token acts as you, with your role
 as it is now and at most the role you give it, and the audit log names you and the token
 (`alice (token:laptop)`). Revoke it there; deleting the account deletes its tokens, and a
-version without them (3.1 and older) drops them. An admin sees and revokes everybody's.
+version without them (3.1 and older) drops them. An admin sees and revokes everybody's, and
+can switch them off for every account (the switch at the end of *Access tokens*;
+`"personal_tokens_enabled": false` in `config.json`): no account can make one then, and the
+tokens there are refused with 401 (`personal access tokens are switched off`), an open CAN
+stream's too, until they are switched on again; they are kept, not deleted, and a CAN
+adapter lent over USB/IP with one of them goes back. On is the
+default, and the tokens under *REST API token* are not affected. A version without the
+switch (3.3 and older) doesn't know it: there the accounts' tokens work again, and its first
+save of `config.json` drops the key, so after upgrading again the switch is on until an
+admin switches it off once more. That goes for an update that puts the version before back
+by itself (*rolled back*, see [Updates](#updates)) too: after one, look at the switch.
 
 ```bash
 TOKEN="s2n_..."   # generated in Settings
@@ -2865,8 +2876,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   list shows which release wrote each one. Download or restore one under Settings →
   *Configuration backups*. A restore first shows what changes
   for sign-in and access, then brings back the mappings and settings; the user accounts
-  and passwords, the REST API tokens and the cluster key stay as they are unless you tick
-  the box to restore them too (that also signs everyone else out). *Only its mappings*
+  and passwords, the REST API tokens (the accounts' own too, and whether they are switched
+  on) and the cluster key stay as they are unless you tick the box to restore them too
+  (that also signs everyone else out). *Only its mappings*
   (and its CAN buses) goes through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address

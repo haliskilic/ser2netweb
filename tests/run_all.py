@@ -116,6 +116,8 @@ PORTABLE = [
     "test_healthcheck.py",
     "test_upgrade_from_2_7.py",
     "test_upgrade_from_2_8.py",  # a 2.8.0 config.json (tests/make_config_fixture.py) and data/
+    "test_upgrade_from_3_2.py",  # a 3.2.0 config.json with CAN buses and access tokens
+    "test_upgrade_from_3_3.py",  # a 3.3.1 config.json with the updates section
     "test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root

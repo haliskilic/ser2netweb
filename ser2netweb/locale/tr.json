@@ -3501,5 +3501,12 @@
   "“{0}” has no live change.": "“{0}” için canlı değişiklik yok.",
   "“{0}” on {1} has no live change.": "{1} üzerindeki “{0}” için canlı değişiklik yok.",
   "Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).": "“%(name)s” eşlemesi silinsin mi? Yalnızca canlı olarak var: logu ve trace dosyaları da silinir (yedekler bunları tutmaz).",
-  "Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.": "“%(name)s” CAN hattı silinsin mi? Yalnızca canlı olarak var: periyodik çerçeveleri ve onun için tutulan dosyalar da silinir."
+  "Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.": "“%(name)s” CAN hattı silinsin mi? Yalnızca canlı olarak var: periyodik çerçeveleri ve onun için tutulan dosyalar da silinir.",
+  "An admin has switched access tokens off: no new one can be made.": "Bir admin erişim token'larını kapattı: yenisi oluşturulamaz.",
+  "Saved: accounts can make and use access tokens.": "Kaydedildi: hesaplar erişim token'ı oluşturup kullanabilir.",
+  "Saved: access tokens are switched off. No account can make one, and the existing ones are refused until they are switched on again.": "Kaydedildi: erişim token'ları kapatıldı. Hiçbir hesap token oluşturamaz, var olanlar da yeniden açılana kadar reddedilir.",
+  "An admin has switched access tokens off: no new one can be made, and the tokens below are refused until they are switched on again. They are kept, not deleted.": "Bir admin erişim token'larını kapattı: yenisi oluşturulamaz, aşağıdaki token'lar da yeniden açılana kadar reddedilir. Silinmezler, saklanırlar.",
+  "Accounts can make and use access tokens": "Hesaplar erişim token'ı oluşturup kullanabilir",
+  "Off: no account can make a token, and every account’s tokens are refused (401) until this is on again; they are kept, not deleted. The tokens under REST API token keep working.": "Kapalıyken hiçbir hesap token oluşturamaz, bütün hesapların token'ları da bu yeniden açılana kadar reddedilir (401); silinmezler, saklanırlar. REST API token'ı altındaki token'lar çalışmaya devam eder.",
+  "An admin has switched access tokens off: until they are on again, only a token an admin issues under Settings → REST API token → More tokens reaches this bus.": "Bir admin erişim token'larını kapattı: yeniden açılana kadar bu hatta yalnızca bir adminin Ayarlar → REST API token'ı → Diğer token'lar altında verdiği bir token ulaşır."
 }

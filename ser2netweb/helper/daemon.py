@@ -456,7 +456,9 @@ class Helper:
         self.usb: Any = None                   # usb.UsbLending, made when first needed
         self._clients = threading.BoundedSemaphore(MAX_CLIENTS)
         self._listener: Optional[socket.socket] = None
-        self._stopping = threading.Event()
+        self._stopping = threading.Event()  # (set as serve_forever ends: connections end)
+        self._stop_asked = False            # stop() was called
+        self.stop_signal: Optional[int] = None  # the signal that asked for it first
 
     # --- the socket ---------------------------------------------------------------
     def bind(self) -> socket.socket:
@@ -504,23 +506,36 @@ class Helper:
                  f"(allow-list {self.allow_file}; peers: uid "
                  f"{', '.join(map(str, sorted(self.allowed_uids)))})")
         try:
-            while not self._stopping.is_set():
+            while not self._stop_asked:
                 try:
                     conn, _addr = srv.accept()
                 except OSError:
-                    if self._stopping.is_set():
+                    if self._stop_asked:
                         break
                     raise
                 threading.Thread(target=self._connection, args=(conn,), daemon=True,
                                  name="helper-client").start()
         finally:
+            self._stopping.set()
+            if self.stop_signal is not None:
+                self.log(f"stopping ({signal.Signals(self.stop_signal).name})")
             self.close()
 
-    def stop(self) -> None:
-        self._stopping.set()
-        if self._listener is not None:
+    def stop(self, signum: Optional[int] = None) -> None:
+        """Ends serve_forever (`signum`: the signal that asks, which it then logs).
+
+        Called from the SIGTERM / SIGINT handler, so it only sets flags and shuts the
+        listener down, which wakes accept(): no output, no lock. A handler that printed
+        failed with "RuntimeError: reentrant call" when another signal came while its
+        print() waited (a busy journal), and a lock it took could already be held by the
+        code it interrupted."""
+        if signum is not None and self.stop_signal is None:
+            self.stop_signal = signum
+        self._stop_asked = True
+        listener = self._listener
+        if listener is not None:
             try:
-                self._listener.shutdown(socket.SHUT_RDWR)  # wakes accept()
+                listener.shutdown(socket.SHUT_RDWR)  # wakes accept()
             except OSError:
                 pass
 
@@ -867,8 +882,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         log("ip (iproute2) is not installed: CAN interfaces can't be set up")
 
     def stop(signum: int, _frame: object) -> None:
-        log(f"stopping ({signal.Signals(signum).name})")
-        helper.stop()
+        helper.stop(signum)  # (signal-safe: serve_forever logs it as it ends)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)

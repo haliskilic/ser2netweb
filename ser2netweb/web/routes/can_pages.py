@@ -206,6 +206,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             controllers=list(CONTROLLERS.values()), tools=tool_forms(),
             scan=tool_forms(("bitrate-scan",)), choice_labels=choice_labels(),
             me=caller.user if caller is not None else "",
+            personal_tokens_off=state.config.personal_tokens_enabled is not True,
             mappings=list(state.config.mappings), live_box=ops.can_bus_live_box(state, bus.id),
             **roles(request))
 
