@@ -25,7 +25,7 @@ it is encrypted: use full-disk encryption where the host needs it.
 
 | Where | Personal data in it | Kept | Who can see it |
 |---|---|---|---|
-| `config.json` | the accounts: user names (an LDAP or SSO name is often an e-mail address or a UPN), roles, local password hashes (scrypt), the two-factor sign-in key of an account that uses it; the LDAP bind DN; the SMTP user name, the sender address, the notification e-mail recipients and Telegram chat id; the names of the REST API tokens; the client address lists of mappings | until changed | admins in Settings (no hashes, secrets masked); operators see the mappings and can export them |
+| `config.json` | the accounts: user names (an LDAP or SSO name is often an e-mail address or a UPN), roles, local password hashes (scrypt), the two-factor sign-in key of an account that uses it; the LDAP bind DN; the SMTP user name, the sender address, the notification e-mail recipients and Telegram chat id; the names of the REST API tokens; the client address lists of mappings; the remote nodes of *Fleet updates* (their names, addresses and the REST API tokens this node uses there, in plain text) | until changed | admins in Settings (no hashes, secrets masked); operators see the mappings and can export them |
 | `backups/` | the `config.json` each change wrote and earlier copies, so also the accounts that were deleted since | the newest 50 (by count: on a busy node hours, on a quiet one for good); with a period under Settings → *Retention*, older ones are deleted, but never the newest 5 | admins: Settings → *Configuration backups* (list with each backup's accounts, download, restore, delete) |
 | `all.log`, `all.log.1`–`.5` | sign-ins (account name, role, IP address), failed sign-ins (the account name, or `(unknown user)` for a name that is no account, and the IP address), one line per web UI request (IP address, method, path, status) and per REST API request but the monitoring polls (the same, and the token's name), client connects and disconnects (IP address and port; a TLS client certificate's subject), a copy of each audit record, LDAP / SSO refusals (the name) | rotated at 10 MB, 5 old files kept (about 60 MB): how long that is depends on the traffic; with a period under Settings → *Retention* (off by default), no record older than that many days | the account ser2netweb runs as (not shown in the UI) |
 | `audit.log`, `audit.log.1` | time, client IP address, account, action and detail of sign-ins, sign-outs and failed sign-ins (also SSO sign-ins that failed and wrong two-factor codes), failed password changes, refused cluster requests, directory accounts removed for not signing in, configuration changes (a LAN cluster node's change as `cluster-peer:NODE/USER`) (through the REST API: the token's name as the account), console / hex view opens, console sessions that wrote to a device (how many bytes), trace and backup downloads, trace deletions, configuration and audit log exports, REST API requests refused for their token | rotated at 5 MB, 1 old file kept; with a period under Settings → *Retention*, up to 5 old files and no record older than that many days | admins: Settings → *Audit log* (search, filter by user, CSV) |
@@ -135,6 +135,22 @@ itself.
   addresses, a boot id and the time); nodes with the key see each other's mappings and client
   counts, not client addresses, and the audit log of a node a peer changed names the peer and
   its user (`cluster-peer:NODE/USER`).
+- **Fleet updates** (only for the remote nodes an admin added there, and only while an
+  admin has the page open or acts on it): requests to those nodes' REST API, to the address
+  entered, with the token kept for each (`Authorization: Bearer`) — over HTTPS to the
+  certificate confirmed, over plain HTTP only for a node marked *I trust this network*,
+  where the token is readable on the way. They ask what the node runs and what its update
+  check found, and do what the admin clicked (check, approve, install); the node's audit log
+  records them under the token's name. *Create it on the node* sends the user name,
+  password and two-factor code an admin types to that node once, to have a token made; they
+  are not kept or logged here. The tokens are kept in `config.json` (in plain text: they are
+  sent) and in `backups/`, until the node is removed.
+- **Subnet scan** (Fleet updates → *Scan the network…*, only when an admin starts it): one
+  `GET /api/v1/health` request — no token, no password, `User-Agent: ser2netweb` — to every
+  address of the range entered (at most 256, of a private, link-local or loopback network)
+  on up to four ports, over HTTPS and HTTP. Whatever answers there sees this node's address;
+  the list of what answered as ser2netweb stays in memory until the next scan; the audit log
+  records who scanned which range (`fleet_scan`).
 - **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no usage
   statistics, no crash reports, and the update check says nothing about this installation.
   The web UI loads only its own files (no fonts, CDNs or analytics; its
@@ -222,7 +238,7 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 
 | Nerede | İçindeki kişisel veri | Saklama | Kim görebilir |
 |---|---|---|---|
-| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri | değiştirilene kadar | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
+| `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak) | değiştirilene kadar | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
 | `backups/` | her değişikliğin yazdığı `config.json` ve önceki kopyaları; dolayısıyla sonradan silinen hesaplar da | en yeni 50 (sayıya göre: yoğun bir düğümde saatler, sakin birinde süresiz); Ayarlar → *Saklama süresi*'nde bir süre belirlenince daha eskileri silinir, en yeni 5 hiçbir zaman | admin'ler: Ayarlar → *Yapılandırma yedekleri* (her yedeğin hesaplarıyla liste, indirme, geri yükleme, silme) |
 | `all.log`, `all.log.1`–`.5` | girişler (hesap adı, rol, IP adresi), başarısız girişler (hesap adı ya da hesap olmayan bir ad için `(unknown user)` ve IP adresi), her web arayüzü isteği ve izleme sorguları dışında her REST API isteği için bir satır (IP adresi, yöntem, yol, durum; REST API'de token'ın adı da), istemci bağlanma ve kopmaları (IP adresi ve port; TLS istemci sertifikasının konusu), her denetim kaydının bir kopyası, LDAP / SSO retleri (ad) | 10 MB'ta döner, 5 eski dosya tutulur (yaklaşık 60 MB): bunun ne kadar süre olduğu trafiğe bağlıdır; Ayarlar → *Saklama süresi*'nde bir süre belirlenince (varsayılan kapalı) o kadar günden eski kayıt kalmaz | ser2netweb'in çalıştığı hesap (arayüzde gösterilmez) |
 | `audit.log`, `audit.log.1` | girişlerin, çıkışların ve başarısız girişlerin (başarısız SSO girişleri ve yanlış iki adımlı giriş kodları da), başarısız parola değişikliklerinin, reddedilen küme isteklerinin, giriş yapmadığı için kaldırılan dizin hesaplarının, yapılandırma değişikliklerinin (bir LAN cluster düğümünün değişikliği `cluster-peer:DÜĞÜM/KULLANICI` olarak) (REST API üzerinden: hesap olarak token'ın adı), konsol / hex görünümü açılışlarının, cihaza yazan konsol oturumlarının (kaç bayt), trace ve yedek indirmelerinin, trace silmelerinin, yapılandırma ve denetim kaydı dışa aktarmalarının, token'ı yüzünden reddedilen REST API isteklerinin zamanı, istemci IP adresi, hesabı, işlemi ve ayrıntısı | 5 MB'ta döner, 1 eski dosya tutulur; Ayarlar → *Saklama süresi*'nde bir süre belirlenince en fazla 5 eski dosya ve o kadar günden eski kayıt kalmaz | admin'ler: Ayarlar → *Denetim kaydı* (arama, kullanıcıya göre filtre, CSV) |
@@ -332,6 +348,23 @@ başka hiçbiri varsayılan olarak açık değildir.
   açılış kimliği ve zaman); anahtarı olan düğümler birbirinin eşlemelerini ve istemci
   sayılarını görür, istemci adreslerini görmez; bir eşin değiştirdiği düğümün denetim kaydı
   o eşi ve kullanıcısını adlandırır (`cluster-peer:DÜĞÜM/KULLANICI`).
+- **Filo güncellemeleri** (yalnızca bir admin'in orada eklediği uzak düğümler için ve
+  yalnızca bir admin sayfayı açıkken ya da orada bir işlem yaparken): o düğümlerin REST
+  API'sine, girilen adrese, her biri için saklanan token'la (`Authorization: Bearer`)
+  istekler — HTTPS üzerinden onaylanan sertifikaya, düz HTTP üzerinden yalnızca *Bu ağa
+  güveniyorum* ile işaretlenen bir düğüme (token yolda okunabilir). Düğümün ne çalıştırdığını
+  ve güncelleme kontrolünün ne bulduğunu sorar, admin'in tıkladığını yapar (kontrol, onay,
+  kurulum); düğümün denetim kaydı bunları token'ın adıyla yazar. *Düğümde oluştur*, bir
+  admin'in yazdığı kullanıcı adını, parolayı ve iki adımlı giriş kodunu bir token
+  oluşturulsun diye o düğüme bir kez gönderir; burada saklanmaz, log'a yazılmaz. Token'lar
+  düğüm kaldırılana kadar `config.json`'da (açık metin olarak: gönderilirler) ve
+  `backups/`'ta tutulur.
+- **Ağ taraması** (Filo güncellemeleri → *Ağı tara…*, yalnızca bir admin başlatınca): girilen
+  aralığın her adresine (en çok 256, özel, link-local ya da loopback bir ağdan) en çok dört
+  portta, HTTPS ve HTTP üzerinden birer `GET /api/v1/health` isteği — token yok, parola yok,
+  `User-Agent: ser2netweb`. Orada yanıt veren her şey bu düğümün adresini görür; ser2netweb
+  olarak yanıt verenlerin listesi bir sonraki taramaya kadar bellekte kalır; denetim kaydı
+  kimin hangi aralığı taradığını yazar (`fleet_scan`).
 - **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: kullanım
   istatistiği yok, çökme raporu yok; güncelleme kontrolü de bu kurulum hakkında hiçbir şey
   söylemez. Web arayüzü yalnızca kendi dosyalarını yükler (font, CDN ya da analitik yok;

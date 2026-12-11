@@ -1719,6 +1719,12 @@ etmek diğerlerini etkilemez, süresi dolan token HTTP 401
 zaman kullanıldığını gösterir (ser2netweb açıldığından beri; diske yazılmaz). İlk token eskisi
 gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı token'lar
 `api_tokens`'ta tutulur, 2.8 ve öncesi bu anahtarı atar (ilk token'ları çalışmaya devam eder).
+İki rol daha (3.5.0), başka bir düğümün *Filo güncellemeleri* sayfası için **kapsamdır**:
+**Filo: izleme** yalnızca `GET /api/v1/info`, `/status`, `/health` ve `/updates`'e,
+**Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
+`/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
+onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
+orada çalışmaz olurlar.
 
 ---
 
@@ -2988,6 +2994,155 @@ değilken yazar.
 "updates": {"mode": "auto", "ring": "main", "ring_wait_days": 3}
 ```
 
+### Filo güncellemeleri
+
+**Filo güncellemeleri** sayfası (üst çubuktaki *Filo güncellemeleri*, yalnızca adminler;
+`/fleet`) tek bir tabloda bu düğümü, LAN cluster'ın düğümlerini (cluster açıkken) ve orada
+adresi ve bir REST API token'ıyla eklenen **uzak düğümleri** gösterir: her birinin ne
+çalıştırdığını, nasıl kurulduğunu ve kendini güncelleyip güncellemediğini, güncelleme
+kontrolünün ne bulduğunu (sürüm; yama / ara / büyük; beklediği bir onay, *Otomatik* modun
+durumu ve halka kapısı), güncelleme halkasını, en son ne zaman yanıt verdiğini ve durumunu —
+*ulaşılabilir*, *ulaşılamıyor*, *token reddedildi*, *sertifika değişti* (ya da
+*onaylanmadı*). Her ser2netweb'de bu sayfa vardır; ayrı bir program yoktur.
+
+**İşlemler.** Düğümleri işaretleyin, sonra:
+
+- **Yenile** onlara yeniden sorar;
+- **Şimdi kontrol et** her birine yeni sürüm kontrolü yaptırır (kendi *Şimdi kontrol et*'i
+  gibi: en çok dakikada bir);
+- **Onayla** her birinin önerdiği sürümü (ya da *Sürüm*'de seçileni) onun bakım penceresi
+  için onaylar (*Otomatik* mod: yukarıda *Onaylar*);
+- **Kur** onu her birine şimdi kurar — her düğümün önerdiği sürümü ya da *Sürüm*'de seçileni,
+  onu öneren düğümlere —, bu düğümü en son (yeniden başlar);
+- **Dağıt**, küme panelinin dağıtımıdır (yukarıda *Kümeyi güncellemek*), işaretli düğümler
+  üzerinde, uzak düğümler de dahil: önce bir düğüm, sonra *aynı anda düğüm sayısı* kadarı,
+  ilk hatada durarak; *Bir düğümde … çalışıyorsa da* oradaki gibidir.
+
+Her düğümün sonucu (yapıldı, atlandı ve nedeni, başarısız oldu ve nedeni) bir sonraki işleme
+kadar *Son işlem*'de görünür; denetim kaydında `fleet_check`, `fleet_approve`, `fleet_install`
+(kim, sürüm, her düğümün sonucu), dağıtım için `update_rollout_*` kayıtları vardır; her
+düğümün kendi denetim kaydı kimin istediğini yazar. *Her düğümün neyi almadığı ve nedeni*
+gerisini listeler.
+
+**Her kurulum türü ne yapabilir.** Windows servisi ve `ser2netweb-install.sh`'in Linux
+binary'si bir sürümü kendi kendine kurar ve yeniden başlar: *Kur* ve *Dağıt*. pip / pipx ve
+elle çalıştırılan bir exe ya da binary onu kurar, ardından elle yeniden başlatılmalıdır
+(*Kur*; bir dağıtım onları dışarıda bırakır). `.deb` / `.rpm` / AUR paketleri, Docker, winget,
+Scoop, Chocolatey, Homebrew, snap, bir dağıtımın paketi ve kaynak kod kopyası kendi kendine
+hiçbir şey kurmaz: tablo o düğümde çalıştırılacak **komutu** gösterir (*Kurulum* → *Komut*),
+*Kur* da onları bu komutla atlar.
+
+**Cluster düğümlerine**, küme panelinin sorduğu gibi imzalı cluster çağrılarıyla sorulur:
+*Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*Kümenin başka bir düğümünün
+admini … buraya kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et* ve *Onayla* da aynı
+ayar açıkken 3.5.0 ve sonrası düğümlerde (daha eski bir düğümde aynı kuralla yalnızca Kur ve
+Dağıt).
+
+**Uzak düğümlere** — başka bir ağın ya da bu düğümün cluster'ında olmayan bir düğüme — bu
+düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
+
+- **Düğüm ekle…:** adresi (`https://sunucu:port`, web arayüzünün adresi; bir ters vekil
+  arkasındaysa bir yol da), isteğe bağlı bir ad (yoksa kendi adı) ve **Güncelleme kurabilir**
+  (varsayılan işaretli; işaretsiz: *yalnızca izleme* — sayfa onu gösterir ve yeniler, başka
+  hiçbir şey yapmaz). *Bağlan* ona `GET /api/v1/health` sorar (token'sız) ve
+  **sertifikasının SHA-256 parmak izini** gösterir: onu o düğümde Ayarlar → *Yönetim arayüzü
+  için TLS* bölümünde gösterilenle karşılaştırın ve düğüme ait olduğunu işaretleyin. Sonra
+  token'ı:
+  - **o düğümde oluşturulmuş bir token'ı yapıştırın:** oradaki Ayarlar → *REST API token'ı* →
+    *Diğer token'lar*, rol **Filo: izleme ve güncelleme** (yalnızca izleme olarak eklenen bir
+    düğüm için **Filo: izleme**);
+  - ya da **düğümde oluşturun** (3.5.0 ya da sonrası): o düğümün **yerel bir admin hesabının**
+    kullanıcı adı, parolası ve iki adımlı giriş kodu. Bunlar o düğüme bir kez, onaylanan
+    sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
+    yukarıdaki kutunun istediği kapsamla bir token oluşturur (adı `fleet-<bu düğümün
+    adı>-<6 onaltılık basamak>`),
+    giriş sınırlarını uygular ve onu denetim kaydına yazar (`api_token_enroll`). Bir dizin
+    (LDAP) ya da SSO hesabı token oluşturamaz (bir token, dizinin hesap hakkında söylediğinden
+    uzun yaşamamalı): bunun yerine bir token yapıştırın.
+
+  Düğüm, o token'la `GET /api/v1/info` sorusuna yanıt verince eklenir; denetim kaydında
+  `fleet_node_add` vardır. **Kaldır** düğümü ve token'ını burada unutur (token'ı o düğümde de
+  iptal edin).
+- **Kapsamlı token'lar** (uzak düğümde Ayarlar → *REST API token'ı* → *Diğer token'lar*, bir
+  rol olarak): **Filo: izleme** yalnızca `GET /api/v1/info`, `/status`, `/health` ve
+  `/updates`'e ulaşır; **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates` (şimdi
+  kontrol), `/updates/install` ve `/updates/approve`'a. REST API'nin diğer her yolu, CAN akışı
+  ve web arayüzü onları reddeder (403). Tam bir admin token'ı da çalışır, ama sayfa onun
+  gerektiğinden çok daha fazla yetki verdiği konusunda uyarır; bir viewer ya da operator
+  token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
+  (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin.
+- **Sertifikalar.** İlk temastan itibaren bu düğüm uzak düğümle yalnızca o zaman onaylanan
+  sertifikayı sunduğu sürece konuşur (parmak izi `tls_sha256` olarak tutulur) — self-signed
+  bir sertifika olabilir — ya da bu sistemin güvendiği bir CA'nın adresteki sunucu adı için
+  verdiği bir sertifikayı. Başka bir sertifika (*Üret*'ten sonra yeni bir self-signed ya da
+  aradaki bir saldırgan) daha hiçbir şey, token da gönderilmeden reddedilir: tablo
+  *sertifika değişti* der, yeni parmak izini gösterir ve **Bu sertifikayı onayla**'yı sunar
+  (önce o düğümün Ayarlar → *Yönetim arayüzü için TLS* bölümüyle karşılaştırın; denetim
+  kaydında `fleet_node_certificate`).
+- **Düz HTTP** (`http://`) yalnızca **Bu ağa güveniyorum** (`plain_http_trusted`) ile eklenen
+  bir düğüm için kullanılır: token'ı bu durumda ağda açık metin olarak gider, yoldaki herkes
+  okuyabilir, ve tablo onu *HTTP* olarak işaretler. İşaret olmadan ona hiçbir şey gönderilmez.
+  Yapabildiğiniz yerde bunun yerine o düğümde *Yönetim arayüzü için TLS*'i açın.
+- **Ne gönderilir.** Yalnızca eklenen adreslere (ve bir taramada taranan aralığa); doğrudan
+  bağlantıyla (ortamın vekil sunucusu kullanılmaz); hiçbir yönlendirme izlenmez (gösterdiği
+  adresi girin); her yanıt bir sınıra kadar, kısa zaman aşımlarıyla okunur. Token yalnızca
+  kendi düğümüne, `Authorization: Bearer` olarak gider.
+- **Token'lar `config.json`'da tutulur** (`fleet.nodes[].token`), açık metin olarak: bu düğüm
+  onları göndermek zorundadır. Bir daha hiç gösterilmezler, REST API'nin hiçbir yanıtında
+  yoktur ve bir yedeğin geri yüklenmesinde, onun hesapları ve kimlik bilgileri de geri
+  yüklenmedikçe olduğu gibi kalırlar (cluster anahtarı gibi).
+
+**Ağı tara…** bu yerin kendi ağındaki düğümleri arar: özel, link-local ya da loopback bir
+ağın en çok 256 adreslik bir aralığı (bir `/24` ya da IPv6'nın bir `/120`'si; 10.x,
+172.16–31.x, 192.168.x, fd00::/8, …; genel bir aralık reddedilir: böyle bir düğümü adresiyle
+ekleyin), en çok dört portta (varsayılan 8080, 8443, 443). Her adrese `GET /api/v1/health`
+sorulur — token yok, parola yok — önce HTTPS, sonra HTTP ile, kısa zaman aşımlarıyla ve aynı
+anda en çok 32 bağlantıyla; ser2netweb olarak yanıt veren her biri protokolü ve sertifikasıyla,
+yanında **Ekle** ile listelenir. Yalnızca bir admin başlatınca çalışır, asla kendiliğinden
+çalışmaz; log'a ve denetim kaydına yazılır (`fleet_scan`: kim, aralık, portlar). Bir düğüm bir
+token verilmeden adını ya da sürümünü söylemez: tablo onları düğüm eklenince gösterir.
+
+**REST** (bir admin token'ı; hiçbir kapsam bunlara ulaşmaz):
+
+- `GET /api/v1/fleet/nodes` (`?fresh=1`: her düğüme şimdi sor) — her düğüm: `key` (işlemlerin
+  onu andığı ad: bir düğüm kimliği, uzak düğüm için `fleet:<id>`), `kind` (`self`, `peer`,
+  `remote`), `name`, `addr`, `url`, `version`, `status`, `updates`, `ring`, `can` (her işlem:
+  `""` ya da neden olmadığı), uzak düğüm için `token` (`role`, `scope`, `full`: orada neler
+  yapabildiği — token'ın kendisi asla), `tls`, `fingerprint`, `pinned`, `plain_http`;
+- `POST /api/v1/fleet/nodes` `{"url", "token", "name", "may_install", "plain_http_trusted",
+  "tls_sha256"}` → 201; 409 `tls_unconfirmed` / `tls_mismatch` (`tls_sha256` ile: sunduğu
+  sertifika; onu onaylayıp yeniden gönderin; güvenilen bir CA'nın o ad için verdiği bir
+  sertifika için gerekmez), `token_refused`, `not_ser2netweb`, `plain_http`, `exists`; 502
+  `unreachable`;
+- `DELETE /api/v1/fleet/nodes/{id}`; `POST /api/v1/fleet/nodes/{id}/certificate`
+  `{"tls_sha256"}` şimdi sunduğu sertifikayı onaylar;
+- `POST /api/v1/fleet/actions` `{"action": "refresh" | "check" | "approve" | "install" |
+  "rollout", "nodes": [key'ler], "version", "force", "batch", "canary"}` → 202, ardından
+  `GET /api/v1/fleet/actions` (her düğümün sonucu; dağıtımınki `GET /api/v1/updates/rollout`
+  gibi);
+- bir sayfanın eklediği düğümde: `POST /api/v1/fleet/enroll` `{"user", "password", "totp",
+  "scope", "label"}` (`application/json`; token'sız) → 201 `{"token", …}`; 401, 403 (admin
+  değil), 409 (ad alınmış), 429 (giriş sınırları);
+- `GET /api/v1/updates` yanıtının en üstünde her modda `ring` ve `ring_wait_days`,
+  `GET /api/v1/info` yanıtında bu düğümün `name`'i, `id`'si ve çağıran token'ın `caller`'ı
+  (`role`, `scope`) vardır. REST API 1.9.0'da `fleet` özelliği vardır.
+
+`config.json`'da (yalnızca uzak düğüm varken yazılır; kapsamlı token'lar
+`scoped_api_tokens`'ta, yalnızca varken yazılır):
+
+```json
+"fleet": {"nodes": [{"id": "3f1c2a9d8e7b6a50", "name": "line-7",
+                     "url": "https://192.168.10.7:8080", "token": "s2n_…",
+                     "tls_sha256": "<64 onaltılık basamak>", "plain_http_trusted": false,
+                     "may_install": true}]}
+```
+
+3.5.0 öncesi bir sürüm `fleet` ve `scoped_api_tokens`'ı açılışta bilinmeyen anahtarlar olarak
+not eder (Ayarlar sayfası onları listeler), kullanmaz ve `config.json`'u kaydederken dışarıda
+bırakır: sayfasında uzak düğüm yoktur ve kapsamlı token'lar orada çalışmaz olur (kapsamlarından
+fazlasıyla asla çalışmazlar); `backups/` 3.5 dosyasını tutar, yeniden yükselttikten sonra geri
+yüklemek için.
+
 ### Linux binary'si: güncelleyici
 
 `ser2netweb-install.sh` ile kurulan binary'de ser2netweb yetkisiz bir kullanıcıyla çalışır,
@@ -3195,8 +3350,10 @@ parolasını ve MQTT istemci anahtarı parolasını, TLS anahtar parolalarını 
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı
 `secret_key`'i (aynı dosyadaki hesaplarla birlikte geçerli bir oturum üretmeye yeter) ve
-iki adımlı giriş kullanan her hesabın anahtarını açık metin olarak tutar. Yerel parolalar
-scrypt hash'i, REST API token'ları da yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
+iki adımlı giriş kullanan her hesabın anahtarını ve *Filo güncellemeleri*'nin uzak
+düğümlerinin REST API token'larını (`fleet.nodes[].token`: bu düğüm onları gönderir) açık
+metin olarak tutar. Yerel parolalar scrypt hash'i, bu düğümün kendi REST API token'ları da
+yalnızca hash'leri olarak saklanır. `backups/` aynı dosyanın önceki kopyalarını tutar (indirilen bir yedekte oturum
 anahtarı yoktur), eşleme dışa aktarımı da MQTT parolalarını ve MQTT ile TLS anahtar
 parolalarını içerir. Bu
 makinede bunları yalnızca ser2netweb'in çalıştığı hesap okuyabilir; her kopyayı — kopyalanan bir
@@ -3283,7 +3440,10 @@ noktalarını (fn 1/2) da reddeder, bu yüzden bunları içeren bir config orada
 değiştirdikten sonra da yeni dosya `backups/`'ta durur: yeniden yükselttikten sonra Ayarlar →
 *Yapılandırma yedekleri*'nden geri yükleyin. Daha yeni bir sürümün yazdığı (`written_by`) ya
 da bu sürümün bilmediği ayarları içeren bir `config.json`, açılışta ve o sayfada bildirilir.
-Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+3.5'ten 3.4'e ya da daha eskiye: güncelleme halkasının ayarları (`updates.ring`,
+`ring_wait_days`), *Filo güncellemeleri*'nin uzak düğümleri (`fleet`) ve kapsamlı token'lar
+(`scoped_api_tokens`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır; bu
+token'lar orada çalışmaz olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

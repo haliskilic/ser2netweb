@@ -88,6 +88,10 @@ götürür.
 - Kendini güncelleyebilen kurulumlarda (Windows exe'si ve servisi, Linux ikili dosyası, pip)
   tek tıkla kurulur: indirilir, GitHub'ın sağlama değerleri ve onaylarıyla (attestation)
   karşılaştırılır; bir serviste yeni sürüm önceki gibi çalışmazsa önceki sürüm geri konur.
+- [Filo güncellemeleri](docs/tr/REHBER.md#filo-güncellemeleri) (3.5): tek sayfa bu düğümü,
+  LAN cluster'ın ve uzak düğümlerin (adres ve kapsamlı bir token'la eklenir, sertifikası
+  sabitlenir) güncellemelerini gösterir ve yapar: kontrol, onay, kurulum ya da önce bir
+  düğüm, hatada durarak dağıtım.
 
 **Modbus ve MQTT** · [ayrıntılar](docs/tr/REHBER.md#modbus-ve-mqtt), [başvuru](docs/MODBUS-MQTT.md)
 - **Modbus ağ geçidi:** tek RTU hattında birden çok Modbus/TCP master, yanıt vermeyen

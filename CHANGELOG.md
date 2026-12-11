@@ -29,6 +29,39 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   early-ring node and no wait — the default, and every node upgraded — nothing changes. The
   two settings are written to `config.json` only when they are not the default; a release
   before 3.5.0 ignores them (and leaves them out when it saves).
+- **Fleet updates** (#183, [guide](docs/GUIDE.md#fleet-updates)): a page in every ser2netweb
+  (the top bar's *Fleet updates*, admins only) with this node, the LAN cluster's nodes and
+  **remote nodes** added by their address and a REST API token this node keeps: each one's
+  version, installation (and whether it updates itself), what its update check found, its
+  ring, when it last answered and its state. Tick nodes, then **Refresh**, **Check now**,
+  **Approve**, **Install** (each node's release, or one chosen where they offer it; this node
+  last) or **Roll out** (the cluster panel's rollout, remote nodes too: one first, then a few
+  at a time, stopping at the first failure); each node's result stays shown and in the
+  audit log (`fleet_check`, `fleet_approve`, `fleet_install`). A node that does not update
+  itself shows its command. Cluster nodes are asked with the signed cluster calls (a 3.5.0
+  node with `allow_peer_install` on also takes *Check now* and *Approve*: the cap `fleet`);
+  remote nodes through their REST API. **Adding a node:** its certificate's SHA-256
+  fingerprint is shown to confirm (Settings → *Admin TLS* shows a node's own now) and pinned,
+  self-signed certificates included; another certificate is refused before anything is sent
+  until an admin confirms it (one a trusted CA issued for the name is taken). Plain HTTP only
+  with *I trust this network* for that node. *May install updates* (on by default; off:
+  monitor only). The token is pasted, or made on the node with the user name and password
+  of a local admin there, which are sent once and never kept (`POST /api/v1/fleet/enroll`:
+  the sign-in's limits, two-factor code, audited as `api_token_enroll`). **Tokens with a
+  scope** (Settings → *REST API token* → *More tokens*): *Fleet: monitor* (GET `/info`,
+  `/status`, `/health`, `/updates`) and *Fleet: monitor and update* (also check now, install,
+  approve); every other route refuses them. **Scan the network…**: an admin-started scan of
+  at most a /24 of a private network, on up to four ports, asking only `GET /api/v1/health`
+  (audited as `fleet_scan`). REST API 1.9.0 with the feature `fleet`: `GET`/`POST
+  /api/v1/fleet/nodes`, `DELETE /api/v1/fleet/nodes/{id}`,
+  `POST /api/v1/fleet/nodes/{id}/certificate`, `GET`/`POST /api/v1/fleet/actions` (an admin
+  token; no token in any answer); `GET /api/v1/updates` has `ring` and `ring_wait_days` in
+  every mode, `GET /api/v1/info` the node's `name`, `id` and the caller's role and scope. In
+  `config.json`: `fleet` (the remote nodes and their tokens) and `scoped_api_tokens`, both
+  written only when there are some, kept by a backup restore unless its credentials are
+  restored too; a release before 3.5.0 notes them as unknown keys and leaves them out when it
+  saves, so the tokens with a scope stop working there. The cluster panel's warning that the
+  nodes run different versions is a note when only the early ring is ahead.
 
 ## [3.4.0] — 2026-12-11
 **Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
