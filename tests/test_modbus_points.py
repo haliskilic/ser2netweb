@@ -203,10 +203,12 @@ class FakeForm(dict):
 def test_refused_form_shown_again():
     stored = gateway([{"name": "kept", "fn": 3, "writable": True, "min": 0, "max": 9}],
                      id="abcdef012345")
+    from ser2netweb.live import SavedLayer
     state = types.SimpleNamespace(
         config=types.SimpleNamespace(get_mapping=lambda mid: stored if mid == stored.id else None,
                                      secret_key="0" * 64),
-        ports=types.SimpleNamespace(get=lambda: []))
+        ports=types.SimpleNamespace(get=lambda: []),
+        saved=SavedLayer())   # (the form shows how it differs from its default: live.py)
 
     def render(_request, template, status_code=200, **ctx):
         return dict(ctx, template=template, status_code=status_code)

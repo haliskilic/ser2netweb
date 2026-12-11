@@ -320,7 +320,12 @@ var CAN = (function () {
     if (action === "restart" && clients)
       return tn("q_restart_clients", "Restart “{1}”? {0} client is disconnected.", "Restart “{1}”? {0} clients are disconnected.", clients, name);
     if (action === "delete")
-      return t("q_delete", "Delete CAN bus “{0}”? Its periodic frames and the files kept for it are deleted too (backups keep its settings).", name);
+      return t("q_delete", "Delete CAN bus “{0}”? It is deleted live: its periodic frames and the files kept for it go once the deletion is saved as default (backups keep its settings).", name);
+    // live and default settings (ser2netweb/live.py); a row may say more (data-question)
+    if (action === "save-default")
+      return t("q_save-default", "Save the live settings of “{0}” as its default? ser2netweb then runs them after a restart too.", name);
+    if (action === "revert")
+      return t("q_revert", "Put “{0}” back to its default? Its live settings are discarded.", name);
     if (action === "flush")
       return t("q_flush", "Drop every frame that is not on the bus yet (the adapter’s queue and every client’s waiting frames)?");
     if (action === "busrestart")
@@ -328,7 +333,9 @@ var CAN = (function () {
     return "";
   }
   var DONE = {start: ["done_start", "“{0}” started."], stop: ["done_stop", "“{0}” stopped."],
-              restart: ["done_restart", "“{0}” restarted."], "delete": ["done_delete", "CAN bus “{0}” deleted."]};
+              restart: ["done_restart", "“{0}” restarted."], "delete": ["done_delete", "CAN bus “{0}” deleted."],
+              "save-default": ["done_save-default", "“{0}” saved as default."],
+              revert: ["done_revert", "“{0}” is back to default."]};
 
   document.addEventListener("click", function (e) {
     var b = e.target.closest ? e.target.closest("[data-can-action], [data-can-call]") : null;
@@ -338,7 +345,7 @@ var CAN = (function () {
     var page = document.querySelector("[data-can-page]");
     var id = bid(b) || (page && page.getAttribute("data-bid"));
     var name = b.getAttribute("data-name") || (page && page.getAttribute("data-bus-name")) || id;
-    var q = question(action, name, +b.getAttribute("data-clients") || 0);
+    var q = b.getAttribute("data-question") || question(action, name, +b.getAttribute("data-clients") || 0);
     if (q && !window.confirm(q)) return;
     busy(b, true);
     var call = action === "delete" ? api("DELETE", "/buses/" + encodeURIComponent(id))
@@ -353,6 +360,7 @@ var CAN = (function () {
       else if (action === "identify") CAN.say("ok", t("done_identify", "The adapter’s LED blinks for {0} s.", d.seconds || 5));
       else CAN.say("ok", t(DONE[action][0], DONE[action][1], name));
       if (d.warning) CAN.say("warn", d.warning);
+      (d.warnings || []).forEach(function (w) { CAN.say("warn", w); });
       var st = d.status || {};
       if ((action === "start" || action === "restart") && st.state === "error" && st.error) CAN.say("warn", st.error);
       var after = b.getAttribute("data-after");
@@ -561,17 +569,28 @@ var CAN = (function () {
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       if (form.reportValidity && !form.reportValidity()) return;
-      var save = form.querySelector('button[type="submit"]'), id = form.getAttribute("data-bid");
+      // Apply (live: ser2netweb/live.py), or "Apply and save as default" (data-save-default:
+      // .../save-default after it; refused, the change stays live and the form says why)
+      var buttons = Array.prototype.slice.call(form.querySelectorAll('button[type="submit"]'));
+      var asDefault = !!(e.submitter && e.submitter.hasAttribute("data-save-default"));
+      var id = form.getAttribute("data-bid");
       var body = formJson(form), isNew = !id;
-      busy(save, true);
+      buttons.forEach(function (b) { busy(b, true); });
       (isNew ? api("POST", "/buses", body) : api("PATCH", "/buses/" + encodeURIComponent(id), body)).then(function (res) {
-        busy(save, false);
+        if (!res.ok || !asDefault) return [res, null];
+        return api("POST", "/buses/" + encodeURIComponent((res.data || {}).id) + "/save-default")
+          .then(function (saved) { return [res, saved]; });
+      }).then(function (both) {
+        var res = both[0], saved = both[1];
+        buttons.forEach(function (b) { busy(b, false); });
         if (!res.ok) {
           if (res.status !== 401) CAN.banner(msg, "error", CAN.failText(res), null, true);
           return;
         }
         dirty = false;
-        var d = res.data || {}, warnings = d.warnings || [];
+        var d = res.data || {}, warnings = (d.warnings || []).slice();
+        if (saved && !saved.ok)
+          warnings.push(t("not_default", "It was applied live, but not saved as default: {0}", CAN.failText(saved)));
         var page = CAN.base() + "/can/" + encodeURIComponent(d.id);
         if (!warnings.length) { location.href = page; return; }
         // applied, with something to know: shown here, the form now edits that bus

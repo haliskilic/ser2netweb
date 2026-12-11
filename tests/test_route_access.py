@@ -391,6 +391,12 @@ ROUTES = {
     ("POST", "/api/mappings/{mid}/capture"): (OPERATOR, HEADER),  # a timed capture
     ("DELETE", "/api/mappings/{mid}/capture"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/save"): (OPERATOR, HEADER),
+    # live and default settings: a row's, and the banners' (kind=can_buses: admins only,
+    # refused by the handler)
+    ("POST", "/api/mappings/{mid}/save-default"): (OPERATOR, HEADER),
+    ("POST", "/api/mappings/{mid}/revert"): (OPERATOR, HEADER),
+    ("POST", "/api/live/save-default"): (OPERATOR, HEADER),
+    ("POST", "/api/live/revert"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/{action}"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----

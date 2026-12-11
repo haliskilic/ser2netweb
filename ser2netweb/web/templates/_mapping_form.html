@@ -81,6 +81,7 @@
   {% if remote and remote.version_note %}<div class="banner warn">{{ remote.version_note }}</div>{% endif %}
   {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}
   {% for note in mapping.ignored_settings() %}<div class="banner warn">{{ note }}</div>{% endfor %}
+  {% if live and not is_new %}{% set live_box = live %}{% include "_live_box.html" %}{% endif %}
 
   <div class="grid3">
     <label>{{ _("Name") }} <input type="text" name="name" value="{{ mapping.name }}" placeholder="{{ _('e.g. %(example)s', example='PLC-1') }}" required></label>
@@ -547,7 +548,13 @@
     {% endif %}
   </fieldset>
 
-  <button class="btn primary" type="submit">{{ _("Create mapping") if is_new else _("Save changes") }}</button>
+  {#- Apply: live (ser2netweb/live.py), a restart runs the default; the second button saves
+      it as default too (a node before 3.4.0 has no defaults: one button) #}
+  <div class="form-actions">
+    <button class="btn primary" type="submit">{{ _("Create mapping") if is_new else _("Apply") }}</button>
+    {% if live_settings %}<button class="btn" type="submit" name="save_default" value="1">{{ _("Create and save as default") if is_new else _("Apply and save as default") }}</button>
+    <span class="muted">{{ _("Apply: runs at once; a restart of ser2netweb goes back to the default unless it is saved as default.") }}</span>{% endif %}
+  </div>
 </form>
 {% if not remote and request.state.user and request.state.user.role == 'admin' %}
 {# the upload's own form: its file inputs sit in the form above (form="tls-upload") and are no part of that one #}

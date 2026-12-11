@@ -9,7 +9,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
-from collections.abc import Callable, Iterable
+import json
+from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from ... import i18n, importer, live
@@ -482,3 +483,115 @@ async def revert(state: AppState, mappings: live.Ids = None, can_buses: live.Ids
                  *, ip: str = "local", user: str = "", api: bool = False) -> live.Outcome:
     """Put live changes back to default (live.revert: its arguments, result and errors)."""
     return await live.revert(state, mappings, can_buses, ip=ip, user=user, api=api)
+
+
+# what the differences from the default never show the value of (the forms don't either)
+SECRET_FIELDS = frozenset({"mqtt.password", "mqtt.client_key_password",
+                           "network.tls_key_password"})
+# the most differences a form lists (the rest: "and N more")
+DIFFERENCES_SHOWN = 40
+
+
+def _leaves(d: object, path: str = "") -> Iterator[tuple[str, object]]:
+    """(path, value) of every setting of a mapping's or a CAN bus's JSON: "serial.baudrate",
+    "modbus_poll.points[2].fn"; a USB identity (match) and a list of values are one value
+    each."""
+    if not isinstance(d, dict):
+        return
+    for k, v in d.items():
+        p = path + str(k)
+        if isinstance(v, dict) and k != "match":
+            yield from _leaves(v, p + ".")
+        elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+            for i, x in enumerate(v):
+                yield from _leaves(x, f"{p}[{i}].")
+        else:
+            yield p, v
+
+
+def _shown(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def differences(default: object, current: object) -> list[dict[str, str]]:
+    """The settings in which `current` (a mapping's or a CAN bus's live JSON) differs from
+    `default` (its saved JSON), in the order of the settings: [{"field", "default",
+    "live"}], a value as JSON ("—": that side has no such setting; a secret: only whether
+    it is set, "secret": "1"). A timed capture's end is no setting (live.content)."""
+    old, new = dict(_leaves(default)), dict(_leaves(current))
+    out = []
+    for path in [*old, *(p for p in new if p not in old)]:
+        if path == "options.trace_until" or old.get(path, ...) == new.get(path, ...):
+            continue
+        if path in SECRET_FIELDS:
+            out.append({"field": path, "default": _("(set)") if old.get(path) else "—",
+                        "live": _("(changed)") if new.get(path) else "—", "secret": "1"})
+            continue
+        out.append({"field": path, "default": _shown(old[path]) if path in old else "—",
+                    "live": _shown(new[path]) if path in new else "—"})
+    return out
+
+
+def live_box(change: Optional[str], default: object, current: object) -> Optional[dict]:
+    """What a form or a CAN bus's page shows of an item's live change (None: it has none):
+    the change ("changed", "added") and its differences from the default, at most
+    DIFFERENCES_SHOWN of them ("more": how many are left out)."""
+    if change is None:
+        return None
+    rows = differences(default, current) if default is not None else []
+    return {"change": change, "rows": rows[:DIFFERENCES_SHOWN],
+            "more": max(0, len(rows) - DIFFERENCES_SHOWN)}
+
+
+def mapping_live_box(state: AppState, mapping_id: str) -> Optional[dict]:
+    """live_box of a mapping of this node (the mapping form's)."""
+    m = state.config.get_mapping(mapping_id)
+    saved = live.saved_mapping(state, mapping_id)
+    return live_box(live.mapping_change(state, mapping_id),
+                    saved.to_dict() if saved is not None else None,
+                    m.to_dict() if m is not None else None)
+
+
+def can_bus_live_box(state: AppState, bus_id: str) -> Optional[dict]:
+    """live_box of a CAN bus of this node (its form's and its page's)."""
+    b = state.config.get_can_bus(bus_id)
+    saved = live.saved_can_bus(state, bus_id)
+    return live_box(live.can_bus_change(state, bus_id),
+                    saved.to_dict() if saved is not None else None,
+                    b.to_dict() if b is not None else None)
+
+
+def mapping_changes(current: list[MappingConfig], saved: list[MappingConfig],
+                    ) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """The live changes of the mappings `current` against `saved`, as live.live_changes
+    tells them, from copies of the two lists (so in a worker thread too, where the
+    dashboard's table is rendered): ({id: "changed" | "added"}, [{"id", "name"} of each
+    one deleted live, in saved order])."""
+    by_id = {m.id: m for m in saved}
+    changes: dict[str, str] = {}
+    for m in current:
+        s = by_id.pop(m.id, None)
+        if s is None:
+            changes[m.id] = live.ADDED
+        # (the same repr: no change - the usual case, and cheaper than to_dict twice)
+        elif repr(m) != repr(s) and live.content(m) != live.content(s):
+            changes[m.id] = live.CHANGED
+    return changes, [{"id": s.id, "name": s.name or s.id} for s in by_id.values()]
+
+
+def can_bus_changes(state: AppState) -> tuple[dict[str, str], list[dict[str, str]]]:
+    """mapping_changes of the CAN buses (few: on the event loop)."""
+    changes = {b.id: c for b in state.config.can_buses
+               if (c := live.can_bus_change(state, b.id)) is not None}
+    live_ids = {b.id for b in state.config.can_buses}
+    return changes, [{"id": b.id, "name": b.label()} for b in state.saved.can_buses
+                     if b.id not in live_ids]
+
+
+def live_refusal(e: Exception) -> str:
+    """Why a save as default or a revert was refused, in the page's language (UnknownIds:
+    the item is gone; a ConfigError says why itself)."""
+    if isinstance(e, live.UnknownIds):
+        return _("It no longer exists, as a live setting or as a default (it may have been "
+                 "saved or put back to default meanwhile).")
+    return str(e)
