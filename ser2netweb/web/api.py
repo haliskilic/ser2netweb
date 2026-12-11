@@ -442,8 +442,9 @@ def build_api_routes(state: AppState) -> list[Route]:
     async def _all_live(request: Request, save: bool) -> JSONResponse:
         """POST /live-changes/save-default, /live-changes/revert: the body {"mappings":
         [ids], "can_buses": [ids]} names what (a kind left out: none of it, null: all of
-        it); no body (or {}): every live change. CAN buses need an admin token, as their
-        edits do."""
+        it; another key: 400); no body (or {}): every live change. CAN buses need an admin
+        token, as their edits do: another token's call takes no CAN bus at all, also not one
+        whose live change comes about while the call waits for the configuration lock."""
         raw = await request.body()   # (over the route's size limit: 413)
         mids: Optional[tuple[str, ...]] = None
         bids: Optional[tuple[str, ...]] = None
@@ -455,17 +456,25 @@ def build_api_routes(state: AppState) -> list[Route]:
             if not isinstance(body, dict):
                 return JSONResponse({"error": "invalid_json", "detail": "object expected"},
                                     status_code=400)
+            if unknown := sorted(set(body) - {"mappings", "can_buses"}):
+                return JSONResponse({"error": "validation", "detail": "not a part of the "
+                                     "body: " + ", ".join(unknown) + " (mappings, can_buses)"},
+                                    status_code=400)
             if body:
                 m_ids, b_ids = live_ids(body, "mappings"), live_ids(body, "can_buses")
                 if isinstance(m_ids, str) or isinstance(b_ids, str):
                     return JSONResponse({"error": "validation", "detail": m_ids if isinstance(
                         m_ids, str) else b_ids}, status_code=400)
                 mids, bids = m_ids, b_ids
-        buses = bool(bids) if bids is not None else bool(live.live_changes(state).can_buses)
-        if buses and _token_role(request, state) != "admin":
-            return JSONResponse({"error": "forbidden", "detail": "CAN buses have live "
-                                 "changes: an admin token is needed for them (or name the "
-                                 "mappings only: {\"mappings\": null})"}, status_code=403)
+        if _token_role(request, state) != "admin":
+            if bids if bids is not None else live.live_changes(state).can_buses:
+                return JSONResponse({"error": "forbidden", "detail": "CAN buses have live "
+                                     "changes: an admin token is needed for them (or name "
+                                     "the mappings only: {\"mappings\": null})"},
+                                    status_code=403)
+            # ("all" is decided under the configuration lock: a CAN bus's live change made
+            # meanwhile is not this token's to save or drop)
+            bids = ()
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=mids, can_buses=bids, ip=_client_ip(request),
@@ -1027,7 +1036,9 @@ def live_schemas() -> dict:
             "can_buses": {"type": "array", "nullable": True, "items": {"type": "string"},
                           "description": "these CAN buses (null: every one with a live "
                                          "change; left out: none). An admin token only."}},
-            "description": "No body (or {}): every live change."},
+            "description": "No body (or {}): every live change. Another key: 400. A "
+                           "token other than an admin's never takes a CAN bus: 403 when one "
+                           "has a live change and the body does not leave them out."},
     }
 
 
