@@ -167,9 +167,14 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
     return done
 
 
-def _refusals(cur: AppConfig, new: AppConfig) -> tuple[list[str], dict[str, Any]]:
+def _refusals(cur: AppConfig, new: AppConfig,
+              base: Any = None) -> tuple[list[str], dict[str, Any]]:
     """Why `new` (read from config.json) can't replace the running `cur`, and what is still
-    accepted while broken after it (AppConfig.validate_for_save)."""
+    accepted while broken after it (AppConfig.validate_for_save). A mapping or CAN bus is
+    held to the edit rules when it differs from its version in `base` (the defaults it
+    replaces, live.SavedLayer; else `cur`): a live change does not make an untouched file's
+    part look changed."""
+    base = cur if base is None else base
     problems: list[str] = []
     new.tolerated = dict(cur.tolerated)
     still: dict[str, Any] = {}
@@ -187,7 +192,7 @@ def _refusals(cur: AppConfig, new: AppConfig) -> tuple[list[str], dict[str, Any]
         problems.append("no admin could sign in afterwards (LDAP/OIDC accounts need their "
                         "sign-in method on)")
     for m in new.mappings:
-        old = cur.get_mapping(m.id)
+        old = base.get_mapping(m.id)
         if old is None or old.to_dict() != m.to_dict():
             # what an edit of the mapping is held to as well: its own rules, its TLS files
             # and MQTT TLS files (they must load), and nothing that clashes with ser2netweb's
@@ -206,7 +211,7 @@ def _refusals(cur: AppConfig, new: AppConfig) -> tuple[list[str], dict[str, Any]
                                   if c.refused), "")):
                 problems.append(clash)
     for b in new.can_buses:
-        old_bus = cur.get_can_bus(b.id)
+        old_bus = base.get_can_bus(b.id)
         if old_bus is None or old_bus.to_dict() != b.to_dict():
             # what an edit of the bus is held to as well (its own rules, its ports, the
             # number of buses)
@@ -283,15 +288,18 @@ async def _reload(state) -> tuple[bool, str]:
         # at start-up (runtime.prepare_config)
         new.load_notes += new.find_moved_tls_files(state.data_dir)
         # (it loads TLS files: not on the event loop)
-        problems, still = await asyncio.to_thread(_refusals, cur, new)
+        problems, still = await asyncio.to_thread(_refusals, cur, new, state.saved)
         if problems:
             return False, "; ".join(problems)
-        # the live changes kept (live.rebase) must fit the new defaults
+        # the live changes kept (live.rebase) must fit the new defaults; what they still
+        # have that start-up accepted while broken stays accepted (AppState.still_accepted)
+        live_still = still
         if state.live_changes():
             live_maps, live_buses = live.rebased(state, new.mappings, new.can_buses)
             trial = dataclasses.replace(new, mappings=live_maps, can_buses=live_buses)
             trial.tolerated = dict(cur.tolerated)
-            if problem := live.rebase_problem(state, trial):
+            problem, live_still = live.rebase_check(state, trial)
+            if problem:
                 return False, problem
         # the admin UI's TLS: its files are read again (a renewed certificate); settings
         # that changed must be usable, as Settings -> Admin TLS requires
@@ -307,11 +315,12 @@ async def _reload(state) -> tuple[bool, str]:
             state.log(note)
         before = capture(cur)
         _copy_into(cur, new)
-        live.rebase(state, new.mappings, new.can_buses, check=False)  # (checked above)
-        cur.tolerated = still
+        dropped = live.rebase(state, new.mappings, new.can_buses, check=False)  # (checked)
+        cur.tolerated = {**still, **live_still}
         state.store.note_read(seen)  # in use now: a save no longer replaces an outside edit
         state.store.replaced_edit = None
     done = await apply_changes(state, before, renew_tls=True)
+    await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []
     guard = state.admin_guard
     if guard is not None:

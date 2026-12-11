@@ -508,7 +508,9 @@ class CanToolCalls(CanCalls):
 
     async def database_delete(self, request: Request, c: Caller) -> Response:
         """DELETE .../databases/{name}: detaches a database file from the bus and deletes
-        it."""
+        it. The detach is live (ser2netweb/live.py): while the bus's default (config.json)
+        still attaches the file, it stays (the answer says `kept`), and it is deleted once
+        neither attaches it (live.save_default)."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -529,6 +531,15 @@ class CanToolCalls(CanCalls):
                 return _not_saved(e)
             await self._apply()
             bus = self.state.config.get_can_bus(bus.id) or bus
+        default = self.state.saved.get_can_bus(bus.id)
+        if default is not None and name in default.signals.databases:
+            # (a revert puts it back: the file stays while the default attaches it)
+            detail = f"{bus.label()}: {name} (detached live; the file stays for the default)"
+            self._log(c, f"CAN database detached: {detail}")
+            self._audit(c, "can_database_delete", detail)
+            view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
+            view["deleted"], view["kept"] = name, True
+            return JSONResponse(view)
         extras = self._extras(bus)
 
         def remove() -> bool:

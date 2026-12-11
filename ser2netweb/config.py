@@ -4217,8 +4217,9 @@ class AppConfig:
     can_buses: list[_can.CanBusConfig] = field(default_factory=list)
     # What loading changed in an older config (logged at startup; never persisted).
     load_notes: list[str] = field(default_factory=list, repr=False, compare=False)
-    # Loading had to create secret_key / instance_id (config.json lacked them); the
-    # start-up saves them once (runtime.prepare_config). Never persisted.
+    # Loading had to create secret_key / instance_id, or the id of a mapping or CAN bus
+    # (config.json lacked them); the start-up saves them once (runtime.prepare_config).
+    # Never persisted.
     ids_created: bool = field(default=False, repr=False, compare=False)
     # Parts start-up accepted although validate() rejects them (tolerate_problems): part
     # key -> its content then. Never persisted.
@@ -4305,7 +4306,10 @@ class AppConfig:
         _normalize_node_name(cfg.admin_ui, cfg.load_notes)
         _normalize_request_log(cfg.admin_ui, cfg.load_notes)
         _normalize_login_notice(cfg.admin_ui, cfg.load_notes)
-        cfg.ids_created = not (d.get("secret_key") and d.get("instance_id"))
+        # (also a mapping or a CAN bus without an id, which gets a new one at every load: a
+        # live change of it would not find it again after a reload, ser2netweb/live.py)
+        cfg.ids_created = not (d.get("secret_key") and d.get("instance_id")) or any(
+            not item.get("id") for key in ("mappings", "can_buses") for item in _objects(d, key))
         days = cfg.trace_max_age_days
         if not 0 <= days <= TRACE_DAYS_MAX:  # a hand-edited value must not stop a start
             cfg.trace_max_age_days = 0 if days < 0 else TRACE_DAYS_MAX

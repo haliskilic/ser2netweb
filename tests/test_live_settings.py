@@ -27,6 +27,17 @@ is saved as default; a restart runs the defaults again. Checks:
   * CAN: the adapter settings set on a running bus go into the live bus without a restart
     of its hub, save_default keeps them, revert starts the hub afresh with the saved ones;
     a live delete keeps <data>/can/<id>/;
+  * what start-up accepted while broken stays accepted for the layer that still has it
+    after a reload or a restore (a clash the file fixed while a live change keeps it);
+  * save_default, revert and the port pools are held to the edit rules in the layer they
+    go into (a pool or the admin UI's port on a mapping's saved port), Copy keeps clear of
+    the defaults, and a reload of an untouched file compares it with the defaults;
+  * a mapping or CAN bus made live and deleted, or deleted live and dropped by new
+    defaults, goes with its files at once; a CAN database file stays while the default
+    attaches it and goes once neither layer does;
+  * mappings and buses without an id in config.json get theirs written at start;
+  * a save_default whose write fails changes nothing; a backup restore's new defaults are
+    what the runners run;
   * no code writes config.json from the live configuration (ConfigStore.save of
     state.config): every write goes through AppState.write_config.
 
@@ -61,6 +72,7 @@ from ser2netweb.web.server import build_app
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PW = "live-settings-pass-1"
 A, B, C, D = "a00000000001", "b00000000001", "c00000000001", "d00000000001"
+F, G = "f00000000001", "e00000000001"
 
 
 def mapping(mid: str, name: str, port: int, enabled: bool = False, **extra) -> dict:
@@ -262,7 +274,9 @@ async def _save_and_revert(d: str) -> None:
         async with state.edit_config():
             state.config.mappings.append(MappingConfig.from_dict(mapping(D, "delta", pc)))
         assert state.live_changes().count == 3   # (B is still changed)
-        out = await live.revert(state)
+        out = await live.revert(state)   # (the defaults: () = none)
+        assert state.live_changes().count == 3 and not out.done and not out.changed
+        out = await live.revert(state, None, None)   # (None, passed: every one)
         assert not state.live_changes() and len(out.changed) == 3
         rec = audit(state)[-1]
         assert rec[2] == "live_revert_all" and rec[3].startswith("3: "), rec
@@ -270,10 +284,10 @@ async def _save_and_revert(d: str) -> None:
         out = await live.save_default(state, None, None)
         assert names(on_disk(state)) == ["alpha-live", "beta-2"]
         assert audit(state)[-1][2] == "live_save_all"
-        out = await live.save_default(state)
+        out = await live.save_default(state, None, None)
         assert not out.saved and not out.changed, "nothing to save: nothing written"
-        print("save_default / revert of all: one audit record each; nothing to do writes "
-              "nothing  OK")
+        print("save_default / revert: () (the default) takes none, None every one (one "
+              "audit record each); nothing to do writes nothing  OK")
     finally:
         await state.supervisor.stop_all()
 
@@ -317,7 +331,7 @@ async def _clashes(d: str) -> None:
     else:
         raise AssertionError("a revert that clashes with a live mapping was accepted")
     assert [m.to_dict() for m in state.config.mappings] == live_before
-    await live.revert(state)
+    await live.revert(state, None, None)
     assert not state.live_changes()
     print("clash: a revert onto a port a live mapping took is refused, naming it; nothing "
           "changes; revert of all works  OK")
@@ -392,13 +406,23 @@ def test_updates() -> None:
                 await found(c)
                 await refused("busy", c.install(PATCH, by="admin"),
                               "2 live changes are not saved as default and will be lost.")
+                # waiting for something else: the page lists that, not the live changes
+                from ser2netweb.web.routes import updates as updates_routes
+                st.updates = c
+                st.pending_imports = {"t": {"created": time.monotonic(), "user": "op"}}
+                view = updates_routes.auto_view(st)
+                assert view["state"] == "waiting-busy" and len(view["busy"]) == 1 and \
+                    "waits to be confirmed" in view["busy"][0], view["busy"]
+                assert view["live"] == "2 live changes are not saved as default and will " \
+                    "be lost.", view["live"]
+                st.pending_imports = {}
                 assert auto(c)["state"] == "install", auto(c)
                 await c._auto()
                 await c.wait_installing()
                 assert len(fake.calls) == 1 and fake.calls[0]["requested_by"] == "auto"
-                assert any(f"auto: installing ser2netweb {PATCH}" in x and "2 live change(s) "
-                           "not saved as default are dropped by its restart" in x
-                           for x in st.lines), st.lines
+                assert any(f"installing ser2netweb {PATCH} (auto): 2 live change(s) not saved "
+                           "as default are dropped by its restart" in x for x in st.lines), \
+                    st.lines
                 await c.stop()
         asyncio.run(scenario())
     print("updates: an admin's install is refused (busy) for live changes without force; the "
@@ -462,11 +486,19 @@ async def _capture(d: str) -> None:
     # save_default and revert keep the capture's end
     await live.revert(state, mappings=[A])
     assert state.config.get_mapping(A).options.trace_until == until
+    async with state.edit_config():   # (made live: config.json has no default to keep it)
+        state.config.mappings.append(MappingConfig.from_dict(mapping(C, "gamma", free_port())))
+    until_c = await state.captures.begin(C, 900)
+    assert state.saved.get_mapping(C) is None and "c00000000001" not in raw(state)
+    await live.save_default(state, mappings=[C])
+    assert state.saved.get_mapping(C).options.trace_until == until_c
+    assert on_disk(state)["mappings"][2]["options"]["trace_until"] == until_c
+    assert await state.captures.end(C)
     assert await state.captures.end(A)
     assert on_disk(state)["mappings"][0]["options"]["trace_until"] == 0
     assert state.saved.get_mapping(A).options.trace_until == 0
-    print("capture: its end is kept in the default too (survives a restart), and its end "
-          "clears both  OK")
+    print("capture: its end is kept in the default too (survives a restart), save_default "
+          "and revert keep the live one, and its end clears both  OK")
 
 
 def test_capture() -> None:
@@ -515,7 +547,7 @@ async def _rebase(d: str) -> None:
     await state.supervisor.stop_all()
 
     # a backup restore sets the defaults the same way
-    await live.revert(state)
+    await live.revert(state, None, None)
     await replace(state, B, name="beta-live")
     app = build_app(state)
     user = state.config.get_user("admin")
@@ -617,6 +649,51 @@ def test_can() -> None:
         print("CAN: save_default keeps the settings; revert starts the hub afresh with the "
               "saved ones  OK")
 
+        # settings taken by a hub that was started afresh meanwhile: it takes them as any
+        # change of the section, starting afresh again
+        old_hub = st.can.hub(BUS)
+        assert rl(st.can.restart(BUS)) == ""
+        restarted = st.can.hub(BUS)
+        assert restarted is not old_hub
+        assert rl(live.can_settings_live(st, BUS, old_hub, {"bitrate": 500000}))
+        now_hub = st.can.hub(BUS)
+        assert now_hub is not None and now_hub is not restarted
+        assert now_hub.snapshot()["settings"]["wanted"]["bitrate"] == 500000
+        assert st.can._given[BUS]["bus"]["bitrate"] == 500000
+        rl(live.revert(st, can_buses=[BUS]))
+        print("CAN: settings a hub took just before it started afresh reach the new hub  OK")
+
+        # a database file: detached live while the default attaches it, it stays
+        from _can_db import DBC
+        dbs = os.path.join(st.can.can_dir, BUS, "db")
+        for name in ("x.dbc", "y.dbc"):
+            code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/databases/{name}",
+                                    headers={**bearer, "Content-Type": "text/plain"},
+                                    raw_body=DBC.encode())
+            assert code == 201, (code, body[:300])
+        rl(live.save_default(st, can_buses=[BUS]))   # (x and y attached by default)
+        code, _h, body = a.call("DELETE", f"/api/v1/can/buses/{BUS}/databases/x.dbc",
+                                headers=bearer)
+        out = json.loads(body)
+        assert code == 200 and out["kept"] is True and out["deleted"] == "x.dbc", out
+        assert os.path.isfile(os.path.join(dbs, "x.dbc")), "the default still attaches it"
+        assert "x.dbc" not in st.config.get_can_bus(BUS).signals.databases
+        rl(live.save_default(st, can_buses=[BUS]))
+        assert not os.path.exists(os.path.join(dbs, "x.dbc")), "attached by neither: deleted"
+        code, _h, body = a.call("DELETE", f"/api/v1/can/buses/{BUS}/databases/y.dbc",
+                                headers=bearer)
+        assert code == 200 and json.loads(body)["kept"] is True, body
+        rl(live.revert(st, can_buses=[BUS]))
+        assert os.path.isfile(os.path.join(dbs, "y.dbc")), "attached again: kept"
+        code, _h, body = a.call("PUT", f"/api/v1/can/buses/{BUS}/databases/z.dbc",
+                                headers={**bearer, "Content-Type": "text/plain"},
+                                raw_body=DBC.encode())
+        assert code == 201 and os.path.isfile(os.path.join(dbs, "z.dbc"))
+        rl(live.revert(st, can_buses=[BUS]))
+        assert not os.path.exists(os.path.join(dbs, "z.dbc")), "attached live only: reverted"
+        print("CAN: a database file stays while the default attaches it, and goes once "
+              "neither layer does (save as default, back to default)  OK")
+
         folder = os.path.join(st.can.can_dir, BUS)
         db = touch(os.path.join(folder, "db", "x.dbc"))
         code, _h, body = a.call("DELETE", f"/api/v1/can/buses/{BUS}", headers=bearer)
@@ -632,6 +709,261 @@ def test_can() -> None:
         print("CAN: a live delete keeps the bus's folder (a revert brings it back running); "
               "saved as default, the folder goes  OK")
 
+        # a bus made live and deleted: nothing can bring it back, its files go at once
+        code, _h, body = a.call("POST", "/api/v1/can/buses", headers=bearer, json_body={
+            "name": "made", "adapter": {"backend": "sim", "channel": "s2n-live-2"},
+            "bus": {"bitrate": 125000, "listen_only": True}})
+        made = json.loads(body)["id"]
+        assert code == 201, body
+        touch(os.path.join(st.can.can_dir, made, "db", "m.dbc"))
+        assert a.call("DELETE", f"/api/v1/can/buses/{made}", headers=bearer)[0] == 200
+        assert not os.path.exists(os.path.join(st.can.can_dir, made))
+        assert not st.live_changes()
+        print("CAN: a bus made live and deleted goes with its folder at once  OK")
+
+
+# ---------------------------------------------------------------- accepted while broken
+def _clash_start(d: str, name: str):
+    """A and B on one port in config.json: accepted at start (tolerate_problems)."""
+    p = free_port()
+    path = os.path.join(d, name, "config.json")
+    os.makedirs(os.path.dirname(path))
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"users": [admin()], "mappings": [mapping(A, "alpha", p),
+                                                    mapping(B, "beta", p)]}, fh)
+    store = ConfigStore(path)
+    cfg = store.load()
+    assert cfg.tolerate_problems(), "the clash is accepted at start"
+    return AppState(store, cfg)
+
+
+async def _still_editable(state: AppState, what: str) -> None:
+    async with state.edit_config():
+        state.config.trace_max_age_days = 9
+    await replace(state, A, name="alpha2")
+    await live.save_default(state, mappings=[B])
+    assert not live.mapping_change(state, B), what
+
+
+async def _tolerated(d: str) -> None:
+    # a reload of a file that fixed the clash, while a live change of B keeps it
+    state = _clash_start(d, "reload")
+    await replace(state, B, name="beta-live")
+    disk = on_disk(state)
+    disk["mappings"][1]["network"]["port"] = free_port()
+    with open(state.store.path, "w", encoding="utf-8") as fh:
+        json.dump(disk, fh)
+    ok, text = await reload_config(state, "test")
+    assert ok, text
+    await _still_editable(state, "after a reload")
+    # a backup restore of the same
+    state = _clash_start(d, "restore")
+    await replace(state, B, name="beta-live")
+    restored = AppConfig.from_dict(on_disk(state))
+    restored.mappings[1].network.port = free_port()
+    async with state.edit_config():
+        live.rebase(state, restored.mappings, restored.can_buses)
+    await _still_editable(state, "after a restore")
+    print("accepted while broken: after a reload or a restore that fixed a clash a live "
+          "change keeps, every later edit (another section, a mapping, its save as default) "
+          "still works  OK")
+
+
+def test_tolerated() -> None:
+    run(_tolerated)
+
+
+# ---------------------------------------------------------------- the edit rules
+def refused(coro_or_fn, *words):
+    async def check():
+        try:
+            await coro_or_fn
+        except ConfigError as e:
+            assert all(w in str(e) for w in words), str(e)
+            return str(e)
+        raise AssertionError(f"accepted, expected a refusal naming {words}")
+    return check()
+
+
+async def _edit_rules(d: str) -> None:
+    from ser2netweb.config import PortPool
+    pa, qa, pb, qb = free_port(), free_port(), free_port(), free_port()
+    pc, pd, pg = free_port(), free_port(), free_port()
+    mq = {"enabled": True, "host": "broker.lan", "client_id": "same-id"}
+    state = make_state(d, mappings=[
+        mapping(A, "alpha", pa), mapping(B, "beta", pb),
+        mapping(C, "gamma", pc, enabled=True, mqtt=dict(mq, base_topic="c")),
+        mapping(D, "delta", pd, enabled=True, mqtt=dict(mq, client_id="d", base_topic="d"))])
+    # A runs on another port; the admin UI moves to A's saved port (no check against
+    # mappings there): a reload of the untouched file compares it with the defaults, and a
+    # revert of A is refused
+    await replace(state, A, network__port=qa)
+    async with state.edit_config():
+        state.config.admin_ui.port = pa
+    ok, text = await reload_config(state, "SIGHUP")
+    assert ok, text
+    await refused(live.revert(state, mappings=[A]), "admin UI's port")
+    assert state.config.get_mapping(A).network.port == qa, "nothing changed"
+    # a port pool on B's saved port is refused, as on a port a mapping that runs has
+    await replace(state, B, network__port=qb)
+    before = raw(state)
+    await refused(ops.save_pools(state, [PortPool(name="r", bind_ip="127.0.0.1", port=pb)]),
+                  "listening port of mapping 'beta'")
+    assert raw(state) == before
+    # D (enabled by default) is stopped live; C takes D's MQTT client ID: fine live, and
+    # refused as a default next to D's
+    async with state.edit_config():
+        state.config.get_mapping(D).enabled = False
+    await replace(state, C, mqtt__client_id="d")
+    await refused(live.save_default(state, mappings=[C]), "'d'")
+    assert state.saved.get_mapping(C).mqtt.client_id == "same-id" and raw(state) == before
+    # Copy keeps clear of the defaults: G is deleted live, its port taken by nobody live
+    async with state.edit_config():
+        state.config.mappings.append(MappingConfig.from_dict(mapping(G, "eps", pg)))
+    await live.save_default(state, mappings=[G])
+    await ops.delete_mapping(state, G)
+    src = MappingConfig.from_dict(mapping(F, "zeta", pg))
+    assert ops.copy_of(state.config, src).network.port == pg, "free live"
+    dup = ops.copy_of(state.config, src, state.disk_config())
+    assert dup.network.port != pg and dup.name == "zeta (copy)", dup.network.port
+    print("edit rules: a revert onto the admin UI's port, a pool on a mapping's saved port "
+          "and a default sharing an MQTT client ID are refused; a reload of an untouched "
+          "file and Copy look at the defaults  OK")
+
+
+def test_edit_rules() -> None:
+    run(_edit_rules)
+
+
+# ---------------------------------------------------------------- files of what is gone
+async def _gone_files(d: str) -> None:
+    state = make_state(d, mappings=[mapping(A, "alpha", free_port()),
+                                    mapping(B, "beta", free_port())])
+    # made live, deleted: its files go at once
+    async with state.edit_config():
+        state.config.mappings.append(MappingConfig.from_dict(mapping(C, "gamma", free_port())))
+    files = [touch(state.mapping_log_path(C)),
+             touch(os.path.join(state.traces_dir, f"{C}-gamma.log"))]
+    await ops.delete_mapping(state, C)
+    assert not any(os.path.exists(f) for f in files) and not state.live_changes()
+    # deleted live, then new defaults without it (a reload): gone for good, files too
+    files = [touch(state.mapping_log_path(B)),
+             touch(os.path.join(state.traces_dir, f"{B}-beta.log"))]
+    await ops.delete_mapping(state, B)
+    assert all(os.path.exists(f) for f in files)
+    disk = on_disk(state)
+    disk["mappings"] = disk["mappings"][:1]
+    with open(state.store.path, "w", encoding="utf-8") as fh:
+        json.dump(disk, fh)
+    ok, text = await reload_config(state, "test")
+    assert ok and not state.live_changes(), text
+    assert not any(os.path.exists(f) for f in files)
+    await state.supervisor.stop_all()
+    print("files: a mapping made live and deleted, or deleted live and dropped by a reload, "
+          "goes with its log and traces at once  OK")
+
+
+def test_gone_files() -> None:
+    run(_gone_files)
+
+
+# ---------------------------------------------------------------- ids written at start
+async def _ids(d: str) -> None:
+    from ser2netweb import runtime
+    path = os.path.join(d, "config.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"users": [admin()], "secret_key": "k" * 64, "instance_id": "i" * 16,
+                   "admin_ui": {"bind_ip": "127.0.0.1", "port": free_port()},
+                   "mappings": [{k: v for k, v in mapping(A, "noid", free_port()).items()
+                                 if k != "id"}]}, fh)
+    env = {k: os.environ.pop(k) for k in ("SER2NETWEB_BIND_IP", "SER2NETWEB_PORT")
+           if k in os.environ}
+    try:
+        store, cfg = runtime.prepare_config(path)
+        written = on_disk(AppState(store, cfg))["mappings"][0].get("id")
+        assert written == cfg.mappings[0].id, "the new id is written at start"
+        state = AppState(store, cfg)
+        await replace(state, written, name="noid-live")
+        ok, text = await reload_config(state, "test")
+        assert ok and [m.name for m in state.config.mappings] == ["noid-live"], text
+        _store, again = runtime.prepare_config(path)
+        assert again.mappings[0].id == written and not again.ids_created
+    finally:
+        os.environ.update(env)
+    print("ids: a mapping without an id in config.json gets one written at start, so a "
+          "reload finds its live change again  OK")
+
+
+def test_ids() -> None:
+    run(_ids)
+
+
+# ---------------------------------------------------------------- a failed write
+async def _save_fails(d: str) -> None:
+    state = make_state(d, mappings=[mapping(A, "alpha", free_port()),
+                                    mapping(B, "beta", free_port())])
+    log = touch(state.mapping_log_path(B))
+    await replace(state, A, name="alpha-live")
+    await ops.delete_mapping(state, B)
+    saved = [(id(m), m.to_dict()) for m in state.saved.mappings]
+    before = raw(state)
+    real = state.store.save
+
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    state.store.save = full
+    try:
+        await refused(live.save_default(state, None, None), "Could not save config.json")
+    finally:
+        state.store.save = real
+    assert [(id(m), m.to_dict()) for m in state.saved.mappings] == saved, "saved layer back"
+    assert raw(state) == before and os.path.exists(log), "nothing written, nothing deleted"
+    assert state.live_changes().mappings == {A: "changed", B: "removed"}
+    out = await live.save_default(state, None, None)
+    assert out.saved and not os.path.exists(log) and not state.live_changes()
+    lm, sm = state.config.get_mapping(A), state.saved.get_mapping(A)
+    assert lm is not sm and lm.network is not sm.network and lm.options is not sm.options
+    print("a save_default whose write fails changes nothing (the defaults, the files); "
+          "saved, live and default share no object  OK")
+
+
+def test_save_fails() -> None:
+    run(_save_fails)
+
+
+# ---------------------------------------------------------------- a restore's runners
+async def _restore_runners(d: str) -> None:
+    pa, pb = free_port(), free_port()
+    state = make_state(d, mappings=[mapping(A, "alpha", pa, enabled=True)])
+    first = state.store.backup_names()[0]
+    await state.supervisor.start_all(state.config)
+    try:
+        # the default moves to another port (here by a reload), A has no live change
+        disk = on_disk(state)
+        disk["mappings"][0]["network"]["port"] = pb
+        with open(state.store.path, "w", encoding="utf-8") as fh:
+            json.dump(disk, fh)
+        ok, text = await reload_config(state, "test")
+        assert ok and state.supervisor.get_runner(A).mapping.network.port == pb, text
+        app = build_app(state)
+        user = state.config.get_user("admin")
+        cookie = auth.issue_session(state.config.secret_key, 3600, "admin", user.pwd_version)
+        st, _h, body = await call(app, "POST", "/settings/backups/restore", {"name": first},
+                                  headers={"Content-Type": "application/x-www-form-urlencoded",
+                                           "Cookie": f"ser2net_csrf={CSRF}; "
+                                                     f"ser2net_session={cookie}"})
+        assert st in (200, 303), (st, body[-500:])
+        assert state.supervisor.get_runner(A).mapping.network.port == pa, "runs the default"
+        assert state.config.get_mapping(A).network.port == pa and not state.live_changes()
+    finally:
+        await state.supervisor.stop_all()
+    print("backup restore: a mapping without a live change runs its restored default  OK")
+
+
+def test_restore_runners() -> None:
+    run(_restore_runners)
+
 
 # ---------------------------------------------------------------- an older config.json
 async def _upgrade(d: str) -> None:
@@ -644,13 +976,15 @@ async def _upgrade(d: str) -> None:
         cfg.tolerate_problems()
         state = AppState(store, cfg)
         assert cfg.mappings and not state.live_changes(), name
-        assert state.disk_config().to_dict() == cfg.to_dict(), name
+        loaded = [m.to_dict() for m in cfg.mappings]
+        await replace(state, cfg.mappings[0].id, name="renamed live")
         async with state.edit_config() as edit:
             cfg.trace_max_age_days = 5
         assert edit.saved and not edit.live
-        assert on_disk(state)["mappings"] == [m.to_dict() for m in cfg.mappings], name
+        assert on_disk(state)["mappings"] == loaded, "the file's mappings as they were loaded"
+        assert on_disk(state)["trace_max_age_days"] == 5, name
     print("upgrade: an older config.json loads with live == saved, and a save writes its "
-          "mappings as they are  OK")
+          "mappings as they were loaded, not a live change  OK")
 
 
 def test_upgrade() -> None:
@@ -722,6 +1056,12 @@ def main() -> None:
     test_capture()
     test_rebase()
     test_import()
+    test_tolerated()
+    test_edit_rules()
+    test_gone_files()
+    test_ids()
+    test_save_fails()
+    test_restore_runners()
     test_upgrade()
     test_can()
     print("ALL LIVE SETTINGS TESTS PASSED")

@@ -19,15 +19,18 @@ the default in `config.json` again. The requests and answers are otherwise those
   the next start runs, until the change is saved as default. A mapping or bus can be saved
   as default or put back to its default on its own, or all live changes at once; one that
   would clash with the default or the live version of another (two mappings on one port) is
-  refused with the other one's name. A live delete keeps the mapping's logs and traces and
-  a CAN bus's folder (its databases, replays) until the delete is saved as default, so going
-  back to the default finds them; a mapping that exists only live and is put back to default
-  goes with its files. A timed capture's end is kept in the default too (it still survives a
-  restart). Live changes that are not saved are named in the log and in the audit log
+  refused with the other one's name, and what is saved as default or put back to default is
+  held to the rules an edit is (ser2netweb's own ports, port pools, serial ports, the admin
+  UI's TLS key, MQTT client IDs and topics). A live delete keeps the mapping's logs and
+  traces and a CAN bus's folder (its databases, replays) until the delete is saved as
+  default, so going back to the default finds them; a mapping or bus that exists only live
+  goes with its files when it is deleted or put back to default. A CAN bus's database file
+  detached live stays while its default attaches it, and goes once neither does. A timed
+  capture's end is kept in the default too (it still survives a restart). Live changes that are not saved are named in the log and in the audit log
   (`live_changes_dropped`) when ser2netweb stops, and listed by the update dialog and the
   approval of the mode *Automatic* ("N live changes are not saved as default and will be
-  lost"); an admin's install then needs *Install anyway*, the mode *Automatic* installs all
-  the same and says in its log line how many it dropped. Audit records `mapping_save_default`,
+  lost"); an admin's install then needs *Install anyway*, while the mode *Automatic* and a
+  fleet rollout install all the same and say in the log how many they drop. Audit records `mapping_save_default`,
   `mapping_revert`, `can_bus_save_default`, `can_bus_revert`, `live_save_all`,
   `live_revert_all` (REST API: `api_…`). `config.json`'s format does not change.
 - Web UI: a **Live change** / **Added live** badge on the mappings' and CAN buses' rows, a
@@ -65,7 +68,10 @@ the default in `config.json` again. The requests and answers are otherwise those
   mappings and CAN buses live; the port pools it brings are saved. A reload of
   `config.json` (SIGHUP, `--reload`, Settings) and a backup restore set the defaults: a
   mapping or bus without a live change runs the new default, one with a live change keeps
-  it; a reload whose defaults would clash with a live change is refused, naming it.
+  it; a reload whose defaults would clash with a live change is refused, naming it. Port
+  pools are checked against the default mappings too, and Copy keeps clear of them.
+- A mapping or CAN bus without an id in `config.json` (written by hand) gets one at start,
+  and the start writes it into `config.json` (before, it got a new one at every load).
 - The adapter settings set on a running CAN bus (its settings panel, `PUT …/settings`, the
   WebSocket's `settings`) are a live change of the bus, without a restart of its hub: saved
   as default they are kept (before, they lasted until the bus started afresh); put back to

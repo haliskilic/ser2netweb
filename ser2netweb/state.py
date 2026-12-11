@@ -33,7 +33,7 @@ import threading
 import time
 from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
-from typing import Any
+from typing import Any, Optional
 
 from . import accounts, clock, clockwatch, envvars, logsetup, storage, tlsreload
 from .can.manager import CanManager
@@ -1498,13 +1498,14 @@ class AppState:
             if not live and not written:
                 return
             try:  # the live configuration, also when nothing is written
-                self.config.validate_for_save()
+                live_still = self.config.validate_for_save()
             except Exception:  # (a ConfigError; anything else is no valid configuration either)
                 if not keep_on_failure:
                     undo()
                 raise
             edit.live = live
             if not written:
+                self.still_accepted(live_still)
                 return
             save = asyncio.ensure_future(self.asave(backup=backup))
             cancelled = await _to_its_end(save)
@@ -1514,8 +1515,24 @@ class AppState:
                     undo()
                 raise error
             edit.saved, edit.backed_up = True, save.result()
+            # (write_config left what config.json still has in tolerated)
+            self.still_accepted(live_still, dict(self.config.tolerated))
             if cancelled:
                 raise asyncio.CancelledError
+
+    def still_accepted(self, live: dict, disk: Optional[dict] = None) -> None:
+        """AppConfig.tolerated after a change: what start-up accepted while broken that the
+        live configuration (`live`, validate_for_save's result) or config.json (`disk`; None:
+        the disk view as it is now) still has as it was. Both count, so a part one of them
+        fixed (a mapping saved as default, a reloaded file) is not refused in the other."""
+        if disk is None:
+            if not self.config.tolerated:
+                return  # (nothing accepted while broken: nothing to keep)
+            try:
+                disk = self.disk_config().validate_for_save()
+            except Exception:  # (it validated before, with what is accepted now)
+                return
+        self.config.tolerated = {**disk, **live}
 
     async def start_engine(self) -> None:
         # drop the logs and traces of mappings (and the files of CAN buses) that no longer exist

@@ -37,29 +37,34 @@ The API the REST API, the web UI and the cluster calls build on:
 ``saved_mapping(state, mid)`` / ``saved_can_bus(state, bid)``
     The default (the saved layer's object: read it, never change it), None when the id
     exists live only.
-``await save_default(state, mappings=None, can_buses=None, *, ip="local", user="",
+``await save_default(state, mappings=(), can_buses=(), *, ip="local", user="",
 api=False) -> Outcome``
     The live version of each id becomes its default: changed -> saved := a deep copy of
     live; added -> inserted into the saved layer at its live position; removed -> taken out
-    of it, and its files deleted once config.json is written. Writes config.json (with a
-    backup).
-``await revert(state, mappings=None, can_buses=None, *, ip="local", user="",
+    of it, and its files deleted once config.json is written. A database file of a CAN bus
+    that neither layer attaches any more goes too. Writes config.json (with a backup).
+``await revert(state, mappings=(), can_buses=(), *, ip="local", user="",
 api=False) -> Outcome``
     Each id goes back to its default: changed -> live := a deep copy of saved; removed ->
     put back live at its saved position; added -> taken out live, its files deleted (it is
-    gone for good). Then what runs follows (reload.apply_changes: the supervisor, the CAN
-    hubs). A CAN bus whose adapter settings were set live starts afresh with the saved
-    ones. Writes nothing.
+    gone for good), as does a CAN bus's database file neither layer attaches any more.
+    Then what runs follows (reload.apply_changes: the supervisor, the CAN hubs). A CAN bus
+    whose adapter settings were set live starts afresh with the saved ones. Writes
+    nothing.
 
-    For both: ``mappings`` / ``can_buses`` None = every id of that kind with a live change,
-    ``()`` = none, an iterable (or one id as a str) = those ids, each of which must exist
-    live or saved (else UnknownIds, before anything changes); an id without a live change
-    is left alone. So a call for one mapping passes ``can_buses=()`` (None would take every
-    CAN bus's live change too). All or nothing, under config_lock. The options'
-    trace_until of what they write is the live one (a capture under way goes on). Raises ConfigError when the result
-    can't be kept: config.json can't be written (ConfigWriteError), or it clashes with
-    another id's version that is not part of the call — then the text names that mapping
-    or CAN bus and says to take it too, or all:
+    For both: ``mappings`` / ``can_buses`` ``()`` (the default) = none, an iterable (or
+    one id as a str) = those ids, each of which must exist live or saved (else UnknownIds,
+    before anything changes), None (passed explicitly) = every id of that kind with a live
+    change; an id without a live change is left alone. All or nothing, under config_lock.
+    The options' trace_until of what they write is the live one (a capture under way goes
+    on). What they write is held to what an edit of it is (ser2netweb's own ports, a port
+    pool's, a serial port another enabled mapping uses, the admin UI's TLS key, an MQTT
+    broker's client IDs and topics; a CAN bus's ports and the number of buses): checked
+    in the layer it goes into (save_default: config.json, revert: the live configuration).
+    Raises ConfigError when the result can't be kept: config.json can't be written
+    (ConfigWriteError), one of those checks refuses it, or it clashes with another id's
+    version that is not part of the call — then the text names that mapping or CAN bus and
+    says to take it too, or all:
 
       "<the clash, as validation says it> Save mapping 'B' as default too, or save all
       live changes as default."
@@ -71,13 +76,18 @@ api=False) -> Outcome``
     ``can_bus_revert``), or one for a call with both kinds None (``live_save_all``,
     ``live_revert_all``); ``api=True`` prefixes them with ``api_`` as the REST API's
     records are. Nothing changed: no record.
-``rebase(state, mappings, can_buses)``
+``rebase(state, mappings, can_buses) -> dropped``
     The new defaults of a reload or a backup restore (config_lock held; a backup restore
     inside edit_config, which writes them). Raises ConfigError, and changes nothing, when
-    a live change kept would clash with them.
+    a live change kept would clash with them. Returns the ids deleted live that the new
+    defaults don't have either: gone for good, their files go (``await
+    delete_dropped(state, dropped)``, once the change is kept). ``rebased`` and
+    ``rebase_check`` (the refusal, and what start-up accepted while broken that the live
+    configuration still has) check a rebase before it is made (a reload).
 ``await can_settings_live(state, bus_id, hub, wanted)``
     After CanHub.settings_set: its wanted settings go into the live bus's `bus` section,
-    without starting the hub afresh.
+    without starting the hub afresh (or, when that hub was started afresh meanwhile, the
+    bus starts afresh with them).
 ``note_dropped(state)``
     At shutdown: the log line and the audit record of the live changes a stop drops.
 """
@@ -89,7 +99,7 @@ import dataclasses
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
-from .config import AppConfig, ConfigError, MappingConfig
+from .config import AppConfig, ConfigError, MappingConfig, mqtt_clashes
 from .i18n import _
 
 if TYPE_CHECKING:
@@ -359,6 +369,59 @@ def _check(config: AppConfig, chosen: set[str], changes: LiveChanges, save: bool
                              "to default.")).format(e, refs)) from None
 
 
+def _edit_problem(config: AppConfig, item: Item) -> str:
+    """What an edit of `item` in `config` is refused for besides validate() ("" when
+    nothing): for a mapping what ops.edit_conflict checks (ser2netweb's own ports, a port
+    pool's or a CAN bus service's, a serial port another enabled mapping uses, the admin
+    UI's TLS key, what it would share on its MQTT broker), for a CAN bus
+    AppConfig.can_bus_problem."""
+    if isinstance(item, MappingConfig):
+        return (config.own_port_conflict(item) or config.serial_conflict(item)
+                or config.admin_key_reuse(item)
+                or next((c.text() for c in mqtt_clashes(item, config.mappings) if c.refused),
+                        ""))
+    return config.can_bus_problem(item)
+
+
+def _edit_check(config: AppConfig, items: list) -> None:
+    """_edit_problem of each of `items` (in `config`), raised as ConfigError."""
+    for item in items:
+        if item is not None and (problem := _edit_problem(config, item)):
+            raise ConfigError(problem)
+
+
+def _databases(state: AppState, bus_id: str) -> set[str]:
+    """The database files the live or the saved version of a CAN bus attaches."""
+    out: set[str] = set()
+    for bus in (state.config.get_can_bus(bus_id), state.saved.get_can_bus(bus_id)):
+        if bus is not None:
+            out |= set(bus.signals.databases)
+    return out
+
+
+async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> None:
+    """Delete these database files of a CAN bus (neither layer attaches them any more), as
+    a DELETE of them does. Logged when one can't be deleted."""
+    if not names:
+        return
+    extras = state.can.extras(bus_id)
+    signals = getattr(extras, "signals", None)
+
+    def remove() -> None:
+        from .can.signals import DatabaseStore
+        store = None if signals is not None else DatabaseStore(state.can.db_folder(bus_id))
+        for name in sorted(names):
+            if signals is not None:
+                signals.remove_database(name)
+            elif store is not None:
+                store.remove(name)
+
+    try:
+        await asyncio.to_thread(remove)
+    except (OSError, ValueError) as e:
+        state.log(f"[{bus_id}] database files {', '.join(sorted(names))} not deleted: {e}")
+
+
 def _done(state: AppState, mids: list[str], bids: list[str],
           changes: LiveChanges) -> list[Done]:
     out = []
@@ -393,12 +456,13 @@ def _record(state: AppState, op: str, outcome: Outcome, everything: bool, ip: st
         state.audit(ip, f"{prefix}{d.kind}_{op}", f"{d.name} ({d.change})", user=user)
 
 
-async def save_default(state: AppState, mappings: Ids = None, can_buses: Ids = None, *,
+async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
                        ip: str = "local", user: str = "", api: bool = False) -> Outcome:
     """Make the live version of these ids their default (see the module docstring)."""
     outcome = Outcome()
     gone_maps: list[str] = []
     gone_buses: list[str] = []
+    dbs: dict[str, set[str]] = {}
     async with state.edit_config() as edit:
         changes = live_changes(state)
         unknown_maps: list[str] = []
@@ -413,10 +477,15 @@ async def save_default(state: AppState, mappings: Ids = None, can_buses: Ids = N
         todo_maps = [i for i in mids if i in changes.mappings]
         todo_buses = [i for i in bids if i in changes.can_buses]
         if todo_maps or todo_buses:
+            dbs = {bid: _databases(state, bid) for bid in todo_buses}
             _take(state.saved.mappings, state.config.mappings, todo_maps)
             _take(state.saved.can_buses, state.config.can_buses, todo_buses)
             # (edit_config's write checks it again: here a clash is told with its other side)
-            _check(state.disk_config(), set(todo_maps) | set(todo_buses), changes, save=True)
+            disk = state.disk_config()
+            _check(disk, set(todo_maps) | set(todo_buses), changes, save=True)
+            # and what an edit is held to, next to the rest of config.json
+            _edit_check(disk, [state.saved.get_mapping(i) for i in todo_maps]
+                        + [state.saved.get_can_bus(i) for i in todo_buses])
         gone_maps = [i for i in todo_maps if changes.mappings[i] == REMOVED]
         gone_buses = [i for i in todo_buses if changes.can_buses[i] == REMOVED]
     outcome.saved, outcome.backed_up = edit.saved, edit.backed_up
@@ -426,18 +495,22 @@ async def save_default(state: AppState, mappings: Ids = None, can_buses: Ids = N
         state.delete_mapping_traces(mid)
     for bid in gone_buses:
         await _delete_bus_files(state, bid)
+    for bid, names in dbs.items():
+        if bid not in gone_buses:
+            await _delete_databases(state, bid, names - _databases(state, bid))
     _record(state, "save_default", outcome, mappings is None and can_buses is None, ip, user,
             api)
     return outcome
 
 
-async def revert(state: AppState, mappings: Ids = None, can_buses: Ids = None, *,
+async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
                  ip: str = "local", user: str = "", api: bool = False) -> Outcome:
     """Put these ids back to their default (see the module docstring)."""
     from . import reload  # (it imports what imports this module)
     outcome = Outcome()
     added_maps: list[str] = []
     added_buses: list[str] = []
+    dbs: dict[str, set[str]] = {}
     before = None
     async with state.edit_config():
         changes = live_changes(state)
@@ -454,9 +527,13 @@ async def revert(state: AppState, mappings: Ids = None, can_buses: Ids = None, *
         todo_buses = [i for i in bids if i in changes.can_buses]
         if todo_maps or todo_buses:
             before = reload.capture(state.config)
+            dbs = {bid: _databases(state, bid) for bid in todo_buses}
             _take(state.config.mappings, state.saved.mappings, todo_maps, keep_trace=True)
             _take(state.config.can_buses, state.saved.can_buses, todo_buses)
             _check(state.config, set(todo_maps) | set(todo_buses), changes, save=False)
+            # and what an edit is held to, next to the rest of what runs
+            _edit_check(state.config, [state.config.get_mapping(i) for i in todo_maps]
+                        + [state.config.get_can_bus(i) for i in todo_buses])
         added_maps = [i for i in todo_maps if changes.mappings[i] == ADDED]
         added_buses = [i for i in todo_buses if changes.can_buses[i] == ADDED]
     if before is not None:
@@ -470,6 +547,9 @@ async def revert(state: AppState, mappings: Ids = None, can_buses: Ids = None, *
         state.delete_mapping_traces(mid)
     for bid in added_buses:
         await _delete_bus_files(state, bid)
+    for bid, names in dbs.items():
+        if bid not in added_buses:
+            await _delete_databases(state, bid, names - _databases(state, bid))
     _record(state, "revert", outcome, mappings is None and can_buses is None, ip, user, api)
     return outcome
 
@@ -508,36 +588,65 @@ def _rebased(live: list, new: list, changes: dict[str, str]) -> list:
     return out
 
 
-def rebase_problem(state: AppState, config: AppConfig) -> str:
+def rebase_check(state: AppState, config: AppConfig) -> tuple[str, dict[str, Any]]:
     """Why `config`, a configuration with the live lists of a rebase (rebased), can't run
     ("" when it can): its validation's refusal, naming the live changes kept (which only
-    a save as default or a revert of them resolves)."""
+    a save as default or a revert of them resolves); and what start-up accepted while
+    broken that it still has (AppConfig.validate_for_save: part of AppConfig.tolerated
+    after the rebase)."""
     try:
-        config.validate_for_save()
+        still = config.validate_for_save()
     except ConfigError as e:
         kept = _partners(config, set(), live_changes(state))
         if not kept:   # (the new defaults clash among themselves)
-            return str(e)
+            return str(e), {}
         return _("{0} (the live change of {1} is kept: save it as default or put it back to "
-                 "default first)").format(e, ", ".join(kept))
-    return ""
+                 "default first)").format(e, ", ".join(kept)), {}
+    return "", still
+
+
+def rebase_problem(state: AppState, config: AppConfig) -> str:
+    """rebase_check's refusal ("" when `config` can run)."""
+    return rebase_check(state, config)[0]
 
 
 def rebase(state: AppState, mappings: list[MappingConfig],
-           can_buses: list[CanBusConfig], *, check: bool = True) -> None:
+           can_buses: list[CanBusConfig], *, check: bool = True) -> list[tuple[str, str]]:
     """New defaults (a reload, a backup restore; config_lock held): the saved layer becomes
     deep copies of these lists, and the live lists are rebased onto them (rebased). Raises
     ConfigError (rebase_problem) and changes nothing when the live configuration would not
-    validate then (check=False: the caller checked that already)."""
+    validate then (check=False: the caller checked that already). Returns (MAPPING or
+    CAN_BUS, id) of each one deleted live that the new defaults don't have either: gone for
+    good, its files are for delete_dropped once the change is kept."""
+    changes = live_changes(state)
     live_maps, live_buses = rebased(state, mappings, can_buses)
     if check:
         trial = dataclasses.replace(state.config, mappings=live_maps, can_buses=live_buses)
         if problem := rebase_problem(state, trial):
             raise ConfigError(problem)
+    new_maps, new_buses = {m.id for m in mappings}, {b.id for b in can_buses}
+    dropped = ([(MAPPING, i) for i, c in changes.mappings.items()
+                if c == REMOVED and i not in new_maps]
+               + [(CAN_BUS, i) for i, c in changes.can_buses.items()
+                  if c == REMOVED and i not in new_buses])
     state.saved.mappings[:] = copy.deepcopy(mappings)
     state.saved.can_buses[:] = copy.deepcopy(can_buses)
     state.config.mappings[:] = live_maps
     state.config.can_buses[:] = live_buses
+    return dropped
+
+
+async def delete_dropped(state: AppState, dropped: list[tuple[str, str]]) -> None:
+    """The files of what a rebase dropped for good (rebase's result), unless the id is back
+    in a layer meanwhile: as a saved deletion's."""
+    for kind, item_id in dropped:
+        if kind == MAPPING and state.config.get_mapping(item_id) is None \
+                and state.saved.get_mapping(item_id) is None:
+            state.delete_mapping_log(item_id)
+            state.delete_mapping_traces(item_id)
+        elif kind == CAN_BUS and state.config.get_can_bus(item_id) is None \
+                and state.saved.get_can_bus(item_id) is None:
+            await _delete_bus_files(state, item_id)
 
 
 # ------------------------------------------------------------------ CAN adapter settings
@@ -573,7 +682,10 @@ async def can_settings_live(state: AppState, bus_id: str, hub: Any,
         return False
     if new is None:
         return False
-    await state.can.settings_taken(new, hub)
+    if not await state.can.settings_taken(new, hub):
+        # (its hub started afresh meanwhile, with the section as it was: it takes the new
+        # one as any change of it, starting afresh again)
+        await state.can.apply(state.config.can_buses)
     return True
 
 
