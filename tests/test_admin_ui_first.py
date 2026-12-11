@@ -138,7 +138,16 @@ async def _reserved_port():
     held = socket.socket()
     if os.name == "posix":
         held.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    held.bind(("127.0.0.1", 0))
+        # a port free on every address, not only on 127.0.0.1: one free there may be in use
+        # on another address of the machine (an ephemeral port: a connection from it), and
+        # then the OS, not netguard, refuses 0.0.0.0. A wildcard bind picks such a port
+        # (and while held has it, Linux gives it to no connection)
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("0.0.0.0", 0))
+            held.bind(("127.0.0.1", probe.getsockname()[1]))
+    else:  # (Windows lets 0.0.0.0 share a port with another address's socket)
+        held.bind(("127.0.0.1", 0))
     port = held.getsockname()[1]
     netguard.reserve([held], "the admin UI")
     try:
