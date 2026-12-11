@@ -9,16 +9,19 @@ off), the accounts' own access tokens, the CAN notification events —, some set
 to 3.1, for which no fixture was frozen (the instance name, the request log, the sign-in
 notice, retention, a named API token), and an account made by 3.2.0. This test:
   * loads it with the current code: it validates, nothing is noted, and a save writes it
-    back as it was but for the version that wrote it (EXPECTED_CHANGES): no key added
+    back as it was but for the version that wrote it (expected_changes): no key added
     either, so the access tokens are on (personal_tokens_enabled, unknown to 3.2, is not
     written) and the update check keeps its defaults (no updates section);
   * boots the real server on it the Docker/headless way (its listening ports free ones,
     the CAN services on 127.0.0.1 without the socketcand beacon), in a data folder as 3.2.0
-    leaves one (the bus's signal database in can/<id>/db/): the re-save at start keeps every
-    value and puts the untouched file in backups/; the old passwords, the REST API token,
-    the named token and the accounts' own tokens work (one capped at its own role, the LDAP
-    account's refused while LDAP is off); the CAN buses come back through the REST API as
-    3.2.0 wrote them, with the database read; the sign-in notice is shown.
+    leaves one (the bus's signal database in can/<id>/db/): start-up leaves config.json as
+    it is (it reads as this version writes it); a save through the server (the access
+    tokens switched off and on) keeps every value — but the version that wrote it and the
+    old password hashes, renewed at their accounts' sign-in — and puts the untouched file
+    in backups/; the old passwords, the REST API token, the named token and the accounts'
+    own tokens work (one capped at its own role, the LDAP account's refused while LDAP is
+    off); the CAN buses come back through the REST API as 3.2.0 wrote them, with the
+    database read; the sign-in notice is shown.
 
 tests/test_upgrade_from_3_3.py runs the same on the 3.3.1 fixture.
 
