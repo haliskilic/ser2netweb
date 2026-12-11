@@ -23,6 +23,7 @@ Fleet updates enrolment (POST /api/v1/fleet/enroll, web/routes/fleet.py), in thi
 
 Run: python3 tests/test_fleet_tokens.py
 """
+import asyncio
 import json
 import time
 
@@ -38,6 +39,43 @@ CSRF = "fleet-tokens-csrf"
 TOKENS = {"monitor": "s2n_fleet_monitor_token_for_tests", "update": "s2n_fleet_update_token",
           "viewer": "s2n_viewer_token_for_the_fleet", "admin": "s2n_admin_token_for_the_fleet"}
 SECRET = totp.new_secret()
+BUS = "cccc00000002"
+
+
+def ws_status(a, path, token):
+    """A WebSocket handshake with a token, from a server that can answer a refused one
+    with an HTTP status (the ASGI extension websocket.http.response): that status, or
+    101 when accepted."""
+    async def go():
+        scope = {"type": "websocket", "asgi": {"version": "3.0", "spec_version": "2.4"},
+                 "http_version": "1.1", "scheme": "ws", "path": path,
+                 "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(b"host", b"127.0.0.1:8080"),
+                             (b"authorization", f"Bearer {token}".encode())],
+                 "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8080),
+                 "subprotocols": [], "extensions": {"websocket.http.response": {}}}
+        first = asyncio.get_running_loop().create_future()
+        sent = [False]
+
+        async def receive():
+            if not sent[0]:
+                sent[0] = True
+                return {"type": "websocket.connect"}
+            await first
+            return {"type": "websocket.disconnect", "code": 1000}
+
+        async def send(msg):
+            if not first.done():
+                first.set_result(msg)
+        task = asyncio.ensure_future(a.app(scope, receive, send))
+        msg = await asyncio.wait_for(first, 30)
+        try:
+            await asyncio.wait_for(task, 10)
+        except Exception:
+            task.cancel()
+        return 101 if msg["type"] == "websocket.accept" else msg.get("status") or msg.get(
+            "code")
+    return a.loop.run_until_complete(go())
 
 
 def config(**more):
@@ -66,6 +104,9 @@ def config(**more):
              "sha256": auth.hash_token(TOKENS["update"]), "scope": "fleet-update",
              "created": 1700000000, "expires": 0}],
         "updates": {"mode": "notify", "sources": [{"kind": "github"}]},
+        "can_buses": [{"id": BUS, "name": "sim-bench", "enabled": False,
+                       "adapter": {"backend": "sim", "channel": "bench"},
+                       "bus": {"bitrate": 125000, "listen_only": False}, "notes": ""}],
         **more}
 
 
@@ -122,11 +163,14 @@ def test_scopes_reach_their_routes_only():
                 else:
                     assert st == 403 and doc.get("error") == "forbidden" and "scope" in \
                         doc.get("detail", ""), (which, method, path, st, doc)
-        # the CAN stream's WebSocket: refused for a scoped token (default deny)
-        msg = a.websocket("/api/v1/can/buses/nosuchbus/stream",
-                          headers={"Authorization": f"Bearer {TOKENS['update']}"})
-        assert msg["type"] in ("websocket.close", "websocket.http.response.start") and \
-            (msg.get("code") in (1008, 4403) or msg.get("status") == 403), msg
+        # the CAN stream's WebSocket of a bus that exists: a scoped token is refused for
+        # its scope (403), where an admin token gets past it (409: the bus is not running)
+        stream = f"/api/v1/can/buses/{BUS}/stream"
+        assert ws_status(a, stream, TOKENS["admin"]) == 409
+        assert ws_status(a, "/api/v1/can/buses/cccc0000000f/stream", TOKENS["admin"]) == 404
+        for which in ("monitor", "update"):
+            assert ws_status(a, stream, TOKENS[which]) == 403, which
+        assert any("refused" in ln and "scope" in ln for ln in a.lines), a.lines[-5:]
         # a page: a token is no session
         st, h, _b = a.call("GET", "/settings",
                            headers={"Authorization": f"Bearer {TOKENS['update']}"})
@@ -321,9 +365,28 @@ def test_enroll_two_factor_and_limits():
         assert st == 401 and doc["detail"] == "wrong two-factor code", (st, doc)
         failed = [r for r in a.state.read_audit() if r["action"] == "fleet_enroll_failed"]
         assert [r["detail"] for r in failed] == ["wrong two-factor code"] * 2, failed
-        # wrong codes count per account: shared with the sign-in's code step
-        for i in range(5):
-            a.state.totp_limiter.record_failure("twofa")
+        # one guard against a code used twice, shared with the sign-in's code step: the
+        # code the enrolment took is refused there
+        csrf = "fleet-2fa-csrf"
+        st, h, _ = a.call("POST", "/login", fields={"username": "twofa", "password": PW,
+                                                     "_csrf": csrf},
+                          headers={"Cookie": f"ser2net_csrf={csrf}"}, client="10.0.3.9")
+        assert st == 303 and h and dict(h).get("location", "").endswith("/auth/totp"), st
+        pending = cookies(h)["ser2net_2fa"][0]
+        jar = f"ser2net_csrf={csrf}; ser2net_2fa={pending}"
+        st, _h, page = a.call("POST", "/auth/totp", fields={"code": code, "_csrf": csrf},
+                              headers={"Cookie": jar}, client="10.0.3.9")
+        assert st == 401 and "That code is not right" in page, st
+        # ... and the wrong codes per account: those of the enrolment count there too
+        for i in range(3):   # (the 3rd, 4th and 5th wrong code of the account)
+            st, doc = enroll(a, {**body, "totp": "000000", "label": f"fleet-2fa-{i}"},
+                             client=f"10.0.4.{i}")
+            assert st == 401, (st, doc)
+        st, _h, page = a.call("POST", "/auth/totp",
+                              fields={"code": totp.code_at(SECRET, time.time() + 30),
+                                      "_csrf": csrf}, headers={"Cookie": jar},
+                              client="10.0.3.9")
+        assert st == 429 and "Too many wrong codes" in page, st
         st, doc = enroll(a, {**body, "totp": totp.code_at(SECRET, time.time() + 30),
                              "label": "fleet-2fa-c"}, client="10.0.3.3")
         assert st == 429, (st, doc)
@@ -357,12 +420,54 @@ def test_enroll_two_factor_and_limits():
           "the sign-in page  OK")
 
 
+def test_scoped_install_verified_only():
+    """A token with a scope installs and approves only a release this node verified
+    itself; so does another cluster node's approval (peer_approve)."""
+    from ser2netweb.updates.service import InstallRefused
+
+    v = "9.9.9"
+    offered = {"state": "unverified", "latest": {"version": v, "kind": "minor"},
+               "source": {"kind": "folder"}, "verification": {"github": "unreachable"}}
+    with App(config(updates={"mode": "auto", "sources": [{"kind": "github"}],
+                             "allow_peer_install": True})) as a:
+        c = a.state.updates
+        c.offered = lambda: offered   # (what the check found: not verified by this node)
+        st, doc = api(a, "POST", "/api/v1/updates/install", TOKENS["update"],
+                      {"version": v, "approve_unverified": True})
+        assert st == 403 and "approve_unverified needs an admin token" in doc["detail"], doc
+        st, doc = api(a, "POST", "/api/v1/updates/install", TOKENS["update"], {"version": v})
+        assert st == 409 and doc["error"] == "not_verified", (st, doc)
+        st, doc = api(a, "POST", "/api/v1/updates/approve", TOKENS["update"], {"version": v})
+        assert st == 409 and doc["error"] == "not_verified" and "not verified" in \
+            doc["detail"], (st, doc)
+        assert c.approved(v) is None
+        try:
+            a.loop.run_until_complete(c.peer_approve(v, approve=True, actor="alice",
+                                                     node="plant-a", ip="10.0.0.2"))
+            raise AssertionError("a cluster node approved a release not verified here")
+        except InstallRefused as e:
+            assert e.code == "not-verified", e.code
+        # the admin token still may (its approval is kept)
+        st, doc = api(a, "POST", "/api/v1/updates/approve", TOKENS["admin"], {"version": v})
+        assert st == 200 and c.approved(v)["by"] == "api-token", (st, doc)
+        # a major release this node verified itself: the scoped token may approve it
+        a.loop.run_until_complete(c.approve(v, by="x", ip="x", approve=False))
+        offered.update(state="available", source={"kind": "github"},
+                       verification={"attestation": "ok"})
+        st, doc = api(a, "POST", "/api/v1/updates/approve", TOKENS["update"], {"version": v})
+        assert st == 200 and c.approved(v)["reasons"] == ["major"], (st, doc)   # (3 -> 9)
+    print("a token with a scope installs and approves only a release this node verified "
+          "itself (approve_unverified 403, not_verified 409), as does another cluster node's "
+          "approval; an admin token still may  OK")
+
+
 def main():
     test_config_round_trip()
     test_scopes_reach_their_routes_only()
     test_settings_tokens()
     test_enroll()
     test_enroll_two_factor_and_limits()
+    test_scoped_install_verified_only()
     print("\nPASS: tokens with a scope, the Fleet updates enrolment")
 
 

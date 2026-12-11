@@ -1307,15 +1307,36 @@ class UpdateChecker:
                        f"window ({by})")
         return None
 
+    def verified_here(self, version: str) -> tuple[bool, str]:
+        """Whether `version` is the release offered and this node verified it itself
+        (policy.self_verified: the check's result, else the staged release's), and why
+        not."""
+        offered = self.offered()
+        if offered is None or offered.get("state") == "rejected" \
+                or (offered.get("latest") or {}).get("version") != version:
+            return False, f"ser2netweb {version} is not the release the update check offers"
+        mine, why = _policy.self_verified(str((offered.get("source") or {}).get("kind") or ""),
+                                          str(offered.get("state") or ""),
+                                          offered.get("verification"))
+        staged = self.staged()
+        if not mine and staged is not None and staged["version"] == version:
+            mine, _why = _policy.self_verified(
+                str(staged["source"].get("kind") or ""), staged["state"],
+                staged.get("verification"), str(staged.get("approved_by") or ""), staged=True)
+        return mine, why
+
     async def approve(self, version: str, *, by: str, ip: str,
-                      approve: bool = True) -> dict[str, Any]:
+                      approve: bool = True, verified_only: bool = False) -> dict[str, Any]:
         """An admin's approval of `version` (the offered release) for the maintenance
         window, in the auto mode; `approve=False` withdraws it. Kept in update-state.json
         ("approved": one release; dropped when it is installed or another is offered) and
         the audit log (update_approve / update_unapprove); a release that could not be
         verified completely and is staged gets `by` in its staged.json. Returns the status
-        (public=False). Raises InstallRefused ("off", "not-auto", "not-found",
-        "not-needed")."""
+        (public=False). `verified_only` (a token with a scope, another cluster node): only a
+        release this node verified itself - a minor or major one - is approved, never one
+        that rests on a relay's vouch, was not verified or not compared with GitHub.
+        Raises InstallRefused ("off", "not-auto", "not-found", "not-needed",
+        "not-verified")."""
         s = self.settings
         if not s.active:
             raise InstallRefused("off", "updates are off (updates.mode): nothing is approved")
@@ -1355,6 +1376,12 @@ class UpdateChecker:
         if not reasons:
             raise InstallRefused("not-needed", f"ser2netweb {version} needs no approval: it is "
                                                "installed in the maintenance window by itself")
+        if verified_only and set(reasons) - {"minor", "major"}:
+            raise InstallRefused("not-verified", f"ser2netweb {version} is not verified by this "
+                                 "node itself (" + ", ".join(
+                                     _policy.REASON_TEXTS.get(r, r) for r in reasons
+                                     if r not in ("minor", "major")) + "): only an admin of "
+                                 "this node approves it")
         self._data["approved"] = {"version": version, "by": by, "at": self.clock(),
                                   "reasons": reasons}
         await self._save()
@@ -1401,7 +1428,8 @@ class UpdateChecker:
         Raises InstallRefused ("not-allowed", "off", "not-auto", "not-found",
         "not-needed")."""
         self._peer_allowed()
-        out = await self.approve(version, by=f"{actor}@{node}", ip=ip, approve=approve)
+        out = await self.approve(version, by=f"{actor}@{node}", ip=ip, approve=approve,
+                                 verified_only=True)
         auto = (out.get("install") or {}).get("auto") or {}
         return {"state": auto.get("state", ""), "approved": bool(auto.get("approved"))}
 

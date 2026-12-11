@@ -432,11 +432,15 @@ def api_routes(state: AppState) -> list[Route]:
                 "version: the release to approve (text); approve: true (the default) or "
                 "false (withdraw the approval)")}, status_code=400)
         try:
-            await state.updates.approve(version.strip()[:64], by=_caller(request),
-                                        ip=client_ip(request), approve=approve)
+            # (a token with a scope approves only what this node verified itself)
+            await state.updates.approve(
+                version.strip()[:64], by=_caller(request), ip=client_ip(request),
+                approve=approve,
+                verified_only=bool(auth.token_scope(getattr(request.state, "api_token", None))))
         except InstallRefused as e:
             error = {"off": "updates_off", "not-auto": "not_auto", "not-found": "not_found",
-                     "not-needed": "not_needed"}.get(e.code, "not_found")
+                     "not-needed": "not_needed",
+                     "not-verified": "not_verified"}.get(e.code, "not_found")
             return JSONResponse({"error": error, "detail": str(e)}, status_code=409)
         return JSONResponse(answer(state.updates.status(public=False)))
 
@@ -457,9 +461,24 @@ def api_routes(state: AppState) -> list[Route]:
                 f"unknown field(s): {', '.join(unknown)}" if unknown else
                 "version: the release to install (text); force, approve_unverified: true "
                 "or false")}, status_code=400)
+        # a token with a scope (another node's Fleet updates page) installs only a release
+        # this node verified itself: approve_unverified is an admin token's
+        scoped = bool(auth.token_scope(getattr(request.state, "api_token", None)))
+        if scoped and flags["approve_unverified"]:
+            return JSONResponse({"error": "forbidden", "detail": (
+                "a token with a scope installs only a release this node verified itself: "
+                "approve_unverified needs an admin token")}, status_code=403)
+        if scoped:
+            await state.updates.refresh()
+            mine, why = state.updates.verified_here(version.strip())
+            offered = state.updates.offered() or {}
+            if not mine and (offered.get("latest") or {}).get("version") == version.strip():
+                return JSONResponse({"error": "not_verified", "detail": (
+                    f"ser2netweb {version.strip()} is not verified by this node itself "
+                    f"({why}): only an admin token installs it")}, status_code=409)
         try:
             await state.updates.install(version.strip(), by=_caller(request),
-                                        ip=client_ip(request), **flags)
+                                        ip=client_ip(request), verified_only=scoped, **flags)
         except InstallRefused as e:
             error = {"off": "updates_off", "busy": "busy", "not-found": "not_found",
                      "approval-needed": "approval_needed"}.get(e.code, "not_installable")
@@ -733,7 +752,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "or a refused release); `not_installable`: this installation "
                                "or release can't (`detail` says why); `approval_needed`: an "
                                "unverified release without `approve_unverified`; "
-                               "`updates_off`. 403 for an operator or viewer token."),
+                               "`updates_off`; `not_verified` (API 1.9.0): a token with "
+                               "a scope (Fleet: monitor and update) installs only a release "
+                               "this node verified itself. 403 for an operator or viewer "
+                               "token, and for `approve_unverified` with a token with a "
+                               "scope."),
     }, APPROVE_PATH: {
         "post": op("Approve the release found for the maintenance window (an admin token)",
                    ("200", "UpdateStatus", "the status: `install.auto` says what happens"),
@@ -755,6 +778,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                "`approve`: false withdraws it. 409 `not_auto` (another "
                                "mode: install it with POST /updates/install), `not_found` "
                                "(not the release that is offered), `not_needed` (it needs "
-                               "no approval), `updates_off`. 403 for an operator or viewer "
-                               "token."),
+                               "no approval), `updates_off`, `not_verified` (API 1.9.0: "
+                               "a token with a scope approves only a release this node "
+                               "verified itself, a minor or major one). 403 for an operator "
+                               "or viewer token."),
     }}
