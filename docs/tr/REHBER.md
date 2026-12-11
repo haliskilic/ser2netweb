@@ -2623,18 +2623,20 @@ bunun için hiçbir şey indirilmez). Bu klasör ve içindekiler hiçbir zaman b
 kullanılır; root olarak çalıştırılan `ser2netweb --update` bunları veri klasörünün sahibi
 olarak yazar. pip'in kurduğu, sürüm de kopya da, dosyanın önce SHA-256'sı kontrol edilen özel
 bir kopyasıdır. Yeni sürüm, güncellemeden sonraki açılışında önceki gibi
-çalışmazsa (kendi kontrolü, yukarıda 4. adım) ya da o kontrolü bitiremeyen (ilk 90 saniyesinde
-durdurulan ya da çöken) iki açılıştan sonra üçüncü kez başlatılırsa bu kopyayı yeniden kurar
+çalışmazsa (kendi kontrolü, yukarıda 4. adım) bu kopyayı yeniden kurar
 (`python -m pip install --force-reinstall --no-deps --no-index`), bunu söyler (*geri alındı*,
 `update_failed`) ve yeniden başlatılana kadar çalışmayı sürdürür: önceki sürüm bir sonraki
-yeniden başlatmadan itibaren çalışır. pip'in yeni sürüm için değiştirdiği bağımlılıklar olduğu
-gibi kalır. Kopya bir sonraki güncellemeye kadar kalır; ona elle dönmek için ser2netweb
-durdurulmuşken:
+yeniden başlatmadan itibaren çalışır. Yeni sürümün her açılışı, yapılandırması okunur okunmaz,
+eşlemeleri ve CAN hatları başlamadan sayılır; o kontrolü bitiremeyen (ilk 90 saniyesinde
+durdurulan ya da çöken) iki açılıştan sonraki üçüncü açılış kopyayı orada, hiçbir şey
+çalışmadan yeniden kurar ve yukarıdaki gibi sürer. Başarılı geçmiş bir kontrolü sayım asla
+geri almaz. pip'in yeni sürüm için değiştirdiği bağımlılıklar olduğu gibi kalır. Kopya bir
+sonraki güncellemeye kadar kalır; ona elle dönmek için ser2netweb durdurulmuşken:
 `python -m pip install --force-reinstall --no-deps <veri klasörü>/updates/previous/ser2netweb-<sürüm>-py3-none-any.whl`.
 Kopya yapılamıyorsa (paketin bir dosyası pip onu kurduktan sonra değiştirilmiş), güncelleme
-bu geri dönüş yolu olmadan sürer ve log bunu pip çalışmadan önce söyler. Açılışı oraya kadar
-gelmeden (yapılandırmasını okurken ya da eşlemelerini ve CAN hatlarını başlatırken) başarısız
-olan ya da takılan yeni bir sürüm kendiliğinden geri dönmez: o komutu kullanın.
+bu geri dönüş yolu olmadan sürer ve log bunu pip çalışmadan önce söyler. Açılışı sayılmadan
+önce (yapılandırmasını okurken ya da daha önce) başarısız olan ya da takılan yeni bir sürüm
+kendiliğinden geri dönmez: o komutu kullanın.
 
 **Bir küme:** panodaki küme paneli her düğümün sürümünü ve güncelleme kontrolünün ne
 bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); her düğüm kendi kaynaklarından

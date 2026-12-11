@@ -60,6 +60,7 @@ from _fake_github import FakeGitHub, release_files
 
 from ser2netweb import __version__, cli, i18n, layout
 from ser2netweb.config import AppConfig, UpdateSettings, UpdateSource
+from ser2netweb.state import AppState
 from ser2netweb.updates import MANIFEST, SUMS, guards, howto, install, selfcheck, service, stage
 from ser2netweb.updates.install import pip as pipmod
 from ser2netweb.updates.version import parse as parse_v
@@ -1444,6 +1445,71 @@ def test_after_a_restart():
                 await until(lambda: c.install_status()["state"] == "installed")
                 await c.stop()
                 install.clean_up(tmp)
+                # ... first thing at the start, awaited (not beside what crashed before)
+                os.remove(os.path.join(tmp, service.STATE_FILE))
+                st = pip_state()
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.before_start()
+                    assert back.asked == [pending["id"]], "done when before_start() returns"
+                    assert c.install_status()["state"] == "rolled-back"
+                    assert install.read_pending(tmp) is None
+                    await c.start()   # (once only)
+                    assert back.asked == [pending["id"]]
+                assert not st.notifier.of("update_installed"), st.notifier.sent
+                await c.stop()
+                # ... a check of itself that went well wins over the count (its pending.json
+                # could not be removed: a sharing violation on Windows)
+                st = make_state(tmp, mode="off")
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                selfcheck.write_result(tmp, pending, [])
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "installed")
+                assert back.asked == [], "not rolled back"
+                assert install.read_json(install.file_path(tmp, install.PENDING_FILE)) is None \
+                    or install.read_json(install.file_path(tmp, install.PENDING_FILE)).get(
+                        "starts") == 2, "and not counted"
+                await c.stop()
+                install.clean_up(tmp)
+                st = make_state(tmp, mode="off")   # (the state file says it, result.json gone)
+                pending = _pending(tmp, frm=OLDER, to=__version__, kind=install.PIP)
+                data = service.load_state(os.path.join(tmp, service.STATE_FILE))
+                data["last"] = {"id": pending["id"], "from": OLDER, "to": __version__,
+                                "state": "installed", "detail": "", "at": time.time()}
+                service.save_state(os.path.join(tmp, service.STATE_FILE), data)
+                install.write_json(install.file_path(tmp, install.PENDING_FILE),
+                                   dict(pending, starts=2))
+                with installer(Back()) as back:
+                    c = checker(st, gh)
+                    await c.start()
+                    await until(lambda: c.install_status()["state"] == "installed")
+                assert back.asked == []
+                await c.stop()
+                install.clean_up(tmp)
+                # AppState.start_engine asks for it before anything else runs
+                calls: list = []
+
+                class Stop(Exception):
+                    pass
+
+                async def first():
+                    calls.append("before_start")
+                    raise Stop
+                engine = types.SimpleNamespace(
+                    updates=types.SimpleNamespace(before_start=first),
+                    prune_mapping_logs=lambda: calls.append("prune_mapping_logs"))
+                try:
+                    await AppState.start_engine(engine)
+                except Stop:
+                    pass
+                assert calls == ["before_start"], calls
 
                 # ---- the old version, running again: rolled back by the installer
                 install.clean_up(tmp)

@@ -83,7 +83,10 @@ def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
     when it could not be started."""
     extra: dict[str, Any] = {}
     if sys.platform == "win32":   # (a service has no console: none is opened for pip)
-        extra["creationflags"] = subprocess.CREATE_NO_WINDOW
+        extra["creationflags"] = subprocess.CREATE_NO_WINDOW | \
+            subprocess.CREATE_NEW_PROCESS_GROUP
+    else:   # (a Ctrl-C at the terminal stops ser2netweb, not pip halfway through its work)
+        extra["start_new_session"] = True
     try:
         done = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout, check=False, **extra)

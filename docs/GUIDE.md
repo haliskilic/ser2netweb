@@ -2536,17 +2536,20 @@ account's own and nobody else can write them; `ser2netweb --update` run as root 
 as the data folder's owner. What pip installs, the release as the copy, is a private copy
 of the file, checked against its SHA-256 first.
 When the new version, at its start after the update, does not run as the one before did
-(its check of itself, step 4 above), or is started a third time after two starts that did
-not finish that check (it stopped or crashed within its first 90 seconds), it installs
-that copy again (`python -m pip install --force-reinstall --no-deps --no-index`), says so
-(*rolled back*, `update_failed`) and runs on until it is restarted: the version before runs
-from the next restart. The dependencies pip changed for the new version stay as they are.
+(its check of itself, step 4 above), it installs that copy again
+(`python -m pip install --force-reinstall --no-deps --no-index`), says so (*rolled back*,
+`update_failed`) and runs on until it is restarted: the version before runs from the next
+restart. Each start of the new version is counted as soon as its configuration is read,
+before its mappings and CAN buses start; the third start after two that did not finish that
+check (they stopped or crashed within their first 90 seconds) installs the copy again right
+there, before anything runs, and goes on as above. A check that went well is never undone
+by the count. The dependencies pip changed for the new version stay as they are.
 The copy stays until the next update; to go back to it by hand, with ser2netweb stopped:
 `python -m pip install --force-reinstall --no-deps <data folder>/updates/previous/ser2netweb-<version>-py3-none-any.whl`.
 Where the copy can't be made (a file of the package was changed after pip installed it),
 the update goes on without that way back, and the log says so before pip runs. A new
-version that fails before its start gets that far (while it loads its configuration or
-starts its mappings and CAN buses), or hangs, does not go back by itself: use that command.
+version that fails before its start is counted (while it loads its configuration, or before
+that), or hangs, does not go back by itself: use that command.
 
 **A cluster:** the dashboard's cluster panel lists each node's version and what its update
 check found (nodes before 3.3.0: a dash); each node checks for itself, from its own sources
