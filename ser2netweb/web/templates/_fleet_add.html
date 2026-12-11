@@ -41,11 +41,14 @@
     <label class="chk"><input type="radio" name="how" value="paste" id="fleet-add-paste"{% if how != 'create' %} checked{% endif %}> {{ _("Paste a token made on the node") }}</label>
     <p class="muted">{{ _("On the node: Settings → REST API token, role “Fleet: monitor and update” (or “Fleet: monitor” for monitor only). A full admin token works too, but grants far more than this page needs.") }}</p>
     <label>{{ _("Token") }} <input type="password" name="token" id="fleet-add-token" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore></label>
-    <label class="chk"><input type="radio" name="how" value="create" id="fleet-add-create"{% if how == 'create' %} checked{% endif %}> {{ _("Create it on the node (3.5.0 or later)") }}</label>
-    <p class="muted">{{ _("With an admin’s local account of that node: the user name, password and two-factor code are sent to it once, over this connection, and kept nowhere. Its sign-in limits apply, and its audit log records the token made.") }}</p>
-    <label>{{ _("User name") }} <input type="text" name="user" id="fleet-add-user" value="{{ user }}" autocomplete="off"></label>
-    <label>{{ _("Password") }} <input type="password" name="password" id="fleet-add-password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore></label>
-    <label>{{ _("Two-factor code") }} <span class="muted">({{ _("when the account has it") }})</span> <input type="text" name="totp" id="fleet-add-totp" inputmode="numeric" autocomplete="off" maxlength="12"></label>
+    {#- (a user name and password only over https://: never in clear) #}
+    {% set off = '' if fingerprint else ' disabled' %}
+    <label class="chk"><input type="radio" name="how" value="create" id="fleet-add-create"{% if how == 'create' and fingerprint %} checked{% endif %}{{ off }}> {{ _("Create it on the node (3.5.0 or later)") }}</label>
+    {% if fingerprint %}<p class="muted">{{ _("With an admin’s local account of that node: the user name, password and two-factor code are sent to it once, over this connection, and kept nowhere. Its sign-in limits apply, and its audit log records the token made.") }}</p>
+    {% else %}<p class="muted" id="fleet-add-create-off">{{ _("A user name and password are sent only over https://: for an http:// address, paste a token made on the node.") }}</p>{% endif %}
+    <label>{{ _("User name") }} <input type="text" name="user" id="fleet-add-user" value="{{ user }}" autocomplete="off"{{ off }}></label>
+    <label>{{ _("Password") }} <input type="password" name="password" id="fleet-add-password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore{{ off }}></label>
+    <label>{{ _("Two-factor code") }} <span class="muted">({{ _("when the account has it") }})</span> <input type="text" name="totp" id="fleet-add-totp" inputmode="numeric" autocomplete="off" maxlength="12"{{ off }}></label>
   </fieldset>
   <div class="actions">
     <button type="submit" class="btn primary" id="fleet-add-submit">{{ _("Add the node") }}</button>

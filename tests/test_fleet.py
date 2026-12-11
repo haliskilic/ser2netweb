@@ -42,6 +42,7 @@ import ssl
 import tempfile
 import threading
 import time
+import types
 
 import uvicorn
 from _asgi import _close_loggers
@@ -53,6 +54,7 @@ from ser2netweb import __version__, layout
 from ser2netweb.config import AppConfig, ConfigStore, FleetSettings, ScopedToken
 from ser2netweb.state import LOG_STDOUT_ENV, AppState
 from ser2netweb.updates import fleetnet, howto, install
+from ser2netweb.updates.fleet import Fleet, FleetRefused
 from ser2netweb.updates.fleetnet import NodeError
 from ser2netweb.updates.version import parse as parse_v
 from ser2netweb.web import auth
@@ -191,6 +193,23 @@ class Recorder(http.server.BaseHTTPRequestHandler):
             return self._send(302, b"", extra={"Location": self.server.redirect_to})
         if self.path == "/big":
             return self._send(200, b"x" * (2 * 1024 * 1024 + 10))
+        if self.path == "/big-no-length":   # (HTTP/1.0: the body ends when it closes)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            for _i in range(40):
+                self.wfile.write(b"x" * 65536)
+            return None
+        if self.path == "/drip":   # a byte at a time, each well within the read timeout
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            for _i in range(1000):
+                self.wfile.write(b" ")
+                self.wfile.flush()
+                time.sleep(0.2)
+            return None
         return self._send(404, b"{}")
 
 
@@ -310,6 +329,29 @@ def test_requests():
             raise AssertionError("2 MiB read")
         except NodeError as e:
             assert e.code == "too-large", e.code
+        try:   # (no Content-Length: the read itself stops at the limit)
+            fleetnet.call(h.url, "GET", "/big-no-length", plain_ok=True)
+            raise AssertionError("2.5 MiB without a length read")
+        except NodeError as e:
+            assert e.code == "too-large", e.code
+        # a node that answers a byte at a time: ended by the call's deadline
+        began = time.monotonic()
+        try:
+            fleetnet.call(h.url, "GET", "/drip", plain_ok=True, timeout=1.0, deadline=1.5)
+            raise AssertionError("a dripping answer was waited for")
+        except NodeError as e:
+            assert e.code == "unreachable" and "within 1.5 s" in str(e), (e.code, str(e))
+        assert time.monotonic() - began < 4, time.monotonic() - began
+        # a user name and password never over plain HTTP (nothing is sent)
+        n = len(h.seen)
+        try:
+            asyncio.run(Fleet(types.SimpleNamespace()).enroll(
+                url=h.url, tls_sha256="", plain_http_trusted=True, user="admin",
+                password="pw", totp="", scope="fleet-update", label="x"))
+            raise AssertionError("credentials over plain HTTP")
+        except FleetRefused as e:
+            assert e.code == "https-only", e.code
+        assert len(h.seen) == n
         # nothing listens
         try:
             fleetnet.call(f"https://127.0.0.1:{free_port()}", "GET", "/api/v1/info", pin=pin,
@@ -353,7 +395,14 @@ def test_scan():
                                   ("8.8.8.0/24", [80], "not a private"),
                                   ("10.0.0.0/24", [1, 2, 3, 4, 5], "1 to 4 ports"),
                                   ("10.0.0.0/24", [70000], "1 to 4 ports"),
-                                  ("nonsense", [80], "not an address range")):
+                                  ("nonsense", [80], "not an address range"),
+                                  # (IPv6 that stands for IPv4: mapped, 6to4, Teredo, NAT64)
+                                  ("::ffff:8.8.8.0/120", [80], "stands for IPv4"),
+                                  ("::ffff:192.168.1.0/120", [80], "stands for IPv4"),
+                                  ("2002:808:800::/120", [80], "stands for IPv4"),
+                                  ("2001::/120", [80], "stands for IPv4"),
+                                  ("64:ff9b::808:800/120", [80], "stands for IPv4"),
+                                  ("0.0.0.0/24", [80], "not a private")):
             try:
                 fleetnet.scan_targets(cidr, ports_)
                 raise AssertionError(f"{cidr} {ports_} scanned")
@@ -603,17 +652,44 @@ def test_nodes():
             fp_d = sha256_of(d_cert[0])
             assert st == 200 and fp_d.upper()[:16] in step2.replace("<wbr>", "") and \
                 'name="tls_sha256"' in step2, step2[:2000]
+            st, _h, plain2 = browser.post("/api/fleet/add", {
+                "url": c.url, "plain_http_trusted": "1", "step": "1"}, htmx=True)
+            assert st == 200 and 'id="fleet-add-create" disabled' in plain2 and \
+                "sent only over https://" in plain2, plain2[:3000]
+            enrolled = len(c.state.config.scoped_api_tokens)
+            st, _h, refused = browser.post("/api/fleet/add", {
+                "url": c.url, "plain_http_trusted": "1", "step": "2", "how": "create",
+                "user": "admin", "password": PW}, htmx=True)
+            assert st == 400 and "sent only over https://" in refused, refused[:2000]
+            assert len(c.state.config.scoped_api_tokens) == enrolled and not any(
+                r["action"] in ("api_token_enroll", "fleet_enroll_failed")
+                for r in c.state.read_audit()), "credentials went to an http:// node"
             fields = {"step": "2", "url": d.url, "may_install": "1", "tls_sha256": fp_d,
                       "how": "create", "user": "admin", "password": PW}
             st, _h, again = browser.post("/api/fleet/add", fields, htmx=True)
             assert st == 400 and "Tick that the fingerprint" in again, again[:2000]
             assert PW not in again
+            real_add = a.state.fleet.add
+
+            async def refused_add(**kw):
+                raise FleetRefused("token-refused", "the node refused the token")
+            a.state.fleet.add = refused_add
+            try:
+                st, _h, orphan = browser.post("/api/fleet/add", {**fields, "confirm": "1"},
+                                              htmx=True)
+            finally:
+                a.state.fleet.add = real_add
+            made = d.state.config.scoped_api_tokens[-1].name
+            assert st == 400 and made.startswith("fleet-manager-") and made in orphan \
+                and "revoke it there" in orphan, (made, orphan[:2000])
+            assert any(r["action"] == "fleet_node_add_failed" and made in r["detail"]
+                       for r in a.state.read_audit())
             st, _h, done = browser.post("/api/fleet/add", {**fields, "confirm": "1"}, htmx=True)
             assert st == 200 and "fleet-added" in done and "line-d" in done, done[:2000]
             assert PW not in done
             key_d = next("fleet:" + n.id for n in a.state.config.fleet.nodes
                          if n.url == d.url)
-            assert [t.scope for t in d.state.config.scoped_api_tokens] == ["fleet-update"]
+            assert [t.scope for t in d.state.config.scoped_api_tokens] == ["fleet-update"] * 2
             st, _h, _scan = browser.get("/api/fleet/scan-form")
             assert st == 403   # (no CSRF header)
             req = urllib.request.Request(a.url + "/api/fleet/scan-form",
@@ -659,6 +735,20 @@ def test_nodes():
             assert [c["version"] for c in fake.calls] == [PATCH], fake.calls   # (D only)
             assert any(x["action"] == "update_rollout_end" and "failed" in x["detail"]
                        for x in a.state.read_audit())
+            # ---- a remote node that is this node: asked once (as this node), and last
+            st, doc, _t = rest(a, "POST", "/fleet/nodes", {"url": a.url, "token": TOKEN,
+                                                           "plain_http_trusted": True,
+                                                           "name": "me-again"})
+            assert st == 201 and doc["same_as"] == "manager", (st, doc)
+            key_me = doc["key"]
+            rest(a, "POST", "/fleet/actions", {"action": "refresh",
+                                               "nodes": ["f1ee7a0000000001", key_me]})
+            res = wait_action(a)
+            assert by_name(res)["me-again"][1].startswith("the same node as manager"), res
+            rest(a, "POST", "/fleet/actions", {"action": "refresh", "nodes": [key_me, key_b]})
+            res = wait_action(a)
+            assert [n["key"] for n in res["nodes"]] == [key_b, key_me], res   # (this node last)
+            assert rest(a, "DELETE", f"/fleet/nodes/{key_me}")[0] == 200
             # ---- remove C
             st, doc, _t = rest(a, "DELETE", f"/fleet/nodes/{key_c}")
             assert st == 200 and doc["deleted"] == key_c

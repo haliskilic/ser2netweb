@@ -110,6 +110,8 @@ def refusal_text(e: FleetRefused) -> str:
             "too-many": _("The node refused more attempts for now: wait a few minutes."),
             "forbidden": _("The node does not let this account make a token: an admin’s "
                            "local account is needed."),
+            "https-only": _("A user name and password are sent only over https://: for an "
+                            "http:// address, paste a token made on the node."),
             "old": _("This node runs a version before 3.5.0, which can’t make a token this "
                      "way: make one in its Settings → REST API token and paste it."),
             }.get(e.code, "") or _("Not done: {0}").format(str(e))
@@ -318,6 +320,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "TLS on that node)."))
         token = form.get("token", "").strip()
         by, ip = ctx.actor(request), client_ip(request)
+        made = ""   # (the name of a token the node made for this page, until it is added)
+        if values["how"] == "create" and not probe["https"]:
+            return add_form(request, 400, **values, step=2, error=refusal_text(
+                FleetRefused("https-only", "https:// only")))
         if values["how"] == "create":
             scope = "fleet-update" if values["may_install"] else "fleet-monitor"
             label = _label_for(state)
@@ -331,6 +337,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 state.log(f"fleet: {by} could not have a token made on {probe['url']}: "
                           f"{e.code}: {e}")
                 return add_form(request, 400, **values, step=2, error=refusal_text(e))
+            made = label
         try:
             node = await state.fleet.add(
                 name=values["label"], url=probe["url"], token=token,
@@ -340,7 +347,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         except FleetRefused as e:
             if e.code in ("tls-mismatch", "tls-unconfirmed") and e.fingerprint:
                 values.update(fingerprint=e.fingerprint, ca_valid=e.ca_valid)
-            return add_form(request, 400, **values, step=2, error=refusal_text(e))
+            error = refusal_text(e)
+            if made:   # (the node made a token that nothing here keeps: it is to be revoked)
+                state.log(f"fleet: {probe['url']} made the token {made!r} for this node's "
+                          f"page, but the node was not added ({e.code}): revoke the token "
+                          "there (Settings -> REST API token)")
+                ctx.audit(request, "fleet_node_add_failed",
+                          f"{probe['url']}: {e.code}; the token {made} it made is not kept")
+                error += " " + _("The node made the token “{0}” for this page, which is "
+                                 "not kept here: revoke it there (Settings → REST API "
+                                 "token).").format(made)
+            return add_form(request, 400, **values, step=2, error=error)
         return render(request, "_fleet_added.html", node=node,
                       headers={"HX-Trigger": "refreshFleet"})
 

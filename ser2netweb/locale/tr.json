@@ -3693,5 +3693,7 @@
   "when the account has it": "hesapta varsa",
   "{0} is not an http:// or https:// address of a node (https://host:port).": "{0} bir düğümün http:// ya da https:// adresi değil (https://sunucu:port).",
   "it was added monitor only, or its token may not install updates": "yalnızca izleme olarak eklendi ya da token'ı güncelleme kuramaz",
-  "it is another row’s node (the same node id): choose it once": "başka bir satırın düğümü (aynı düğüm kimliği): bir kez seç"
+  "it is another row’s node (the same node id): choose it once": "başka bir satırın düğümü (aynı düğüm kimliği): bir kez seç",
+  "A user name and password are sent only over https://: for an http:// address, paste a token made on the node.": "Kullanıcı adı ve parola yalnızca https:// üzerinden gönderilir: bir http:// adresi için düğümde oluşturulmuş bir token'ı yapıştır.",
+  "The node made the token “{0}” for this page, which is not kept here: revoke it there (Settings → REST API token).": "Düğüm bu sayfa için “{0}” token'ını oluşturdu; burada saklanmıyor: onu orada iptal et (Ayarlar → REST API token'ı)."
 }
