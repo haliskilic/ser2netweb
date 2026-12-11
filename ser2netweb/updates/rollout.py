@@ -568,9 +568,9 @@ class Rollout:
         first = self.clock()
         while True:
             try:
-                await self.state.updates.install(
+                await self.state.updates.install(   # (live changes don't hold it up)
                     d["version"], by=f"rollout {d['id']} ({d['by']})", force=bool(d["force"]),
-                    ip=self._ip)
+                    ip=self._ip, drop_live=True)
             except InstallRefused as e:
                 if e.code != "busy" or self.clock() - first >= BUSY_MAX_S:
                     await self._set(n, "skipped", f"{e.code}: {_text(str(e))}")

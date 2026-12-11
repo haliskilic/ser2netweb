@@ -392,13 +392,23 @@ def test_updates() -> None:
                 await found(c)
                 await refused("busy", c.install(PATCH, by="admin"),
                               "2 live changes are not saved as default and will be lost.")
+                # waiting for something else: the page lists that, not the live changes
+                from ser2netweb.web.routes import updates as updates_routes
+                st.updates = c
+                st.pending_imports = {"t": {"created": time.monotonic(), "user": "op"}}
+                view = updates_routes.auto_view(st)
+                assert view["state"] == "waiting-busy" and len(view["busy"]) == 1 and \
+                    "waits to be confirmed" in view["busy"][0], view["busy"]
+                assert view["live"] == "2 live changes are not saved as default and will " \
+                    "be lost.", view["live"]
+                st.pending_imports = {}
                 assert auto(c)["state"] == "install", auto(c)
                 await c._auto()
                 await c.wait_installing()
                 assert len(fake.calls) == 1 and fake.calls[0]["requested_by"] == "auto"
-                assert any(f"auto: installing ser2netweb {PATCH}" in x and "2 live change(s) "
-                           "not saved as default are dropped by its restart" in x
-                           for x in st.lines), st.lines
+                assert any(f"installing ser2netweb {PATCH} (auto): 2 live change(s) not saved "
+                           "as default are dropped by its restart" in x for x in st.lines), \
+                    st.lines
                 await c.stop()
         asyncio.run(scenario())
     print("updates: an admin's install is refused (busy) for live changes without force; the "

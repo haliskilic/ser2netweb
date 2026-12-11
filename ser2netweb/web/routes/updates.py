@@ -123,7 +123,7 @@ def auto_view(state: AppState) -> Optional[dict[str, Any]]:
     return {**a, "version": version,
             "reason_texts": [reason_text(r, source) for r in a.get("reasons") or []],
             # (what it waits for, in the page's language)
-            "busy": _guards.busy(state) if a["state"] == "waiting-busy" else [],
+            "busy": _guards.busy(state, live=False) if a["state"] == "waiting-busy" else [],
             # (the live changes its restart drops: they don't hold it up)
             "live": _guards.live_changes_text(state),
             "next_try": _local(a.get("next_try_at")),

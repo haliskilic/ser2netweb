@@ -222,8 +222,10 @@ class Updates:
         return {"available": self.available, "state": self.state, "version": self.version,
                 "detail": self.detail}
 
-    async def install(self, version, *, by, force=False, approve_unverified=False, ip="local"):
+    async def install(self, version, *, by, force=False, approve_unverified=False, ip="local",
+                      drop_live=False):
         self.calls.append({"version": version, "by": by, "force": force, "ip": ip})
+        self.dropped_live = drop_live   # (a rollout's own install: live changes don't count)
         if self.refusals:
             raise self.refusals.pop(0)
         self.state, self.version = "installing", version

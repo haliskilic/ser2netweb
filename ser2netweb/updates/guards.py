@@ -9,8 +9,9 @@ good, each as a sentence in the current language (a page's, else English):
     capture of a mapping (it would go on after the restart, with a gap);
   * a mappings import that was uploaded and waits to be confirmed;
   * live changes of mappings and CAN buses that are not saved as default (ser2netweb/live.py:
-    a restart drops them) — not for the mode auto (busy(live=False)), which installs all
-    the same and says in its log line how many it dropped (live_changes_text).
+    a restart drops them) — not for the mode auto and a fleet rollout (busy(live=False),
+    UpdateChecker.install(drop_live=True)), which install all the same and log how many
+    they drop (live_count).
 
 While that list is not empty, an install an admin asks for needs `force`. counts() are
 for information only: the clients that would be disconnected (they connect again).
