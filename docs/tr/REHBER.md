@@ -3021,6 +3021,8 @@ değilken yazar.
 
 ### Filo güncellemeleri
 
+![Filo güncellemeleri](../screenshots/tr/07-fleet.png)
+
 **Filo güncellemeleri** sayfası (üst çubuktaki *Filo güncellemeleri*, yalnızca adminler;
 `/fleet`) tek bir tabloda bu düğümü, LAN cluster'ın düğümlerini (cluster açıkken) ve orada
 adresi ve bir REST API token'ıyla eklenen **uzak düğümleri** gösterir: her birinin ne

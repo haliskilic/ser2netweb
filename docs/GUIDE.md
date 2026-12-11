@@ -2909,6 +2909,8 @@ ID is used by another node too), `silent` — and `heard_at`),
 
 ### Fleet updates
 
+![Fleet updates](screenshots/07-fleet.png)
+
 The **Fleet updates** page (the top bar's *Fleet updates*, admins only; `/fleet`) shows, in one
 table, this node, the nodes of the LAN cluster (while the cluster is on) and **remote nodes**
 added there by their address and a REST API token: what each runs, how it is installed and
