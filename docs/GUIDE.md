@@ -1354,13 +1354,17 @@ before; `config.json`'s format is unchanged.
   afresh with the default ones. Whoever may change a mapping (operators) may save it or put
   it back; a CAN bus's need an admin, as its edits do (its settings panel stays
   operator-when-allowed).
-- **Clashes:** what is saved alone has to fit the others' defaults. If mapping A moved live
+- **Clashes:** what is saved or put back is held to the rules an edit is (ser2netweb's own
+  ports, port pools, a serial port another enabled mapping uses, the admin UI's TLS key, MQTT
+  client IDs and topics), and what is saved alone has to fit the others' defaults. If mapping A moved live
   to the port mapping B's default still uses, saving A alone is refused, naming B: save B as
   default too, or all of them. Going back is checked against the others' live versions the
   same way.
 - **Files:** a live delete keeps the mapping's log and trace files (a CAN bus's folder with
   its databases and replays) until the delete is saved as default, so *Back to default*
-  finds them; a mapping that existed live only and is put back is deleted with its files. A
+  finds them; a mapping or bus that exists live only goes with its files when it is deleted
+  or put back to default. A CAN bus's database file detached live stays while the bus's
+  default attaches it (`"kept": true` in the REST answer) and goes once neither does. A
   timed capture's end is kept in the default too (it survives a restart as before).
 - **Restart, reload, restore, update:** a restart runs the defaults; the live changes it
   drops are named in the log and in the audit log (`live_changes_dropped`). A reload of

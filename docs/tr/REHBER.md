@@ -1405,14 +1405,19 @@ kaydedilir; `config.json`'un biçimi değişmez.
   bir CAN hattı varsayılan ayarlarla yeniden başlar. Bir eşlemeyi değiştirebilen (operator)
   onu kaydedebilir ya da geri döndürebilir; bir CAN hattınınki, düzenlemeleri gibi admin
   ister (ayar paneli izin verildiğinde operator'lere açık kalır).
-- **Çakışmalar:** tek başına kaydedilen, diğerlerinin varsayılanlarına uymalıdır. A eşlemesi
+- **Çakışmalar:** kaydedilen ya da geri döndürülen, bir düzenlemenin uyduğu kurallara uyar
+  (ser2netweb'in kendi portları, port havuzları, etkin başka bir eşlemenin kullandığı seri
+  port, yönetim arayüzünün TLS anahtarı, MQTT client ID'leri ve topic'leri); tek başına
+  kaydedilen, diğerlerinin varsayılanlarına da uymalıdır. A eşlemesi
   canlı olarak B eşlemesinin varsayılanının hâlâ kullandığı porta geçtiyse A'yı tek başına
   kaydetmek B'nin adıyla reddedilir: B'yi de varsayılan olarak kaydedin ya da hepsini.
   Varsayılana dönmek de diğerlerinin canlı hâllerine göre aynı şekilde denetlenir.
 - **Dosyalar:** canlı bir silme, eşlemenin log ve trace dosyalarını (bir CAN hattının
   veritabanları ve oynatmalarıyla klasörünü) silme varsayılan olarak kaydedilene kadar
   korur; böylece *Varsayılana dön* onları bulur. Yalnızca canlı olarak var olan bir eşleme
-  varsayılana döndürülünce dosyalarıyla silinir. Süreli bir kaydın bitişi varsayılanda da
+  ya da hat, silinince ya da varsayılana döndürülünce dosyalarıyla gider. Bir CAN hattının
+  canlı olarak ayrılan veritabanı dosyası, hattın varsayılanı onu bağladıkça kalır (REST
+  yanıtında `"kept": true`) ve hiçbiri bağlamayınca gider. Süreli bir kaydın bitişi varsayılanda da
   tutulur (yeniden başlatmadan eskisi gibi sağ çıkar).
 - **Yeniden başlatma, yeniden yükleme, geri yükleme, güncelleme:** yeniden başlatma
   varsayılanları çalıştırır; düşürdüğü canlı değişiklikler log'da ve denetim kaydında

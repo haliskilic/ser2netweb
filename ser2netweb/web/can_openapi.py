@@ -565,7 +565,12 @@ def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                   "attached to the bus unless attach=false."),
             "delete": op("Remove a database file (admin token)", ("200", "CanDatabases",
                                                                  "removed"),
-                         "NotFound", "SaveFailed", write=True),
+                         "NotFound", "SaveFailed", write=True,
+                         description="Detached live (a live change of the bus); the file "
+                                     "is deleted at once unless the bus's default "
+                                     "(config.json) still attaches it: then the answer has "
+                                     "`\"kept\": true`, and the file goes once neither "
+                                     "attaches it (POST .../save-default)."),
         },
         "/can/buses/{bid}/signals": {"parameters": [bid], "get": op(
             "Decoded signals, latest values", ("200", "CanSignalValues", "values"),

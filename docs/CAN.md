@@ -248,7 +248,8 @@ live: a greyed **Deleted live** row, its folder with its databases and replays k
 form and the page the **Differences from the default**; an admin keeps the change with
 **Save as default** (or the form's **Apply and save as default**) or drops it with **Back
 to default**, after which a bus whose settings were set live starts afresh with the
-default ones. The settings panel stays an operator's where the bus allows it; saving the
+default ones. A database file detached live stays while the default attaches it (the
+DELETE's answer says `"kept": true`), and goes once neither does. The settings panel stays an operator's where the bus allows it; saving the
 bus as default needs an admin, as its edits.
 
 ## The bit rate on Linux

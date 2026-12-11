@@ -3499,5 +3499,7 @@
   "“{0}” is back to default on {1}.": "“{0}” {1} üzerinde varsayılana döndü.",
   "“{0}” is deleted: it existed live only.": "“{0}” silindi: yalnızca canlı olarak vardı.",
   "“{0}” has no live change.": "“{0}” için canlı değişiklik yok.",
-  "“{0}” on {1} has no live change.": "{1} üzerindeki “{0}” için canlı değişiklik yok."
+  "“{0}” on {1} has no live change.": "{1} üzerindeki “{0}” için canlı değişiklik yok.",
+  "Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).": "“%(name)s” eşlemesi silinsin mi? Yalnızca canlı olarak var: logu ve trace dosyaları da silinir (yedekler bunları tutmaz).",
+  "Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.": "“%(name)s” CAN hattı silinsin mi? Yalnızca canlı olarak var: periyodik çerçeveleri ve onun için tutulan dosyalar da silinir."
 }

@@ -92,7 +92,7 @@
             <a class="btn sm" id="{{ rid }}-open" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}">{{ t.open }}</a>
             {% if is_admin %}
             <a class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}/edit">{{ t.edit }}</a>
-            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.delete }}</button>
+            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}"{% if live.changes.get(b.id) == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.', name=b.label()) }}"{% endif %}>{{ t.delete }}</button>
             {% endif %}
           </div>
           {% if is_admin and lc %}

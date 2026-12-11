@@ -314,6 +314,8 @@ def test_dashboard() -> None:
         assert "Put “alpha-live” back to its default? Its live settings are discarded." in \
             html.unescape(page)
         assert "It exists live only: it has no default to go back to." in html.unescape(page)
+        assert "Delete mapping “alpha-live (copy)”? It exists live only: its log and trace " \
+            "files are deleted too" in html.unescape(page), "a mapping added live goes at once"
         from test_ui_markup import check_table_contract
         table = page[page.index('<div class="table-scroll">'):]
         check_table_contract(table, "the mappings with live changes")
