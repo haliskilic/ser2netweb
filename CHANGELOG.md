@@ -72,7 +72,9 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   written only when there are some, kept by a backup restore unless its credentials are
   restored too; a release before 3.5.0 notes them as unknown keys and leaves them out when it
   saves, so the tokens with a scope stop working there. The cluster panel's warning that the
-  nodes run different versions is a note when only the early ring is ahead.
+  nodes run different versions is a note when only the early ring is ahead. `/fleet` is a
+  page now: a public URL (Settings → *Reverse proxy*) whose path begins with it is left out at
+  the start, with a note, as one beginning with another page is.
 
 ## [3.4.0] — 2026-12-11
 **Live and default settings.** A change of a mapping or a CAN bus, from the web UI, the REST
