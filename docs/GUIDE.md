@@ -1403,7 +1403,9 @@ with the history itself.
 numbers go on across restarts); session 0 is the device side itself. A session records its
 kind, its address (`ip:port`), the user, its role and whether it may write, and when it
 closes why and how many bytes went each way (*in*: what it sent towards the device, *out*:
-what it was sent).
+what it was sent). A party that connected while the line had no history yet (the history
+turned on later, off and on again, a slow start) gets its session with its first recorded
+bytes, marked `resumed`: what it sends is never recorded as session 0.
 
 | Kind | Who | User |
 |---|---|---|
@@ -1423,69 +1425,96 @@ gateway's poll, a pulse's off-write, a safe value) is session 0. What the device
 requester: it is recorded in that session's name, with the unit id the master sent and its
 transaction id, and so is its request; bytes no request waited for are marked *dropped*. A
 serial-to-serial bridge records *A>B* and *B>A*. Recorded traffic is stored as it went,
-passwords typed to a device included (no redaction).
+passwords typed to a device included (no redaction). Each chunk keeps the time it was read
+or written; the capture points hand the traffic to the history in batches (every 100 ms or
+64 KB), which moves no timestamp.
 
-**Line events**, each with the user who caused it where there is one (an account, a REST
-API token as `api-token:<name>`, a cluster node's user as `ali (via nodeA)`):
+**Line events**, each with the user who caused it where there is one, and how that user
+acts next to the name (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;
+`via`: the node of a cluster call). An account is shown by its name, a REST API token as
+`api-token:<name>`, a cluster node's user as `ali (via nodeA)` with `auth` `cluster`: an
+account that is merely named so shows its own `auth`.
 
 | Event | When |
 |---|---|
 | `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
 | `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name; `serial-settings-restored` after it left |
 | `break` | a serial BREAK (a telnet client's, the web console's) |
-| `kick`, `refused` | a client kicked to make room (in its session's name), a connection refused by the allow-list, at max connections or with the port not open (at most one a minute per address and reason, with how many were held back) |
-| `write-refused` | an MQTT write refused (read-only, too long, busy) |
-| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live, also by an import), started, stopped, restarted |
+| `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; the next one after a minute says how many were held back (`held`) and from how many addresses, so senders that are not let in can't fill the history |
+| `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen |
+| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live; also by an import, a reload of config.json and a backup restore: `via`), started, stopped, restarted; a save of the form with nothing changed records nothing |
 | `save-default`, `revert` | a live change saved as default or put back |
 | `capture-start`, `capture-end` | a timed capture began, was stopped or ran out |
 | `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
 
-A clock step of the system clock and the gaps (traffic that could not be recorded) are
-recorded by the history itself. A deleted mapping keeps its history: it is listed as
-deleted, with its name, until an admin deletes it.
+The events of a change of the configuration are written once config.json has the change: a
+deletion or a save that fails records nothing. Saving a deletion as default records nothing
+either (the mapping's line is closed by then; its live deletion was recorded). A clock step
+of the system clock and the gaps (traffic that could not be recorded) are recorded by the
+history itself. A deleted mapping keeps its history: it is listed as deleted, with its name,
+until an admin deletes it. Changes of a device's modem lines (CTS, DSR, CD, RI) are not
+recorded.
 
 For other features, `ser2netweb/history/capture.py` has the helpers that record into a
 line: `record_event(state, "m-<id>", what, user, **details)` (also `mapping_event`,
-`bus_event`) and `Session(line, kind, peer, user, role)` with `to_device()`, `received()`
-and `close(reason)`.
+`bus_event`) and `Session(line_of(state, key), kind, peer, user, role)` with `to_device()`,
+`received()` and `close(reason)`.
 
 ### Replay as a virtual device
 
 A time range or one session of a mapping's history can be played back on a temporary TCP
 port, where ser2netweb answers as the recorded device: to try a client program, a SCADA
 configuration or a script without the device. **Nothing is sent to the serial port.**
-Operators and admins start and stop replays (a viewer sees the list); at most 8 run at once.
+Operators and admins start and stop replays; viewers see the list without the ports and
+addresses (the port gives the recorded traffic to whoever may connect); at most 8 run at
+once.
 
 - **Timed:** each client that connects gets the device side as it was recorded, from the
   start: with the recorded gaps, faster or slower (*Speed*: 2 = twice as fast), or as fast
-  as possible (*Speed* 0); with *Loop* again and again. What the client sends is ignored.
-- **Request/response:** for polled protocols. What went to the device up to its answer is a
-  request, what came back the answer. When a client sends bytes equal to a recorded request,
-  the recorded answer follows (when the request was answered several times, the next answer
-  each time, round and round); other bytes are skipped. On a Modbus gateway's line the port
-  speaks Modbus/TCP: a request is looked up as the RTU request the gateway put on the bus
-  (its unit map applied), answered with the recorded reply under the client's transaction
-  id, and one never recorded gets exception 0x0B.
-- **The port** listens like the mapping (its bind address, IPv4 and IPv6 when it takes both;
-  a serial-to-serial bridge on 127.0.0.1 only), takes only the mapping's allowed client IPs,
-  uses its TLS certificate when it has one, and closes when no client has been connected
-  for the idle time (10 minutes by default) and after its time limit (1 hour by default, 24
-  hours at most). *Port* 0 takes any free port; a port of the web UI or of another mapping
-  is refused. A mapping that was deleted can't be replayed (its port settings are gone).
+  as possible (*Speed* 0); with *Loop* again and again. It is read from the history as it
+  plays (nothing is loaded whole) and paced by what the client takes. What the client sends
+  is ignored.
+- **Request/response:** for polled protocols. What went to the device from one session, up
+  to the device's answer, is a request (its chunks less than 50 ms apart, at most 4 KB),
+  what came back before the next request or a second's silence the answer (at most 64 KB);
+  a request the device did not answer is left out, never joined to the next one. When a
+  client sends bytes that begin with a recorded request, the longest one there is answered
+  with its recorded answer (when it was answered several times, the next answer each time,
+  round and round), then the next request in what it sent: two requests in one packet are
+  both answered; bytes no request starts with are skipped; the start of a longer request
+  waits 0.2 s for the rest; a client that sends 1 MB that matches nothing is disconnected.
+  The requests are indexed when the replay starts (at most 32 MB of memory; a longer range
+  indexes its first part and says so). On a Modbus gateway's line the port speaks
+  Modbus/TCP: each recorded request (the unit the master sent, the PDU) is paired with the
+  reply that went to the same session and transaction; a request without one (an offline
+  unit, a broadcast, a timeout) stays unanswered; a client's request gets the recorded
+  reply under its own transaction id, one never recorded exception 0x0B.
+- **The port.** A mapping that listens itself (a TCP server, a UDP mapping without a fixed
+  reply address): the replay listens like it (its bind address, IPv4 and IPv6 when it takes
+  both, its allowed client IPs, a TCP server's TLS certificate). A mapping that does not
+  (connect-out, a UDP mapping with a reply address, a serial-to-serial bridge) and a deleted
+  mapping's history (kept until an admin deletes it): **127.0.0.1 only**. Either way an admin
+  may give a bind address together with allowed client IPs instead. The replay closes when
+  no client has been connected for the idle time (10 minutes by default), after its time
+  limit (1 hour by default, 24 hours at most), when its mapping is deleted or changes where
+  it listens (address, allowed client IPs, TLS), and when a mapping is set to its port.
+  *Port* 0 takes any free port; a port of the web UI, a port pool, a CAN bus's service,
+  another mapping or another replay is refused.
 - **Where:** the Replay box of a mapping's History tab (a session or the range shown can be
   replayed from there), and the REST API (feature `history-replay`, operator tokens to start
   and stop):
   - `POST /api/v1/history/m-<id>/replay`, body `{"from": …, "to": …, "session": 3,
     "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
-    (all optional; times in RFC 3339 or epoch ns; `mode` `timed` or `reply`): 201 the job,
-    with its `port` and `address`; 400 invalid, 404 no such mapping, 409 `busy`, `empty`
-    (nothing to replay there), `gone` (the mapping was deleted), `port`;
-  - `GET /api/v1/jobs` (`?line=m-<id>`): the replays running and the last 50 ended;
-    `GET /api/v1/jobs/{id}`: one, with its progress; `DELETE /api/v1/jobs/{id}`: stop it.
-- **Recorded:** `replay_start`, `replay_stop` (by the user) and `replay_end` (idle or time
-  limit) in the audit log; `replay-start`, `replay-client`, `replay-end` in the line's own
-  history. At most 32 MB of the history are loaded for one replay (a longer range plays its
-  first part and says so).
+    (all optional; times in RFC 3339 or epoch ns; `mode` `timed` or `reply`; an admin
+    token may add `"bind"` and `"allowed"`): 201 the job, with its `port` and `address`;
+    400 invalid, 403 `bind` without an admin token, 404 no such mapping, 409 `busy`,
+    `empty` (nothing to replay there), `port`;
+  - `GET /api/v1/jobs` (`?line=m-<id>`): the replays running and the last 50 ended (a viewer
+    token gets no port or address); `GET /api/v1/jobs/{id}`: one, with each client's
+    progress; `DELETE /api/v1/jobs/{id}`: stop it.
+- **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
+  `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
+  `replay-start`, `replay-client`, `replay-end` in the line's own history.
 
 ## CAN buses
 
