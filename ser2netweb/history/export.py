@@ -105,6 +105,13 @@ FORMATS: dict[str, ExportFormat] = {f.name: f for f in (
 CONTENT_MODES = ("hex", "text", "both")
 
 
+class ExportError(RuntimeError):
+    """The history could not be read on in the middle of an export (a block that can't be
+    read or a segment gone meanwhile, a raw archive's segment that can't be read): what was
+    made so far is incomplete. Raised from the iterator, never swallowed: a download then
+    breaks off (the client sees an incomplete answer), an upload fails."""
+
+
 class FormatUnavailable(RuntimeError):
     """A format whose optional package is missing (the text says what to install)."""
 
@@ -316,9 +323,44 @@ class _Line:
         return lines
 
 
+_ALL_TYPES = [name for name in R.NAMES.values() if name != "meta"]
+
+
+def damage_of(ev: Event) -> Optional[str]:
+    """Why the reader could not read the block an event stands for, when it is one of the
+    reader's own (HistoryReader._events_of: a GAP "damaged" with the segment and the
+    error), else None."""
+    if ev.type != R.GAP or ev.sid != 0:
+        return None
+    a = ev.attrs
+    if a.get("why") == "damaged" and "seq" in a and "error" in a:
+        return f"segment {a['seq']}: {a['error']}"
+    return None
+
+
 def _events(line: _Line, start: Optional[int], end: Optional[int],
             filters: dict[str, Any]) -> Iterator[Event]:
-    return line.reader.iter_events(start, end, **filters)
+    """The events of the range that match the filters, in order. A block the reader can't
+    read (damaged, or its segment deleted meanwhile) raises ExportError, also where the
+    filters would have left its place out: the file would be incomplete without a word.
+    (So the filters are applied here, after the reader, on every record of the range.)"""
+    match = None
+    if filters:
+        match = line.reader._filter(filters.get("session"), filters.get("direction"),
+                                    filters.get("types"), filters.get("text"),
+                                    filters.get("hex"), filters.get("can_id"),
+                                    filters.get("can_mask"))[0]
+    for ev in line.reader.iter_events(start, end, types=_ALL_TYPES):
+        why = damage_of(ev)
+        if why is not None:
+            raise ExportError(f"the history of {line.key} can't be read on ({why}): what was "
+                              "written so far is incomplete; `ser2netweb history verify` "
+                              "checks the line")
+        if match is None:
+            if ev.type != R.SNAPSHOT:
+                yield ev
+        elif match(ev):
+            yield ev
 
 
 def _modbus_of(line: _Line) -> Optional[ModbusDecoder]:
@@ -648,7 +690,7 @@ def _raw(line: _Line, start, end, head: Optional[dict[str, Any]]) -> Iterator[by
 
     def work() -> None:
         try:
-            write_archive(folder, cast(IO[bytes], out), start, end, head)
+            write_archive(folder, cast(IO[bytes], out), start, end, head, strict=True)
         except BaseException as e:  # (handed to the reader of the queue)
             failure.append(e)
         finally:
@@ -669,7 +711,8 @@ def _raw(line: _Line, start, end, head: Optional[dict[str, Any]]) -> Iterator[by
                 break
             yield item
         if failure and not out.cancelled.is_set():
-            raise failure[0]
+            raise ExportError(f"the raw archive of {line.key} could not be made whole: "
+                              f"{failure[0]}") from failure[0]
     finally:
         out.cancelled.set()
         while t.is_alive():
@@ -786,7 +829,7 @@ def write_export(reader: Any, fmt: str, out: Any, start: Optional[int] = None,
     return sum(out.write(p) for p in pieces)
 
 
-__all__ = ["FORMATS", "CONTENT_MODES", "CSV_COLUMNS", "SESSION_COLUMNS", "ExportFormat",
-           "FormatUnavailable", "check", "event_json", "event_line", "filename",
-           "formats_for", "iso_utc", "iter_export", "line_kind", "media_type",
+__all__ = ["FORMATS", "CONTENT_MODES", "CSV_COLUMNS", "SESSION_COLUMNS", "ExportError",
+           "ExportFormat", "FormatUnavailable", "check", "damage_of", "event_json",
+           "event_line", "filename", "formats_for", "iso_utc", "iter_export", "line_kind", "media_type",
            "parse_time", "session_rows", "text_of", "time_text", "write_export"]

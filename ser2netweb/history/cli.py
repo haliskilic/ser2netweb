@@ -17,11 +17,13 @@ folder removed whole is found as well.
 `export` writes a line's history (its folder, or a raw archive) in one of the download
 formats (export.FORMATS: text, csv, jsonl, pcapng, candump, asc, trc, blf, raw,
 sessions-csv, sessions-json) to a file or the standard output: exit status 0, 2 when it
-can't be read or the format or a filter is no such thing.
+can't be read (also in the middle: a block that is damaged; the file is then deleted) or
+the format or a filter is no such thing.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -240,15 +242,21 @@ def _export(args: argparse.Namespace) -> int:
                                         modbus=args.modbus, content=args.content,
                                         encoding=args.encoding, utc=args.utc)
             if args.output:
-                with open(args.output, "wb") as fh:
-                    for piece in pieces:
-                        fh.write(piece)
+                try:
+                    with open(args.output, "wb") as fh:
+                        for piece in pieces:
+                            fh.write(piece)
+                except BaseException:   # (no file that looks whole and is not)
+                    with contextlib.suppress(OSError):
+                        os.remove(args.output)
+                    raise
             else:
                 out = sys.stdout.buffer
                 for piece in pieces:
                     out.write(piece)
                 out.flush()
-    except (OSError, zipfile.BadZipFile, ValueError, export.FormatUnavailable) as e:
+    except (OSError, zipfile.BadZipFile, ValueError, export.FormatUnavailable,
+            export.ExportError) as e:
         print(f"ser2netweb history: {path}: {e}", file=sys.stderr)
         return 2
     return 0

@@ -282,6 +282,56 @@ def test_raw_archive_and_cli(folder, keys):
           "it (filters, gzip), refuses what it can't read; BLF  OK")
 
 
+def test_failures_raise():
+    """A history that can't be read on fails the export, never ends it as if whole: a
+    damaged block (also where the filters leave its place out), a raw archive's segment that
+    can't be read; the command line then deletes what it had written."""
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_bad_")
+    try:
+        key = data.build_many(tmp, n=3000)
+        folder = os.path.join(tmp, key)
+        segs = sorted(n for n in os.listdir(folder) if n.endswith(".s2h"))
+        assert len(segs) >= 2, segs
+        path = os.path.join(folder, segs[0])
+        with open(path, "r+b") as fh:   # (a byte in the middle of its block's data)
+            fh.seek(os.path.getsize(path) // 2)
+            byte = fh.read(1)
+            fh.seek(-1, os.SEEK_CUR)
+            fh.write(bytes([byte[0] ^ 0xFF]))
+        for fmt, flt in (("text", None), ("csv", {"types": ["to_device"]}),
+                         ("jsonl", {"text": "cmd"}), ("pcapng", {"session": 1})):
+            with HistoryReader(folder) as r:
+                try:
+                    b"".join(hx.iter_export(r, fmt, filters=flt))
+                except hx.ExportError as e:
+                    assert f"segment {int(segs[0][:8])}" in str(e) and key in str(e), e
+                else:
+                    raise AssertionError(f"{fmt} {flt}: a damaged block went unnoticed")
+        out = os.path.join(tmp, "out.log")
+        assert history_cli.main(["export", folder, "-f", "text", "-o", out]) == 2
+        assert not os.path.exists(out), "a file that looks whole and is not"
+        # the events view shows the damage as a gap (the History tab), the export fails
+        with HistoryReader(folder) as r:
+            assert any(hx.damage_of(e) for e in r.iter_events(types=["gap"]))
+        if os.name == "posix" and os.geteuid() != 0:   # (root reads whatever its mode)
+            last = os.path.join(folder, segs[-1])
+            os.chmod(last, 0)
+            try:
+                with HistoryReader(folder) as r:
+                    try:
+                        b"".join(hx.iter_export(r, "raw"))
+                    except hx.ExportError as e:
+                        assert "could not be made whole" in str(e), e
+                    else:
+                        raise AssertionError("a raw archive without a segment went unnoticed")
+            finally:
+                os.chmod(last, 0o600)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("failures raise: a damaged block fails every format (filters or not), the command "
+          "line leaves no file; a raw archive's unreadable segment fails it  OK")
+
+
 def test_names_and_times():
     assert hx.filename("PLC 1/ä", "text", data.START, data.START + 10**9) == \
         "PLC_1_history_20270115-080000_20270115-080001.log"
@@ -322,6 +372,7 @@ if __name__ == "__main__":
             test_pcapng(folder, keys)
             test_raw_archive_and_cli(folder, keys)
             test_names_and_times()
+            test_failures_raise()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print("\nPASS: the traffic history's downloads")

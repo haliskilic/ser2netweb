@@ -1742,7 +1742,10 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 | Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan |
 
 Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
-aralık, süzgeçler).
+aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
+sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
+tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
+başladığı dosyayı siler.
 
 ### Kim neyi görür
 

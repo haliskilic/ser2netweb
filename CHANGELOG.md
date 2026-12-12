@@ -68,6 +68,15 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   path begins with it is left out at the start, with a note, as one beginning with another
   page is.
 
+### Fixed
+- **A download that fails on the way breaks off instead of looking complete.** An answer
+  streamed as it is made (a traffic history download, also the other streamed downloads of
+  the web UI and the REST API) whose making failed in the middle ended as a complete `200`:
+  the file was cut short without a word. The web UI's gate is a plain ASGI middleware now,
+  so such a failure aborts the connection (the client sees an incomplete download) and
+  all.log says `broken off`; the history's exporters raise on a block or segment they can't
+  read instead of leaving it out. Every other answer is as before.
+
 ## [3.5.0] — 2026-12-11
 **Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main
 ring: the main ring installs a release by itself only once the early ring has run it

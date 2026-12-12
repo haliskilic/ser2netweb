@@ -295,6 +295,7 @@ PORTABLE = [
     "test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
     "test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
     "test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

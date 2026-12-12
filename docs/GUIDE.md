@@ -1679,7 +1679,10 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 | Sessions (CSV, JSON) | the session list only, without the traffic |
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
-line, the format, the range, the filters).
+line, the format, the range, the filters). A download that can't be read to its end (a block
+that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
+reports an incomplete download, never a whole one, and all.log says `broken off`;
+`ser2netweb history export` exits with 2 and deletes the file it had begun.
 
 ### Who sees what
 
