@@ -559,8 +559,9 @@ table.history-sessions .h-replay { margin-left: 4px; }
 table.history-lines td .sub, table.history-deleted td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
 table.history-lines form.inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 table.history-lines form.inline input.narrow { width: 6.5rem; }
+/* a row's buttons wrap where its cell (or, on a phone, its card) is narrower than they are:
+   a window just wide enough for the table, a mapping's eight buttons */
+.row-actions .btn-group { flex-wrap: wrap; }
 @media (max-width: 940px) {
-  /* a row's buttons wrap where its card is narrower than they are (a phone) */
-  table.stackable .row-actions .btn-group { flex-wrap: wrap; }
   table.history-events td.h-content { min-width: 0; }
 }
