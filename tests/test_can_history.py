@@ -46,6 +46,7 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -55,13 +56,16 @@ from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.formats import open_writer
 from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, F_TX, Frame, TxRequest
 from ser2netweb.can.history import BusHistory, attach, tx_result
-from ser2netweb.can.history_replay import (HistoryReplayJob, HistoryReplaySpec, parse_time,
-                                           preview)
+from ser2netweb.can.history_replay import (HistoryReplayJob, HistoryReplaySpec, history_frames,
+                                           parse_time, preview)
 from ser2netweb.can.hub import CanHub, CollectSink
 from ser2netweb.can.jobs import JobError, JobRegistry
+from ser2netweb.can.record import RecordManager
 from ser2netweb.can.replay import ReplayJob
+from ser2netweb.can.scheduler import TxOutcome
 from ser2netweb.can.sim import SimBus, SimNode
 from ser2netweb.history import records as R
+from ser2netweb.history.records import Event
 from ser2netweb.history.manager import Line
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import HistoryReader
@@ -234,6 +238,11 @@ def test_rx_and_tx_records_with_results():
         bus.hub.submit(s, [_req(0x150 + i, bytes([i]), ref=10 + i, max_age_ns=300_000_000)
                            for i in range(6)])
         assert sink.wait(lambda k: _results(k).count("expired") == 2, 5), _results(sink)
+        # (the retries take the adapter to error passive: in its history before the flush
+        # ends them; under load that takes a moment, sampled twice a second)
+        assert _wait(lambda: bus.hub.link().state == "error-passive", 10), bus.hub.link()
+        assert _wait(lambda: "error-passive" in [e["state"] for e in
+                                                 bus.rec.line_events("bus-state")], 10)
         assert bus.hub.flush(admin)["flushed"] >= 4
         assert sink.wait(lambda k: _results(k).count("flushed") == 4, 5), _results(sink)
         peer.set_online(True)
@@ -270,15 +279,18 @@ def test_rx_and_tx_records_with_results():
 
 # ---------------------------------------------------------------------------- loss
 class GatedLine:
-    """A Line whose first offer_can_rx waits until `gate` is set (a writer far behind), and
-    which refuses offers bigger than `most` frames (a crowded memory budget)."""
+    """A Line whose first offer_can_rx waits until `gate` is set (a writer far behind),
+    which refuses offers bigger than `most` frames (a crowded memory budget), and refuses
+    the first `refuse_tx` offer_can_tx calls."""
 
-    def __init__(self, line, most=1 << 30):
+    def __init__(self, line, most=1 << 30, refuse_tx=0):
         self.inner = line
         self.gate = threading.Event()
         self.waiting = threading.Event()
         self.most = most
+        self.refuse_tx = refuse_tx
         self.offers: list[int] = []
+        self.tx_offers = 0
 
     def __getattr__(self, name):
         return getattr(self.inner, name)
@@ -291,6 +303,12 @@ class GatedLine:
         if len(frames) > self.most:
             return False
         return self.inner.offer_can_rx(frames)
+
+    def offer_can_tx(self, sid, frame, result):
+        self.tx_offers += 1
+        if self.tx_offers <= self.refuse_tx:
+            return False
+        return self.inner.offer_can_tx(sid, frame, result)
 
 
 def _raws(start, count, can_id=0x100):
@@ -315,13 +333,16 @@ def test_gap_when_the_queue_overflows():
         assert gated.waiting.wait(5)
         for b in range(1, 40):
             hub._handle(_raws(b * 10, 10))
-        assert feed._dropped == 290, feed._dropped
+        # (the 10 frames held for the line count against the 100 too: 90 more queued)
+        assert feed._dropped == 300, feed._dropped
+        assert feed.describe()["queued"] == 100, feed.describe()
         gated.gate.set()
-        assert _wait(lambda: feed.recorded == 400, 10), feed.describe()
+        assert feed.sync(10)   # (the tail the queue dropped is in after a sync)
+        assert feed.recorded == 400, feed.describe()
         hub._handle(_raws(400, 5))
         assert _wait(lambda: feed.recorded == 405, 5), feed.describe()
         assert _counters(rec) == list(range(405))
-        assert feed.lost == 0 and feed.recovered == 290, feed.describe()
+        assert feed.lost == 0 and feed.recovered == 300, feed.describe()
         assert not rec.events(types=["gap"])
     finally:
         feed.stop()
@@ -342,11 +363,11 @@ def test_gap_when_the_queue_overflows():
         # (a burst that ends there: found when the queue is empty, up to the newest frame)
         assert _wait(lambda: feed.recorded + feed.lost == 400, 10), feed.describe()
         gaps = [e.attrs for e in rec.events(types=["gap"])]
-        assert gaps == [{"why": "hub-queue-full", "frames": 240, "first_seq": 111,
+        assert gaps == [{"why": "hub-queue-full", "frames": 250, "first_seq": 101,
                          "last_seq": 350}], gaps
         got = _counters(rec)
-        assert got == list(range(110)) + list(range(350, 400)), (len(got), got[100:120])
-        assert feed.recorded == 160 and feed.lost == 240 and feed.recovered == 50
+        assert got == list(range(100)) + list(range(350, 400)), (len(got), got[90:110])
+        assert feed.recorded == 150 and feed.lost == 250 and feed.recovered == 50
         # a gap in the middle (a batch after it tells), and drops below the hub
         gated.gate.clear()
         gated.waiting.clear()
@@ -364,7 +385,7 @@ def test_gap_when_the_queue_overflows():
         gaps = [e.attrs for e in rec.events(types=["gap"])]
         assert gaps[-1] == {"why": "adapter-dropped", "frames": 7}, gaps
         middle = gaps[1]
-        assert middle["why"] == "hub-queue-full" and middle["first_seq"] == 511, gaps
+        assert middle["why"] == "hub-queue-full" and middle["first_seq"] == 501, gaps
         assert sum(g["frames"] for g in gaps[:-1]) + feed.recorded == 711, (gaps, feed.describe())
     finally:
         feed.stop()
@@ -385,8 +406,8 @@ def test_held_when_the_history_has_no_room():
         hub._handle(_raws(0, 1000))
         assert _wait(lambda: feed.recorded == 1000, 10), feed.describe()
         assert _counters(rec) == list(range(1000))
-        assert gated.offers[:4] == [1000, 1000, 256, 64], gated.offers[:10]
-        assert all(n <= 64 for n in gated.offers[3:]), gated.offers
+        assert gated.offers[:3] == [512, 128, 64], gated.offers[:10]
+        assert all(n <= 64 for n in gated.offers[2:]), gated.offers
         assert feed.lost == 0
     finally:
         feed.stop()
@@ -469,7 +490,7 @@ def test_line_events_with_users():
         table = bus.rec.reader().session_table()
         assert table[job_sid]["kind"] == "job" and table[job_sid]["user"] == "dave", table
         adapter = bus.rec.line_events("adapter")
-        assert adapter[0]["state"] == "running", adapter
+        assert adapter[0]["state"] == "running" and adapter[0]["confirms_tx"] is True, adapter
     finally:
         peer.close()
         bus.rec.close()
@@ -683,6 +704,344 @@ def test_replay_refusals_as_a_file_replay():
           "listen-only  OK")
 
 
+# ---------------------------------------------------------------------------- review fixes
+class _SlowStore:
+    """A store whose flush() waits first (a history writer that is behind)."""
+
+    def __init__(self, store, delay):
+        self.store, self.delay = store, delay
+
+    def flush(self):
+        time.sleep(self.delay)
+        return self.store.flush()
+
+
+class _FakeHistory:
+    def __init__(self, rec, delay=0.0):
+        self.rec, self.delay = rec, delay
+
+    def store(self, key):
+        return _SlowStore(self.rec.store, self.delay)
+
+    def reader(self, key):
+        return HistoryReader(self.rec.folder)
+
+
+class _FakeCan:
+    """What RecordManager needs of a CanManager, for one Bus."""
+
+    def __init__(self, bus, history):
+        self._bus = bus
+        bid = bus.hub.bus.id
+        self.state = SimpleNamespace(config=SimpleNamespace(
+            get_can_bus=lambda b: bus.hub.bus if b == bid else None), history=history)
+        self.jobs = bus.reg
+        self.loggers = {}
+
+    def hub(self, bus_id):
+        return self._bus.hub
+
+    def job_audit(self, bus_id):
+        return None
+
+
+def test_replay_start_leaves_the_job_registry_free():
+    bus = Bus("hist-h1")
+    peer = SimNode(bus.name, "peer", RATE)
+    try:
+        sender, ssink = bus.session("sam")
+        t_from, t_to = _record_traffic(bus, peer, sender, ssink, n_rx=6, n_tx=2)
+        records = RecordManager(_FakeCan(bus, _FakeHistory(bus.rec, delay=1.5)))
+        out = {}
+
+        def start():
+            out["job"] = records.history_replay(bus.hub.bus.id, {"from": t_from, "to": t_to},
+                                                user="op", role="operator")
+        th = threading.Thread(target=start)
+        th.start()
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        bus.reg.jobs(bus.hub.bus.id)          # (what CanManager.status() calls on the loop)
+        waited = time.monotonic() - t0
+        th.join(15)
+        assert waited < 0.2, f"the job registry was held {waited:.2f} s"
+        job = out["job"]
+        assert job.wait(15) and job.state == "done", job.status()
+        # a job given to the registry itself (its check of the source in its start): the
+        # registry's lock is not held while it starts either
+        slow = _SlowStore(bus.rec.store, 1.5)
+        job = HistoryReplayJob(bus.hub, {"from": t_from, "to": t_to}, user="op",
+                               role="operator", reader=HistoryReader(bus.rec.folder),
+                               flush=lambda: slow.flush().result(10))
+        th = threading.Thread(target=bus.reg.add, args=(job,))
+        th.start()
+        time.sleep(0.3)
+        t0 = time.monotonic()
+        listed = bus.reg.jobs(bus.hub.bus.id)
+        waited = time.monotonic() - t0
+        th.join(15)
+        assert waited < 0.2 and job in listed, (waited, listed)
+        assert job.wait(15) and job.state == "done", job.status()
+        # nothing to send: refused before it is registered (the scan is complete)
+        try:
+            RecordManager(_FakeCan(bus, _FakeHistory(bus.rec))).history_replay(
+                bus.hub.bus.id, {"from": t_from, "to": t_to, "direction": "rx",
+                                 "ids": "7FF"}, user="op", role="operator")
+            raise AssertionError("a replay with nothing to send started")
+        except JobError as e:
+            assert e.code == "bad-request", e.code
+    finally:
+        peer.close()
+        bus.close()
+    print("a history replay's start writes and reads the history before the job registry's "
+          "lock: the bus pages are not held up  OK")
+
+
+def test_frames_of_a_session_that_closes():
+    bus = Bus("hist-h2", tx={"window": 1})
+    peer = SimNode(bus.name, "peer", RATE)
+    try:
+        s, sink = bus.session("alice")
+        peer.set_online(False)                     # nobody acknowledges: retried forever
+        codes = bus.hub.submit(s, [_req(0x100 + i, bytes([i]), max_age_ns=10_000_000_000)
+                                   for i in range(5)])
+        assert codes == ["queued"] * 5, codes
+        time.sleep(0.3)
+        hsid = s.history_sid
+        bus.hub.close_session(s, "client went away")
+        peer.set_online(True)
+        assert _wait(lambda: any(r.can_id == 0x100 for r in peer.frames()), 5)
+        assert _wait(lambda: hsid in bus.rec.reader().session_table() and not
+                     bus.rec.reader().session_table()[hsid]["open"], 10)
+        tx = [e for e in bus.rec.frames() if e.type == R.CAN_TX]
+        assert [(e.can_id, e.sid, e.can_result) for e in tx] == \
+            [(0x101, hsid, "failed"), (0x102, hsid, "failed"), (0x103, hsid, "failed"),
+             (0x104, hsid, "failed"), (0x100, hsid, "ok")], tx
+        row = bus.rec.reader().session_table()[hsid]
+        assert row["close_no"] > max(e.no for e in tx), "the close after its frames"
+        assert (row["reason"], row["frames_out"], row["failed"]) == \
+            ("client went away", 1, 4), row
+    finally:
+        peer.close()
+        bus.close()
+    print("a session that closes: its queued frames are CAN_TX failed of it, the one in "
+          "flight its CAN_TX ok when it went, and its close after them  OK")
+
+
+def test_refusals_are_bounded():
+    rec = Rec()
+    name = "hist-m1"
+    SimBus.discard(name)
+    hub = CanHub(_cfg(name), log=LOG)
+    gated = GatedLine(rec.line)
+    feed = BusHistory(hub, gated, queue_frames=1000)
+    hub.history = feed
+    hub.start()
+    peer = SimNode(name, "peer", RATE)
+    try:
+        assert _wait(lambda: hub.state == "running", 5)
+        peer.send(0x100, b"\x01")                    # held at the gate: the feed waits
+        assert gated.waiting.wait(5)
+        v = hub.open_session("socketcand", "10.0.0.66:5555", "viewer", "10.0.0.66:5555",
+                             False, CollectSink())
+        n = 0
+        longest = 0
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.5:
+            hub.submit(v, [_req(0x123, bytes([n & 0xFF] * 8)) for _ in range(100)])
+            n += 100
+            longest = max(longest, len(feed._q))
+        assert longest < 200, f"the feed's queue grew to {longest} with {n} refusals"
+        gated.gate.set()
+        assert feed.sync(30)
+        hub.close_session(v, "bye")
+        assert feed.sync(30)
+        rec.flush()
+        refused = [e for e in rec.frames() if e.type == R.CAN_TX and e.can_result == "refused"]
+        summaries = rec.line_events("tx-refused")
+        counted = sum(e["count"] for e in summaries)
+        assert len(refused) <= 3 * 20 and summaries, (len(refused), summaries)
+        assert len(refused) + counted == n, (len(refused), counted, n)
+        assert all(e["refusals"] == {"not-allowed": e["count"]} for e in summaries), summaries
+        row = rec.reader().session_table()[v.history_sid]
+        assert row["refusals"] == {"not-allowed": n} and row["refused"] == n, row
+    finally:
+        peer.close()
+        hub.stop()
+        rec.close()
+    print("refusals: one by one up to 20 per second and session, the rest counted in "
+          "tx-refused events; the queue stays small while the history is behind  OK")
+
+
+def test_event_times_are_when_they_happened():
+    rec = Rec()
+    name = "hist-m2"
+    SimBus.discard(name)
+    hub = CanHub(_cfg(name), log=LOG)
+    gated = GatedLine(rec.line)
+    feed = BusHistory(hub, gated)
+    hub.history = feed
+    hub.start()
+    peer = SimNode(name, "peer", RATE)
+    try:
+        assert _wait(lambda: hub.state == "running", 5)
+        peer.send(0x100, b"\x01")
+        assert gated.waiting.wait(5)
+        opened = time.time_ns()
+        s = hub.open_session("web", "ali", "operator", "10.0.0.5:1", True, CollectSink())
+        hub.lock_take("ali", ("tx",), 60, role="operator")
+        time.sleep(1.0)
+        gated.gate.set()
+        assert feed.sync(10)
+        rec.flush()
+        evs = [e for e in rec.events(types=["session_open", "line_event"])
+               if e.type == R.SESSION_OPEN or e.attrs.get("what") == "lock"]
+        assert len(evs) == 2, evs
+        assert all(0 <= e.ts - opened < 300_000_000 for e in evs), \
+            [(e.name, (e.ts - opened) / 1e9) for e in evs]
+        hub.close_session(s)
+    finally:
+        peer.close()
+        hub.stop()
+        rec.close()
+    print("a session's open and a lock are recorded with the time they happened, also when "
+          "the history hands them over a second later  OK")
+
+
+def test_replay_streams_and_stops_at_once():
+    bus = Bus("hist-m3")
+    try:
+        base = time.time_ns() - 300 * 10**9
+        n = 100_000
+        chunk = []
+        for i in range(n):
+            chunk.append(Frame(i + 1, base + i * 1_000_000, 0, 0x100 + (i & 0xFF), 0, 8,
+                               i.to_bytes(8, "little"), 0))
+            if len(chunk) == 4000:
+                while not bus.rec.store.offer_can_rx(chunk):
+                    time.sleep(0.01)
+                chunk = []
+        bus.rec.flush()
+        t0 = time.monotonic()
+        job = bus.reg.add(_job(bus, {"from": base, "to": base + n * 1_000_000}))
+        assert _wait(lambda: job.status()["result"].get("submitted", 0) >= 1, 2), \
+            job.status()
+        first = time.monotonic() - t0
+        result = job.status()["result"]
+        assert result["estimated"] and result["frames"] >= n, result
+        t1 = time.monotonic()
+        job.stop("op")
+        assert job.wait(5) and job.state == "cancelled", job.status()
+        took = time.monotonic() - t1
+        assert first < 1.5 and took < 1.0, (first, took)
+    finally:
+        bus.close()
+    print("a history replay sends its first frame without reading the range first (an "
+          "estimate from the block index) and ends at once when stopped  OK")
+
+
+def test_asap_keeps_the_gap_between_loops():
+    bus = Bus("hist-m4")
+    peer = SimNode(bus.name, "peer", RATE)
+    try:
+        t_from = time.time_ns()
+        for i in range(30):
+            peer.send(0x200 + i % 7, bytes(8))
+        assert _wait(lambda: len([e for e in bus.rec.frames(from_ns=t_from)
+                                  if e.type == R.CAN_RX]) >= 30, 10)
+        t_to = time.time_ns()
+        since = len(peer.received)
+        job = bus.reg.add(_job(bus, {"from": t_from, "to": t_to, "asap": True, "loops": 2,
+                                     "loop_gap_ms": 400}))
+        assert job.wait(20) and job.state == "done", job.status()
+        ts = [r.ts for r in peer.received[since:] if not r.own]
+        assert len(ts) == 60, len(ts)
+        pause = max((ts[i + 1] - ts[i]) / 1e9 for i in range(len(ts) - 1))
+        assert pause >= 0.35, f"the largest pause between frames was {pause:.3f} s"
+        result = job.status()["result"]
+        assert result["lag_max_ms"] < 300, result   # (from hand-over: no loop gap in it)
+    finally:
+        peer.close()
+        bus.close()
+    print("as fast as possible: the gap between loops is kept, the lag is from hand-over  OK")
+
+
+def test_periodic_beats_that_fail_are_recorded():
+    bus = Bus("hist-l3")
+    peer = SimNode(bus.name, "peer", RATE)
+    try:
+        s, sink = bus.session("pat")
+        admin, _k = bus.session("root", role="admin")
+        peer.set_online(False)
+        job_id = bus.hub.periodic_add(s, TxRequest(0, 0x321, 0, 1, b"\x07", 0, 0), 20_000_000)
+        time.sleep(0.4)
+        bus.hub.flush(admin)
+        bus.hub.periodic_remove(s, job_id)
+        peer.set_online(True)
+        tx = [e for e in bus.rec.frames() if e.type == R.CAN_TX and e.can_id == 0x321]
+        assert tx and all(e.sid == s.history_sid and e.can_result == "failed" for e in tx), tx
+        assert not [d for d in sink.of_kind("tx")], "a beat's end is the history's only"
+    finally:
+        peer.close()
+        bus.close()
+    print("periodic beats that fail (here: flushed) are CAN_TX failed of their session  OK")
+
+
+def test_transmit_results_held_like_frames():
+    rec = Rec()
+    hub = CanHub(_cfg("hist-l7"), log=LOG)
+    gated = GatedLine(rec.line, refuse_tx=5)
+    gated.gate.set()
+    feed = BusHistory(hub, gated)
+    hub.history = feed
+    feed.start()
+    try:
+        s = hub.open_session("api", "tess", "operator", "", True, None)
+        hub.tx_outcomes([TxOutcome(s.id, 1, "expired", can_id=0x222, flags=0, data=b"\x01")])
+        assert feed.sync(5)
+        tx = [e for e in rec.frames() if e.type == R.CAN_TX]
+        assert [(e.sid, e.can_id, e.can_result) for e in tx] == \
+            [(s.history_sid, 0x222, "expired")], tx
+        assert gated.tx_offers >= 6 and not rec.events(types=["gap"])
+    finally:
+        feed.stop()
+        rec.close()
+    print("a transmit result the history has no room for is held and offered again, as "
+          "frames are  OK")
+
+
+class _Events:
+    def __init__(self, events):
+        self.events = events
+
+    def iter_events(self, *_a, **_kw):
+        return iter(self.events)
+
+
+def test_replay_takes_clock_steps_out_and_bad_times_refused():
+    t0 = 1_800_000_000 * 10**9
+    hour = 3600 * 10**9
+    evs = [Event(1, t0, R.CAN_RX, 0, R.can_payload(0x100, 0, b"\x01")),
+           Event(2, t0 + hour + 1_000_000, R.CLOCK, 0, R.json_payload({"step_ns": hour})),
+           Event(3, t0 + hour + 2_000_000, R.CAN_RX, 0, R.can_payload(0x101, 0, b"\x02"))]
+    got = list(history_frames(_Events(evs), HistoryReplaySpec.from_dict({"from": 1}),
+                              until_no=10, to_ns=None))
+    assert [k for k, _f in got] == ["rx", "rx"]
+    assert got[1][1].ts - got[0][1].ts == 2_000_000, got
+    for bad in ("0001-01-01T00:00:00", "0001-01-01T00:00:00Z", "1969-12-31T23:59:59Z"):
+        try:
+            parse_time(bad, "from")
+            raise AssertionError(f"{bad} was taken")
+        except JobError as e:
+            assert e.code == "bad-request", (bad, e.code)
+    try:
+        parse_time("9999-12-31T23:59:59", "from")
+    except JobError as e:
+        assert e.code == "bad-request"
+    print("replay: a step of the wall clock is taken out of the times; a time the platform "
+          "can't convert is a bad request  OK")
+
+
 # ---------------------------------------------------------------------------- vcan
 def vcan_replay_equals_recorded():
     from ser2netweb.can import socketcan as sc
@@ -746,6 +1105,15 @@ def main():
     test_replay_from_history_equals_recorded()
     test_replay_leaves_out_what_never_was_on_the_bus()
     test_replay_refusals_as_a_file_replay()
+    test_replay_start_leaves_the_job_registry_free()
+    test_frames_of_a_session_that_closes()
+    test_refusals_are_bounded()
+    test_event_times_are_when_they_happened()
+    test_replay_streams_and_stops_at_once()
+    test_asap_keeps_the_gap_between_loops()
+    test_periodic_beats_that_fail_are_recorded()
+    test_transmit_results_held_like_frames()
+    test_replay_takes_clock_steps_out_and_bad_times_refused()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
         why = "not Linux" if not sys.platform.startswith("linux") else \

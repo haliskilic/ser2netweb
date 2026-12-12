@@ -183,6 +183,7 @@ class ReplayJob(Job):
     Params = ReplaySpec
     transmits = True
     source = "file"       # where the frames come from (history_replay.py: "history")
+    source_checked = False   # check_source() ran (before the registry's lock)
     WINDOW = 256          # frames handed to the hub and not answered yet, at most
     PUBLISH_S = 0.25      # the status shows the frames' results at least this often
     BATCH_NS = 200_000    # frames due within this much of the first of a batch go with it
@@ -238,8 +239,11 @@ class ReplayJob(Job):
 
     # ------------------------------------------------------------------ the job
     def prepare(self) -> None:
-        """Checks the source and the transmission policy now (in the caller's thread)."""
-        self.check_source()
+        """Checks the source (unless check_source() ran already: RecordManager runs it
+        before the job registry's lock) and the transmission policy now (in the caller's
+        thread)."""
+        if not self.source_checked:
+            self.check_source()
         self._tx = self.port(kind="job", may_tx=True, want_own=False, want_errors=False,
                              filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
         tx = getattr(self.hub.bus, "tx", None)
@@ -252,6 +256,7 @@ class ReplayJob(Job):
 
     def check_source(self) -> None:
         """JobError unless the file is there and holds a CAN frame."""
+        self.source_checked = True
         if not self.path or not os.path.isfile(self.path):
             raise JobError("not-found", f"No such file: {os.path.basename(self.path)}.")
         reader = open_log(self.path, self.spec.format)
@@ -265,14 +270,20 @@ class ReplayJob(Job):
             why = f" ({reader.problems[0]})" if reader.problems else ""
             raise JobError("bad-request", f"{self.name}: no CAN frame in it{why}.")
 
+    def nothing_text(self) -> str:
+        """Why a replay with nothing to send ends (English, as JobError texts)."""
+        return "No frame of the file is in the window and passes the filters."
+
     def run(self) -> None:
         self._scan()
+        if self.stopping():
+            return
         if not self.total:
-            raise JobError("bad-request", "No frame of the file is in the window and passes "
-                           "the filters.")
+            raise JobError("bad-request", self.nothing_text())
         self.progress(0, self.total * self.spec.loops if self.spec.loops else None)
         self._publish()
         loops = self.spec.loops
+        loop_gap = int(self.spec.loop_gap_ms * 1e6)
         start_offset = 0
         self._base = time.monotonic_ns()
         self._wall_base = time.time_ns()
@@ -283,8 +294,15 @@ class ReplayJob(Job):
             last = self._play(start_offset)
             if last is None:
                 break
-            start_offset = last + int(self.spec.loop_gap_ms * 1e6) \
-                + (int(self.spec.gap_ms * 1e6) if self.spec.gap_ms else 0)
+            if n == 1:
+                self._first_loop_done()
+            if self.spec.asap:
+                # (no times: the next loop goes loop_gap after this one's last frame is out)
+                self._drain(2.0)
+                start_offset = time.monotonic_ns() - self._base - self._shift + loop_gap
+            else:
+                start_offset = last + loop_gap \
+                    + (int(self.spec.gap_ms * 1e6) if self.spec.gap_ms else 0)
         if self._end_error is None and not self.stopping():
             self._drain(2.0)
         self._publish()
@@ -455,14 +473,21 @@ class ReplayJob(Job):
             records.close()
 
     def _scan(self) -> None:
+        """The frames and the duration of one loop (stops when the replay is stopped)."""
         count = 0
         last = 0
         for offset, _req in self._frames():
             count += 1
             last = offset
+            if not count % 4096 and self.stopping():
+                break
         self.skipped = 0            # (counted again while it plays)
         self.total = count
         self.duration_s = last / 1e9
+
+    def _first_loop_done(self) -> None:
+        """After the first loop (a source that counted beforehand only roughly corrects it
+        here)."""
 
     def _play(self, loop_offset: int) -> Optional[int]:
         """One loop; the plan's offset of its last frame (None: it stopped)."""
@@ -560,7 +585,10 @@ class ReplayJob(Job):
                 for planned, req in piece:
                     self._ref = self._ref % 0x7FFFFFFF + 1
                     reqs.append(req._replace(ref=self._ref))
-                    self._planned[self._ref] = self._wall_base + self._shift + planned
+                    # (as fast as possible: how long after it was handed over it was on
+                    # the bus; else after its planned time)
+                    self._planned[self._ref] = time.time_ns() if self.spec.asap else \
+                        self._wall_base + self._shift + planned
                     late = now_mono - self._deadline(planned)
                     if late > late_ns and not self._step_mode and not self.spec.asap:
                         self.late += 1

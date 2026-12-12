@@ -1787,6 +1787,8 @@ class RecordManager:
             job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
                             audit=self.can.job_audit(bus_id), path=path,
                             log=self._logger(bus_id), name=name, discard=discard)
+            job.check()          # (the file is read here, not under the registry's lock)
+            job.check_source()
             return self.jobs.add(job)
         except BaseException:
             if discard:
@@ -1820,13 +1822,16 @@ class RecordManager:
                        peer: str = "") -> Any:
         """Starts a replay of a time range or a session of the bus's traffic history into
         the bus (history_replay.HistoryReplayJob; operators): the same job, policy, locks
-        and refusals as replay() of a file. Blocking (it reads the history)."""
+        and refusals as replay() of a file. Blocking: the history is written and read
+        (check_source) here, before the job registry's lock, which the bus pages wait for."""
         from .history_replay import HistoryReplayJob
         hub = self._hub(bus_id)
         reader, flush, key = self._history_source(bus_id)
         job = HistoryReplayJob(hub, spec, user=user, role=role, peer=peer,
                                audit=self.can.job_audit(bus_id), reader=reader, flush=flush,
                                log=self._logger(bus_id), key=key)
+        job.check()
+        job.check_source()
         return self.jobs.add(job)
 
     def history_preview(self, bus_id: str, spec: Any) -> dict[str, Any]:

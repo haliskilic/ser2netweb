@@ -1,14 +1,20 @@
 """CAN load with the traffic history on (the performance regression check of 3.6.0): a
 SocketCAN hub on vcan0 records every frame a sender process puts on vcan0 at a high rate.
 
-Checked: every frame the sender sent is in the history (its counter in the data), or a GAP
-record counts it (recorded + lost == sent, no frame twice; a last marker frame brings the
-kernel's count of frames it dropped at the end of a burst, which SocketCAN reports only with
-the next frame read); the hub's delivery latency
-(kernel time stamp to a session's sink, in the hub's reader thread) with the history on
-stays within a sane bound of the same run without it. Printed: frames/s, history bytes/s on
-disk, CPU of this process (hub, feed and writer threads), the compression ratio, the
-latency percentiles.
+Meanwhile a session of the hub sends a periodic frame every PERIODIC_MS (its echoes are
+CAN_TX records) and sessions open and close every CHURN_S.
+
+Checked: no frame unaccounted: every frame the hub saw is a CAN_RX or CAN_TX record or is
+counted in a GAP (records + gaps == the hub's rx + tx + dropped; a last marker frame brings
+the kernel's count of frames it dropped at the end of a burst, which SocketCAN reports only
+with the next frame read); every frame the sender sent is in the history once (its counter
+in the data) unless a GAP counts it; the periodic sender's echoes are CAN_TX "ok" of its
+session; every churned session is opened and closed in the history. The hub's delivery
+latency (kernel time stamp to a session's sink, in the hub's reader thread) with the history
+on: p99 at most LATENCY_MARGIN_MS above the same machine's run without it, measured just
+before (a run is repeated once to absorb the machine's noise; not checked under coverage.py,
+which slows the reader itself). Printed: frames/s, history bytes/s on disk, CPU of this
+process (hub, feed and writer threads), the compression ratio, the latency percentiles.
 
 A classic frame of 8 bytes takes about 111 bits on the wire (no stuffing; up to 135 with
 the worst stuffing): 1 Mbit/s full load is about 9000 such frames per second. vcan has no
@@ -16,8 +22,8 @@ bit rate, so the sender's pace is the load. The default run is short (CI); with 
 runs the matrix of the report (1 Mbit/s full load of 8-byte frames for 30 s, short frames
 at the highest frame rate of 1 Mbit/s, and as fast as vcan and the sender go).
 
-Linux with vcan0 only (tools/in_netns.sh creates it): prints a SKIP line otherwise (set
-SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/test_can_history_load.py
+Linux with vcan0 only (CI makes vcan0 / vcan1; locally run it in a network namespace that
+has them): prints a SKIP line otherwise (set SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/test_can_history_load.py
 [--long [--case=N]]
 """
 import logging
@@ -28,12 +34,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ser2netweb import envvars
 from ser2netweb.can.config import CanBusConfig
+from ser2netweb.can.frame import TxRequest
 from ser2netweb.can.history import attach
 from ser2netweb.can.hub import CanHub
 from ser2netweb.history import records as R
@@ -102,13 +110,33 @@ def _pct(values, p):
     return s[min(len(s) - 1, int(p * len(s)))] / 1e6
 
 
+def _sender_seen(hub) -> int:
+    """Frames of the sender (identifiers 0x100..0x1FF, the marker 0x7FF) the hub saw or
+    the layer below dropped."""
+    ids = hub.ids()
+    seen = sum(r["count"] for r in ids if 0x100 <= r["can_id"] <= 0x1FF or r["can_id"] == 0x7FF)
+    return seen + hub.snapshot()["totals"]["dropped"]
+
+
 def _wait_seen(hub, count: int, timeout: float) -> None:
+    """Until the hub saw `count` frames of the sender."""
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        totals = hub.snapshot()["totals"]
-        if totals["rx"] + totals["tx"] + totals["dropped"] >= count:
-            return
+    while time.monotonic() < deadline and _sender_seen(hub) < count:
         time.sleep(0.05)
+
+
+PERIODIC_MS = 1          # the hub's own periodic sender (its echoes: CAN_TX)
+CHURN_S = 0.1            # a session opened and closed this often during a run
+LATENCY_MARGIN_MS = 2.0  # p99 with the history at most this above the run without it
+
+
+def _churn(hub, stop: threading.Event, opened: list) -> None:
+    n = 0
+    while not stop.wait(CHURN_S):
+        n += 1
+        s = hub.open_session("api", f"churn{n}", "operator", f"10.0.0.9:{n}", True, None)
+        opened.append(s)
+        hub.close_session(s, "done")
 
 
 def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
@@ -125,6 +153,7 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
     cfg = CanBusConfig.from_dict({"name": "vcan0", "adapter": {"backend": "socketcan",
                                                                "channel": "vcan0"},
                                   "bus": {"fd": False, "listen_only": False},
+                                  "tx": {"enabled": True},
                                   "record": {"ring_frames": 100000}})
     hub = CanHub(cfg, log=LOG)
     feed = attach(hub, line, LOG) if history else None
@@ -136,10 +165,22 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
             time.sleep(0.01)
         assert hub.state == "running", hub.snapshot()
         hub.open_session("native", "latency", "viewer", "", False, sink)
+        periodic = hub.open_session("native", "periodic", "operator", "10.0.0.8:1", True, None)
+        hub.periodic_add(periodic, TxRequest(0, 0x7F0, 0, 8, bytes(8), 0, 0),
+                         PERIODIC_MS * 1_000_000)
+        churned: list = []
+        stop = threading.Event()
+        churn = threading.Thread(target=_churn, args=(hub, stop, churned), daemon=True)
         cpu0 = resource.getrusage(resource.RUSAGE_SELF)
         t0 = time.monotonic()
-        sender = subprocess.run([sys.executable, "-c", SENDER, str(n), str(rate), str(size)],
-                                capture_output=True, text=True, timeout=600)
+        churn.start()
+        try:
+            sender = subprocess.run([sys.executable, "-c", SENDER, str(n), str(rate),
+                                     str(size)], capture_output=True, text=True, timeout=600)
+        finally:
+            stop.set()
+            churn.join(5)
+        hub.close_session(periodic, "done")
         assert sender.returncode == 0, sender.stderr
         sent_s = float(sender.stdout.strip())
         # (the kernel tells the frames it dropped for a full socket buffer with the next frame
@@ -172,19 +213,35 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
         r = HistoryReader(folder)
         counters = []
         gap = 0
-        for ev in r.iter_events(types=["can_rx", "gap"]):
+        tx_ok = 0
+        own = periodic.history_sid
+        for ev in r.iter_events(types=["can_rx", "can_tx", "gap"]):
             if ev.type == R.CAN_RX:
-                counters.append(int.from_bytes(ev.data[:4], "little"))
+                if ev.can_id in (0x7FF,) or 0x100 <= ev.can_id <= 0x1FF:
+                    counters.append(int.from_bytes(ev.data[:4], "little"))
+            elif ev.type == R.CAN_TX:
+                assert ev.sid == own and ev.can_id == 0x7F0, ev
+                if ev.can_result == "ok":
+                    tx_ok += 1
             else:
                 gap += int(ev.attrs.get("frames", 0))
+        table = r.session_table()
+        names = {row.get("user") for row in table.values() if not row.get("open")}
+        missing = [s.user for s in churned if s.user not in names]
+        assert not missing, f"sessions not opened and closed in the history: {missing[:5]}"
+        seen = totals["rx"] + totals["tx"] + totals["dropped"]
+        assert len(counters) + tx_ok + gap == seen, (len(counters), tx_ok, gap, totals)
         raw = sum(b.raw_len for s in r.segments() for b in s.blocks)
         comp = sum(b.comp_len for s in r.segments() for b in s.blocks)
         disk = sum(os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder))
         unique = set(counters)
         assert len(unique) == len(counters), "a frame is in the history twice"
-        assert len(unique) + gap == n + 1, (len(unique), gap, n, totals)
         assert unique <= set(range(n + 1))
-        out.update(recorded=len(unique), gap=gap, disk_bytes=disk,
+        assert tx_ok > 0, "the periodic sender's echoes"
+        if not gap:
+            assert len(unique) == n + 1, (len(unique), n)
+        out.update(recorded=len(unique), gap=gap, tx_ok=tx_ok, sessions=len(churned),
+                   disk_bytes=disk,
                    disk_bps=round(disk / sent_s), raw_bytes=raw,
                    ratio=round(raw / comp, 2) if comp else None,
                    bytes_per_frame=round(disk / max(1, len(unique)), 1),
@@ -199,7 +256,8 @@ def _show(label: str, r: dict) -> None:
              f"p99 {r['lat_p99_ms']} ms", f"max {r['lat_max_ms']} ms",
              f"dropped below the hub {r['dropped_below']}"]
     if r["history"]:
-        parts += [f"recorded {r['recorded']}", f"GAP {r['gap']}",
+        parts += [f"recorded {r['recorded']} + {r['tx_ok']} CAN_TX", f"GAP {r['gap']}",
+                  f"{r['sessions']} sessions churned",
                   f"disk {r['disk_bps'] / 1024:.1f} KiB/s ({r['bytes_per_frame']} B/frame)",
                   f"compression {r['ratio']}:1", f"recovered from the ring "
                   f"{r['feed']['recovered']}"]
@@ -208,17 +266,22 @@ def _show(label: str, r: dict) -> None:
 
 def test_full_load_with_history():
     n, rate = (9000, 3000) if TRACED else (27000, 9000)
-    without = run(n, rate, history=False)
-    with_h = run(n, rate, history=True)
-    _show("without the history", without)
-    _show("with the history", with_h)
-    assert with_h["recorded"] + with_h["gap"] == n + 1
-    # (the hub's reader only queues for the history: a sane bound, generous for CI runners)
-    bound = 3 * without["lat_p99_ms"] + 20
-    assert with_h["lat_p99_ms"] <= bound, (with_h["lat_p99_ms"], bound)
-    print(f"load: {n} frames at {rate}/s (1 Mbit/s full load of 8-byte frames) on vcan0 with "
-          f"the history: every frame recorded or counted in a GAP, the delivery latency "
-          f"p99 {with_h['lat_p99_ms']} ms (without: {without['lat_p99_ms']} ms)  OK")
+    for attempt in (1, 2):
+        without = run(n, rate, history=False)
+        with_h = run(n, rate, history=True)
+        _show(f"without the history (run {attempt})", without)
+        _show(f"with the history (run {attempt})", with_h)
+        bound = without["lat_p99_ms"] + LATENCY_MARGIN_MS
+        if TRACED or with_h["lat_p99_ms"] <= bound:
+            break
+        print(f"  (p99 {with_h['lat_p99_ms']} ms > {bound:.3f} ms: once more, the machine "
+              "may have been busy)")
+    if not TRACED:
+        assert with_h["lat_p99_ms"] <= bound, \
+            f"p99 with the history {with_h['lat_p99_ms']} ms > {bound:.3f} ms"
+    print(f"load: {n} frames at {rate}/s (1 Mbit/s full load of 8-byte frames) and a "
+          f"periodic sender on vcan0 with the history: no frame unaccounted, the delivery "
+          f"latency p99 {with_h['lat_p99_ms']} ms (without: {without['lat_p99_ms']} ms)  OK")
 
 
 def long_matrix():
@@ -238,8 +301,7 @@ def main():
     logging.basicConfig(level=logging.WARNING)
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
-        why = "not Linux" if not sys.platform.startswith("linux") else \
-            "no vcan0 (tools/in_netns.sh creates it)"
+        why = "not Linux" if not sys.platform.startswith("linux") else "no vcan0"
         if OPT_IN:
             print(f"FAIL the CAN history load test was requested (SER2NETWEB_VCAN_TESTS=1) "
                   f"but {why}")

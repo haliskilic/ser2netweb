@@ -945,7 +945,7 @@ continuous trace's state, the settings), `GET`/`DELETE .../recordings/{name}`, `
 &until_seq=&ids=&exclude=&errors=&rx=&tx=&python_can=` (a download; `X-Frames` says how
 many), `POST .../recordings` (keep the ring as a file; operator tokens); `GET`/`POST
 .../captures`, `GET .../captures/{job}`, `POST .../captures/{job}/fire`, `.../stop`;
-`GET`/`POST .../replays` (JSON `{"file": a recording, "speed": 2, ...}`, or the log file
+`GET`/`POST .../replays` (JSON `{"file": a recording, "speed": 2, ...}` or `"asap": true`, or the log file
 itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `POST
 .../replays/history` and `GET .../replays/history/preview` (the bus's traffic history), `GET
 .../replays/{job}`, `POST .../replays/{job}/pause`, `resume`, `step` (`{"count": n}`),
@@ -968,25 +968,36 @@ back to the oldest segment the size keeps. What a CAN bus's history has:
   the bus; its time is when the transmission completed), `refused` (the transmit policy said
   no: transmission off, listen only, somebody else's transmit lock, an identifier the bus
   may not send, the rate limit, ...), `expired` (not sent within its time), `failed` (in
-  flight at a bus-off, a flush, a restart, a lost adapter). Periodic frames are frames of
-  their session.
+  flight at a bus-off, a flush, a restart, a lost adapter, or still queued when its session
+  closed). Periodic frames are frames of their session, also the beats that fail. A session
+  that closes while frames of it are still in the adapter keeps them: they are recorded
+  under it when they go, and its close after them. Refusals are recorded one by one up to
+  20 per second and session; beyond that a `tx-refused` event counts them (by refusal, the
+  first and last identifier), so a client that may not send can't fill the history. On an
+  adapter without transmit confirmations (python-can interfaces other than Kvaser and the
+  virtual one; the `adapter` event says `confirms_tx: false`) `ok` means the frame was handed
+  to the adapter and its time on the wire is over: whether a node acknowledged it is not
+  known.
 - **Sessions**: every web page, REST call, native stream, socketcand / SLCAN / cannelloni /
   pcapng client, MQTT bridge and job (replays, captures, driver tests) that uses the bus:
   its kind, user (account or token name), role, address and whether it may send, when it
   opened and closed, why, and its frames in and out, refused (by refusal), expired and
   failed.
-- **What happened to the bus**, each with who did it where a person did: started and
-  stopped, the adapter open, missing or failing, the bus state (error active, error warning,
+- **What happened to the bus**, each with who did it where a person did and the time it
+  happened: started and stopped, the adapter open, missing or failing, the bus state (error active, error warning,
   error passive, bus-off) and the controller's restarts after a bus-off, a restart asked for
   on the page, bit timing and modes set (wanted, what the adapter runs, the warning), transmit
   and settings locks taken, released and expired, a flush, the LED blinked, a lease of the
   adapter over USB/IP begun, extended and ended, replays, captures, exports, driver tests and
   the rest-bus simulation started and ended, and the live settings: the bus created, changed
   (which sections), started, stopped, restarted, deleted, a periodic frame or a database added
-  or removed, saved as default, put back to default.
+  or removed, saved as default, put back to default. A person is named as the bus's sessions
+  name them (an account, `api-token:<name>`), with the personal access token they used
+  where there was one.
 
 **Loss is never silent.** The hub only queues for the history (its reader thread does
-nothing else for it). When that queue is full, the frames that did not fit are taken from the
+nothing else for it). When that queue (100 000 frames, with those waiting for the history's
+memory) is full, the frames that did not fit are taken from the
 ring buffer afterwards while it still has them; what it no longer has is a *gap* record with
 the number of frames and their sequence numbers. Frames the kernel or the adapter dropped
 before ser2netweb saw them (a full socket buffer, an adapter overrun) are a gap too; so is
@@ -1015,9 +1026,14 @@ alone sends its own frames. Speed 0.01 to 1000, *as fast as possible* (the recor
 ignored: at the bus's pace), loops, identifiers. *Preview* counts what would go (frames,
 received and sent ones, how long, the identifiers). Frames that never reached the bus
 (refused, expired, failed), error frames and frames in a gap are never sent; a remote request
-goes with length 0 (the history keeps no DLC for it). The range ends when the replay starts:
-its own frames, which the history records too, are never played again in a later loop. The
-replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and
+goes with the DLC the history kept (length 0 from a history written before it kept one). The
+range ends when the replay starts: its own frames, which the history records too, are never
+played again in a later loop. The frames are read from the history as they go (the card's
+frame count is an estimate until the first loop is over; *Stop* ends it at once, also in a
+large range), and steps of the computer's clock recorded in the history are taken out of the
+times (a step forward is no pause, a step back no burst); `from` and `to` are the recorded
+times. As fast as possible, the gap between loops is kept and the card's lag is how long
+after it was handed over a frame was on the bus. The replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and
 in the audit log (`can_history_replay`, `can_job_start`, `can_job_end`).
 
 **REST:** `POST /api/v1/can/buses/{id}/replays/history` with `{"from": "2026-12-13T10:00:00Z",

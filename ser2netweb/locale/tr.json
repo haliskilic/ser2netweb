@@ -3723,5 +3723,7 @@
   "as fast as possible (the recorded times ignored)": "olabildiğince hızlı (kayıttaki zamanlar yok sayılır)",
   "Preview": "Önizleme",
   "A time range or one session of what this bus carried, sent to it again.": "Bu hattın taşıdıklarından bir zaman aralığı ya da bir oturum, hatta yeniden gönderilir.",
-  "Replay from the history…": "Geçmişten oynat…"
+  "Replay from the history…": "Geçmişten oynat…",
+  "As fast as possible, loops {0}{1}.": "Olabildiğince hızlı, tur {0}{1}.",
+  "On the bus {0} ms after they were handed over on average, {1} ms at most.": "Teslim edildikten ortalama {0} ms, en fazla {1} ms sonra hattaydılar."
 }

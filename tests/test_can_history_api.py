@@ -28,8 +28,8 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(__file__))
 
-from _can_server import (ADMIN_T, LAB, OP_T, PEER, QUIET, VIEW_T, Api, config, running,
-                         signed_in, until)
+from _can_server import (ADMIN_T, LAB, OP_T, P_OP, PEER, QUIET, VIEW_T, Api, config,
+                         running, signed_in, until)
 from _server import Server
 
 from ser2netweb.history.reader import HistoryReader
@@ -82,20 +82,25 @@ def _scenario(srv: Server) -> None:
     st, out = operator.post(f"/buses/{LAB}/start")
     assert st == 200, (st, out)
     running(admin, LAB)
+    st, out = operator.post(f"/buses/{LAB}/start")   # (it runs: nothing changes, no event)
+    assert st == 200 and out["changed"] is False, (st, out)
     st, out = admin.patch(f"/buses/{LAB}", {"tx": {"rate_limit": 5000}})
     assert st == 200, (st, out)
     running(admin, LAB)
-    st, out = operator.post(f"/buses/{LAB}/periodic", {"can_id": "321", "data": "AA",
-                                                        "period_ms": 500})
+    # (a personal access token: the account, as the bus's sessions name it, and the token)
+    st, out = Api(base, P_OP).post(f"/buses/{LAB}/periodic", {"can_id": "321", "data": "AA",
+                                                               "period_ms": 500})
     assert st == 201, (st, out)
     until(lambda: len(_line(srv, LAB, "live-change")) >= 2, 10, "live changes in lab's history")
     stops = _line(srv, LAB, "stop")
     assert stops and stops[0]["user"] == "api-token:robot", stops
-    assert _line(srv, LAB, "start")[0]["user"] == "api-token:robot"
+    starts = _line(srv, LAB, "start")
+    assert len(starts) == 1 and starts[0]["user"] == "api-token:robot", starts
     change = _line(srv, LAB, "live-change")
     assert (change[0]["user"], change[0]["change"], change[0]["sections"]) == \
         ("api-token:root", "changed", ["tx"]), change
-    assert change[1]["periodic"] == "add" and change[1]["user"] == "api-token:robot", change
+    assert (change[1]["periodic"], change[1]["user"], change[1]["token"]) == \
+        ("add", "op", "op (token:laptop)"), change
     assert [e["what"] for e in _events_whats(srv, LAB)].count("bus-start") >= 2
     st, out = operator.delete(f"/buses/{LAB}/periodic/{out_id(admin)}")
     assert st == 200, (st, out)
@@ -109,6 +114,9 @@ def _scenario(srv: Server) -> None:
     t_to = time.time_ns()
     until(lambda: len([e for e in _events(srv, PEER, types=["can_rx"], from_ns=t_from)
                        if e.can_id in (0x100, 0x101)]) == 2, 10, "peer's CAN_RX")
+    # (each bus's store writes its block on its own one-second timer: lab's too)
+    until(lambda: len(_events(srv, LAB, types=["can_tx"], from_ns=t_from, to_ns=t_to)) >= 3,
+          10, "lab's CAN_TX")
     sent = [e for e in _events(srv, LAB, types=["can_tx"], from_ns=t_from, to_ns=t_to)]
     assert [(e.can_id & 0x7FF, e.can_result) for e in sent[:2]] == \
         [(0x100, "ok"), (0x101, "ok")], sent

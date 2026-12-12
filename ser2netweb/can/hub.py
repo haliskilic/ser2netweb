@@ -610,11 +610,16 @@ class CanHub:
             self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
             if self._job_session is s:
                 self._job_session = None
-        self.sched.close_session(s.id)
+        dropped, in_flight = self.sched.close_session(s.id)
         self._flush_tx_audit(only=s)
         hist = self.history
         if hist is not None:
-            hist.session_close(s, reason)
+            # (what it had queued never goes: failed, before its close; what is in the
+            # adapter is recorded when its echo comes, and the close after it)
+            if dropped:
+                s.tx_failed += len(dropped)
+                hist.outcomes([p.outcome("failed", "session-closed") for p in dropped])
+            hist.session_close(s, reason, in_flight=in_flight)
         if reason and s.sink is not None:
             self._call_event(s, "closed", {"reason": reason})
 
@@ -1041,7 +1046,7 @@ class CanHub:
         sessions = self._sessions
         for o in outcomes:
             s = sessions.get(o.sid)
-            if s is None:
+            if s is None or o.job:   # (a periodic beat's end: the history's only)
                 continue
             if o.result == "sent":
                 s.tx_ok += 1
@@ -1280,7 +1285,8 @@ class CanHub:
                     prev_error = False
                     if failed:
                         # one-shot: tried once, not acknowledged; it never was on the bus
-                        if p is not None and p.job is None:
+                        # (a periodic beat's: for the traffic history only)
+                        if p is not None:
                             outcomes.append(p.outcome("failed", "no-ack"))
                         continue
                     origin = p.sid if p is not None else ORIGIN_LOCAL
@@ -1616,7 +1622,12 @@ class CanHub:
         self._error = error
         hist = self.history
         if hist is not None:
-            hist.adapter(state, error)
+            # (confirms_tx false: the adapter gives no echoes, a frame counts as sent once
+            # its time on the wire is over, nobody may have acknowledged it)
+            backend = self._backend
+            hist.adapter(state, error, **({"confirms_tx": bool(getattr(
+                backend, "confirms_tx", True))} if state == "running" and backend is not None
+                else {}))
 
     def _summary(self) -> dict[str, Any]:
         sched = self.sched.snapshot()

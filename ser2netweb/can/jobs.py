@@ -644,7 +644,10 @@ class JobRegistry:
         self._jobs: dict[str, Job] = {}
 
     def add(self, job: Job) -> Job:
-        """Starts the job (JobError when it can't run, or `busy` beyond the limits)."""
+        """Starts the job (JobError when it can't run, or `busy` beyond the limits). Its
+        place is taken under the registry's lock, its start (which may read files or the
+        traffic history) runs after it: the bus pages, which list the jobs on the event
+        loop, never wait for a start."""
         bus_id = getattr(job.hub.bus, "id", "")
         with self._lock:
             self._prune_locked()
@@ -655,8 +658,13 @@ class JobRegistry:
                                "wait for one to end or cancel one.")
             if job.configures and any(j.configures for j in running):
                 raise JobError("busy", "Another job changes the settings of this bus now.")
+            self._jobs[job.id] = job   # (its place while it starts: counted as running)
+        try:
             job.start()
-            self._jobs[job.id] = job
+        except BaseException:
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            raise
         return job
 
     def get(self, job_id: str) -> Optional[Job]:

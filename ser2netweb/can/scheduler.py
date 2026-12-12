@@ -77,6 +77,8 @@ class TxOutcome(NamedTuple):
     can_id: int = 0
     flags: int = 0
     data: bytes = b""
+    job: bool = False   # a periodic job's beat: for the traffic history only (no tx event)
+    length: int = 0     # (a remote request's: the length it asks for)
 
 
 class Pending:
@@ -102,7 +104,7 @@ class Pending:
     def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
                 hw: int = 0) -> TxOutcome:
         return TxOutcome(self.sid, self.ref, result, error, seq, ts, hw, self.can_id,
-                         self.flags, self.data)
+                         self.flags, self.data, self.job is not None, self.length)
 
     def describe(self) -> dict[str, Any]:
         return {"id": fmt_id(self.can_id), "len": self.length, "data": self.data.hex(),
@@ -299,7 +301,8 @@ class TxScheduler:
                 if code is not None:
                     codes.append(code)
                     refused.append(TxOutcome(session.id, req.ref, code, can_id=req.can_id,
-                                             flags=req.flags, data=bytes(req.data)))
+                                             flags=req.flags, data=bytes(req.data),
+                                             length=req.length))
                     continue
                 age = req.max_age_ns if req.max_age_ns > 0 else max(1, tx.max_age_ms) * 1_000_000
                 q.items.append(Pending(session.id, req, now + age, None, now))
@@ -309,12 +312,16 @@ class TxScheduler:
         self._emit(refused)
         return codes
 
-    def close_session(self, sid: int) -> None:
-        """Drops a session's queue and jobs (no outcomes: the session is gone)."""
+    def close_session(self, sid: int) -> tuple[list[Pending], int]:
+        """Drops a session's queue and jobs (no outcomes: the session is gone). Returns
+        the queued requests it dropped and how many of its frames are in the adapter now
+        (their echoes come after the close), for the traffic history."""
         with self._cv:
-            self._queues.pop(sid, None)
+            q = self._queues.pop(sid, None)
             for job_id in [j.id for j in self._jobs.values() if j.session.id == sid]:
                 del self._jobs[job_id]
+            in_flight = sum(1 for p in self._in_flight if p.sid == sid)
+            return (list(q.items) if q is not None else []), in_flight
 
     def refuse_queued(self, code: str, keep_user: Optional[str] = None) -> int:
         """Fails every queued frame (of every user but `keep_user`) with `code`: the
@@ -356,8 +363,7 @@ class TxScheduler:
                 self.failed += 1
                 if skipped.job is not None:
                     skipped.job.failed += 1
-                else:
-                    lost.append(skipped.outcome("failed", "lost"))
+                lost.append(skipped.outcome("failed", "lost"))
             entry = self._in_flight.popleft()
             self._done(entry, now)
             if failed:
@@ -403,19 +409,19 @@ class TxScheduler:
                 while self._in_flight:
                     p = self._in_flight.popleft()
                     self._done(p, now)
-                    if p.job is None:
-                        out.append(p.outcome("flushed"))
-                    else:     # (a periodic job's beat, its job maybe gone: counted too)
+                    if p.job is not None:   # (a periodic job's beat: counted too)
                         self._flush_dropped += 1
+                    out.append(p.outcome("flushed"))
                 if self._stuck_since:
                     self._stuck_since, self._stuck_frame, changed = 0.0, None, True
             dropped, self._flush_dropped = self._flush_dropped, 0
-            self.flushed += len(out) + dropped
+            count = sum(1 for o in out if not o.job) + dropped
+            self.flushed += count
             self._cv.notify_all()
         self._emit(out)
         if changed:
             self._host.tx_state_changed()
-        return len(out) + dropped
+        return count
 
     # ------------------------------------------------------------------ periodic jobs
     def add_job(self, session: Session, req: TxRequest, period_ns: int, count: int = 0, *,
@@ -542,14 +548,12 @@ class TxScheduler:
             self._done(p, now)
             if flushing:   # (the adapter went down and up for a flush: dropped by it)
                 self._flush_dropped += 1
-                if p.job is None:
-                    out.append(p.outcome("flushed"))
+                out.append(p.outcome("flushed"))
                 continue
             self.failed += 1
             if p.job is not None:
                 p.job.failed += 1
-            else:
-                out.append(p.outcome("failed", error))
+            out.append(p.outcome("failed", error))
         if self._stuck_since:
             self._stuck_since, self._stuck_frame = 0.0, None
         return out
@@ -717,8 +721,7 @@ class TxScheduler:
                 if p.job is not None:
                     p.job.pending = None
                     p.job.failed += 1
-                else:
-                    out.append(p.outcome("failed", str(e) or "send failed"))
+                out.append(p.outcome("failed", str(e) or "send failed"))
                 continue
             self._take(q, p)
             p.sent_ns = now
