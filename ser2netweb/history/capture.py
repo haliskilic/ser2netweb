@@ -13,7 +13,7 @@ For other features (content alerts, command sequences, jobs ...):
         "" for ser2netweb itself), in session `sid` when a session did it, with JSON
         `details`. mapping_event(state, mapping_id, ...) / bus_event(state, bus_id, ...)
         take the id instead of the key.
-  Session(state.history.line(key), kind, peer, user, role, **attrs)
+  Session(line_of(state, key), kind, peer, user, role, **attrs)
         a party that talks on the line for a while (the web console, a REST call that
         sends, a sequence): .to_device(data) records what it sent (and counts it),
         .received(n) counts what it got, .event(what, **details) a LINE_EVENT in its name,
@@ -64,7 +64,8 @@ class NullLine:
 NULL_LINE = NullLine()
 
 
-def _line(state: Any, key: str) -> Any:
+def line_of(state: Any, key: str) -> Any:
+    """The Line handle of `key` in the AppState's history (NULL_LINE without one)."""
     history = getattr(state, "history", None)
     return history.line(key) if history is not None else NULL_LINE
 
@@ -72,7 +73,7 @@ def _line(state: Any, key: str) -> Any:
 def record_event(state: Any, key: str, what: str, user: str = "", sid: int = 0,
                  **details: Any) -> None:
     """A LINE_EVENT in the history of the line `key` (see the module docstring)."""
-    _line(state, key).event(what, user, sid, **details)
+    line_of(state, key).event(what, user, sid, **details)
 
 
 def mapping_event(state: Any, mapping_id: str, what: str, user: str = "", sid: int = 0,
@@ -177,4 +178,4 @@ class MappingLines:
 
 
 __all__ = ["NULL_LINE", "MappingLines", "NullLine", "RepeatGate", "Session", "bus_event",
-           "mapping_event", "peer_user", "record_event"]
+           "line_of", "mapping_event", "peer_user", "record_event"]

@@ -482,14 +482,16 @@ def _line_events(state: AppState, op: str, done: list[Done], user: str,
     a revert takes away a line that existed live only); the others are returned, for
     _later_events once their line is open (a revert that brings a deleted one back)."""
     what = "save-default" if op == "save_default" else "revert"
+    history = getattr(state, "history", None)
+    if history is None:   # (a stand-in state without one)
+        return []
     later = []
     for d in done:
         key = ("m-" if d.kind == MAPPING else "c-") + d.id
-        if state.history.store(key) is None:
+        if history.store(key) is None:
             later.append(d)
         else:
-            state.history.line(key).event(what, peer_user(user), change=d.change,
-                                          all=everything)
+            history.line(key).event(what, peer_user(user), change=d.change, all=everything)
     return later
 
 
@@ -497,7 +499,7 @@ async def _later_events(state: AppState, op: str, done: list[Done], user: str,
                         everything: bool) -> None:
     for d in done:
         key = ("m-" if d.kind == MAPPING else "c-") + d.id
-        if state.history.exists(key):
+        if await asyncio.to_thread(state.history.exists, key):
             await state.history.ensure(key)
     _line_events(state, op, done, user, everything)
 

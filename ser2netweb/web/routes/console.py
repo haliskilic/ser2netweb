@@ -37,7 +37,7 @@ from starlette.routing import BaseRoute, Route, WebSocketRoute
 
 from ...engine import netguard
 from ...engine.bridge import TO_DEVICE
-from ...history.capture import Session
+from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from ...i18n import _
 from .. import auth, proxy
@@ -214,7 +214,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes were typed to the device (never what)
-        session = Session(state.history.line(mapping_key(v.mapping.id)), "console",
+        session = Session(line_of(state, mapping_key(v.mapping.id)), "console",
                           client_ip(websocket), ctx.actor(websocket), v.user.role,
                           may_write=interactive)
 
@@ -272,7 +272,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return
         to_device = sees_to_device(v.user, v.mapping)
         mon, (code, reason) = _TrafficMonitor(to_device=to_device), (1000, "")
-        session = Session(state.history.line(mapping_key(v.mapping.id)), "web",
+        session = Session(line_of(state, mapping_key(v.mapping.id)), "web",
                           client_ip(websocket), ctx.actor(websocket), v.user.role,
                           may_write=False, view="hex", to_device=to_device)
 

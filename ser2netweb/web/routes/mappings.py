@@ -25,7 +25,7 @@ from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
 from . import ops, updates
-from ...history.capture import Session
+from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
@@ -351,7 +351,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return render(request, "_modbus_read.html", rows=[], error=_("There are no points "
                                                                           "to read."))
         # (a session of the traffic history: who put these requests on the bus)
-        session = Session(state.history.line(mapping_key(m.id)), "web", client_ip(request),
+        session = Session(line_of(state, mapping_key(m.id)), "web", client_ip(request),
                           acting_user(request), getattr(current_user(request), "role", ""),
                           may_write=False, action="modbus-read", points=len(poll.points))
         try:
