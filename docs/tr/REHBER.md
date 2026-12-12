@@ -1468,14 +1468,16 @@ değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir kom
 | **Benim** | yalnızca o hesap, her tarayıcıdan (ve kişisel erişim token'ları) | o hesap |
 
 Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
-listesini siler.
+listesini siler; panodaki **Kopyala** bir eşlemenin listesini kopyasına da kopyalar (ortak ve
+kişisel listeler olduğu gibi kalır).
 
 **Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
 tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
-(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası) gönderilir;
-düğmesine yeniden tıklanınca, iş durdurulunca, eşleme durunca ya da kullanıcısının o
-eşlemedeki son konsolu kapandıktan birkaç saniye sonra durur. Komut her istemci gibi yazar:
-portu tutmaz.
+(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası), başlarken
+seçilen süre boyunca gönderilir — söylenmezse 1 saat, en fazla 24 saat, isteğe bağlı olarak en
+fazla belli bir sayıda; iş ne zaman biteceğini gösterir — ya da düğmesine yeniden tıklanınca,
+iş durdurulunca, eşleme durunca ya da kullanıcısının o eşlemedeki son konsolu kapandıktan
+birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 
 **Dizi** seçenekleri olan bir adım listesidir:
 - **gönder**: metin (her satırından sonra satır sonu), hex baytlar ya da bir tuş;
@@ -1527,12 +1529,17 @@ sürdürür. İşin sonucu bunların hepsini kaynağına göre sayar. (Sparkplug
 eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
 
 **İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
-durduruldu), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız oldu: zaman
-aşımı, hiçbir şey bulamayan bir doğrulama, yanlış yankı, bir hata metni, açık olmayan port,
-duran eşleme) ve **Döküm**'ü gösterir: gönderilen ve alınanlar, zamanlarıyla, bir metin
-dosyası olarak. Son 500 iş (ya da 200 MB döküm; hangisi önce dolarsa, en eskiler önce gider)
-ser2netweb yeniden başlayana kadar tutulur. Duran ya da yeniden başlayan bir eşleme işlerini
-bitirir.
+durduruldu, yarıda kaldı), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız
+oldu: zaman aşımı, hiçbir şey bulamayan bir doğrulama, yanlış yankı, bir hata metni, açık
+olmayan port, duran eşleme) ve **Döküm**'ü gösterir: gönderilen ve alınanlar, zamanlarıyla,
+bir metin dosyası olarak. Çalışan bir iş dökümünün son 1 MB'ını bellekte tutar; bitince
+sonucu ve dökümü veri klasöründeki `jobs/` altına (gzip) yazılır ve yeniden başlatmalardan
+sonra da tutulur: son 500 iş ya da 200 MB, hangisi önce dolarsa, en eskiler önce gider.
+ser2netweb durduğunda (çökme, elektrik kesintisi) çalışmakta olan bir iş sonraki açılışta
+*yarıda kaldı* olarak listelenir (dökümü kaybolur). Duran ya da yeniden başlayan bir eşleme
+işlerini bitirir. Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin
+yazdığı parola da dahil hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi:
+onları okuyabilen (operator ve admin'ler) görür.
 
 **Birden çok eşlemede:** *Birden çok eşleme…* kayıtlı bir diziyi seçilen eşlemelerde aynı anda
 (aynı anda 32, en fazla 256) her birinin kendi değerleriyle çalıştırır: değerleri tabloya yaz
@@ -1852,7 +1859,9 @@ ister, `mapping` `"mapping"` ile, `personal` kişisel erişim token'ı), `PUT` /
 değerler yerleştirilmiş olarak yanıtlar. `POST /console/run` bir kütüphane öğesini (`"item"`)
 ya da bütün olarak verileni (`"sequence"`, `"command"`) bir eşlemede (`"mapping"`, `"params"`)
 ya da birçoğunda (`"targets": [{"mapping", "params"}]` ya da `"csv"`) çalıştırır ve işi (ya da
-toplu çalıştırmayı ve işlerini) 202 ile yanıtlar. `?wait=N` (en fazla **60** saniye: nginx gibi
+toplu çalıştırmayı ve işlerini) 202 ile yanıtlar; tekrarlanan bir komut `"repeat_for_s"`
+(varsayılan 3600, en fazla 86400) ve `"repeat_count"` alır (`progress.ends_at` ne zaman
+biteceğini söyler). `?wait=N` (en fazla **60** saniye: nginx gibi
 ters vekiller bir isteği varsayılan olarak 60 sn sonra keser) iş bitince 200, N saniye sonra
 hâlâ sürüyorsa 202 ile yanıtlar; daha uzun bir iş `GET /console/jobs/<iş kimliği>` ile
 izlenir (orada da `?wait=`; `?transcript=N` dökümünün son N girdisini ekler), dökümü
@@ -3527,6 +3536,11 @@ klasörünü verin:
   `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
   İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
   yokken silinirse sürüm, kurulurken yeniden indirilir.
+- `jobs/` — konsolun biten işleri (komutlar, diziler, dosya aktarımları): her iş için durumu
+  ve sonucu (`<bitiş>-<kimlik>.json`) ile dökümü (`<bitiş>-<kimlik>.transcript.gz`); son 500
+  iş ya da 200 MB, en eskiler önce silinir; bir iş çalışırken `running-<kimlik>.json` (geride
+  kalan biri sonraki açılışta *yarıda kaldı* olarak listelenir). Elle silinirse işler listeden
+  gider.
 - `transfers/` — konsoldan bir XMODEM / YMODEM aktarımı için yüklenen dosya, gönderilene
   kadar (sonra, ve her açılışta silinir).
 - `config.json`'daki `console_library` (3.6.0) konsolun kayıtlı komutlarını ve dizilerini

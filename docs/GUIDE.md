@@ -1413,13 +1413,16 @@ setting: a restart, *Back to default* or a reload never takes a command back):
 | **Mine** | only that account, from any browser (and its personal access tokens) | that account |
 
 Deleting an account deletes its own list; deleting a mapping (saved as default) deletes
-its list.
+its list; the dashboard's **Copy** of a mapping copies its list to the copy (the shared and
+personal lists stay as they are).
 
 **A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
 Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —
-at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) until its button is
-clicked again, the job is stopped, the mapping stops, or a few seconds after its user's last
-console of that mapping closed. A command writes like any client: it doesn't hold the port.
+at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
+chosen when it starts — 1 hour unless told otherwise, 24 hours at most, and optionally at
+most a number of times; the job shows when it ends — or until its button is clicked again,
+the job is stopped, the mapping stops, or a few seconds after its user's last console of
+that mapping closed. A command writes like any client: it doesn't hold the port.
 
 **A sequence** is a list of steps, with options:
 - **send** text (each of its lines followed by the line ending), hex bytes or a key;
@@ -1471,11 +1474,17 @@ result counts all of it by source. (A Modbus gateway, the only mapping with Spar
 writes, runs no sequences.)
 
 **Jobs:** the panel shows the mapping's jobs with their state (queued, running, done,
-failed, stopped), the step running, each step's result (where and why one failed: a timeout,
-a verify that found nothing, a wrong echo, an error text, the port not open, the mapping
-stopping) and **Transcript**: what was sent and received, with times, as a text file. The
-last 500 jobs (or 200 MB of transcripts, whichever comes first; the oldest go first) are
-kept until ser2netweb restarts. A mapping that stops or restarts ends its jobs.
+failed, stopped, interrupted), the step running, each step's result (where and why one
+failed: a timeout, a verify that found nothing, a wrong echo, an error text, the port not
+open, the mapping stopping) and **Transcript**: what was sent and received, with times, as
+a text file. A running job keeps its last 1 MB of transcript in memory; once it ended, its
+result and transcript are written to `jobs/` in the data folder (gzip) and kept across
+restarts: the last 500 jobs or 200 MB, whichever comes first, the oldest go first. A job
+that was running when ser2netweb stopped (a crash, a power cut) is listed as
+*interrupted* after the next start (its transcript is lost). A mapping that stops or
+restarts ends its jobs. Transcripts and the values of parameters are kept as they are —
+nothing is masked, a password typed by a sequence included — as in traces and the traffic
+history: whoever may read them (operators and admins) sees them.
 
 **Several mappings at once:** *Several mappings…* runs a saved sequence on the chosen
 mappings at the same time (32 at a time, up to 256), each with its own values: type them
@@ -1774,7 +1783,9 @@ token, `mapping` with `"mapping"`, `personal` a personal access token), `PUT` / 
 with the values filled in. `POST /console/run` runs a library item (`"item"`) or one given
 whole (`"sequence"`, `"command"`) on one mapping (`"mapping"`, `"params"`) or many
 (`"targets": [{"mapping", "params"}]` or `"csv"`), and answers 202 with the job (or the bulk
-run and its jobs). `?wait=N` (at most **60** seconds: reverse proxies such as nginx cut a
+run and its jobs); a repeating command takes `"repeat_for_s"` (default 3600, at most 86400)
+and `"repeat_count"` (its `progress.ends_at` says when it ends). `?wait=N` (at most **60**
+seconds: reverse proxies such as nginx cut a
 request after 60 s by default) answers 200 once the job ended, or 202 after N seconds; a
 longer job is polled with `GET /console/jobs/<job id>` (`?wait=` there too,
 `?transcript=N` adds its last N transcript entries), its transcript is
@@ -3401,6 +3412,11 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   keeps two updates apart. One staged release is kept; it and the hand-over files go once
   the update has ended. Deleted while no update runs, a release is downloaded again when it
   is installed.
+- `jobs/` — the console's finished jobs (commands, sequences, file transfers): per job its
+  status and result (`<ended>-<id>.json`) and its transcript (`<ended>-<id>.transcript.gz`),
+  the last 500 jobs or 200 MB, the oldest deleted first; `running-<id>.json` while a job
+  runs (a leftover one is listed as *interrupted* at the next start). Deleted by hand, the
+  jobs are gone from the list.
 - `transfers/` — a file uploaded for an XMODEM / YMODEM transfer from the console, until it
   has been sent (deleted then, and at every start).
 - `config.json`'s `console_library` (3.6.0) holds the console's saved commands and

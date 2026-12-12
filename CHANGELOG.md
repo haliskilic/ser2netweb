@@ -12,7 +12,8 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   *Commands* panel keeps saved commands and sequences in three lists — shared (admins edit),
   this mapping's (operators edit) and the account's own — in `config.json`
   (`console_library`, written at once, not a live setting). A command sends text, hex bytes
-  or a key (Ctrl-C, BREAK, …), once or every N seconds; a sequence sends, waits for a text or
+  or a key (Ctrl-C, BREAK, …), once or every N seconds for a time or a count chosen at its
+  start (1 h by default, 24 h at most); a sequence sends, waits for a text or
   a regular expression, verifies, pauses, stops on error texts, paces characters and lines,
   checks the device's echo and asks for parameters (`{ipaddr}`, checked and previewed). Both
   run **on the server**, also on many mappings at once with their own values (a table or
@@ -20,7 +21,9 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   what other clients, consoles and the poll string send is discarded and counted, MQTT writes
   get an error result, RFC 2217 line-setting changes and BREAKs are not applied, and the
   start dialog lists them first; everyone keeps receiving. Jobs show each step's result and a
-  downloadable transcript, and are audited. Files of up to 64 MB go out with XMODEM
+  downloadable transcript, are audited, and are kept on disk across restarts (`jobs/`: the last
+  500 or 200 MB; one cut short by a stop of ser2netweb shows as interrupted); copying a
+  mapping copies its commands. Files of up to 64 MB go out with XMODEM
   (checksum / CRC-16), XMODEM-1K or YMODEM (batch), with retries and cancel. The REST API
   1.10.0 offers it all under `/api/v1/console` (feature `console-sequences`; `?wait=` up to
   60 s). Viewers have no commands, as they can't type to a device.
