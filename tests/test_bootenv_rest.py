@@ -196,6 +196,10 @@ def _checks(a, sims):
     st, out = admin.call("POST", "/bootenv/profiles", {**PROFILE, "name": "slow",
                                                         "options": {"autoboot": {"regex": "(a+)+$"}}})
     assert st == 400 and "too slow" in out["detail"], (st, out)
+    st, out = admin.call("POST", "/bootenv/profiles", {**PROFILE, "name": "broken",
+                                                        "options": {"autoboot": {"regex": "("}}})
+    assert st == 400 and "not a valid regular expression" in out["detail"], (st, out)
+    assert out["path"] == "options.autoboot.regex", out
     st, out = admin.call("POST", "/bootenv/profiles", {**PROFILE, "name": "bad",
                                                         "vars": {"a b": "1"}})
     assert st == 400 and out["path"].startswith("vars."), out

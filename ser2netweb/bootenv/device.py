@@ -33,7 +33,7 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from ..sequences import xmodem
-from ..sequences.engine import Session, StepFailed, regex_failed
+from ..sequences.engine import Regex, Session, StepFailed, regex_failed
 from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable
 from . import envtext
 from .envtext import EnvText
@@ -355,7 +355,7 @@ class Console:
             if pattern == AUTOBOOT_DEFAULT:   # (ours: matched here, at once)
                 await self.wait_fixed(_AUTOBOOT, float(a.get("timeout_s") or 30))
             else:   # (an admin's: in the regex worker, warmed up before the reset)
-                await self.s.wait(re.compile(pattern), float(a.get("timeout_s") or 30))
+                await self.s.wait(Regex(pattern), float(a.get("timeout_s") or 30))
         except StepFailed as e:
             if e.reason != "timeout":
                 raise

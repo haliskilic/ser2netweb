@@ -137,7 +137,6 @@ def test_profile():
                       ({"type": "x"}, "type"),
                       ({"options": {"ram_addr": "nowhere"}}, "ram_addr"),
                       ({"options": {"bogus": 1}}, "unknown fields"),
-                      ({"options": {"autoboot": {"regex": "("}}}, "autoboot.regex"),
                       ({"options": {"reset": {"method": "pdu"}}}, "reset.method"),
                       ({"credentials": {"webhook_url": "ftp://x"}}, "webhook_url"),
                       ({"type": "custom", "custom": {"set": "set {name}"}}, "custom.set"),

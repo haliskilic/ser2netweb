@@ -197,8 +197,9 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
     o["reboot_verify"] = _flag(d, "reboot_verify", p, False)
     a = _obj(d.get("autoboot") or {}, f"{p}autoboot")
     _keys(a, set(OPTIONS["autoboot"]), f"{p}autoboot")
+    # (an admin's regex: compiled and tried in the regex worker when the profile is saved,
+    # service.probe_profile; never compiled in the server)
     regex = _text(a, "regex", f"{p}autoboot.", AUTOBOOT_DEFAULT, 500) or AUTOBOOT_DEFAULT
-    _regex(regex, f"{p}autoboot.regex")
     o["autoboot"] = {"regex": regex,
                      "key": _choice(a, "key", f"{p}autoboot.", "space", STOP_KEYS),
                      "timeout_s": _num(a, "timeout_s", f"{p}autoboot.", 30, 1, 600)}
@@ -230,14 +231,6 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
     return o
 
 
-def _regex(value: str, path: str) -> re.Pattern[str]:
-    try:
-        return re.compile(value)
-    except (re.error, RecursionError, OverflowError) as e:
-        raise SequenceError(path, _("is not a valid regular expression: {0}").format(e)) \
-            from None
-
-
 def parse_custom(raw: Any, path: str = "custom") -> dict[str, Any]:
     d = _obj(raw if raw is not None else {}, path)
     p = path + "."
@@ -252,8 +245,7 @@ def parse_custom(raw: Any, path: str = "custom") -> dict[str, Any]:
     if not c["read"]:
         raise SequenceError(f"{p}read", _("needs the command that prints the variables"))
     c["read_regex"] = _text(d, "read_regex", p, CUSTOM["read_regex"], 500)
-    rx = _regex(c["read_regex"], f"{p}read_regex")
-    if not {"name", "value"} <= set(rx.groupindex):
+    if "(?P<name>" not in c["read_regex"] or "(?P<value>" not in c["read_regex"]:
         raise SequenceError(f"{p}read_regex", _("needs the groups (?P<name>...) and "
                                                 "(?P<value>...)"))
     c["quote"] = _choice(d, "quote", p, "single", QUOTES)
