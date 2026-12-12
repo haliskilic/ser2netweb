@@ -77,11 +77,14 @@ one without a fleet scope stops working there - none gets more than it had.
   chain check and downloads, asked with signed cluster requests that carry the acting user
   and role - the owning node applies its own rules (a viewer gets no traffic there either)
   and audits the download as `cluster-peer:<node>/<user>`. A remote node of *Fleet updates*
-  shows its history when the token kept for it has the scope *History: read*. The node a
-  user works on applies their role too: a viewer there sees no traffic of another node,
-  even where the token could read it. Downloads pass through as they come, never held; one
-  from a cluster node is signed end to end and ends broken if cut off or altered. A node
-  before 3.6.0 says "history needs 3.6 on <node>".
+  shows its history only when the token kept for it has the scope *History: read* (a token
+  without scopes, as 3.5 pasted them, reads none); it is told who reads, as the asking
+  node's claim, for its audit log. The node a user works on applies their role too: a
+  viewer there sees no traffic of another node, even where the token could read it, and
+  only admins see the other nodes' addresses and versions. Downloads pass through as they
+  come, never held; a cluster node's are signed piece by piece (an altered piece is never
+  passed on), and one that breaks on the way ends as a failed download, not a complete one.
+  A node before 3.6.0 says "history needs 3.6 on <node>".
 - **History overview and a session search across nodes** (#204): **History** in the top bar
   lists every line of every node (this one, the cluster's, the remote nodes): size used of
   its limit, coverage, hash chain state, the last archive upload where there is one, deleted
@@ -93,9 +96,11 @@ one without a fleet scope stops working there - none gets more than it had.
   asks for *History: read* too when the node makes the token.
 - **REST API** (1.10.0, feature `history-fleet`): `GET /api/v1/history/overview`,
   `/history/search`, `/history/nodes/{node}[/{line}[/sessions|events|export|verify]]` (another
-  node's history through this one), `GET /api/v1/scoped-tokens` and `PATCH
-  /api/v1/scoped-tokens/{id}` (an admin's token: change a token's scopes), `"scopes"` in
-  `POST /api/v1/fleet/enroll` and `caller.scopes` in `GET /api/v1/info`.
+  node's history through this one), `GET /api/v1/scoped-tokens` (an admin's token),
+  `"scopes"` in `POST /api/v1/fleet/enroll` and `caller.scopes` in `GET /api/v1/info`. A
+  token's scopes are changed by an admin's web session only (`PATCH
+  /api/scoped-tokens/{id}`, Settings); `PATCH /api/v1/scoped-tokens/{id}` answers `403` to
+  every token.
 - **Metrics and notifications of the traffic history** (#191): `ser2net_history_bytes`,
   `_limit_bytes`, `_coverage_seconds`, `_recording`, `_paused`, `_chain_ok`,
   `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events
