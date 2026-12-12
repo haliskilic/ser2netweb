@@ -1155,7 +1155,8 @@ def _check_segment(data: bytes, prev: bytes, key: str, seq: int, last: bool, fir
 def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int] = None,
                   to_ns: Optional[int] = None,
                   head: Optional[dict[str, Any]] = None, *,
-                  strict: bool = False) -> dict[str, Any]:
+                  strict: bool = False,
+                  seqs: Optional[tuple[int, int]] = None) -> dict[str, Any]:
     """Write the raw archive of a line's history to `out` (a path, or a binary file; a
     stream that can't seek works too): a .zip (stored, the segments are compressed
     already) of manifest.json and the segments as they are, the one being written up to its
@@ -1167,11 +1168,14 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
     upload), kept only when the archive has the segment it names (a time range before it
     has not). A segment that can't be read (deleted by the limit meanwhile) is left out, or
     with `strict` raises OSError (a download or an upload must not look whole then).
-    Blocking. Returns {"segments", "bytes", "first_seq", "last_seq", "head" (the head kept,
-    None)}."""
+    seqs: (first, last), only the segments of these numbers (an archive destination's
+    upload of the segments it has not got yet). Blocking. Returns {"segments", "bytes",
+    "first_seq", "last_seq", "head" (the head kept, None)}."""
     reader = HistoryReader(folder, folder=True)
     man = reader.manifest() or {}
     infos = reader.segments()
+    if seqs is not None:
+        infos = [i for i in infos if seqs[0] <= i.seq <= seqs[1]]
     if from_ns is not None or to_ns is not None:
         lo = from_ns if from_ns is not None else -(1 << 63)
         hi = to_ns if to_ns is not None else (1 << 63)
