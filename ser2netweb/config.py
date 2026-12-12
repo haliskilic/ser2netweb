@@ -3014,9 +3014,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "fleet", "healthz", "lang",
-                            "licenses", "login", "logout", "metrics", "settings", "setup",
-                            "static"})
+RESERVED_PATHS = frozenset({"api", "auth", "can", "changes", "favicon.ico", "fleet", "healthz",
+                            "lang", "licenses", "login", "logout", "metrics", "settings",
+                            "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -5981,12 +5981,14 @@ class ConfigStore:
         os.remove(self._known_backup(name))
 
     def delete_backups(self) -> int:
-        """Delete every backup; how many were deleted."""
+        """Delete every backup, and who wrote them (AUTHORS_FILE); how many were deleted."""
         gone = 0
         for name in self.backup_names():
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.backup_dir, name))
                 gone += 1
+        with self._authors_lock, contextlib.suppress(FileNotFoundError):
+            os.remove(self._authors_path())
         return gone
 
     def remove_account(self, username: str) -> int:

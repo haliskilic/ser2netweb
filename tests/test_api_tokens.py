@@ -195,7 +195,8 @@ def test_tokens():
         print("revoke: that token stops, the others keep working  OK")
 
         # ---- restore: tokens kept unless the accounts are restored ----
-        backups = sorted(os.listdir(os.path.join(srv.data, "backups")))
+        backups = sorted(n for n in os.listdir(os.path.join(srv.data, "backups"))
+                         if n.startswith("config-"))   # (not authors.json)
         first = backups[0]   # from before any named token was created here
         st, _, page = admin.post("/settings/backups/restore", {"name": first})
         assert st == 200 and "Restored" in page, page[:300]

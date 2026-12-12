@@ -140,7 +140,8 @@ def test_settings():
         changed = int(page.split("&#39;bob&#39; was removed from ")[1].split(" ")[0])
         assert changed >= held and not any("bob" in u for u in _backup_users(srv)), page[:600]
         # a restore with accounts can't bring bob back now
-        name = sorted(os.listdir(os.path.join(srv.data, "backups")))[0]
+        name = sorted(n for n in os.listdir(os.path.join(srv.data, "backups"))
+                      if n.startswith("config-"))[0]   # (not authors.json)
         b.post("/settings/backups/restore", {"name": name, "accounts": "on"})
         assert "bob" not in [u["username"] for u in srv.saved_config()["users"]]
         st, _, page = b.post("/settings/backups/remove-account", {"username": "bob"})
