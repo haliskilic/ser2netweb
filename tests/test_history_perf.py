@@ -7,7 +7,8 @@ As tests/test_fullduplex.py: the device ends are os.openpty masters and the clie
 blocking sockets, each serviced by its own thread, decoupled from the bridges' event loop.
 Each run: PAYLOAD bytes both ways on every bridge at once (wall time, aggregate
 throughput), then SAMPLES round trips of one byte (client -> device -> client) on one
-bridge while the others are quiet (latency).
+bridge while the others are quiet (latency: what recording a round trip costs; it starts
+once the writers have caught up with the burst, and how long that took is printed).
 
 Checked:
   * every run byte-exact both ways;
@@ -199,15 +200,22 @@ async def scenario(history: bool) -> dict:
         for i, (_m, s) in enumerate(ptys)]
     try:
         await asyncio.gather(*(sup.apply_mapping(m) for m in maps))
-        for _ in range(200):
-            if all((sup.status(m.id) or {}).get("state") == "running" for m in maps):
+        # every serial port open ("running" is said before the port is: what a client sends
+        # meanwhile is dropped, and the device's reader would wait for it for good)
+        for _ in range(1500):
+            if all(getattr(sup.get_runner(m.id), "_link", None) is not None
+                   and sup.get_runner(m.id)._link.is_open for m in maps):
                 break
             await asyncio.sleep(0.02)
+        else:
+            raise AssertionError("the serial ports did not open within 30 s")
         socks = [socket.create_connection(("127.0.0.1", p), timeout=20) for p in ports]
-        for _ in range(500):
+        for _ in range(3000):   # (the device's output before a client is there is dropped)
             if all((sup.status(m.id) or {}).get("client_count") == 1 for m in maps):
                 break
             await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the clients were not all taken within 30 s")
         cli_out = [[] for _ in range(N)]
         dev_out = [[] for _ in range(N)]
         threads = []
@@ -228,6 +236,14 @@ async def scenario(history: bool) -> dict:
         elapsed = time.monotonic() - t0
         ok_cli = sum(cli_out[i] == [dev_pattern(i)] for i in range(N))
         ok_dev = sum(dev_out[i] == [cli_pattern(i)] for i in range(N))
+        drained = 0.0
+        if lines is not None:  # (the writers catch up with the burst first: timed, printed)
+            t1 = time.monotonic()
+            for rec in lines.recorders.values():
+                rec.flush()
+            await asyncio.gather(*(asyncio.wrap_future(ln.store.flush())
+                                   for ln in lines.lines.values()))
+            drained = time.monotonic() - t1
         # latency on bridge 0, the others quiet
         rtts = await asyncio.get_running_loop().run_in_executor(
             None, latency, socks[0], masters[0], SAMPLES)
@@ -235,7 +251,7 @@ async def scenario(history: bool) -> dict:
             with suppress(OSError):
                 s.close()
         await sup.stop_all()
-        result = {"elapsed": elapsed, "mb_s": 2 * N * PAYLOAD / elapsed / 1e6,
+        result = {"elapsed": elapsed, "mb_s": 2 * N * PAYLOAD / elapsed / 1e6, "drained": drained,
                   "ok": ok_cli == N and ok_dev == N, "ok_cli": ok_cli, "ok_dev": ok_dev,
                   "p50": statistics.median(rtts),
                   "p95": sorted(rtts)[int(len(rtts) * 0.95) - 1]}
@@ -270,7 +286,8 @@ def main() -> int:
             print(f"history {name:3}: {r['elapsed']:.2f} s, {r['mb_s']:.1f} MB/s, byte-exact "
                   f"{r['ok_cli']}/{N} + {r['ok_dev']}/{N}, latency p50 {r['p50'] * 1e3:.3f} ms "
                   f"p95 {r['p95'] * 1e3:.3f} ms"
-                  + (f", lines exact {r['exact']}/{N}, gap {r['gap']}" if name == "on" else ""))
+                  + (f", writers caught up in {r['drained']:.2f} s, lines exact {r['exact']}/{N}, "
+                     f"gap {r['gap']}" if name == "on" else ""))
     for r in runs["off"] + runs["on"]:
         assert r["ok"], r
     for r in runs["on"]:

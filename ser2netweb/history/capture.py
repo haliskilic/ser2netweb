@@ -211,7 +211,7 @@ def hand_over(store: Any, records: list[tuple]) -> None:
 
 
 _ITEMS: list = []   # [the engine's (_REC, _META) or None], looked up once
-_STORE_PARTS = ("_closing", "_pool", "_q", "_kick", "_lock", "_lost", "RECORD_COST")
+_STORE_PARTS = ("_closing", "_pool", "_q", "_put", "_lock", "_lost", "RECORD_COST")
 
 
 def _queue_items() -> Optional[tuple[int, int]]:
@@ -226,9 +226,10 @@ def _queue_items() -> Optional[tuple[int, int]]:
 def _queue_batch(store: Any, records: list[tuple], items: tuple[int, int]) -> None:
     """What HistoryStore.data_batch() would do (see hand_over), with the store's own queue
     items: the traffic's memory reserved once for the batch (what does not fit is counted as
-    lost, for the store's next GAP record), the items queued in one go, the writer told
-    once. (A stopgap until #200 has data_batch: test_history_capture checks it gives the
-    same records as the per-record calls.)"""
+    lost, for the store's next GAP record), the items queued in one go, the last through
+    the store's own _put (which wakes its writer as it wakes it for one record: within its
+    COALESCE_S). (A stopgap until #200 has data_batch: test_history_capture checks it gives
+    the same records as the per-record calls.)"""
     if store._closing:
         return
     rec_item, meta_item = items
@@ -237,10 +238,11 @@ def _queue_batch(store: Any, records: list[tuple], items: tuple[int, int]) -> No
         with store._lock:
             store._lost["bytes"] += size
         return
-    store._q.extend([(meta_item, rtype, ts, sid, payload, meta) if meta else
-                     (rec_item, rtype, ts, sid, payload)
-                     for rtype, ts, sid, payload, meta in records])
-    store._kick()
+    queued = [(meta_item, rtype, ts, sid, payload, meta) if meta else
+              (rec_item, rtype, ts, sid, payload)
+              for rtype, ts, sid, payload, meta in records]
+    store._q.extend(queued[:-1])
+    store._put(queued[-1])
 
 
 def line_of(state: Any, key: str) -> Any:
