@@ -839,12 +839,13 @@ def test_clock_back_in_time():
         assert max(e.ts for e in later) < min(e.ts for e in early)
         lo, hi = min(e.ts for e in later), max(e.ts for e in later)
         with HistoryReader(f) as r:
-            got = [e.data[:8] for e in r.iter_events(lo, hi)]
+            got = [e.data[:8] for e in r.iter_events(lo, hi, types=["from_device"])]
             assert got == [b"later %02d" % i for i in range(20)], got
-            page = r.events(lo, hi, order="desc", limit=5)
+            page = r.events(lo, hi, types=["from_device"], order="desc", limit=5)
             assert [e.data[:8] for e in page["events"]] == [b"later %02d" % i
                                                             for i in range(19, 14, -1)]
-            both = [e.data[:8] for e in r.iter_events(lo, max(e.ts for e in early))]
+            both = [e.data[:8] for e in r.iter_events(lo, max(e.ts for e in early),
+                                                     types=["from_device"])]
             assert len([x for x in both if x[:5] in (b"early", b"later")]) == 40
         st.close()
         assert verify_path(f)["ok"]
