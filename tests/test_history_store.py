@@ -342,7 +342,9 @@ def test_cursor_paging():
         assert [e.data for e in tail["events"]] == [b"later %d" % i for i in range(200)]
         assert tail["last"] == tail["events"][-1].no
         # a search that finds little stops at its budget, with a cursor to go on from
-        cut = r.events(hex="ffeeddccbbaa", budget_s=1e-9)
+        # (a budget already spent: the first block is still read, then it stops; no clock
+        # resolution matters, Windows reads time.monotonic() in 16 ms steps)
+        cut = r.events(hex="ffeeddccbbaa", budget_s=-1.0)
         assert not cut["complete"] and cut["events"] == [] and cut["next"] is not None
         rest = r.events(hex="ffeeddccbbaa", cursor=cut["next"])
         assert rest["complete"] and rest["next"] is None
