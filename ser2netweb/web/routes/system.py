@@ -191,6 +191,7 @@ async def metrics_text(state: AppState) -> str:
                      f"{mq.get('dropped', 0)}")
     lines += can_metrics(state)
     lines += await history_metrics(state)
+    lines += archive_metrics(state)
     return exposition(lines)
 
 
@@ -228,6 +229,34 @@ async def history_metrics(state: AppState) -> list[str]:
             for unit in ("bytes", "frames", "records"):
                 lines.append(f'ser2net_history_dropped_total{{{lbl},unit="{unit}"}} '
                              f"{totals.get(unit, 0)}")
+    return lines
+
+
+def archive_metrics(state: AppState) -> list[str]:
+    """The archive destinations of the traffic history (ser2netweb/history/archive/): whether
+    the last round went, failures in a row, the last success, what went since the start,
+    and per line what a destination has not got yet and whether it is about to be lost."""
+    archive = getattr(state, "archive", None)
+    if archive is None:
+        return []
+    lines: list[str] = []
+    for dest in state.config.history.archive.destinations:
+        st = archive.status(dest.id)
+        lbl = (f'destination="{_metric_label(dest.id)}",name="{_metric_label(dest.name)}",'
+               f'protocol="{_metric_label(dest.protocol)}"')
+        lines += [f"ser2net_archive_up{{{lbl}}} {0 if st['state'] in ('failing', 'host-key', 'unavailable') else 1}",
+                  f"ser2net_archive_failures{{{lbl}}} {int(st.get('failures') or 0)}",
+                  f"ser2net_archive_files_total{{{lbl}}} {int(st.get('files') or 0)}",
+                  f"ser2net_archive_uploaded_bytes_total{{{lbl}}} {int(st.get('bytes') or 0)}",
+                  f"ser2net_archive_missed_records_total{{{lbl}}} {int(st.get('missed') or 0)}"]
+        if st.get("last_ok"):
+            lines.append(f"ser2net_archive_last_success_timestamp_seconds{{{lbl}}} "
+                         f"{float(st['last_ok']):.3f}")
+        behind = set(st.get("behind") or [])
+        for key, unsent in sorted((st.get("unsent") or {}).items()):
+            ll = f'{lbl},line="{_metric_label(key)}"'
+            lines.append(f"ser2net_archive_unsent_bytes{{{ll}}} {int(unsent)}")
+            lines.append(f"ser2net_archive_behind{{{ll}}} {1 if key in behind else 0}")
     return lines
 
 
@@ -359,6 +388,23 @@ METRIC_INFO = {
     "ser2net_history_dropped_total": ("counter", "Traffic the line's history could not "
                                                  "record since ser2netweb started (label unit: "
                                                  "bytes, frames, records)"),
+    "ser2net_archive_up": ("gauge", "1 while the archive destination takes the traffic history "
+                                    "(0: its last round failed, an SFTP host key waits, its "
+                                    "package is missing)"),
+    "ser2net_archive_failures": ("gauge", "Failed rounds of the archive destination in a row"),
+    "ser2net_archive_files_total": ("counter", "Files sent to the archive destination since "
+                                               "ser2netweb started"),
+    "ser2net_archive_uploaded_bytes_total": ("counter", "Bytes sent to the archive destination "
+                                                        "since ser2netweb started"),
+    "ser2net_archive_missed_records_total": ("counter", "Records lines dropped before the "
+                                                        "archive destination got them, since "
+                                                        "ser2netweb started"),
+    "ser2net_archive_last_success_timestamp_seconds": ("gauge", "When the archive destination's "
+                                                                "last round went (unix time)"),
+    "ser2net_archive_unsent_bytes": ("gauge", "Stored traffic history of the line the archive "
+                                              "destination has not got yet (bytes)"),
+    "ser2net_archive_behind": ("gauge", "1 while the line is about to drop traffic history the "
+                                        "archive destination has not got yet"),
 }
 
 # The states a mapping's runner has (RunnerStatus.state): ser2net_mapping_state has one

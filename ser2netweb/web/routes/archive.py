@@ -1,0 +1,654 @@
+"""The archive destinations of the traffic history in the web layer (#197,
+ser2netweb/history/archive/): Settings -> Traffic history -> Archive destinations (the page
+/settings/archive and its forms), the calls the page's script makes (/api/history/archive,
+the session and X-CSRF-Token), and the same calls in the REST API (/api/v1/history/archive).
+
+Admins only: a web session of an admin; in the REST API an admin token (the REST API token
+with the admin role, an admin's own access token), never a scoped token. Every change is
+audited (archive_add, archive_change, archive_delete, archive_host_key,
+archive_passphrase, archive_upload). A destination's secrets (password, private key and its
+passphrase, S3 secret key) are never in a page or an answer: REDACTED where set, and an
+edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the backup
+passphrase is never stored at all (only the key it gives)."""
+from __future__ import annotations
+
+import time
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+
+from starlette.responses import JSONResponse, Response
+from starlette.routing import BaseRoute, Route
+
+from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
+                       ARCHIVE_SCHEDULES, ARCHIVE_SECRETS, ROLE_RANK, ConfigError)
+from ...history import export as hx
+from ...history.archive import crypto, template
+from ...history.archive.manager import destination_from, view
+from ...history.archive.protocols import PROTOCOLS, default_port, describe, unavailable
+from ...i18n import _
+from .. import auth, proxy
+from .common import Ctx, csrf_failed, current_user, read_form
+from .history import Who, _error, who_of_session, who_of_token
+
+if TYPE_CHECKING:
+    from starlette.requests import Request
+
+    from ...state import AppState
+
+API_BASE = "/api/v1/history/archive"
+UI_BASE = "/api/history/archive"
+PAGE = "/settings/archive"
+FLASH_TTL_S = 300.0
+
+
+def protocols_view() -> list[dict[str, Any]]:
+    """Each kind of destination: name, title, default port, and when its package is
+    missing, why and what installs it."""
+    out = []
+    for name in ARCHIVE_PROTOCOLS:
+        p = PROTOCOLS[name]
+        problem = unavailable(name)
+        out.append({"name": name, "title": p.title, "port": p.port,
+                    "available": problem is None,
+                    "problem": str(problem) if problem is not None else "",
+                    "hint": problem.hint if problem is not None else "",
+                    "dist": p.dist})
+    return out
+
+
+def formats_view() -> dict[str, list[dict[str, str]]]:
+    return {"mapping": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_FORMATS],
+            "can": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_CAN_FORMATS]}
+
+
+def _status_view(state: AppState, dest: Any) -> dict[str, Any]:
+    return state.archive.status(dest.id)
+
+
+def destination_view(state: AppState, dest: Any) -> dict[str, Any]:
+    return {**view(dest), "status": _status_view(state, dest)}
+
+
+async def settings_view(state: AppState) -> dict[str, Any]:
+    """What Settings -> Traffic history shows of the archive destinations."""
+    dests = [destination_view(state, d) for d in state.config.history.archive.destinations]
+    return {"destinations": dests,
+            "passphrase": bool(state.config.history.archive.backup_secret)}
+
+
+class ArchiveCalls:
+    """The calls of the page's script and of the REST API (see the module docstring)."""
+
+    def __init__(self, state: AppState) -> None:
+        self.state = state
+
+    @property
+    def archive(self) -> Any:
+        return self.state.archive
+
+    def _dest(self, request: Request) -> Any:
+        return self.state.config.history.archive.get(str(request.path_params.get("id", "")))
+
+    async def _body(self, request: Request) -> Any:
+        try:
+            return await request.json()
+        except Exception:
+            return None
+
+    async def list(self, request: Request, who: Who) -> Response:
+        a = self.state.config.history.archive
+        return JSONResponse({
+            "destinations": [destination_view(self.state, d) for d in a.destinations],
+            "backup_passphrase": bool(a.backup_secret),
+            "protocols": protocols_view(), "formats": formats_view(),
+            "schedules": list(ARCHIVE_SCHEDULES), "fields": list(template.FIELDS),
+            "default_template": template.DEFAULT})
+
+    async def get(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        return JSONResponse(destination_view(self.state, dest))
+
+    async def create(self, request: Request, who: Who) -> Response:
+        body = await self._body(request)
+        if isinstance(body, dict):
+            body.pop("id", None)
+        try:
+            dest = await self.archive.save_destination(body, user=who.label, ip=who.ip)
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        return JSONResponse(destination_view(self.state, dest), status_code=201)
+
+    async def change(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        body = await self._body(request)
+        if isinstance(body, dict):
+            body.pop("id", None)
+        try:
+            dest = await self.archive.save_destination(body, dest.id, user=who.label, ip=who.ip)
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        except KeyError:
+            return _error(404, "not_found")
+        return JSONResponse(destination_view(self.state, dest))
+
+    async def delete(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        try:
+            await self.archive.delete_destination(dest.id, user=who.label, ip=who.ip)
+        except KeyError:
+            return _error(404, "not_found")
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        return JSONResponse({"deleted": dest.id})
+
+    async def test_saved(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        return JSONResponse(await self.archive.test(dest))
+
+    async def test_new(self, request: Request, who: Who) -> Response:
+        """Test a destination as an edit has it (not saved): `id` takes the stored one's
+        secrets for those left blank."""
+        body = await self._body(request)
+        if not isinstance(body, dict):
+            return _error(400, "invalid_request", "a destination (JSON object)")
+        base = self.state.config.history.archive.get(str(body.pop("id", "") or ""))
+        try:
+            dest = destination_from(body, base)
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        if problem := dest.problem():
+            return JSONResponse({"ok": False, "detail": problem})
+        return JSONResponse(await self.archive.test(dest))
+
+    async def upload(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        if not dest.enabled:
+            return _error(409, "conflict", "the destination is switched off")
+        self.archive.upload_now(dest.id)
+        self.state.audit(who.ip, ("api_" if who.rest else "") + "archive_upload", dest.name,
+                         user=who.label)
+        return JSONResponse({"started": True, "status": _status_view(self.state, dest)},
+                            status_code=202)
+
+    async def host_key(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        body = await self._body(request)
+        if not isinstance(body, dict) or set(body) != {"host_key"}:
+            return _error(400, "invalid_request", "body {\"host_key\": \"ssh-ed25519 AAAA...\"}")
+        if dest.protocol != "sftp":
+            return _error(400, "validation", "only an SFTP destination has a host key")
+        try:
+            dest = await self.archive.pin_host_key(dest.id, body["host_key"], user=who.label,
+                                                   ip=who.ip)
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        return JSONResponse(destination_view(self.state, dest))
+
+    async def preview(self, request: Request, who: Who) -> Response:
+        q = request.query_params
+        tmpl = q.get("template", template.DEFAULT)
+        fmt = q.get("format", "text")
+        if fmt not in hx.FORMATS:
+            fmt = "text"
+        out = self.archive.preview(tmpl, q.get("line", ""), fmt,
+                                   q.get("gzip", "1") not in ("0", "false", ""),
+                                   backup=q.get("backup") == "1")
+        return JSONResponse(out)
+
+    async def passphrase(self, request: Request, who: Who) -> Response:
+        body = await self._body(request)
+        if not isinstance(body, dict) or set(body) != {"passphrase"}:
+            return _error(400, "invalid_request", "body {\"passphrase\": \"...\"} (null removes "
+                          "it)")
+        value = body["passphrase"]
+        if value is not None and not isinstance(value, str):
+            return _error(400, "validation", "the passphrase is text (null removes it)")
+        try:
+            await self.archive.set_passphrase(value, user=who.label, ip=who.ip)
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        return JSONResponse({"backup_passphrase": bool(
+            self.state.config.history.archive.backup_secret)})
+
+
+# (method, path under the base, ArchiveCalls method); the fixed paths before /{id}
+CALLS: tuple[tuple[str, str, str], ...] = (
+    ("GET", "", "list"),
+    ("POST", "", "create"),
+    ("GET", "/preview", "preview"),
+    ("POST", "/test", "test_new"),
+    ("PUT", "/passphrase", "passphrase"),
+    ("GET", "/{id}", "get"),
+    ("PUT", "/{id}", "change"),
+    ("DELETE", "/{id}", "delete"),
+    ("POST", "/{id}/test", "test_saved"),
+    ("POST", "/{id}/upload", "upload"),
+    ("PUT", "/{id}/host-key", "host_key"),
+)
+Handler = Callable[["Request", Who], Awaitable[Response]]
+
+
+def _api_endpoint(handler: Handler) -> Callable[..., Any]:
+    async def endpoint(request: Request) -> Response:
+        who = who_of_token(request)
+        if who.scope or who.rank < ROLE_RANK["admin"]:
+            return _error(403, "forbidden", "the archive destinations are an admin's: an admin "
+                          "token is needed (not a scoped one)")
+        return await handler(request, who)
+    return endpoint
+
+
+def _ui_endpoint(ctx: Ctx, handler: Handler) -> Callable[..., Any]:
+    async def endpoint(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        who = who_of_session(request)
+        if who is None:
+            return _error(401, "unauthorized")
+        return await handler(request, who)
+    return endpoint
+
+
+def api_routes(state: AppState) -> list[Route]:
+    """The REST API's archive calls (build_api_routes takes them in, before the history's
+    /history/{key})."""
+    calls = ArchiveCalls(state)
+    return [Route(API_BASE + path, _api_endpoint(getattr(calls, name)), methods=[method])
+            for method, path, name in CALLS]
+
+
+# ---------------------------------------------------------------------------- the page
+class _Flash:
+    """What the page says after a form's redirect (as Settings' flash): kept in memory for
+    one browser (its CSRF cookie) and user, taken by its next page."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, dict[str, Any]] = {}
+
+    def put(self, browser: str, user: str, **what: Any) -> None:
+        if not browser:
+            return
+        now = time.monotonic()
+        for k in [k for k, v in self._items.items() if now - v["at"] > FLASH_TTL_S]:
+            del self._items[k]
+        while len(self._items) >= 100:
+            self._items.pop(next(iter(self._items)))
+        self._items[browser] = {"at": now, "user": user, **what}
+
+    def take(self, browser: str, user: str) -> Optional[dict[str, Any]]:
+        item = self._items.pop(browser, None) if browser else None
+        if item is None or item["user"] != user or time.monotonic() - item["at"] > FLASH_TTL_S:
+            return None
+        return item
+
+
+FOLDER_FIELDS = {"folder": "folder_local", "smb": "folder_smb", "s3": "folder_s3"}
+
+
+def form_to_data(form: Any, lines_known: list[str]) -> dict[str, Any]:
+    """The destination form's fields in the shape destination_from() takes (blank secrets
+    keep the stored ones; "forget" removes them)."""
+    data: dict[str, Any] = {}
+    for key in ("name", "protocol", "host", "bucket", "region", "s3_addressing", "ca_file",
+                "format", "can_format", "schedule", "template", "host_key"):
+        if key in form:
+            data[key] = str(form.get(key) or "")
+    proto = data.get("protocol", "")
+    # (each kind has fields of its own for these, so that a form without its script sends
+    # the right one)
+    data["folder"] = str(form.get(FOLDER_FIELDS.get(proto, "folder_remote")) or "")
+    data["url"] = str(form.get("url_" + proto) or "") if proto in ("webdav", "s3") else ""
+    data["username"] = str(form.get("access_key" if proto == "s3" else "dest_username") or "")
+    data["port"] = str(form.get("port") or "").strip() or 0
+    for key in ("enabled", "plain_trusted", "gzip", "backups"):
+        data[key] = form.get(key) in ("1", "on", "true")
+    if form.get("lines_mode") == "chosen":
+        data["lines"] = [k for k in form.getlist("lines") if k in lines_known]
+    else:
+        data["lines"] = []
+    creds: dict[str, Any] = {}
+    if form.get("forget_secrets") in ("1", "on"):
+        creds = {k: None for k in ARCHIVE_SECRETS}
+    for k in ARCHIVE_SECRETS:   # (cred_<name>: no browser takes them for its sign-in)
+        value = str(form.get("cred_" + k) or "")
+        if value:
+            creds[k] = value
+    if creds:
+        data["credentials"] = creds
+    return data
+
+
+def page_routes(ctx: Ctx) -> list[BaseRoute]:
+    state = ctx.state
+    flash = _Flash()
+
+    def browser(request: Request) -> str:
+        return (getattr(request.state, "csrf_token", None)
+                or auth.cookie(request, auth.CSRF_COOKIE) or "")
+
+    def me(request: Request) -> str:
+        u = current_user(request)
+        return u.username if u is not None else ""
+
+    def lines_known() -> list[dict[str, str]]:
+        present = state.history.present()
+        return [{"key": k, "label": v[1], "kind": v[0]} for k, v in present.items()]
+
+    async def render(request: Request, *, edit: Any = None, new: Optional[str] = None,
+                     error: str = "", ok: str = "", status_code: int = 200,
+                     submitted: Optional[dict[str, Any]] = None) -> Response:
+        if request.method == "GET" and (done := flash.take(browser(request), me(request))):
+            ok, error = done.get("ok") or "", done.get("error") or ""
+        a = state.config.history.archive
+        form = None
+        if edit is not None or new is not None:
+            if edit is not None:
+                form = destination_view(state, edit)
+            else:
+                from ...config import ArchiveDestination
+                d = ArchiveDestination(protocol=new if new in ARCHIVE_PROTOCOLS else "folder",
+                                       name="")
+                form = {**view(d), "id": ""}
+                form["port"] = 0
+            if submitted:
+                form.update({k: v for k, v in submitted.items() if k != "credentials"})
+                form["lines"] = submitted.get("lines", form.get("lines", []))
+        return ctx.render(
+            request, "archive.html", status_code=status_code, ok=ok, error=error,
+            destinations=[destination_view(state, d) for d in a.destinations],
+            passphrase=bool(a.backup_secret), crypto_missing=crypto.missing(),
+            protocols=protocols_view(), formats=formats_view(), schedules=ARCHIVE_SCHEDULES,
+            fields=template.FIELDS, default_template=template.DEFAULT, form=form,
+            lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
+            describe=describe, now=time.time(), passphrase_min=crypto.PASSPHRASE_MIN,
+            page_url=PAGE)
+
+    async def page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        return await render(request)
+
+    async def new_page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        return await render(request, new=request.query_params.get("protocol", "folder"))
+
+    async def edit_page(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        dest = state.config.history.archive.get(str(request.path_params["id"]))
+        if dest is None:
+            return Response(_("No such archive destination."), status_code=404,
+                            media_type="text/plain; charset=utf-8")
+        return await render(request, edit=dest)
+
+    def done(request: Request, ok: str = "", error: str = "") -> Response:
+        flash.put(browser(request), me(request), ok=ok, error=error)
+        return proxy.redirect(request, PAGE)
+
+    async def save(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        dest_id = str(form.get("id") or "")
+        base = state.config.history.archive.get(dest_id) if dest_id else None
+        if dest_id and base is None:
+            return done(request, error=_("No such archive destination."))
+        data = form_to_data(form, [x["key"] for x in lines_known()])
+        try:
+            dest = await state.archive.save_destination(data, dest_id, user=ctx.actor(request),
+                                                        ip=ctx.client_ip(request))
+        except (ConfigError, KeyError) as e:
+            typed = any(str(form.get("cred_" + k) or "") for k in ARCHIVE_SECRETS)
+            text = str(e) + (" " + _("Passwords and keys you typed are not shown again: type "
+                                     "them once more.") if typed else "")
+            return await render(request, edit=base, new=None if base else data.get("protocol"),
+                                error=text, status_code=400, submitted=data)
+        return done(request, ok=(_("The archive destination {0} was saved.") if base else
+                                 _("The archive destination {0} was added.")).format(dest.name))
+
+    async def delete(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        try:
+            dest = await state.archive.delete_destination(str(form.get("id") or ""),
+                                                          user=ctx.actor(request),
+                                                          ip=ctx.client_ip(request))
+        except KeyError:
+            return done(request, error=_("No such archive destination."))
+        except ConfigError as e:
+            return done(request, error=str(e))
+        return done(request, ok=_("The archive destination {0} was deleted; what it received "
+                                  "stays where it is.").format(dest.name))
+
+    async def upload(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        dest = state.config.history.archive.get(str(form.get("id") or ""))
+        if dest is None:
+            return done(request, error=_("No such archive destination."))
+        if not dest.enabled:
+            return done(request, error=_("{0} is switched off.").format(dest.name))
+        state.archive.upload_now(dest.id)
+        ctx.audit(request, "archive_upload", dest.name)
+        return done(request, ok=_("{0} sends what it has not got yet now; its status below "
+                                  "says how it went (reload the page).").format(dest.name))
+
+    async def host_key(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        dest = state.config.history.archive.get(str(form.get("id") or ""))
+        if dest is None:
+            return done(request, error=_("No such archive destination."))
+        try:
+            dest = await state.archive.pin_host_key(dest.id, str(form.get("host_key") or ""),
+                                                    user=ctx.actor(request),
+                                                    ip=ctx.client_ip(request))
+        except (ConfigError, KeyError) as e:
+            return done(request, error=str(e))
+        return done(request, ok=_("The host key of {0} was confirmed.").format(dest.name))
+
+    async def passphrase(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        try:
+            if form.get("remove") == "1":
+                await state.archive.set_passphrase(None, user=ctx.actor(request),
+                                                   ip=ctx.client_ip(request))
+                return done(request, ok=_("The backup passphrase was removed: no destination "
+                                          "receives the configuration backups now."))
+            value, again = str(form.get("passphrase") or ""), str(form.get("passphrase2") or "")
+            if value != again:
+                return done(request, error=_("The two passphrases differ."))
+            await state.archive.set_passphrase(value, user=ctx.actor(request),
+                                               ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return done(request, error=str(e))
+        return done(request, ok=_("The backup passphrase was set. Keep it safe: without it "
+                                  "nobody can decrypt the backups."))
+
+    return [
+        Route(PAGE, page),
+        Route(PAGE + "/new", new_page),
+        Route(PAGE + "/save", save, methods=["POST"]),
+        Route(PAGE + "/delete", delete, methods=["POST"]),
+        Route(PAGE + "/upload", upload, methods=["POST"]),
+        Route(PAGE + "/host-key", host_key, methods=["POST"]),
+        Route(PAGE + "/passphrase", passphrase, methods=["POST"]),
+        Route(PAGE + "/{id}", edit_page),
+    ]
+
+
+def routes(ctx: Ctx) -> list[BaseRoute]:
+    """The page, its forms, and the page's calls (/api/history/archive/...), before the
+    history's /api/history/{key}."""
+    calls = ArchiveCalls(ctx.state)
+    return [*page_routes(ctx),
+            *(Route(UI_BASE + path, _ui_endpoint(ctx, getattr(calls, name)), methods=[method])
+              for method, path, name in CALLS)]
+
+
+# ---------------------------------------------------------------------------- OpenAPI
+def openapi_schemas() -> dict[str, Any]:
+    secrets = {k: {"type": "string", "description": "write only: REDACTED (\"********\") in "
+                   "answers when set; \"\" or REDACTED keeps it, null removes it"}
+               for k in ARCHIVE_SECRETS}
+    dest = {"type": "object", "description": "An archive destination of the traffic history "
+            "(API 1.10.0, feature `history-archive`).", "properties": {
+                "id": {"type": "string", "description": "16 hex digits"},
+                "name": {"type": "string"},
+                "protocol": {"type": "string", "enum": list(ARCHIVE_PROTOCOLS)},
+                "enabled": {"type": "boolean"},
+                "host": {"type": "string", "description": "sftp, ftps, ftp, smb"},
+                "port": {"type": "integer", "description": "0: the protocol's own"},
+                "url": {"type": "string", "description": "webdav: the folder's https:// URL; "
+                        "s3: the endpoint"},
+                "username": {"type": "string", "description": "s3: the access key id"},
+                "folder": {"type": "string", "description": "folder: this computer's path; "
+                           "smb: share/folder; s3: the key prefix; else the remote folder"},
+                "bucket": {"type": "string"}, "region": {"type": "string"},
+                "s3_addressing": {"type": "string", "enum": ["path", "virtual"]},
+                "host_key": {"type": "string", "description": "sftp: the confirmed host key"},
+                "host_key_fingerprint": {"type": "string", "readOnly": True},
+                "ca_file": {"type": "string", "description": "a CA file of this computer "
+                            "(ftps, webdav, s3)"},
+                "plain_trusted": {"type": "boolean", "description": "I trust this network: "
+                                  "plain FTP, unencrypted SMB, an http:// URL"},
+                "credentials": {"type": "object", "properties": secrets},
+                "format": {"type": "string", "enum": list(ARCHIVE_FORMATS)},
+                "can_format": {"type": "string", "enum": list(ARCHIVE_CAN_FORMATS)},
+                "gzip": {"type": "boolean"},
+                "lines": {"type": "array", "items": {"type": "string"},
+                          "description": "[] every line, else these line keys"},
+                "schedule": {"type": "string", "enum": list(ARCHIVE_SCHEDULES)},
+                "template": {"type": "string", "description": "the file name template: "
+                             + " ".join("{" + f + "}" for f in template.FIELDS)
+                             + ", {date:<strftime>}, free text, / for folders"},
+                "backups": {"type": "boolean", "description": "the configuration backups too "
+                            "(encrypted with the backup passphrase, which must be set)"},
+                "where": {"type": "string", "readOnly": True},
+                "status": {"type": "object", "readOnly": True, "additionalProperties": True,
+                           "description": "state (idle, uploading, ok, failing, host-key, "
+                                          "unavailable, off), last_ok, last_try, error, "
+                                          "failures, next_try, next_due, files, bytes, "
+                                          "missed, last_file, unsent {line: bytes}, behind "
+                                          "[lines], lines {line: {no, seq, at}}, host_key"}}}
+    return {
+        "ArchiveDestination": dest,
+        "ArchiveDestinations": {"type": "object", "properties": {
+            "destinations": {"type": "array",
+                             "items": {"$ref": "#/components/schemas/ArchiveDestination"}},
+            "backup_passphrase": {"type": "boolean"},
+            "protocols": {"type": "array", "items": {"type": "object",
+                                                     "additionalProperties": True}},
+            "formats": {"type": "object", "additionalProperties": True},
+            "schedules": {"type": "array", "items": {"type": "string"}},
+            "fields": {"type": "array", "items": {"type": "string"}},
+            "default_template": {"type": "string"}}},
+        "ArchiveTest": {"type": "object", "properties": {
+            "ok": {"type": "boolean"}, "detail": {"type": "string"},
+            "host_key": {"type": "string", "description": "sftp: the key to confirm"},
+            "fingerprint": {"type": "string"}, "changed": {"type": "boolean"}}},
+        "ArchivePreview": {"type": "object", "properties": {
+            "path": {"type": "string"}, "error": {"type": "string"},
+            "changes": {"type": "boolean"}, "line": {"type": "string"}}},
+    }
+
+
+def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
+    ident = {"name": "id", "in": "path", "required": True, "schema": {"type": "string"},
+             "description": "the destination's id (16 hex digits)"}
+
+    def body(schema: dict[str, Any]) -> dict[str, Any]:
+        return {"required": True, "content": {"application/json": {"schema": schema}}}
+
+    ref = {"$ref": "#/components/schemas/ArchiveDestination"}
+    admin = " An admin token only (403 for others, scoped tokens too). Audited."
+    return {
+        "/history/archive": {
+            "get": op("The archive destinations, their status and what they can be",
+                      ("200", "ArchiveDestinations", "the destinations"),
+                      description="Secrets REDACTED." + admin, operator=True),
+            "post": op("Add an archive destination", ("201", "ArchiveDestination", "added"),
+                       "BadRequest", write=True, body=body(ref), description=admin)},
+        "/history/archive/preview": {
+            "get": op("The name a file would get now", ("200", "ArchivePreview", "the name"),
+                      operator=True, description=admin, parameters=[
+                          {"name": n, "in": "query", "required": False,
+                           "schema": {"type": "string"}, "description": d}
+                          for n, d in (("template", "the file name template"),
+                                       ("line", "a line key (default: the first line)"),
+                                       ("format", "the format (its extension)"),
+                                       ("gzip", "1 / 0"),
+                                       ("backup", "1: a configuration backup's name"))])},
+        "/history/archive/test": {
+            "post": op("Test a destination that is not saved", ("200", "ArchiveTest",
+                                                                "the result"),
+                       "BadRequest", write=True, body=body(ref),
+                       description="Connects, signs in and checks (or makes) the folder; "
+                                   "writes no file. `id`: take a saved one's secrets for "
+                                   "those left blank." + admin)},
+        "/history/archive/passphrase": {
+            "put": op("Set or remove the backup passphrase", ("200", "ArchiveDestinations",
+                                                             "set"),
+                      "BadRequest", write=True,
+                      body=body({"type": "object", "properties": {
+                          "passphrase": {"type": "string", "nullable": True}}}),
+                      description="Only the key it gives (scrypt) is kept; null removes it "
+                                  "and every destination's backups." + admin)},
+        "/history/archive/{id}": {
+            "get": op("One archive destination", ("200", "ArchiveDestination", "it"),
+                      "NotFound", operator=True, parameters=[ident], description=admin),
+            "put": op("Change an archive destination", ("200", "ArchiveDestination",
+                                                        "changed"),
+                      "BadRequest", "NotFound", write=True, parameters=[ident], body=body(ref),
+                      description="The fields given change; secrets left out, \"\" or "
+                                  "REDACTED stay." + admin),
+            "delete": op("Delete an archive destination", ("200", "ArchiveDestination",
+                                                           "deleted"),
+                         "NotFound", write=True, parameters=[ident],
+                         description="What it received stays there." + admin)},
+        "/history/archive/{id}/test": {
+            "post": op("Test connection", ("200", "ArchiveTest", "the result"), "NotFound",
+                       write=True, parameters=[ident],
+                       description="An SFTP server whose host key is not confirmed answers "
+                                   "it with its fingerprint." + admin)},
+        "/history/archive/{id}/upload": {
+            "post": op("Upload now", ("202", "ArchiveDestination", "started"), "NotFound",
+                       "Conflict", write=True, parameters=[ident], description=admin)},
+        "/history/archive/{id}/host-key": {
+            "put": op("Confirm an SFTP server's host key", ("200", "ArchiveDestination",
+                                                            "pinned"),
+                      "BadRequest", "NotFound", write=True, parameters=[ident],
+                      body=body({"type": "object", "properties": {
+                          "host_key": {"type": "string"}}}), description=admin)},
+    }
+
+
+__all__ = ["API_BASE", "UI_BASE", "CALLS", "ArchiveCalls", "api_routes", "routes",
+           "settings_view", "openapi_schemas", "openapi_paths", "form_to_data"]

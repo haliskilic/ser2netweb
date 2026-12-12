@@ -297,6 +297,9 @@ PORTABLE = [
     "test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
     "test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
     "test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
+    "test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
+    "test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
+    "test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

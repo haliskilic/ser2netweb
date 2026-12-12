@@ -3403,7 +3403,10 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
                  "update_available", "update_installed", "update_failed",
                  # a line's traffic history (3.6.0): not written, a gap, its chain broken
-                 "history_paused", "history_gap", "history_broken")
+                 "history_paused", "history_gap", "history_broken",
+                 # its archive destinations (#197): one that fails, a line about to drop
+                 # data a destination has not got yet
+                 "archive_failing", "archive_behind")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
@@ -4066,6 +4069,249 @@ def history_line_entry(value: Any) -> dict[str, Any]:
     return {}
 
 
+# The archive destinations of the traffic history (#197, ser2netweb/history/archive/): where
+# each line's history is sent, file after file, and the configuration backups (encrypted)
+ARCHIVE_PROTOCOLS = ("folder", "sftp", "ftps", "ftp", "smb", "webdav", "s3")
+ARCHIVE_SCHEDULES = ("hourly", "daily", "segment")
+# the formats a destination writes (history/export.FORMATS that hold the traffic):
+# serial / network lines, and CAN buses
+ARCHIVE_FORMATS = ("text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_CAN_FORMATS = ("candump", "asc", "trc", "blf", "text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_DESTINATIONS_MAX = 20
+ARCHIVE_NAME_MAX = 64
+ARCHIVE_FIELD_MAX = 500           # host, user name, folder, URL, ...
+ARCHIVE_SECRET_MAX = 16384        # a password, a private key (PEM), a secret key
+# the destination's secrets (in its `credentials`): never shown, answered back or logged
+ARCHIVE_SECRETS = ("password", "ssh_key", "ssh_key_passphrase", "secret_key")
+_ARCHIVE_HOST_KEY = re.compile(r"(ssh-ed25519|ssh-ed448|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)"
+                               r"|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)"
+                               r" [A-Za-z0-9+/]+={0,3}")
+_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_S3_REGION = re.compile(r"[a-z0-9-]{1,40}")
+
+
+@dataclass
+class ArchiveDestination:
+    """One archive destination (Settings -> Traffic history -> Archive destinations):
+
+    protocol   folder | sftp | ftps | ftp | smb | webdav | s3 (protocols.PROTOCOLS)
+    host, port the server (sftp, ftp(s), smb; port 0: the protocol's own)
+    url        webdav: the WebDAV folder's https:// address; s3: the endpoint
+               (https://s3.eu-central-1.amazonaws.com, a MinIO server's address)
+    username   the account (s3: the access key id)
+    folder     folder: this computer's folder (a mounted share, a UNC path); sftp, ftp(s),
+               webdav: the remote folder; smb: share/folder; s3: the key prefix
+    bucket, region, s3_addressing ("path" | "virtual")   s3
+    host_key   sftp: the server's host key an admin confirmed ("ssh-ed25519 AAAA...")
+    ca_file    ftps, webdav, s3: a CA certificate file of this computer for a private CA
+    plain_trusted   "I trust this network": plain FTP, unencrypted SMB, an http:// URL
+    credentials     {password, ssh_key, ssh_key_passphrase, secret_key}: secrets, never
+                    shown or answered back (REDACTED), never logged
+    format, can_format   the file format of serial / network lines and of CAN buses
+    gzip, lines ([] all, else these line keys), schedule (hourly | daily | segment),
+    template (template.py), backups (the configuration backups too, encrypted with the
+    admin's passphrase: ArchiveSettings.backup_secret), enabled."""
+    id: str = ""
+    name: str = ""
+    protocol: str = "folder"
+    enabled: bool = True
+    host: str = ""
+    port: int = 0
+    url: str = ""
+    username: str = ""
+    folder: str = ""
+    bucket: str = ""
+    region: str = ""
+    s3_addressing: str = "path"
+    host_key: str = ""
+    ca_file: str = ""
+    plain_trusted: bool = False
+    credentials: dict[str, str] = field(default_factory=dict)
+    format: str = "text"
+    can_format: str = "candump"
+    gzip: bool = True
+    lines: list[str] = field(default_factory=list)
+    schedule: str = "hourly"
+    template: str = ""
+    backups: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.template:
+            from .history.archive import template as _template
+            self.template = _template.DEFAULT
+
+    def secret(self, name: str) -> str:
+        value = (self.credentials or {}).get(name)
+        return value if isinstance(value, str) else ""
+
+    def problem(self) -> Optional[str]:
+        """Why this destination can't be kept (None when it can), in the page's language."""
+        from .history.archive import template as _template
+
+        if not _FLEET_ID.fullmatch(self.id or ""):
+            return _("An archive destination needs an ID of 16 hex digits.")
+        name = self.name if isinstance(self.name, str) else ""
+        if not name.strip() or len(name) > ARCHIVE_NAME_MAX or any(
+                ord(c) < 32 or ord(c) == 127 for c in name):
+            return _("A destination’s name is 1 to {0} characters, no control "
+                     "characters.").format(ARCHIVE_NAME_MAX)
+        if self.protocol not in ARCHIVE_PROTOCOLS:
+            return _("{0} is not a kind of archive destination (one of {1}).").format(
+                self.protocol, ", ".join(ARCHIVE_PROTOCOLS))
+        for key in ("host", "url", "username", "folder", "bucket", "region", "ca_file",
+                    "host_key", "template"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or len(value) > ARCHIVE_FIELD_MAX or any(
+                    ord(c) < 32 or ord(c) == 127 for c in value):
+                return _("{0}: text of at most {1} characters, no control characters.").format(
+                    key, ARCHIVE_FIELD_MAX)
+        for flag in ("enabled", "plain_trusted", "gzip", "backups"):
+            if not isinstance(getattr(self, flag), bool):
+                return _("{0}: use true or false (JSON booleans), not a string.").format(flag)
+        if isinstance(self.port, bool) or not isinstance(self.port, int) or not \
+                0 <= self.port <= 65535:
+            return _("The port is a number from 1 to 65535 (0: the protocol’s own).")
+        if not isinstance(self.credentials, dict) or any(
+                k not in ARCHIVE_SECRETS or not isinstance(v, str) or len(v) > ARCHIVE_SECRET_MAX
+                for k, v in self.credentials.items()):
+            return _("The credentials are a password, a private key and its passphrase, or a "
+                     "secret key, each as text.")
+        p = self.protocol
+        if p == "folder":
+            folder = self.folder.strip()
+            if not folder or not (os.path.isabs(folder) or ntpath.isabs(folder)
+                                  or folder.startswith("\\\\")):
+                return _("The folder is a full path of this computer (/mnt/archive, "
+                         "D:\\archive, \\\\server\\share\\folder).")
+        if p in ("sftp", "ftps", "ftp", "smb"):
+            host = self.host.strip()
+            if not host or any(c in host for c in " /\\@") or len(host) > 253:
+                return _("The server’s host name or IP address is missing.")
+        if p == "smb" and not self.folder.replace("\\", "/").strip("/"):
+            return _("SMB needs the share (and a folder in it), as share/folder.")
+        if p in ("webdav", "s3"):
+            u = urllib.parse.urlsplit(self.url.strip())
+            if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
+                    or u.username or u.password:
+                return _("The address is an https:// URL (user name and password go in their "
+                         "own fields).")
+            if u.scheme == "http" and not self.plain_trusted:
+                return _("An http:// address sends the password and the files in clear: use "
+                         "https://, or tick “I trust this network”.")
+        if p == "s3":
+            if not _S3_BUCKET.fullmatch(self.bucket) or ".." in self.bucket:
+                return _("The bucket name is 3 to 63 lower-case letters, digits, dots and "
+                         "hyphens.")
+            if self.region and not _S3_REGION.fullmatch(self.region):
+                return _("The region is a name such as eu-central-1 (blank: us-east-1).")
+            if self.s3_addressing not in ("path", "virtual"):
+                return _("S3 addressing is path or virtual.")
+            if not self.username.strip() or not self.secret("secret_key"):
+                return _("S3 needs an access key and its secret key.")
+        if p == "ftp" and not self.plain_trusted:
+            return _("Plain FTP sends the password and the files in clear: tick “I trust "
+                     "this network”, or use FTPS or SFTP.")
+        if p == "sftp" and self.host_key and not _ARCHIVE_HOST_KEY.fullmatch(self.host_key):
+            return _("The SSH host key is not one (as “ssh-ed25519 AAAA…”).")
+        if self.format not in ARCHIVE_FORMATS:
+            return _("{0} is not a format for serial and network lines (one of {1}).").format(
+                self.format, ", ".join(ARCHIVE_FORMATS))
+        if self.can_format not in ARCHIVE_CAN_FORMATS:
+            return _("{0} is not a format for CAN buses (one of {1}).").format(
+                self.can_format, ", ".join(ARCHIVE_CAN_FORMATS))
+        if self.schedule not in ARCHIVE_SCHEDULES:
+            return _("The schedule is hourly, daily or when a segment closes.")
+        if not isinstance(self.lines, list) or any(history_key_kind(k) is None for k in self.lines):
+            return _("The lines are all, or a list of line keys (m-… for a mapping, c-… for "
+                     "a CAN bus).")
+        if problem := _template.problem(self.template):
+            return problem
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["credentials"] = {k: v for k, v in sorted(self.credentials.items()) if v}
+        return d
+
+
+@dataclass
+class ArchiveSettings:
+    """history.archive: the destinations, and backup_secret: the key the admin's backup
+    passphrase gives (archive/crypto.py; {} while none is set, and no destination receives
+    the configuration backups then). Both are secrets where they hold one."""
+    destinations: list[ArchiveDestination] = field(default_factory=list)
+    backup_secret: dict[str, Any] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "ArchiveSettings":
+        """The section as config.json has it: a destination that can't be used is left out,
+        with a note (in `said`, English, for the log)."""
+        from .history.archive import crypto as _crypto
+
+        said = [] if said is None else said
+        out = ArchiveSettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history.archive {_shown(d)} is not an object: no archive destination "
+                        "is used")
+            return out
+        secret = d.get("backup_secret") or {}
+        if secret and _crypto.secret_problem(secret):
+            said.append("history.archive.backup_secret is not a backup key: no configuration "
+                        "backup is sent until an admin sets the backup passphrase again")
+        elif secret:
+            out.backup_secret = dict(secret)
+        raw = d.get("destinations", [])
+        if not isinstance(raw, list):
+            said.append(f"history.archive.destinations {_shown(raw)} is not a list: no archive "
+                        "destination is used")
+            raw = []
+        for i, item in enumerate(raw):
+            at = f"history.archive.destinations[{i}]"
+            if not isinstance(item, dict):
+                said.append(f"{at} {_shown(item)} is not an object: left out")
+                continue
+            dest = ArchiveDestination()
+            for f in dataclasses.fields(ArchiveDestination):
+                if f.name in item:
+                    setattr(dest, f.name, item[f.name])
+            dest.id = str(dest.id or "").strip().lower()
+            if not _FLEET_ID.fullmatch(dest.id) or any(x.id == dest.id for x in out.destinations):
+                dest.id = new_api_token_id()
+            if isinstance(dest.credentials, dict):
+                dest.credentials = {k: v for k, v in dest.credentials.items()
+                                    if isinstance(v, str) and v}
+            if dest.backups is True and not out.backup_secret:
+                dest.backups = False
+                said.append(f"{at}: the configuration backups need the backup passphrase: "
+                            "not sent")
+            with i18n.english():
+                problem = dest.problem()
+            if problem:
+                said.append(f"{at} ({_shown(dest.name)}): {problem} It was left out")
+                continue
+            if len(out.destinations) >= ARCHIVE_DESTINATIONS_MAX:
+                said.append(f"history.archive: more than {ARCHIVE_DESTINATIONS_MAX} "
+                            "destinations: the rest were left out")
+                break
+            out.destinations.append(dest)
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"destinations": [d.to_dict() for d in self.destinations]}
+        if self.backup_secret:
+            out["backup_secret"] = dict(self.backup_secret)
+        return out
+
+    def get(self, dest_id: str) -> Optional[ArchiveDestination]:
+        return next((d for d in self.destinations if d.id == dest_id), None)
+
+    def empty(self) -> bool:
+        return not self.destinations and not self.backup_secret
+
+
+
 @dataclass
 class HistorySettings:
     """The `history` section (3.6.0): the traffic history of the mappings and CAN buses
@@ -4079,6 +4325,8 @@ class HistorySettings:
     it out when it saves config.json (the newest backup keeps it)."""
     default_mb: int = HISTORY_MB_DEFAULT
     lines: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # the archive destinations (#197; written only when there are any)
+    archive: ArchiveSettings = field(default_factory=ArchiveSettings)
 
     @staticmethod
     def from_dict(d: Any, said: Optional[list[str]] = None) -> "HistorySettings":
@@ -4108,7 +4356,9 @@ class HistorySettings:
 
         if "default_mb" in d:
             out.default_mb = clamped(d["default_mb"], "history.default_mb", HISTORY_MB_DEFAULT)
-        for k in sorted(set(d) - {"default_mb", "lines"}):
+        if "archive" in d:
+            out.archive = ArchiveSettings.from_dict(d["archive"], said)
+        for k in sorted(set(d) - {"default_mb", "lines", "archive"}):
             said.append(f"history.{k}: not a setting of this version: left out")
         lines = d.get("lines", {})
         if not isinstance(lines, dict):
@@ -4135,8 +4385,11 @@ class HistorySettings:
         return out
 
     def to_dict(self) -> dict[str, Any]:
-        return {"default_mb": self.default_mb,
-                "lines": {k: dict(v) for k, v in sorted(self.lines.items())}}
+        out = {"default_mb": self.default_mb,
+               "lines": {k: dict(v) for k, v in sorted(self.lines.items())}}
+        if not self.archive.empty():
+            out["archive"] = self.archive.to_dict()
+        return out
 
     def validate(self) -> None:
         history_mb(self.default_mb)

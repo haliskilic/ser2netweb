@@ -47,6 +47,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
+from . import archive as archive_routes
 from . import history as history_routes
 from . import ops
 from . import updates as updates_view
@@ -193,6 +194,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
         # Settings -> Traffic history: the lines, the deleted ones, the disk
         history_view = await history_routes.settings_view(state) if admin else None
+        # ... and its archive destinations (routes/archive.py)
+        archive_view = await archive_routes.settings_view(state) if admin else None
         # config.json edited outside ser2netweb: not in use yet, or replaced by a save since
         outside = await asyncio.to_thread(state.store.changed_on_disk) if admin else None
         replaced = state.store.replaced_edit if admin else None
@@ -254,7 +257,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       trace_days=state.config.trace_max_age_days, trace_days_max=TRACE_DAYS_MAX,
                       log_days=state.config.log_max_age_days, log_days_max=LOG_DAYS_MAX,
                       backups_min=BACKUPS_MIN_KEPT, disk=disk, size_text=storage.size_text,
-                      history_view=history_view,
+                      history_view=history_view, archive_view=archive_view,
                       pools_text=pools_text(state.config.pools), pool_rows=ops.pool_rows(state),
                       ldap=state.config.ldap, ldap_problem=ldap_problem,
                       ldap_tls_problem=state.ldap_tls_problem,

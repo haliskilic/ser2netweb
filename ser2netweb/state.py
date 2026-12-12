@@ -44,6 +44,7 @@ from .config import (
     valid_mapping_id,
 )
 from .engine.replay import ReplayManager
+from .history.archive.manager import ArchiveManager
 from .history.capture import MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
@@ -719,6 +720,8 @@ class AppState:
         self.supervisor.history = MappingLines(self.history)
         # a mapping's history played as a virtual device on a temporary port (#205)
         self.replays = ReplayManager(self)
+        # ... and its archive destinations (ser2netweb/history/archive/)
+        self.archive = ArchiveManager(self)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
@@ -1570,6 +1573,7 @@ class AppState:
         await self.clockwatch.start()
         await self.updates.start()  # (nothing at all while updates.mode is off)
         await self.rollout.resume()  # (a rollout under way before a restart goes on)
+        await self.archive.start()  # (the archive destinations' uploads)
         # run an immediate pass, then hourly, to enforce log retention
         self._maint_task = asyncio.create_task(self._log_maintenance_loop(), name="log-maintenance")
         self._requests_task = asyncio.create_task(self._account_requests_loop(),
@@ -1587,6 +1591,7 @@ class AppState:
         for records in (self.view_records, self.console_writes, self.api_auth_failures):
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
+        await self.archive.close()       # (an upload under way ends here; its watermark stays)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
         await self.updates.stop()
         await self.captures.stop()
