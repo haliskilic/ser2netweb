@@ -283,6 +283,7 @@ PORTABLE = [
     "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
     "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
+    "test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

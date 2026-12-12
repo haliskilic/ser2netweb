@@ -3698,5 +3698,9 @@
   "Apply while the bus runs: the running adapter takes this bit timing at once, without starting the bus afresh; its clients stay connected. Admins, and operators where the bus allows it.": "Hat çalışırken uygula: çalışan adaptör bu bit zamanlamasını hattı yeniden başlatmadan hemen alır; istemcilerinin bağlantısı sürer. Adminler ve hattın izin verdiği yerde operatörler.",
   "Apply and start the bus afresh (admins): this bit timing goes into the bus’s settings as with its form’s Apply, and the bus starts afresh with it; its clients are disconnected.": "Uygula ve hattı yeniden başlat (adminler): bu bit zamanlaması formdaki Uygula gibi hattın ayarlarına girer ve hat onunla yeniden başlar; istemcilerinin bağlantısı kesilir.",
   "Either way it is a live change of the bus’s settings, which Save as default keeps after ser2netweb restarts.": "İki durumda da hattın ayarlarında canlı bir değişikliktir; Varsayılan olarak kaydet onu ser2netweb yeniden başladıktan sonra da korur.",
-  "Apply this bit timing and start the bus afresh with it? Its clients are disconnected.": "Bu bit zamanlaması uygulansın ve hat onunla yeniden başlatılsın mı? İstemcilerinin bağlantısı kesilir."
+  "Apply this bit timing and start the bus afresh with it? Its clients are disconnected.": "Bu bit zamanlaması uygulansın ve hat onunla yeniden başlatılsın mı? İstemcilerinin bağlantısı kesilir.",
+  "The traffic history size is a whole number of MB from {0} to {1}.": "Trafik geçmişinin boyutu {0} ile {1} arasında tam sayı bir MB değeri olmalı.",
+  "A line's traffic history setting has a size (mb), or off, or neither for the default size.": "Bir eşlemenin ya da CAN hattının trafik geçmişi ayarında ya bir boyut (mb) ya da off olur; varsayılan boyut için ikisi de verilmez.",
+  "{0} is not the traffic history key of a mapping or a CAN bus.": "{0}, bir eşlemenin ya da CAN hattının trafik geçmişi anahtarı değil.",
+  "There is no mapping or CAN bus with the traffic history key {0}.": "Trafik geçmişi anahtarı {0} olan bir eşleme ya da CAN hattı yok."
 }

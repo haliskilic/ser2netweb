@@ -4019,6 +4019,137 @@ class FleetSettings:
         return next((n for n in self.nodes if n.id == node_id), None)
 
 
+# ---------------------------------------------------------------------------
+# Traffic history (ser2netweb/history/): what every mapping and CAN bus keeps of its
+# sessions, events and traffic, up to a size per line
+# ---------------------------------------------------------------------------
+HISTORY_MB_DEFAULT = 100
+HISTORY_MB_MAX = 100000
+
+
+def history_key_kind(key: Any) -> Optional[tuple[str, str]]:
+    """("mapping" | "can", the id) of a traffic history line key ("m-<mapping id>",
+    "c-<CAN bus id>"), None for anything else."""
+    if isinstance(key, str) and key[:2] in ("m-", "c-") and valid_mapping_id(key[2:]):
+        return ("mapping" if key[0] == "m" else "can"), key[2:]
+    return None
+
+
+def history_mb(value: Any) -> int:
+    """A traffic history size in MB as an edit gives it: a whole number from 1 to
+    HISTORY_MB_MAX (also as text). Raises ConfigError."""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= HISTORY_MB_MAX:
+        raise ConfigError(_("The traffic history size is a whole number of MB from {0} to "
+                            "{1}.").format(1, HISTORY_MB_MAX))
+    return value
+
+
+def history_line_entry(value: Any) -> dict[str, Any]:
+    """A line's traffic history setting as an edit gives it: {} (the default size),
+    {"mb": N} (its own size) or {"off": true} (none kept); {"off": false} reads as {}.
+    Raises ConfigError."""
+    if not isinstance(value, dict) or set(value) - {"mb", "off"} or (
+            "off" in value and not isinstance(value["off"], bool)) or (
+            value.get("off") is True and "mb" in value):
+        raise ConfigError(_("A line's traffic history setting has a size (mb), or off, or "
+                            "neither for the default size."))
+    if value.get("off") is True:
+        return {"off": True}
+    if "mb" in value:
+        return {"mb": history_mb(value["mb"])}
+    return {}
+
+
+@dataclass
+class HistorySettings:
+    """The `history` section (3.6.0): the traffic history of the mappings and CAN buses
+    (ser2netweb/history/). Every line keeps up to default_mb MB unless `lines` has an entry
+    for its key ("m-<mapping id>" / "c-<CAN bus id>"): {"mb": N} (its own size) or
+    {"off": true} (none kept; what it has stays). Changed by admins only (Settings ->
+    Traffic history, a line's History tab; never in the mapping form or its REST PATCH,
+    where an operator could lower it), written to config.json at once (not a live change,
+    ser2netweb/live.py), and only when it differs from the default (100 MB for every line).
+    A release before 3.6.0 notes the section as an unknown key, does not use it and leaves
+    it out when it saves config.json (the newest backup keeps it)."""
+    default_mb: int = HISTORY_MB_DEFAULT
+    lines: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "HistorySettings":
+        """The section as config.json has it: a size outside 1..HISTORY_MB_MAX is brought
+        into it, an entry that can't be used is left out (the line keeps the default
+        size), each with a note (in `said`, English, for the log)."""
+        said = [] if said is None else said
+        out = HistorySettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history {_shown(d)} is not an object: every line keeps "
+                        f"{HISTORY_MB_DEFAULT} MB of traffic history")
+            return out
+
+        def clamped(raw: Any, what: str, default: int) -> int:
+            try:
+                return history_mb(raw)
+            except ConfigError:
+                pass
+            number = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+            mb = default if number is None else min(max(int(number), 1), HISTORY_MB_MAX)
+            said.append(f"{what} {_shown(raw)} is not 1..{HISTORY_MB_MAX} MB: {mb} is used")
+            return mb
+
+        if "default_mb" in d:
+            out.default_mb = clamped(d["default_mb"], "history.default_mb", HISTORY_MB_DEFAULT)
+        for k in sorted(set(d) - {"default_mb", "lines"}):
+            said.append(f"history.{k}: not a setting of this version: left out")
+        lines = d.get("lines", {})
+        if not isinstance(lines, dict):
+            said.append(f"history.lines {_shown(lines)} is not an object: every line keeps "
+                        "the default size")
+            lines = {}
+        for key, entry in lines.items():
+            at = f"history.lines.{key}"
+            if history_key_kind(key) is None:
+                said.append(f"history.lines: {_shown(key)} is not the key of a mapping or a "
+                            "CAN bus (m-<id>, c-<id>): left out")
+                continue
+            try:
+                value = history_line_entry(entry)
+            except ConfigError:
+                if isinstance(entry, dict) and set(entry) == {"mb"}:
+                    value = {"mb": clamped(entry["mb"], f"{at}.mb", out.default_mb)}
+                else:
+                    said.append(f"{at} {_shown(entry)} is not a size (mb) or off alone: the "
+                                "default size is used")
+                    continue
+            if value:
+                out.lines[key] = value
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"default_mb": self.default_mb,
+                "lines": {k: dict(v) for k, v in sorted(self.lines.items())}}
+
+    def validate(self) -> None:
+        history_mb(self.default_mb)
+        for key, entry in self.lines.items():
+            if history_key_kind(key) is None:
+                raise ConfigError(_("{0} is not the traffic history key of a mapping or a CAN "
+                                    "bus.").format(key))
+            if not entry or history_line_entry(entry) != entry:
+                raise ConfigError(_("A line's traffic history setting has a size (mb), or "
+                                    "off, or neither for the default size."))
+
+    def limit_mb(self, key: str) -> Optional[int]:
+        """The MB the line `key` keeps, None when its history is off."""
+        entry = self.lines.get(key) or {}
+        if entry.get("off") is True:
+            return None
+        return int(entry.get("mb") or self.default_mb)
+
+
 class AccountNameError(ValueError):
     """An LDAP/OIDC sign-in can't have an account under its name (upsert_external_user).
     The text says why, for the log."""
@@ -4496,6 +4627,8 @@ class AppConfig:
     updates: UpdateSettings = field(default_factory=UpdateSettings)
     # the remote nodes of the Fleet updates page (3.5.0; written only when there are any)
     fleet: FleetSettings = field(default_factory=FleetSettings)
+    # the traffic history's sizes (3.6.0; written only when they differ from the default)
+    history: HistorySettings = field(default_factory=HistorySettings)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -4529,7 +4662,7 @@ class AppConfig:
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
-               "scoped_api_tokens", "fleet", "session_timeout_s",
+               "scoped_api_tokens", "fleet", "history", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
@@ -4554,6 +4687,8 @@ class AppConfig:
         pools, pool_notes = _pools(d.get("pools"))
         fleet_notes: list[str] = []
         fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes)
+        history_notes: list[str] = []
+        history = HistorySettings.from_dict(d.get("history"), history_notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         cfg = AppConfig(
@@ -4573,6 +4708,7 @@ class AppConfig:
                                                          "notifications."),
             updates=updates,
             fleet=fleet,
+            history=history,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -4648,6 +4784,7 @@ class AppConfig:
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
         cfg.load_notes += fleet_notes
+        cfg.load_notes += history_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
                 "LDAP: the directory server's certificate is now checked (LDAPS / StartTLS): "
@@ -4813,6 +4950,9 @@ class AppConfig:
             **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
             # only when there are remote nodes (a release before 3.5.0 drops the key)
             **({"fleet": self.fleet.to_dict()} if self.fleet.nodes else {}),
+            # only when it is not the default (a release before 3.6.0 drops the key; every
+            # line keeps 100 MB of traffic history when there is none)
+            **({"history": self.history.to_dict()} if self.history != HistorySettings() else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
@@ -5260,7 +5400,7 @@ class AppConfig:
                self._validate_scoped_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
                            ("notifications", "notifications"), ("updates", "updates"),
-                           ("fleet", "fleet updates")):
+                           ("fleet", "fleet updates"), ("history", "traffic history")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:

@@ -1,0 +1,368 @@
+"""The traffic history of every line (ser2netweb/history/manager.py) and its settings
+(config.json's `history` section, config.HistorySettings).
+
+Checked:
+  * the section: a config.json without it gives 100 MB for every line and is written back
+    without it (the 3.4.0 fixture too); sizes outside 1..100000 MB are brought into range
+    and unusable entries left out, each with a note, never refused; validate() and the
+    edit helpers refuse what is no setting; it is written only when not the default, and
+    a release before 3.6.0 that drops it leaves it in the newest backup;
+  * the manager on an AppState: a store per line whose history is on, none for one that is
+    off; the Line handle forwards to the store and does nothing without one; a renamed
+    line's manifest takes the new name; a line deleted live closes its store and keeps
+    its folder (manifest deleted=true, label kept), listed as deleted, and comes back with
+    the line; set_default / set_line write config.json (through write_config), put a
+    LINE_EVENT by the admin into each line they change and an audit record; off keeps
+    what was recorded, on again goes on; delete() clears a line that records (MARK) and
+    deletes a gone line's folder with its settings entry; totals() against the disk;
+    verify() is kept for lines(); what is no line is refused;
+  * the engine: start_engine opens the stores before the mappings start, stop_engine
+    closes them after the mappings and CAN buses have stopped.
+
+Run: python3 tests/test_history_manager.py
+"""
+import asyncio
+import copy
+import json
+import logging
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from ser2netweb import storage
+from ser2netweb.config import (HISTORY_MB_MAX, AppConfig, ConfigError, ConfigStore,
+                               HistorySettings, history_line_entry, history_mb)
+from ser2netweb.history import records as R
+from ser2netweb.history.manager import bus_key, mapping_key
+from ser2netweb.history.reader import HistoryReader
+from ser2netweb.history.segment import read_manifest
+from ser2netweb.state import AppState
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+A, B = "a00000000001", "b00000000001"
+
+
+def mapping(mid: str, name: str, port: int) -> dict:
+    return {"id": mid, "name": name, "enabled": False, "serial": {"port": f"/dev/s2n-hist-{mid}"},
+            "network": {"port": port}}
+
+
+def bus(bid: str, name: str) -> dict:
+    return {"id": bid, "name": name, "adapter": {"backend": "sim", "channel": "sim0"}}
+
+
+def _close_loggers() -> None:
+    for name in list(logging.root.manager.loggerDict):
+        if name == "ser2net" or name.startswith("ser2net."):
+            lg = logging.getLogger(name)
+            for h in list(lg.handlers):
+                h.close()
+                lg.removeHandler(h)
+
+
+class Env:
+    def __init__(self, config: dict) -> None:
+        self.dir = tempfile.mkdtemp(prefix="s2n_hist_mgr_")
+        self.store = ConfigStore(os.path.join(self.dir, "config.json"))
+        cfg = AppConfig.from_dict(config)
+        self.store.save(cfg)
+        self.state = AppState(self.store, cfg)
+        self.loop = asyncio.new_event_loop()
+
+    def run(self, coro):
+        return self.loop.run_until_complete(coro)
+
+    def saved(self) -> dict:
+        with open(self.store.path, encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def events(self, key: str, **kw) -> list:
+        with HistoryReader(os.path.join(self.state.history.folder, key)) as r:
+            return list(r.iter_events(**kw))
+
+    def audit(self) -> list:
+        return [r for r in self.state.read_audit() if r["action"].startswith("history")]
+
+    def close(self) -> None:
+        self.run(self.state.history.close())
+        self.loop.close()
+        _close_loggers()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------- the section
+def test_settings_section():
+    cfg = AppConfig.from_dict({})
+    assert cfg.history == HistorySettings() and cfg.history.limit_mb("m-x") == 100
+    assert "history" not in cfg.to_dict() and cfg.load_notes == []
+    with open(os.path.join(HERE, "fixtures", "config-3.4.0.json"), encoding="utf-8") as fh:
+        old = json.load(fh)
+    cfg = AppConfig.from_dict(copy.deepcopy(old))
+    assert cfg.history == HistorySettings() and "history" not in cfg.to_dict()
+    assert cfg.load_notes == [], cfg.load_notes
+    # read as given, written back as given
+    given = {"default_mb": 250, "lines": {mapping_key(A): {"mb": 5000}, bus_key("lab"): {"off": True}}}
+    cfg = AppConfig.from_dict({"history": copy.deepcopy(given)})
+    assert cfg.load_notes == [] and cfg.unknown_keys == []
+    cfg.validate()
+    assert cfg.to_dict()["history"] == given
+    assert cfg.history.limit_mb(mapping_key(A)) == 5000
+    assert cfg.history.limit_mb(bus_key("lab")) is None
+    assert cfg.history.limit_mb(mapping_key(B)) == 250
+    # never refused at load: brought into range or left out, with a note
+    cfg = AppConfig.from_dict({"history": {
+        "default_mb": 0, "colour": "red", "lines": {
+            "m-ok_1": {"mb": 10 ** 9}, "m-../x": {"mb": 5}, "c-two": {"mb": 5, "off": True},
+            "c-three": {"off": False}, "m-four": {"mb": "12"}, "m-five": "big"}}})
+    h = cfg.history
+    assert h.default_mb == 1 and h.lines == {"m-ok_1": {"mb": HISTORY_MB_MAX}, "m-four": {"mb": 12}}, h
+    cfg.validate()
+    notes = "\n".join(cfg.load_notes)
+    for part in ("history.default_mb 0 is not 1..100000 MB: 1 is used",
+                 "history.colour: not a setting of this version",
+                 "history.lines.m-ok_1.mb 1000000000 is not 1..100000 MB: 100000 is used",
+                 '"m-../x" is not the key of a mapping or a CAN bus',
+                 "history.lines.c-two", "history.lines.m-five"):
+        assert part in notes, (part, notes)
+    cfg = AppConfig.from_dict({"history": ["nope"]})
+    assert cfg.history == HistorySettings() and "is not an object" in cfg.load_notes[0]
+    # the edit helpers and validate()
+    assert history_mb("40") == 40 and history_mb(HISTORY_MB_MAX) == HISTORY_MB_MAX
+    for bad in (0, HISTORY_MB_MAX + 1, 1.5, True, "x", None):
+        try:
+            history_mb(bad)
+        except ConfigError:
+            continue
+        raise AssertionError(f"history_mb({bad!r}) accepted")
+    assert history_line_entry({}) == {} and history_line_entry({"off": False}) == {}
+    assert history_line_entry({"off": True}) == {"off": True}
+    assert history_line_entry({"mb": 7}) == {"mb": 7}
+    for bad in ({"off": True, "mb": 3}, {"mb": 0}, {"off": "yes"}, {"size": 3}, [], "off"):
+        try:
+            history_line_entry(bad)
+        except ConfigError:
+            continue
+        raise AssertionError(f"history_line_entry({bad!r}) accepted")
+    for broken in (HistorySettings(default_mb=0), HistorySettings(lines={"x": {"mb": 1}}),
+                   HistorySettings(lines={"m-a": {}})):
+        try:
+            broken.validate()
+        except ConfigError:
+            continue
+        raise AssertionError(f"{broken} validated")
+    print("the history section: none = 100 MB everywhere (the 3.4.0 fixture written back as "
+          "it was), read as given, brought into range or left out with a note, edits "
+          "checked  OK")
+
+
+def test_older_release_drops_it():
+    d = tempfile.mkdtemp(prefix="s2n_hist_down_")
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        cfg = AppConfig.from_dict({"history": {"default_mb": 20}})
+        store.save(cfg)
+        with open(store.path, encoding="utf-8") as fh:
+            current = fh.read()
+        assert json.loads(current)["history"] == {"default_mb": 20, "lines": {}}
+        old = {k: v for k, v in json.loads(current).items() if k not in ("history", "written_by")}
+        with open(store.path, "w", encoding="utf-8") as fh:
+            json.dump(old, fh)   # what 3.5.x leaves: it does not know the key
+        assert AppConfig.from_dict(old).history == HistorySettings()
+        kept = AppConfig.from_dict(json.loads(store.read_backup(store.backup_names()[0])))
+        assert kept.history.default_mb == 20
+        # (and what a 3.5.x node reads of a 3.6 file: an unknown key, noted, not used)
+        assert "history" not in AppConfig.from_dict(json.loads(current)).unknown_keys
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("history: dropped by a release before 3.6.0, still in the newest backup; written "
+          "only when it is not the default  OK")
+
+
+# ---------------------------------------------------------------------------- the manager
+def test_lines_follow_the_configuration():
+    # fixed port: the mappings are disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24101), mapping(B, "Scale", 24102)],
+               "can_buses": [bus("lab", "lab-can")],
+               "history": {"lines": {mapping_key(B): {"off": True}}}})
+    st, h = env.state, env.state.history
+    try:
+        early = h.line(mapping_key(A))
+        assert not early.recording and early.open_session("raw") == 0
+        early.to_device(1, b"nobody records this")   # (no store yet: nothing happens)
+        env.run(h.start())
+        assert sorted(h._stores) == [bus_key("lab"), mapping_key(A)]
+        assert h.store(mapping_key(B)) is None and early.recording
+        line = h.line(mapping_key(A))
+        assert line is early
+        sid = line.open_session("raw", "10.0.0.9:4000", "bob", "operator")
+        line.to_device(sid, b"\x01\x03")
+        line.event("baud", user="bob", sid=sid, baud=19200)
+        h.line(bus_key("lab")).can_rx([])
+        h.store(bus_key("lab")).flush().result(10)
+        snap = env.events(bus_key("lab"), types=["snapshot"])[0].attrs
+        assert snap["kind"] == "can" and snap["label"] == "lab-can", snap
+        assert snap["settings"]["adapter"] == {"backend": "sim", "channel": "sim0"}
+        assert snap["settings"]["bus"]["bitrate"] == 500000, snap["settings"]
+        # renamed: the manifest follows
+        st.config.mappings[0].name = "PLC-1 (line 3)"
+        env.run(h.sync())
+        h.store(mapping_key(A)).flush().result(10)
+        folder = os.path.join(h.folder, mapping_key(A))
+        assert read_manifest(folder)["label"] == "PLC-1 (line 3)"
+        # deleted live: the store closes, the folder stays (deleted, label kept)
+        gone = st.config.mappings.pop(0)
+        env.run(h.sync())
+        assert h.store(mapping_key(A)) is None and not line.recording
+        line.to_device(sid, b"after the delete")   # (does nothing)
+        man = read_manifest(folder)
+        assert man["deleted"] is True and man["label"] == "PLC-1 (line 3)", man
+        listed = {i["key"]: i for i in env.run(h.lines())}
+        a = listed[mapping_key(A)]
+        assert a["deleted"] and a["label"] == "PLC-1 (line 3)" and a["used"] > 0 \
+            and not a["recording"] and a["oldest"] is not None, a
+        assert listed[mapping_key(B)]["off"] and listed[mapping_key(B)]["used"] == 0
+        assert listed[bus_key("lab")]["recording"] and listed[bus_key("lab")]["limit_mb"] == 100
+        evs = env.events(mapping_key(A))
+        closes = [(e.sid, e.attrs["reason"]) for e in evs if e.type == R.SESSION_CLOSE]
+        assert closes == [(sid, "shutdown")], closes
+        assert b"after the delete" not in [e.data for e in evs]
+        # back (a revert): the same folder, the ids go on
+        st.config.mappings.insert(0, gone)
+        env.run(h.sync())
+        h.store(mapping_key(A)).flush().result(10)   # (the writer has begun)
+        assert read_manifest(folder)["deleted"] is False
+        assert line.recording and line.open_session("raw") == sid + 1
+        # start() marks the folder of a line gone while it was stopped
+        env.run(h.close())
+        st.config.mappings.pop(0)
+        env.run(h.start())
+        assert read_manifest(folder)["deleted"] is True
+    finally:
+        env.close()
+    print("the manager: a store per line that records; the Line handle; a rename, a live "
+          "delete (folder kept, deleted=true, label) and the way back follow  OK")
+
+
+def test_settings_changes():
+    # fixed port: the mapping is disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24111)], "can_buses": [bus("lab", "lab-can")]})
+    st, h = env.state, env.state.history
+    try:
+        env.run(h.start())
+        sa = h.store(mapping_key(A))
+        assert sa.limit == 100 * 1024 * 1024
+        env.run(h.set_default(40, user="root", ip="10.0.0.1"))
+        assert env.saved()["history"] == {"default_mb": 40, "lines": {}}
+        assert sa.limit == 40 * 1024 * 1024 and h.store(bus_key("lab")).limit == sa.limit
+        env.run(h.set_line(mapping_key(A), {"mb": 3}, user="root"))
+        env.run(h.set_default(50, user="root"))    # (A keeps its own size)
+        assert sa.limit == 3 * 1024 * 1024
+        assert env.saved()["history"]["lines"] == {mapping_key(A): {"mb": 3}}
+        sa.flush().result(10)
+        limits = [e.attrs for e in env.events(mapping_key(A))
+                  if e.type == R.LINE_EVENT and e.attrs["what"] == "history-limit"]
+        assert [(x["user"], x["limit"]) for x in limits] == [
+            ("root", 40 * 1024 * 1024), ("root", 3 * 1024 * 1024)], limits
+        # off: the store closes, what it has stays; on again: it goes on
+        env.run(h.set_line(mapping_key(A), {"off": True}, user="root"))
+        assert h.store(mapping_key(A)) is None
+        assert env.saved()["history"]["lines"][mapping_key(A)] == {"off": True}
+        assert env.events(mapping_key(A))[-1].attrs == {"what": "history-off", "user": "root"}
+        env.run(h.set_line(mapping_key(A), {}, user="root"))
+        assert h.store(mapping_key(A)).limit == 50 * 1024 * 1024
+        assert mapping_key(A) not in env.saved()["history"]["lines"]
+        h.store(mapping_key(A)).flush().result(10)
+        on = [e.attrs for e in env.events(mapping_key(A)) if e.type == R.LINE_EVENT][-1]
+        assert on == {"what": "history-on", "user": "root", "limit": 50 * 1024 * 1024}, on
+        assert [(r["action"], r["detail"], r["user"]) for r in reversed(env.audit())] == [
+            ("history_default", "100 MB -> 40 MB", "root"),
+            ("history_line", "m-a00000000001: default -> 3 MB", "root"),
+            ("history_default", "40 MB -> 50 MB", "root"),
+            ("history_line", "m-a00000000001: 3 MB -> off", "root"),
+            ("history_line", "m-a00000000001: off -> default", "root")]
+        # refused, nothing written
+        before = env.saved()
+        for call in (lambda: h.set_default(0), lambda: h.set_line("m-nope", {"mb": 3}),
+                     lambda: h.set_line("../x", {}), lambda: h.set_line(mapping_key(A), {"mb": -1}),
+                     lambda: h.delete("c-nope")):
+            try:
+                env.run(call())
+            except ConfigError:
+                continue
+            raise AssertionError("accepted")
+        assert env.saved() == before
+        # verify, kept for lines(); totals against the disk
+        result = env.run(h.verify(mapping_key(A)))
+        assert result["ok"] and {i["key"]: i for i in env.run(h.lines())}[mapping_key(A)][
+            "chain"] == "verified"
+        t = env.run(h.totals())
+        assert t["planned"] == 100 * 1024 * 1024 and t["used"] > 0, t
+        real = storage.space
+        storage.space = lambda _p: (10 * 1024 * 1024, 1024 ** 3)
+        try:
+            t = env.run(h.totals())
+            assert not t["fits"] and t["short"] > 0, t
+        finally:
+            storage.space = real
+        # delete: a line that records is cleared; a gone line's folder goes with its entry
+        assert env.run(h.delete(mapping_key(A), user="root")) == "cleared"
+        evs = env.events(mapping_key(A))
+        assert [e.name for e in evs[:2]] == ["mark", "line_event"], [e.name for e in evs]
+        env.run(h.set_line(bus_key("lab"), {"mb": 9}, user="root"))
+        st.config.can_buses.clear()
+        env.run(h.sync())
+        assert env.run(h.delete(bus_key("lab"), user="root", ip="10.0.0.2")) == "deleted"
+        assert not os.path.exists(os.path.join(h.folder, bus_key("lab")))
+        assert bus_key("lab") not in env.saved()["history"]["lines"]
+        assert [(r["action"], r["ip"]) for r in env.audit()[:3]] == [
+            ("history_delete", "10.0.0.2"), ("history_line", "local"), ("history_clear", "local")]
+    finally:
+        env.close()
+    print("settings: the default and a line's own size or off, written at once, a "
+          "LINE_EVENT by the admin and an audit record; refusals write nothing; verify kept; "
+          "totals against the disk; delete clears or deletes  OK")
+
+
+def test_engine_starts_and_stops_it():
+    # fixed port: the mapping is disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24121)], "updates": {"mode": "off"}})
+    st = env.state
+    try:
+        order: list[str] = []
+
+        def recorded(name, fn):
+            async def call(*args, **kw):
+                order.append(name)
+                return await fn(*args, **kw)
+            return call
+
+        st.supervisor.start_all = recorded("mappings start", st.supervisor.start_all)
+        st.supervisor.stop_all = recorded("mappings stop", st.supervisor.stop_all)
+        st.can.stop_all = recorded("can stop", st.can.stop_all)
+        st.history.start = recorded("history start", st.history.start)
+        st.history.close = recorded("history close", st.history.close)
+        env.run(st.start_engine())
+        assert st.history.store(mapping_key(A)) is not None
+        env.run(st.stop_engine())
+        assert st.history.store(mapping_key(A)) is None
+        assert order == ["history start", "mappings start", "can stop", "mappings stop",
+                         "history close"], order
+        evs = env.events(mapping_key(A), types=["snapshot"])
+        assert evs and evs[0].type == R.SNAPSHOT and evs[0].attrs["label"] == "PLC-1"
+        assert evs[0].attrs["settings"]["serial"]["port"] == f"/dev/s2n-hist-{A}"
+    finally:
+        env.close()
+    print("the engine opens the stores before the mappings start and closes them after the "
+          "mappings and CAN buses stopped  OK")
+
+
+if __name__ == "__main__":
+    test_settings_section()
+    test_older_release_drops_it()
+    test_lines_follow_the_configuration()
+    test_settings_changes()
+    test_engine_starts_and_stops_it()
+    print("\nPASS: the traffic history of every line and its settings")

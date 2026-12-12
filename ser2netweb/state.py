@@ -43,6 +43,7 @@ from .config import (
     AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
     valid_mapping_id,
 )
+from .history.manager import HistoryManager
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
@@ -710,6 +711,8 @@ class AppState:
         self.ports = PortWatcher(interval=2.0, on_change=self.supervisor.ports_changed)
         # the hubs of the CAN buses (ser2netweb/can/manager.py); none runs while there is no bus
         self.can = CanManager(self)
+        # the traffic history of every mapping and CAN bus (ser2netweb/history/)
+        self.history = HistoryManager(self)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
@@ -1551,6 +1554,7 @@ class AppState:
         self.prune_orphan_traces()
         self.can.prune_files()
         await self.captures.end_overdue()  # (before any of them is traced again)
+        await self.history.start()  # (the lines' stores, before any of them runs)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
         await self.can.start_all()
@@ -1585,4 +1589,5 @@ class AppState:
         await self.cluster.stop()
         await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
         await self.supervisor.stop_all()
+        await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
