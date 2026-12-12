@@ -23,9 +23,10 @@ answer within KILL_S (the timer did not stop it) ends the process: that rule is 
 switched off, and the process is started afresh for the rules after it in the batch (the
 lines kept there start afresh too, as after a gap in the traffic).
 
-An idle process is stopped by closing its stdin (it exits by itself); a stuck one is
-terminated; either is killed only when that did not end it within STOP_S, and is always
-waited for."""
+An idle process is stopped by closing its stdin (it exits by itself) and killed only when
+it is still there after STOP_S; a stuck one is killed at once; either is waited for and its
+pipes closed (as ser2netweb/workerproc.py of #207 does; it replaces this code at the 3.6.0
+integration)."""
 from __future__ import annotations
 
 import contextlib
@@ -47,7 +48,7 @@ _WORKER = "ser2netweb.contentworker:worker_main"
 KILL_S = 1.0          # a rule without an answer this long ends the process
 START_S = 15.0        # the process says it is ready within this long, or it is no use
 RETRY_S = 60.0        # ... and is not started again before this long
-STOP_S = 2.0          # each step of ending the process (stdin closed, terminate) waits so long
+STOP_S = 2.0          # an idle process, its stdin closed, gets this long to end by itself
 PIECE = 64 * 1024     # characters of text per request
 IDLE_S = 600.0        # a rule's line not used this long is forgotten by the process
 
@@ -82,22 +83,25 @@ def worker_command(target: str = _WORKER) -> list[str]:
 # what starting a program needs; nothing else of the server's (tokens, paths)
 _ENV_KEEP = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
              "LC_ALL", "LC_CTYPE", "HOME", "USERPROFILE")
-# a frozen (PyInstaller) build's own variables: with them the child is the same
-# application's subprocess and runs from the bundle the parent unpacked; without them a
+# a frozen (PyInstaller) build's bootloader variables (_PYI_*, and _MEIPASS2 of older
+# releases): with them the child runs from the bundle the parent unpacked; without them a
 # one-file build unpacks the whole bundle again at every start and leaves it behind when
-# the child is killed (PYINSTALLER_RESET_ENVIRONMENT, which asks for exactly that, is
-# never passed on)
-_FROZEN_PREFIXES = ("_PYI_", "_MEIPASS")
+# the child is killed (PYINSTALLER_RESET_ENVIRONMENT, which asks for exactly that, is never
+# passed on). The same rules as workerproc.child_env (#207), which replaces this at the
+# 3.6.0 integration.
+_FROZEN_PREFIXES = ("_PYI_",)
+_FROZEN_NAMES = ("_MEIPASS2",)
 
 
-def child_env(environ: Optional[dict[str, str]] = None,
-              frozen: Optional[bool] = None) -> dict[str, str]:
+def child_env(environ: Any = None) -> dict[str, str]:
     """The process's environment: _ENV_KEEP of `environ` (os.environ), and in a frozen build
-    (`frozen`: sys.frozen) its PyInstaller variables too."""
-    env = os.environ if environ is None else environ
-    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
-    return {k: v for k, v in env.items()
-            if k in _ENV_KEEP or (frozen and k.startswith(_FROZEN_PREFIXES))}
+    (sys.frozen) its bootloader variables too."""
+    environ = os.environ if environ is None else environ
+    env = {k: v for k, v in environ.items() if k in _ENV_KEEP}
+    if getattr(sys, "frozen", False):
+        env.update({k: v for k, v in environ.items()
+                    if k.startswith(_FROZEN_PREFIXES) or k in _FROZEN_NAMES})
+    return env
 
 
 def slow_reason(took: float) -> str:
@@ -163,32 +167,31 @@ class RegexWorker:
         return None if line is None else line.strip()
 
     def _end(self, graceful: bool) -> None:
-        """End the process: `graceful` (it is idle) by closing its stdin, which ends its
-        loop; else (a stuck search) by terminating it; killed only when neither ended it
-        within STOP_S; then its pipes are closed and it is waited for (no zombie)."""
+        """End the process (as workerproc.stop / kill, #207): `graceful` (it is idle) by
+        closing its stdin, which ends its loop, killed only when it is still there after
+        STOP_S; else (a stuck search) killed at once. Then waited for, its pipes closed."""
         proc, self._proc = self._proc, None
         if proc is None:
             return
-        steps: list[Callable[[], None]] = []
-        if graceful and proc.stdin is not None:
-            steps.append(proc.stdin.close)
-        steps += [proc.terminate, proc.kill]
-        for step in steps:
-            with contextlib.suppress(OSError, ValueError):
-                step()
+        if graceful and proc.poll() is None:
+            with contextlib.suppress(Exception):
+                if proc.stdin is not None:
+                    proc.stdin.close()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 proc.wait(timeout=STOP_S)
-                break
-        for stream in (proc.stdin, proc.stdout):
+        if proc.poll() is None:
+            with contextlib.suppress(OSError):
+                proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
             with contextlib.suppress(Exception):
                 if stream is not None:
                     stream.close()
-        with contextlib.suppress(Exception):
-            proc.wait(timeout=STOP_S)
         self.ended = proc.returncode
 
     def _kill(self) -> None:
-        """End a process that is stuck or gone (terminate, then kill)."""
+        """End a process that is stuck or gone, at once."""
         self._end(graceful=False)
 
     def stop(self) -> None:

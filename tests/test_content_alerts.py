@@ -613,16 +613,16 @@ def test_frozen_worker_entry():
     frozen = {k: v for k, v in environ.items()
               if k not in ("PYINSTALLER_RESET_ENVIRONMENT", "SER2NETWEB_ADMIN_PASSWORD",
                            "PYTHONPATH")}
-    assert contentworker.child_env(environ, frozen=True) == frozen, \
-        contentworker.child_env(environ, frozen=True)
-    assert contentworker.child_env(environ, frozen=False) == {"PATH": "/usr/bin",
-                                                              "TEMP": "/tmp"}
+    assert not getattr(_sys, "frozen", False)
+    assert contentworker.child_env(environ) == {"PATH": "/usr/bin", "TEMP": "/tmp"}, \
+        "not frozen: no bootloader variables"
     was = (getattr(_sys, "frozen", None), _sys.executable)
     _sys.frozen, _sys.executable = True, "/opt/s2n/ser2netweb"   # type: ignore[attr-defined]
     try:
         assert contentworker.worker_command() == ["/opt/s2n/ser2netweb",
                                                   "--content-regex-worker"]
-        assert set(contentworker.child_env(environ)) == set(frozen)
+        assert contentworker.child_env(environ) == frozen, contentworker.child_env(environ)
+        assert "_MEIPASSX" not in contentworker.child_env({"_MEIPASSX": "1"})
     finally:
         if was[0] is None:
             del _sys.frozen
@@ -630,7 +630,7 @@ def test_frozen_worker_entry():
             _sys.frozen = was[0]
         _sys.executable = was[1]
     # an idle worker is stopped through its stdin (it exits by itself, status 0); a stuck
-    # one is terminated
+    # one is killed at once
     w = contentworker.RegexWorker(lambda msg: None)
     assert w.run(0, "ALARM 1\n", [contentworker.Rule("k", r"ALARM (\d+)", "from_device")]
                  )[0].hit is not None
@@ -646,7 +646,7 @@ def test_frozen_worker_entry():
     w.stop()
     print("a frozen build's regex process reaches worker_main; its command line and "
           "environment (PyInstaller variables kept, nothing else of the server's); an idle "
-          "worker exits through its stdin, a stuck one is terminated  OK")
+          "worker exits through its stdin, a stuck one is killed  OK")
 
 
 def test_watcher():
