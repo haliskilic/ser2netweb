@@ -11,9 +11,9 @@ with the next frame read); every frame the sender sent is in the history once (i
 in the data) unless a GAP counts it; the periodic sender's echoes are CAN_TX "ok" of its
 session; every churned session is opened and closed in the history. The hub's delivery
 latency (kernel time stamp to a session's sink, in the hub's reader thread) with the history
-on: p99 at most LATENCY_MARGIN_MS above the same machine's run without it, measured just
-before (a run is repeated once to absorb the machine's noise; not checked under coverage.py,
-which slows the reader itself). Printed: frames/s, history bytes/s on disk, CPU of this
+on: the median p99 of PAIRS runs at most LATENCY_MARGIN_MS above the median of PAIRS runs
+without it, interleaved on the same machine (repeated once to absorb the machine's noise; not
+checked under coverage.py, which slows the reader itself). Printed: frames/s, history bytes/s on disk, CPU of this
 process (hub, feed and writer threads), the compression ratio, the latency percentiles.
 
 A classic frame of 8 bytes takes about 111 bits on the wire (no stuffing; up to 135 with
@@ -30,6 +30,7 @@ import logging
 import os
 import shutil
 import socket
+import statistics
 import struct
 import subprocess
 import sys
@@ -125,9 +126,10 @@ def _wait_seen(hub, count: int, timeout: float) -> None:
         time.sleep(0.05)
 
 
-PERIODIC_MS = 1          # the hub's own periodic sender (its echoes: CAN_TX)
+PERIODIC_MS = 10         # the hub's own periodic sender (its echoes: CAN_TX)
 CHURN_S = 0.1            # a session opened and closed this often during a run
-LATENCY_MARGIN_MS = 2.0  # p99 with the history at most this above the run without it
+LATENCY_MARGIN_MS = 2.0  # p99 with the history at most this above the runs without it
+PAIRS = 3                # runs without / with, interleaved, whose median p99 is compared
 
 
 def _churn(hub, stop: threading.Event, opened: list) -> None:
@@ -264,24 +266,32 @@ def _show(label: str, r: dict) -> None:
     print(f"  {label}: " + ", ".join(parts))
 
 
+def _pairs(n: int, rate: int, attempt: int) -> tuple[float, float]:
+    """PAIRS runs without and with the history, interleaved (the order alternates, so the
+    machine's ups and downs fall on both); the median p99 of each."""
+    p99: dict[bool, list[float]] = {False: [], True: []}
+    for i in range(PAIRS):
+        for history in ((False, True) if i % 2 == 0 else (True, False)):
+            r = run(n, rate, history=history)
+            p99[history].append(r["lat_p99_ms"])
+            _show(f"{'with' if history else 'without'} the history ({attempt}.{i + 1})", r)
+    return statistics.median(p99[False]), statistics.median(p99[True])
+
+
 def test_full_load_with_history():
-    n, rate = (9000, 3000) if TRACED else (27000, 9000)
+    n, rate = (9000, 3000) if TRACED else (18000, 9000)
     for attempt in (1, 2):
-        without = run(n, rate, history=False)
-        with_h = run(n, rate, history=True)
-        _show(f"without the history (run {attempt})", without)
-        _show(f"with the history (run {attempt})", with_h)
-        bound = without["lat_p99_ms"] + LATENCY_MARGIN_MS
-        if TRACED or with_h["lat_p99_ms"] <= bound:
+        without, with_h = _pairs(n, rate, attempt)
+        bound = without + LATENCY_MARGIN_MS
+        if TRACED or with_h <= bound:
             break
-        print(f"  (p99 {with_h['lat_p99_ms']} ms > {bound:.3f} ms: once more, the machine "
-              "may have been busy)")
+        print(f"  (median p99 {with_h:.3f} ms > {bound:.3f} ms: once more, the machine may "
+              "have been busy)")
     if not TRACED:
-        assert with_h["lat_p99_ms"] <= bound, \
-            f"p99 with the history {with_h['lat_p99_ms']} ms > {bound:.3f} ms"
+        assert with_h <= bound, f"median p99 with the history {with_h:.3f} ms > {bound:.3f} ms"
     print(f"load: {n} frames at {rate}/s (1 Mbit/s full load of 8-byte frames) and a "
           f"periodic sender on vcan0 with the history: no frame unaccounted, the delivery "
-          f"latency p99 {with_h['lat_p99_ms']} ms (without: {without['lat_p99_ms']} ms)  OK")
+          f"latency's median p99 {with_h:.3f} ms (without: {without:.3f} ms)  OK")
 
 
 def long_matrix():

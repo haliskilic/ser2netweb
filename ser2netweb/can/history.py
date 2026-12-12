@@ -82,7 +82,7 @@ OFFER_MIN = 64           # ... at least, when the history's memory budget is sho
 RING_CHUNK = 5000        # frames taken from the ring at a time to fill a gap
 RETRY_S = 0.05           # how often frames the history had no room for are offered again
 TICK_S = 0.5             # the thread looks for frames dropped at the end of a burst this often
-GATHER_S = 0.02          # after frames, the thread lets more gather this long (fewer wake-ups
+GATHER_S = 0.05          # after frames, the thread lets more gather this long (fewer wake-ups
                          # in a busy reader); a session or an event cuts it short
 STOP_S = 2.0             # how long stop() waits for what is queued to reach the line
 REFUSED_EACH = 20        # refusals of one session recorded one by one per REFUSED_S ...

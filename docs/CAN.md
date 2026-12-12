@@ -1004,15 +1004,15 @@ before ser2netweb saw them (a full socket buffer, an adapter overrun) are a gap 
 traffic the history's writers could not keep (the disk, the memory budget shared by all
 lines). The History tab shows gaps where they are.
 
-**What it costs.** Measured on vcan with a sender at a steady rate (a 6-core desktop, the
-history on vs off, `tests/test_can_history_load.py --long`): at 1 Mbit/s full load (9000
-classic frames of 8 bytes per second, 30 s) every frame was recorded, about 68 KB/s went to
-disk (7.7 bytes per frame, compressed 2.6 : 1), and ser2netweb took about 5 % more of one CPU
-core (35 % instead of 30 %); 12 500 frames of 4 bytes per second (the most 1 Mbit/s carries
-with such frames): every frame recorded, 85 KB/s, 43 % instead of 36 %. A frame reached a
-session in the same time as without the history in the median (0.3 ms) and within about
-5–7 ms instead of 2 ms at the 99th percentile. 100 MB keep about 25 minutes of a bus at
-full load, about four hours of one at 10 % load: give a busy bus more (its History tab).
+**What it costs.** Measured on vcan with a sender at a steady rate, a periodic frame of the
+bus's own every 10 ms and sessions opening and closing (a shared 6-core desktop, the history
+on vs off, `tests/test_can_history_load.py`): at 1 Mbit/s full load (9000 classic frames of
+8 bytes per second, 30 s) every frame was recorded, about 56 KB/s went to disk (6.3 bytes per
+frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. A frame reached
+a session in the same time as without the history in the median (0.5 ms), and at the 99th
+percentile within about 2 ms of runs without it (interleaved runs; the absolute figures
+depend on how busy the computer is). 100 MB keep about 30 minutes of a bus at full load,
+about five hours of one at 10 % load: give a busy bus more (its History tab).
 
 **Replay from the history** (operators, as for replaying a recording): a time range, or one
 session, of the bus's history sent to the bus again, through the same replay as a log file's
