@@ -66,6 +66,26 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
+- **Bootloader environment management for U-Boot and other bootloaders** (#201,
+  [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
+  and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
+  board's identity), compared with a profile, another snapshot or the mapping's **default
+  environment**, and written: profiles with parameters (`{ipaddr}`), applied in merge, exact
+  or factory (`env default -a`) mode, single variables, many boards at once with values per
+  mapping or per the board's `serial#`, or a **text file applied in one go** from the REST
+  API (`?wait=` up to 60 s). Each apply reaches the prompt (a reset by the board's command,
+  a DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the
+  board, keeps a backup, checks size, identity, write-once and protected variables and the
+  RAM address first, writes with **loady + crc32 + env import**, **setenv** lines escaped
+  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux, reads it
+  back and only then runs `saveenv`: nothing is stored before. `ethaddr`, `serial#` and the
+  profile's protected variables are written back in every mode; forcing is an admin's flag.
+  Operators read, compare, apply saved profiles in merge mode and return a board to its
+  default; exact / factory mode, profiles and defaults are an admin's, and a new API token
+  scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
+  mode and reach nothing else. Profiles' secret fields (the stop string, the Linux password,
+  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env`; tested
+  against a U-Boot simulator and, in CI, Debian's U-Boot 2019.07–2025.01 in QEMU.
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**

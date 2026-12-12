@@ -40,6 +40,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 - [Console commands and sequences](#console-commands-and-sequences)
 - [Change history](#change-history)
 - [Content alerts](#content-alerts)
+- [Bootloader environment](#bootloader-environment)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -1790,6 +1791,115 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   reason. A version before 3.6.0 drops the rules when it saves `config.json`; a mapping
   without rules is written as before.
 
+## Bootloader environment
+
+A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
+custom profile) is read, compared and written through its serial console, from the browser
+or the REST API. It builds on the [console sequences](#console-commands-and-sequences): every
+operation is a job that holds the port alone while it runs, is audited and keeps a
+transcript.
+
+**Where:** on a mapping's console, the **Bootloader…** button (operators and admins, a
+console that types to the device) opens a pane with **Read from the board**, **Compare with
+the default**, **Return to default environment**, **Apply a profile…**, **One variable…**
+and **Several boards…**. The **Bootloader** page (top bar) keeps the profiles, the
+snapshots read from the boards (view, compare two, save as a profile), the mappings'
+default environments and the recent jobs.
+
+**Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
+parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
+is U-Boot's own variable reference and stays as it is. A profile is written by hand,
+imported from a text (`printenv`, `fw_printenv` or `env export -t` output) or saved from a
+snapshot. Its options say how the board is reached and written: the method, the RAM address
+for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
+protected variables, the prompt (learnt when empty), pauses per character and line, the echo
+check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
+(none, the board's reset command, a **DTR or RTS pulse** with its polarity and length, or a
+**webhook** — a switchable power outlet), the autoboot text and how it is stopped (a key,
+or the keyed stop string of `AUTOBOOT_KEYED`), and for a board that runs Linux the login and
+the `fw_printenv` / `fw_setenv` commands. **Secret fields** — the autoboot stop string, the
+Linux password, the webhook's URL and header line — are kept like the other passwords in
+`config.json` (`bootenv.profiles.<name>.credentials`), never shown (REDACTED in the pages,
+the REST API and the change history; an empty field keeps the stored one). The job's
+transcript shows the stop string and the password as `******`; the traffic history records
+the bytes as they were sent.
+
+**What an apply does**, in order (each step is shown with the job's progress):
+1. **Reach the prompt:** Ctrl-C and Enter; if nothing answers, or the board runs Linux and
+   method A or B was chosen, reset it the profile's way, catch the autoboot text and send
+   the stop key or string.
+2. **Probe:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
+   the parser (hush or the simple one), the environment's size and limit, `bdinfo` (DRAM,
+   relocaddr, the stack).
+3. **Backup:** `printenv`, kept as a **snapshot** with the board's identity (serial#,
+   ethaddr, board, version); restoring it is an exact apply of that snapshot.
+4. **Checks**, before anything is written: the environment's size after the apply, the
+   board's identity (an expected `serial#`), protected and write-once variables, the RAM
+   address inside DRAM and below U-Boot's own memory, values a `setenv` line can carry
+   (a single quote, blanks in a row for the simple parser, line length). A failed check
+   writes nothing.
+5. **Write**, by the method chosen automatically or fixed: **A** — `loady` (YMODEM; `loadx`
+   = XMODEM when it is missing) of the text to the RAM address, `crc32` compared with ours,
+   `env import -t` with the true size; **B** — `setenv` a line each, escaped for the parser,
+   paced and echo-checked; **C** — the board runs Linux and its autoboot is not stopped:
+   the script goes over the console in a here-document, its `cksum` is checked, then
+   `fw_setenv -s`. Auto takes A when the board has `env import`, loady and a safe RAM
+   address, else B; a board found in Linux takes C.
+6. **Read it back** and compare: a difference stops here, before `saveenv`.
+7. **`saveenv`** (its answer checked: a board without stored environment shows "applied,
+   not persistent"); optionally **reset and check again**.
+
+**Nothing is stored before `saveenv`:** a stop, an error or a failed check leaves the
+board's stored environment as it was (it reverts at its next reset). A power cut *during*
+`saveenv` on a board with a single environment copy makes U-Boot start with its default
+environment ("bad CRC"): restore the backup snapshot; redundant environments are safe.
+
+**Modes:** **merge** (only the listed variables change), **exact** (the others are deleted,
+except the protected ones and what U-Boot sets while it runs — `ver`, `stdout`, `filesize`,
+`baudrate` …), **factory** (`env default -a`, then the profile on top). **Protected
+variables** — `ethaddr`, `eth*addr`, `serial#` and the profile's own — are read before and
+written back after every mode, factory included; a profile value for one the board already
+has is not written (a warning says so) unless an admin **forces** the job, which also makes
+the factory reset `env default -f -a`. A board without the variable gets it (a new board's
+MAC address from `{mac}`).
+
+**A mapping's default environment:** an admin assigns a mapping a profile, that board's
+parameter values, the mode it returns to it with (merge, or exact), the RAM address and the
+expected `serial#` (Bootloader page → *Default environments*). **Return to default
+environment** applies it; operators may run it in the mode the admin chose. *Compare with
+the default* shows how the board's last snapshot differs from it.
+
+**Several boards:** one profile (or each board's default environment) on many mappings at
+once; the values per board from a table or a CSV whose rows are keyed by **mapping** (id or
+name) or by the board's **serial#** — then each board takes the row of the serial# it
+reports, and one without a row stops before writing.
+
+**Who may do what:**
+
+| | viewer | operator | admin |
+|---|---|---|---|
+| See profiles (no secret fields) and snapshots | – | yes | yes |
+| Read a board, compare | – | yes | yes |
+| Apply a saved profile in merge mode, one variable, the default environment | – | yes | yes |
+| Exact or factory mode, force, a RAM address, an environment that is no saved profile | – | – | yes |
+| Profiles, default environments, deleting snapshots | – | – | yes |
+
+A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
+admin) reaches only these calls and applies there as an admin does, in every mode — for
+provisioning scripts; it doesn't edit profiles or defaults.
+
+**Stored:** the profiles and default environments in `config.json`'s `bootenv` section
+(written at once, not a live setting; a release before 3.6.0 drops it at its first save),
+the snapshots under the data folder's `bootenv/<mapping>/` (the last 100 per mapping), the
+jobs with the console's (`jobs/`). Audit records: `bootenv_job` / `bootenv_job_end` for
+every job, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
+`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (`api_` from the REST API).
+
+**Tested against** a U-Boot simulator for the odd cases (no env import, the simple parser,
+no crc32, no saveenv, write-once variables, keyed autoboot, overflow, lost characters) and,
+in CI, Debian's U-Boot builds 2019.07, 2021.01, 2023.01, 2024.01 and 2025.01 for QEMU's
+32- and 64-bit Arm machines (`.github/workflows/bootenv-qemu.yml`).
+
 ## CAN buses
 
 A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
@@ -2092,7 +2202,11 @@ was last used (since ser2netweb started; never written to disk). The first token
 `GET /api/v1/info`, `/status`, `/health` and `/updates` only, **Fleet: monitor and update**
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` (*Fleet updates*
 under *Updates*); every other route refuses them. They are kept in `scoped_api_tokens`,
-which a release before 3.5.0 drops: there they stop working.
+which a release before 3.5.0 drops: there they stop working. A third scope (3.6.0),
+**Bootloader: apply** (`bootenv-apply`), reaches only the
+[bootloader environment](#bootloader-environment)'s calls (`/api/v1/bootenv/...`,
+`/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode; a
+release before 3.6.0 ignores such a token (it stops working there).
 
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](#console-commands-and-sequences)): an operator or admin
@@ -2134,6 +2248,38 @@ curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfer
 `POST /console/transfers` takes `protocol` `xmodem`, `xmodem-1k` or `ymodem` and the file as
 the body (or a multipart form with `file` parts: several for YMODEM), 64 MB at most;
 `POST /console/transfers/<job id>/cancel` cancels it.
+
+**Bootloader environment** (API 1.10.0, feature `bootloader-env`;
+[the user side](#bootloader-environment)): operator or admin tokens, or one with the scope
+`bootenv-apply`. Profiles: `GET/POST /bootenv/profiles`, `GET/PUT/DELETE
+/bootenv/profiles/<name>` (credentials REDACTED; a `PUT` that sends REDACTED keeps them;
+`POST` with `"text"` or `"from_snapshot"`; admins). A board: `GET
+/mappings/<id>/bootenv` (or `POST .../bootenv/pull`) reads it into a snapshot,
+`GET/PUT/DELETE /mappings/<id>/bootenv/<name>` (also `.../bootenv/vars/<name>`) one variable,
+`POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
+factory, "method": auto | A | B | C, "verify": "reboot", "save": false, "reset": false,
+"force": true, "ram_addr", "expect": {"serial#": ...}}`), a text — a multipart form with
+`file` and the same fields, a `text/plain` body with them in the query (`values.<name>=`),
+or `"text"` in JSON (`"profile"` then names the profile whose connection settings are used,
+`"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
+`POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
+the default environment (its difference with the last snapshot in `GET`). Snapshots: `GET
+/bootenv/snapshots[?mapping=]`, `GET/DELETE /bootenv/snapshots/<id>`; `POST /bootenv/diff`
+compares two sides (`{"snapshot"}`, `{"latest": mapping}`, `{"profile"}`, `{"default":
+mapping}`, `{"vars"}`, `{"text"}`). Many boards: `POST /bootenv/apply-bulk` (`targets`,
+`mappings` or a `csv` keyed by `mapping` or `serial#`). Every board operation answers
+`202 {"job", "status_url", "status"}` (200 with `?wait=N` when it ended, at most 60 s);
+`GET /bootenv/jobs/<id>` has its steps and `result.bootenv` (method, plan, probe, backup and
+after snapshots, `verify` with the read-back's differences, `persistent`, warnings),
+`.../transcript` and `.../stop` as for the console's jobs.
+```bash
+# provisioning: apply a text in exact mode with a token of the scope bootenv-apply
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
+  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# return a board to its default environment (an operator token)
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+```
 
 ---
 
