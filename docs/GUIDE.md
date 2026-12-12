@@ -1426,8 +1426,8 @@ requester: it is recorded in that session's name, with the unit id the master se
 transaction id, and so is its request; bytes no request waited for are marked *dropped*. A
 serial-to-serial bridge records *A>B* and *B>A*. Recorded traffic is stored as it went,
 passwords typed to a device included (no redaction). Each chunk keeps the time it was read
-or written; the capture points hand the traffic to the history in batches (every 100 ms or
-64 KB), which moves no timestamp.
+or written; the capture points hand the traffic to the history in batches (every 250 ms or
+128 KB), which moves no timestamp.
 
 **Line events**, each with the user who caused it where there is one, and how that user
 acts next to the name (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;

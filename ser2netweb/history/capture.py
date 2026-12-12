@@ -82,8 +82,8 @@ class Recorder:
     Only the event loop's thread collects: a call from another thread (or without a running
     loop) goes to the line at once. Has the Line API (it can stand where a Line does)."""
 
-    TICK_S = 0.1
-    BATCH_BYTES = 64 * 1024
+    TICK_S = 0.25
+    BATCH_BYTES = 128 * 1024
 
     __slots__ = ("line", "_buf", "_size", "_timer", "_loop")
 

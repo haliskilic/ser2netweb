@@ -1,20 +1,28 @@
 """Performance with the traffic history on (issue #191, design review item 22): 24 bridges
-carry traffic in both directions at once, byte-exact, first with the history off, then on
-(every byte recorded, through one shared writer pool as HistoryManager runs them), and
-the two runs are compared.
+carry traffic in both directions at once, byte-exact, with the history off and on (every
+byte recorded, through capture.Recorder and one shared writer pool, as AppState runs
+them), the runs interleaved (off, on, off, on, ...) and their medians compared.
 
 As tests/test_fullduplex.py: the device ends are os.openpty masters and the clients
 blocking sockets, each serviced by its own thread, decoupled from the bridges' event loop.
-Measured in each run: the wall time and aggregate throughput of PAYLOAD bytes both ways on
-every bridge, and the round-trip latency of single bytes (client -> device -> client) on
-one bridge while the others are busy. Checked: both runs byte-exact; with the history on
-every byte is in the lines' histories (or counted in a GAP record); throughput at least
-MIN_RATIO of the run without it and the 95th percentile latency within LATENCY_FACTOR of it
-plus LATENCY_SLACK_S (bounds wide enough for a shared CI runner; the numbers are printed).
+Each run: PAYLOAD bytes both ways on every bridge at once (wall time, aggregate
+throughput), then SAMPLES round trips of one byte (client -> device -> client) on one
+bridge while the others are quiet (latency).
+
+Checked:
+  * every run byte-exact both ways;
+  * with the history on, each line's history holds exactly what its bridge carried, in
+    order, both directions and both phases, and no GAP record: the writer pool's memory
+    budget is set below the run's traffic (WRITER_BUDGET), so a writer that falls behind
+    loses bytes and fails the test;
+  * throughput with the history at least MIN_RATIO of without, the median latency at most
+    MEDIAN_SLACK_S more and the 95th percentile within P95_FACTOR (bounds for a shared CI
+    runner; the lane's targets, >= 90 % and <= +0.1 ms, and the numbers are printed).
 
 Linux (PTYs). Run: python3 tests/test_history_perf.py
-SER2NET_PERF_FULL=1: 1 MB both ways per bridge and 1000 latency samples (the default, 128
-KB and 200 samples, keeps the CI run short). Under coverage.py the bounds are not checked.
+SER2NET_PERF_FULL=1: 1 MB both ways per bridge, 1000 latency samples, 3 runs each (the
+default, 128 KB, 300 samples, 2 runs each, keeps the CI run short). Under coverage.py the
+timing bounds are not checked (the bytes are).
 """
 import asyncio
 import os
@@ -48,13 +56,19 @@ from ser2netweb.history.store import HistoryStore
 FULL = os.environ.get("SER2NET_PERF_FULL") == "1"
 N = 24
 PAYLOAD = (1024 if FULL else 128) * 1024
-SAMPLES = 1000 if FULL else 200
+SAMPLES = 1000 if FULL else 300
+RUNS = 3 if FULL else 2
+MB = 1024 * 1024
+# the writers' memory budget: below what a run carries (2 x N x PAYLOAD), so they must keep
+# up (and above N x Recorder.BATCH_BYTES, what the lines may hand over at once)
+WRITER_BUDGET = (16 if FULL else 4) * MB
 # under coverage.py (tests/coverage_run.py) the timings say nothing: only the bytes count
 TRACED = bool(os.environ.get("COVERAGE_PROCESS_START"))
-MIN_RATIO = 0.4
-LATENCY_FACTOR = 3.0
-LATENCY_SLACK_S = 0.02
-MB = 1024 * 1024
+MIN_RATIO = 0.7
+MEDIAN_SLACK_S = 0.00025
+P95_FACTOR = 3.0
+P95_SLACK_S = 0.002
+TARGET_RATIO, TARGET_MEDIAN_S = 0.9, 0.0001   # the lane's targets (printed)
 
 
 def cli_pattern(i):
@@ -116,9 +130,10 @@ class Lines:
     """The supervisor's history as capture.MappingLines gives it (a Recorder per mapping in
     front of its line; recorder=False: the bare line) over stores of one pool."""
 
-    def __init__(self, folder: str, recorder: bool = True) -> None:
+    def __init__(self, folder: str, recorder: bool = True,
+                 budget: int = WRITER_BUDGET) -> None:
         self.folder = folder
-        self.pool = WriterPool()
+        self.pool = WriterPool(budget=budget)
         self.recorder = recorder
         self.lines: dict[str, Line] = {}
         self.recorders: dict[str, Recorder] = {}
@@ -140,19 +155,19 @@ class Lines:
             line.store.close()
         self.pool.stop()
 
-    def recorded(self) -> tuple[int, int, int]:
-        """(bytes to the devices, bytes from them, bytes a GAP record says are missing)."""
-        to = frm = gap = 0
-        for line in self.lines.values():
-            with HistoryReader(line.store.folder) as r:
-                for e in r.iter_events():
-                    if e.type == R.TO_DEVICE:
-                        to += len(e.payload)
-                    elif e.type == R.FROM_DEVICE:
-                        frm += len(e.payload)
-                    elif e.type == R.GAP:
-                        gap += int(e.attrs.get("bytes", 0))
-        return to, frm, gap
+    def recorded(self, mapping_id: str) -> tuple[bytes, bytes, int]:
+        """(the bytes to the device, the bytes from it, bytes a GAP record says are
+        missing) of one line, in order."""
+        to, frm, gap = bytearray(), bytearray(), 0
+        with HistoryReader(self.lines[mapping_id].store.folder) as r:
+            for e in r.iter_events():
+                if e.type == R.TO_DEVICE:
+                    to += e.payload
+                elif e.type == R.FROM_DEVICE:
+                    frm += e.payload
+                elif e.type == R.GAP:
+                    gap += int(e.attrs.get("bytes", 0)) + int(e.attrs.get("records", 0))
+        return bytes(to), bytes(frm), gap
 
 
 def latency(sock, master, samples: int) -> list[float]:
@@ -213,27 +228,27 @@ async def scenario(history: bool) -> dict:
         elapsed = time.monotonic() - t0
         ok_cli = sum(cli_out[i] == [dev_pattern(i)] for i in range(N))
         ok_dev = sum(dev_out[i] == [cli_pattern(i)] for i in range(N))
-        # latency on bridge 0 while the others carry traffic again
-        for i in range(1, N):
-            threading.Thread(target=fd_write, args=(masters[i], dev_pattern(i)), daemon=True).start()
-            threading.Thread(target=socks[i].sendall, args=(cli_pattern(i),), daemon=True).start()
-            threading.Thread(target=sock_recv, args=(socks[i], PAYLOAD, []), daemon=True).start()
-            threading.Thread(target=fd_read, args=(masters[i], PAYLOAD, []), daemon=True).start()
-        fut = asyncio.get_running_loop().run_in_executor(None, latency, socks[0], masters[0],
-                                                         SAMPLES)
-        rtts = await fut
+        # latency on bridge 0, the others quiet
+        rtts = await asyncio.get_running_loop().run_in_executor(
+            None, latency, socks[0], masters[0], SAMPLES)
         for s in socks:
             with suppress(OSError):
                 s.close()
         await sup.stop_all()
         result = {"elapsed": elapsed, "mb_s": 2 * N * PAYLOAD / elapsed / 1e6,
                   "ok": ok_cli == N and ok_dev == N, "ok_cli": ok_cli, "ok_dev": ok_dev,
-                  "p50_ms": statistics.median(rtts) * 1e3,
-                  "p95_ms": sorted(rtts)[int(len(rtts) * 0.95) - 1] * 1e3}
+                  "p50": statistics.median(rtts),
+                  "p95": sorted(rtts)[int(len(rtts) * 0.95) - 1]}
         if lines is not None:
             lines.close()
-            to, frm, gap = lines.recorded()
-            result.update(recorded_to=to, recorded_from=frm, gap=gap)
+            exact, gap = 0, 0
+            for i, m in enumerate(maps):
+                to, frm, lost = lines.recorded(m.id)
+                gap += lost
+                want_to = cli_pattern(i) + (b"p" * SAMPLES if i == 0 else b"")
+                want_from = dev_pattern(i) + (b"q" * SAMPLES if i == 0 else b"")
+                exact += to == want_to and frm == want_from
+            result.update(exact=exact, gap=gap)
         return result
     finally:
         await sup.stop_all()
@@ -245,30 +260,37 @@ async def scenario(history: bool) -> dict:
 
 
 def main() -> int:
-    print(f"=== {N} full-duplex bridges, {PAYLOAD // 1024} KB both ways each, "
-          f"history off vs on ===")
-    off = asyncio.run(scenario(False))
-    on = asyncio.run(scenario(True))
-    for name, r in (("off", off), ("on", on)):
-        print(f"history {name:3}: {r['elapsed']:.2f} s, {r['mb_s']:.1f} MB/s, byte-exact "
-              f"{r['ok_cli']}/{N} + {r['ok_dev']}/{N}, latency p50 {r['p50_ms']:.2f} ms "
-              f"p95 {r['p95_ms']:.2f} ms")
-    # (the latency phase sends more: at least the first phase's bytes are recorded)
-    first = N * PAYLOAD
-    print(f"recorded with history on: to the devices {on['recorded_to']} B, from them "
-          f"{on['recorded_from']} B, in gaps {on['gap']} B (the first phase alone: "
-          f"{first} B each way)")
-    assert off["ok"] and on["ok"], (off, on)
-    assert on["recorded_to"] + on["gap"] >= first and \
-        on["recorded_from"] + on["gap"] >= first, on
+    print(f"=== {N} full-duplex bridges, {PAYLOAD // 1024} KB both ways each, history off vs "
+          f"on, {RUNS} runs each, interleaved ===")
+    runs: dict[str, list[dict]] = {"off": [], "on": []}
+    for _ in range(RUNS):
+        for name in ("off", "on"):
+            r = asyncio.run(scenario(name == "on"))
+            runs[name].append(r)
+            print(f"history {name:3}: {r['elapsed']:.2f} s, {r['mb_s']:.1f} MB/s, byte-exact "
+                  f"{r['ok_cli']}/{N} + {r['ok_dev']}/{N}, latency p50 {r['p50'] * 1e3:.3f} ms "
+                  f"p95 {r['p95'] * 1e3:.3f} ms"
+                  + (f", lines exact {r['exact']}/{N}, gap {r['gap']}" if name == "on" else ""))
+    for r in runs["off"] + runs["on"]:
+        assert r["ok"], r
+    for r in runs["on"]:
+        assert r["exact"] == N and r["gap"] == 0, r
+    med = {name: {k: statistics.median(r[k] for r in rs) for k in ("mb_s", "p50", "p95")}
+           for name, rs in runs.items()}
+    off, on = med["off"], med["on"]
     ratio = on["mb_s"] / off["mb_s"]
-    print(f"throughput with history: {ratio * 100:.0f}% of without (bound {MIN_RATIO * 100:.0f}%)")
-    assert TRACED or ratio >= MIN_RATIO, (off, on)
-    bound = off["p95_ms"] * LATENCY_FACTOR + LATENCY_SLACK_S * 1e3
-    print(f"latency p95 with history: {on['p95_ms']:.2f} ms (bound {bound:.2f} ms)")
-    assert TRACED or on["p95_ms"] <= bound, (off, on)
+    extra = on["p50"] - off["p50"]
+    print(f"median: throughput {off['mb_s']:.1f} -> {on['mb_s']:.1f} MB/s ({ratio * 100:.0f} %; "
+          f"target >= {TARGET_RATIO * 100:.0f} %, bound {MIN_RATIO * 100:.0f} %), latency p50 "
+          f"{off['p50'] * 1e3:.3f} -> {on['p50'] * 1e3:.3f} ms ({extra * 1e3:+.3f} ms; target "
+          f"<= +{TARGET_MEDIAN_S * 1e3:.1f}, bound +{MEDIAN_SLACK_S * 1e3:.2f}), p95 "
+          f"{off['p95'] * 1e3:.3f} -> {on['p95'] * 1e3:.3f} ms")
     if TRACED:
-        print("(under coverage: the bounds are not checked, only the bytes)")
+        print("(under coverage: the timing bounds are not checked, only the bytes)")
+    else:
+        assert ratio >= MIN_RATIO, med
+        assert extra <= MEDIAN_SLACK_S, med
+        assert on["p95"] <= off["p95"] * P95_FACTOR + P95_SLACK_S, med
     print("\nPASS")
     return 0
 

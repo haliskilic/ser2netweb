@@ -1481,8 +1481,8 @@ Modbus geçidinin yanıtı tek bir isteyene gider: o oturumun adına, master'ın
 id ve işlem numarasıyla kaydedilir, isteği de öyle; hiçbir isteğin beklemediği baytlar
 *dropped* olarak işaretlenir. Seriden seriye köprü *A>B* ve *B>A* kaydeder. Kaydedilen trafik
 gittiği gibi saklanır, cihaza yazılan parolalar dahil (gizleme yapılmaz). Her parça okunduğu
-ya da yazıldığı zamanı taşır; yakalama noktaları trafiği geçmişe toplu halde verir (her 100
-ms'de ya da 64 KB'ta bir), bu hiçbir zaman damgasını kaydırmaz.
+ya da yazıldığı zamanı taşır; yakalama noktaları trafiği geçmişe toplu halde verir (her 250
+ms'de ya da 128 KB'ta bir), bu hiçbir zaman damgasını kaydırmaz.
 
 **Hat olayları**, her biri varsa ona neden olan kullanıcıyla ve adının yanında o kullanıcının
 nasıl davrandığıyla (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;
