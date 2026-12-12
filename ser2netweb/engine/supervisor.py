@@ -71,8 +71,9 @@ class Runner(Protocol):
 
     def discard_traffic_monitor(self, mon: Any) -> None: ...
 
-    # the browser console typing to the device; False when nothing was written
-    async def serial_write(self, data: bytes) -> bool: ...
+    # the browser console typing to the device (`source`: who, for a writer hold's count);
+    # False when nothing was written
+    async def serial_write(self, data: bytes, source: str = "") -> bool: ...
 
 
 def make_runner(mapping: MappingConfig, logger, trace_dir: Optional[str] = None,
@@ -116,7 +117,7 @@ class _Unbuildable:
     add_traffic_monitor = add_monitor
     discard_traffic_monitor = discard_monitor
 
-    async def serial_write(self, data: bytes) -> None:
+    async def serial_write(self, data: bytes, source: str = "") -> None:
         pass
 
 

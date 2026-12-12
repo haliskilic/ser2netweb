@@ -52,6 +52,11 @@ Opt-in, per mapping (each off by default):
   - network.remote_targets (connect-out): more targets, tried in order when the one in
     use can't be reached (failover_return_s: back to the first once it answers);
   - network.pool: a port pool's listener (engine/pool.py) hands clients to take_client().
+
+While a command sequence or a file transfer holds the port (hold_writers, engine/
+writerhold.py), only it writes: what every other writer sends — TCP and UDP clients, web
+consoles, MQTT writes, the poll string, a BREAK — is discarded and counted (bytes_dropped,
+and by source in the hold); everyone keeps receiving the device's output.
 """
 from __future__ import annotations
 
@@ -96,6 +101,7 @@ from .protocols.base import BREAK, ProtocolError, ProtocolSession
 from .serial_link import (
     Backoff, FailureLog, NoteLog, SerialLink, close_stream, explain, fmt_duration, sent_within,
 )
+from .writerhold import WriterHold
 
 if TYPE_CHECKING:
     from .mqtt_pub import MqttPublisher
@@ -1048,7 +1054,8 @@ class _ClientConn:
                     self._refuse_input(len(part) if isinstance(part, bytes) else 0)
                     continue
                 if isinstance(part, bytes):
-                    if not m.network.read_only and await runner.serial_write(part):
+                    if not m.network.read_only and await runner.serial_write(
+                            part, f"client {self.peer}"):
                         written = True
                         self._unsettled += len(part)
                     continue
@@ -1058,6 +1065,14 @@ class _ClientConn:
                         self._unsettled = 0
                 if part is BREAK:
                     await runner.send_break(f"client {self.peer}")
+                elif runner.writer_hold is not None and hasattr(session, "port_blocked"):
+                    # a job writes alone: an RFC 2217 request that changes the port is
+                    # answered as on a read-only mapping (the setting as it is), and counted
+                    if part.settle:
+                        runner.writer_hold.refuse(f"client {self.peer}", "settings")
+                    with session.port_blocked():
+                        part.apply()
+                    self._send_net(session.take_net_out())
                 else:
                     part.apply()
                     self._send_net(session.take_net_out())
@@ -1171,6 +1186,8 @@ class MappingRunner:
         self._tx_log = _LogEvery(self._log)
         self._tx_task: Optional[asyncio.Task] = None
         self._poll_task: Optional[asyncio.Task] = None  # options.poll_string
+        # a command sequence or file transfer that alone writes now (hold_writers)
+        self._hold: Optional[WriterHold] = None
         co = mapping.options.closeon
         # nothing to close on UDP (ignored_settings says so at start)
         if mapping.kind == "net" and mapping.network.mode == "udp":
@@ -1292,6 +1309,60 @@ class MappingRunner:
     def _feed_traffic(self, direction: int, data: bytes) -> None:
         for mon in list(self._traffic):
             mon.feed_traffic(direction, data)
+
+    # ---------------- the exclusive-writer hold (engine/writerhold.py) ----------------
+    @property
+    def writer_hold(self) -> Optional[WriterHold]:
+        """The hold in place (a command sequence or file transfer writes alone), or None."""
+        return self._hold
+
+    def hold_writers(self, hold: WriterHold) -> Optional[WriterHold]:
+        """Let only `hold`'s owner write to the device from now on (serial_write with
+        hold=): None when it holds the port now, else the hold in place (refused)."""
+        if self._hold is not None:
+            return self._hold
+        self._hold = hold
+        self._log(f"{hold.label} holds the serial port: what other clients send for the "
+                  "device is discarded until it ends")
+        return None
+
+    def release_writers(self, hold: WriterHold) -> None:
+        """End `hold` (nothing when another one is in place)."""
+        if self._hold is not hold:
+            return
+        self._hold = None
+        self._log(f"{hold.label} released the serial port"
+                  + (f" ({hold.total} bytes from other writers were discarded)"
+                     if hold.total else ""))
+
+    def other_writers(self) -> list[dict]:
+        """Who else may write to the device now (what a hold would discard): connected
+        clients that may send, open web consoles that type to it, MQTT writes, the poll
+        string, UDP senders. [{"kind", "label"}], for a sequence's start dialog."""
+        m = self.mapping
+        out: list[dict] = []
+        if m.kind != "net" or m.network.read_only:
+            return out
+        for c in sorted(self._clients, key=lambda c: getattr(c, "seq", 0)):
+            if isinstance(c, _ClientConn) and not c.listen_only and not c.closing:
+                out.append({"kind": "client", "label": c.peer})
+        for mon in list(self._monitors):
+            label = getattr(mon, "writer_label", "")
+            if label:
+                out.append({"kind": "console", "label": label})
+        if m.network.mode == "udp":
+            out.append({"kind": "udp", "label": "UDP"})
+        if self._tx_topic and self._mqtt is not None:
+            out.append({"kind": "mqtt", "label": f"MQTT {self._tx_topic}"})
+        if self._poll_task is not None:
+            out.append({"kind": "poll", "label": "poll string"})
+        return out
+
+    def _write_refusal(self) -> str:
+        """Why serial_write wrote nothing (for an MQTT write's result)."""
+        if self._hold is not None:
+            return f"{self._hold.label} holds the serial port"
+        return "the serial port is not open"
 
     # ---------------- lifecycle ----------------
     async def start(self) -> None:
@@ -1471,6 +1542,11 @@ class MappingRunner:
         why = ""
         if self.mapping.network.read_only:
             why = "mapping is read-only"
+        elif self._hold is not None:
+            # a job writes alone (hold_writers): refused at once, counted in its result
+            self._hold.refuse(f"MQTT {topic}", "messages")
+            self._hold.discard(f"MQTT {topic}", len(payload))
+            why = f"{self._hold.label} holds the serial port"
         elif len(payload) > MQTT_TX_MAX_BYTES:
             why = f"message too long ({len(payload)} bytes, at most {MQTT_TX_MAX_BYTES})"
         elif self._tx_queued + len(payload) > MQTT_TX_MAX_BYTES:
@@ -1493,13 +1569,17 @@ class MappingRunner:
             self._tx_wake.clear()
             while self._tx_queue:
                 payload = self._tx_queue.pop(0)
+                source = f"MQTT {self._tx_topic}"
                 try:
-                    err = None if await self.serial_write(payload) else \
-                        "the serial port is not open"
+                    err = None if await self.serial_write(payload, source) else \
+                        self._write_refusal()
                 except Exception as e:  # the port went away mid-write: SerialLink reopens it
                     err = str(e) or type(e).__name__
                 finally:
                     self._tx_queued -= len(payload)
+                if err is not None and self._hold is not None:  # (queued before the hold)
+                    self._hold.refuse(source, "messages")
+                    self._tx_log(f"MQTT write from {self._tx_topic} refused: {err}")
                 if self._mqtt is not None:
                     self._mqtt.publish_raw(result, b"ok" if err is None else
                                            f"error: {err}".encode())
@@ -1538,18 +1618,26 @@ class MappingRunner:
             if not with_clients and any(isinstance(c, _ClientConn) for c in self._clients):
                 continue
             with contextlib.suppress(Exception):  # the port went away: SerialLink reopens it
-                await self.serial_write(data)
+                await self.serial_write(data, "poll string")
 
     # ssl context for a connect-out TLS data bridge (a listener's: access.server_ssl)
     def _client_ssl(self):
         return tls.mapping_context(self.mapping.network)
 
     # ---------------- serial side ----------------
-    async def serial_write(self, data: bytes) -> bool:
+    async def serial_write(self, data: bytes, source: str = "", *,
+                           hold: Optional[WriterHold] = None) -> bool:
         """Write data from the network (a client, a datagram, the browser console) to the
         device and count it: bytes_out once the open port took it, else bytes_dropped.
         Returns False when it was dropped. Awaits drain(): the caller reads no more from
-        its client until the port has room (network->serial backpressure)."""
+        its client until the port has room (network->serial backpressure). While a hold is
+        in place (hold_writers), only its owner (`hold`) writes: the others' data is
+        discarded and counted under `source` (who sent it: "client 10.0.0.5:51234", ...)."""
+        held = self._hold
+        if held is not None and hold is not held:
+            held.discard(source, len(data))
+            self._drop(len(data), f"{held.label} holds the serial port")
+            return False
         w = self._link.writer
         if w is None or w.is_closing():
             # serial not currently open (status shows reconnecting): drop
@@ -1574,13 +1662,20 @@ class MappingRunner:
         line_time = written * 11 / max(1, int(baud))  # (a start, 8 data, parity, stop bit)
         await sent_within(w, min(SETTLE_MAX_S, 0.2 + 2 * line_time))
 
-    async def send_break(self, who: str) -> bool:
+    async def send_break(self, who: str, *, hold: Optional[WriterHold] = None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
         log): the line is held in the break condition for BREAK_S, on the event loop's
         timer. One at a time; False when none was sent (a read-only mapping, the port not
-        open, a port that can't). Logged at most once a minute, with a count."""
+        open, a port that can't, another writer's hold: hold_writers). Logged at most once
+        a minute, with a count."""
         if self.mapping.network.read_only:
             self._break_log(f"serial BREAK from {who} not sent: the mapping is read-only")
+            return False
+        held = self._hold
+        if held is not None and hold is not held:
+            held.refuse_break(who)
+            self._break_log(f"serial BREAK from {who} not sent: {held.label} holds the serial "
+                            "port")
             return False
         async with self._break_lock:
             ser = self._link.serial
@@ -2412,7 +2507,7 @@ class _UdpBridge(asyncio.DatagramProtocol):
             batch = self._queue[0] if len(self._queue) == 1 else b"".join(self._queue)
             self._queue.clear()
             try:
-                await r.serial_write(batch)
+                await r.serial_write(batch, "UDP")
             except Exception:  # the port went away mid-write: SerialLink reopens it
                 pass
             finally:
