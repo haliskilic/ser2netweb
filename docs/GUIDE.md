@@ -37,6 +37,9 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [moving from the classic ser2net](#moving-from-the-classic-ser2net)
 - [Usage](#usage): [serial ports shared with other programs](#serial-ports-shared-with-other-programs-linux)
 - [Live and default settings](#live-and-default-settings)
+- [Traffic history of serial and network lines](#traffic-history-of-serial-and-network-lines):
+  [what is recorded](#what-is-recorded) ·
+  [replay as a virtual device](#replay-as-a-virtual-device)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -1385,6 +1388,104 @@ before; `config.json`'s format is unchanged.
   `can_bus_update`, …) with `(live)` after its detail; saving and going back are
   `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
   `live_save_all`, `live_revert_all` (the REST API's with `api_` in front).
+
+## Traffic history of serial and network lines
+
+Every mapping keeps a traffic history (on by default, 100 MB per line, `data/history/`):
+who talked on the line, when, and what went to the device and came back. This section says
+what a serial or network line records and how a part of it is played back as a virtual
+device; the History tab, the downloads, the size settings and the permissions are described
+with the history itself.
+
+### What is recorded
+
+**Sessions.** Each party that talks on a line is a session with a number of its own (the
+numbers go on across restarts); session 0 is the device side itself. A session records its
+kind, its address (`ip:port`), the user, its role and whether it may write, and when it
+closes why and how many bytes went each way (*in*: what it sent towards the device, *out*:
+what it was sent).
+
+| Kind | Who | User |
+|---|---|---|
+| `raw`, `telnet`, `rfc2217` | a TCP client of the mapping's port | — (`tls_subject`: a TLS client certificate) |
+| `tls` | the same over TLS (`protocol` says which) | — (`tls_subject`) |
+| `connect-out` | the link of a connect-out mapping to its target | — |
+| `udp` | each sender of a UDP mapping (ends after 2 minutes without a datagram, or the peer timeout) | — |
+| `modbus-tcp` | a Modbus/TCP master of a Modbus gateway | — |
+| `mqtt`, `sparkplug` | the writes from MQTT (`<base_topic>/tx`, a point's `/set`) or Sparkplug B DCMDs | — (the broker's clients are the broker's to know) |
+| `console` | the web console (may write: operators and admins) | the signed-in user |
+| `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |
+
+**Traffic.** What reaches the serial port is recorded as *to the device*, in the name of the
+session that sent it; ser2netweb's own (the poll string, `openstr`, `closestr`, a Modbus
+gateway's poll, a pulse's off-write, a safe value) is session 0. What the device sends is
+*from the device*, session 0 (every client got it). A Modbus gateway's reply goes to one
+requester: it is recorded in that session's name, with the unit id the master sent and its
+transaction id, and so is its request; bytes no request waited for are marked *dropped*. A
+serial-to-serial bridge records *A>B* and *B>A*. Recorded traffic is stored as it went,
+passwords typed to a device included (no redaction).
+
+**Line events**, each with the user who caused it where there is one (an account, a REST
+API token as `api-token:<name>`, a cluster node's user as `ali (via nodeA)`):
+
+| Event | When |
+|---|---|
+| `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
+| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name; `serial-settings-restored` after it left |
+| `break` | a serial BREAK (a telnet client's, the web console's) |
+| `kick`, `refused` | a client kicked to make room (in its session's name), a connection refused by the allow-list, at max connections or with the port not open (at most one a minute per address and reason, with how many were held back) |
+| `write-refused` | an MQTT write refused (read-only, too long, busy) |
+| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live, also by an import), started, stopped, restarted |
+| `save-default`, `revert` | a live change saved as default or put back |
+| `capture-start`, `capture-end` | a timed capture began, was stopped or ran out |
+| `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
+
+A clock step of the system clock and the gaps (traffic that could not be recorded) are
+recorded by the history itself. A deleted mapping keeps its history: it is listed as
+deleted, with its name, until an admin deletes it.
+
+For other features, `ser2netweb/history/capture.py` has the helpers that record into a
+line: `record_event(state, "m-<id>", what, user, **details)` (also `mapping_event`,
+`bus_event`) and `Session(line, kind, peer, user, role)` with `to_device()`, `received()`
+and `close(reason)`.
+
+### Replay as a virtual device
+
+A time range or one session of a mapping's history can be played back on a temporary TCP
+port, where ser2netweb answers as the recorded device: to try a client program, a SCADA
+configuration or a script without the device. **Nothing is sent to the serial port.**
+Operators and admins start and stop replays (a viewer sees the list); at most 8 run at once.
+
+- **Timed:** each client that connects gets the device side as it was recorded, from the
+  start: with the recorded gaps, faster or slower (*Speed*: 2 = twice as fast), or as fast
+  as possible (*Speed* 0); with *Loop* again and again. What the client sends is ignored.
+- **Request/response:** for polled protocols. What went to the device up to its answer is a
+  request, what came back the answer. When a client sends bytes equal to a recorded request,
+  the recorded answer follows (when the request was answered several times, the next answer
+  each time, round and round); other bytes are skipped. On a Modbus gateway's line the port
+  speaks Modbus/TCP: a request is looked up as the RTU request the gateway put on the bus
+  (its unit map applied), answered with the recorded reply under the client's transaction
+  id, and one never recorded gets exception 0x0B.
+- **The port** listens like the mapping (its bind address, IPv4 and IPv6 when it takes both;
+  a serial-to-serial bridge on 127.0.0.1 only), takes only the mapping's allowed client IPs,
+  uses its TLS certificate when it has one, and closes when no client has been connected
+  for the idle time (10 minutes by default) and after its time limit (1 hour by default, 24
+  hours at most). *Port* 0 takes any free port; a port of the web UI or of another mapping
+  is refused. A mapping that was deleted can't be replayed (its port settings are gone).
+- **Where:** the Replay box of a mapping's History tab (a session or the range shown can be
+  replayed from there), and the REST API (feature `history-replay`, operator tokens to start
+  and stop):
+  - `POST /api/v1/history/m-<id>/replay`, body `{"from": …, "to": …, "session": 3,
+    "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
+    (all optional; times in RFC 3339 or epoch ns; `mode` `timed` or `reply`): 201 the job,
+    with its `port` and `address`; 400 invalid, 404 no such mapping, 409 `busy`, `empty`
+    (nothing to replay there), `gone` (the mapping was deleted), `port`;
+  - `GET /api/v1/jobs` (`?line=m-<id>`): the replays running and the last 50 ended;
+    `GET /api/v1/jobs/{id}`: one, with its progress; `DELETE /api/v1/jobs/{id}`: stop it.
+- **Recorded:** `replay_start`, `replay_stop` (by the user) and `replay_end` (idle or time
+  limit) in the audit log; `replay-start`, `replay-client`, `replay-end` in the line's own
+  history. At most 32 MB of the history are loaded for one replay (a longer range plays its
+  first part and says so).
 
 ## CAN buses
 
