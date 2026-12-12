@@ -6,6 +6,8 @@ here in pure Python, over an in-memory link (no serial port, no socket):
   * a block corrupted on the way is NAKed by the receiver's CRC check and sent again; a
     lost answer is waited out and the block sent again; a block refused every time ends
     the transfer after the retries, with CAN CAN to the receiver;
+  * a stray "C" crossing the first block and a doubled ACK skipped: a corrupted middle or
+    last block is still sent again, "done" only with the whole file;
   * the receiver cancelling (CAN CAN), the sender cancelling (stop: CAN CAN), a receiver
     that never starts (timeout), text before the receiver's "C" skipped;
   * a file read from disk (FileSource) in chunks.
@@ -348,6 +350,90 @@ async def _file_source():
     print("a 200 KiB file read from disk in chunks, sent with YMODEM, arrives whole  OK")
 
 
+BYTE_S = 10 / 115200
+
+
+class LineWire:
+    """A serial line at 115200 baud: write() returns at once (the port's buffer takes the
+    bytes), the receiver gets them a line time later. `stray`: the receiver's periodic "C"
+    crosses the first block on the wire; `corrupt`: block numbers whose first copy is
+    damaged on the way."""
+
+    def __init__(self, rx, corrupt=(), stray=False):
+        self.rx, self.corrupt, self.stray = rx, set(corrupt), stray
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.task = asyncio.ensure_future(self._deliver())
+        self.first = True
+        self.written = bytearray()
+
+    async def _deliver(self):
+        while True:
+            data = await self.q.get()
+            await asyncio.sleep(len(data) * BYTE_S)
+            self.rx.on_bytes(data)
+
+    async def write(self, data):
+        self.written += data
+        if self.first and data[:1] == bytes([SOH]):
+            self.first = False
+            if self.stray:
+                self.rx.inbox.feed(b"C")
+        if data[:1] in (bytes([SOH]), bytes([STX])) and len(data) > 4 and data[1] in self.corrupt:
+            self.corrupt.discard(data[1])
+            data = data[:10] + bytes([data[10] ^ 0x55]) + data[11:]
+        self.q.put_nowait(data)
+
+    async def send_break(self):
+        pass
+
+
+async def _stray_bytes():
+    """A stray "C" after the first block (U-Boot repeats it until a block arrives) does not
+    put the answers out of step: a block corrupted later — in the middle or the last one —
+    is sent again on its NAK, and "done" means the receiver has the whole file."""
+    for corrupt in (3, 6):
+        for stray in (False, True):
+            inbox = engine.Inbox()
+            rx = Receiver(inbox, crc=True)
+            wire = LineWire(rx, corrupt={corrupt}, stray=stray)
+            s = engine.Session(wire, inbox)
+            s.start()
+            rx.begin()
+            data = payload(128 * 6)
+            status = await xmodem.send(s, "xmodem", [xmodem.BytesSource("a.bin", data)],
+                                       block_timeout=1)
+            await asyncio.sleep(0.05)
+            assert rx.done and rx.files and rx.files[0][2][:len(data)] == data, \
+                (corrupt, stray, rx.files)
+            assert status["blocks"] == 6 and status["retries"] == 1, (corrupt, stray, status)
+            wire.task.cancel()
+            await s.close()
+    # an ACK the receiver sends twice for a block is not taken for the next block's
+    inbox = engine.Inbox()
+    rx = DoubleAck(inbox, crc=True)
+    wire = Wire(rx, corrupt={3})
+    s = engine.Session(wire, inbox)
+    s.start()
+    rx.begin()
+    data = payload(128 * 5)
+    status = await xmodem.send(s, "xmodem", [xmodem.BytesSource("b.bin", data)],
+                               block_timeout=1)
+    assert rx.files[0][2][:len(data)] == data and status["retries"] == 1, status
+    await s.close()
+    print("stray bytes: a C crossing the first block, a doubled ACK; a corrupted middle or "
+          "last block sent again on its NAK, done only with the whole file received  OK")
+
+
+class DoubleAck(Receiver):
+    """A receiver that ACKs block 2 twice."""
+
+    def say(self, *b):
+        if b == (ACK,) and self.blocks == 2 and not getattr(self, "_doubled", False):
+            self._doubled = True
+            b = (ACK, ACK)
+        super().say(*b)
+
+
 def test_crc16():
     # the CRC-16/XMODEM check value
     assert xmodem.crc16(b"123456789") == 0x31C3
@@ -358,7 +444,8 @@ def test_crc16():
 def test_all():
     test_crc16()
     for case in (_xmodem_crc_and_checksum, _xmodem_1k, _ymodem_batch,
-                 _corrupted_and_lost_blocks, _cancel, _no_receiver, _file_source):
+                 _corrupted_and_lost_blocks, _cancel, _no_receiver, _file_source,
+                 _stray_bytes):
         asyncio.run(asyncio.wait_for(case(), 60))
 
 

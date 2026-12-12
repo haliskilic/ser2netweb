@@ -213,35 +213,53 @@ class Transfer:
         tail = crc16(data).to_bytes(2, "big") if self.crc else bytes([checksum(data)])
         return head + data + tail
 
+    async def _answer(self, timeout: float, wanted: tuple[int, ...] = (ACK, NAK)
+                      ) -> Optional[int]:
+        """The receiver's answer: the first of `wanted` within `timeout` (None: none came).
+        Every other byte is skipped — a receiver's "C" that crossed the first block, an
+        ACK of a block it got twice, line noise —, so one stray byte can't put the answers
+        out of step with the blocks. Two CANs in a row: StepFailed("cancelled")."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        can = False
+        while True:
+            got = await self.rx.byte(max(0.0, end - loop.time()))
+            if got is None:
+                return None
+            if got == CAN:
+                if can:
+                    raise StepFailed("cancelled", "the receiver cancelled the transfer")
+                can = True
+                continue
+            can = False
+            if got in wanted:
+                return got
+
     async def _block(self, seq: int, data: bytes, size: int, pad: int = SUB) -> None:
-        """Send one block until the receiver ACKs it."""
+        """Send one block until the receiver ACKs it: only a NAK or no answer within the
+        timeout sends it again (_answer skips anything else)."""
         pkt = self._packet(seq, data, size, pad)
         for attempt in range(self.retries + 1):
             if attempt:
                 self.retried += 1
                 self.s.transcript.add("note", f"block {seq} sent again ({attempt})")
-            self.rx.purge()
+            self.rx.purge()   # (what came before this block was written: no answer to it)
             await self.s.write(pkt)
-            got = await self.rx.byte(self.block_timeout)
-            if got == ACK:
+            if await self._answer(self.block_timeout) == ACK:
                 self.blocks += 1
                 return
-            if got == CAN and await self.rx.byte(1.0) == CAN:
-                raise StepFailed("cancelled", "the receiver cancelled the transfer")
         await self.cancel()
         raise StepFailed("transfer", f"block {seq} was not acknowledged after "
                                      f"{self.retries} retries")
 
     async def _eot(self, ymodem: bool) -> None:
+        """The end of a file: EOT until the receiver ACKs it (a NAK of the first EOT is
+        YMODEM's rule, and some XMODEM receivers' too)."""
         for _attempt in range(self.retries + 1):
             self.rx.purge()
             await self.s.write(bytes([EOT]))
-            got = await self.rx.byte(EOT_TIMEOUT_S)
-            if got == ACK:
+            if await self._answer(EOT_TIMEOUT_S) == ACK:
                 return
-            if got == CAN and await self.rx.byte(1.0) == CAN:
-                raise StepFailed("cancelled", "the receiver cancelled the transfer")
-            # (a NAK of the first EOT is YMODEM's rule, and some XMODEM receivers' too)
         await self.cancel()
         raise StepFailed("transfer", "the end of the file (EOT) was not acknowledged")
 
@@ -260,13 +278,10 @@ class Transfer:
             self._note()
 
     async def _expect_c(self) -> None:
-        """YMODEM: the receiver asks for what comes next with "C"."""
-        for _ in range(self.retries + 1):
-            got = await self.rx.byte(self.block_timeout)
-            if got == CRC_C:
-                return
-            if got == CAN and await self.rx.byte(1.0) == CAN:
-                raise StepFailed("cancelled", "the receiver cancelled the transfer")
+        """YMODEM: the receiver asks for what comes next with "C" (an ACK it repeats, and
+        anything else, is skipped)."""
+        if await self._answer(self.block_timeout * (self.retries + 1), (CRC_C,)) == CRC_C:
+            return
         await self.cancel()
         raise StepFailed("transfer", "the receiver did not ask for the next block (C)")
 
