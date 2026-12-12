@@ -65,7 +65,8 @@ _FINE_SLEEP_S = 0.02 if sys.platform == "win32" else 0.0
 
 
 class TxOutcome(NamedTuple):
-    """The end of one request: what the session's `tx` event says."""
+    """The end of one request: what the session's `tx` event says, and the frame (for the
+    traffic history: can/history.py)."""
     sid: int
     ref: int
     result: str      # sent | expired | flushed | failed | a refusal code
@@ -73,6 +74,9 @@ class TxOutcome(NamedTuple):
     seq: int = 0
     ts: int = 0
     hw: int = 0
+    can_id: int = 0
+    flags: int = 0
+    data: bytes = b""
 
 
 class Pending:
@@ -97,7 +101,8 @@ class Pending:
 
     def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
                 hw: int = 0) -> TxOutcome:
-        return TxOutcome(self.sid, self.ref, result, error, seq, ts, hw)
+        return TxOutcome(self.sid, self.ref, result, error, seq, ts, hw, self.can_id,
+                         self.flags, self.data)
 
     def describe(self) -> dict[str, Any]:
         return {"id": fmt_id(self.can_id), "len": self.length, "data": self.data.hex(),
@@ -293,7 +298,8 @@ class TxScheduler:
                         or (None if len(q.items) < max(1, tx.session_queue) else "queue-full"))
                 if code is not None:
                     codes.append(code)
-                    refused.append(TxOutcome(session.id, req.ref, code))
+                    refused.append(TxOutcome(session.id, req.ref, code, can_id=req.can_id,
+                                             flags=req.flags, data=bytes(req.data)))
                     continue
                 age = req.max_age_ns if req.max_age_ns > 0 else max(1, tx.max_age_ms) * 1_000_000
                 q.items.append(Pending(session.id, req, now + age, None, now))

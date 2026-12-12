@@ -374,6 +374,7 @@ class Job:
             self.state = "running"
             self.started = time.time()
         self._record("can_job_start", f"{self.kind} {self.id}")
+        self._history("job-start", **self.history_details())
         self._thread.start()
         return self
 
@@ -420,6 +421,14 @@ class Job:
     def summary(self) -> str:
         """One sentence about the result so far, in the language of the caller."""
         return ""
+
+    def history_details(self) -> dict[str, Any]:
+        """What the bus's traffic history notes of the job when it starts (job-start)."""
+        return {}
+
+    def history_result(self) -> dict[str, Any]:
+        """What the bus's traffic history notes of the job when it ends (job-end)."""
+        return {}
 
     def port(self, **kw: Any) -> HubPort:
         """A session of the job on the hub (closed when the job ends)."""
@@ -526,6 +535,8 @@ class Job:
             self.ended = time.time()
         self._record("can_job_end", f"{self.kind} {self.id}: {state}"
                      + (f", {self.verdict}" if self.verdict else ""))
+        self._history("job-end", state=state, verdict=self.verdict,
+                      error=error["code"] if error else "", **self.history_result())
         self._done.set()
 
     def _cleanup(self) -> None:
@@ -557,6 +568,19 @@ class Job:
             self._audit(self.user, action, detail, self.peer)
         except Exception:
             LOG.exception("CAN job %s: writing the audit record failed", self.id)
+
+    def _history(self, what: str, **details: Any) -> None:
+        """A LINE_EVENT in the bus's traffic history (hub.history) by the job's user: at the
+        start with the job's session, at the end without (it is closed by then)."""
+        hist = getattr(self.hub, "history", None)
+        if hist is None:
+            return
+        port = self._ports[0] if self._ports and what == "job-start" else None
+        try:
+            hist.event(what, self.user, port.session.id if port is not None else 0,
+                       kind=self.kind, job=self.id, **details)
+        except Exception:
+            LOG.exception("CAN job %s: the traffic history's %s event failed", self.id, what)
 
 
 def may_configure(hub: Any, user: str, role: str) -> None:

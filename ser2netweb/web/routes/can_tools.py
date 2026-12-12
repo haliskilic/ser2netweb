@@ -497,6 +497,8 @@ class CanToolCalls(CanCalls):
             except ConfigError as e:
                 from .can import _not_saved
                 return _not_saved(e)
+            await self._note(bus.id, "live-change", c, sections=["signals"],
+                             database=name, attached=True)
             await self._apply()
             bus = self.state.config.get_can_bus(bus.id) or bus
         detail = f"{bus.label()}: {name} ({len(data)} bytes)"
@@ -529,6 +531,8 @@ class CanToolCalls(CanCalls):
             except ConfigError as e:
                 from .can import _not_saved
                 return _not_saved(e)
+            await self._note(bus.id, "live-change", c, sections=["signals"],
+                             database=name, attached=False)
             await self._apply()
             bus = self.state.config.get_can_bus(bus.id) or bus
         default = self.state.saved.get_can_bus(bus.id)
