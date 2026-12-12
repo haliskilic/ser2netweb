@@ -33,13 +33,14 @@ hiddenimports = ["ser2netweb", "ser2netweb.runtime"]
 
 # uvicorn/starlette load submodules dynamically; the optional deps (paho/ldap3/
 # authlib/cryptography; python-can, whose adapters' modules are loaded by name, and
-# cantools with theirs) are bundled so the binary supports MQTT/LDAP/OIDC and the CAN buses
-# out of the box. Missing optional packages are skipped.
+# cantools with theirs; asyncssh and smbprotocol with its smbclient, pyspnego's spnego and,
+# on Windows, sspilib) are bundled so the binary supports MQTT/LDAP/OIDC, the CAN buses and
+# the SFTP / SMB archive destinations out of the box. Missing optional packages are skipped.
 for pkg in ["uvicorn", "starlette", "jinja2", "serial", "serial_asyncio_fast",
             "websockets", "multipart", "anyio", "h11", "click", "psutil",
             "paho", "ldap3", "authlib", "pyasn1", "cryptography",
             "can", "wrapt", "packaging", "cantools", "bitstruct", "textparser", "crccheck",
-            "argparse_addons"]:
+            "argparse_addons", "asyncssh", "smbprotocol", "smbclient", "spnego", "sspilib"]:
     try:
         d, b, h = collect_all(pkg)
         datas += d
