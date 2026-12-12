@@ -8,6 +8,10 @@ Checked, on files in a temporary folder (no sockets, no event loop):
     length it asks for (in columns, alone, sent), one written without it reads as 0;
     format 1 segments are still read, verified and closed;
   * the writer is not woken for every record (COALESCE_S), only for jobs at once;
+    data_batch() takes a capture point's records in one item (META, PAIR, across blocks;
+    what the budget has no room for is a GAP); the pool starts one writer, adds writers
+    while they fall behind (a backlog in memory) and none is free, and lets the extra ones
+    go when idle;
   * time ranges and every filter (session with its device-side records, direction, types,
     text, hex, CAN id/mask) across many segments give what a plain filter of all events
     gives; cursors page through the events both ways without loss or repetition and stay
@@ -65,6 +69,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ser2netweb import storage
 from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
 from ser2netweb.history import cli as history_cli
+from ser2netweb.history import pool as pool_module
 from ser2netweb.history import records as R
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, verify_path,
@@ -271,6 +276,82 @@ def test_writer_wakes_for_traffic_now_and_then():
         shutil.rmtree(d, ignore_errors=True)
     print("the writer is woken now and then for traffic (not 2000 times), at once for a "
           "job  OK")
+
+
+def test_data_batch():
+    d = tmpdir()
+    pool = WriterPool(threads=1, budget=96 * 1024, line_max=64 * 1024)
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, pool=pool)
+        sid = st.open_session("raw")
+        t = time.time_ns()
+        batch = [(R.TO_DEVICE, t + i, sid, b"req %04d" % i + bytes(200), None) for i in range(40)]
+        batch[3] = (R.FROM_DEVICE, t + 3, sid, b"\x01\x03\x02\x00\x07", {"unit": 1, "tid": 9})
+        batch[5] = (R.PAIR, t + 5, 0, R.pair_payload("B>A", b"pong"), None)
+        st.data_batch(batch)
+        st.data_batch([])
+        st.flush().result(10)
+        evs = [e for e in all_events(f) if e.is_data]
+        assert len(evs) == 40 and evs[3].meta == {"unit": 1, "tid": 9}, evs[:5]
+        assert (evs[5].type, evs[5].direction, evs[5].data) == (R.PAIR, "B>A", b"pong")
+        assert [e.ts for e in evs] == [t + i for i in range(40)]
+        assert len({e.no for e in evs}) == 40
+        # no room in the budget: the whole batch is counted, a GAP says so
+        entered, gate = threading.Event(), threading.Event()
+        st._job(lambda: (entered.set(), gate.wait(10)))
+        assert entered.wait(10)
+        big = [(R.FROM_DEVICE, t, 0, bytes(1000), None)] * 100
+        st.data_batch(big)
+        assert st._lost["bytes"] == 100 * 1000
+        gate.set()
+        st.flush().result(10)
+        gaps = [e.attrs for e in all_events(f) if e.type == R.GAP]
+        assert gaps == [{"why": "queue-full", "bytes": 100 * 1000}], gaps
+        assert st._queued == 0 and pool.queued == 0
+        st.close()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("data_batch: a capture point's records in one item (META, PAIR, in order); no room: "
+          "the batch counted for a GAP  OK")
+
+
+def test_pool_grows_and_shrinks():
+    d = tmpdir()
+    real = pool_module.IDLE_EXIT_S, pool_module.GROW_EVERY_S
+    pool_module.IDLE_EXIT_S, pool_module.GROW_EVERY_S = 0.3, 0.0
+    pool = WriterPool(threads=3, min_threads=1, budget=1024 * 1024, line_max=1024 * 1024)
+    stores = []
+    try:
+        stores = [store(os.path.join(d, f"m-p{i}"), key=f"m-p{i}", pool=pool) for i in range(4)]
+        for st in stores:
+            st.flush().result(10)
+        wait_for(lambda: pool.running == 1, what="one writer once idle")  # (the first turns may add some)
+        gate = threading.Event()
+        entered = threading.Event()
+        stores[0]._job(lambda: (entered.set(), gate.wait(10)))   # (the one writer is busy)
+        assert entered.wait(10)
+        for st in stores[1:]:   # a backlog (an eighth of the budget) while no writer is free
+            for _ in range(40):
+                st.from_device(bytes(2000))
+            st.flush()
+        wait_for(lambda: pool.running == 3, what="more writers")
+        for st in stores[1:]:
+            st.flush().result(10)   # (done by the new writers while the first one waits)
+        gate.set()
+        wait_for(lambda: pool.running == 1, timeout=10, what="the extra writers going")
+        stores[2].from_device(b"still written")
+        stores[2].flush().result(10)
+        assert [e.data for e in all_events(stores[2].folder) if e.is_data][-1] == b"still written"
+    finally:
+        pool_module.IDLE_EXIT_S, pool_module.GROW_EVERY_S = real
+        for st in stores:
+            st.close()
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("the writer pool: one writer, more while they fall behind and none is free (up to "
+          "its most), back to one when idle  OK")
 
 
 def test_every_record_type():
@@ -563,6 +644,7 @@ def test_limit_and_clear():
         assert v["ok"] and v["first_seq"] == man["anchor_seq"], v
         u = st.usage()
         assert u["used"] <= limit + 1024 and u["limit"] == limit and u["oldest"] is not None
+        assert u["used"] == _segment_bytes(f), (u["used"], _segment_bytes(f))
         # lowered: down to what fits now, a LINE_EVENT by the user, verified
         st.set_limit(20 * 1024, user="admin").result(10)
         st.flush().result(10)
@@ -1339,6 +1421,8 @@ if __name__ == "__main__":
     test_format_2_blocks_and_can_columns()
     test_format_1_still_read()
     test_writer_wakes_for_traffic_now_and_then()
+    test_data_batch()
+    test_pool_grows_and_shrinks()
     test_every_record_type()
     test_queries_across_segments()
     test_cursor_paging()

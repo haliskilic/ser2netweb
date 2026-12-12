@@ -74,7 +74,7 @@ MB = 1024 * 1024
 DROPPED_NOTES = 100   # what a deleted line's manifest keeps of the segments dropped for room
 
 # what the queue carries (the first item of a tuple)
-_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANTX, _SETTINGS = range(8)
+_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANTX, _SETTINGS, _BATCH = range(9)
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})
 
 
@@ -207,6 +207,7 @@ class HistoryStore:
         self._dropped_notes: list[Any] = []   # manifest "dropped": a deleted line's drops
         self._manifest_dirty = False
         self._closed: list[_Seg] = []
+        self._closed_bytes = 0            # their sizes, added up (under _segs)
         self._pending: list[tuple[str, int]] = []    # (path, size): deletes to try again
         self._chain = ZERO_CHAIN          # the chain value of the newest closed segment
         self._next_no = 1                 # the record number of the next record
@@ -314,6 +315,23 @@ class HistoryStore:
             return False
         self._put((_CAN, frames))
         return True
+
+    def data_batch(self, records: Any) -> None:
+        """Traffic records a capture point collected, in order: (rtype, ts ns, sid, payload
+        bytes, meta dict or None), rtype TO_DEVICE, FROM_DEVICE or PAIR (its payload
+        records.pair_payload's). One memory reservation, one queue item and one wake-up for
+        all of them; when the budget has no room for the batch its bytes are counted for a
+        GAP record, as single records' are."""
+        records = list(records)
+        if not records or self._closing:
+            return
+        size = sum(len(r[3]) for r in records)
+        cost = size + len(records) * self.RECORD_COST
+        if not self._pool.reserve(self, cost):
+            with self._lock:
+                self._lost["bytes"] += size
+            return
+        self._put((_BATCH, records, cost))
 
     def can_tx(self, sid: int, frame: Any, result: str) -> None:
         """A frame session `sid` had sent, and what became of it (records.CAN_RESULTS:
@@ -514,6 +532,7 @@ class HistoryStore:
             self._seq = self._anchor_seq - 1
         if not segs:
             self._chain = self._anchor
+        self._closed_bytes = sum(s.size for s in self._closed)
 
     def _read_head(self, path: str):
         try:
@@ -683,7 +702,7 @@ class HistoryStore:
             self._note_lost()
         except Exception as e:
             self._failed(e)
-        for item in batch:
+        for n, item in enumerate(batch):
             try:
                 if item is None:
                     stop = True
@@ -699,7 +718,8 @@ class HistoryStore:
                     self._take(item)
             except Exception as e:
                 self._failed(e)
-            self._breathe()
+            if n & 63 == 63:   # (a big item breathes inside: a batch, a CAN hand-over)
+                self._breathe()
         try:
             self._tick()
         except Exception as e:
@@ -741,6 +761,8 @@ class HistoryStore:
             return len(item[1]) * self.FRAME_COST
         if kind == _CANTX:
             return self.FRAME_COST
+        if kind == _BATCH:
+            return item[2]
         return 0
 
     def _take(self, item: tuple) -> None:
@@ -789,6 +811,9 @@ class HistoryStore:
                     n = attrs.get(unit)
                     if isinstance(n, int) and not isinstance(n, bool) and n > 0:
                         totals[unit] += n
+        elif kind == _BATCH:
+            self._take_batch(item[1])
+            return
         elif kind == _SETTINGS:
             self.settings = item[1]
             return
@@ -839,6 +864,23 @@ class HistoryStore:
         self._blk_n += 1
         self._blk_types[rtype] += 1
         self._blk_loss[0] += len(payload)
+
+    def _take_batch(self, records: list) -> None:
+        """data_batch()'s records into the block."""
+        cap = self.BLOCK_RAW_MAX
+        for i, (rtype, ts, sid, payload, meta) in enumerate(records):
+            if meta:
+                self._add(R.META, ts, sid, R.json_payload(meta))
+            self._add1(rtype, ts, sid, payload)
+            if len(self._raw) >= cap:
+                try:
+                    self._seal()
+                    self._after_write()
+                except Exception:   # (the ones not taken yet are counted as missed)
+                    self._missed["bytes"] += sum(len(r[3]) for r in records[i + 1:])
+                    raise
+            if i & 63 == 63:
+                self._breathe()
 
     def _take_can(self, frames: tuple) -> None:
         """The frames of a can_rx() hand-over: CAN_RX_BATCH records of CAN_PIECE frames at
@@ -894,6 +936,8 @@ class HistoryStore:
                 self._missed["records"] += 1
         elif kind == _CAN:
             self._missed["frames"] += len(item[1])
+        elif kind == _BATCH:
+            self._missed["bytes"] += sum(len(r[3]) for r in item[1])
         elif kind == _CANTX:
             self._missed["frames"] += 1
         else:
@@ -1102,6 +1146,7 @@ class HistoryStore:
             self._closed.append(_Seg(self._seq, self._seg_path or "",
                                      self._seg_size + len(footer), self._seg_prev,
                                      self._seg_min_ts, self._seg_max_ts, self._seg_size))
+            self._closed_bytes += self._seg_size + len(footer)
             self._chain = chain
             self._seg_path = None
         self._update_stat()
@@ -1136,12 +1181,12 @@ class HistoryStore:
 
     def _enforce_limit(self, user: str = "") -> None:
         """Drop the oldest segments while all of them take more than the limit (MARK)."""
-        total = self._seg_size + sum(s.size for s in self._closed)
+        total = self._seg_size + self._closed_bytes
         if total <= self._limit_now:
             return
         if not self._closed and self._fh is not None:
             self._roll()   # (the limit was lowered below the segment being written)
-            total = self._seg_size + sum(s.size for s in self._closed)
+            total = self._seg_size + self._closed_bytes
         n = 0
         for seg in self._closed:
             if total <= self._limit_now:
@@ -1174,6 +1219,7 @@ class HistoryStore:
                 self._anchor, self._anchor_seq = before
                 raise
             self._closed = rest
+            self._closed_bytes -= sum(seg.size for seg in dropped)
             self._pending += [(seg.path, seg.size) for seg in dropped]
             self._delete_pending()
         return dropped
@@ -1292,6 +1338,7 @@ class HistoryStore:
                 self._anchor, self._anchor_seq = before
                 raise
             self._closed = []
+            self._closed_bytes = 0
             self._pending += [(s.path, s.size) for s in dropped]
             self._delete_pending()
         self._new_segment()
@@ -1386,18 +1433,19 @@ class HistoryStore:
         self._finished.set()
 
     def _update_stat(self) -> None:
-        with self._segs:
-            closed = list(self._closed)
-            pending = sum(size for _p, size in self._pending)
-        oldest = next((s.min_ts for s in closed if s.min_ts is not None),
-                      self._seg_min_ts)
+        with self._segs:   # (no list copied, nothing summed but the deletes left over)
+            n_closed, closed_bytes = len(self._closed), self._closed_bytes
+            first = self._closed[0] if self._closed else None
+            last = self._closed[-1] if self._closed else None
+            pending = sum(size for _p, size in self._pending) if self._pending else 0
+        oldest = first.min_ts if first is not None and first.min_ts is not None \
+            else self._seg_min_ts
         newest = self._seg_max_ts
-        if newest is None:
-            newest = next((s.max_ts for s in reversed(closed) if s.max_ts is not None), None)
+        if newest is None and last is not None:
+            newest = last.max_ts
         self._stat = {
-            "used": (sum(s.size for s in closed) + (self._seg_size if self._seg_path else 0)
-                     + pending),
-            "limit": self.limit, "segments": len(closed) + (1 if self._seg_path else 0),
+            "used": closed_bytes + (self._seg_size if self._seg_path else 0) + pending,
+            "limit": self.limit, "segments": n_closed + (1 if self._seg_path else 0),
             "oldest": oldest, "newest": newest, "records": self._next_no - 1,
             "open_sessions": len(self._sessions), "paused": self._paused,
             "error": self.error, "label": self.label, "deleted": self.deleted,

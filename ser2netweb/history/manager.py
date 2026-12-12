@@ -134,6 +134,11 @@ class Line:
         if st is not None:
             st.pair(tag, data)
 
+    def data_batch(self, records: Any) -> None:
+        st = self.store
+        if st is not None:
+            st.data_batch(records)
+
     def can_rx(self, frames: Any) -> None:
         st = self.store
         if st is not None:
