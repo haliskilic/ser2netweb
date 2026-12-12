@@ -374,7 +374,7 @@ class Job:
             self.state = "running"
             self.started = time.time()
         self._record("can_job_start", f"{self.kind} {self.id}")
-        self._history("job-start", **self.history_details())
+        self._history("start", **self.history_details())
         self._thread.start()
         return self
 
@@ -423,11 +423,11 @@ class Job:
         return ""
 
     def history_details(self) -> dict[str, Any]:
-        """What the bus's traffic history notes of the job when it starts (job-start)."""
+        """What the bus's traffic history notes of the job when it starts (<kind>-start)."""
         return {}
 
     def history_result(self) -> dict[str, Any]:
-        """What the bus's traffic history notes of the job when it ends (job-end)."""
+        """What the bus's traffic history notes of the job when it ends (<kind>-end)."""
         return {}
 
     def port(self, **kw: Any) -> HubPort:
@@ -535,7 +535,7 @@ class Job:
             self.ended = time.time()
         self._record("can_job_end", f"{self.kind} {self.id}: {state}"
                      + (f", {self.verdict}" if self.verdict else ""))
-        self._history("job-end", state=state, verdict=self.verdict,
+        self._history("end", state=state, verdict=self.verdict,
                       error=error["code"] if error else "", **self.history_result())
         self._done.set()
 
@@ -569,13 +569,16 @@ class Job:
         except Exception:
             LOG.exception("CAN job %s: writing the audit record failed", self.id)
 
-    def _history(self, what: str, **details: Any) -> None:
-        """A LINE_EVENT in the bus's traffic history (hub.history) by the job's user: at the
-        start with the job's session, at the end without (it is closed by then)."""
+    def _history(self, phase: str, **details: Any) -> None:
+        """A LINE_EVENT <kind>-start / <kind>-end (replay-start, capture-end, ... as the
+        serial lines' replay-start / capture-start) in the bus's traffic history
+        (hub.history) by the job's user: at the start with the job's session, at the end
+        without (it is closed by then)."""
         hist = getattr(self.hub, "history", None)
         if hist is None:
             return
-        port = self._ports[0] if self._ports and what == "job-start" else None
+        what = f"{self.kind}-{phase}"
+        port = self._ports[0] if self._ports and phase == "start" else None
         try:
             hist.event(what, self.user, port.session.id if port is not None else 0,
                        kind=self.kind, job=self.id, **details)

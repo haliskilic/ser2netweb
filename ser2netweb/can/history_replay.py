@@ -23,9 +23,9 @@ What it sends (HistoryReplaySpec):
 
 A remote request is sent with length 0: the traffic history keeps no DLC for it.
 
-The job's start, end and settings are LINE_EVENTs job-start / job-end in the bus's history
-(source "history", from, to, session) and audit records (can_job_start, can_job_end; the web
-layer adds can_history_replay with the range).
+The job's start, end and settings are LINE_EVENTs replay-start / replay-end in the bus's
+history (source "history", from, to, session) and audit records (can_job_start, can_job_end;
+the web layer adds can_history_replay with the range).
 """
 from __future__ import annotations
 

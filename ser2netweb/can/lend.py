@@ -352,9 +352,9 @@ class LendService:
 
     def _history(self, lease: Lease, what: str, **details: Any) -> None:
         """A LINE_EVENT in the bus's traffic history (its hub does not run while lent)."""
-        from .history import note
-        note(self.manager.state, lease.bus, what, lease.user, client=lease.client,
-             busid=lease.busid, until=lease.until, **details)
+        from .history import bus_event
+        bus_event(self.manager.state, lease.bus, what, lease.user, client=lease.client,
+                  busid=lease.busid, until=lease.until, **details)
 
     def _ops_lock(self) -> asyncio.Lock:
         if self._ops is None:

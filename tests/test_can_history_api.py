@@ -2,14 +2,15 @@
 take part on one simulated bus, "quiet" listens on it), read back from data/history/:
 
   * what the REST API and the web UI do to a bus is a LINE_EVENT with the token's or the
-    account's name: stop, start, restart, a live change (with the sections it changed), a
-    periodic frame added, save as default, revert;
+    account's name: stop, start, a live change (change: changed, with the sections it
+    changed), a periodic frame added (save as default and revert are live.py's, recorded for
+    mappings and buses alike by the serial lines' capture points);
   * frames sent through the REST API are CAN_TX records of the call's session (kind api,
     the token's user); the other bus records them as CAN_RX;
   * replay from the history (POST .../replays/history): an operator token replays a time
     range of lab's history (as fast as possible): peer's history has the same frames again;
     the replay is a job of the replays (GET .../replays: source history), it is audited
-    (api_can_history_replay) and noted in lab's history (job-start / job-end by the
+    (api_can_history_replay) and noted in lab's history (replay-start / replay-end by the
     token's user); a session's own frames; the web UI's twin (the CSRF header);
   * the same refusals as a file's replay: a viewer token 403 (also for the preview), the
     listen-only bus 409 listen-only, a bad range 400, a session the history does not have
@@ -87,16 +88,14 @@ def _scenario(srv: Server) -> None:
     st, out = operator.post(f"/buses/{LAB}/periodic", {"can_id": "321", "data": "AA",
                                                         "period_ms": 500})
     assert st == 201, (st, out)
-    st, out = admin.post(f"/buses/{LAB}/save-default")
-    assert st == 200, (st, out)
-    until(lambda: _line(srv, LAB, "save-default"), 10, "save-default in lab's history")
+    until(lambda: len(_line(srv, LAB, "live-change")) >= 2, 10, "live changes in lab's history")
     stops = _line(srv, LAB, "stop")
-    assert stops and stops[0]["user"] == "api-token:robot" and stops[0]["via"] == "api", stops
+    assert stops and stops[0]["user"] == "api-token:robot", stops
     assert _line(srv, LAB, "start")[0]["user"] == "api-token:robot"
     change = _line(srv, LAB, "live-change")
-    assert change[0]["user"] == "api-token:root" and change[0]["sections"] == ["tx"], change
+    assert (change[0]["user"], change[0]["change"], change[0]["sections"]) == \
+        ("api-token:root", "changed", ["tx"]), change
     assert change[1]["periodic"] == "add" and change[1]["user"] == "api-token:robot", change
-    assert _line(srv, LAB, "save-default")[0]["user"] == "api-token:root"
     assert [e["what"] for e in _events_whats(srv, LAB)].count("bus-start") >= 2
     st, out = operator.delete(f"/buses/{LAB}/periodic/{out_id(admin)}")
     assert st == 200, (st, out)
@@ -139,8 +138,8 @@ def _scenario(srv: Server) -> None:
           [(0x100, b"\x01\x02"), (0x101, b"\x03"), (0x18DAF110, b"\x02\x10\x01")],
           10, "the replayed frames in peer's history")
     assert "api_can_history_replay" in _audit(srv)
-    until(lambda: _line(srv, LAB, "job-end"), 10, "job-end in lab's history")
-    start = [e for e in _line(srv, LAB, "job-start") if e.get("source") == "history"][0]
+    until(lambda: _line(srv, LAB, "replay-end"), 10, "replay-end in lab's history")
+    start = [e for e in _line(srv, LAB, "replay-start") if e.get("source") == "history"][0]
     assert start["user"] == "api-token:robot" and start["from"] == str(t_from), start
     # one session's own frames; the web UI's twin
     ui = Api(base, browser=signed_in(base, "op"))

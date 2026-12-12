@@ -350,17 +350,19 @@ class CanCalls:
         self.state.log(f"{'api' if c.rest else 'web'}: {text} (by {c.label})")
 
     async def _note(self, bus_id: str, what: str, c: Caller, **details: Any) -> None:
-        """A LINE_EVENT by the caller in the bus's traffic history (its store opened first
-        when the history is on: a new bus)."""
-        from ...can.history import note
+        """A LINE_EVENT by the caller (the audit log's name: an account, api-token:<name>)
+        in the bus's traffic history, its store opened first when the history is on (a new
+        bus): live-change (change: added, changed, removed), start, stop, restart, as the
+        mappings' (history/capture.py)."""
+        from ...can.history import bus_event
         history = getattr(self.state, "history", None)
         if history is not None:
             from ...history.manager import bus_key
             try:
                 await history.ensure(bus_key(bus_id))
-            except Exception:  # (note() says nothing when there is no store)
+            except Exception:  # (bus_event() records nothing when there is no store)
                 pass
-        note(self.state, bus_id, what, c.label, via="api" if c.rest else "web", **details)
+        bus_event(self.state, bus_id, what, c.label, **details)
 
     def _session(self, hub: CanHub, c: Caller, sink: Any = None) -> Session:
         """A session for one call (closed by the caller): it takes no frames, only the
@@ -452,7 +454,7 @@ class CanCalls:
         failed = await self._apply()
         self._log(c, f"CAN bus created: {bus.label()}")
         self._audit(c, "can_bus_create", f"{bus.label()} (live)")
-        await self._note(bus.id, "bus-created", c, name=bus.label())
+        await self._note(bus.id, "live-change", c, change="added", name=bus.label())
         resp = self._edited(bus, failed, 201)
         resp.headers["Location"] = proxy.url(request, f"{API_BASE if c.rest else UI_BASE}"
                                                       f"/buses/{bus.id}")
@@ -497,7 +499,7 @@ class CanCalls:
         except ConfigError as e:
             return _not_saved(e)
         if not same:   # (before the hub follows: it may start afresh)
-            await self._note(bid, "live-change", c, sections=sorted(
+            await self._note(bid, "live-change", c, change="changed", sections=sorted(
                 k for k in set(was) | set(now) if was.get(k) != now.get(k)))
         failed = [] if same else await self._apply()
         if not same:
@@ -517,18 +519,16 @@ class CanCalls:
         bid = request.path_params["bid"]
         cfg = self.state.config
         gone: Optional[CanBusConfig] = None
-        from ...can.history import note
+        from ...can.history import bus_event
         try:
             async with self.state.edit_config():
                 gone = cfg.get_can_bus(bid) if valid_mapping_id(bid) else None
                 if gone is not None:
                     cfg.can_buses.remove(gone)
-                    # (now: its history's store closes once the history sees it gone)
-                    note(self.state, bid, "bus-deleted", c.label,
-                         via="api" if c.rest else "web")
+                    # (now, while its line is open: its history stays, the manifest says
+                    # deleted)
+                    bus_event(self.state, bid, "live-change", c.label, change="removed")
         except ConfigError as e:
-            if gone is not None:
-                note(self.state, bid, "bus-delete-failed", c.label, error=str(e))
             return _not_saved(e)
         if gone is None:
             return _not_found(c)
@@ -842,8 +842,8 @@ class CanCalls:
                 stored.tx.periodic.append(job)
         except ConfigError as e:
             return _not_saved(e)
-        await self._note(bus.id, "live-change", c, sections=["tx"], periodic="add",
-                         can_id=job.can_id, period_ms=job.period_ms)
+        await self._note(bus.id, "live-change", c, change="changed", sections=["tx"],
+                         periodic="add", can_id=job.can_id, period_ms=job.period_ms)
         failed = await self._apply()
         detail = f"{bus.label()}: {job.can_id} every {job.period_ms:g} ms"
         self._log(c, f"CAN periodic frame added: {detail}")
@@ -876,8 +876,8 @@ class CanCalls:
         except ConfigError as e:
             return _not_saved(e)
         if gone is not None:
-            await self._note(bus.id, "live-change", c, sections=["tx"], periodic="remove",
-                             can_id=gone.can_id, period_ms=gone.period_ms)
+            await self._note(bus.id, "live-change", c, change="changed", sections=["tx"],
+                             periodic="remove", can_id=gone.can_id, period_ms=gone.period_ms)
             await self._apply()
             detail = f"{bus.label()}: {gone.can_id} every {gone.period_ms:g} ms"
             self._log(c, f"CAN periodic frame removed: {detail}")

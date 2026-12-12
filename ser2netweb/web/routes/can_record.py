@@ -673,7 +673,7 @@ class CanRecordCalls(CanCalls):
         policy, locks and refusals as a file's replay, listed and controlled with them.
         JSON {"from", "to": ns since 1970 or RFC 3339, "session": a session of the history,
         ...the replay's settings but bus and format, "asap": as fast as the bus takes
-        them}. Audited (can_history_replay) and noted in the history (job-start)."""
+        them}. Audited (can_history_replay) and noted in the history (replay-start)."""
         from ...can.history_replay import HistoryReplaySpec
         from ...can.jobs import JobError
         bus = self._bus(request)

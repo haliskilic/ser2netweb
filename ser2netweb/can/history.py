@@ -22,10 +22,11 @@ order, and hands it to the line, whose store queues it again for the history's w
     (error-active, error-warning, error-passive, bus-off), bus-restarted (the controller's
     restart counter), bus-restart (asked for by a user), settings (bit timing and modes
     set, by whom), lock (taken, released, expired: tx and config), flush, identify,
-    job-start / job-end (replays, captures, exports, driver tests, the bit-rate scan),
-    restbus-start / restbus-stop; from outside the hub (note()): lease-begin / lease-end
-    (USB/IP), bus-created, live-change, start, stop, restart, bus-deleted,
-    save-default, revert — each with the user who did it.
+    <job kind>-start / <job kind>-end (replay-, capture-, export-, the driver tests', the
+    bit-rate scan's), restbus-start / restbus-stop; from outside the hub (bus_event()):
+    lease-begin / lease-extend / lease-end (USB/IP), live-change (change: added, changed,
+    removed), start, stop, restart — each with the user who did it. (save-default and
+    revert of a bus are live.py's, as for the mappings.)
 
 The history session numbers are the store's (they go on across restarts); the hub's own
 numbers start at 1 with every start of the hub. Session.history_sid has the session's
@@ -470,22 +471,17 @@ class BusHistory:
 
 
 # ---------------------------------------------------------------------------- outside the hub
-def bus_line(state: Any, bus_id: str) -> Any:
-    """The history line of a CAN bus (state.history.line), None without a history."""
+def bus_event(state: Any, bus_id: str, what: str, user: str = "", sid: int = 0,
+              **details: Any) -> None:
+    """A LINE_EVENT in a CAN bus's history from outside its hub (the web layer, lending),
+    by `user` (in session `sid`). Never raises; nothing when its history is off. The same
+    call as history/capture.py's bus_event() (the serial lines' capture points)."""
     history = getattr(state, "history", None)
     if history is None:
-        return None
-    from ..history.manager import bus_key
-    return history.line(bus_key(bus_id))
-
-
-def note(state: Any, bus_id: str, what: str, user: str = "", **details: Any) -> None:
-    """A LINE_EVENT in a CAN bus's history from outside its hub (the web layer, the live
-    settings, lending), by `user`. Never raises; nothing when its history is off."""
+        return
     try:
-        line = bus_line(state, bus_id)
-        if line is not None:
-            line.event(what, user, **details)
+        from ..history.manager import bus_key
+        history.line(bus_key(bus_id)).event(what, user, sid, **details)
     except Exception:
         LOG.exception("CAN history of %s: the %s event was not recorded", bus_id, what)
 

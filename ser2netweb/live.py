@@ -474,15 +474,6 @@ def _record(state: AppState, op: str, outcome: Outcome, everything: bool, ip: st
         state.audit(ip, f"{prefix}{d.kind}_{op}", f"{d.name} ({d.change})", user=user)
 
 
-def _note_buses(state: AppState, op: str, outcome: Outcome, user: str) -> None:
-    """A LINE_EVENT save-default / revert by `user` in the traffic history of each CAN bus
-    it changed (before a revert starts the bus afresh); the mappings' are their own."""
-    from .can.history import note
-    for d in outcome.changed:
-        if d.kind == CAN_BUS:
-            note(state, d.id, op.replace("_", "-"), user, change=d.change)
-
-
 async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
                        ip: str = "local", user: str = "", api: bool = False) -> Outcome:
     """Make the live version of these ids their default (see the module docstring)."""
@@ -516,7 +507,6 @@ async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (),
         gone_maps = [i for i in todo_maps if changes.mappings[i] == REMOVED]
         gone_buses = [i for i in todo_buses if changes.can_buses[i] == REMOVED]
     outcome.saved, outcome.backed_up = edit.saved, edit.backed_up
-    _note_buses(state, "save_default", outcome, user)
     # deleted for good now: their files go, as a delete's did before
     for mid in gone_maps:
         state.delete_mapping_log(mid)
@@ -564,7 +554,6 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
                         + [state.config.get_can_bus(i) for i in todo_buses])
         added_maps = [i for i in todo_maps if changes.mappings[i] == ADDED]
         added_buses = [i for i in todo_buses if changes.can_buses[i] == ADDED]
-    _note_buses(state, "revert", outcome, user)
     if before is not None:
         # as a reload: what changed restarts, what is back starts, what is gone stops (and
         # a CAN bus whose adapter settings were set live starts afresh with the saved ones)

@@ -1017,7 +1017,7 @@ received and sent ones, how long, the identifiers). Frames that never reached th
 (refused, expired, failed), error frames and frames in a gap are never sent; a remote request
 goes with length 0 (the history keeps no DLC for it). The range ends when the replay starts:
 its own frames, which the history records too, are never played again in a later loop. The
-replay is in the bus's history (job-start / job-end with the range or session, by whom) and
+replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and
 in the audit log (`can_history_replay`, `can_job_start`, `can_job_end`).
 
 **REST:** `POST /api/v1/can/buses/{id}/replays/history` with `{"from": "2026-12-13T10:00:00Z",

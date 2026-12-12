@@ -19,12 +19,12 @@ Checked:
     history comes on is opened in it late;
   * LINE_EVENTs: bus-start / bus-stop, adapter, bus-state (error-passive with nobody to
     acknowledge, bus-off on a bit-rate mismatch), bus-restarted, settings (by whom), locks
-    taken, released and expired, flush, job-start / job-end of a replay, restbus-start (the
+    taken, released and expired, flush, replay-start / replay-end, restbus-start (the
     hub's record_audit);
   * replay from the history: a time range sent again equals the recorded frames (rx and
     the sessions' tx, in order, at a speed factor; as fast as possible); one session's own
     frames only; error frames and frames that never reached the bus are not sent; the
-    replay's own frames are recorded too (job session, job-start / job-end with source
+    replay's own frames are recorded too (job session, replay-start / replay-end with source
     history) and never played again in a later loop; the same refusals as a file's replay
     (a viewer, somebody else's transmit lock, transmission off, listen-only; the lock taken
     while it runs ends it); bad settings refused; the preview counts what would go;
@@ -437,7 +437,7 @@ def test_line_events_with_users():
         assert _wait(lambda: bus.hub.lock_holder("config") is None
                      and not bus.hub.locks(), 4)
         bus.hub.record_audit("carol", "can_restbus_start", "rest-bus simulation of ECU1")
-        # a replay of a file: job-start / job-end by its user, with its session
+        # a replay of a file: replay-start / replay-end by its user, with its session
         path = os.path.join(bus.rec.dir, "in.log")
         w = open_writer("candump", path)
         w.write([Frame(i + 1, 1_700_000_000_000_000_000 + i * 2_000_000, 0, 0x200, 0, 1,
@@ -459,13 +459,13 @@ def test_line_events_with_users():
         assert bus.rec.line_events("lock")[3]["holders"] == ["bob"]
         rb = bus.rec.line_events("restbus-start")
         assert rb[0]["user"] == "carol" and "ECU1" in rb[0]["detail"], rb
-        start, end = bus.rec.line_events("job-start"), bus.rec.line_events("job-end")
+        start, end = bus.rec.line_events("replay-start"), bus.rec.line_events("replay-end")
         assert (start[0]["user"], start[0]["kind"], start[0]["source"], start[0]["file"]) == \
             ("dave", "replay", "file", "in.log"), start
         assert end[0]["state"] == "done" and end[0]["sent"] == 5 and \
             end[0]["job"] == start[0]["job"], end
         job_sid = [e for e in bus.rec.events(types=["line_event"])
-                   if e.attrs.get("what") == "job-start"][0].sid
+                   if e.attrs.get("what") == "replay-start"][0].sid
         table = bus.rec.reader().session_table()
         assert table[job_sid]["kind"] == "job" and table[job_sid]["user"] == "dave", table
         adapter = bus.rec.line_events("adapter")
@@ -493,7 +493,7 @@ def test_line_events_with_users():
     finally:
         bus.close()
     print("line events: bus-start / stop, adapter, settings by the admin, locks taken / "
-          "released / expired, restbus-start, job-start / job-end; bus-off and the "
+          "released / expired, restbus-start, replay-start / replay-end; bus-off and the "
           "controller's restarts  OK")
 
 
@@ -555,10 +555,11 @@ def test_replay_from_history_equals_recorded():
         assert len(peer.frames()) - since == 3 * job.status()["result"]["frames"], \
             job.status()["result"]
         bus.stop()
-        starts = [e for e in bus.rec.line_events("job-start") if e.get("source") == "history"]
+        starts = [e for e in bus.rec.line_events("replay-start")
+                  if e.get("source") == "history"]
         assert len(starts) == 3 and starts[0]["user"] == "op" and starts[1]["session"] == \
             sender.history_sid, starts
-        ends = [e for e in bus.rec.line_events("job-end") if e["job"] == starts[0]["job"]]
+        ends = [e for e in bus.rec.line_events("replay-end") if e["job"] == starts[0]["job"]]
         assert ends and ends[0]["sent"] == 32, ends
         table = bus.rec.reader().session_table()
         jobs = [r for r in table.values() if r["kind"] == "job" and r["user"] == "op"]
@@ -568,7 +569,7 @@ def test_replay_from_history_equals_recorded():
         bus.rec.close()
     print("replay from the history: a time range equals the recorded frames (in order, speed "
           "2), one session's own frames (asap), loops never replay their own frames; "
-          "recorded as job-start / job-end  OK")
+          "recorded as replay-start / replay-end  OK")
 
 
 def test_replay_leaves_out_what_never_was_on_the_bus():
