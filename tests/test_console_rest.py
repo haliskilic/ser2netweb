@@ -27,6 +27,7 @@ import contextlib
 import json
 import os
 import time
+import urllib.parse
 from unittest import mock
 
 from _asgi import App, cookies
@@ -553,7 +554,31 @@ def _checks(a, devices, ports):
         st, body = ui_op.call("POST", "/library", {"level": "personal", "kind": "command",
                                                    "name": "one more", "text": "y" * 900})
         assert st == 413 and "in all" in body["detail"], body
-    print("library: an item over 1 MB, a library over its total refused (413)  OK")
+    # the dashboard's Copy: a mapping's list that would take the library past its total is
+    # not copied (the mapping is, with a warning)
+    lib = a.state.config.console_library
+    with mock.patch.object(lib_mod, "LIBRARY_MAX_BYTES", lib_mod.library_size(lib) + 10):
+        st, h, _t = a.call("POST", f"/api/mappings/{A}/duplicate", headers=ui_op.headers)
+    assert st == 200, (st, _t)
+    told = json.loads(urllib.parse.unquote(dict(h)["x-notice"]))
+    assert told["kind"] == "warn" and "were not copied" in told["text"], told
+    copy2 = a.state.config.mappings[-1]
+    assert copy2.id != A and copy2.id not in lib.get("mappings", {}), lib.get("mappings")
+    # a library over its total (a hand edit, an older release): an edit that makes an item
+    # smaller is saved, one that makes it larger is not
+    item = lib["mappings"][A][0]
+    with mock.patch.object(lib_mod, "LIBRARY_MAX_BYTES", 10):
+        st, body = ui_op.call("PUT", f"/library/{item['id']}",
+                              {"level": "mapping", "mapping": A, "kind": "command",
+                               "name": item["name"], "text": "r"})
+        assert st == 200, body
+        st, body = ui_op.call("PUT", f"/library/{item['id']}",
+                              {"level": "mapping", "mapping": A, "kind": "command",
+                               "name": item["name"], "text": "r" * 300})
+        assert st == 413 and body["error"] == "too_large", body
+    print("library: an item over 1 MB, a library over its total refused (413); a Copy past "
+          "the total copies the mapping without its commands; a shrinking edit is saved "
+          "even over the total  OK")
 
     # ---- CSV and query edge cases are answered, not 500
     st, body = op.call("POST", "/targets", {"item": shared["id"],

@@ -37,7 +37,7 @@ from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_
                                 JobRefused, Who, parse_targets_csv)
 from ...sequences.model import (Command, Sequence, SequenceError, compile_sequence,
                                 parse_command, parse_item, parse_sequence, resolve_params)
-from ...sequences.regexwork import check_params, probe_sequence
+from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
 from .common import Ctx, client_ip, current_user
 
@@ -66,7 +66,8 @@ def who_of_token(request: Request) -> Who:
     if token is None:
         return Who("api-token", "viewer", "api-token", ip, True)
     if isinstance(token, PersonalToken):
-        return Who(token.user, token.role, token.audit_label, ip, True, account=token.user)
+        return Who(token.user, token.role, token.audit_label, ip, True, account=token.user,
+                   token=token.id)
     return Who(token.audit_label, token.role, token.audit_label, ip, True)
 
 
@@ -342,12 +343,14 @@ class ConsoleCalls:
                 items = lib.list_of(self.state.config.console_library, level, key)
                 for i, old in enumerate(items):
                     if old.get("id") == iid:
+                        replaced = lib.size_of(old)
                         items[i] = item
                         break
                 else:
                     raise ConfigError(_("The item was deleted meanwhile."))
                 if why := lib.size_problem(self.state.config.console_library, item,
-                                           replacing=iid, counted=True):
+                                           replacing=iid, counted=True,
+                                           replaced_size=replaced):
                     raise ConfigError(why)
         except ConfigError as e:
             return _not_saved(e)
@@ -412,6 +415,7 @@ class ConsoleCalls:
         enc = console_encoding(mapping.options) if mapping is not None else "utf-8"
         try:
             values = resolve_params(seq, body.get("params"))
+            await check_regexes(seq)
             await check_params(seq, values)
             actions = compile_sequence(seq, values, enc)
         except SequenceError as e:
@@ -808,7 +812,8 @@ def openapi_schemas() -> dict[str, Any]:
                                                        "settings, messages}]"},
         "result": {"type": "object", "description": "state, reason (timeout, verify, echo, "
                                                     "error_pattern, port, mapping_stopped, "
-                                                    "stopped, busy, cancelled, transfer, ...), "
+                                                    "stopped, busy, cancelled, transfer, "
+                                                    "regex, regex_unavailable, ...), "
                                                     "detail, step, bytes_sent, steps [{index, "
                                                     "type, shown, state, detail, ms}]"},
         "transcript": {"type": "array", "items": {"type": "object"},

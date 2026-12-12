@@ -13,7 +13,8 @@ U-Boot-like device, and the exclusive-writer hold on a real runner.
     are discarded and counted while a job writes alone, the client keeps receiving the
     device's output; a BREAK is refused; an RFC 2217 SET-BAUDRATE is answered with the
     baud rate as it is and not applied; MQTT writes are refused with an error result;
-    a second hold is refused (Busy).
+    a second hold is refused (Busy); the close string and an RFC 2217 client's settings
+    put back wait for the hold to end (and its last bytes to leave the port).
 
 Run: python3 tests/test_console_sequences.py
 """
@@ -57,7 +58,7 @@ def test_model():
     acts = model.compile_sequence(seq, {**values, "n": "33"})
     assert acts[0].lines == [b"setenv ipaddr 10.0.0.2; echo 33 b ab1"] and acts[0].eol == b"\r"
     # in a regex a value is literal ("." escaped); a quantifier {2} stays a quantifier
-    assert acts[1].regex.pattern == "ip=10\\.0\\.0\\.2\\s+\\d{2}", acts[1].regex.pattern
+    assert acts[1].regex == "ip=10\\.0\\.0\\.2\\s+\\d{2}", acts[1].regex
     assert acts[2].data == b"\x1b\x33" and acts[3].data == b"\x03" and acts[4].brk
     assert acts[6].lines == [b""] and acts[6].preview()["bytes"] == "0d"
     for bad, where in ((({"ip": "10.0.0.300", "mode": "a", "tag": "ab1"}), "params.ip"),
@@ -84,8 +85,8 @@ def test_model():
                       ({"name": "x", "steps": [{"type": "jump"}]}, "steps[0].type"),
                       ({"name": "x", "steps": [{"type": "send", "text": "a", "hex": "01"}]},
                        "steps[0]"),
-                      ({"name": "x", "steps": [{"type": "wait", "regex": "(", "timeout_s": 1}]},
-                       "steps[0].regex"),
+                      ({"name": "x", "steps": [{"type": "wait", "regex": "a" * 4000}] * 17},
+                       "sequence"),
                       ({"name": "x", "steps": [{"type": "send", "text": "{nope}"}]},
                        "steps[0].text"),
                       ({"name": "x", "steps": [{"type": "wait", "text": "a",
@@ -514,10 +515,11 @@ async def _hold_rfc2217_and_mqtt():
 
 
 async def _hold_close_string_and_restore():
-    """The mapping's own close string (the last client left mid-job) does not reach the
-    device during a hold: discarded and counted. What a client's leaving puts back on the
-    line (RFC 2217 settings) waits for the hold to end. A port pool hands no client to a
-    held mapping; a stopped runner can't be held."""
+    """The mapping's own close string (the last client left mid-job) does not cross the
+    job's data: it goes once the hold ends (unless a client came back meanwhile). What a
+    client's leaving puts back on the line (RFC 2217 settings) waits for the hold to end
+    and for the job's last bytes to leave the port. A port pool hands no client to a held
+    mapping; a stopped runner can't be held."""
     m = MappingConfig.from_dict({"name": "hold", "serial": {"port": "/dev/ttyHOLD"},
                                  "options": {"closestr": "CLOSESTR\r\n"},
                                  "network": {"bind_ip": "127.0.0.1", "port": 0}})
@@ -542,9 +544,24 @@ async def _hold_close_string_and_restore():
                 report = att.hold.report()
                 await s.close()
             assert heard == b"<block 1><block 2>", heard
-            row = next(x for x in report["sources"] if x["source"] == "close string")
-            assert row["bytes"] == len(b"CLOSESTR\r\n"), report
+            assert not report["sources"], report       # deferred, not discarded
+            await until(lambda: b"CLOSESTR" in device.heard)
+            assert bytes(device.heard) == b"<block 1><block 2>CLOSESTR\r\n", device.heard
             assert runner.free_for("127.0.0.1")
+            # a client that came back before the job ended: no close string then
+            device.heard.clear()
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            await until(lambda: runner.status.client_count == 1)
+            async with attach(runner, "sequence “s” (job 2, test)", job="2") as att:
+                w.close()
+                await until(lambda: runner.status.client_count == 0)
+                r, w = await asyncio.open_connection("127.0.0.1", port)
+                await until(lambda: runner.status.client_count == 1)
+                await att.link.write(b"<job 2>")
+            await asyncio.sleep(0.3)
+            assert bytes(device.heard) == b"<job 2>", device.heard
+            w.close()
+            await until(lambda: b"CLOSESTR" in device.heard)
     finally:
         await device.close()
     # RFC 2217: a client changed the baud rate and left while a job held the port
@@ -557,8 +574,33 @@ async def _hold_close_string_and_restore():
     runner.hold_writers(h)
     runner.unless_held(runner._restore_port_settings)  # (what the client's leaving does)
     assert ser.baudrate == 19200, "not in the middle of the job"
+    assert await runner.serial_write(b"bootm\r", "job", hold=h)
+    transport = runner._link.writer.transport
+    transport.pending = 6                              # the job's last bytes still go out
     runner.release_writers(h)
-    assert ser.baudrate == 9600, "put back once the job ended"
+    await asyncio.sleep(0.1)
+    assert ser.baudrate == 19200, "not under the job's last bytes"
+    transport.pending = 0
+    await until(lambda: ser.baudrate == 9600)          # put back once they left the port
+    names = [(e[0], e[1]) for e in events if e[0] in ("write", "baudrate")]
+    assert names[-2:] == [("write", b"bootm\r"), ("baudrate", 9600)], names
+    # the open string of a port reopened mid-job: sent after the job, in its turn
+    runner.mapping.options.openstr = "OPEN\r"
+    h = hold.WriterHold("sequence “y” (job 5, test)", "5")
+    runner.hold_writers(h)
+    reader = asyncio.StreamReader()
+    reader.feed_eof()                                  # (the port goes away at once)
+    try:
+        await runner._serial_session(reader, runner._link.writer)
+    except ConnectionError:
+        pass
+    assert await runner.serial_write(b"<last>", "job", hold=h)
+    assert not any(e[:2] == ("write", b"OPEN\r") for e in events), "not during the job"
+    runner.release_writers(h)
+    await until(lambda: any(e[:2] == ("write", b"OPEN\r") for e in events))
+    names = [(e[0], e[1]) for e in events if e[0] == "write"]
+    assert names[-2:] == [("write", b"<last>"), ("write", b"OPEN\r")], names
+    assert not h.report()["sources"], h.report()
     # a stopped runner: no hold (nothing would feed the job, nothing end it)
     stopped = bridge.MappingRunner(raw_mapping())
     try:
@@ -566,8 +608,10 @@ async def _hold_close_string_and_restore():
             raise AssertionError("held a stopped runner")
     except Gone:
         pass
-    print("hold: the close string discarded and counted mid-job, RFC 2217 settings put back "
-          "after the job, a pool skips a held mapping, a stopped runner can't be held  OK")
+    print("hold: the close string sent after the job (not when a client came back), RFC "
+          "2217 settings put back after the job's last bytes left the port, then a reopened "
+          "port's open string; a pool skips a held mapping, a stopped runner can't be "
+          "held  OK")
 
 
 async def _bulk_memory():
@@ -633,8 +677,32 @@ def test_may_still_write():
     users[0].role = "viewer"
     cfg.api_tokens = []
     assert not js.may_still_write(op) and not js.may_still_write(robot)
-    print("a repeat's starter: an account turned viewer, a deleted token, open access off "
-          "end it  OK")
+    # a personal access token: it must still be there, unexpired, switched on, its account
+    # able to act and an operator
+    from ser2netweb.config import AppConfig, PersonalToken
+    real = AppConfig.from_dict({"users": [{"username": "op", "password_hash": "x" * 20,
+                                           "role": "operator", "pwd_version": 1}]})
+    mine = PersonalToken(id="0123456789abcdef", name="mine", sha256="0" * 64,
+                         role="operator", user="op", source="local")
+    real.personal_tokens = [mine]
+    js = jobs.Jobs(types.SimpleNamespace(config=real))
+    who = jobs.Who("op", "operator", mine.audit_label, "1.2.3.4", True, account="op",
+                   token=mine.id)
+    assert js.may_still_write(who)
+    real.personal_tokens_enabled = False
+    assert not js.may_still_write(who), "personal tokens switched off"
+    real.personal_tokens_enabled = True
+    mine.expires = time.time() - 1
+    assert not js.may_still_write(who), "the token expired"
+    mine.expires = 0
+    real.users[0].role = "viewer"
+    assert not js.may_still_write(who), "its account is a viewer now"
+    real.users[0].role = "operator"
+    assert js.may_still_write(who)
+    real.personal_tokens = []
+    assert not js.may_still_write(who), "the token was deleted"
+    print("a repeat's starter: an account turned viewer, a deleted token, open access off, "
+          "a personal access token deleted, expired or switched off end it  OK")
 
 
 def test_unsupported():
@@ -729,8 +797,32 @@ def _library_checks():
     assert library.copy_list(lib, "src", "dst") == 1
     assert lib["mappings"]["dst"][0]["name"] == "e" and lib["mappings"]["dst"][0]["id"] != "3" * 16
     assert library.copy_list(lib, "none", "x") == 0 and "x" not in lib["mappings"]
+    # the size cap: a change that makes the library larger past it is refused, one that
+    # makes it smaller never (a library over the cap can be cleaned up); a Copy whose list
+    # would take the library past it is refused (the dashboard copies the mapping alone)
+    saved = library.LIBRARY_MAX_BYTES
+    try:
+        big = {"id": "4" * 16, "name": "big", "text": "x" * 1500}
+        lib = {"shared": [], "mappings": {"src": [big]}, "users": {}}
+        library.LIBRARY_MAX_BYTES = 2000
+        assert library.copy_problem(lib, "src"), "a Copy past the cap"
+        assert not library.copy_problem(lib, "none"), "nothing to copy"
+        library.LIBRARY_MAX_BYTES = 4000
+        assert not library.copy_problem(lib, "src")
+        library.LIBRARY_MAX_BYTES = 1000            # (over the cap already: a hand edit)
+        small = {"id": big["id"], "name": "big", "text": "x"}
+        assert not library.size_problem(lib, small, replacing=big["id"]), "shrinking is fine"
+        bigger = {"id": big["id"], "name": "big", "text": "x" * 1600}
+        assert library.size_problem(lib, bigger, replacing=big["id"]), "growing is not"
+        assert library.size_problem(lib, {"id": "5" * 16, "name": "n", "text": "n"})
+        lib["mappings"]["src"] = [small]            # (as library_put stores it, then checks)
+        assert not library.size_problem(lib, small, replacing=big["id"], counted=True,
+                                        replaced_size=library.size_of(big))
+    finally:
+        library.LIBRARY_MAX_BYTES = saved
     print("the library's shape fixed on load, pruned, who may edit what, a mapping's list "
-          "copied with it  OK")
+          "copied with it; its size cap refuses growth and a Copy past it, never a "
+          "shrinking edit  OK")
 
 
 if __name__ == "__main__":

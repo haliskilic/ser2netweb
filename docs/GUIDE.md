@@ -1414,7 +1414,8 @@ setting: a restart, *Back to default* or a reload never takes a command back):
 
 Deleting an account deletes its own list; deleting a mapping (saved as default) deletes
 its list; the dashboard's **Copy** of a mapping copies its list to the copy (the shared and
-personal lists stay as they are).
+personal lists stay as they are) — unless the library would then be over its 5 MB, when the
+mapping is copied without its commands and a warning says so.
 
 **A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
 Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —
@@ -1464,29 +1465,35 @@ elsewhere or to the REST API). A U-Boot example:
 ```
 
 An item is at most 1 MB (its JSON) and the three lists together at most 5 MB; more is
-refused (413) with a message.
+refused (413) with a message. A change that makes the library smaller is always saved (a
+library over 5 MB, from a hand edit or a restored backup, can be cleaned up).
 
-**Regular expressions** (waits, verifies, error patterns, parameter patterns) run in a
-separate worker process, never in ser2netweb's own: each match may take 100 ms of
-processor time. When an item is saved, its expressions are tried on test texts and one that
-is too slow (`(a+)+b`, `(\w+\s?)+=> $` …) is refused with a message; at a run, a parameter
-value whose pattern takes too long is refused, and a wait, verify or error pattern that
-takes too long on the device's output fails its step (*a regular expression took too
-long*). As the device's output grows, a wait looks again from 8 KB before where it looked
-last, so a match is at most 8 KB long.
+**Regular expressions** (waits, verifies, error patterns, parameter patterns) are compiled
+and run in a separate worker process, never in ser2netweb's own: compiling one may take
+250 ms and each match 100 ms of processor time, and a sequence's expressions are at most
+64 KB together. When an item is saved, its expressions are tried on test texts and one that
+is not valid or too slow (`(a+)+b`, `(\w+\s?)+=> $` …) is refused with a message; a preview
+or a run refuses one that is not valid and a parameter value whose pattern takes too long,
+and a wait, verify or error pattern that takes too long on the device's output fails its
+step (*a regular expression was too slow on the device's output or is not valid*). If the
+worker process ends or can't be started, the step fails with *regular expressions could not
+be run*. As the device's output grows, a wait looks again from 8 KB before where it looked
+last; when its time is up it looks once more over everything since it began, so a match
+longer than 8 KB that came in pieces is found then, at the end of the timeout.
 
 **While a sequence runs it alone writes to the device** (so does a file transfer). The
 start pane lists who else may write now; meanwhile what TCP and UDP clients, web consoles
 and the poll string send is discarded, an MQTT write (`<base topic>/tx`) is refused with
 `error: … holds the serial port` on `…/tx/result`, a serial BREAK and an RFC 2217 change of
 the line settings (baud rate, parity, flow control, DTR / RTS) are not applied (answered as
-on a read-only mapping), the mapping's own close string (the last client left) and open
-string (the port was reopened) are not sent, a port pool hands its new clients to the
-other mappings, and a command or sequence started meanwhile is refused (REST: 409 `busy`
-with the job's id). What a client's leaving puts back on the line — an RFC 2217 client's
-settings (*restore on disconnect*), a BREAK it left on — waits until the job ends, so the job
-keeps the line as it began with it. Everyone keeps receiving what the device sends. The
-job's result counts all of it by source. (A Modbus gateway, the only mapping with Sparkplug
+on a read-only mapping), a port pool hands its new clients to the other mappings, and a
+command or sequence started meanwhile is refused (REST: 409 `busy` with the job's id). What
+a client's leaving puts back on the line — an RFC 2217 client's settings (*restore on
+disconnect*), a BREAK it left on — and the mapping's own close string (the last client left)
+and open string (the port was reopened) wait until the job ends and its last bytes have
+left the port, then go in the order they came (the close string only if no client came back
+meanwhile), so the job keeps the line as it began with it. Everyone keeps receiving what
+the device sends. The job's result counts what was discarded or refused by source. (A Modbus gateway, the only mapping with Sparkplug
 writes, runs no sequences.)
 
 **Jobs:** the panel shows the mapping's jobs with their state (queued, running, done,
@@ -1499,8 +1506,9 @@ restarts: the last 500 jobs or 200 MB, whichever comes first, the oldest go firs
 that was running when ser2netweb stopped (a crash, a power cut) is listed as
 *interrupted* after the next start (its transcript is lost). A mapping that stops or
 restarts ends its jobs; a repeating command also ends when whoever started it may no longer
-write (the account deleted or made a viewer, its REST token deleted or expired, open access
-switched off). Transcripts and the values of parameters are kept as they are — nothing is
+write (the account deleted or made a viewer, its REST token deleted or expired, the personal
+access token it was started with deleted, expired or switched off with all of them, open
+access switched off). Transcripts and the values of parameters are kept as they are — nothing is
 masked, a password typed by a sequence included — as in traces and the traffic history:
 whoever may read them (operators and admins) sees them. The jobs list shows every job to
 every operator, also the steps of a sequence from someone's personal list (the hex view
@@ -1521,8 +1529,11 @@ blocks, CRC-16) or **YMODEM** (the file's name and size first; several files in 
 Start the receiver on the device first (U-Boot: `loadx`, `loady`; it then waits for the
 file): the transfer waits 60 s for it. A block the receiver refuses or doesn't answer is
 sent again (10 times at most) — only a NAK or no answer sends it again, any other byte (a
-receiver's "C" that crossed the first block, line noise) is skipped, and the transfer is
-*done* only once the receiver acknowledged every block and the end; **Stop** cancels it
+receiver's "C" that crossed the first block, line noise) is skipped, and when a block that
+went twice is acknowledged the answer to its other copy (a start NAK that crossed it, an
+acknowledgement that came just after the timeout) is waited for and dropped, so no answer
+is taken for the next block's; the transfer is *done* only once the receiver acknowledged
+every block and the end; **Stop** cancels it
 (CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
 a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
 is uploaded. The progress shows in the job; the upload is deleted once sent (`transfers/`

@@ -10,11 +10,25 @@ Protocols (PROTOCOLS):
              then its data as xmodem-1k, EOT (the receiver's NAK of the first EOT answered
              with a second one); an empty block 0 ends the batch.
 
-Each block is sent again when the receiver answers NAK (or anything but ACK) or nothing
-within BLOCK_TIMEOUT_S, at most RETRIES times, then the transfer is cancelled. Two CANs
-from the receiver cancel it; cancelling from here sends CAN CAN (CANCEL). The receiver
-must start (its first NAK or "C") within START_TIMEOUT_S. The data is read from a Source
-as it goes (FileSource: a file, in chunks, off the event loop).
+Each block is sent again when the receiver answers NAK or nothing within BLOCK_TIMEOUT_S,
+at most RETRIES times, then the transfer is cancelled. Two CANs from the receiver cancel
+it; cancelling from here sends CAN CAN (CANCEL). The receiver must start (its first NAK or
+"C") within START_TIMEOUT_S. The data is read from a Source as it goes (FileSource: a
+file, in chunks, off the event loop).
+
+An ACK carries no block number, so an answer that belongs to something else must never be
+taken for the block just sent (the next blocks would be answered one late, and a NAK of
+the last block taken for the EOT's would end the transfer "done" with a truncated file):
+  - what came before a block was written is dropped (a purge before each send);
+  - a block goes again only on a NAK or no answer; when one that went more than once is
+    ACKed, the receiver may answer its other copy too (a checksum receiver's start NAK
+    that crossed block 1 sent it twice; so did a timeout whose ACK came just after it):
+    a moment (the block's line time, from the link's byte_s, and RESEND_SETTLE_S) lets
+    that answer come, and it is dropped;
+  - other bytes than the answer waited for (a "C" that crossed block 1, line noise) are
+    skipped; at the end the data acknowledged must be the files' size.
+(The line time is not used to refuse an answer that comes "too soon": a USB device's
+virtual serial port ignores the baud rate and answers sooner than it.)
 
     result = await send(session, "ymodem", [FileSource(path, "u-boot.bin")], progress=cb)
 """
@@ -38,6 +52,7 @@ START_TIMEOUT_S = 60.0
 BLOCK_TIMEOUT_S = 10.0
 EOT_TIMEOUT_S = 10.0
 RETRIES = 10
+RESEND_SETTLE_S = 0.25   # after a block sent again is ACKed: its other copy's answer comes
 READ_CHUNK = 64 * 1024
 # the biggest file one transfer takes (an upload over it is refused)
 FILE_MAX_BYTES = 64 * 1024 * 1024
@@ -116,6 +131,19 @@ class _Receiver:
     def purge(self) -> None:
         self.inbox.raw.clear()
 
+    def cancelled(self) -> bool:
+        """Two CANs in what came (the receiver cancels)."""
+        return self.inbox.raw.count(CAN) >= 2
+
+    def drop(self, values: tuple[int, ...]) -> int:
+        """Remove those byte values from what came (the rest stays); how many went."""
+        raw = self.inbox.raw
+        kept = bytes(b for b in raw if b not in values)
+        n = len(raw) - len(kept)
+        if n:
+            raw[:] = kept
+        return n
+
     async def byte(self, timeout: float) -> Optional[int]:
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
@@ -173,7 +201,7 @@ class Transfer:
     def __init__(self, session: Session, protocol: str, files: list[Source], *,
                  progress: Optional[Callable[[dict[str, Any]], None]] = None,
                  start_timeout: float = START_TIMEOUT_S, block_timeout: float = BLOCK_TIMEOUT_S,
-                 retries: int = RETRIES) -> None:
+                 retries: int = RETRIES, byte_s: Optional[float] = None) -> None:
         if protocol not in PROTOCOLS:
             raise ValueError(f"protocol must be one of {', '.join(PROTOCOLS)}")
         if not files or (protocol != "ymodem" and len(files) != 1):
@@ -190,13 +218,17 @@ class Transfer:
         self.file_index = 0
         self.started = time.time()
         self.rx = _Receiver(session)
+        # the time one byte takes on the line (the link's, when it knows: port.RunnerLink)
+        self.byte_s = float(byte_s if byte_s is not None
+                            else getattr(session.link, "byte_s", 0.0) or 0.0)
+        self.stray = 0          # answers dropped as not belonging to what was just sent
 
     def status(self) -> dict[str, Any]:
         f = self.files[min(self.file_index, len(self.files) - 1)]
         return {"protocol": self.protocol, "crc": self.crc, "bytes": self.sent,
                 "total": self.total, "blocks": self.blocks, "retries": self.retried,
                 "file": f.name, "file_index": self.file_index, "files": len(self.files),
-                "elapsed_s": round(time.time() - self.started, 1)}
+                "stray": self.stray, "elapsed_s": round(time.time() - self.started, 1)}
 
     def _note(self) -> None:
         if self.progress is not None:
@@ -216,9 +248,9 @@ class Transfer:
     async def _answer(self, timeout: float, wanted: tuple[int, ...] = (ACK, NAK)
                       ) -> Optional[int]:
         """The receiver's answer: the first of `wanted` within `timeout` (None: none came).
-        Every other byte is skipped — a receiver's "C" that crossed the first block, an
-        ACK of a block it got twice, line noise —, so one stray byte can't put the answers
-        out of step with the blocks. Two CANs in a row: StepFailed("cancelled")."""
+        Every other byte is skipped — a receiver's "C" that crossed the first block, line
+        noise —, so a stray byte can't put the answers out of step with the blocks. Two
+        CANs in a row: StepFailed("cancelled")."""
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
         can = False
@@ -235,18 +267,34 @@ class Transfer:
             if got in wanted:
                 return got
 
+    def _stray(self, n: int) -> None:
+        if n:
+            self.stray += n
+            self.s.transcript.add("note", f"{n} answer(s) to a block's other copy dropped")
+
+    async def _send(self, data: bytes, timeout: float) -> Optional[int]:
+        """Write `data` (a block, an EOT) and wait for its answer (_answer): what came
+        before it was written is no answer to it."""
+        self.rx.purge()
+        await self.s.write(data)
+        return await self._answer(timeout)
+
     async def _block(self, seq: int, data: bytes, size: int, pad: int = SUB) -> None:
         """Send one block until the receiver ACKs it: only a NAK or no answer within the
-        timeout sends it again (_answer skips anything else)."""
+        timeout sends it again (_answer skips anything else). After a block that went more
+        than once, the answer to its other copy is waited for and dropped."""
         pkt = self._packet(seq, data, size, pad)
         for attempt in range(self.retries + 1):
             if attempt:
                 self.retried += 1
                 self.s.transcript.add("note", f"block {seq} sent again ({attempt})")
-            self.rx.purge()   # (what came before this block was written: no answer to it)
-            await self.s.write(pkt)
-            if await self._answer(self.block_timeout) == ACK:
+            if await self._send(pkt, self.block_timeout) == ACK:
                 self.blocks += 1
+                if attempt:
+                    await self.s.delay(len(pkt) * self.byte_s + RESEND_SETTLE_S)
+                    if self.rx.cancelled():
+                        raise StepFailed("cancelled", "the receiver cancelled the transfer")
+                    self._stray(self.rx.drop((ACK, NAK)))
                 return
         await self.cancel()
         raise StepFailed("transfer", f"block {seq} was not acknowledged after "
@@ -256,16 +304,14 @@ class Transfer:
         """The end of a file: EOT until the receiver ACKs it (a NAK of the first EOT is
         YMODEM's rule, and some XMODEM receivers' too)."""
         for _attempt in range(self.retries + 1):
-            self.rx.purge()
-            await self.s.write(bytes([EOT]))
-            if await self._answer(EOT_TIMEOUT_S) == ACK:
+            if await self._send(bytes([EOT]), EOT_TIMEOUT_S) == ACK:
                 return
         await self.cancel()
         raise StepFailed("transfer", "the end of the file (EOT) was not acknowledged")
 
     async def _data(self, src: Source) -> None:
         big = self.protocol in ("xmodem-1k", "ymodem") and self.crc
-        seq, left = 1, src.size
+        seq, left, acked = 1, src.size, 0
         while left > 0:
             size = 1024 if big and left > 128 else 128
             data = await src.read(min(size, left))
@@ -274,8 +320,13 @@ class Transfer:
             await self._block(seq, data, size)
             seq += 1
             left -= len(data)
+            acked += len(data)
             self.sent += len(data)
             self._note()
+        if acked != src.size:
+            await self.cancel()
+            raise StepFailed("transfer", f"{src.name}: {acked} of {src.size} bytes were "
+                                         "acknowledged")
 
     async def _expect_c(self) -> None:
         """YMODEM: the receiver asks for what comes next with "C" (an ACK it repeats, and
@@ -319,6 +370,9 @@ class Transfer:
                 await self._data(self.files[0])
                 await self._eot(False)
                 s.transcript.add("note", f"{self.files[0].name}: {self.files[0].size} bytes sent")
+            if self.sent != self.total:
+                raise StepFailed("transfer", f"{self.sent} of {self.total} bytes were "
+                                             "acknowledged")
             self.file_index = len(self.files) - 1
             self._note()
             return self.status()

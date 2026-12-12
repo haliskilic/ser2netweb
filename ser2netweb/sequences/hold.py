@@ -20,7 +20,9 @@ TCP and UDP clients, web consoles, the poll string — are discarded and counted
 write is refused with "error: <holder> holds the serial port" on <base_topic>/tx/result; a
 serial BREAK and an RFC 2217 request that changes the line settings are not applied
 (answered as on a read-only mapping); a command or sequence started meanwhile is refused
-(REST 409 busy, with the holder's job id). Everyone keeps receiving the device's output. A
+(REST 409 busy, with the holder's job id). The mapping's own close and open strings and
+what a client's leaving puts back on the line wait until the hold ended and its last bytes
+left the port. Everyone keeps receiving the device's output. A
 Modbus gateway, whose Sparkplug NCMD / DCMD write to its bus, and a serial-to-serial
 bridge take no hold (unsupported). One hold per mapping at a time; it ends with the
 `async with` block, and a mapping that stops or restarts ends it too (a new runner has

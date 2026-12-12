@@ -27,8 +27,10 @@ patterns are looked for in everything the device sends during the session: one t
 fails the step running then. Regular expressions are matched in the regex worker process
 (regexwork.py), never in the server process (re holds the GIL: a thread would not keep the
 event loop free), each search with a time limit: one over it fails its step (reason
-"regex"). A wait or verify looks again, as more comes, from REGEX_OVERLAP characters before
-where it looked last, not over everything kept: a regex match is at most that long.
+"regex"). A regex is given as Regex(text) (a plain str is a literal text); the server never
+compiles it. A wait or verify looks again, as more comes, from REGEX_OVERLAP characters
+before where it looked last, not over everything kept; when its time is up it looks once
+more over everything since where it began (a match longer than that which came in pieces).
 
     session = Session(link, inbox, options=Options(...), errors=compile_errors(seq))
     result = await SequenceRun(session, actions).run()   # session.stop() ends it early
@@ -62,17 +64,35 @@ ECHO_SETTLE_S = 0.2          # after erasing a wrong echo, before the line goes 
 # why a run ended other than done (RunResult.reason)
 REASONS = ("timeout", "verify", "echo", "error_pattern", "port", "mapping_stopped",
            "stopped", "busy", "invalid", "failed", "cancelled", "transfer", "regex",
-           "interrupted")
+           "regex_unavailable", "interrupted")
 
 
 def regex_failed(pattern: str, e: Exception) -> StepFailed:
-    """A regular expression the worker could not run (too slow, no worker): why (English,
-    a job's result)."""
+    """A regular expression the worker could not run: why (English, a job's result).
+    Reason "regex" for one that is too slow or invalid, "regex_unavailable" when the regex
+    worker could not run it (its process ended or could not be started)."""
     if isinstance(e, RegexTimeout):
         return StepFailed("regex", f"the regular expression {pattern!r} took longer than "
                                    f"{LIMIT_S * 1000:g} ms on the device's output: make it "
                                    "simpler")
-    return StepFailed("regex", f"the regular expression {pattern!r} could not be run: {e}")
+    if isinstance(e, RegexInvalid):
+        return StepFailed("regex", f"the regular expression {pattern!r} is not valid: {e}")
+    return StepFailed("regex_unavailable", f"the regular expression {pattern!r} could not "
+                                           f"be run: the regex worker {e}")
+
+
+@dataclass(frozen=True)
+class Regex:
+    """What a wait or verify looks for when it is a regular expression (as text: the regex
+    worker compiles and matches it); a plain str is a literal text."""
+    pattern: str
+
+
+WaitPattern = str | Regex | re.Pattern   # (a compiled re.Pattern: its text, inline flags only)
+
+
+def _regex(pattern: WaitPattern) -> str | Regex:
+    return Regex(pattern.pattern) if isinstance(pattern, re.Pattern) else pattern
 
 
 class LinkError(Exception):
@@ -303,7 +323,10 @@ class Session:
         self.link, self.inbox = link, inbox
         self.regex = regex_pool or POOL       # (the regex worker: regexwork.py)
         self.options = options or Options()
-        self.errors: list[tuple[str, Optional[re.Pattern[str]]]] = list(errors)
+        # (literal, regex) pairs, one of them empty (model.compile_errors)
+        self.errors: list[tuple[str, str]] = [
+            (lit or "", rx.pattern if isinstance(rx, re.Pattern) else (rx or ""))
+            for lit, rx in errors]
         self.transcript = transcript if transcript is not None else Transcript()
         self.on_sent = on_sent
         self.bytes_sent = 0
@@ -411,16 +434,15 @@ class Session:
         text, base, end = inbox.text, inbox.base, inbox.end
         mark = max(self._err_mark, base)
         for literal, regex in self.errors:
-            if regex is None:
+            if not regex:
                 start = max(base, mark - len(literal) + 1) - base
                 if text.find(literal, start) >= 0:
                     self._err_mark = end
                     return literal
             else:
-                found = await self._search(regex.pattern, max(base, mark - ERROR_OVERLAP),
-                                           text, base)
+                found = await self._search(regex, max(base, mark - ERROR_OVERLAP), text, base)
                 while found is not None and found.end <= mark and found.end > found.start:
-                    found = await self._search(regex.pattern, found.end, text, base)
+                    found = await self._search(regex, found.end, text, base)
                 if found is not None and found.end > mark:
                     self._err_mark = end
                     return found.text
@@ -445,22 +467,23 @@ class Session:
         s, e_, groups, named = m
         return Found(text[ctx + s:ctx + e_], base + ctx + s, base + ctx + e_, groups, named)
 
-    async def _find(self, pattern: str | re.Pattern[str], start: int) -> Optional[Found]:
-        if isinstance(pattern, re.Pattern):
+    async def _find(self, pattern: str | Regex, start: int) -> Optional[Found]:
+        if isinstance(pattern, Regex):
             return await self._search(pattern.pattern, start)
         inbox = self.inbox
         text, base = inbox.text, inbox.base
         at = text.find(pattern, max(0, start - base))
         return Found(pattern, base + at, base + at + len(pattern)) if at >= 0 else None
 
-    async def _await(self, pattern: str | re.Pattern[str], start: int,
+    async def _await(self, pattern: str | Regex, start: int,
                      timeout: float) -> Optional[Found]:
         """`pattern` from absolute `start`, as the output comes, until `timeout`. Each look
         begins a little before where the last one ended (REGEX_OVERLAP for a regex, the
-        text's length for a text), not at `start` again."""
+        text's length for a text), not at `start` again; when the time is up, a regex is
+        looked for once more from `start` (a match longer than REGEX_OVERLAP)."""
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
-        back = REGEX_OVERLAP if isinstance(pattern, re.Pattern) else max(len(pattern) - 1, 0)
+        back = REGEX_OVERLAP if isinstance(pattern, Regex) else max(len(pattern) - 1, 0)
         scan = start
         while True:
             self.check()
@@ -472,27 +495,36 @@ class Session:
             scan = max(start, seen - back)
             left = end - loop.time()
             if left <= 0:
-                return None
+                break
             try:
                 await self.race(self._changed.wait(), timeout=left)
             except asyncio.TimeoutError:
-                return await self._find(pattern, scan)
+                break
+        if isinstance(pattern, Regex) and scan > start:
+            try:      # (one last look over everything since `start`: best effort)
+                return await self._find(pattern, start)
+            except StepFailed as e:
+                if e.reason != "regex":
+                    raise
+        return await self._find(pattern, scan)
 
-    async def wait(self, pattern: str | re.Pattern[str], timeout: float) -> Found:
-        """Wait for `pattern` (a literal text or a compiled regex) from the wait mark;
-        the mark moves past it. StepFailed("timeout") when it does not come in time."""
+    async def wait(self, pattern: WaitPattern, timeout: float) -> Found:
+        """Wait for `pattern` (a literal text, or a Regex) from the wait mark; the mark
+        moves past it. StepFailed("timeout") when it does not come in time."""
+        pattern = _regex(pattern)
         found = await self._await(pattern, self.wait_mark, timeout)
         if found is None:
-            shown = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+            shown = pattern.pattern if isinstance(pattern, Regex) else pattern
             raise StepFailed("timeout", f"“{shown}” did not come within {timeout:g} s")
         self.wait_mark = found.end
         return found
 
-    async def verify(self, pattern: str | re.Pattern[str], timeout: float) -> Found:
+    async def verify(self, pattern: WaitPattern, timeout: float) -> Found:
         """`pattern` must be in what came since the last send (StepFailed("verify"))."""
+        pattern = _regex(pattern)
         found = await self._await(pattern, self.send_mark, timeout)
         if found is None:
-            shown = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+            shown = pattern.pattern if isinstance(pattern, Regex) else pattern
             raise StepFailed("verify", f"“{shown}” was not in the output within "
                                        f"{timeout:g} s")
         return found
@@ -619,9 +651,9 @@ class SequenceRun:
                 for i, (text, line) in enumerate(zip(a.texts, a.lines, strict=True)):
                     await s.send_line(text, a.eol, echo=a.echo, data=line, keep_marks=i > 0)
         elif a.type == "wait":
-            await s.wait(a.regex if a.regex is not None else a.pattern, a.timeout)
+            await s.wait(Regex(a.regex) if a.regex else a.pattern, a.timeout)
         elif a.type == "verify":
-            await s.verify(a.regex if a.regex is not None else a.pattern, a.timeout)
+            await s.verify(Regex(a.regex) if a.regex else a.pattern, a.timeout)
         else:
             await s.delay(a.seconds)
 

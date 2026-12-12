@@ -8,6 +8,9 @@ here in pure Python, over an in-memory link (no serial port, no socket):
     the transfer after the retries, with CAN CAN to the receiver;
   * a stray "C" crossing the first block and a doubled ACK skipped: a corrupted middle or
     last block is still sent again, "done" only with the whole file;
+  * a checksum receiver's start NAK crossing block 1, and an ACK that comes after the block
+    timeout (the block already sent again): neither is taken for a later block's answer,
+    with or without the link's line time (byte_s); "done" only with the whole file;
   * the receiver cancelling (CAN CAN), the sender cancelling (stop: CAN CAN), a receiver
     that never starts (timeout), text before the receiver's "C" skipped;
   * a file read from disk (FileSource) in chunks.
@@ -356,11 +359,16 @@ BYTE_S = 10 / 115200
 class LineWire:
     """A serial line at 115200 baud: write() returns at once (the port's buffer takes the
     bytes), the receiver gets them a line time later. `stray`: the receiver's periodic "C"
-    crosses the first block on the wire; `corrupt`: block numbers whose first copy is
-    damaged on the way."""
+    (True) or those bytes cross the first block on the wire (`stray_after` seconds after it
+    was written); `corrupt`: block numbers whose first copy is damaged on the way;
+    `byte_s`: the line time of a byte the link tells the sender (port.RunnerLink does)."""
 
-    def __init__(self, rx, corrupt=(), stray=False):
-        self.rx, self.corrupt, self.stray = rx, set(corrupt), stray
+    def __init__(self, rx, corrupt=(), stray=False, stray_after=0.0, byte_s=None):
+        self.rx, self.corrupt = rx, set(corrupt)
+        self.stray = b"C" if stray is True else (stray or b"")
+        self.stray_after = stray_after
+        if byte_s is not None:
+            self.byte_s = byte_s
         self.q: asyncio.Queue = asyncio.Queue()
         self.task = asyncio.ensure_future(self._deliver())
         self.first = True
@@ -376,8 +384,11 @@ class LineWire:
         self.written += data
         if self.first and data[:1] == bytes([SOH]):
             self.first = False
-            if self.stray:
-                self.rx.inbox.feed(b"C")
+            if self.stray and self.stray_after:
+                asyncio.get_running_loop().call_later(self.stray_after, self.rx.inbox.feed,
+                                                      self.stray)
+            elif self.stray:
+                self.rx.inbox.feed(self.stray)
         if data[:1] in (bytes([SOH]), bytes([STX])) and len(data) > 4 and data[1] in self.corrupt:
             self.corrupt.discard(data[1])
             data = data[:10] + bytes([data[10] ^ 0x55]) + data[11:]
@@ -424,6 +435,51 @@ async def _stray_bytes():
           "last block sent again on its NAK, done only with the whole file received  OK")
 
 
+class SlowAck(Receiver):
+    """ACKs block 2 later than the sender's block timeout (a slow flash write)."""
+
+    def say(self, *b):
+        if b == (ACK,) and self.blocks == 2 and not getattr(self, "_slow", False):
+            self._slow = True
+            asyncio.get_running_loop().call_later(1.004, self.inbox.feed, bytes(b))
+            return
+        super().say(*b)
+
+
+async def _stray_nak_and_late_ack():
+    """A checksum receiver's start NAK that crossed block 1 (it repeats NAK until a block
+    comes) and an ACK later than the block timeout (block 2 already sent again) are not
+    taken for a later block's answer: a corrupted last block is sent again on its NAK
+    (not taken for the EOT's), and "done" means the receiver has the whole file. The
+    answer to a resent block's other copy is waited for and dropped (with the link's line
+    time, byte_s, or without it)."""
+    data = payload(128 * 6)
+    for byte_s in (None, BYTE_S):
+        for crc, stray, corrupt, cls in ((False, bytes([NAK]), 6, Receiver),
+                                         (False, bytes([NAK]), 3, Receiver),
+                                         (True, b"", 6, SlowAck)):
+            inbox = engine.Inbox()
+            rx = cls(inbox, crc=crc)
+            wire = LineWire(rx, corrupt={corrupt}, stray=stray, stray_after=0.002,
+                            byte_s=byte_s)
+            s = engine.Session(wire, inbox)
+            s.start()
+            rx.begin()
+            case = (byte_s, crc, stray, corrupt, cls.__name__)
+            status = await xmodem.send(s, "xmodem", [xmodem.BytesSource("a.bin", data)],
+                                       block_timeout=1)
+            await asyncio.sleep(0.3)
+            assert rx.done and not rx.cancelled_by_sender, case
+            assert rx.files and rx.files[0][2][:len(data)] == data, (case, rx.files)
+            assert status["blocks"] == 6 and status["bytes"] == len(data), (case, status)
+            assert status["stray"] >= 1, (case, status)   # (the other copy's answer)
+            wire.task.cancel()
+            await s.close()
+    print("a checksum receiver's start NAK crossing block 1 and an ACK after the block "
+          "timeout: not taken for a later block's answer (with and without the line time); "
+          "a corrupted last block sent again, done only with the whole file  OK")
+
+
 class DoubleAck(Receiver):
     """A receiver that ACKs block 2 twice."""
 
@@ -445,7 +501,7 @@ def test_all():
     test_crc16()
     for case in (_xmodem_crc_and_checksum, _xmodem_1k, _ymodem_batch,
                  _corrupted_and_lost_blocks, _cancel, _no_receiver, _file_source,
-                 _stray_bytes):
+                 _stray_bytes, _stray_nak_and_late_ack):
         asyncio.run(asyncio.wait_for(case(), 60))
 
 

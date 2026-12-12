@@ -38,7 +38,10 @@ Parameters: {name} in a send's text or hex and in a wait's or verify's pattern i
 by the value given when the sequence runs ({{ and }} are literal braces; in a regex the
 value is matched literally). A value is at most PARAM_VALUE_MAX characters without control
 characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any (in the
-regex worker, regexwork.check_params: no user's regular expression runs in this process).
+regex worker, regexwork.check_params). No user's regular expression is compiled or matched
+in this process: here they are text (at most REGEX_TOTAL_MAX characters of them in a
+sequence); the regex worker checks them (regexwork.check_regexes, probe_sequence) and
+matches them.
 
 Everything here is pure (no I/O): parse_* raise SequenceError with the path of what is
 wrong; compile_sequence turns a sequence and its values into engine actions.
@@ -56,6 +59,7 @@ from ..i18n import _
 NAME_MAX = 64
 DESCRIPTION_MAX = 500
 TEXT_MAX = 4096          # a send's text or hex, a pattern
+REGEX_TOTAL_MAX = 65536  # all regular expressions of a sequence together
 STEPS_MAX = 500
 PARAMS_MAX = 32
 ERRORS_MAX = 16
@@ -296,13 +300,6 @@ def hex_bytes(text: str) -> bytes:
     return bytes.fromhex(clean)
 
 
-def _compile(regex: str, path: str) -> re.Pattern[str]:
-    try:
-        return re.compile(regex)
-    except (re.error, RecursionError, OverflowError) as e:
-        raise SequenceError(path, _("is not a valid regular expression: {0}").format(e)) from None
-
-
 def _payload(d: dict[str, Any], path: str) -> tuple[str, str, str]:
     """The text, hex or key a send / command has (exactly one of them)."""
     text, hexs, key = (_str(d, k, path) for k in ("text", "hex", "key"))
@@ -327,10 +324,7 @@ def _pattern(d: dict[str, Any], path: str, allowed: set[str]) -> Pattern:
     text, regex = _str(d, "text", path), _str(d, "regex", path)
     if bool(text) == bool(regex):
         raise SequenceError(path.rstrip("."), _("needs a text or a regex (one of them)"))
-    if regex:
-        # (checked without the parameters: a {name} is no regex syntax of its own)
-        _compile(substitute(regex, {}, missing=lambda name: "x"), f"{path}regex")
-    return Pattern(text=text, regex=regex)
+    return Pattern(text=text, regex=regex)   # (a regex: compiled in the regex worker)
 
 
 def parse_param(raw: Any, path: str) -> Param:
@@ -351,9 +345,7 @@ def parse_param(raw: Any, path: str) -> Param:
             CHOICES_MAX))
     if kind == "choice" and not choices:
         raise SequenceError(f"{p}choices", _("a choice needs its choices"))
-    pattern = _str(d, "pattern", p, 500)
-    if pattern:
-        _compile(pattern, f"{p}pattern")
+    pattern = _str(d, "pattern", p, 500)   # (compiled in the regex worker: module docstring)
     param = Param(name=name, label=_str(d, "label", p, NAME_MAX).strip(), kind=kind,
                   default=_str(d, "default", p, PARAM_VALUE_MAX), pattern=pattern,
                   choices=list(choices))
@@ -429,6 +421,12 @@ def parse_sequence(raw: Any, path: str = "") -> Sequence:
                 raise SequenceError(f"{p}steps[{i}].{key}",
                                     _("uses {0}, which is no parameter").format(
                                         "{" + sorted(unknown)[0] + "}"))
+    total = (sum(len(x.pattern) for x in seq.params) + sum(len(e.regex) for e in seq.errors)
+             + sum(len(s.regex) for s in seq.steps))
+    if total > REGEX_TOTAL_MAX:
+        raise SequenceError(path or "sequence", _("its regular expressions are longer than "
+                                                  "{0} characters together").format(
+                                                      REGEX_TOTAL_MAX))
     return seq
 
 
@@ -574,9 +572,10 @@ def regexes(seq: Sequence) -> list[tuple[str, str]]:
 class Action:
     """A step as the engine runs it (compile_sequence): `lines` the bytes of a text send,
     each line without its ending (`eol` after each); `data` hex or a key's bytes;
-    `brk` a serial BREAK; `pattern` / `regex` what a wait or verify looks for (the regex
-    compiled), `timeout`; `seconds` of a delay; `shown` the step with its values, for
-    the preview and the transcript."""
+    `brk` a serial BREAK; `pattern` (a literal text) / `regex` (a regular expression, as
+    text: the regex worker compiles and matches it) what a wait or verify looks for,
+    `timeout`; `seconds` of a delay; `shown` the step with its values, for the preview and
+    the transcript."""
     index: int
     type: str
     shown: str
@@ -588,7 +587,7 @@ class Action:
     eol: bytes = b""
     echo: bool = False
     pattern: str = ""
-    regex: Optional[re.Pattern[str]] = None
+    regex: str = ""
     timeout: float = TIMEOUT_DEFAULT_S
     seconds: float = 0.0
 
@@ -647,7 +646,7 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
             if step.regex:
                 filled = substitute(step.regex, values, quote=re.escape)
                 out.append(Action(i, step.type, f"{step.type} /{filled}/", step.note,
-                                  regex=_compile(filled, f"{path}.regex"), timeout=timeout))
+                                  regex=filled, timeout=timeout))
             else:
                 filled = substitute(step.text, values)
                 out.append(Action(i, step.type, f"{step.type} “{filled}”", step.note,
@@ -658,6 +657,7 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
     return out
 
 
-def compile_errors(seq: Sequence) -> list[tuple[str, Optional[re.Pattern[str]]]]:
-    """The sequence's error patterns as (literal text, compiled regex) pairs."""
-    return [(e.text, re.compile(e.regex) if e.regex else None) for e in seq.errors]
+def compile_errors(seq: Sequence) -> list[tuple[str, str]]:
+    """The sequence's error patterns as (literal text, regular expression) pairs, one of
+    the two empty (the engine matches a regex in the regex worker)."""
+    return [(e.text, e.regex) for e in seq.errors]

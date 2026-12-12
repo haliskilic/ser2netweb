@@ -10,11 +10,11 @@ result:
     an RFC 2217 request that changes the line settings (baud rate, data size, parity,
     stop bits, flow control, DTR / RTS, a purge): not applied, answered as on a
     read-only mapping (with the setting as it is);
-  - the mapping's own close string (the last client left) and open string (the port was
-    reopened): discarded and counted ("close string", "open string");
   - what a client's leaving puts back on the line (an RFC 2217 client's settings with
-    rfc2217_restore_on_disconnect, a BREAK it left on): deferred until the hold ends
-    (MappingRunner.unless_held), so the job keeps the line as it began with it.
+    rfc2217_restore_on_disconnect, a BREAK it left on) and the mapping's own close string
+    (the last client left) and open string (the port was reopened): deferred until the
+    hold ends (MappingRunner.unless_held: in the order they came, once the job's last
+    bytes have left the port), so the job keeps the line as it began with it.
 The hold's owner writes through MappingRunner.serial_write(..., hold=hold) and
 send_break(..., hold=hold). ser2netweb/sequences/hold.py is the public way to take one.
 """
@@ -33,7 +33,7 @@ class WriterHold:
     """Who holds the port (`label`, for the log and the other writers' refusals; `job`:
     the id of the job, when one does) and what the others sent meanwhile, by source."""
 
-    __slots__ = ("label", "job", "since", "discarded", "counts", "total")
+    __slots__ = ("label", "job", "since", "discarded", "counts", "total", "written")
 
     def __init__(self, label: str, job: str = "") -> None:
         self.label = label
@@ -42,6 +42,7 @@ class WriterHold:
         self.discarded: dict[str, int] = {}              # source -> bytes
         self.counts: dict[str, dict[str, int]] = {}      # source -> {breaks|settings|messages: n}
         self.total = 0                                   # bytes in all
+        self.written = 0                                 # bytes the owner wrote
 
     def _key(self, table: dict, source: str) -> str:
         source = source or "other"

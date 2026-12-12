@@ -2,8 +2,8 @@
 decode frames into signal values and encode values into frames with a model of our own.
 
 Loading never happens in the server process. ``load()`` starts a parser process (the same
-Python, isolated: ``-I``, a bare environment), hands it the file, and gets back a plain
-JSON model; the process runs under a wall-clock timeout everywhere, with RLIMIT_AS and
+Python, isolated: ``-I``, a bare environment; ``workerproc.py``), hands it the file, and
+gets back a plain JSON model; the process runs under a wall-clock timeout everywhere, with RLIMIT_AS and
 RLIMIT_CPU on POSIX, and its memory is watched (psutil, when there) where those limits do
 not hold. Files over 16 MB are refused before anything is started. The parser checks every
 length before it builds anything: a message longer than 64 bytes or a signal longer than
@@ -21,11 +21,11 @@ import os
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence, Union
 
+from ... import workerproc
 from ..frame import CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, Frame
 
 FORMATS = ("dbc", "arxml", "kcd", "sym")
@@ -562,27 +562,10 @@ def load(data: bytes, fmt: str | None = None, *, filename: str = "", limits: Lim
     return Database.from_dict(result, lim)
 
 
-def _child_env() -> dict[str, str]:
-    """A bare environment for the parser: nothing of the server's (tokens, paths) but what
-    starting a program needs."""
-    keep = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
-            "LC_ALL", "LC_CTYPE", "HOME", "USERPROFILE")
-    return {k: v for k, v in os.environ.items() if k in keep}
-
-
-_BOOT = ("import sys, json\n"
-         "sys.path[:] = json.loads(sys.argv[1])\n"
-         "mod, _, fn = sys.argv[2].partition(':')\n"
-         "import importlib\n"
-         "raise SystemExit(getattr(importlib.import_module(mod), fn)())\n")
-
-
 def worker_command(target: str = _WORKER) -> list[str]:
-    """The command line of the parser process."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, WORKER_ARG]
-    path = [os.path.abspath(p) for p in sys.path]      # the parser runs in another folder
-    return [sys.executable, "-I", "-B", "-c", _BOOT, json.dumps(path), target]
+    """The command line of the parser process (workerproc.command: in a frozen build it
+    runs from the server's own unpacked bundle, see workerproc.py)."""
+    return workerproc.command(WORKER_ARG, target)
 
 
 class _MemoryWatch:
@@ -621,19 +604,15 @@ def _run_worker(data: bytes, fmt: str, lim: Limits, target: str) -> dict[str, An
                        "memory_mb": lim.memory_mb, "max_messages": lim.max_messages,
                        "max_signals": lim.max_signals, "max_choices": lim.max_choices}).encode()
     payload = struct.pack(">I", len(head)) + head + data
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        proc = subprocess.Popen(worker_command(target), stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                env=_child_env(), cwd=tempfile.gettempdir(), creationflags=flags)
+        proc = workerproc.popen(worker_command(target), stderr=subprocess.PIPE)
     except OSError as e:
         raise DbcError(f"the database parser could not be started: {e}") from None
     watch = _MemoryWatch(proc, lim.memory_mb)
     try:
         out, err = proc.communicate(payload, timeout=lim.timeout)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
+        workerproc.kill(proc)
         raise DbcError(f"reading the database took longer than {lim.timeout:g} s; it was "
                        "stopped") from None
     finally:

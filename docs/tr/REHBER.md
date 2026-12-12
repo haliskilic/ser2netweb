@@ -1469,7 +1469,8 @@ değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir kom
 
 Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
 listesini siler; panodaki **Kopyala** bir eşlemenin listesini kopyasına da kopyalar (ortak ve
-kişisel listeler olduğu gibi kalır).
+kişisel listeler olduğu gibi kalır) — kitaplık bununla 5 MB'ı aşacaksa eşleme komutları
+olmadan kopyalanır ve bir uyarı bunu söyler.
 
 **Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
 tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
@@ -1519,29 +1520,38 @@ Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JS
 ```
 
 Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
-mesajla reddedilir (413).
+mesajla reddedilir (413). Kitaplığı küçülten bir değişiklik her zaman kaydedilir (elle bir
+düzenlemeden ya da geri yüklenen bir yedekten gelen 5 MB'tan büyük bir kitaplık
+temizlenebilir).
 
 **Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
-ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte çalışır: her eşleştirme 100 ms
-işlemci zamanı alabilir. Bir öğe kaydedilirken ifadeleri deneme metinlerinde denenir ve çok
-yavaş olan (`(a+)+b`, `(\w+\s?)+=> $` …) bir mesajla reddedilir; çalıştırmada deseni çok uzun
-süren bir parametre değeri reddedilir, cihazın çıktısında çok uzun süren bir bekleme,
-doğrulama ya da hata deseni de adımını başarısız kılar (*bir düzenli ifade çok uzun sürdü*).
-Cihazın çıktısı büyüdükçe bir bekleme, son baktığı yerin 8 KB öncesinden yeniden bakar; bu
-yüzden bir eşleşme en fazla 8 KB uzunluğundadır.
+ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte derlenir ve çalışır: birinin
+derlenmesi 250 ms, her eşleştirme 100 ms işlemci zamanı alabilir ve bir dizinin ifadeleri
+toplamda en fazla 64 KB olabilir. Bir öğe kaydedilirken ifadeleri deneme metinlerinde denenir
+ve geçerli olmayan ya da çok yavaş olan (`(a+)+b`, `(\w+\s?)+=> $` …) bir mesajla reddedilir;
+önizleme ya da çalıştırma geçerli olmayan bir ifadeyi ve deseni çok uzun süren bir parametre
+değerini reddeder, cihazın çıktısında çok uzun süren bir bekleme, doğrulama ya da hata deseni
+de adımını başarısız kılar (*bir düzenli ifade cihazın çıktısında çok yavaş kaldı ya da
+geçerli değil*). İşçi süreç sona erer ya da başlatılamazsa adım *düzenli ifadeler
+çalıştırılamadı* ile başarısız olur. Cihazın çıktısı büyüdükçe bir bekleme, son baktığı yerin
+8 KB öncesinden yeniden bakar; süresi dolunca başladığı yerden beri gelen her şeye bir kez
+daha bakar, böylece parça parça gelen 8 KB'tan uzun bir eşleşme o zaman, zaman aşımının
+sonunda bulunur.
 
 **Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
 başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
 konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
 `…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
 ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
-uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), eşlemenin kendi kapanış metni (son
-istemci ayrıldı) ve açılış metni (port yeniden açıldı) gönderilmez, bir port havuzu yeni
-istemcilerini diğer eşlemelere verir ve bu arada başlatılan bir komut ya da dizi reddedilir
-(REST: işin kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şeyler —
-bir RFC 2217 istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir
-BREAK — iş bitene kadar bekler; böylece iş hattı başladığı gibi tutar. Cihazın gönderdiğini
-herkes almayı sürdürür. İşin sonucu bunların hepsini kaynağına göre sayar. (Sparkplug
+uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), bir port havuzu yeni istemcilerini
+diğer eşlemelere verir ve bu arada başlatılan bir komut ya da dizi reddedilir (REST: işin
+kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şeyler — bir RFC 2217
+istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir BREAK — ve
+eşlemenin kendi kapanış metni (son istemci ayrıldı) ile açılış metni (port yeniden açıldı) iş
+bitene ve son baytları porttan çıkana kadar bekler, sonra geldikleri sırayla gider (kapanış
+metni yalnızca bu arada bir istemci geri gelmediyse); böylece iş hattı başladığı gibi tutar.
+Cihazın gönderdiğini herkes almayı sürdürür. İşin sonucu atılanı ya da reddedileni kaynağına
+göre sayar. (Sparkplug
 yazmaları olan tek eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
 
 **İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
@@ -1554,7 +1564,8 @@ sonra da tutulur: son 500 iş ya da 200 MB, hangisi önce dolarsa, en eskiler ö
 ser2netweb durduğunda (çökme, elektrik kesintisi) çalışmakta olan bir iş sonraki açılışta
 *yarıda kaldı* olarak listelenir (dökümü kaybolur). Duran ya da yeniden başlayan bir eşleme
 işlerini bitirir; tekrarlanan bir komut, onu başlatan artık yazamadığında da biter (hesap
-silindi ya da viewer yapıldı, REST token'ı silindi ya da süresi doldu, açık erişim kapatıldı).
+silindi ya da viewer yapıldı, REST token'ı silindi ya da süresi doldu, başlatıldığı kişisel
+erişim token'ı silindi, süresi doldu ya da tümüyle kapatıldı, açık erişim kapatıldı).
 Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin yazdığı parola da dahil
 hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi: onları okuyabilen
 (operator ve admin'ler) görür. İş listesi her işi her operatöre gösterir, birinin kişisel
@@ -1575,8 +1586,10 @@ bloklar, CRC-16) ya da **YMODEM** (önce dosyanın adı ve boyutu; bir toplu gö
 çok dosya) ile gönderir. Önce cihazda alıcıyı başlat (U-Boot: `loadx`, `loady`; sonra dosyayı
 bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadığı bir blok yeniden
 gönderilir (en çok 10 kez) — yalnızca bir NAK ya da yanıt gelmemesi yeniden gönderir, başka
-her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır ve aktarım ancak
-alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
+her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır, iki kez giden
+bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir başlangıç NAK'ı, zaman
+aşımının hemen ardından gelen bir onay) beklenip atılır, böylece hiçbir yanıt sonraki bloğun
+yanıtı sanılmaz; aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
 CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
 akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
 yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir

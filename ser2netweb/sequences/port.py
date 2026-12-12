@@ -88,6 +88,18 @@ class RunnerLink:
             raise LinkError("port", "no serial BREAK was sent: the serial port is not open, "
                                     "or it can't send one")
 
+    @property
+    def byte_s(self) -> float:
+        """The time one byte takes on the line at the port's baud rate (a start bit, 8 data
+        bits, a stop bit); 0 when it is not known. (xmodem.py: how long a resent block's
+        other copy takes to reach the device.)"""
+        ser = self.runner.serial_instance
+        try:
+            baud = float(getattr(ser, "baudrate", 0) or self.runner.mapping.serial.baudrate)
+        except (TypeError, ValueError, AttributeError):
+            return 0.0
+        return 10 / baud if baud > 0 else 0.0
+
     def set_lines(self, dtr: Optional[bool] = None, rts: Optional[bool] = None) -> bool:
         """Set the port's DTR / RTS lines (a board's reset); False when the port is not
         open or can't."""

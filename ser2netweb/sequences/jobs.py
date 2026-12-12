@@ -53,7 +53,7 @@ from .model import (Command, Sequence, SequenceError, compile_errors, compile_se
                     resolve_params)
 from .port import Busy, Gone, attach, unsupported_code
 from .regexwork import POOL as REGEX_POOL
-from .regexwork import check_params
+from .regexwork import check_params, check_regexes
 from .store import JobStore
 from .xmodem import PROTOCOLS, Source, Transfer
 
@@ -81,13 +81,15 @@ CSV_MAX_BYTES = 1024 * 1024
 class Who:
     """Who starts or stops a job: `user` acts (an account, "(no login) <ip>", the audit
     name of an admin-issued token), `role`, `label` (the audit log's name), `ip`, `rest`
-    (the REST API), `account` (the account whose personal library it may use; "" none)."""
+    (the REST API), `account` (the account whose personal library it may use; "" none),
+    `token` (the id of the personal access token a REST caller acts with; "" none)."""
     user: str
     role: str
     label: str
     ip: str
     rest: bool = False
     account: str = ""
+    token: str = ""
 
 
 class JobRefused(Exception):
@@ -432,14 +434,15 @@ class Jobs:
                              item: str = "", level: str = "", bulk: str = "",
                              gate: Optional[asyncio.Semaphore] = None,
                              checked: bool = False) -> Job:
-        """Run `seq` with `values` (checked: model.resolve_params, and their parameters'
-        patterns in the regex worker unless `checked`) on a mapping, holding its port.
-        Raises JobRefused (SequenceError: invalid values)."""
+        """Run `seq` with `values` (checked: model.resolve_params, and unless `checked` its
+        regular expressions and its parameters' patterns in the regex worker) on a mapping,
+        holding its port. Raises JobRefused (SequenceError: invalid values or expressions)."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
         resolved = resolve_params(seq, values)
         if not checked:
+            await check_regexes(seq)
             await check_params(seq, resolved)
             mapping, runner = self._target(mapping_id)   # (as it is after the check)
             self._busy(runner)
@@ -468,6 +471,7 @@ class Jobs:
             raise JobRefused("invalid", "no mapping to run on")
         if len(targets) > BULK_TARGETS_MAX:
             raise JobRefused("invalid", f"at most {BULK_TARGETS_MAX} mappings at once")
+        await check_regexes(seq)       # (SequenceError: refused whole)
         rows, checked, seen = [], [], set()
         for n, (mid, values) in enumerate(targets):
             mapping = self.state.config.get_mapping(mid)
@@ -615,10 +619,19 @@ class Jobs:
     def may_still_write(self, who: Who) -> bool:
         """Does whoever started a long job still have write permission? (A repeat ends when
         not: an account deleted or no longer an operator, a REST token deleted, expired or
-        made read-only, open access switched below operator.)"""
+        made read-only, a personal access token deleted, expired or switched off with all
+        of them, open access switched below operator.)"""
         from ..config import ROLE_RANK
         cfg = self.state.config
         need = ROLE_RANK["operator"]
+        if who.token:   # a personal access token: it acts as its account, at most its role
+            mine = next((t for t in cfg.personal_tokens if t.id == who.token), None)
+            if (mine is None or mine.expired() or cfg.personal_tokens_enabled is not True
+                    or ROLE_RANK.get(mine.role, 0) < need):
+                return False
+            owner = cfg.token_owner(mine)
+            return (owner is not None and owner.username == who.account
+                    and ROLE_RANK.get(owner.role, 0) >= need)
         if who.account:
             user = cfg.get_user(who.account)
             return user is not None and ROLE_RANK.get(user.role, 0) >= need

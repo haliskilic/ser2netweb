@@ -179,6 +179,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         mid = request.path_params["mid"]
         dup = None
+        too_large = ""
         try:
             async with state.edit_config():
                 m = state.config.get_mapping(mid)
@@ -186,15 +187,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     dup = ops.copy_of(state.config, m, state.disk_config())
                     state.config.mappings.append(dup)
                     # with the console commands of m (written at once: the library is no
-                    # live setting; they go with the copy if it is not kept)
-                    console_library.copy_list(state.config.console_library, m.id, dup.id)
+                    # live setting; they go with the copy if it is not kept), unless the
+                    # library would be too large with them
+                    lib = state.config.console_library
+                    too_large = console_library.copy_problem(lib, m.id)
+                    if not too_large:
+                        console_library.copy_list(lib, m.id, dup.id)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
-        ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)")
-        return Response("", headers={**TRIGGER, **notice(
-            _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name))})
+        ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)"
+                  + (" without its console commands (library size)" if too_large else ""))
+        text = _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name)
+        if too_large:
+            return Response("", headers={**TRIGGER, **notice(
+                text + " " + _("Its console commands were not copied: {0}").format(too_large),
+                "warn")})
+        return Response("", headers={**TRIGGER, **notice(text)})
 
     table = LiveTable(ctx, "_mappings_body.html")
 

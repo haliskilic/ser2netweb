@@ -121,7 +121,7 @@ def prune(lib: dict[str, Any], mapping_ids: set[str], usernames: set[str]) -> bo
 def copy_list(lib: dict[str, Any], source: str, target: str) -> int:
     """A copied mapping (the dashboard's Copy) gets the commands of the one it was copied
     from, as items of its own (new ids); the shared and personal lists are not touched.
-    How many were copied."""
+    How many were copied. (copy_problem first: the library's size.)"""
     items = (lib.get("mappings") or {}).get(source) or []
     if not items:
         return 0
@@ -172,22 +172,46 @@ def size_of(item: dict[str, Any]) -> int:
     return _facts(item)[2]
 
 
+def library_size(lib: dict[str, Any]) -> int:
+    """The library's size in config.json (bytes of its items' JSON)."""
+    return sum(size_of(i) for i in _all_items(lib))
+
+
+def _too_large(total: int) -> str:
+    return _("The command library would hold {0} MB: at most {1} MB are kept in all. "
+             "Delete commands or sequences that are no longer needed.").format(
+        f"{total / 1048576:.1f}", LIBRARY_MAX_BYTES // 1048576)
+
+
 def size_problem(lib: dict[str, Any], item: dict[str, Any], replacing: str = "",
-                 counted: bool = False) -> str:
+                 counted: bool = False, replaced_size: int = 0) -> str:
     """Why `item` can't be kept for its size ("" when it can): over ITEM_MAX_BYTES, or the
-    library would be over LIBRARY_MAX_BYTES with it (`replacing`: the id of the item it
-    replaces; `counted`: it is in `lib` already)."""
+    library would grow past LIBRARY_MAX_BYTES with it (`replacing`: the id of the item it
+    replaces; `counted`: it is in `lib` already, in place of an item of `replaced_size`).
+    A change that does not make the library larger is never refused for the library's
+    size (one already over it, by a hand edit or an older release, can be made smaller)."""
     size = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
     if size > ITEM_MAX_BYTES:
         return _("This command or sequence is {0} KB: at most {1} KB are kept for one.").format(
             size // 1024, ITEM_MAX_BYTES // 1024)
-    total = sum(size_of(i) for i in _all_items(lib)
-                if counted or i.get("id") != replacing) + (0 if counted else size)
-    if total > LIBRARY_MAX_BYTES:
-        return _("The command library would hold {0} MB: at most {1} MB are kept in all. "
-                 "Delete commands or sequences that are no longer needed.").format(
-            f"{total / 1048576:.1f}", LIBRARY_MAX_BYTES // 1048576)
+    if counted:
+        new_total = library_size(lib)
+        old_total = new_total - size + replaced_size
+    else:
+        old_total = library_size(lib)
+        new_total = sum(size_of(i) for i in _all_items(lib)
+                        if i.get("id") != replacing) + size
+    if new_total > LIBRARY_MAX_BYTES and new_total > old_total:
+        return _too_large(new_total)
     return ""
+
+
+def copy_problem(lib: dict[str, Any], source: str) -> str:
+    """Why a copy of mapping `source`'s list (copy_list) can't be kept ("" when it can):
+    the library would be over LIBRARY_MAX_BYTES with it."""
+    added = sum(size_of(i) for i in (lib.get("mappings") or {}).get(source) or [])
+    total = library_size(lib) + added
+    return _too_large(total) if added and total > LIBRARY_MAX_BYTES else ""
 
 
 def _all_items(lib: dict[str, Any]) -> list[dict[str, Any]]:

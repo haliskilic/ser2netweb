@@ -26,9 +26,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   mapping copies its commands. Files of up to 64 MB go out with XMODEM
   (checksum / CRC-16), XMODEM-1K or YMODEM (batch), with retries and cancel. The REST API
   1.10.0 offers it all under `/api/v1/console` (feature `console-sequences`; `?wait=` up to
-  60 s). Viewers have no commands, as they can't type to a device. Regular expressions run in
-  a separate worker process with a time limit (a too slow one is refused when saved, or fails
-  its step), never in ser2netweb's own process.
+  60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
+  compiled and run in a separate worker process with a time limit (a too slow or invalid one
+  is refused when saved, or fails its step), never in ser2netweb's own process.
+
+### Fixed
+- **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
+  The parser process of a standalone (onefile) build unpacked its own copy of the bundle
+  (about 60 MB) for every database it read, and left that copy in the temporary folder when
+  a parse was stopped (too slow, too much memory). It now runs from the server's own unpacked
+  copy; helper processes are asked to end (their input closed) and killed only when stuck.
 
 ### Fixed
 - The CAN bus form's script refuses a field key that would reach an object's prototype
