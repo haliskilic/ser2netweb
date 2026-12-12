@@ -581,8 +581,19 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
                                    ("POST", "/api/v1/updates/install"),
                                    ("POST", "/api/v1/updates/approve")},
 }
+# ... and the scopes whose routes have path parameters: (methods, a regex of the path).
+# "bootenv-apply": a board's bootloader environment (web/routes/bootenv.py) and its jobs.
+SCOPE_PATTERNS: dict[str, tuple[tuple[frozenset[str], re.Pattern[str]], ...]] = {
+    "bootenv-apply": (
+        (frozenset({"GET", "POST", "PUT", "DELETE"}),
+         re.compile(r"/api/v1/bootenv/[^/]+(?:/[^/]+){0,2}")),
+        (frozenset({"GET", "POST", "PUT", "DELETE"}),
+         re.compile(r"/api/v1/mappings/[^/]+/bootenv(?:/[^/]+){0,2}")),
+    ),
+}
 # (the logs and the REST API's answers are English: the pages translate their own)
-SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update"}
+SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update",
+                "bootenv-apply": "Bootloader: apply"}
 
 
 def token_scope(token: ApiToken | None) -> str:
@@ -597,7 +608,10 @@ def scope_allows(scope: str, method: str, path: str) -> bool:
     if not scope:
         return True
     method = "GET" if method == "HEAD" else method
-    return (method, path) in SCOPE_ROUTES.get(scope, frozenset())
+    if (method, path) in SCOPE_ROUTES.get(scope, frozenset()):
+        return True
+    return any(method in methods and rx.fullmatch(path)
+               for methods, rx in SCOPE_PATTERNS.get(scope, ()))
 
 
 def scope_may_install(token: ApiToken | None) -> bool:

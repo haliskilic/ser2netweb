@@ -40,7 +40,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ... import notify
-from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, ConfigError,
+from ...config import (API_TOKEN_NAME, API_TOKENS_MAX, FLEET_SCOPES, ConfigError,
                        ScopedToken, new_api_token_id)
 from ...i18n import _
 from ...updates import fleet as _fleet
@@ -654,10 +654,10 @@ async def _enroll(state: AppState, request: Request) -> Response:
                                                   "label"} \
             or not isinstance(user, str) or not user.strip() \
             or len(user) > auth.LOGIN_NAME_MAX or not isinstance(password, str) \
-            or not (code is None or isinstance(code, str)) or scope not in API_TOKEN_SCOPES \
+            or not (code is None or isinstance(code, str)) or scope not in FLEET_SCOPES \
             or not isinstance(label, str) or not API_TOKEN_NAME.fullmatch(label.strip()):
         return JSONResponse({"error": "invalid_request", "detail": (
-            "user, password (text), scope (" + ", ".join(API_TOKEN_SCOPES) + "), label "
+            "user, password (text), scope (" + ", ".join(FLEET_SCOPES) + "), label "
             "(1-64 letters, digits, '.', '_' or '-') and totp (the two-factor code, when "
             "the account has two-factor sign-in) are needed")}, status_code=400)
     user, label = user.strip(), label.strip()
@@ -803,7 +803,7 @@ def openapi_schemas() -> dict[str, Any]:
         "FleetToken": {"type": "object", "properties": {
             "token": {"type": "string", "description": "the token (shown once)"},
             "name": {"type": "string"},
-            "scope": {"type": "string", "enum": list(API_TOKEN_SCOPES)},
+            "scope": {"type": "string", "enum": list(FLEET_SCOPES)},
             "created": {"type": "number"}}}}
 
 

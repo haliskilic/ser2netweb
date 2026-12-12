@@ -4319,8 +4319,10 @@ class PersonalToken(ApiToken):
 
 # the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
 # "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
-# installs updates; nothing else (web/auth.py, SCOPE_ROUTES)
-API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update")
+# installs updates; nothing else (web/auth.py, SCOPE_ROUTES); and (3.6.0) "bootenv-apply":
+# the bootloader environment's calls only, as an admin applies (web/routes/bootenv.py)
+FLEET_SCOPES = ("fleet-monitor", "fleet-update")
+API_TOKEN_SCOPES = (*FLEET_SCOPES, "bootenv-apply")
 
 
 @dataclass

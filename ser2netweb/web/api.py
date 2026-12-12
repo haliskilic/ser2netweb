@@ -26,6 +26,7 @@ from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
@@ -51,7 +52,8 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "console-sequences", "change-history", "content-alerts")
+                "fleet", "console-sequences", "change-history", "content-alerts",
+                "bootloader-env")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -821,6 +823,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *console_routes.api_routes(state),
         # the change history: the configuration's versions, differences, a restore
         *changes_routes.api_routes(state),
+        # a board's bootloader environment (profiles, pull, apply, variables, bulk)
+        *bootenv_routes.api_routes(state),
     ]
 
 
@@ -1131,6 +1135,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(fleet_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
+    schemas.update(bootenv_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1479,7 +1484,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "command library, sequences, jobs and "
                                             "XMODEM/YMODEM transfers under /console/..., "
                                             "`change-history` (1.10.0): /config/versions, "
-                                            "/config/diff, /config/restore).")},
+                                            "/config/diff, /config/restore), "
+                                            "`bootloader-env` (1.10.0): a board's bootloader "
+                                            "environment under /bootenv/... and "
+                                            "/mappings/{id}/bootenv..., the token scope "
+                                            "bootenv-apply).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1703,5 +1712,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **fleet_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
             **changes_routes.openapi_paths(op),
+            **bootenv_routes.openapi_paths(op),
         },
     }

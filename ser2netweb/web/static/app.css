@@ -291,6 +291,30 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .cmds-maps { display: flex; flex-wrap: wrap; margin-bottom: 8px; }
 .cmds-json { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .cmds-bulk input { margin-top: 0; }
+/* the bootloader environment (static/bootenv.js): the console's pane, the Bootloader page */
+.bootenv-pane .cmds-head { margin-bottom: 8px; }
+.be-info p, .be-result p { margin: 4px 0; overflow-wrap: anywhere; }
+.be-diff td { overflow-wrap: anywhere; max-width: 28rem; }
+.be-diff .be-added td:first-child { color: var(--ok); }
+.be-diff .be-removed td:first-child { color: var(--err); }
+.be-diff .be-changed td:first-child { color: var(--warn); }
+.be-check { display: inline-flex; gap: 4px; align-items: center; margin: 0 10px 6px 0; }
+.be-check input { width: auto; margin-top: 0; }
+.be-maps { display: flex; flex-wrap: wrap; margin-bottom: 8px; }
+.be-params { display: flex; flex-wrap: wrap; gap: 6px; }
+.be-params label { flex: 1 1 12rem; min-width: 0; }
+.be-acts { white-space: normal; }
+.be-acts .btn { margin: 0 4px 4px 0; }
+.be-section { margin-top: 14px; min-width: 0; }
+.be-section h3 { margin: 0 0 6px; }
+.be-editor { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px;
+             padding: 12px; }
+.be-editor[hidden] { display: none; }
+.be-editor textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+                      font-size: 12px; }
+.be-warn { margin: 4px 0; padding-left: 1.4em; }
+.bootenv-pane .warn, #bootenv-page .warn { color: var(--warn); }
+.bootenv-pane .err, #bootenv-page .err { color: var(--err); }
 @media (max-width: 1100px) {
   .console-wrap.with-cmds { grid-template-columns: minmax(0, 1fr); }
   .console-cmds { max-height: none; }
