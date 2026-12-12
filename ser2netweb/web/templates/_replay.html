@@ -5,7 +5,7 @@
   <h3>{{ _("Replay as a virtual device") }}</h3>
   {% if error %}<div class="banner error" data-replay-error>{{ error }}</div>{% endif %}
   {% if done %}<div class="banner ok" data-replay-done>{{ done }}</div>{% endif %}
-  <p class="muted mb-sm">{{ _("A temporary TCP port where ser2netweb answers as the recorded device, for testing a client program without the device. Nothing is sent to the serial port. The port listens like the mapping (its address and allowed client IPs), closes when no client has been connected for a while, and after %(hours)s hours at the latest.", hours=hours_max) }}</p>
+  <p class="muted mb-sm">{{ _("A temporary TCP port where ser2netweb answers as the recorded device, for testing a client program without the device. Nothing is sent to the serial port. The port listens like the mapping (its address and allowed client IPs); for a mapping that does not listen itself (connect-out, UDP with a reply address, a serial pair) and for a deleted mapping it listens on 127.0.0.1 only. It closes when no client has been connected for a while, when the mapping is deleted or changed, and after %(hours)s hours at the latest.", hours=hours_max) }}</p>
   {% if can_start %}
   <form class="replay-form" id="replay-form-{{ key|domid }}" hx-post="{{ base }}/api/history/{{ key|urlencode }}/replay" hx-target="#replay-{{ key|domid }}" hx-swap="outerHTML">
     <div class="toolbar">
@@ -34,6 +34,12 @@
       <label>{{ _("Open at most (hours)") }} <input name="hours" type="number" min="0.1" max="{{ hours_max }}" step="any" value="{{ hours }}"></label>
       <button class="btn sm" id="replay-start-{{ key|domid }}">{{ _("▶ Start replay") }}</button>
     </div>
+    {% if is_admin %}
+    <div class="toolbar" data-replay-bind>
+      <label>{{ _("Bind address (admins; with allowed client IPs)") }} <input name="bind" type="text" class="mono" placeholder="192.168.1.10"></label>
+      <label>{{ _("Allowed client IPs") }} <input name="allowed" type="text" class="mono" placeholder="192.168.1.0/24"></label>
+    </div>
+    {% endif %}
     <p class="muted">{{ _("Times are RFC 3339 (2026-12-13T10:00:00Z, or with an offset such as +03:00). At most %(num)s replays run at once.", num=replays_max) }}</p>
   </form>
   {% endif %}

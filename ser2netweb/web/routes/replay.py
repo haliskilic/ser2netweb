@@ -22,6 +22,7 @@ from starlette.routing import BaseRoute
 
 from ...engine.replay import (IDLE_DEFAULT_S, MODES, REPLAY_DEFAULT_S, REPLAY_MAX_S,
                               REPLAYS_MAX, ReplayRefused, ReplaySpec, parse_time)
+from ...config import ROLE_RANK
 from ...i18n import _
 from ..starlette_compat import Route
 from .common import Ctx, acting_user, client_ip, current_user, has_role, read_form
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
 
 # the form's choices of a range back from now (minutes); "session" and "custom" besides
 RANGES = (5, 15, 60, 360, 1440)
-_STATUS = {"invalid": 400, "not_found": 404}
+_STATUS = {"invalid": 400, "forbidden": 403, "not_found": 404}
 
 
 def _status(e: ReplayRefused) -> int:
@@ -44,7 +45,8 @@ def _form_spec(key: str, form: Any) -> ReplaySpec:
     """A ReplaySpec from the box's form: range (minutes back from now, "session" or
     "custom" with from / to), mode, speed, loop, port, idle (minutes), hours."""
     given: dict[str, Any] = {"mode": form.get("mode"), "speed": form.get("speed"),
-                             "loop": form.get("loop"), "port": form.get("port") or 0}
+                             "loop": form.get("loop"), "port": form.get("port") or 0,
+                             "bind": form.get("bind"), "allowed": form.get("allowed")}
     span = str(form.get("range") or "")
     if span == "session":
         given["session"] = form.get("session")
@@ -69,6 +71,22 @@ def _form_spec(key: str, form: Any) -> ReplaySpec:
     return ReplaySpec.of(key, given)
 
 
+def _token_role(request: Request, state: AppState) -> str:
+    """The role of the calling REST API token (a named token's, else api_token_role)."""
+    token = getattr(request.state, "api_token", None)
+    return token.role if token is not None else state.config.api_token_role
+
+
+def _operator(request: Request, state: AppState) -> bool:
+    return ROLE_RANK.get(_token_role(request, state), 0) >= ROLE_RANK["operator"]
+
+
+def sees(request: Request) -> bool:
+    """Does the user see a replay's port and address, and may they start or stop one?
+    (Operators and admins: the port gives the recorded traffic to whoever may connect.)"""
+    return has_role(current_user(request), "operator")
+
+
 def routes(ctx: Ctx) -> list[BaseRoute]:
     state = ctx.state
 
@@ -79,8 +97,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         q = request.query_params
         return ctx.render(request, "_replay.html", status_code=status_code, key=key,
-                          jobs=state.replays.list(key), now=time.time(), error=error,
-                          done=done, can_start=has_role(current_user(request), "operator"),
+                          jobs=state.replays.list(key, content=sees(request)), now=time.time(),
+                          error=error, done=done, can_start=sees(request),
+                          is_admin=has_role(current_user(request), "admin"),
                           ranges=RANGES, modes=MODES, session=q.get("session", ""),
                           start=q.get("from", ""), end=q.get("to", ""),
                           idle_min=IDLE_DEFAULT_S // 60, hours=REPLAY_DEFAULT_S // 3600,
@@ -92,8 +111,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def replay_list(request: Request) -> Response:
         key = request.path_params["key"]
         return ctx.render(request, "_replay_list.html", key=key, now=time.time(),
-                          jobs=state.replays.list(key),
-                          can_start=has_role(current_user(request), "operator"))
+                          jobs=state.replays.list(key, content=sees(request)),
+                          can_start=sees(request))
 
     async def replay_start(request: Request) -> Response:
         if deny := ctx.require_role(request, "operator"):
@@ -101,8 +120,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         key = request.path_params["key"]
         form = await read_form(request)
         try:
-            job = await state.replays.start(_form_spec(key, form), user=acting_user(request),
-                                            ip=client_ip(request))
+            job = await state.replays.start(
+                _form_spec(key, form), user=acting_user(request), ip=client_ip(request),
+                admin=has_role(current_user(request), "admin"))
         except ReplayRefused as e:
             return box(request, key, error=str(e))
         return box(request, key, done=_("Replay started: connect to port {0}.").format(
@@ -139,7 +159,8 @@ def api_routes(state: AppState) -> list[Route]:
                                 status_code=400)
         try:
             job = await state.replays.start(ReplaySpec.of(key, body), user=acting_user(request),
-                                            ip=client_ip(request))
+                                            ip=client_ip(request),
+                                            admin=_token_role(request, state) == "admin")
         except ReplayRefused as e:
             return JSONResponse({"error": e.code, "detail": str(e)}, status_code=_status(e))
         return JSONResponse(job.to_dict(), status_code=201,
@@ -149,13 +170,14 @@ def api_routes(state: AppState) -> list[Route]:
         kind, line = request.query_params.get("kind"), request.query_params.get("line")
         if kind not in (None, "", "replay"):
             return JSONResponse({"jobs": []})
-        return JSONResponse({"jobs": state.replays.list(line or None)})
+        return JSONResponse({"jobs": state.replays.list(line or None,
+                                                        content=_operator(request, state))})
 
     async def job(request: Request) -> Response:
         found = state.replays.get(request.path_params["jid"])
         if found is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
-        return JSONResponse(found.to_dict())
+        return JSONResponse(found.to_dict(_operator(request, state)))
 
     async def stop(request: Request) -> Response:
         found = await state.replays.stop(request.path_params["jid"], user=acting_user(request),
@@ -191,7 +213,14 @@ def openapi_schemas() -> dict[str, Any]:
             "from": {"type": "integer", "nullable": True},
             "to": {"type": "integer", "nullable": True},
             "session": {"type": "integer", "nullable": True},
-            "port": {"type": "integer"}, "address": {"type": "string"},
+            "port": {"type": "integer", "nullable": True,
+                     "description": "null for a viewer token"},
+            "address": {"type": "string", "nullable": True},
+            "local": {"type": "boolean", "description": "listens on 127.0.0.1 only"},
+            "explicit": {"type": "boolean", "description": "an admin's bind address"},
+            "deleted": {"type": "boolean", "description": "a deleted mapping's history"},
+            "players": {"type": "array", "items": {"type": "object"},
+                        "description": "timed: each client's progress"},
             "modbus_tcp": {"type": "boolean", "description": "reply mode on a Modbus "
                                                              "gateway's line: Modbus/TCP"},
             "started": {"type": "number"}, "ended": {"type": "number", "nullable": True},
@@ -222,7 +251,12 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                        "possible"},
             "loop": {"type": "boolean"},
             "port": {"type": "integer", "description": "0: any free port"},
-            "idle_s": {"type": "number"}, "max_s": {"type": "number"}}}}}}
+            "idle_s": {"type": "number"}, "max_s": {"type": "number"},
+            "bind": {"type": "string", "description": "admin only, with `allowed`: an IP "
+                                                      "address to listen on instead"},
+            "allowed": {"type": "array", "items": {"type": "string"},
+                        "description": "admin only, with `bind`: the client IPs / "
+                                       "networks it takes"}}}}}}
     return {
         "/history/{key}/replay": {"parameters": [key], "post": op(
             "Replay a range or a session of a mapping's history as a virtual device",
@@ -231,8 +265,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             description="A temporary TCP port (bound as the mapping's listener, its "
                         "allowed client IPs, at most 24 h, closed when idle) where "
                         "ser2netweb plays the recorded device side: timed, or reply "
-                        "(request/response). Never to a real serial port. 409 busy, empty, "
-                        "gone (the mapping was deleted), port.")},
+                        "(request/response). Never to a real serial port. A mapping that "
+                        "does not listen itself (connect-out, UDP with a reply address, a "
+                        "serial pair) and a deleted mapping's history replay on 127.0.0.1 "
+                        "only, unless an admin gives `bind` and `allowed`. 403 forbidden "
+                        "(bind without an admin token); 409 busy, empty, port.")},
         "/jobs": {"get": op("The jobs (replays): running and recent", ("200", "Jobs", "the "
                                                                                  "jobs"),
                             parameters=[{"name": "kind", "in": "query", "required": False,
