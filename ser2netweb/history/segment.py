@@ -9,7 +9,7 @@ A segment:
 
     header   magic "S2NH" | format u16 | flags u16 | seq u64 | created_ns i64 |
              prev_chain 32 bytes | key_len u16 | key (UTF-8) | crc32 u32 (of all before it)
-    blocks   each: magic "S2NB" | raw_len u32 | comp_len u32 | first_ts i64 | last_ts i64 |
+    blocks   each: magic "S2NB" | raw_len u32 | comp_len u32 | min_ts i64 | max_ts i64 |
              mono_ns i64 | first_no u64 | nrec u32 | crc32 u32 (of the header before it and
              the compressed bytes) | comp_len bytes: the records (records.py), compressed
              with zlib on their own (level 1)
@@ -18,7 +18,7 @@ A segment:
              still open at its end, the next session id; then the trailer: body_sha256 32 |
              chain 32 | footer_len u32 | footer crc32 u32 | magic "S2NF"
 
-first_ts / last_ts are the smallest and largest record time in the block (ns since the
+min_ts / max_ts are the smallest and largest record time in the block (ns since the
 epoch), mono_ns the steady clock (clockwatch.steady) when the block was written, first_no
 the line's number of its first record (numbers go on across segments and restarts) and
 nrec how many records it has.
@@ -77,8 +77,8 @@ class BlockRef(NamedTuple):
     offset: int     # of its header in the segment
     comp_len: int
     raw_len: int
-    first_ts: int
-    last_ts: int
+    min_ts: int
+    max_ts: int
     mono_ns: int
     first_no: int
     nrec: int
@@ -151,10 +151,10 @@ def parse_header(buf: bytes) -> SegHeader:
 
 
 # ---------------------------------------------------------------------------- blocks
-def build_block(raw: bytes, first_ts: int, last_ts: int, mono_ns: int, first_no: int,
+def build_block(raw: bytes, min_ts: int, max_ts: int, mono_ns: int, first_no: int,
                 nrec: int) -> bytes:
     comp = zlib.compress(raw, 1)
-    head = BLOCK_HEAD.pack(BLOCK_MAGIC, len(raw), len(comp), first_ts, last_ts, mono_ns,
+    head = BLOCK_HEAD.pack(BLOCK_MAGIC, len(raw), len(comp), min_ts, max_ts, mono_ns,
                            first_no, nrec)
     return head + _CRC.pack(zlib.crc32(comp, zlib.crc32(head))) + comp
 
@@ -166,7 +166,7 @@ def check_block(buf: bytes, pos: int, offset: int) -> tuple[Optional[BlockRef], 
     damaged one."""
     if len(buf) - pos < BLOCK_HEAD_LEN:
         return None, ""
-    magic, raw_len, comp_len, first_ts, last_ts, mono, first_no, nrec = \
+    magic, raw_len, comp_len, min_ts, max_ts, mono, first_no, nrec = \
         BLOCK_HEAD.unpack_from(buf, pos)
     if magic != BLOCK_MAGIC:
         return None, f"no block header at offset {offset}"
@@ -179,7 +179,7 @@ def check_block(buf: bytes, pos: int, offset: int) -> tuple[Optional[BlockRef], 
     if zlib.crc32(buf[pos + BLOCK_HEAD_LEN:end], zlib.crc32(buf[pos:pos + BLOCK_HEAD.size])) \
             != crc:
         return None, f"the block at offset {offset} has a wrong checksum"
-    return BlockRef(offset, comp_len, raw_len, first_ts, last_ts, mono, first_no, nrec), ""
+    return BlockRef(offset, comp_len, raw_len, min_ts, max_ts, mono, first_no, nrec), ""
 
 
 def scan_blocks(buf: bytes, base: int, start: int,
@@ -213,7 +213,7 @@ def block_records(buf: bytes, pos: int, ref: BlockRef) -> list[tuple[int, int, i
         raise FormatError(f"the block at offset {ref.offset} does not decompress: {e}") from None
     if len(raw) != ref.raw_len:
         raise FormatError(f"the block at offset {ref.offset} has the wrong length")
-    recs = decode_records(raw, ref.first_ts)
+    recs = decode_records(raw, ref.min_ts)
     if len(recs) != ref.nrec:
         raise FormatError(f"the block at offset {ref.offset} has the wrong number of records")
     return recs

@@ -5,9 +5,9 @@ in ns since the epoch (time.time_ns() when it was handed over; a CAN frame's own
 time), the session it belongs to (0: the device side, the serial port or the CAN bus
 itself) and its payload. Inside a block each record is
 
-    type u8 | ts - block.first_ts (varint) | sid (varint) | len (varint) | payload
+    type u8 | ts - block.min_ts (varint) | sid (varint) | len (varint) | payload
 
-where block.first_ts is the smallest ts in the block (the block header has it), so the
+where block.min_ts is the smallest ts in the block (the block header has it), so the
 deltas are never negative even when the wall clock was stepped back within the block.
 Varints are unsigned LEB128.
 

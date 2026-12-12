@@ -18,6 +18,7 @@ from __future__ import annotations
 import collections
 import datetime
 import hashlib
+import io
 import json
 import os
 import re
@@ -47,21 +48,23 @@ class _FolderSource:
         self.folder = folder
 
     def segments(self) -> list[tuple[int, str, int, int]]:
-        """(seq, name, size, mtime ns) of the segment files, oldest first."""
-        out = []
+        """(seq, name, size, mtime ns) of the segment files, oldest first. Each is looked at
+        with os.stat: on Windows a directory listing has the size a file had when it was
+        last closed, not the size of the segment being written."""
         try:
-            with os.scandir(self.folder) as entries:
-                for e in entries:
-                    seq = segment_seq(e.name)
-                    if seq is None:
-                        continue
-                    try:
-                        st = e.stat()
-                    except OSError:
-                        continue
-                    out.append((seq, e.name, st.st_size, st.st_mtime_ns))
+            names = os.listdir(self.folder)
         except OSError:
             return []
+        out = []
+        for name in names:
+            seq = segment_seq(name)
+            if seq is None:
+                continue
+            try:
+                st = os.stat(os.path.join(self.folder, name))
+            except OSError:
+                continue
+            out.append((seq, name, st.st_size, st.st_mtime_ns))
         return sorted(out)
 
     def open(self, name: str) -> IO[bytes]:
@@ -143,12 +146,12 @@ class SegInfo:
         return self.footer is not None
 
     @property
-    def first_ts(self) -> Optional[int]:
-        return min((b.first_ts for b in self.blocks), default=None)
+    def min_ts(self) -> Optional[int]:
+        return min((b.min_ts for b in self.blocks), default=None)
 
     @property
-    def last_ts(self) -> Optional[int]:
-        return max((b.last_ts for b in self.blocks), default=None)
+    def max_ts(self) -> Optional[int]:
+        return max((b.max_ts for b in self.blocks), default=None)
 
 
 class _Scan:
@@ -228,6 +231,10 @@ class HistoryReader:
                     fh.seek(offset)
                     return fh.read(n)
 
+                try:  # (the size of what is open now; a zip member's is its own)
+                    info.size = max(info.size, os.fstat(fh.fileno()).st_size)
+                except (AttributeError, OSError, io.UnsupportedOperation):
+                    pass
                 foot = read_footer(read_at, info.size, info.header.length)
                 if foot is not None:
                     info.footer = foot
@@ -235,6 +242,8 @@ class HistoryReader:
                     info.body_end = foot.body_end
                     return
                 start = info.body_end
+                if info.size <= start:
+                    return
                 fh.seek(start)
                 data = fh.read(info.size - start)
         except (OSError, FormatError) as e:
@@ -276,14 +285,14 @@ class HistoryReader:
         try:
             entry = self._block(info, ref)
             if entry[1] is None:
-                recs = decode_records(entry[0], ref.first_ts)
+                recs = decode_records(entry[0], ref.min_ts)
                 if len(recs) != ref.nrec:
                     raise FormatError(f"the block at offset {ref.offset} has the wrong "
                                       "number of records")
                 entry[1] = recs
             recs = entry[1]
         except (OSError, FormatError) as e:
-            return [Event(ref.first_no, ref.first_ts, R.GAP, 0, R.json_payload(
+            return [Event(ref.first_no, ref.min_ts, R.GAP, 0, R.json_payload(
                 {"why": "damaged", "records": ref.nrec, "seq": info.seq, "error": str(e)}))]
         out = []
         meta: Optional[dict[str, Any]] = None
@@ -305,7 +314,7 @@ class HistoryReader:
         if info.blocks:
             try:
                 raw = self._block(info, info.blocks[0])[0]
-                first = _first_record(raw, info.blocks[0].first_ts)
+                first = _first_record(raw, info.blocks[0].min_ts)
                 if first is not None and first[0] == R.SNAPSHOT:
                     snap = Event(0, first[1], first[0], first[2], first[3]).attrs
                     snap = {**snap, "ts": first[1]}
@@ -320,8 +329,8 @@ class HistoryReader:
         and last record kept; None: none), first_seq / last_seq."""
         infos = self.segments()
         return {"used": self._src.used(), "segments": len(infos),
-                "oldest": next((i.first_ts for i in infos if i.first_ts is not None), None),
-                "newest": next((i.last_ts for i in reversed(infos) if i.last_ts is not None),
+                "oldest": next((i.min_ts for i in infos if i.min_ts is not None), None),
+                "newest": next((i.max_ts for i in reversed(infos) if i.max_ts is not None),
                                None),
                 "first_seq": infos[0].seq if infos else None,
                 "last_seq": infos[-1].seq if infos else None,
@@ -454,8 +463,8 @@ class HistoryReader:
         scan = scan if scan is not None else _Scan()
         infos = self.segments()
         for info in (infos if asc else reversed(infos)):
-            if info.blocks and (info.last_ts is not None and info.last_ts < lo_ts
-                                or info.first_ts is not None and info.first_ts > hi_ts):
+            if info.blocks and (info.max_ts is not None and info.max_ts < lo_ts
+                                or info.min_ts is not None and info.min_ts > hi_ts):
                 continue
             for ref in (info.blocks if asc else reversed(info.blocks)):
                 if at is not None and (ref.last_no <= at if asc else ref.first_no >= at):
@@ -466,7 +475,7 @@ class HistoryReader:
                     scan.stopped = True
                     return
                 edge = ref.last_no if asc else ref.first_no
-                if ref.last_ts < lo_ts or ref.first_ts > hi_ts:
+                if ref.max_ts < lo_ts or ref.min_ts > hi_ts:
                     scan.last = edge
                     continue
                 if needle is not None:
@@ -597,21 +606,38 @@ class HistoryReader:
         return match, lo_no, hi_no, needle, folded
 
     # ---------------------------------------------------------------- verify
-    def verify(self) -> dict[str, Any]:
+    def verify(self, anchor: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         """Check the hash chain from the manifest's anchor through every segment kept, and
         every block's checksum: {"ok", "status": "verified" | "broken" | "empty",
         "segments", "bytes" (checked), "first_seq", "last_seq", "broken_at" (the segment
         number where it breaks, None), "problem" (English, "" when ok), "open" (the newest
-        segment is still being written), "key", "seconds"}. It finds a segment changed,
-        removed or put in from elsewhere, also in the middle; whoever can write the folder
+        segment is still being written), "key", "anchor" (see below), "seconds"}. It finds a
+        segment changed, removed or put in from elsewhere, also in the middle.
+
+        anchor: a chain head kept elsewhere (HistoryStore.chain_head(): seq, size, chain;
+        the audit log's history_anchor records, HistoryManager.anchor()): the segment it
+        names must still begin with exactly what it covered, so removing or cutting the
+        newest segments since is found too ("anchor": "matched"); one whose segment was
+        dropped by the limit or a clear since can't be checked ("anchor": "gone"). None:
+        "anchor": None. Whoever can write the folder and the place the anchors are kept
         can still replace all of it (it is no protection against root)."""
         started = time.monotonic()
         man = self._src.manifest()
         listed = self._src.segments()
         out: dict[str, Any] = {"ok": True, "status": "verified", "segments": 0, "bytes": 0,
                                "first_seq": None, "last_seq": None, "broken_at": None,
-                               "problem": "", "open": False,
+                               "problem": "", "open": False, "anchor": None,
                                "key": man.get("key", "") if man else ""}
+        a_seq = a_size = None
+        a_chain = b""
+        if anchor is not None:
+            try:
+                a_seq, a_size = int(anchor["seq"]), int(anchor["size"])
+                a_chain = bytes.fromhex(str(anchor["chain"]))
+            except (KeyError, TypeError, ValueError):
+                raise ValueError(f"not a chain head: {anchor!r}") from None
+        named = (f"the chain head of {anchor_time(anchor)} (segment {a_seq}, {a_size} bytes)"
+                 if anchor is not None else "")
 
         def broken(seq: Optional[int], problem: str) -> dict[str, Any]:
             out.update(ok=False, status="broken", broken_at=seq, problem=problem,
@@ -623,15 +649,16 @@ class HistoryReader:
                 out.update(status="empty", seconds=0.0)
                 return out
             return broken(listed[0][0], "manifest.json is missing or damaged")
-        anchor = bytes.fromhex(man["anchor"])
+        start = bytes.fromhex(man["anchor"])
         seq0 = man["anchor_seq"]
         segs = [s for s in listed if s[0] >= seq0]
+        dropped = [n.get("seq") for n in man.get("dropped") or [] if isinstance(n, dict)]
         if not segs:
-            if anchor == ZERO_CHAIN and seq0 == 1:
+            if (start == ZERO_CHAIN and seq0 == 1) or (dropped and dropped[-1] == seq0 - 1):
                 out.update(status="empty", seconds=round(time.monotonic() - started, 3))
                 return out
             return broken(seq0, f"segment {seq0} is missing")
-        chain, expected, key = anchor, seq0, str(man.get("key") or "")
+        chain, expected, key = start, seq0, str(man.get("key") or "")
         for i, (seq, name, _size, _mtime) in enumerate(segs):
             if seq != expected:
                 return broken(expected, f"segment {expected} is missing")
@@ -641,6 +668,12 @@ class HistoryReader:
             except OSError as e:
                 return broken(seq, f"segment {seq} can't be read: {e}")
             last = i == len(segs) - 1
+            if seq == a_seq and a_size is not None:
+                if a_size > len(data) or chain_next(
+                        chain, hashlib.sha256(memoryview(data)[:a_size]).digest()) != a_chain:
+                    return broken(seq, f"segment {seq} no longer holds what {named} covered "
+                                       "(cut or changed since)")
+                out["anchor"] = "matched"
             chain, problem, still_open = _check_segment(data, chain, key, seq, last,
                                                         seq == seq0)
             if problem:
@@ -651,6 +684,12 @@ class HistoryReader:
             out["last_seq"] = seq
             out["open"] = still_open
             expected += 1
+        if a_seq is not None and out["anchor"] is None:
+            if a_seq < seq0:
+                out["anchor"] = "gone"
+            else:
+                return broken(a_seq, f"segment {a_seq}, named by {named}, is missing: the "
+                                     "newest segments were removed")
         out["seconds"] = round(time.monotonic() - started, 3)
         return out
 
@@ -701,27 +740,30 @@ def _check_segment(data: bytes, prev: bytes, key: str, seq: int, last: bool,
 
 # ---------------------------------------------------------------------------- archive
 def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int] = None,
-                  to_ns: Optional[int] = None) -> dict[str, Any]:
+                  to_ns: Optional[int] = None,
+                  head: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """Write the raw archive of a line's history to `out` (a path, or a binary file; a
     stream that can't seek works too): a .zip (stored, the segments are compressed
     already) of manifest.json and the segments as they are, the one being written up to its
     last whole block. With from_ns / to_ns, only the segments from the first to the last
     that hold records of that time; the archive's manifest then has the chain value before
     its first segment as its anchor (and the line's own in "archive"), so
-    `ser2netweb history verify <zip>` checks it on its own. Blocking. Returns {"segments",
-    "bytes", "first_seq", "last_seq"}."""
+    `ser2netweb history verify <zip>` checks it on its own. head: the line's chain head
+    (HistoryStore.chain_head()) to keep in the manifest's "archive" (for the file next to an
+    upload). Blocking. Returns {"segments", "bytes", "first_seq", "last_seq"}."""
     reader = HistoryReader(folder)
     man = reader.manifest() or {}
     infos = reader.segments()
     if from_ns is not None or to_ns is not None:
         lo = from_ns if from_ns is not None else -(1 << 63)
         hi = to_ns if to_ns is not None else (1 << 63)
-        hits = [n for n, i in enumerate(infos) if i.blocks and i.last_ts is not None
-                and i.first_ts is not None and i.last_ts >= lo and i.first_ts <= hi]
+        hits = [n for n, i in enumerate(infos) if i.blocks and i.max_ts is not None
+                and i.min_ts is not None and i.max_ts >= lo and i.min_ts <= hi]
         infos = infos[hits[0]:hits[-1] + 1] if hits else []
     doc = dict(man)
     doc["archive"] = {"created_ns": time.time_ns(), "from_ns": from_ns, "to_ns": to_ns,
-                      "line_anchor": man.get("anchor"), "line_anchor_seq": man.get("anchor_seq")}
+                      "line_anchor": man.get("anchor"), "line_anchor_seq": man.get("anchor_seq"),
+                      "head": head}
     if infos and infos[0].header is not None:
         doc["anchor"] = infos[0].header.prev_chain.hex()
         doc["anchor_seq"] = infos[0].seq
@@ -755,11 +797,42 @@ def _zip_info(name: str, ns: int) -> zipfile.ZipInfo:
     return info
 
 
-def verify_path(path: str) -> dict[str, Any]:
+def verify_path(path: str, anchor: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """verify() of a line's folder or a raw archive."""
     with HistoryReader(path) as reader:
-        return reader.verify()
+        return reader.verify(anchor)
+
+
+_ANCHOR_TEXT = re.compile(r"(?P<key>[mc]-[A-Za-z0-9_]{1,64}) seq=(?P<seq>\d+) "
+                          r"size=(?P<size>\d+) records=(?P<records>\d+) "
+                          r"chain=(?P<chain>[0-9a-f]{64}) ts=(?P<ts>\d+)")
+
+
+def anchor_text(head: dict[str, Any]) -> str:
+    """A chain head as one line (the audit log's history_anchor record, a file next to an
+    upload): "<key> seq=N size=N records=N chain=<hex> ts=<ns>"."""
+    return (f"{head['key']} seq={head['seq']} size={head['size']} records={head['records']} "
+            f"chain={head['chain']} ts={head['ts']}")
+
+
+def parse_anchor(text: str) -> Optional[dict[str, Any]]:
+    """anchor_text()'s line read back (None for anything else)."""
+    m = _ANCHOR_TEXT.fullmatch(text.strip())
+    if m is None:
+        return None
+    return {"key": m["key"], "seq": int(m["seq"]), "size": int(m["size"]),
+            "records": int(m["records"]), "chain": m["chain"], "ts": int(m["ts"])}
+
+
+def anchor_time(head: Optional[dict[str, Any]]) -> str:
+    """When a chain head was taken, as UTC text ("?" when unknown)."""
+    try:
+        t = datetime.datetime.fromtimestamp(int((head or {})["ts"]) / 1e9,
+                                            datetime.timezone.utc)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return "?"
+    return t.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 __all__ = ["HistoryReader", "SegInfo", "write_archive", "verify_path", "open_source",
-           "PAGE_MAX"]
+           "anchor_text", "parse_anchor", "anchor_time", "PAGE_MAX"]

@@ -1,11 +1,13 @@
 """`ser2netweb history ...`: the traffic history on the command line (standard library only:
 it runs before any dependency is loaded, also beside a running ser2netweb).
 
-    ser2netweb history verify <folder|zip> [--json]
+    ser2netweb history verify <folder|zip> [--anchor TEXT] [--json]
 
 checks the hash chain of a line's history folder (data/history/<key>), of every line in
 data/history, or of a raw archive (.zip) downloaded from a History tab: exit status 0 when
-it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read.
+it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read. With
+--anchor (a chain head as the audit log's history_anchor record has it) the line must
+still hold what that head covered: the newest segments removed or cut are found too.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ import sys
 import zipfile
 from typing import Any, Optional
 
-from .reader import verify_path
+from .reader import parse_anchor, verify_path
 from .segment import MANIFEST, list_segments
 
 
@@ -45,6 +47,10 @@ def _text(path: str, r: dict[str, Any]) -> str:
     span = (f"segment {r['first_seq']}" if r["first_seq"] == r["last_seq"]
             else f"segments {r['first_seq']} to {r['last_seq']}")
     tail = "; the newest is still being written" if r.get("open") else ""
+    if r.get("anchor") == "matched":
+        tail += "; it holds what the chain head covered"
+    elif r.get("anchor") == "gone":
+        tail += "; the chain head's segment was dropped since (not checked)"
     return f"{name}: verified, {span} ({_size(r['bytes'])}){tail}"
 
 
@@ -62,6 +68,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "whoever can rewrite the whole folder (root). Exit status: 0 intact, "
                     "1 broken, 2 unreadable.")
     v.add_argument("path", help="a line's history folder, data/history, or a .zip")
+    v.add_argument("--anchor", metavar="TEXT",
+                   help="a chain head to check against, as the audit log's history_anchor "
+                        "record has it: \"<key> seq=N size=N records=N chain=<hex> ts=N\"")
     v.add_argument("--json", action="store_true", help="print the result as JSON")
     args = p.parse_args(argv)
     if args.command != "verify":
@@ -71,12 +80,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not os.path.exists(path):
         print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
         return 2
-    paths = _lines(path) if os.path.isdir(path) else []
+    anchor = None
+    if args.anchor is not None:
+        anchor = parse_anchor(args.anchor)
+        if anchor is None:
+            print(f"ser2netweb history: --anchor {args.anchor!r} is not a chain head",
+                  file=sys.stderr)
+            return 2
+    paths = _lines(path) if os.path.isdir(path) and anchor is None else []
     paths = paths or [path]
     results = []
     for one in paths:
         try:
-            results.append((one, verify_path(one)))
+            results.append((one, verify_path(one, anchor)))
         except (OSError, zipfile.BadZipFile, ValueError) as e:
             print(f"ser2netweb history: {one}: can't be read: {e}", file=sys.stderr)
             return 2

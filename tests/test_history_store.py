@@ -22,12 +22,21 @@ Checked, on files in a temporary folder (no sockets, no event loop):
     are closed "unclean-stop", and verify is fine; restarts go on with the session ids,
     the record numbers and the chain (a small newest segment is written on, a larger one
     is followed by a new one);
-  * a step of the wall clock writes a CLOCK record; a queue with no room counts what it
-    drops and a GAP record says how much (session records are never dropped); below the
-    free-space floor the store pauses (traffic counted, who-did-what held) and goes on
-    with a new segment and a GAP record;
+  * a step of the wall clock writes a CLOCK record; one back in time, inside a block and
+    across segments, hides no record from a time range (blocks keep their smallest and
+    largest time);
+  * the writer pool: a few threads for any number of lines; one memory budget for all
+    lines with a share per line: what does not fit is counted per line and a GAP record
+    of that line says how much (session records and line events are never dropped);
+  * the free-space floor: the oldest segments of all lines are deleted (each live line
+    keeps one, a MARK "disk-low"; a deleted line's folder may go empty, its manifest notes
+    the drops) and recording goes on; only when nothing is left to delete the store pauses
+    (traffic counted, who-did-what held) and goes on with a new segment and a GAP record;
+  * chain heads: verify() against one finds the newest segments removed or cut (which the
+    chain alone can't), says "gone" for one the limit dropped since; the CLI's --anchor;
   * Windows: a segment a reader holds open is not deleted under it (its delete is tried
-    again later; the manifest leaves it out at once);
+    again later; the manifest leaves it out at once), and readers keep no segment open
+    between reads;
   * the raw archive (.zip) of all or a time range verifies on its own and reads like the
     folder; `ser2netweb history verify` on a folder, data/history and a zip.
 
@@ -52,7 +61,9 @@ from ser2netweb import storage
 from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
 from ser2netweb.history import cli as history_cli
 from ser2netweb.history import records as R
-from ser2netweb.history.reader import HistoryReader, verify_path, write_archive
+from ser2netweb.history.pool import WriterPool
+from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, verify_path,
+                                       write_archive)
 from ser2netweb.history.segment import list_segments, read_manifest
 from ser2netweb.history.store import HistoryStore
 
@@ -658,42 +669,347 @@ def test_clock_step():
     print("a wall-clock step: a CLOCK record with the step  OK")
 
 
-def test_queue_overflow():
-    class Tight(Small):
-        QUEUE_MAX_BYTES = 64 * 1024
-
+def test_clock_back_in_time():
     d = tmpdir()
+    clock = Clock()
+    hour = 3600 * 10**9
     try:
         f = os.path.join(d, KEY)
-        st = store(f, cls=Tight)
-        gate = threading.Event()
-        st._job(lambda: gate.wait(10))   # (the writer waits: nothing is taken meanwhile)
-        sid = st.open_session("raw")
-        sent = 0
-        for _ in range(200):
-            st.to_device(sid, b"x" * 1000)
-            sent += 1000
-        st.event("kick", user="admin", sid=sid)
-        st.can_rx([Frame(1, time.time_ns(), 0, 1, 0, 1, b"\x01", 0)] * 1000)
-        lost = dict(st._lost)
-        assert lost["bytes"] > 0 and lost["frames"] == 1000, lost
-        gate.set()
-        st.close_session(sid, "done")
+        st = store(f, clock=clock, segment_bytes=4096)
+        t = clock.start
+        # inside one block: a frame stamped an hour earlier than the ones around it
+        st.can_rx([Frame(1, t, 0, 0x100, 0, 1, b"\x01", 0),
+                   Frame(2, t + 10**6, 0, 0x100, 0, 1, b"\x02", 0),
+                   Frame(3, t - hour, 0, 0x100, 0, 1, b"\x03", 0),
+                   Frame(4, t + 2 * 10**6, 0, 0x100, 0, 1, b"\x04", 0)])
         st.flush().result(10)
+        with HistoryReader(f) as r:
+            assert [e.data for e in r.iter_events(t - hour - 1, t - hour + 1)] == [b"\x03"]
+            assert [e.data for e in r.iter_events(t - hour - 1, t - hour + 1, order="desc")] \
+                == [b"\x03"]
+            assert [e.data for e in r.iter_events(t, t + 3 * 10**6)] == [b"\x01", b"\x02", b"\x04"]
+            block = [b for i in r.segments() for b in i.blocks if b.min_ts == t - hour]
+            assert block and block[0].max_ts == t + 2 * 10**6, block
+        # across segments: the wall clock set back two hours; what follows sits in later
+        # segments with earlier times
+        rng = random.Random(11)
+        for i in range(20):
+            st.from_device(b"early %02d " % i + noise(rng, 600))
+        st.flush().result(10)
+        before = len(list_segments(f))
+        clock.jump = -2 * hour
+        for i in range(20):
+            st.from_device(b"later %02d " % i + noise(rng, 600))
+        st.flush().result(10)
+        assert len(list_segments(f)) > before + 1, list_segments(f)
         evs = all_events(f)
+        steps = [e.attrs["step_ns"] for e in evs if e.type == R.CLOCK]
+        assert steps == [-2 * hour], steps
+        early = [e for e in evs if e.data.startswith(b"early")]
+        later = [e for e in evs if e.data.startswith(b"later")]
+        assert max(e.ts for e in later) < min(e.ts for e in early)
+        lo, hi = min(e.ts for e in later), max(e.ts for e in later)
+        with HistoryReader(f) as r:
+            got = [e.data[:8] for e in r.iter_events(lo, hi)]
+            assert got == [b"later %02d" % i for i in range(20)], got
+            page = r.events(lo, hi, order="desc", limit=5)
+            assert [e.data[:8] for e in page["events"]] == [b"later %02d" % i
+                                                            for i in range(19, 14, -1)]
+            both = [e.data[:8] for e in r.iter_events(lo, max(e.ts for e in early))]
+            assert len([x for x in both if x[:5] in (b"early", b"later")]) == 40
+        st.close()
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("the wall clock set back, inside a block and across segments: every record found "
+          "by its time (blocks keep their smallest and largest)  OK")
+
+
+def test_writer_pool_and_shared_budget():
+    d = tmpdir()
+    pool = WriterPool(threads=1, budget=96 * 1024, line_max=64 * 1024)
+    stores: list = []
+    try:
+        a = store(os.path.join(d, KEY), pool=pool)
+        b = store(os.path.join(d, "c-bus"), key="c-bus", pool=pool)
+        stores += [a, b]
+        entered, gate = threading.Event(), threading.Event()
+        a._job(lambda: (entered.set(), gate.wait(10)))   # (the one writer thread waits)
+        assert entered.wait(10)
+        sa, sb = a.open_session("raw"), b.open_session("raw")
+        sent_a = sent_b = 0
+        for _ in range(100):
+            a.to_device(sa, b"a" * 1000)
+            sent_a += 1000
+        for _ in range(100):
+            b.to_device(sb, b"b" * 1000)
+            sent_b += 1000
+        a.event("kick", user="admin", sid=sa)      # (never dropped)
+        b.can_rx([Frame(1, time.time_ns(), 0, 1, 0, 1, b"\x01", 0)] * 10)
+        lost_a, lost_b = dict(a._lost), dict(b._lost)
+        assert a._queued <= pool.line_max and pool.queued <= pool.budget, (a._queued, pool.queued)
+        assert lost_a["bytes"] >= sent_a - pool.line_max, lost_a   # (a line's share)
+        assert lost_b["bytes"] > 0 and lost_b["frames"] == 10, lost_b   # (the budget)
+        gate.set()
+        a.close_session(sa, "done")
+        a.flush().result(10)
+        b.flush().result(10)
+        evs = all_events(os.path.join(d, KEY))
         gap = next(e for e in evs if e.type == R.GAP)
-        assert gap.attrs == {"why": "queue-full", "bytes": lost["bytes"], "frames": 1000}, gap.attrs
-        written = sum(len(e.data) for e in evs if e.type == R.TO_DEVICE)
-        assert written + lost["bytes"] == sent, (written, lost)
+        assert gap.attrs == {"why": "queue-full", "bytes": lost_a["bytes"]}, gap.attrs
+        assert sum(len(e.data) for e in evs if e.type == R.TO_DEVICE) + lost_a["bytes"] == sent_a
         assert [e.name for e in evs if e.type in (R.SESSION_OPEN, R.LINE_EVENT,
                                                   R.SESSION_CLOSE)] == [
             "session_open", "line_event", "session_close"]
-        assert st._queued == 0
+        evs = all_events(os.path.join(d, "c-bus"))
+        gap = next(e for e in evs if e.type == R.GAP)
+        assert gap.attrs == {"why": "queue-full", "bytes": lost_b["bytes"], "frames": 10}, gap.attrs
+        assert pool.queued == 0 and a._queued == 0 and b._queued == 0
+        # many lines: still the pool's one thread, no thread per line
+        more = [store(os.path.join(d, f"m-x{i}"), key=f"m-x{i}", pool=pool) for i in range(20)]
+        stores += more
+        for st in more:
+            st.from_device(b"hello")
+        for st in more:
+            st.flush().result(10)
+        assert len(pool._workers) == 1
+        assert not [t for t in threading.enumerate() if t.name.startswith("history:")]
+        for st in more:
+            assert [e.data for e in all_events(st.folder) if e.is_data] == [b"hello"]
+    finally:
+        for st in stores:
+            st.close()
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("the writer pool: one thread for 22 lines; one memory budget with a share per "
+          "line, what does not fit is a GAP of that line; who-did-what never dropped  OK")
+
+
+def test_disk_floor_makes_room():
+    class Checked(Small):
+        SPACE_CHECK_BYTES = 1
+
+    d = tmpdir()
+    pool = WriterPool(threads=2)
+    fa, fb = os.path.join(d, KEY), os.path.join(d, "c-bus")
+    cap = [10 ** 15]
+    real = storage.check_space
+
+    def used() -> int:
+        return sum(os.path.getsize(p) for f in (fa, fb) for _s, p in list_segments(f))
+
+    def check(path, resuming=False):   # (a disk as big as cap, its floor at 0)
+        if used() > cap[0] * (0.95 if resuming else 1.0):
+            raise storage.LowSpace(28, "the disk is almost full (test)")
+
+    storage.check_space = check
+    a = b = None
+    try:
+        clock_a = Clock()
+        clock_b = Clock(start=clock_a.start + 10 ** 12)
+        rng = random.Random(4)
+        a = store(fa, cls=Checked, clock=clock_a, pool=pool)
+        for _ in range(40):
+            a.from_device(noise(rng, 1500))
+        a.flush().result(10)
+        segs_a = len(list_segments(fa))
+        assert segs_a >= 5, segs_a
+        cap[0] = used() + 60 * 1024
+        b = store(fb, cls=Checked, clock=clock_b, key="c-bus", pool=pool)
+        for _ in range(60):
+            b.from_device(noise(rng, 1500))
+        b.flush().result(10)
+        a.flush().result(10)
+        assert used() <= cap[0] + 8 * 1024, (used(), cap[0])
+        assert a.usage()["paused"] == "" and b.usage()["paused"] == ""
+        evs_a, evs_b = all_events(fa), all_events(fb)
+        marks = [e.attrs for e in evs_a if e.type == R.MARK]
+        assert marks and all(m["why"] == "disk-low" for m in marks), marks
+        assert 1 <= len(list_segments(fa)) < segs_a
+        assert len([e for e in evs_b if e.type == R.FROM_DEVICE]) == 60, "B lost nothing"
+        assert not [e for e in evs_b if e.type == R.GAP]
+        assert verify_path(fa)["ok"] and verify_path(fb)["ok"]
+        # nothing left to delete: then it pauses, and goes on once there is room
+        cap[0] = 0
+        b.from_device(noise(rng, 1500))
+        with contextlib.suppress(storage.LowSpace):
+            b.flush().result(10)
+        wait_for(lambda: b.usage()["paused"] == "disk-low", what="the pause")
+        assert len(list_segments(fa)) <= 2 and len(list_segments(fb)) <= 2
+        cap[0] = 10 ** 15
+        wait_for(lambda: b.usage()["paused"] == "" and a.usage()["paused"] == "",
+                 what="going on")
+        b.from_device(b"after")
+        b.flush().result(10)
+        gaps = [e.attrs for e in all_events(fb) if e.type == R.GAP]
+        assert gaps and gaps[-1]["why"] == "disk-low", gaps
+        a.close()
+        b.close()
+        assert verify_path(fa)["ok"] and verify_path(fb)["ok"]
+    finally:
+        storage.check_space = real
+        for st in (a, b):
+            if st is not None:
+                st.close()
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("the free-space floor: the oldest segments of all lines go (each keeps one, MARK "
+          "disk-low) and recording goes on; nothing left to delete: a pause, then a GAP  OK")
+
+
+def test_disk_floor_takes_deleted_lines_too():
+    class Checked(Small):
+        SPACE_CHECK_BYTES = 1
+
+    d = tmpdir()
+    pool = WriterPool(threads=2)
+    fc, fe, fb = (os.path.join(d, k) for k in ("m-gone1", "m-off1", "c-bus"))
+    cap = [10 ** 15]
+    real = storage.check_space
+
+    def used() -> int:
+        return sum(os.path.getsize(p) for f in (fc, fe, fb) for _s, p in list_segments(f))
+
+    def check(path, resuming=False):
+        if used() > cap[0] * (0.95 if resuming else 1.0):
+            raise storage.LowSpace(28, "the disk is almost full (test)")
+
+    b = None
+    try:
+        rng = random.Random(6)
+        old = Clock()
+        # a deleted line (the oldest records of all) and a live line whose history is off:
+        # folders without a store
+        c = store(fc, key="m-gone1", clock=old)
+        for _ in range(30):
+            c.from_device(noise(rng, 1500))
+        c.set_deleted(True).result(10)
+        c.close()
+        e = store(fe, key="m-off1", clock=Clock(start=old.start + 10 ** 10))
+        for _ in range(30):
+            e.from_device(noise(rng, 1500))
+        e.close()
+        pool.dormant = lambda: [(fc, False), (fe, True)]
+        storage.check_space = check
+        cap[0] = used() + 20 * 1024
+        b = store(fb, cls=Checked, key="c-bus", clock=Clock(start=old.start + 10 ** 12),
+                  pool=pool)
+        for _ in range(60):
+            b.from_device(noise(rng, 1500))
+        b.flush().result(10)
+        assert b.usage()["paused"] == ""
+        assert len([x for x in all_events(fb) if x.type == R.FROM_DEVICE]) == 60
+        assert list_segments(fc) == [], "the deleted line keeps nothing for room"
+        man = read_manifest(fc)
+        assert man["deleted"] is True and man["dropped"], man
+        assert all(n["why"] == "disk-low" and n["bytes"] > 0 for n in man["dropped"])
+        assert man["dropped"][-1]["seq"] == man["anchor_seq"] - 1
+        v = verify_path(fc)
+        assert v["ok"] and v["status"] == "empty", v
+        assert len(list_segments(fe)) >= 1, "a live line keeps one"
+        assert read_manifest(fe)["dropped"], "the older deleted line went first, then this one"
+        assert verify_path(fe)["ok"] and verify_path(fb)["ok"]
+    finally:
+        storage.check_space = real
+        if b is not None:
+            b.close()
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("the free-space floor: a deleted line's folder goes oldest first too (empty is "
+          "fine, its manifest notes the drops); a live line without a store keeps one  OK")
+
+
+def test_chain_head_anchor():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f)
+        rng = random.Random(8)
+        for _ in range(30):
+            st.from_device(noise(rng, 800))
+        first = st.chain_head().result(10)
+        assert first["key"] == KEY and len(first["chain"]) == 64 and first["records"] > 30
+        assert parse_anchor(anchor_text(first)) == first
+        assert verify_path(f, first)["anchor"] == "matched"
+        for _ in range(30):   # more since: what it covered is a prefix of what is there
+            st.from_device(noise(rng, 800))
+        st.flush().result(10)
+        assert verify_path(f, first)["anchor"] == "matched"
         st.close()
+        final = st.final_head
+        v = verify_path(f, final)
+        assert v["ok"] and v["anchor"] == "matched" and final["seq"] == v["last_seq"], v
+        # the newest segments removed: the chain alone still checks out, the head does not
+        gone = os.path.join(d, "gone")
+        shutil.copytree(f, gone)
+        for _s, path in list_segments(gone)[-2:]:
+            os.remove(path)
+        assert verify_path(gone)["ok"]
+        v = verify_path(gone, final)
+        assert not v["ok"] and v["broken_at"] == final["seq"] and "removed" in v["problem"], v
+        rc, text = _cli("verify", gone, "--anchor", anchor_text(final))
+        assert rc == 1 and "removed" in text, text
+        rc, text = _cli("verify", f, "--anchor", anchor_text(final))
+        assert rc == 0 and "holds what the chain head covered" in text, text
+        assert _cli("verify", f, "--anchor", "nonsense")[0] == 2
+        # the newest one cut short
+        cut = os.path.join(d, "cut")
+        shutil.copytree(f, cut)
+        newest = list_segments(cut)[-1][1]
+        with open(newest, "r+b") as fh:
+            fh.truncate(final["size"] - 10)
+        v = verify_path(cut, final)
+        assert not v["ok"] and "no longer holds" in v["problem"], v
+        # dropped by the limit since: not checked
+        st = store(f, limit=24 * 1024)
+        for _ in range(60):
+            st.from_device(noise(rng, 800))
+        st.close()
+        v = verify_path(f, first)
+        assert v["ok"] and v["anchor"] == "gone", v
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    print("a full queue: what it drops is counted, a GAP says so; session records and line "
-          "events are never dropped  OK")
+    print("chain heads: verify against one finds the newest segments removed or cut, 'gone' "
+          "once the limit dropped its segment; the CLI's --anchor  OK")
+
+
+def test_readers_hold_no_files():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f)
+        rng = random.Random(2)
+        for _ in range(40):
+            st.from_device(noise(rng, 700))
+        st.close()
+        assert len(list_segments(f)) >= 3
+
+        def open_segments() -> int:
+            fds = "/proc/self/fd"
+            if not os.path.isdir(fds):
+                return 0
+            n = 0
+            for fd in os.listdir(fds):
+                with contextlib.suppress(OSError):
+                    n += os.readlink(os.path.join(fds, fd)).endswith(".s2h")
+            return n
+
+        with HistoryReader(f) as r:
+            it = r.iter_events()
+            next(it)   # (a generator part way through: an export streaming out)
+            assert open_segments() == 0
+            for _s, path in list_segments(f):  # (Windows refuses this for an open file)
+                os.rename(path, path + ".moved")
+                os.rename(path + ".moved", path)
+            assert len(list(it)) > 10
+            r.sessions()
+            r.usage()
+            assert r.verify()["ok"]
+            assert open_segments() == 0
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("readers keep no segment open between reads (a segment can be renamed or "
+          "deleted under a running export)  OK")
 
 
 def test_disk_floor_pause():
@@ -747,7 +1063,8 @@ def test_disk_floor_pause():
     finally:
         storage.check_space = real
         shutil.rmtree(d, ignore_errors=True)
-    print("the free-space floor: the store pauses (traffic counted, who-did-what held) and "
+    print("the free-space floor with nothing to delete: the store pauses (traffic counted, "
+          "who-did-what held) and "
           "goes on with a new segment and a GAP  OK")
 
 
@@ -898,7 +1215,12 @@ if __name__ == "__main__":
     test_torn_tail_after_a_crash()
     test_restart_continuity()
     test_clock_step()
-    test_queue_overflow()
+    test_clock_back_in_time()
+    test_writer_pool_and_shared_budget()
+    test_disk_floor_makes_room()
+    test_disk_floor_takes_deleted_lines_too()
+    test_chain_head_anchor()
+    test_readers_hold_no_files()
     test_disk_floor_pause()
     test_low_space_at_the_start_after_a_crash()
     test_open_segment_not_deleted_under_a_reader()

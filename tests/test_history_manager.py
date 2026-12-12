@@ -16,6 +16,9 @@ Checked:
     what was recorded, on again goes on; delete() clears a line that records (MARK) and
     deletes a gone line's folder with its settings entry; totals() against the disk;
     verify() is kept for lines(); what is no line is refused;
+  * chain heads: written to the audit log (history_anchor) on request, hourly and at
+    close; read back at start; verify() checks the line against the newest one, so the
+    newest segments removed while ser2netweb was stopped are found;
   * the engine: start_engine opens the stores before the mappings start, stop_engine
     closes them after the mappings and CAN buses have stopped.
 
@@ -26,6 +29,7 @@ import copy
 import json
 import logging
 import os
+import random
 import shutil
 import sys
 import tempfile
@@ -37,8 +41,8 @@ from ser2netweb.config import (HISTORY_MB_MAX, AppConfig, ConfigError, ConfigSto
                                HistorySettings, history_line_entry, history_mb)
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import bus_key, mapping_key
-from ser2netweb.history.reader import HistoryReader
-from ser2netweb.history.segment import read_manifest
+from ser2netweb.history.reader import HistoryReader, parse_anchor
+from ser2netweb.history.segment import list_segments, read_manifest
 from ser2netweb.state import AppState
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -326,6 +330,49 @@ def test_settings_changes():
           "totals against the disk; delete clears or deletes  OK")
 
 
+def test_chain_heads_in_the_audit_log():
+    # fixed port: the mapping is disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24131)],
+               "history": {"lines": {mapping_key(A): {"mb": 1}}}})
+    h, key = env.state.history, mapping_key(A)
+    try:
+        env.run(h.start())
+        line = h.line(key)
+        rng = random.Random(3)
+        for _ in range(200):
+            line.from_device(rng.randbytes(1500))
+        assert env.run(h.write_anchors()) == 1
+
+        def audited() -> list:
+            return [parse_anchor(r["detail"]) for r in env.state.read_audit()
+                    if r["action"] == "history_anchor"]
+
+        assert audited() == [h.anchor(key)] and h.anchor(key)["key"] == key
+        assert env.run(h.verify(key))["anchor"] == "matched"
+        assert {i["key"]: i for i in env.run(h.lines())}[key]["anchor"] == h.anchor(key)
+        fresh = env.run(h.chain_head(key))
+        assert fresh["seq"] >= h.anchor(key)["seq"] and fresh["records"] >= 200
+        env.run(h.close())   # the last chain head, at shutdown
+        heads = audited()
+        assert len(heads) == 2 and heads[0] == h.anchor(key), heads
+        final = heads[0]
+        h._anchors.clear()
+        env.run(h.start())   # read back from the audit log
+        assert h.anchor(key) == final
+        env.run(h.close())
+        assert env.run(h.chain_head(key)) is None
+        assert env.run(h.verify(key))["anchor"] == "matched"
+        segs = list_segments(os.path.join(h.folder, key))
+        assert len(segs) >= 2, segs
+        os.remove(segs[-1][1])   # (the newest segment, while ser2netweb is stopped)
+        v = env.run(h.verify(key))
+        assert not v["ok"] and "removed" in v["problem"], v
+    finally:
+        env.close()
+    print("chain heads: in the audit log on request and at close, read back at start; "
+          "verify finds the newest segment removed while stopped  OK")
+
+
 def test_engine_starts_and_stops_it():
     # fixed port: the mapping is disabled, nothing listens
     env = Env({"mappings": [mapping(A, "PLC-1", 24121)], "updates": {"mode": "off"}})
@@ -364,5 +411,6 @@ if __name__ == "__main__":
     test_older_release_drops_it()
     test_lines_follow_the_configuration()
     test_settings_changes()
+    test_chain_heads_in_the_audit_log()
     test_engine_starts_and_stops_it()
     print("\nPASS: the traffic history of every line and its settings")
