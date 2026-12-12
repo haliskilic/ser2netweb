@@ -717,6 +717,9 @@ class RunnerStatus:
     _seen: tuple[int, int] = (0, 0)
     _quiet_since: Optional[float] = None
     _unanswered_since: Optional[float] = None
+    # the clients' connected_at as as_dict() last gave it: {(peer, monotonic connected_at):
+    # Unix time in whole seconds}
+    _walls: dict = field(default_factory=dict)
 
     def set_link(self, link: str, error: str = "") -> None:
         if link != self.link:
@@ -774,17 +777,28 @@ class RunnerStatus:
         now = time.monotonic()
         self.watch_traffic(now)
         # connected_at (Unix time, whole seconds): the dashboard counts the duration on from
-        # it. Worked out from the monotonic time each time, so it stays the same from one
-        # refresh to the next, and a clock step moves it along with the server's clock
+        # it. Worked out from the monotonic time each time, so a clock step moves it along
+        # with the server's clock; and it stays the same from one refresh to the next: the
+        # two clocks are read one after the other (on Windows before Python 3.13 time.time()
+        # moves in ~16 ms steps), so a time near the half second would round up at one look
+        # and down at the next, a change of the dashboard's table each time. What was given
+        # last stays while the time worked out is within a second of it.
         wall = time.time() - now
-        clients = [
-            {"peer": c["peer"], "duration": fmt_duration(now - c["connected_at"]),
-             "connected_s": max(0, int(now - c["connected_at"])),  # the same, as a number
-             "priority": c.get("priority", False),
-             "listen_only": c.get("listen_only", False),
-             "connected_at": float(round(wall + c["connected_at"]))}
-            for c in self.clients
-        ]
+        walls: dict = {}
+        clients = []
+        for c in self.clients:
+            key = (c["peer"], c["connected_at"])
+            at = self._walls.get(key)
+            if at is None or abs(wall + c["connected_at"] - at) >= 1.0:
+                at = float(round(wall + c["connected_at"]))
+            walls[key] = at
+            clients.append(
+                {"peer": c["peer"], "duration": fmt_duration(now - c["connected_at"]),
+                 "connected_s": max(0, int(now - c["connected_at"])),  # the same, as a number
+                 "priority": c.get("priority", False),
+                 "listen_only": c.get("listen_only", False),
+                 "connected_at": at})
+        self._walls = walls
         return {
             "state": self.state,
             "device": self.device,
