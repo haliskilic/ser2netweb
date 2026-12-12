@@ -35,6 +35,7 @@ from ...engine.bridge import TO_DEVICE
 from ...i18n import _
 from .. import auth, proxy
 from .common import Ctx, client_ip, console_interactive, current_user, notice, sees_to_device
+from .console_seq import job_user
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -188,6 +189,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return end
         return 1000, ""
 
+    def _views_closed(websocket: WebSocket, v: _Accepted) -> None:
+        """A console or hex view ended (after _end counted it out): the repeating commands
+        its user started from the web UI on this mapping end with the user's last console
+        or hex view of it, unless one opens again within a few seconds (switching views;
+        ser2netweb/sequences/jobs.py). The user as the jobs name it (console_seq.job_user:
+        an open-access visitor by address)."""
+        if viewers.open_for(v.who, v.mapping.id):
+            return
+        who, mid = v.who, v.mapping.id
+        state.sequences.console_closed(job_user(websocket), mid,
+                                       lambda: viewers.open_for(who, mid) > 0)
+
     async def _end(websocket: WebSocket, kind: str, v: _Accepted, code: int, reason: str,
                    written: int = 0) -> None:
         """After its monitor is gone: count the viewer out and close it, saying why (and
@@ -245,13 +258,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         finally:
             v.runner.discard_monitor(mon)
             await _end(websocket, "console", v, code, reason, written[0])
-            # the repeating commands this user started from the console of this mapping end
-            # with its last console or hex view of it, unless one opens again within a few
-            # seconds (switching views; ser2netweb/sequences/jobs.py)
-            if not viewers.open_for(v.who, v.mapping.id):
-                who, mid = v.who, v.mapping.id
-                state.sequences.console_closed(ctx.actor(websocket), mid,
-                                               lambda: viewers.open_for(who, mid) > 0)
+            _views_closed(websocket, v)
             if written[0]:  # who wrote to the device, and how much (bounded: console_writes)
                 state.console_writes.add(client_ip(websocket), ctx.actor(websocket),
                                          "console_close",
@@ -300,6 +307,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         finally:
             v.runner.discard_traffic_monitor(mon)
             await _end(websocket, "hex view", v, code, reason)
+            _views_closed(websocket, v)
 
     # ---------------- serial BREAK (the console's "Send BREAK") ----------------
     async def send_break(request: Request) -> Response:

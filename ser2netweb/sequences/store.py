@@ -103,7 +103,8 @@ class JobStore:
                     self.notes.append(f"console jobs: {name} left out: {e}")
                     continue
                 self._add(m.group(2), name[:-len(".json")], status)
-            self._prune()
+            for base in self._prune():
+                self._remove(base)
             return list(self._index.values())
 
     def _interrupted(self, name: str, jid: str) -> None:
@@ -118,11 +119,12 @@ class JobStore:
             return
         if not isinstance(status, dict):
             status = {"id": jid}
-        status.update(state="interrupted", ended=round(ended, 3))
+        status.update(id=jid, state="interrupted", ended=round(ended, 3))
         status["result"] = {"state": "interrupted", "reason": "interrupted",
                             "detail": "ser2netweb stopped while it ran (its transcript is "
                                       "lost)", "step": status.get("step"), "bytes_sent": 0}
-        self._finish(status, [])
+        base, size = self._write_files(status, [])
+        self._add(jid, base, status, size)
         with contextlib.suppress(OSError):
             os.remove(path)
         self.notes.append(f"console jobs: {status.get('kind', 'job')} "
@@ -139,19 +141,20 @@ class JobStore:
     def finished(self, status: dict[str, Any], entries: list) -> bool:
         """A job ended: its status (with its steps) and transcript ([time, kind, text]
         entries) go to disk, its marker goes. False when they could not be written."""
-        with self._lock:
-            try:
-                self._ensure()
-                self._finish(status, entries)
-            except OSError:
-                return False
-            finally:
-                with contextlib.suppress(OSError):
-                    os.remove(self._path(f"running-{status['id']}.json"))
-            self._prune()
+        try:   # (the files are written without the lock: the list never waits for a disk)
+            self._ensure()
+            base, size = self._write_files(status, entries)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.remove(self._path(f"running-{status['id']}.json"))
+            return False
+        self._index_and_prune(str(status["id"]), base, status, size)
+        with contextlib.suppress(OSError):
+            os.remove(self._path(f"running-{status['id']}.json"))
         return True
 
-    def _finish(self, status: dict[str, Any], entries: list) -> None:
+    def _write_files(self, status: dict[str, Any], entries: list) -> tuple[str, int]:
+        """A job's two files (no lock); their base name and size."""
         jid = str(status["id"])
         ended = status.get("ended") or time.time()
         base = f"{int(ended * 1000):013d}-{jid}"
@@ -159,10 +162,19 @@ class JobStore:
         size = self._write(base + ".transcript.gz",
                            gzip.compress(lines.encode("utf-8"), compresslevel=6))
         size += self._write(base + ".json", json.dumps(status, ensure_ascii=False).encode())
-        old = self._files.get(jid)
-        if old is not None and old[0] != base:
-            self._remove(old[0])
-        self._add(jid, base, status, size)
+        return base, size
+
+    def _index_and_prune(self, jid: str, base: str, status: dict[str, Any], size: int) -> None:
+        """The job in the index (the lock held only for that), and the files the limits
+        drop deleted after."""
+        with self._lock:
+            old = self._files.get(jid)
+            self._add(jid, base, status, size)
+            gone = self._prune()
+            if old is not None and old[0] != base:
+                gone.append(old[0])
+        for b in gone:
+            self._remove(b)
 
     def _add(self, jid: str, base: str, status: dict[str, Any], size: int = -1) -> None:
         if size < 0:
@@ -180,15 +192,19 @@ class JobStore:
             with contextlib.suppress(OSError):
                 os.remove(self._path(base + suffix))
 
-    def _prune(self) -> None:
+    def _prune(self) -> list[str]:
+        """Drop the oldest jobs from the index while over the limits (the lock held); the
+        base names of their files, to delete."""
         total = sum(size for _b, size in self._files.values())
+        gone = []
         # (the newest stays, also when it alone is over the size)
         while len(self._index) > 1 and (len(self._index) > JOBS_KEEP or total > BYTES_KEEP):
             jid, _summary = self._index.popitem(last=False)
             base, size = self._files.pop(jid, ("", 0))
             if base:
-                self._remove(base)
+                gone.append(base)
             total -= size
+        return gone
 
     # ---------------- reading
     def summaries(self) -> list[dict[str, Any]]:

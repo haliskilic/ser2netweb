@@ -37,7 +37,8 @@ Each step may have a "note" (shown in the results).
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
 by the value given when the sequence runs ({{ and }} are literal braces; in a regex the
 value is matched literally). A value is at most PARAM_VALUE_MAX characters without control
-characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any.
+characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any (in the
+regex worker, regexwork.check_params: no user's regular expression runs in this process).
 
 Everything here is pure (no I/O): parse_* raise SequenceError with the path of what is
 wrong; compile_sequence turns a sequence and its values into engine actions.
@@ -356,7 +357,7 @@ def parse_param(raw: Any, path: str) -> Param:
     param = Param(name=name, label=_str(d, "label", p, NAME_MAX).strip(), kind=kind,
                   default=_str(d, "default", p, PARAM_VALUE_MAX), pattern=pattern,
                   choices=list(choices))
-    if param.default:
+    if param.default:   # (its pattern: regexwork.probe_sequence, when it is saved)
         check_value(param, param.default, f"{p}default")
     return param
 
@@ -518,8 +519,7 @@ def check_value(param: Param, value: Any, path: str = "") -> str:
         raise SequenceError(where, _("must be hex digits"))
     if kind == "choice" and value not in param.choices:
         raise SequenceError(where, _("must be one of {0}").format(", ".join(param.choices)))
-    if param.pattern and not re.fullmatch(param.pattern, value):
-        raise SequenceError(where, _("does not match the pattern {0}").format(param.pattern))
+    # (the parameter's own pattern is matched in the regex worker: regexwork.check_params)
     return value
 
 
@@ -543,6 +543,29 @@ def resolve_params(seq: Sequence, given: Any, path: str = "params") -> dict[str,
                 raise SequenceError(f"{path}.{p.name}", _("needs a value"))
             value = p.default
         out[p.name] = check_value(p, value, f"{path}.{p.name}")
+    return out
+
+
+def pattern_checks(seq: Sequence, values: dict[str, str]) -> list[tuple[str, str, str]]:
+    """(name, pattern, value) of each value whose parameter has a pattern the value must
+    match whole (regexwork.check_params matches them, never in the server process)."""
+    out = []
+    for p in seq.params:
+        if p.pattern and p.name in values:
+            out.append((p.name, p.pattern, values[p.name]))
+    return out
+
+
+def regexes(seq: Sequence) -> list[tuple[str, str]]:
+    """(path, regular expression) of everything `seq` matches with one: its parameters'
+    patterns, its waits' and verifies' regexes (a {name} as a plain letter) and its error
+    patterns (regexwork.probe_sequence tries them before the sequence is saved)."""
+    out = [(f"params[{i}].pattern", p.pattern) for i, p in enumerate(seq.params) if p.pattern]
+    for i, step in enumerate(seq.steps):
+        if step.regex:
+            out.append((f"steps[{i}].regex",
+                        substitute(step.regex, {}, missing=lambda name: "x")))
+    out += [(f"errors[{i}].regex", e.regex) for i, e in enumerate(seq.errors) if e.regex]
     return out
 
 

@@ -36,12 +36,13 @@ from ...sequences import library as lib
 from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
                                 JobRefused, Who, parse_targets_csv)
 from ...sequences.model import (Command, Sequence, SequenceError, compile_sequence,
-                                parse_command, parse_sequence, resolve_params)
+                                parse_command, parse_item, parse_sequence, resolve_params)
+from ...sequences.regexwork import check_params, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
 from .common import Ctx, client_ip, current_user
 
 if TYPE_CHECKING:
-    from starlette.requests import Request
+    from starlette.requests import HTTPConnection, Request
     from starlette.routing import Route
 
     from ...state import AppState
@@ -69,6 +70,15 @@ def who_of_token(request: Request) -> Who:
     return Who(token.audit_label, token.role, token.audit_label, ip, True)
 
 
+def job_user(conn: HTTPConnection) -> str:
+    """Who a web UI request or console WebSocket acts as for the console jobs (Who.user):
+    the account, "(no login) <address>" for an open-access visitor."""
+    u = current_user(conn)
+    if u is None:
+        return ""
+    return f"(no login) {client_ip(conn)}" if u.source == "anonymous" else u.username
+
+
 def who_of_session(request: Request) -> Optional[Who]:
     """The Who of a web UI request (an open-access visitor: per address, no account)."""
     u = current_user(request)
@@ -76,8 +86,8 @@ def who_of_session(request: Request) -> Optional[Who]:
         return None
     ip = client_ip(request)
     if u.source == "anonymous":
-        return Who(f"(no login) {ip}", u.role, "(no login)", ip, False)
-    return Who(u.username, u.role, u.username, ip, False, account=u.username)
+        return Who(job_user(request), u.role, "(no login)", ip, False)
+    return Who(job_user(request), u.role, u.username, ip, False, account=u.username)
 
 
 def _rank(who: Who) -> int:
@@ -164,6 +174,8 @@ class ConsoleCalls:
                         "corrupt its requests."),
             "read_only": _("The mapping is read-only: nothing is written to its device."),
             "stopped": _("The mapping is not running: start it first."),
+            "line": _("The serial port's settings lose bytes of a binary transfer (XON/XOFF "
+                      "flow control or fewer than 8 data bits): change them first."),
         }.get(why, english)
 
     def _no_mapping(self, who: Who) -> JSONResponse:
@@ -224,6 +236,7 @@ class ConsoleCalls:
         if who.account:
             out["personal"] = [lib.view(i, "personal")
                                for i in (store.get("users") or {}).get(who.account, [])]
+        lib.forget_others(store)
         return JSONResponse(out)
 
     async def library_get(self, request: Request, who: Who) -> Response:
@@ -248,6 +261,19 @@ class ConsoleCalls:
             return who.account, None
         return "", None
 
+    async def _checked_item(self, body: dict[str, Any]
+                            ) -> tuple[Optional[dict[str, Any]], Optional[Response]]:
+        """An item to keep, checked (lib.clean_item), its regular expressions tried in the
+        regex worker (too slow ones refused: regexwork.probe_sequence)."""
+        try:
+            item = lib.clean_item(body)
+            parsed = parse_item(item)
+            if isinstance(parsed, Sequence):
+                await probe_sequence(parsed)
+        except SequenceError as e:
+            return None, _invalid(e)
+        return item, None
+
     async def library_add(self, request: Request, who: Who) -> Response:
         body, bad = await _json(request)
         if bad is not None:
@@ -258,11 +284,12 @@ class ConsoleCalls:
             return bad2
         if not lib.may_edit(str(level), _rank(who), who.account, key):
             return self._forbidden(who, str(level))
-        try:
-            item = lib.clean_item(body)
-        except SequenceError as e:
-            return _invalid(e)
+        item, bad = await self._checked_item(body)
+        if bad is not None or item is None:
+            return bad or _error(400, "validation")
         item["id"] = lib.new_id()
+        if why := lib.size_problem(self.state.config.console_library, item):
+            return _error(413, "too_large", why)
         try:
             async with self.state.edit_config():
                 items = lib.list_of(self.state.config.console_library, str(level), key)
@@ -270,9 +297,13 @@ class ConsoleCalls:
                     raise ConfigError(_("At most {0} commands and sequences can be kept "
                                         "here.").format(lib.ITEMS_PER_LIST_MAX))
                 items.append(item)
+                if why := lib.size_problem(self.state.config.console_library, item,
+                                           replacing=item["id"], counted=True):
+                    raise ConfigError(why)   # (another change came first)
         except ConfigError as e:
             return _not_saved(e)
         self._audit(who, "console_library_add", self._where(item, str(level), key))
+        lib.forget_others(self.state.config.console_library)
         return JSONResponse(lib.view(item, str(level), key), status_code=201)
 
     def _where(self, item: dict[str, Any], level: str, key: str) -> str:
@@ -300,11 +331,12 @@ class ConsoleCalls:
                                                          "delete it and add it again "
                                                          "elsewhere."))
         body.pop("id", None)
-        try:
-            item = lib.clean_item(body)
-        except SequenceError as e:
-            return _invalid(e)
+        item, bad = await self._checked_item(body)
+        if bad is not None or item is None:
+            return bad or _error(400, "validation")
         item["id"] = iid
+        if why := lib.size_problem(self.state.config.console_library, item, replacing=iid):
+            return _error(413, "too_large", why)
         try:
             async with self.state.edit_config():
                 items = lib.list_of(self.state.config.console_library, level, key)
@@ -314,9 +346,13 @@ class ConsoleCalls:
                         break
                 else:
                     raise ConfigError(_("The item was deleted meanwhile."))
+                if why := lib.size_problem(self.state.config.console_library, item,
+                                           replacing=iid, counted=True):
+                    raise ConfigError(why)
         except ConfigError as e:
             return _not_saved(e)
         self._audit(who, "console_library_update", self._where(item, level, key))
+        lib.forget_others(self.state.config.console_library)
         return JSONResponse(lib.view(item, level, key))
 
     async def library_delete(self, request: Request, who: Who) -> Response:
@@ -334,6 +370,7 @@ class ConsoleCalls:
         except ConfigError as e:
             return _not_saved(e)
         self._audit(who, "console_library_delete", self._where(item, level, key))
+        lib.forget_others(self.state.config.console_library)
         return JSONResponse({"deleted": iid})
 
     # ---------------- what runs
@@ -375,6 +412,7 @@ class ConsoleCalls:
         enc = console_encoding(mapping.options) if mapping is not None else "utf-8"
         try:
             values = resolve_params(seq, body.get("params"))
+            await check_params(seq, values)
             actions = compile_sequence(seq, values, enc)
         except SequenceError as e:
             return _invalid(e)
@@ -440,16 +478,17 @@ class ConsoleCalls:
                                          level=level, repeat_for_s=body.get("repeat_for_s"),
                                          repeat_count=body.get("repeat_count"))
             elif bulk:
-                group = jobs.start_bulk(what, self._targets(what, body), who, item=iid,
-                                        level=level)
+                group = await jobs.start_bulk(what, self._targets(what, body), who, item=iid,
+                                              level=level)
                 if wait:
-                    await asyncio.gather(*(jobs.wait(j, wait) for j in group.jobs))
+                    await asyncio.gather(*(jobs.wait(j, wait) for j in group.running_jobs()))
                 status = group.status()
                 return JSONResponse({"bulk": status},
                                     status_code=200 if status["state"] == "done" else 202)
             else:
-                job = jobs.start_sequence(str(body.get("mapping") or ""), what,
-                                          body.get("params"), who, item=iid, level=level)
+                job = await jobs.start_sequence(str(body.get("mapping") or ""), what,
+                                                body.get("params"), who, item=iid,
+                                                level=level)
         except SequenceError as e:
             return _invalid(e)
         except JobRefused as e:
@@ -475,7 +514,7 @@ class ConsoleCalls:
         if job is not None and wait:
             await self.state.sequences.wait(job, wait)
         raw = request.query_params.get("transcript", "")
-        n = int(raw) if raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
+        n = int(raw) if raw.isascii() and raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
         status = await self.state.sequences.status_of(jid, transcript=min(n, 10000))
         if status is None:
             return self._no_job(who)
@@ -535,6 +574,10 @@ class ConsoleCalls:
                           if who.rest else _("Choose XMODEM, XMODEM-1K or YMODEM."))
         if self.state.config.get_mapping(mid) is None:
             return self._no_mapping(who)
+        try:   # (before the body is read: a refused transfer doesn't upload 64 MB first)
+            self.state.sequences.transfer_problem(mid)
+        except JobRefused as e:
+            return self._refused(who, e)
         folder = self.state.sequences.transfers_dir()
         paths: list[tuple[str, str]] = []
 

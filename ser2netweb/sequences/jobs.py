@@ -51,7 +51,9 @@ from . import hooks
 from .engine import Options, RunResult, Session, SequenceRun, StepFailed, Transcript
 from .model import (Command, Sequence, SequenceError, compile_errors, compile_sequence,
                     resolve_params)
-from .port import Busy, attach, unsupported_code
+from .port import Busy, Gone, attach, unsupported_code
+from .regexwork import POOL as REGEX_POOL
+from .regexwork import check_params
 from .store import JobStore
 from .xmodem import PROTOCOLS, Source, Transfer
 
@@ -67,7 +69,8 @@ REPEAT_FOR_MAX_S = 86400.0
 REPEAT_COUNT_MAX = 10_000_000
 BULK_TARGETS_MAX = 256
 BULK_CONCURRENCY = 32      # a bulk's mappings running at once
-BULKS_KEEP = 50
+BULKS_KEEP = 20            # bulk runs kept for GET .../bulks/{id} (their jobs: on disk)
+BULK_ROWS_KEEP = 4096      # ... and their jobs' summaries in all
 CONSOLE_GRACE_S = 5.0      # a console closed: its user's repeats end unless one opens again
 STOP_WAIT_S = 5.0          # at shutdown, for the jobs to end
 TRANSFERS_DIR = "transfers"  # uploads waiting to be sent (data folder)
@@ -170,23 +173,33 @@ class Job:
 
 
 class Bulk:
-    """One sequence on many mappings (start_bulk): a job each."""
+    """One sequence on many mappings (start_bulk): a job each — the Job while it runs, its
+    summary (a status without the steps) once it ended (ended(): nothing of a finished job
+    stays in memory but that)."""
 
     def __init__(self, title: str, who: Who, item: str = "") -> None:
         self.id = secrets.token_hex(8)
         self.title, self.who, self.item = title, who, item
         self.started = time.time()
-        self.jobs: list[Job] = []
+        self.jobs: list[Job | dict[str, Any]] = []
+
+    def ended(self, job: Job) -> None:
+        for i, j in enumerate(self.jobs):
+            if j is job:
+                self.jobs[i] = job.status(steps=False)
+
+    def running_jobs(self) -> list[Job]:
+        return [j for j in self.jobs if isinstance(j, Job) and j.running]
 
     def status(self) -> dict[str, Any]:
+        rows = [j.status(steps=False) if isinstance(j, Job) else j for j in self.jobs]
         counts: dict[str, int] = {}
-        for j in self.jobs:
-            counts[j.state] = counts.get(j.state, 0) + 1
-        running = any(j.running for j in self.jobs)
+        for r in rows:
+            counts[r["state"]] = counts.get(r["state"], 0) + 1
+        running = bool(self.running_jobs())
         return {"id": self.id, "title": self.title, "item": self.item, "by": self.who.label,
                 "started": round(self.started, 3),
-                "state": "running" if running else "done", "counts": counts,
-                "jobs": [j.status(steps=False) for j in self.jobs]}
+                "state": "running" if running else "done", "counts": counts, "jobs": rows}
 
 
 def summary(status: dict[str, Any]) -> str:
@@ -246,7 +259,11 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
         dialect: Any = csv.Sniffer().sniff(text.split("\n", 1)[0], delimiters=",;\t")
     except csv.Error:
         dialect = csv.excel
-    rows = [r for r in csv.reader(io.StringIO(text), dialect) if any(c.strip() for c in r)]
+    try:
+        rows = [r for r in csv.reader(io.StringIO(text.replace("\0", "")), dialect)
+                if any(c.strip() for c in r)]
+    except csv.Error as e:   # (a field over the csv module's limit, a stray quote ...)
+        raise SequenceError("csv", _("is not CSV that can be read: {0}").format(e)) from None
     if not rows:
         raise SequenceError("csv", _("is empty: a header row (mapping and the parameters' "
                                      "names), then a row per mapping"))
@@ -411,15 +428,21 @@ class Jobs:
         enc = console_encoding(mapping.options) if mapping is not None else "utf-8"
         return compile_sequence(seq, values, enc)
 
-    def start_sequence(self, mapping_id: str, seq: Sequence, values: Any, who: Who, *,
-                       item: str = "", level: str = "", bulk: str = "",
-                       gate: Optional[asyncio.Semaphore] = None) -> Job:
-        """Run `seq` with `values` (checked: model.resolve_params) on a mapping, holding
-        its port. Raises JobRefused (SequenceError: invalid values)."""
+    async def start_sequence(self, mapping_id: str, seq: Sequence, values: Any, who: Who, *,
+                             item: str = "", level: str = "", bulk: str = "",
+                             gate: Optional[asyncio.Semaphore] = None,
+                             checked: bool = False) -> Job:
+        """Run `seq` with `values` (checked: model.resolve_params, and their parameters'
+        patterns in the regex worker unless `checked`) on a mapping, holding its port.
+        Raises JobRefused (SequenceError: invalid values)."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
         resolved = resolve_params(seq, values)
+        if not checked:
+            await check_params(seq, resolved)
+            mapping, runner = self._target(mapping_id)   # (as it is after the check)
+            self._busy(runner)
         actions = compile_sequence(seq, resolved, console_encoding(mapping.options))
         job = Job(self, "sequence", mapping.id, mapping.name, seq.name, who, item=item,
                   level=level, params=resolved, bulk=bulk, steps_total=len(actions))
@@ -434,12 +457,13 @@ class Jobs:
         return self._add(job, self._attached(job, runner, mapping, body, options=options,
                                              errors=compile_errors(seq), gate=gate))
 
-    def start_bulk(self, seq: Sequence, targets: list[tuple[str, Any]], who: Who, *,
-                   item: str = "", level: str = "") -> Bulk:
+    async def start_bulk(self, seq: Sequence, targets: list[tuple[str, Any]], who: Who, *,
+                         item: str = "", level: str = "") -> Bulk:
         """Run `seq` on many mappings at once (at most BULK_CONCURRENCY at a time), each
         with its own values. Every target is checked first (the mapping exists, its
-        values): any problem refuses the whole run (JobRefused "invalid", with `rows`). A
-        mapping a job can't run on now (stopped, held by another job) gets a failed job."""
+        values, their patterns): any problem refuses the whole run (JobRefused "invalid",
+        with `rows`). A mapping a job can't run on now (stopped, held by another job) gets
+        a failed job."""
         if not targets:
             raise JobRefused("invalid", "no mapping to run on")
         if len(targets) > BULK_TARGETS_MAX:
@@ -455,6 +479,7 @@ class Jobs:
             else:
                 try:
                     resolved = resolve_params(seq, values)
+                    await check_params(seq, resolved)
                     compile_sequence(seq, resolved, console_encoding(mapping.options))
                     checked.append((mid, resolved))
                 except SequenceError as e:
@@ -469,8 +494,8 @@ class Jobs:
         gate = asyncio.Semaphore(BULK_CONCURRENCY)
         for mid, resolved in checked:
             try:
-                job = self.start_sequence(mid, seq, resolved, who, item=item, level=level,
-                                          bulk=bulk.id, gate=gate)
+                job = await self.start_sequence(mid, seq, resolved, who, item=item, level=level,
+                                                bulk=bulk.id, gate=gate, checked=True)
             except JobRefused as e:
                 mapping = self.state.config.get_mapping(mid)
                 job = Job(self, "sequence", mid, mapping.name if mapping else mid, seq.name,
@@ -485,9 +510,10 @@ class Jobs:
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
             bulk.jobs.append(job)
+            if not job.running:
+                bulk.ended(job)
         self._bulks[bulk.id] = bulk
-        while len(self._bulks) > BULKS_KEEP:
-            self._bulks.popitem(last=False)
+        self._trim_bulks()
         self._audit(who, "console_bulk", f"“{seq.name}” on {len(bulk.jobs)} mappings "
                                          f"(bulk {bulk.id})")
         return bulk
@@ -549,6 +575,10 @@ class Jobs:
                     if loop.time() >= end:
                         why = f"repeated for {for_s:g} s as asked"
                         break
+                    if not self.may_still_write(job.who):
+                        raise StepFailed("stopped", f"{job.who.label} may no longer write to "
+                                                    "the device (signed out of the account, "
+                                                    "token deleted, role changed)")
                     try:
                         if action.brk:
                             await session.send_break()
@@ -582,14 +612,53 @@ class Jobs:
                                              repeat if cmd.repeat_s else once,
                                              exclusive=False))
 
+    def may_still_write(self, who: Who) -> bool:
+        """Does whoever started a long job still have write permission? (A repeat ends when
+        not: an account deleted or no longer an operator, a REST token deleted, expired or
+        made read-only, open access switched below operator.)"""
+        from ..config import ROLE_RANK
+        cfg = self.state.config
+        need = ROLE_RANK["operator"]
+        if who.account:
+            user = cfg.get_user(who.account)
+            return user is not None and ROLE_RANK.get(user.role, 0) >= need
+        if who.label.startswith("api-token:"):
+            name = who.label[len("api-token:"):]
+            tok = next((t for t in cfg.api_tokens if t.name == name), None)
+            return tok is not None and not tok.expired() and ROLE_RANK.get(tok.role, 0) >= need
+        if who.label == "api-token":
+            return bool(cfg.api_token_hash) and ROLE_RANK.get(cfg.api_token_role, 0) >= need
+        if who.label == "(no login)":
+            ui = cfg.admin_ui
+            return not ui.require_login and ROLE_RANK.get(ui.anonymous_role, 0) >= need
+        return True
+
+    def transfer_problem(self, mapping_id: str) -> None:
+        """Can a file transfer start on the mapping now? Raises JobRefused (not_found,
+        unsupported — also when its line settings lose bytes: XON/XOFF flow control or
+        fewer than 8 data bits —, busy, limit). Checked before an upload is read too."""
+        mapping, runner = self._target(mapping_id)
+        self._busy(runner)
+        self._room()
+        ser = getattr(runner, "serial_instance", None)
+        xonxoff = getattr(ser, "xonxoff", None) if ser is not None else None
+        bytesize = getattr(ser, "bytesize", None) if ser is not None else None
+        if xonxoff is None:
+            xonxoff = mapping.serial.flowcontrol == "xonxoff"
+        if bytesize is None:
+            bytesize = mapping.serial.bytesize
+        if xonxoff is True or (isinstance(bytesize, int) and bytesize < 8):
+            raise JobRefused("unsupported", "the serial port's settings lose bytes of a binary "
+                                            "transfer (XON/XOFF flow control or fewer than 8 "
+                                            "data bits): change them first", why="line")
+
     def start_transfer(self, mapping_id: str, protocol: str, files: list[Source], who: Who,
                        *, cleanup: Optional[Callable[[], Any]] = None) -> Job:
         """Send files with XMODEM / YMODEM (xmodem.py), holding the port. `cleanup` runs
         when the job ends (the uploaded file is deleted)."""
         try:
+            self.transfer_problem(mapping_id)
             mapping, runner = self._target(mapping_id)
-            self._busy(runner)
-            self._room()
             if protocol not in PROTOCOLS:
                 raise JobRefused("invalid", f"protocol must be one of {', '.join(PROTOCOLS)}")
             if not files or (protocol != "ymodem" and len(files) != 1):
@@ -682,6 +751,14 @@ class Jobs:
                                   "detail": f"stopped by {job.stopped_by} before it began",
                                   "step": None, "bytes_sent": 0}
                     return
+                if gate is not None:   # (it waited: the mapping may have been restarted)
+                    try:
+                        mapping, runner = self._target(job.mapping_id)
+                    except JobRefused as e:
+                        job.result = {"state": "failed", "reason": "mapping_stopped"
+                                      if e.why == "stopped" else "unsupported",
+                                      "detail": str(e), "step": None, "bytes_sent": 0}
+                        return
                 try:
                     async with attach(runner, self._label(job), exclusive=exclusive, job=job.id,
                                       encoding=console_encoding(mapping.options)) as port:
@@ -709,6 +786,9 @@ class Jobs:
                     job.result = {"state": "failed", "reason": "busy",
                                   "detail": f"{e} holds the serial port", "step": None,
                                   "bytes_sent": 0}
+                except Gone as e:
+                    job.result = {"state": "failed", "reason": "mapping_stopped",
+                                  "detail": str(e), "step": None, "bytes_sent": 0}
         finally:
             if cleanup is not None:
                 with contextlib.suppress(Exception):
@@ -735,8 +815,16 @@ class Jobs:
             if job.state == "running":
                 job.state = "failed"
             job.ended = time.time()
+            if job.run is not None and "steps" not in job.result:
+                job.result["steps"] = [s.to_dict() for s in job.run.result.steps]
+            # nothing of the device stays with the job: its session (the inbox, the link and
+            # through it the runner) and its run go (a bulk run keeps only its summary)
+            job.session, job.run = None, None
             self._ended(job)
             await self._persist(job)
+            bulk = self._bulks.get(job.bulk) if job.bulk else None
+            if bulk is not None:
+                bulk.ended(job)
             self._trim()
 
     async def _persist(self, job: Job) -> None:
@@ -801,6 +889,19 @@ class Jobs:
         for j in finished[:max(0, len(finished) - MEMORY_KEEP)]:
             del self._jobs[j.id]
 
+    def _trim_bulks(self) -> None:
+        """At most BULKS_KEEP bulk runs and BULK_ROWS_KEEP of their jobs are kept for
+        GET .../bulks/{id}, the oldest finished ones go first (their jobs are on disk)."""
+        rows = sum(len(b.jobs) for b in self._bulks.values())
+        for bid in list(self._bulks):
+            if len(self._bulks) <= BULKS_KEEP and rows <= BULK_ROWS_KEEP:
+                break
+            bulk = self._bulks[bid]
+            if bulk.running_jobs():
+                continue
+            rows -= len(bulk.jobs)
+            del self._bulks[bid]
+
     # ---------------- stopping
     def stop(self, jid: str, who: Who) -> Optional[dict[str, Any]]:
         """Stop a job; its status without the steps (None: no such job). A finished one
@@ -824,9 +925,8 @@ class Jobs:
         bulk = self._bulks.get(bid)
         if bulk is None:
             return None
-        for j in bulk.jobs:
-            if j.running:
-                self.stop(j.id, who)
+        for j in bulk.running_jobs():
+            self.stop(j.id, who)
         return bulk
 
     def console_closed(self, user: str, mapping_id: str, still_open: Callable[[], bool]) -> None:
@@ -867,6 +967,7 @@ class Jobs:
             for t in pending:
                 with contextlib.suppress(BaseException):
                     await t
+        await asyncio.to_thread(REGEX_POOL.stop)   # (the regex worker processes)
 
     # ---------------- uploads
     def transfers_dir(self) -> str:

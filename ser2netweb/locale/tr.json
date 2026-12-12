@@ -3858,5 +3858,12 @@
   "row {0}: no mapping has the id or name {1}": "{0}. satır: kimliği ya da adı {1} olan bir eşleme yok",
   "ser2netweb stopped while it ran": "çalışırken ser2netweb durdu",
   "until {0}": "bitiş: {0}",
-  "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).": "“{0}” her {1} sn'de gönderilir; bitiş: {2} (ya da sen durdurduğunda ya da konsolu kapattığında)."
+  "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).": "“{0}” her {1} sn'de gönderilir; bitiş: {2} (ya da sen durdurduğunda ya da konsolu kapattığında).",
+  "The command library would hold {0} MB: at most {1} MB are kept in all. Delete commands or sequences that are no longer needed.": "Komut kütüphanesi {0} MB tutacaktı: toplamda en fazla {1} MB tutulur. Artık gerekmeyen komutları ya da dizileri sil.",
+  "The serial port's settings lose bytes of a binary transfer (XON/XOFF flow control or fewer than 8 data bits): change them first.": "Seri portun ayarları ikili bir aktarımın baytlarını kaybettirir (XON/XOFF akış kontrolü ya da 8'den az veri biti): önce onları değiştir.",
+  "This command or sequence is {0} KB: at most {1} KB are kept for one.": "Bu komut ya da dizi {0} KB: biri için en fazla {1} KB tutulur.",
+  "a regular expression took too long on the device’s output": "bir düzenli ifade cihazın çıktısında çok uzun sürdü",
+  "is not CSV that can be read: {0}": "okunabilen bir CSV değil: {0}",
+  "regular expressions can't be checked now: {0}": "düzenli ifadeler şu an denetlenemiyor: {0}",
+  "the regular expression {0} is too slow (it took more than {1} ms on a test text): make it simpler": "{0} düzenli ifadesi çok yavaş (bir deneme metninde {1} ms'den uzun sürdü): onu basitleştir"
 }

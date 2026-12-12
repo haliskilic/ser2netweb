@@ -10,6 +10,10 @@ the library through library.py):
   engine   Inbox (the device's output, decoded and raw), Link (how bytes go out), Session
            (send / send_line / send_break / wait / verify / delay / output, pacing, the
            echo check, error patterns, stop), SequenceRun -> RunResult, Transcript;
+  regexwork  the worker process every user's regular expression runs in, with a time
+           limit (never in this process: re holds the GIL), and the checks built on it
+           (check_params, probe_sequence);
+  store    finished jobs on disk (data/jobs/), listed after a restart;
   xmodem   XMODEM (checksum, CRC-16, 1K) and YMODEM (batch) senders on a Session;
   hold     the exclusive-writer hold on a mapping's port as a public API (held, write,
            send_break, other_writers, Busy): what other writers are refused meanwhile;

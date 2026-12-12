@@ -36,6 +36,7 @@ from test_console_xmodem import Receiver
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.sequences import hooks
 from ser2netweb.sequences import jobs as jobs_mod
+from ser2netweb.sequences import library as lib_mod
 from ser2netweb.web.auth import hash_password, hash_token
 
 PW = "console-rest-pw-1"
@@ -506,6 +507,108 @@ def _checks(a, devices, ports):
     with open(a.state.store.path, encoding="utf-8") as fh:
         assert copy.id in json.load(fh)["console_library"]["mappings"]
     print("a copied mapping gets its own copy of the mapping's commands  OK")
+
+    # ---- a catastrophic pattern: refused when saved, without holding up the event loop
+    slow = {"level": "mapping", "mapping": A, "kind": "sequence", "name": "slow",
+            "params": [{"name": "p", "pattern": "(a+)+b", "default": "a" * 30}],
+            "steps": [{"type": "send", "text": "{p}"}]}
+    worst = [0.0]
+
+    async def ticker():
+        loop = asyncio.get_running_loop()
+        last = loop.time()
+        for _ in range(400):
+            await asyncio.sleep(0.01)
+            worst[0] = max(worst[0], loop.time() - last - 0.01)
+            last = loop.time()
+
+    async def post_slow():
+        try:
+            return await a._call("POST", "/api/v1/console/library", None, op.headers,
+                                 "127.0.0.1", "127.0.0.1:8080", json_body=slow)
+        finally:
+            tick.cancel()
+
+    tick = asyncio.ensure_future(ticker(), loop=a.loop)
+    st, _h, text = a.loop.run_until_complete(post_slow())
+    body = json.loads(text)
+    assert st == 400 and body["path"] == "params[0].pattern" and "too slow" in body["detail"], \
+        body
+    assert worst[0] < 0.3, f"the event loop was held up {worst[0]:.2f} s"
+    # a run-time value against a costly pattern of an inline sequence: refused, loop free
+    inline = {k: v for k, v in slow.items() if k not in ("level", "mapping")}
+    inline["params"] = [{"name": "p", "pattern": "(a+)+b"}]
+    st, body = op.call("POST", "/run", {"sequence": inline, "mapping": A,
+                                        "params": {"p": "a" * 30}})
+    assert st == 400 and body["path"] == "params.p" and "too slow" in body["detail"], body
+    print("a catastrophic parameter pattern: refused when saved and at a run, the event loop "
+          f"away at most {worst[0] * 1000:.0f} ms  OK")
+
+    # ---- the library's size limits
+    big = {"level": "personal", "kind": "sequence", "name": "big",
+           "steps": [{"type": "send", "text": "x" * 4000}] * 300}
+    st, body = ui_op.call("POST", "/library", big)
+    assert st == 413 and body["error"] == "too_large" and "KB" in body["detail"], body
+    with mock.patch.object(lib_mod, "LIBRARY_MAX_BYTES", 500):
+        st, body = ui_op.call("POST", "/library", {"level": "personal", "kind": "command",
+                                                   "name": "one more", "text": "y" * 900})
+        assert st == 413 and "in all" in body["detail"], body
+    print("library: an item over 1 MB, a library over its total refused (413)  OK")
+
+    # ---- CSV and query edge cases are answered, not 500
+    st, body = op.call("POST", "/targets", {"item": shared["id"],
+                                            "csv": "mapping,ip\n\"" + "z" * 140000 + "\",1"})
+    assert st == 400 and body["path"] == "csv", (st, body)
+    st, body = op.call("GET", f"/jobs/{held['id']}?transcript=%C2%B2")
+    assert st == 200, (st, body)
+    print("a CSV field over the csv module's limit, a non-ASCII digit: 400 / 200, not 500  OK")
+
+    # ---- a transfer refused before its upload when the line loses bytes
+    runner_b = a.state.supervisor.get_runner(B)
+    runner_b.serial_instance.xonxoff = True
+    try:
+        st, h, text = a.call("POST", f"/api/v1/console/transfers?mapping={B}&protocol=xmodem",
+                             raw_body=b"x" * 1000,
+                             headers={**op.headers, "Content-Type": "application/octet-stream"})
+        body = json.loads(text)
+        assert st == 409 and body["reason"] == "line", (st, body)
+        assert not os.listdir(a.state.sequences.transfers_dir()), "nothing kept of the upload"
+    finally:
+        runner_b.serial_instance.xonxoff = False
+    print("a transfer on a line with XON/XOFF refused before the upload is kept  OK")
+
+    # ---- repeats end with the last console or hex view of their user, open access too
+    def started_repeat(client, extra_headers=None):
+        st, body = client.call("POST", "/run", {"command": {"name": "beat", "text": "beat",
+                                                            "repeat_s": 0.2}, "mapping": A},
+                               headers=extra_headers)
+        assert st == 202, body
+        return body["job"]["id"]
+
+    with mock.patch.object(jobs_mod, "CONSOLE_GRACE_S", 0.1):
+        # an open-access visitor (operator role): its console closes
+        ui = a.state.config.admin_ui
+        ui.require_login, ui.anonymous_role = False, "operator"
+        try:
+            anon = Client.__new__(Client)
+            anon.a, anon.ui = a, True
+            anon.headers = {"Cookie": f"ser2net_csrf={CSRF}", "X-CSRF-Token": CSRF}
+            jid = started_repeat(anon)
+            assert a.state.sequences.get(jid).who.user == "(no login) 127.0.0.1"
+            msg = a.websocket(f"/api/mappings/{A}/console")
+            assert msg["type"] == "websocket.accept", msg
+            until(a, lambda: a.state.sequences.get(jid) is None)
+        finally:
+            ui.require_login, ui.anonymous_role = True, "viewer"
+        st, body = op.call("GET", f"/jobs/{jid}")
+        assert body["stopped_by"] == "closing the console", body
+        # a signed-in operator whose last view was the hex view
+        jid = started_repeat(ui_op)
+        msg = a.websocket(f"/api/mappings/{A}/traffic", headers={"Cookie": ui_op.headers["Cookie"]})
+        assert msg["type"] == "websocket.accept", msg
+        until(a, lambda: a.state.sequences.get(jid) is None)
+    print("repeats end when their user's last console (an open-access visitor's too) or hex "
+          "view of the mapping closes  OK")
 
     # ---- the panel's markup
     st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)

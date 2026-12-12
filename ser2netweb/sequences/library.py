@@ -25,14 +25,18 @@ Every change goes through AppState.edit_config (state.write_config writes it).
 from __future__ import annotations
 
 import copy
+import json
 import re
 import secrets
 from typing import Any, Optional
 
+from ..i18n import _
 from .model import ITEM_KINDS, SequenceError, parse_item
 
 LEVELS = ("shared", "mapping", "personal")
 ITEMS_PER_LIST_MAX = 200
+ITEM_MAX_BYTES = 1024 * 1024          # one item's JSON in config.json
+LIBRARY_MAX_BYTES = 5 * 1024 * 1024   # every list's items together
 _ID = re.compile(r"[0-9a-f]{16}")
 
 
@@ -130,13 +134,68 @@ def copy_list(lib: dict[str, Any], source: str, target: str) -> int:
     return len(copies)
 
 
+# what a stored item's dict was found to be (a change stores a new dict, never changes
+# one), by the dict's identity: (the dict itself — so its identity can't be reused while it
+# is here —, why it can't be used, its size in config.json). forget_others() keeps only the
+# dicts of the library as it is.
+_known: dict[int, tuple[dict[str, Any], str, int]] = {}
+
+
+def _facts(item: dict[str, Any]) -> tuple[dict[str, Any], str, int]:
+    got = _known.get(id(item))
+    if got is None or got[0] is not item:
+        try:
+            parse_item(item)
+            why = ""
+        except SequenceError as e:
+            why = str(e)
+        got = (item, why, len(json.dumps(item, ensure_ascii=False).encode("utf-8")))
+        _known[id(item)] = got
+    return got
+
+
+def forget_others(lib: dict[str, Any]) -> None:
+    """Keep what is known only of the library's items as they are now."""
+    alive = {id(i) for i in _all_items(lib)}
+    for key in [k for k in _known if k not in alive]:
+        del _known[key]
+
+
 def problem(item: dict[str, Any]) -> str:
-    """Why `item` can't be used here ("" when it can)."""
-    try:
-        parse_item(item)
-    except SequenceError as e:
-        return str(e)
+    """Why `item` can't be used here ("" when it can): worked out once per stored item, not
+    at every listing."""
+    return _facts(item)[1]
+
+
+def size_of(item: dict[str, Any]) -> int:
+    """An item's size in config.json (bytes of its JSON), worked out once per stored item."""
+    return _facts(item)[2]
+
+
+def size_problem(lib: dict[str, Any], item: dict[str, Any], replacing: str = "",
+                 counted: bool = False) -> str:
+    """Why `item` can't be kept for its size ("" when it can): over ITEM_MAX_BYTES, or the
+    library would be over LIBRARY_MAX_BYTES with it (`replacing`: the id of the item it
+    replaces; `counted`: it is in `lib` already)."""
+    size = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+    if size > ITEM_MAX_BYTES:
+        return _("This command or sequence is {0} KB: at most {1} KB are kept for one.").format(
+            size // 1024, ITEM_MAX_BYTES // 1024)
+    total = sum(size_of(i) for i in _all_items(lib)
+                if counted or i.get("id") != replacing) + (0 if counted else size)
+    if total > LIBRARY_MAX_BYTES:
+        return _("The command library would hold {0} MB: at most {1} MB are kept in all. "
+                 "Delete commands or sequences that are no longer needed.").format(
+            f"{total / 1048576:.1f}", LIBRARY_MAX_BYTES // 1048576)
     return ""
+
+
+def _all_items(lib: dict[str, Any]) -> list[dict[str, Any]]:
+    out = list(lib.get("shared") or [])
+    for part in ("mappings", "users"):
+        for items in (lib.get(part) or {}).values():
+            out += items
+    return out
 
 
 def list_of(lib: dict[str, Any], level: str, key: str = "") -> list[dict[str, Any]]:

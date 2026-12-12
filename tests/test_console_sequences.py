@@ -25,6 +25,7 @@ import re
 import shutil
 import sys
 import tempfile
+import types
 import time
 from unittest import mock
 
@@ -36,7 +37,7 @@ from ser2netweb.config import MappingConfig
 from ser2netweb.engine import bridge
 from ser2netweb.sequences import engine, hold, jobs, library, model, store
 from ser2netweb.sequences.model import SequenceError
-from ser2netweb.sequences.port import Busy, attach, unsupported_code
+from ser2netweb.sequences.port import Busy, Gone, attach, unsupported_code
 
 
 # ------------------------------------------------------------------ the model
@@ -61,7 +62,6 @@ def test_model():
     assert acts[6].lines == [b""] and acts[6].preview()["bytes"] == "0d"
     for bad, where in ((({"ip": "10.0.0.300", "mode": "a", "tag": "ab1"}), "params.ip"),
                        ({"ip": "1.2.3.4", "mode": "c", "tag": "ab1"}, "params.mode"),
-                       ({"ip": "1.2.3.4", "mode": "a", "tag": "abc"}, "params.tag"),
                        ({"ip": "1.2.3.4\r\nreset", "mode": "a", "tag": "ab1"}, "params.ip"),
                        ({"ip": "1.2.3.4", "mode": "a", "tag": "ab1", "x": "1"}, "params"),
                        ({"mode": "a", "tag": "ab1"}, "params.ip")):
@@ -70,6 +70,8 @@ def test_model():
             raise AssertionError(f"accepted {bad}")
         except SequenceError as e:
             assert e.path == where, (bad, e.path, e)
+    # a parameter's own pattern is not matched here (in the regex worker: test_console_regex)
+    assert model.pattern_checks(seq, values) == [("tag", "[a-z]{2}\\d", "ab1")]
     # the text value of a parameter can't carry a second command: no control characters
     text = model.Param("v")
     for value in ("a\nb", "a\rb", "a\x03"):
@@ -319,8 +321,20 @@ async def _echo_check():
                                 echo_timeout=0.3)
     assert res.state == "failed" and res.reason == "echo" and res.step == 3, res.to_dict()
     assert "bootcmd" not in dev.env, "nothing ran: the line ending was not sent"
+    # a wrong echo with a log line in it: only what was typed is erased, not the log line
+    line = "setenv bootcmd run distro"
+
+    class Logger(UBoot):
+        async def write(self, data):
+            if b"\b" not in data and self.prompt and data.startswith(b"s"):
+                self.out(b"\r\n[   12.345] usb 1-1: new high-speed USB device " + b"x" * 400)
+            await super().write(data)
+
+    dev, s, res = await run_seq(raw, dev_factory=lambda inbox: Logger(inbox), echo_timeout=0.3)
+    assert res.reason == "echo", res.to_dict()
+    assert dev.received.count(b"\b") == 2 * len(line), dev.received.count(b"\b")
     print("engine: echo check: a wrong echo is erased and the line sent once more; wrong "
-          "again, the step fails before the command runs  OK")
+          "again, the step fails before the command runs; only what was typed is erased  OK")
 
 
 async def _pacing():
@@ -499,9 +513,128 @@ async def _hold_rfc2217_and_mqtt():
           "applied (counted), applied after; an MQTT write refused with an error result  OK")
 
 
+async def _hold_close_string_and_restore():
+    """The mapping's own close string (the last client left mid-job) does not reach the
+    device during a hold: discarded and counted. What a client's leaving puts back on the
+    line (RFC 2217 settings) waits for the hold to end. A port pool hands no client to a
+    held mapping; a stopped runner can't be held."""
+    m = MappingConfig.from_dict({"name": "hold", "serial": {"port": "/dev/ttyHOLD"},
+                                 "options": {"closestr": "CLOSESTR\r\n"},
+                                 "network": {"bind_ip": "127.0.0.1", "port": 0}})
+    device = await FakeDevice().start()
+    logs: list[str] = []
+    try:
+        async with running(m, device, logs) as runner:
+            port = runner._server.sockets[0].getsockname()[1]
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            await until(lambda: runner.status.client_count == 1)
+            async with attach(runner, "transfer “fw.bin” (job 1, test)", job="1") as att:
+                assert not runner.free_for("127.0.0.1"), "a pool passes a held mapping by"
+                s = engine.Session(att.link, att.inbox)
+                s.start()
+                await s.write(b"<block 1>")
+                w.close()                              # the TCP client leaves mid-job
+                await until(lambda: runner.status.client_count == 0)
+                await asyncio.sleep(0.3)
+                await s.write(b"<block 2>")
+                await asyncio.sleep(0.3)
+                heard = bytes(device.heard)
+                report = att.hold.report()
+                await s.close()
+            assert heard == b"<block 1><block 2>", heard
+            row = next(x for x in report["sources"] if x["source"] == "close string")
+            assert row["bytes"] == len(b"CLOSESTR\r\n"), report
+            assert runner.free_for("127.0.0.1")
+    finally:
+        await device.close()
+    # RFC 2217: a client changed the baud rate and left while a job held the port
+    events: list = []
+    runner, ser = runner_with_port("rfc2217", events)
+    runner.mapping.options.rfc2217_restore_on_disconnect = True
+    await pump(runner, sb(1, 0, 0, 0x4B, 0))          # 19200 baud, before the job
+    assert ser.baudrate == 19200
+    h = hold.WriterHold("sequence “x” (job 4, test)", "4")
+    runner.hold_writers(h)
+    runner.unless_held(runner._restore_port_settings)  # (what the client's leaving does)
+    assert ser.baudrate == 19200, "not in the middle of the job"
+    runner.release_writers(h)
+    assert ser.baudrate == 9600, "put back once the job ended"
+    # a stopped runner: no hold (nothing would feed the job, nothing end it)
+    stopped = bridge.MappingRunner(raw_mapping())
+    try:
+        async with attach(stopped, "x"):
+            raise AssertionError("held a stopped runner")
+    except Gone:
+        pass
+    print("hold: the close string discarded and counted mid-job, RFC 2217 settings put back "
+          "after the job, a pool skips a held mapping, a stopped runner can't be held  OK")
+
+
+async def _bulk_memory():
+    """A finished bulk job keeps nothing of the device in memory: no session (inbox), no
+    run, no runner; the bulk keeps its summary."""
+    m = MappingConfig.from_dict({"name": "b1", "serial": {"port": "/dev/ttyB1"},
+                                 "network": {"bind_ip": "127.0.0.1", "port": 0}})
+    device = await FakeDevice().start()
+    tmp = tempfile.mkdtemp(prefix="s2n-bulk-")
+    try:
+        async with running(m, device, []) as runner:
+            state = types.SimpleNamespace(
+                data_dir=tmp,
+                config=types.SimpleNamespace(get_mapping=lambda mid: m if mid == m.id else None),
+                supervisor=types.SimpleNamespace(get_runner=lambda mid: runner),
+                audit=lambda *a, **k: None, log=lambda *a, **k: None)
+            js = jobs.Jobs(state)
+            seq = model.parse_sequence({"name": "s", "steps": [
+                {"type": "send", "text": "go"}, {"type": "wait", "text": "END",
+                                                 "timeout_s": 10}]})
+            bulk = await js.start_bulk(seq, [(m.id, {})],
+                                       jobs.Who("a", "admin", "a", "127.0.0.1"))
+            job = bulk.jobs[0]
+            await until(lambda: job.state == "running")
+            for _ in range(20):
+                device.say(b"x" * 8192)
+                await asyncio.sleep(0.01)
+            device.say(b"END\n")
+            await until(lambda: not job.running and job.persisted)
+            assert job.session is None and job.run is None, "the device's output is let go"
+            assert isinstance(bulk.jobs[0], dict) and bulk.jobs[0]["state"] == "done", bulk.jobs
+            assert bulk.status()["state"] == "done" and job.id not in js._jobs
+            st = await js.status_of(job.id)
+            assert st["result"]["steps"][1]["state"] == "ok", st
+    finally:
+        await device.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("a finished bulk job: no session, inbox, run or runner kept; the bulk holds its "
+          "summary, the steps are on disk  OK")
+
+
 def test_hold():
     asyncio.run(asyncio.wait_for(_hold_on_runner(), 60))
     asyncio.run(asyncio.wait_for(_hold_rfc2217_and_mqtt(), 60))
+    asyncio.run(asyncio.wait_for(_hold_close_string_and_restore(), 60))
+    asyncio.run(asyncio.wait_for(_bulk_memory(), 60))
+
+
+def test_may_still_write():
+    """A long job (a repeat) ends when whoever started it may no longer write."""
+    users = [types.SimpleNamespace(username="op", role="operator")]
+    tok = types.SimpleNamespace(name="robot", role="operator", expired=lambda: False)
+    cfg = types.SimpleNamespace(
+        get_user=lambda n: next((u for u in users if u.username == n), None),
+        api_tokens=[tok], api_token_hash="", api_token_role="admin",
+        admin_ui=types.SimpleNamespace(require_login=True, anonymous_role="operator"))
+    js = jobs.Jobs(types.SimpleNamespace(config=cfg))
+    op = jobs.Who("op", "operator", "op", "1.2.3.4", account="op")
+    robot = jobs.Who("api-token:robot", "operator", "api-token:robot", "1.2.3.4", True)
+    anon = jobs.Who("(no login) 1.2.3.4", "operator", "(no login)", "1.2.3.4")
+    assert js.may_still_write(op) and js.may_still_write(robot)
+    assert not js.may_still_write(anon), "login is required again"
+    users[0].role = "viewer"
+    cfg.api_tokens = []
+    assert not js.may_still_write(op) and not js.may_still_write(robot)
+    print("a repeat's starter: an account turned viewer, a deleted token, open access off "
+          "end it  OK")
 
 
 def test_unsupported():
@@ -606,3 +739,4 @@ if __name__ == "__main__":
     test_hold()
     test_unsupported()
     test_retention_and_library()
+    test_may_still_write()

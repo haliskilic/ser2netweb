@@ -830,12 +830,22 @@
       var total = files.reduce(function (n, f) { return n + f.size; }, 0);
       var max = Number(load().max_mb || 64) * 1024 * 1024;
       if (total > max) { msg.textContent = t("too_large", "The file is too large (at most {0} MB).", load().max_mb || 64); return; }
-      var fd = new FormData();
-      files.forEach(function (f) { fd.append("file", f, f.name); });
+      // one file goes as the body itself (the server streams it to its data folder); several
+      // (a YMODEM batch) as a form
+      var url = base() + "/api/console/transfers?mapping=" + encodeURIComponent(P.mid) + "&protocol=" + encodeURIComponent(proto.value);
+      var headers = {"Accept": "application/json", "X-CSRF-Token": csrf()};
+      var payload;
+      if (files.length === 1) {
+        url += "&name=" + encodeURIComponent(files[0].name);
+        headers["Content-Type"] = "application/octet-stream";
+        payload = files[0];
+      } else {
+        payload = new FormData();
+        files.forEach(function (f) { payload.append("file", f, f.name); });
+      }
       ev.target.disabled = true;
-      fetch(base() + "/api/console/transfers?mapping=" + encodeURIComponent(P.mid) + "&protocol=" + encodeURIComponent(proto.value), {
-        method: "POST", credentials: "same-origin", cache: "no-store", body: fd,
-        headers: {"Accept": "application/json", "X-CSRF-Token": csrf()}
+      fetch(url, {
+        method: "POST", credentials: "same-origin", cache: "no-store", body: payload, headers: headers
       }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; }).then(function (r) {
         ev.target.disabled = false;
         if (!r.ok) { msg.textContent = why(r); return; }

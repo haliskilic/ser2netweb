@@ -24,8 +24,11 @@ check, the device must echo each text line as sent before its line ending goes o
 command does not run otherwise): a wrong echo is erased with backspaces and the line sent
 once more, then the step fails; the wait mark then starts after the echo. The error
 patterns are looked for in everything the device sends during the session: one that comes
-fails the step running then. Regular expressions are matched in a small worker pool
-(REGEX_WORKERS), never on the event loop, so a costly pattern can't hold up the bridges.
+fails the step running then. Regular expressions are matched in the regex worker process
+(regexwork.py), never in the server process (re holds the GIL: a thread would not keep the
+event loop free), each search with a time limit: one over it fails its step (reason
+"regex"). A wait or verify looks again, as more comes, from REGEX_OVERLAP characters before
+where it looked last, not over everything kept: a regex match is at most that long.
 
     session = Session(link, inbox, options=Options(...), errors=compile_errors(seq))
     result = await SequenceRun(session, actions).run()   # session.stop() ends it early
@@ -34,7 +37,6 @@ from __future__ import annotations
 
 import asyncio
 import codecs
-import concurrent.futures
 import contextlib
 import re
 import time
@@ -44,6 +46,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional, Protocol, TypeVar
 
 from .model import Action
+from .regexwork import POOL, LIMIT_S, Pool, RegexInvalid, RegexTimeout, RegexUnavailable
 
 T = TypeVar("T")
 
@@ -52,27 +55,24 @@ RAW_KEEP = 256 * 1024        # raw bytes kept for a transfer to read
 TRANSCRIPT_MAX = 1024 * 1024  # characters of a running job's transcript kept (oldest go first)
 TRANSCRIPT_TAIL = 200        # entries a job's status shows
 ERROR_OVERLAP = 1024         # characters an error regex looks back across two reads
+REGEX_OVERLAP = 8 * 1024     # ... and a wait's or verify's regex looks back when more comes
+REGEX_CONTEXT = 256          # characters before where a regex looks, for lookbehinds
 ECHO_SETTLE_S = 0.2          # after erasing a wrong echo, before the line goes again
-REGEX_WORKERS = 4
-
-_REGEX_POOL: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 # why a run ended other than done (RunResult.reason)
 REASONS = ("timeout", "verify", "echo", "error_pattern", "port", "mapping_stopped",
-           "stopped", "busy", "invalid", "failed", "cancelled", "transfer")
+           "stopped", "busy", "invalid", "failed", "cancelled", "transfer", "regex",
+           "interrupted")
 
 
-def _pool() -> concurrent.futures.ThreadPoolExecutor:
-    global _REGEX_POOL
-    if _REGEX_POOL is None:
-        _REGEX_POOL = concurrent.futures.ThreadPoolExecutor(
-            max_workers=REGEX_WORKERS, thread_name_prefix="seq-regex")
-    return _REGEX_POOL
-
-
-async def regex_search(regex: re.Pattern[str], text: str, pos: int) -> Optional[re.Match[str]]:
-    """regex.search(text, pos) in the worker pool."""
-    return await asyncio.get_running_loop().run_in_executor(_pool(), regex.search, text, pos)
+def regex_failed(pattern: str, e: Exception) -> StepFailed:
+    """A regular expression the worker could not run (too slow, no worker): why (English,
+    a job's result)."""
+    if isinstance(e, RegexTimeout):
+        return StepFailed("regex", f"the regular expression {pattern!r} took longer than "
+                                   f"{LIMIT_S * 1000:g} ms on the device's output: make it "
+                                   "simpler")
+    return StepFailed("regex", f"the regular expression {pattern!r} could not be run: {e}")
 
 
 class LinkError(Exception):
@@ -298,8 +298,10 @@ class Session:
 
     def __init__(self, link: Link, inbox: Inbox, *, options: Optional[Options] = None,
                  errors: Any = (), transcript: Optional[Transcript] = None,
-                 on_sent: Optional[Callable[[bytes], None]] = None) -> None:
+                 on_sent: Optional[Callable[[bytes], None]] = None,
+                 regex_pool: Optional[Pool] = None) -> None:
         self.link, self.inbox = link, inbox
+        self.regex = regex_pool or POOL       # (the regex worker: regexwork.py)
         self.options = options or Options()
         self.errors: list[tuple[str, Optional[re.Pattern[str]]]] = list(errors)
         self.transcript = transcript if transcript is not None else Transcript()
@@ -389,7 +391,11 @@ class Session:
                     self._fail("mapping_stopped", self.inbox.closed)
                     return
                 if self.errors and self.inbox.end > self._err_mark:
-                    hit = await self._error_in_new()
+                    try:
+                        hit = await self._error_in_new()
+                    except StepFailed as e:   # (an error regex over its time limit)
+                        self._fail(e.reason, e.detail)
+                        return
                     if hit is not None:
                         self._fail("error_pattern", f"the device sent “{hit}”")
                         return
@@ -411,45 +417,66 @@ class Session:
                     self._err_mark = end
                     return literal
             else:
-                m = await regex_search(regex, text, max(0, mark - ERROR_OVERLAP - base))
-                while m is not None and base + m.end() <= mark and m.end() > m.start():
-                    m = await regex_search(regex, text, m.end())
-                if m is not None and base + m.end() > mark:
+                found = await self._search(regex.pattern, max(base, mark - ERROR_OVERLAP),
+                                           text, base)
+                while found is not None and found.end <= mark and found.end > found.start:
+                    found = await self._search(regex.pattern, found.end, text, base)
+                if found is not None and found.end > mark:
                     self._err_mark = end
-                    return m.group(0)
+                    return found.text
         self._err_mark = end
         return None
 
+    async def _search(self, pattern: str, start: int, text: Optional[str] = None,
+                      base: int = 0) -> Optional[Found]:
+        """The regex `pattern` in the output (or `text` from absolute `base`) from absolute
+        `start`, in the regex worker (with REGEX_CONTEXT characters before it, for a
+        lookbehind). Raises StepFailed("regex") when the worker can't run it in time."""
+        if text is None:
+            text, base = self.inbox.text, self.inbox.base
+        pos = max(0, start - base)
+        ctx = max(0, pos - REGEX_CONTEXT)
+        try:
+            m = await self.race(self.regex.search(pattern, text[ctx:], pos - ctx))
+        except (RegexTimeout, RegexUnavailable, RegexInvalid) as e:
+            raise regex_failed(pattern, e) from None
+        if m is None:
+            return None
+        s, e_, groups, named = m
+        return Found(text[ctx + s:ctx + e_], base + ctx + s, base + ctx + e_, groups, named)
+
     async def _find(self, pattern: str | re.Pattern[str], start: int) -> Optional[Found]:
+        if isinstance(pattern, re.Pattern):
+            return await self._search(pattern.pattern, start)
         inbox = self.inbox
         text, base = inbox.text, inbox.base
-        pos = max(0, start - base)
-        if isinstance(pattern, re.Pattern):
-            m = await regex_search(pattern, text, pos)
-            if m is None:
-                return None
-            return Found(m.group(0), base + m.start(), base + m.end(), m.groups(),
-                         m.groupdict())
-        at = text.find(pattern, pos)
+        at = text.find(pattern, max(0, start - base))
         return Found(pattern, base + at, base + at + len(pattern)) if at >= 0 else None
 
     async def _await(self, pattern: str | re.Pattern[str], start: int,
                      timeout: float) -> Optional[Found]:
+        """`pattern` from absolute `start`, as the output comes, until `timeout`. Each look
+        begins a little before where the last one ended (REGEX_OVERLAP for a regex, the
+        text's length for a text), not at `start` again."""
         loop = asyncio.get_running_loop()
         end = loop.time() + timeout
+        back = REGEX_OVERLAP if isinstance(pattern, re.Pattern) else max(len(pattern) - 1, 0)
+        scan = start
         while True:
             self.check()
             self._changed.clear()
-            found = await self._find(pattern, start)
+            seen = self.inbox.end
+            found = await self._find(pattern, scan)
             if found is not None:
                 return found
+            scan = max(start, seen - back)
             left = end - loop.time()
             if left <= 0:
                 return None
             try:
                 await self.race(self._changed.wait(), timeout=left)
             except asyncio.TimeoutError:
-                return await self._find(pattern, start)
+                return await self._find(pattern, scan)
 
     async def wait(self, pattern: str | re.Pattern[str], timeout: float) -> Found:
         """Wait for `pattern` (a literal text or a compiled regex) from the wait mark;
@@ -560,7 +587,8 @@ class Session:
                 return
             self.transcript.add("note", f"echo {got[:len(text)]!r} is not {text!r}"
                                 + (": erased, sending it again" if attempt == 1 else ""))
-            await self.write_paced(b"\b" * max(len(text), len(got)))
+            # (erase what was typed: not what else the device printed meanwhile)
+            await self.write_paced(b"\b" * len(text))
             await self.delay(ECHO_SETTLE_S)
         raise StepFailed("echo", f"the device echoed {got[:len(text) + 20]!r} instead of "
                                  f"{text!r}")
