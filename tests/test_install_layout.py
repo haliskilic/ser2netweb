@@ -87,7 +87,7 @@ def test_detect():
         # keg or through <prefix>/opt/ser2netweb (a link to it)
         prefix = os.path.join(os.path.realpath(tmp), "brew")
         keg = os.path.join(prefix, "Cellar", "ser2netweb", "3.0.0")
-        site = os.path.join("libexec", "lib", "python3.14", "site-packages")
+        site = os.path.join("libexec", "lib", "python3.15", "site-packages")
         os.makedirs(os.path.join(keg, site, "ser2netweb"))
         os.makedirs(os.path.join(prefix, "opt"))
         paths = [os.path.join(keg, site, "ser2netweb")]
@@ -421,7 +421,7 @@ def test_homebrew_end_to_end():
     with tempfile.TemporaryDirectory() as tmp:
         prefix = os.path.join(os.path.realpath(tmp), "brew")
         keg = os.path.join(prefix, "Cellar", "ser2netweb", __version__)
-        site = _pip_copy(tmp, os.path.join(keg, "libexec", "lib", "python3.14", "site-packages"))
+        site = _pip_copy(tmp, os.path.join(keg, "libexec", "lib", "python3.15", "site-packages"))
         home = os.path.join(tmp, "home")
         env = dict(os.environ, HOME=home, USERPROFILE=home, XDG_DATA_HOME=os.path.join(tmp, "xdg"),
                    LOCALAPPDATA=os.path.join(tmp, "local"))

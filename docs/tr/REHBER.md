@@ -747,7 +747,7 @@ düzenlemeye gerek yok.
 ### Paketler ve platformlar
 
 - **Dağıtım:** resmi **Docker** imajı + `docker-compose`; **systemd** birimi;
-  Linux+Windows × Python 3.10–3.14 **CI** (GitHub Actions).
+  Linux+Windows × Python 3.10–3.15 **CI** (GitHub Actions).
 - **Tamamen offline:** gerekli bağımlılıklar wheel olarak birlikte gelir, internet gerekmez
   (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
 
@@ -761,7 +761,7 @@ düzenlemeye gerek yok.
   sisteminde ve işlemcide. Daha eski bir `python3` (RHEL / AlmaLinux / Rocky 8 ve 9) bir
   mesajla reddedilir: daha yenisini kurun (`sudo dnf install python3.11`; `./start.sh` onu
   bulur) ya da standalone binary'yi kullanın.
-  CI 3.10–3.14'ü dener; ömrünü doldurmuş bir Python (3.10), onun için sabitlenmiş bir
+  CI 3.10–3.15'i dener; ömrünü doldurmuş bir Python (3.10), onun için sabitlenmiş bir
   bağımlılıkta onu destekleyen hiçbir sürümün düzeltmediği bilinen bir açık çıkana kadar
   desteklenir ve bırakılması bir ara sürüm önceden duyurulur
   ([CONTRIBUTING → Python sürümleri](../../CONTRIBUTING.md#python-sürümleri)).
@@ -1020,7 +1020,7 @@ unit'i yoktur.
 
 ### Homebrew (macOS, Linux)
 `haliskilic/tap` tap'indeki formül ser2netweb'i sürümün kaynağından, Homebrew'un Python
-3.14'ünün bir sanal ortamına derler; binary'lerin taşıdığı her bileşen de içindedir (MQTT,
+3.15'inin bir sanal ortamına derler; binary'lerin taşıdığı her bileşen de içindedir (MQTT,
 LDAP, OIDC; `cryptography` Homebrew'un kendi formülünden gelir):
 ```bash
 brew trust haliskilic/tap                 # bir kez: Homebrew başka bir tap'in formüllerini ancak güvenilince yükler
@@ -1142,7 +1142,7 @@ boş bir değer verilmiş olsa bile.
 ### Offline kurulum (internetsiz makine)
 Bağımlılıklar `vendor/wheels/` içinde bulunur; `ser2netweb.py` ilk açılışta bunları
 `./lib`'e kurar (`pip install --no-index`). İnternet gerektirmez. Set, her işletim
-sisteminde ve işlemcide Python 3.10–3.14'ü kapsar: psutil dışında her şey saf Python'dur,
+sisteminde ve işlemcide Python 3.10–3.15'i kapsar: psutil dışında her şey saf Python'dur,
 psutil (ağ arayüzü listesi) ise Linux x86_64 ve Windows x64 için pakette vardır. Başka
 yerlerde — ARM Linux (32 ve 64-bit Raspberry Pi OS), macOS, Alpine/musl, ARM üzerinde Windows
 ya da 32-bit bir Windows Python'u — ilk açılış seti psutil olmadan kurar ve bunu söyler; arayüz

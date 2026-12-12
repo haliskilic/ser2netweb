@@ -5,7 +5,7 @@
     python tools/refresh_wheels.py --verify  # (online) every wheel is the one PyPI publishes
 
 bootstrap.py installs from vendor/wheels/ without network access, on Linux x86_64
-and Windows x64, Python 3.10–3.14. For every pinned requirement (with its markers)
+and Windows x64, Python 3.10–3.15. For every pinned requirement (with its markers)
 the set holds:
   * the cp311 + cp312 platform wheels when the package has compiled parts (or an
     abi3 wheel, which covers every version), and
@@ -45,7 +45,7 @@ SUMS = "SHA256SUMS"
 REPACK_GENERATOR = "ser2net-repack (pure-python fallback)"
 PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
 
-PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14")
+PYTHONS = ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15")
 SYSTEMS = ("Linux", "Windows")
 PLATFORM_WHEEL_PYTHONS = ("3.11", "3.12")  # the rest use pure / abi3 wheels
 PIP_PLATFORMS = {

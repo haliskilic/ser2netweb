@@ -2,9 +2,9 @@
 
 The ci-ok job in .github/workflows/ci.yml is the one check branch protection needs: it
 passes only when every job it needs passed. A job added to ci.yml but not to ci-ok's
-needs would not gate a merge, so this test fails until it is listed there (test-next,
-the newest Python, and min-deps, the oldest dependencies pyproject.toml allows, are left
-out on purpose; they must be continue-on-error). latest-deps.yml, the newest release of
+needs would not gate a merge, so this test fails until it is listed there (min-deps, the
+oldest dependencies pyproject.toml allows, is left out on purpose; it must be
+continue-on-error). latest-deps.yml, the newest release of
 every dependency once a week, gates nothing either: a workflow of its own, scheduled or
 started by hand only, which no other workflow runs.
 Until branch protection requires ci-ok instead, it also asks for the 14 check names it
@@ -26,8 +26,8 @@ from _workflows import key as _key
 from _workflows import names as _names
 from _workflows import read as _read
 
-# may fail (the newest Python; the floors of pyproject.toml): not merge conditions
-NOT_GATING = {"test-next", "min-deps"}
+# may fail (the floors of pyproject.toml): not a merge condition
+NOT_GATING = {"min-deps"}
 # what a draft pull request runs (ci-ok aside)
 REDUCED = {"lint", "typecheck", "workflows", "test"}
 
