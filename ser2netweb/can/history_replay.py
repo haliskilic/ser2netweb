@@ -24,9 +24,11 @@ What it sends (HistoryReplaySpec):
 The frames are read from the history as they are played (a history may be gigabytes): the
 start counts nothing up front (the block index gives an estimate for the progress, exact
 after the first loop), a stop is looked at while records are read, and the frames of one
-loop are kept for the next ones up to LOOP_CACHE (a larger range is read again). Steps of
-the wall clock the history recorded (CLOCK records) are taken out of the times, so a
-timed replay neither waits for a step forward nor bursts at a step back. A remote request
+loop are kept for the next ones, compactly, up to LOOP_CACHE_BYTES (a larger range is read
+again every loop, and known to be so after the first). Steps of the wall clock the history
+recorded (CLOCK records) are taken out of the times, decided by each record's time (a frame
+received before a step but written after it keeps its own; _Steps), so a timed replay
+neither waits for a step forward nor bursts at a step back. A remote request
 is sent with the DLC the history kept for it (length 0 in a history written before it kept
 one).
 
@@ -42,12 +44,13 @@ from __future__ import annotations
 
 import datetime
 import time
+from array import array
 from collections import Counter
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Iterator, Optional
 
 from ..history import records as R
-from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, fmt_id
+from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest, fmt_id
 from .jobs import JobError
 from .record import FrameFilter
 from .replay import ReplayJob, ReplaySpec
@@ -59,7 +62,8 @@ FIRST_S = 3.0          # how long the start looks for the first frame of the ran
 PREVIEW_S = 3.0        # how long a preview counts at most
 PREVIEW_IDS = 20       # identifiers a preview names (the most frequent)
 FLUSH_S = 5.0          # how long the start waits for the store to write what it collected
-LOOP_CACHE = 200_000   # frames of one loop kept for the next loops (more: read again)
+LOOP_CACHE_BYTES = 8 << 20   # a loop's frames kept for the next loops, at most (compact,
+                             # about 26 bytes per classic frame: ~300 000; more: read again)
 STOP_EVERY = 256       # records read between two looks at a stop
 _DIRECTIONS = ("all", "rx", "tx")
 _FILE_KEYS = ("bus", "format")   # ReplaySpec's keys a history has no use for
@@ -181,7 +185,7 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
     replay that was stopped)."""
     want_rx = spec.direction in ("all", "rx")
     want_tx = spec.direction in ("all", "tx")
-    shift = 0   # the wall clock's steps seen so far (ns)
+    steps = _Steps()
     n = 0
     for ev in reader.iter_events(spec.from_ns, to_ns, session=spec.session or None,
                                  types=("can_rx", "can_tx", "clock")):
@@ -196,16 +200,14 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
                     stopped[0] = True
                 return
         if ev.type == R.CLOCK:
-            step = ev.attrs.get("step_ns")
-            if isinstance(step, int) and not isinstance(step, bool):
-                shift += step
+            steps.add(ev.attrs, ev.ts)
             continue
         can_id = ev.can_id
         if can_id is None:
             continue
         data = ev.data
-        f = Frame(ev.no, ev.ts - shift, 0, can_id, ev.can_flags, record_length(ev, data),
-                  data, 0)
+        f = Frame(ev.no, ev.ts - steps.shift(ev.ts), 0, can_id, ev.can_flags,
+                  record_length(ev, data), data, 0)
         if ev.type == R.CAN_TX:
             if ev.can_result != "ok" or not want_tx or (spec.session and ev.sid != spec.session):
                 yield "skip", f
@@ -213,6 +215,48 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
             yield "tx", f
         else:
             yield ("rx" if want_rx else "skip"), f
+
+
+_CROSS_NS = 1_000_000_000   # (_Steps: how close to the middle of a step back counts as past it)
+
+
+class _Steps:
+    """The wall clock's steps of a range (its CLOCK records: wall_ns, the time after the
+    step when the store noticed it, and step_ns), and how much of them a record's time
+    holds. A record after a CLOCK record may still carry a time from before that step: a
+    frame received before it and handed over later (the CAN feed gathers frames, a full
+    memory budget holds them; control records keep the time they happened). So a step is
+    taken out of a record's time only when that time lies on the step's later side: for a
+    step forward, after the middle of the jump (wall_ns - step/2); for a step back, before
+    the middle of the jump back (wall_ns + |step|/2) until the records after the step come
+    within _CROSS_NS of that time (then the times before the step are long past: every
+    later record counts). A step smaller than twice that may misplace a late frame by at
+    most the step."""
+
+    def __init__(self) -> None:
+        self._steps: list[list[int]] = []    # [wall_ns, step_ns, its later side reached]
+
+    def add(self, attrs: dict[str, Any], ts: int) -> None:
+        """A CLOCK record's attrs (and its own time: wall_ns when it has none)."""
+        step, wall = attrs.get("step_ns"), attrs.get("wall_ns", ts)
+        if isinstance(step, int) and not isinstance(step, bool) and step and \
+                isinstance(wall, int) and not isinstance(wall, bool):
+            self._steps.append([wall, step, 0])
+
+    def shift(self, ts: int) -> int:
+        out = 0
+        for st in self._steps:
+            wall, step, reached = st
+            if step > 0:
+                if ts >= wall - step // 2:
+                    out += step
+            else:
+                middle = wall - step // 2   # (wall + |step| / 2)
+                if reached or ts <= middle:
+                    out += step
+                    if ts >= middle - _CROSS_NS:   # (the records after the step reach the
+                        st[2] = 1                  # middle: from now on every one counts)
+        return out
 
 
 def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
@@ -242,6 +286,46 @@ def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
     return count, first, last
 
 
+class _LoopCache:
+    """One loop's frames, compactly (arrays and one bytearray, about 26 bytes per classic
+    frame instead of ~290 as tuples), up to LOOP_CACHE_BYTES."""
+
+    def size(self) -> int:
+        """Its bytes (the arrays and the data)."""
+        return len(self.data) + sum(a.itemsize * len(a) for a in (
+            self.offsets, self.ids, self.flags, self.lengths, self.ends))
+
+    def __init__(self) -> None:
+        self.offsets = array("q")
+        self.ids = array("L")
+        self.flags = array("B")
+        self.lengths = array("B")
+        self.ends = array("L")       # where each frame's data ends in `data`
+        self.data = bytearray()
+
+    def add(self, offset: int, req: Any) -> bool:
+        """False (nothing kept) once the loop is larger than LOOP_CACHE_BYTES."""
+        per = (self.offsets.itemsize + self.ids.itemsize + 2 + self.ends.itemsize)
+        if len(self.data) + len(req.data) + per * (len(self.offsets) + 1) > LOOP_CACHE_BYTES:
+            return False
+        self.offsets.append(offset)
+        self.ids.append(req.can_id)
+        self.flags.append(req.flags)
+        self.lengths.append(req.length)
+        self.data += req.data
+        self.ends.append(len(self.data))
+        return True
+
+    def items(self, max_age_ns: int) -> Iterator[tuple[int, TxRequest]]:
+        start = 0
+        data = bytes(self.data)
+        for k, offset in enumerate(self.offsets):
+            end = self.ends[k]
+            yield offset, TxRequest(0, self.ids[k], self.flags[k], self.lengths[k],
+                                    data[start:end], 0, max_age_ns)
+            start = end
+
+
 class HistoryReplayJob(ReplayJob):
     """See the module docstring. `reader`: the bus's history.reader.HistoryReader; `flush`:
     has the bus's store write what it collected (None: it has no open store); `key`: the
@@ -264,7 +348,8 @@ class HistoryReplayJob(ReplayJob):
         self._until_no = 0
         self._to_ns: Optional[int] = spec.to_ns
         self.estimated = False         # total is the block index's estimate (until loop 1)
-        self._cache: Optional[list[tuple[int, Any]]] = None
+        self._cache: Optional[_LoopCache] = None
+        self._uncached = False         # a loop did not fit LOOP_CACHE_BYTES: read every loop
         self._loop_frames = 0
 
     # ------------------------------------------------------------------ the source
@@ -315,17 +400,15 @@ class HistoryReplayJob(ReplayJob):
     def _frames(self) -> Generator[tuple[int, Any], None, None]:
         """One loop's (offset, request): from the history, or the first loop's kept."""
         if self._cache is not None:
-            yield from self._cache
+            yield from self._cache.items(self.spec.max_age_ms * 1_000_000)
             return
-        keep: Optional[list[tuple[int, Any]]] = [] if self.spec.loops != 1 else None
+        keep = _LoopCache() if self.spec.loops != 1 and not self._uncached else None
         count = 0
         for item in super()._frames():
             count += 1
-            if keep is not None:
-                if len(keep) < LOOP_CACHE:
-                    keep.append(item)
-                else:
-                    keep = None   # (too many: the next loops read the history again)
+            if keep is not None and not keep.add(*item):
+                keep = None                  # (too large: the next loops read the history
+                self._uncached = True        # again, without trying to keep it)
             yield item
         # (only a loop read to its end is kept and counted)
         self._loop_frames = count

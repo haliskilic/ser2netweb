@@ -648,16 +648,8 @@ class JobRegistry:
         place is taken under the registry's lock, its start (which may read files or the
         traffic history) runs after it: the bus pages, which list the jobs on the event
         loop, never wait for a start."""
-        bus_id = getattr(job.hub.bus, "id", "")
         with self._lock:
-            self._prune_locked()
-            running = [j for j in self._jobs.values()
-                       if not j.finished and getattr(j.hub.bus, "id", "") == bus_id]
-            if len(running) >= self.per_bus:
-                raise JobError("busy", f"{len(running)} jobs run on this bus already; "
-                               "wait for one to end or cancel one.")
-            if job.configures and any(j.configures for j in running):
-                raise JobError("busy", "Another job changes the settings of this bus now.")
+            self._room_locked(job)
             self._jobs[job.id] = job   # (its place while it starts: counted as running)
         try:
             job.start()
@@ -666,6 +658,23 @@ class JobRegistry:
                 self._jobs.pop(job.id, None)
             raise
         return job
+
+    def check_room(self, job: Job) -> None:
+        """JobError busy when add() would refuse `job` for the limits now: a cheap look
+        before a costly preparation (add() looks again)."""
+        with self._lock:
+            self._room_locked(job)
+
+    def _room_locked(self, job: Job) -> None:
+        bus_id = getattr(job.hub.bus, "id", "")
+        self._prune_locked()
+        running = [j for j in self._jobs.values()
+                   if not j.finished and getattr(j.hub.bus, "id", "") == bus_id]
+        if len(running) >= self.per_bus:
+            raise JobError("busy", f"{len(running)} jobs run on this bus already; "
+                           "wait for one to end or cancel one.")
+        if job.configures and any(j.configures for j in running):
+            raise JobError("busy", "Another job changes the settings of this bus now.")
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:

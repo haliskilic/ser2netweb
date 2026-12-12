@@ -610,7 +610,11 @@ class CanHub:
             self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
             if self._job_session is s:
                 self._job_session = None
-        dropped, in_flight = self.sched.close_session(s.id)
+        # (under the delivery lock: an echo the scheduler has matched is then also queued for
+        # the history, or still counted in flight; the reader takes the same locks in this
+        # order)
+        with self._deliver_lock:
+            dropped, in_flight = self.sched.close_session(s.id)
         self._flush_tx_audit(only=s)
         hist = self.history
         if hist is not None:

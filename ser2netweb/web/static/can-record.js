@@ -530,14 +530,17 @@
       if (running) {
         var bar = el("progress", "job-progress");
         bar.max = 100;
-        if (prog.percent !== null && prog.percent !== undefined) bar.value = prog.percent;
+        // (a history replay's total is an estimate until its first loop is over: no value)
+        if (!r.estimated && prog.percent !== null && prog.percent !== undefined) bar.value = prog.percent;
         bar.setAttribute("aria-label", t("rp_progress", "Progress"));
         c.appendChild(bar);
       }
       var lines = el("ul", "cell-list rec-lines");
       function line(text) { lines.appendChild(el("li", "", text)); }
-      line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1) || r.frames || 0,
-             r.loop || 0, (+(r.position_s || 0)).toFixed(3), (+(r.duration_s || 0)).toFixed(3)));
+      if (r.estimated) line(t("rp_stats_about", "{0} frames sent (loop {1}), at {2} s; the range holds at most about {3} records.", r.sent || 0,
+                              r.loop || 0, (+(r.position_s || 0)).toFixed(3), r.frames || 0));
+      else line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1) || r.frames || 0,
+                  r.loop || 0, (+(r.position_s || 0)).toFixed(3), (+(r.duration_s || 0)).toFixed(3)));
       var lagAvg = r.lag_avg_ms === null || r.lag_avg_ms === undefined ? "–" : r.lag_avg_ms;
       if (p.asap) line(t("rp_timing_asap", "On the bus {0} ms after they were handed over on average, {1} ms at most.", lagAvg, r.lag_max_ms || 0));
       else line(t("rp_timing", "{0} late (at most {1} ms); on the bus {2} ms after their time on average, {3} ms at most.", r.late || 0,

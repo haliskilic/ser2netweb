@@ -9,12 +9,19 @@ counted in a GAP (records + gaps == the hub's rx + tx + dropped; a last marker f
 the kernel's count of frames it dropped at the end of a burst, which SocketCAN reports only
 with the next frame read); every frame the sender sent is in the history once (its counter
 in the data) unless a GAP counts it; the periodic sender's echoes are CAN_TX "ok" of its
-session; every churned session is opened and closed in the history. The hub's delivery
-latency (kernel time stamp to a session's sink, in the hub's reader thread) with the history
-on: the median p99 of PAIRS runs at most LATENCY_MARGIN_MS above the median of PAIRS runs
-without it, interleaved on the same machine (repeated once to absorb the machine's noise; not
-checked under coverage.py, which slows the reader itself). Printed: frames/s, history bytes/s on disk, CPU of this
-process (hub, feed and writer threads), the compression ratio, the latency percentiles.
+session; every churned session is opened and closed in the history. What the history
+costs the hub's reader is checked where it does not depend on how busy the machine is: the
+longest stretch of CPU time the history's threads (the CAN feed, the writer) run without
+letting the GIL go (StretchProbe; their p99 at most STRETCH_MS, below the 5 ms switch
+interval a waiting reader would otherwise wait for). The hub's delivery latency (kernel time
+stamp to a session's sink) is printed with and without the history for information only: on a
+shared machine or runner it depends on everything else that runs.
+
+The hub's own traffic (TX_CASES): a session sends at 500 and at 9000 frames/s (as a replay
+as fast as possible or a gateway would); every echo is a CAN_TX record, none had to be taken
+from the ring (the feed keeps up with transmit results), no GAP, and the feed's queue stays
+small. Printed: frames/s, history bytes/s on disk, CPU of this process (hub, feed and writer
+threads), the compression ratio, the latency percentiles, the stretches.
 
 A classic frame of 8 bytes takes about 111 bits on the wire (no stuffing; up to 135 with
 the worst stuffing): 1 Mbit/s full load is about 9000 such frames per second. vcan has no
@@ -30,7 +37,6 @@ import logging
 import os
 import shutil
 import socket
-import statistics
 import struct
 import subprocess
 import sys
@@ -43,7 +49,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ser2netweb import envvars
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import TxRequest
-from ser2netweb.can.history import attach
+from ser2netweb.can.history import BREATHE_S, BusHistory, attach
 from ser2netweb.can.hub import CanHub
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import Line
@@ -128,8 +134,60 @@ def _wait_seen(hub, count: int, timeout: float) -> None:
 
 PERIODIC_MS = 10         # the hub's own periodic sender (its echoes: CAN_TX)
 CHURN_S = 0.1            # a session opened and closed this often during a run
-LATENCY_MARGIN_MS = 2.0  # p99 with the history at most this above the runs without it
-PAIRS = 3                # runs without / with, interleaved, whose median p99 is compared
+STRETCH_MS = 5.0         # the history threads' p99 CPU stretch without a GIL yield, at most
+TX_CASES = ((500, 2.0), (9000, 2.0))   # the hub's own traffic: (frames/s, seconds)
+TX_PEAK = 5000           # the feed's queue (queued + held) during them, at most
+
+
+class StretchProbe:
+    """CPU time (time.thread_time) the history's threads run between two points where they
+    let the GIL go: the writer's turns (HistoryStore._work) split where its _breathe really
+    slept, the CAN feed's passes (BusHistory._drain) split where its _breathe really slept.
+    That is what a waking reader thread may wait for (up to the switch interval) whatever
+    else the machine runs."""
+
+    def __init__(self) -> None:
+        self.stretches: dict[str, list[float]] = {"writer": [], "feed": []}
+        self._mark = threading.local()
+        self._saved: list[tuple[type, str, object]] = []
+
+    def __enter__(self) -> "StretchProbe":
+        probe = self
+        for cls, turn, breathe, name, pause in (
+                (HistoryStore, "_work", "_breathe", "writer", HistoryStore.YIELD_S),
+                (BusHistory, "_drain", "_breathe", "feed", BREATHE_S)):
+            orig_turn, orig_breathe = getattr(cls, turn), getattr(cls, breathe)
+            self._saved += [(cls, turn, orig_turn), (cls, breathe, orig_breathe)]
+
+            def timed_turn(self_, _orig=orig_turn, _name=name):
+                probe._mark.t = time.thread_time()
+                try:
+                    return _orig(self_)
+                finally:
+                    probe.stretches[_name].append(time.thread_time() - probe._mark.t)
+
+            def timed_breathe(self_, _orig=orig_breathe, _name=name, _pause=pause):
+                cpu, wall = time.thread_time(), time.perf_counter()
+                _orig(self_)
+                if time.perf_counter() - wall >= _pause / 2 and hasattr(probe._mark, "t"):
+                    probe.stretches[_name].append(cpu - probe._mark.t)   # (it let go here)
+                    probe._mark.t = time.thread_time()
+
+            setattr(cls, turn, timed_turn)
+            setattr(cls, breathe, timed_breathe)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        for cls, name, orig in reversed(self._saved):
+            setattr(cls, name, orig)
+
+    def summary(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for name, xs in self.stretches.items():
+            xs = sorted(xs)
+            out[f"{name}_p99_ms"] = round(xs[int(len(xs) * 0.99)] * 1000, 3) if xs else 0.0
+            out[f"{name}_max_ms"] = round(xs[-1] * 1000, 3) if xs else 0.0
+        return out
 
 
 def _churn(hub, stop: threading.Event, opened: list) -> None:
@@ -160,6 +218,7 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
     hub = CanHub(cfg, log=LOG)
     feed = attach(hub, line, LOG) if history else None
     sink = LatencySink()
+    probe = StretchProbe()
     hub.start()
     try:
         deadline = time.monotonic() + 5
@@ -167,6 +226,7 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
             time.sleep(0.01)
         assert hub.state == "running", hub.snapshot()
         hub.open_session("native", "latency", "viewer", "", False, sink)
+        probe.__enter__()
         periodic = hub.open_session("native", "periodic", "operator", "10.0.0.8:1", True, None)
         hub.periodic_add(periodic, TxRequest(0, 0x7F0, 0, 8, bytes(8), 0, 0),
                          PERIODIC_MS * 1_000_000)
@@ -200,6 +260,7 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
         cpu1 = resource.getrusage(resource.RUSAGE_SELF)
         totals = hub.snapshot()["totals"]
     finally:
+        probe.__exit__()
         hub.stop(10)
         if store is not None:
             store.close()
@@ -210,7 +271,8 @@ def run(n: int, rate: int, size: int = 8, history: bool = True) -> dict:
            "cpu_percent": round(100 * cpu / wall, 1), "dropped_below": totals["dropped"],
            "lat_p50_ms": round(_pct(sink.delays, 0.50), 3),
            "lat_p99_ms": round(_pct(sink.delays, 0.99), 3),
-           "lat_max_ms": round(_pct(sink.delays, 1.0), 3), "delivered": len(sink.delays)}
+           "lat_max_ms": round(_pct(sink.delays, 1.0), 3), "delivered": len(sink.delays),
+           **probe.summary()}
     if history:
         r = HistoryReader(folder)
         counters = []
@@ -262,36 +324,110 @@ def _show(label: str, r: dict) -> None:
                   f"{r['sessions']} sessions churned",
                   f"disk {r['disk_bps'] / 1024:.1f} KiB/s ({r['bytes_per_frame']} B/frame)",
                   f"compression {r['ratio']}:1", f"recovered from the ring "
-                  f"{r['feed']['recovered']}"]
+                  f"{r['feed']['recovered']}",
+                  f"CPU stretches without a GIL yield: writer p99 {r['writer_p99_ms']} ms "
+                  f"(max {r['writer_max_ms']}), feed p99 {r['feed_p99_ms']} ms "
+                  f"(max {r['feed_max_ms']})"]
     print(f"  {label}: " + ", ".join(parts))
 
 
-def _pairs(n: int, rate: int, attempt: int) -> tuple[float, float]:
-    """PAIRS runs without and with the history, interleaved (the order alternates, so the
-    machine's ups and downs fall on both); the median p99 of each."""
-    p99: dict[bool, list[float]] = {False: [], True: []}
-    for i in range(PAIRS):
-        for history in ((False, True) if i % 2 == 0 else (True, False)):
-            r = run(n, rate, history=history)
-            p99[history].append(r["lat_p99_ms"])
-            _show(f"{'with' if history else 'without'} the history ({attempt}.{i + 1})", r)
-    return statistics.median(p99[False]), statistics.median(p99[True])
+def _check_stretches(r: dict, what: str) -> None:
+    if TRACED:   # (coverage.py's tracer slows every line: no CPU figure means anything)
+        return
+    for name in ("writer", "feed"):
+        assert r[f"{name}_p99_ms"] <= STRETCH_MS, \
+            f"{what}: the {name}'s p99 CPU stretch without a GIL yield is " \
+            f"{r[f'{name}_p99_ms']} ms (> {STRETCH_MS} ms)"
+
+
+def tx_run(rate: int, seconds: float) -> dict:
+    """The hub's own traffic: a session sends `rate` frames/s for `seconds` on vcan0 with
+    the history on. What it measured."""
+    tmp = tempfile.mkdtemp(prefix="s2n_can_load_tx_")
+    folder = os.path.join(tmp, "c-load")
+    pool = WriterPool()
+    store = HistoryStore(folder, "c-load", limit=4096 << 20, kind="can", pool=pool)
+    line = Line("c-load")
+    line.store = store
+    cfg = CanBusConfig.from_dict({"name": "vcan0", "adapter": {"backend": "socketcan",
+                                                               "channel": "vcan0"},
+                                  "bus": {"fd": False, "listen_only": False},
+                                  "tx": {"enabled": True, "session_queue": 20000},
+                                  "record": {"ring_frames": 100000}})
+    hub = CanHub(cfg, log=LOG)
+    feed = attach(hub, line, LOG)
+    assert feed is not None
+    probe = StretchProbe()
+    hub.start()
+    peak = 0
+    n = int(rate * seconds)
+    try:
+        deadline = time.monotonic() + 5
+        while hub.state != "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert hub.state == "running", hub.snapshot()
+        with probe:
+            s = hub.open_session("api", "sender", "operator", "10.0.0.7:1", True, None)
+            t0 = time.monotonic()
+            sent = 0
+            while sent < n:   # (paced: what is due every 10 ms)
+                due = min(n, int((time.monotonic() - t0) * rate) + 1)
+                if due > sent:
+                    codes = hub.submit(s, [TxRequest(0, 0x300 + ((sent + k) & 0xFF), 0, 8,
+                                                     (sent + k).to_bytes(8, "little"), 0, 0)
+                                           for k in range(due - sent)])
+                    sent += sum(1 for c in codes if c == "queued")
+                peak = max(peak, feed.describe()["queued"])
+                time.sleep(0.01)
+            took = time.monotonic() - t0
+            end = time.monotonic() + 30
+            while s.tx_ok < n and time.monotonic() < end:
+                peak = max(peak, feed.describe()["queued"])
+                time.sleep(0.01)
+            hub.close_session(s, "done")
+            assert feed.sync(30)
+            store.flush().result(60)
+        state = feed.describe()
+    finally:
+        hub.stop(10)
+        store.close()
+        pool.stop()
+    r = HistoryReader(folder)
+    ok = gap = 0
+    for ev in r.iter_events(types=["can_tx", "gap"]):
+        if ev.type == R.CAN_TX:
+            ok += ev.can_result == "ok"
+        else:
+            gap += int(ev.attrs.get("frames", 0))
+    shutil.rmtree(tmp, ignore_errors=True)
+    return {"rate": rate, "n": n, "fps": round(n / took), "tx_ok": ok, "gap": gap,
+            "peak": peak, "recovered": state["recovered"], **probe.summary()}
 
 
 def test_full_load_with_history():
     n, rate = (9000, 3000) if TRACED else (18000, 9000)
-    for attempt in (1, 2):
-        without, with_h = _pairs(n, rate, attempt)
-        bound = without + LATENCY_MARGIN_MS
-        if TRACED or with_h <= bound:
-            break
-        print(f"  (median p99 {with_h:.3f} ms > {bound:.3f} ms: once more, the machine may "
-              "have been busy)")
-    if not TRACED:
-        assert with_h <= bound, f"median p99 with the history {with_h:.3f} ms > {bound:.3f} ms"
+    without = run(n, rate, history=False)
+    with_h = run(n, rate, history=True)
+    _show("without the history", without)
+    _show("with the history", with_h)
+    _check_stretches(with_h, "received frames")
     print(f"load: {n} frames at {rate}/s (1 Mbit/s full load of 8-byte frames) and a "
-          f"periodic sender on vcan0 with the history: no frame unaccounted, the delivery "
-          f"latency's median p99 {with_h:.3f} ms (without: {without:.3f} ms)  OK")
+          f"periodic sender on vcan0 with the history: no frame unaccounted, the history's "
+          f"CPU stretches p99 writer {with_h['writer_p99_ms']} ms / feed "
+          f"{with_h['feed_p99_ms']} ms (latency p99 {with_h['lat_p99_ms']} ms; without the "
+          f"history {without['lat_p99_ms']} ms: information only)  OK")
+    for tx_rate, seconds in TX_CASES:
+        rate_ = tx_rate // 3 if TRACED else tx_rate
+        t = tx_run(rate_, seconds)
+        print(f"  the hub's own traffic: {t['n']} frames at {t['fps']}/s: {t['tx_ok']} CAN_TX "
+              f"ok, GAP {t['gap']}, recovered from the ring {t['recovered']}, feed peak "
+              f"{t['peak']}, stretches writer p99 {t['writer_p99_ms']} ms / feed p99 "
+              f"{t['feed_p99_ms']} ms (max {t['feed_max_ms']})")
+        assert t["tx_ok"] == t["n"] and t["gap"] == 0 and t["recovered"] == 0, t
+        assert t["peak"] <= TX_PEAK, t
+        _check_stretches(t, f"{rate_} frames/s sent")
+    print(f"load: the hub's own traffic at {', '.join(str(r) for r, _s in TX_CASES)} "
+          "frames/s: every echo a CAN_TX record, none from the ring, no GAP  OK")
 
 
 def long_matrix():

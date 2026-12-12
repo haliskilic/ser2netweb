@@ -311,6 +311,12 @@ class GatedLine:
             return False
         return self.inner.offer_can_tx(sid, frame, result)
 
+    def offer_can_tx_many(self, items):
+        self.tx_offers += 1
+        if self.tx_offers <= self.refuse_tx:
+            return False
+        return self.inner.offer_can_tx_many(items)
+
 
 def _raws(start, count, can_id=0x100):
     return [RawRx(1_800_000_000_000_000_000 + (start + i) * 1000, 0, can_id, 0, 4,
@@ -1041,6 +1047,263 @@ def test_remote_requests_keep_their_length():
           "it with that DLC  OK")
 
 
+# ---------------------------------------------------------------------------- re-review fixes
+class _TakeAll:
+    """A line that takes everything at once (counts what it got)."""
+    recording = True
+    store = None
+
+    def __init__(self):
+        self.rx = self.tx = self.calls = 0
+
+    def offer_can_rx(self, frames):
+        self.calls += 1
+        self.rx += len(frames)
+        return True
+
+    def offer_can_tx_many(self, items):
+        self.calls += 1
+        self.tx += len(items)
+        return True
+
+
+class _NoHub:
+    _seq = 0
+
+
+def test_transmit_results_handed_over_in_runs():
+    for every, n in ((1, 20_000), (3, 30_000)):
+        line = _TakeAll()
+        feed = BusHistory(_NoHub(), line)
+        pending = feed._pending
+        for i in range(n):
+            f = Frame(i + 1, i, 0, 0x100, 0, 1, b"\x01", 0)
+            pending.append(("tx", 1, f, "ok", 1) if i % every == 0 else f)
+        stop = threading.Event()
+
+        def spin():
+            x = 0
+            while not stop.is_set():
+                x += 1
+        busy = threading.Thread(target=spin)
+        busy.start()
+        try:
+            t0 = time.perf_counter()
+            feed._offer()
+            took = time.perf_counter() - t0
+        finally:
+            stop.set()
+            busy.join()
+        tx = n // every + (1 if n % every else 0)
+        assert (line.tx, line.rx, len(pending)) == (tx, n - tx, 0), (line.tx, line.rx)
+        assert tx / took >= 10_000, f"{tx / took:.0f} transmit results/s with a busy thread"
+        if every == 1:   # (runs of transmit results: one call per OFFER_FRAMES of them)
+            assert line.calls <= n // 512 + 2, line.calls
+    print("transmit results go to the line in runs: >= 10 000 per second with another busy "
+          "thread in the process  OK")
+
+
+class _BigSink:
+    def __init__(self):
+        self.buffer = bytearray(1 << 16)
+
+    def frames(self, batch):
+        pass
+
+    def event(self, kind, data):
+        pass
+
+
+def test_closed_sessions_keep_no_buffers():
+    import gc
+    import weakref
+    bus = Bus("hist-n2")
+    try:
+        refs = []
+        for i in range(50):
+            sink = _BigSink()
+            refs.append(weakref.ref(sink))
+            s = bus.hub.open_session("web", f"u{i}", "viewer", f"10.0.0.{i + 1}:1", False, sink)
+            bus.hub.close_session(s, "gone")
+            del sink, s
+        assert bus.hub.history.sync(10)
+        gc.collect()
+        alive = sum(1 for r in refs if r() is not None)
+        assert alive == 0, f"{alive} closed sessions' sinks kept"
+        assert len(bus.hub.history._closed_sessions) == 50
+    finally:
+        bus.close()
+    print("a closed session leaves only its identity in the feed, never its buffers  OK")
+
+
+def test_refusal_after_the_close_is_not_its_frame():
+    bus = Bus("hist-n6", tx={"window": 1})
+    peer = SimNode(bus.name, "peer", RATE)
+    try:
+        s, sink = bus.session("alice")
+        peer.set_online(False)
+        assert bus.hub.submit(s, [_req(0x100, b"\x01", max_age_ns=10_000_000_000)]) == \
+            ["queued"]
+        time.sleep(0.3)
+        hsid = s.history_sid
+        bus.hub.close_session(s, "client went away")
+        assert bus.hub.submit(s, [_req(0x101, b"\x02")]) == ["not-allowed"]   # (too late)
+        time.sleep(0.2)
+        peer.set_online(True)
+        assert _wait(lambda: hsid in bus.rec.reader().session_table() and not
+                     bus.rec.reader().session_table()[hsid]["open"], 10)
+        evs = [e for e in bus.rec.events() if e.sid == hsid]
+        assert [(e.name, e.can_id, e.can_result) for e in evs if e.type != R.SESSION_OPEN] \
+            == [("can_tx", 0x100, "ok"), ("session_close", None, "")], evs
+        row = bus.rec.reader().session_table()[hsid]
+        assert (row["frames_out"], row["failed"]) == (1, 0), row
+        assert s.id not in bus.hub.history._refusals
+    finally:
+        peer.close()
+        bus.close()
+    print("a frame refused after its session closed is neither recorded nor taken for the "
+          "frame the close waits for  OK")
+
+
+def test_clock_steps_decided_by_time():
+    from ser2netweb.can.history_replay import _Steps
+    for step_s in (-3600, 3600):
+        step = step_s * 10**9
+        off = [0]
+        d = tempfile.mkdtemp(prefix="s2n_can_clk_")
+        pool = WriterPool(threads=1)
+        st = HistoryStore(os.path.join(d, "c-x"), "c-x", limit=64 << 20, kind="can", pool=pool,
+                          wall_ns=lambda: time.time_ns() + off[0])
+        t0 = time.time_ns()
+
+        def frames(first, ts0):
+            return [Frame(first + i, ts0 + i * 1_000_000, 0, 0x100 + first + i, 0, 1,
+                          bytes([i]), 0) for i in range(10)]
+        try:
+            st.offer_can_rx(frames(0, t0))                       # before the step
+            st.flush().result(10)
+            time.sleep(0.05)
+            off[0] = step                                       # the wall clock steps
+            st.offer_can_rx(frames(10, t0 + 10_000_000))        # received before, written after
+            st.flush().result(10)
+            st.offer_can_rx(frames(20, t0 + 20_000_000 + step))  # received after it
+            st.flush().result(10)
+            st.close()
+            r = HistoryReader(os.path.join(d, "c-x"))
+            assert any(e.type == R.CLOCK for e in r.iter_events(types=["clock"]))
+            spec = HistoryReplaySpec.from_dict({"from": t0 - 2 * abs(step) - 10**9})
+            out = list(history_frames(r, spec, until_no=10**9, to_ns=time.time_ns() + abs(step)))
+            assert len(out) == 30, len(out)
+            first = out[0][1].ts
+            offsets = [(f.ts - first) / 1e9 for _k, f in out]
+            assert max(offsets) < 0.1 and min(offsets) >= 0, (step_s, offsets)
+        finally:
+            pool.stop()
+            shutil.rmtree(d, ignore_errors=True)
+    # a step back: records long after it reach the times before it again, and still count
+    steps = _Steps()
+    w = 10_000 * 10**9
+    steps.add({"wall_ns": w, "step_ns": -100 * 10**9}, w)
+    assert steps.shift(w + 100 * 10**9) == 0          # a late frame from before the step
+    assert steps.shift(w + 1 * 10**9) == -100 * 10**9   # after it
+    assert steps.shift(w + 49 * 10**9) == -100 * 10**9  # ... reaching the middle
+    assert steps.shift(w + 70 * 10**9) == -100 * 10**9  # ... and past it: still after the step
+    print("replay: a step of the wall clock is decided by each record's time (a frame received "
+          "before it but written after it keeps its own)  OK")
+
+
+def test_loop_cache_is_bounded():
+    from ser2netweb.can.history_replay import LOOP_CACHE_BYTES, _LoopCache
+    cache = _LoopCache()
+    n = 0
+    while cache.add(n * 1000, TxRequest(0, 0x100 + (n & 0x3FF), 0, 8,
+                                        n.to_bytes(8, "little"), 0, 0)):
+        n += 1
+    assert cache.size() <= LOOP_CACHE_BYTES and n > 200_000, (cache.size(), n)
+    got = list(cache.items(7))
+    assert len(got) == n and got[5] == (5000, TxRequest(0, 0x105, 0, 8,
+                                                         (5).to_bytes(8, "little"), 0, 7))
+    print(f"replay loop cache: {n} classic frames in at most {LOOP_CACHE_BYTES >> 20} MiB "
+          f"({cache.size() / n:.0f} B/frame)  OK")
+
+
+def test_job_limit_before_the_history_is_read():
+    bus = Bus("hist-n10")
+    try:
+        bus.reg.per_bus = 1
+        blocker = ReplayJob.__new__(ReplayJob)   # (a running job taking the bus's place)
+        blocker.hub, blocker.id, blocker.state, blocker.configures = bus.hub, "x1", \
+            "running", False
+        blocker.ended = 0.0
+        bus.reg._jobs["x1"] = blocker
+        read = []
+
+        class Reader:
+            def usage(self):
+                read.append(1)
+                return {"segments": 1, "records": 1}
+
+        records = RecordManager(_FakeCan(bus, _FakeHistory(bus.rec)))
+        records._history_source = lambda bid: (Reader(), None, "c-x")
+        try:
+            records.history_replay(bus.hub.bus.id, {"from": 1}, user="op", role="operator")
+            raise AssertionError("started beyond the limit")
+        except JobError as e:
+            assert e.code == "busy", e.code
+        assert not read, "the history was read before the limit was looked at"
+        del bus.reg._jobs["x1"]
+    finally:
+        bus.close()
+    print("a history replay beyond the bus's job limit is refused before the history is "
+          "read  OK")
+
+
+def test_link_reading_without_change_keeps_gathering():
+    from ser2netweb.can.backend import LinkInfo
+    rec = Rec()
+    hub = CanHub(_cfg("hist-n11"), log=LOG)
+    feed = BusHistory(hub, rec.line)
+    try:
+        feed.link(LinkInfo(state="error-active", up=True))
+        assert feed._urgent.is_set()
+        feed._urgent.clear()
+        feed.link(LinkInfo(state="error-active", up=True))   # (nothing new)
+        assert not feed._urgent.is_set()
+    finally:
+        rec.close()
+    print("a link reading that changes nothing leaves the feed gathering frames  OK")
+
+
+def test_close_waiting_when_the_store_is_replaced():
+    rec = Rec()
+    hub = CanHub(_cfg("hist-n12"), log=LOG)
+    feed = BusHistory(hub, rec.line)
+    hub.history = feed
+    feed.start()
+    try:
+        s = hub.open_session("api", "zed", "operator", "", True, None)
+        assert feed.sync(5)
+        old = s.history_sid
+        feed.session_close(s, "bye", in_flight=1)            # (waits for a frame)
+        hub._sessions.pop(s.id, None)
+        assert feed.sync(5)
+        assert s.id in feed._closing
+        store2 = HistoryStore(rec.folder + "-2", "c-y", limit=8 << 20, kind="can",
+                              pool=rec.pool)
+        rec.line.store = store2                              # (switched off and on again)
+        feed._close_all()
+        store2.flush().result(5)
+        r2 = HistoryReader(rec.folder + "-2")
+        assert not [e for e in r2.iter_events(types=["session_close"]) if e.sid == old]
+        store2.close()
+    finally:
+        feed.stop()
+        rec.line.store = rec.store
+        rec.close()
+    print("a close waiting for frames is not written into a store that replaced the "
+          "session's  OK")
+
+
 class _Events:
     def __init__(self, events):
         self.events = events
@@ -1146,6 +1409,14 @@ def main():
     test_transmit_results_held_like_frames()
     test_replay_takes_clock_steps_out_and_bad_times_refused()
     test_remote_requests_keep_their_length()
+    test_transmit_results_handed_over_in_runs()
+    test_closed_sessions_keep_no_buffers()
+    test_refusal_after_the_close_is_not_its_frame()
+    test_clock_steps_decided_by_time()
+    test_loop_cache_is_bounded()
+    test_job_limit_before_the_history_is_read()
+    test_link_reading_without_change_keeps_gathering()
+    test_close_waiting_when_the_store_is_replaced()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
         why = "not Linux" if not sys.platform.startswith("linux") else \

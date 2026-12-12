@@ -3725,5 +3725,6 @@
   "A time range or one session of what this bus carried, sent to it again.": "Bu hattın taşıdıklarından bir zaman aralığı ya da bir oturum, hatta yeniden gönderilir.",
   "Replay from the history…": "Geçmişten oynat…",
   "As fast as possible, loops {0}{1}.": "Olabildiğince hızlı, tur {0}{1}.",
-  "On the bus {0} ms after they were handed over on average, {1} ms at most.": "Teslim edildikten ortalama {0} ms, en fazla {1} ms sonra hattaydılar."
+  "On the bus {0} ms after they were handed over on average, {1} ms at most.": "Teslim edildikten ortalama {0} ms, en fazla {1} ms sonra hattaydılar.",
+  "{0} frames sent (loop {1}), at {2} s; the range holds at most about {3} records.": "{0} çerçeve gönderildi (tur {1}), {2}. sn; aralıkta en fazla yaklaşık {3} kayıt var."
 }

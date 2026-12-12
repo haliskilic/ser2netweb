@@ -971,7 +971,10 @@ back to the oldest segment the size keeps. What a CAN bus's history has:
   flight at a bus-off, a flush, a restart, a lost adapter, or still queued when its session
   closed). Periodic frames are frames of their session, also the beats that fail. A session
   that closes while frames of it are still in the adapter keeps them: they are recorded
-  under it when they go, and its close after them. Refusals are recorded one by one up to
+  under it when they go, and its close after them (it waits at most 1 s for them, so a view
+  of the session may show up to a second of the bus after it ended; a frame that goes even
+  later still is its own, after its close). Frames its client still sends after the close
+  are not recorded. Refusals are recorded one by one up to
   20 per second and session; beyond that a `tx-refused` event counts them (by refusal, the
   first and last identifier), so a client that may not send can't fill the history. On an
   adapter without transmit confirmations (python-can interfaces other than Kvaser and the
@@ -1008,11 +1011,17 @@ lines). The History tab shows gaps where they are.
 bus's own every 10 ms and sessions opening and closing (a shared 6-core desktop, the history
 on vs off, `tests/test_can_history_load.py`): at 1 Mbit/s full load (9000 classic frames of
 8 bytes per second, 30 s) every frame was recorded, about 56 KB/s went to disk (6.3 bytes per
-frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. A frame reached
-a session in the same time as without the history in the median (0.5 ms), and at the 99th
-percentile within about 2 ms of runs without it (interleaved runs; the absolute figures
-depend on how busy the computer is). 100 MB keep about 30 minutes of a bus at full load,
-about five hours of one at 10 % load: give a busy bus more (its History tab).
+frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. When
+ser2netweb itself sends (9000 frames/s from a session), every echo was recorded and the
+history's queue stayed below 500 frames. The history's threads let the GIL go at least every
+few milliseconds of their own CPU time (p99 under 5 ms in those runs), so the hub's reader
+waits for them at most that long. How long a frame then takes to reach a session depends on
+how busy the computer is: in the median it was the same with and without the history (about
+0.5 ms); the 99th percentile varied from run to run far more than the history changed it on
+a loaded machine (several tens of milliseconds, with or without it), and it grows with the
+history when many busy Python threads share a heavily loaded computer. 100 MB keep about 30
+minutes of a bus at full load, about five hours of one at 10 % load: give a busy bus more
+(its History tab).
 
 **Replay from the history** (operators, as for replaying a recording): a time range, or one
 session, of the bus's history sent to the bus again, through the same replay as a log file's
@@ -1029,8 +1038,9 @@ received and sent ones, how long, the identifiers). Frames that never reached th
 goes with the DLC the history kept (length 0 from a history written before it kept one). The
 range ends when the replay starts: its own frames, which the history records too, are never
 played again in a later loop. The frames are read from the history as they go (the card's
-frame count is an estimate until the first loop is over; *Stop* ends it at once, also in a
-large range), and steps of the computer's clock recorded in the history are taken out of the
+frame count is an upper estimate until the first loop is over; *Stop* ends it at once, also in
+a large range; with several loops, one loop's frames are kept for the next ones when they fit
+in 8 MB, about 250 000 classic frames, else every loop reads the history again), and steps of the computer's clock recorded in the history are taken out of the
 times (a step forward is no pause, a step back no burst); `from` and `to` are the recorded
 times. As fast as possible, the gap between loops is kept and the card's lag is how long
 after it was handed over a frame was on the bus. The replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and

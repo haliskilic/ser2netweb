@@ -1711,6 +1711,8 @@ class RecordManager:
         # is still coming): prune_uploads() leaves them; _upload_lock keeps the two apart
         self._uploading: set[str] = set()
         self._upload_lock = threading.Lock()
+        # bus id -> held while a history replay's source is checked (one at a time per bus)
+        self._history_gates: dict[str, threading.Lock] = {}
         set_signal_hook(self._signal_hook)
 
     @property
@@ -1788,6 +1790,7 @@ class RecordManager:
                             audit=self.can.job_audit(bus_id), path=path,
                             log=self._logger(bus_id), name=name, discard=discard)
             job.check()          # (the file is read here, not under the registry's lock)
+            self.jobs.check_room(job)
             job.check_source()
             return self.jobs.add(job)
         except BaseException:
@@ -1831,7 +1834,16 @@ class RecordManager:
                                audit=self.can.job_audit(bus_id), reader=reader, flush=flush,
                                log=self._logger(bus_id), key=key)
         job.check()
-        job.check_source()
+        self.jobs.check_room(job)   # (the limits first: the check of the source is costly)
+        with self._lock:
+            gate = self._history_gates.setdefault(bus_id, threading.Lock())
+        if not gate.acquire(blocking=False):
+            raise JobError("busy", "Another replay from the traffic history of this bus is "
+                           "being started; try again in a moment.")
+        try:
+            job.check_source()
+        finally:
+            gate.release()
         return self.jobs.add(job)
 
     def history_preview(self, bus_id: str, spec: Any) -> dict[str, Any]:

@@ -27,7 +27,9 @@ queues it again for the history's writers:
     (what its own buffer dropped) and refusals ({code: count}). A session that closes with
     frames in the adapter has its SESSION_CLOSE written after their echoes (or failures),
     at most CLOSE_GRACE_S later, so they are its records; a frame of it that ends even
-    later is still recorded under it;
+    later is still recorded under it (after its close). Refusals of a session that closed
+    (its client still sending) are not recorded. Only the identity of a closed session is
+    kept (never its buffers);
   * LINE_EVENTs (`what`): bus-start / bus-stop, adapter (running with confirms_tx, missing,
     failed), bus-state (error-active, error-warning, error-passive, bus-off),
     bus-restarted (the controller's restart counter), bus-restart (asked for by a user),
@@ -52,7 +54,9 @@ hub's: they start again with every start of the hub). Frames the adapter or the 
 dropped before the hub saw them are a GAP record "adapter-dropped". When the history's
 memory budget has no room (its writers are behind), the thread holds the frames and the
 transmit results and offers them again (smaller parts first, then every RETRY_S), so its
-own queue fills up first and the ring covers what it then drops.
+own queue fills up first and the ring covers what it then drops. Frames and transmit
+results are handed over in runs (offer_can_rx, offer_can_tx_many), and the thread lets the
+GIL go after BREATHE_EVERY_S of work in a row (not while it is behind).
 
 A line whose history is off (or not open yet) takes nothing. A session already open when
 the history comes on is opened in it when it next does something (SESSION_OPEN with
@@ -87,15 +91,28 @@ GATHER_S = 0.05          # after frames, the thread lets more gather this long (
 STOP_S = 2.0             # how long stop() waits for what is queued to reach the line
 REFUSED_EACH = 20        # refusals of one session recorded one by one per REFUSED_S ...
 REFUSED_S = 1.0          # ... the rest counted into one tx-refused event
-CLOSE_GRACE_S = 5.0      # a closed session's SESSION_CLOSE waits this long for its frames
-CLOSED_KEPT = 4096       # closed sessions whose history number is kept (late echoes)
-DRAIN_YIELD = 256        # items between two yields of the GIL in the thread's loops
+CLOSE_GRACE_S = 1.0      # a closed session's SESSION_CLOSE waits this long for its frames
+CLOSED_KEPT = 4096       # closed sessions whose identity is kept (late echoes; ~200 B each)
+BREATHE_EVERY_S = 0.001  # the thread works this long in a row at most, then lets the GIL go
+BREATHE_S = 0.0001       # ... for this long (unless it is behind)
 
 # the queue's items (the first element of each tuple)
 _FRAMES, _TX, _OPEN, _CLOSE, _EVENT, _SYNC = range(6)
 
 # the hub's states the adapter event leaves out (bus-start / bus-stop say so)
 _QUIET_STATES = frozenset({"starting", "stopped"})
+
+
+class _Who(NamedTuple):
+    """What the history needs of a closed hub session (its frames that end later): never
+    the Session itself, which holds the client's buffers."""
+    id: int
+    kind: str
+    peer: str
+    user: str
+    role: str
+    may_tx: bool
+    opened: float
 
 
 class _Tx(NamedTuple):
@@ -163,6 +180,7 @@ class BusHistory:
         self._adapter: Optional[tuple[str, str]] = None
         self._refused: dict[int, _Refused] = {}           # hub sid -> this window's
         self._refusals: dict[int, dict[str, int]] = {}    # hub sid -> every refusal by code
+        self._gone: OrderedDict[int, None] = OrderedDict()  # closed hub sids (under _mu)
         # the thread's own
         self._last_seq = int(getattr(hub, "_seq", 0) or 0)
         # what waits to be handed to the line, in order: frames (CAN_RX) and
@@ -170,8 +188,9 @@ class BusHistory:
         self._pending: list[Any] = []
         self._sids: dict[int, int] = {}          # hub session id -> history session id
         self._open: dict[int, Session] = {}      # the hub's open sessions
-        # closed sessions: hub sid -> [Session, history sid, the store it is in]
+        # closed sessions: hub sid -> [_Who, history sid, the store it is in]
         self._closed_sessions: OrderedDict[int, list[Any]] = OrderedDict()
+        self._slice_end = 0.0      # _breathe(): when the thread lets the GIL go next
         # closes waiting for frames still in the adapter: hub sid -> its close
         self._closing: dict[int, dict[str, Any]] = {}
         self._store: Any = getattr(line, "store", None)
@@ -262,6 +281,8 @@ class BusHistory:
                     continue
                 tx = _Tx(o.ts or now, o.can_id, o.flags, o.data, o.length)
                 if tx_result(o.result) == "refused":
+                    if o.sid in self._gone:   # (its client still sending after the close)
+                        continue
                     codes = self._refusals.setdefault(o.sid, {})
                     codes[o.result] = codes.get(o.result, 0) + 1
                     if not self._count_refused(o.sid, o.result, tx, summaries):
@@ -316,6 +337,9 @@ class BusHistory:
             refusals = self._refusals.pop(s.id, None)
             if refusals:
                 counters["refusals"] = refusals
+            self._gone[s.id] = None
+            while len(self._gone) > CLOSED_KEPT:
+                self._gone.popitem(last=False)
             self._q.append((_CLOSE, s, reason or "closed", counters, in_flight, ts))
         self._urgent.set()
         if not self._wake.is_set():
@@ -340,15 +364,19 @@ class BusHistory:
             if restarts is not None:
                 self._restarts = restarts
             now = time.time_ns()
+            queued = False
             if state != previous and state != "unknown":
                 self._q.append((_EVENT, "bus-state", "", 0, {
                     "state": state, "previous": previous, "tec": tec, "rec": rec}, now))
+                queued = True
             if restarts is not None and before is not None and restarts > before:
                 self._q.append((_EVENT, "bus-restarted", "", 0, {
                     "restarts": restarts, "count": restarts - before}, now))
-        self._urgent.set()
-        if not self._wake.is_set():
-            self._wake.set()
+                queued = True
+        if queued:   # (a reading that changed nothing leaves the frames gathering)
+            self._urgent.set()
+            if not self._wake.is_set():
+                self._wake.set()
 
     def adapter(self, state: str, error: str = "", **details: Any) -> None:
         """The hub's state changed (running: the adapter is open; adapter-missing, error,
@@ -381,6 +409,7 @@ class BusHistory:
             if not self._urgent.is_set():   # (only frames so far: let more of them gather)
                 self._urgent.wait(GATHER_S)
             self._urgent.clear()
+            self._slice_end = time.perf_counter() + BREATHE_EVERY_S
             try:
                 self._drain()
                 self._expire()
@@ -412,9 +441,9 @@ class BusHistory:
             except IndexError:
                 break
             n += 1
-            if not n % DRAIN_YIELD:
-                time.sleep(0)   # (the hub's reader may want the GIL)
             kind = item[0]
+            if kind == _FRAMES or not n & 15:   # (a batch of frames is up to 256 of them)
+                self._breathe()
             if kind == _FRAMES:
                 _k, frames, dropped = item
                 with self._mu:
@@ -484,70 +513,91 @@ class BusHistory:
         self._pending.append(("tx", self._sid(hub_sid), frame, result, hub_sid))
 
     def _offer(self) -> None:
-        """Hands what waits to the line, in order: runs of frames (offer_can_rx) and
-        transmit results (offer_can_tx). While the line's memory budget has no room, tries
-        smaller parts, then again every RETRY_S (stopping: until stop()'s time is up, then
-        what is left is a GAP record)."""
+        """Hands what waits to the line, in order, in runs of up to OFFER_FRAMES: frames
+        (offer_can_rx) and transmit results (offer_can_tx_many; one at a time through
+        offer_can_tx on a line without it). While the line's memory budget has no room,
+        tries smaller runs, then again every RETRY_S (stopping: until stop()'s time is up,
+        then what is left is a GAP record). The handed-over head is removed once."""
         pending = self._pending
         if not pending:
             return
         line = self.line
         offer_rx = getattr(line, "offer_can_rx", None)
-        offer_tx = getattr(line, "offer_can_tx", None)
         size = OFFER_FRAMES
+        n_all = len(pending)
         i = 0
-        while i < len(pending):
-            item = pending[i]
-            if type(item) is tuple:
-                _t, hsid, frame, result, hub_sid = item
-                taken = bool(offer_tx(hsid, frame, result)) if offer_tx is not None else \
-                    line.can_tx(hsid, frame, result) is None
-                n = 1
-            else:
-                j = i
-                end = min(len(pending), i + size)
-                while j < end and type(pending[j]) is not tuple:
+        try:
+            while i < n_all:
+                is_tx = type(pending[i]) is tuple
+                j = i + 1
+                end = min(n_all, i + size)
+                while j < end and (type(pending[j]) is tuple) is is_tx:
                     j += 1
-                chunk = pending[i:j]
-                if offer_rx is None:
-                    line.can_rx(chunk)
-                    taken = True
+                run = pending[i:j]
+                if is_tx:
+                    taken = self._offer_tx(run)
+                elif offer_rx is None:
+                    line.can_rx(run)
+                    taken = len(run)
                 else:
-                    taken = bool(offer_rx(chunk))
-                n = len(chunk)
-            if taken:
-                if self.recording:
-                    self.recorded += n
-                i += n
-                if type(item) is tuple:
-                    # (what is handed over leaves the list first: a close this frame
-                    # completes is written right after it, without offering again)
-                    del pending[:i]
-                    i = 0
-                    self._held = len(pending)
-                    self._tx_done(item[4], result)
-                if i < len(pending):
-                    time.sleep(0)   # (the hub's reader may want the GIL)
-                continue
-            if size > OFFER_MIN and type(item) is not tuple:
-                size = max(OFFER_MIN, size // 4)   # (a smaller part may fit)
-                continue
-            if self._closed and time.monotonic() >= self._give_up:
-                rest = pending[i:]
-                seqs = [x.seq for x in rest if type(x) is not tuple] + \
-                       [getattr(x[2], "seq", 0) for x in rest if type(x) is tuple]
-                seqs = [s for s in seqs if s]
-                del pending[:]
-                self._held = 0
-                self._gap(len(rest), "history-busy", min(seqs) if seqs else 0,
-                          max(seqs) if seqs else 0)
-                return
+                    taken = len(run) if offer_rx(run) else 0
+                if taken:
+                    if self.recording:
+                        self.recorded += taken
+                    if is_tx:   # (a close these frames complete is written right after them)
+                        for item in run[:taken]:
+                            self._tx_done(item[4], item[3])
+                    i += taken
+                    self._held = n_all - i
+                    self._breathe()
+                    continue
+                if size > OFFER_MIN:
+                    size = max(OFFER_MIN, size // 4)   # (a smaller run may fit)
+                    continue
+                if self._closed and time.monotonic() >= self._give_up:
+                    rest = pending[i:]
+                    i = n_all
+                    seqs = [x.seq for x in rest if type(x) is not tuple] + \
+                           [getattr(x[2], "seq", 0) for x in rest if type(x) is tuple]
+                    seqs = [q for q in seqs if q]
+                    self._gap(len(rest), "history-busy", min(seqs) if seqs else 0,
+                              max(seqs) if seqs else 0, offer=False)
+                    break
+                self._held = n_all - i
+                time.sleep(RETRY_S)
+        finally:
             del pending[:i]
-            i = 0
             self._held = len(pending)
-            time.sleep(RETRY_S)
-        del pending[:]
-        self._held = 0
+
+    def _offer_tx(self, run: list[Any]) -> int:
+        """A run of CAN_TX items to the line: how many it took (all or none in one call;
+        one by one on a line without offer_can_tx_many)."""
+        items = [(it[1], it[2], it[3]) for it in run]
+        line = self.line
+        many = getattr(line, "offer_can_tx_many", None)
+        if many is not None:
+            return len(items) if many(items) else 0
+        one = getattr(line, "offer_can_tx", None)
+        if one is None:
+            for sid, frame, result in items:
+                line.can_tx(sid, frame, result)
+            return len(items)
+        k = 0
+        for sid, frame, result in items:
+            if not one(sid, frame, result):
+                break
+            k += 1
+        return k
+
+    def _breathe(self) -> None:
+        """After BREATHE_EVERY_S of work in a row, sleep BREATHE_S: the GIL goes to the
+        threads that wait for it (the hub's reader). Not while the thread is behind."""
+        now = time.perf_counter()
+        if now >= self._slice_end:
+            if self._queued + self._held < self.queue_frames // 4:
+                time.sleep(BREATHE_S)
+                now = time.perf_counter()
+            self._slice_end = now + BREATHE_EVERY_S
 
     def _fill(self, after: int, upto: int) -> None:
         """Frames after..upto the queue dropped: from the ring while it still has them, the
@@ -580,9 +630,11 @@ class BusHistory:
             last, self._last_seq = self._last_seq, upto
             self._fill(last, upto)
 
-    def _gap(self, count: int, why: str, first: int = 0, last: int = 0) -> None:
+    def _gap(self, count: int, why: str, first: int = 0, last: int = 0,
+             offer: bool = True) -> None:
         """A GAP record, after the frames before it (handed over first: waited for)."""
-        self._offer()
+        if offer:
+            self._offer()
         self.lost += count
         details = {"first_seq": first, "last_seq": last} if first else {}
         self.line.lost(count, "frames", why, 0, **details)
@@ -659,13 +711,14 @@ class BusHistory:
         hsid = self._sid(s.id)
         self._sids.pop(s.id, None)
         self._open.pop(s.id, None)
-        self._closed_sessions[s.id] = [s, hsid, self._store]
+        who = _Who(s.id, s.kind, s.peer, s.user, s.role, s.may_tx, s.opened)
+        self._closed_sessions[s.id] = [who, hsid, self._store]
         while len(self._closed_sessions) > CLOSED_KEPT:
             self._closed_sessions.popitem(last=False)
         if not hsid:
             return
         close = {"hsid": hsid, "reason": reason, "counters": counters, "ts": ts,
-                 "left": in_flight, "ok": 0, "failed": 0,
+                 "left": in_flight, "ok": 0, "failed": 0, "store": self._store,
                  "deadline": time.monotonic() + CLOSE_GRACE_S}
         if in_flight > 0:
             self._closing[s.id] = close   # (written when its frames are in, _tx_done)
@@ -674,8 +727,8 @@ class BusHistory:
 
     def _tx_done(self, hub_sid: int, result: str) -> None:
         close = self._closing.get(hub_sid)
-        if close is None:
-            return
+        if close is None or result not in ("ok", "failed"):
+            return   # (only the end of a frame that was in the adapter)
         close["left"] -= 1
         close["ok" if result == "ok" else "failed"] += 1
         if close["left"] <= 0:
@@ -683,6 +736,8 @@ class BusHistory:
             self._write_close(close, offer=False)   # (from _offer: its frames are in)
 
     def _write_close(self, close: dict[str, Any], offer: bool = True) -> None:
+        if close["store"] is not getattr(self.line, "store", None):
+            return   # (the store it was opened in is gone: it closed the session itself)
         counters = dict(close["counters"])
         counters["frames_out"] = counters.get("frames_out", 0) + close["ok"]
         counters["failed"] = counters.get("failed", 0) + close["failed"]
