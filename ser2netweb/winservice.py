@@ -231,7 +231,8 @@ def is_ours(registered: Optional[dict], name: str) -> bool:
 # What a data directory holds of its own (config.OWN_NAMES' folders): any other folder in a
 # 2.x default data directory may be another service's (named services kept theirs inside
 # %ProgramData%\\ser2net), so such a directory isn't moved.
-_OWN_FOLDERS = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "lost+found"})
+_OWN_FOLDERS = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "history",
+                          "lost+found"})
 
 
 def plan_data_move(registered: Optional[dict], old_name: str, name: str, data_dir: str,
