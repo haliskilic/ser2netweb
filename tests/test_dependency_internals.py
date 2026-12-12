@@ -4,8 +4,9 @@ ser2netweb subclasses a few classes of its dependencies and reads or replaces th
 private attributes: uvicorn's h11 protocol (ser2netweb/web/httpguard.py: the admin UI's
 connection limits and deadlines), pyserial-asyncio-fast's serial transport and pyserial's
 port classes (ser2netweb/engine/serial_compat.py), pyserial's RFC 2217 port manager
-(ser2netweb/engine/protocols/rfc2217.py), and Starlette's StaticFiles, BaseHTTPMiddleware
-and Route hooks. SURFACE lists every such part: the class (where ser2netweb imports it
+(ser2netweb/engine/protocols/rfc2217.py), and Starlette's StaticFiles and Route hooks.
+(GuardMiddleware, ser2netweb/web/server.py, is a plain ASGI middleware since 3.6.0: it
+builds on no private part of Starlette.) SURFACE lists every such part: the class (where ser2netweb imports it
 from), each method ser2netweb overrides or calls with the parameters it passes or takes,
 and each attribute it reads or replaces. Checked here against the installed release's own
 source code (read with ast, nothing of it run), whatever its version: a release that moves
@@ -127,9 +128,6 @@ SURFACE = [
     Part("starlette", [("starlette.staticfiles", "StaticFiles")],
          methods={"__init__": "directory, ...", "get_response": "path, scope"},
          ours=("ser2netweb/web/routes/__init__.py", "StaticAssets")),
-    Part("starlette", [("starlette.middleware.base", "BaseHTTPMiddleware")],
-         methods={"dispatch": "request, call_next"},
-         ours=("ser2netweb/web/server.py", "GuardMiddleware")),
     Part("starlette", [("starlette.routing", "Route")],
          methods={"__init__": "path, endpoint, ..."}, attributes=("app",),
          ours=("ser2netweb/web/starlette_compat.py", "_CopyRoute")),

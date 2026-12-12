@@ -782,9 +782,8 @@ def new_csrf_token() -> str:
 def csrf_token_matches(request: HTTPConnection, token: object) -> bool:
     """Compare a supplied token (header or form field) against the CSRF cookie.
 
-    Deliberately does NOT read the request body — reading it inside a
-    BaseHTTPMiddleware would drain the stream before the route handler can parse
-    the form. API/HTMX requests pass the token via the X-CSRF-Token header
+    Deliberately does NOT read the request body — reading it in the middleware
+    would drain the stream before the route handler can parse the form. API/HTMX requests pass the token via the X-CSRF-Token header
     (checked in middleware); plain HTML form posts pass _csrf in the body and are
     validated by their handlers, which read the form exactly once.
     """
