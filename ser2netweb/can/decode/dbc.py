@@ -709,6 +709,7 @@ def serve(parse: Callable[[bytes, str, Limits], dict[str, Any]]) -> int:
     """What the parser process does with `parse`: the request from stdin (u32 length,
     JSON header, the file), its own limits lowered first, the answer to stdout as JSON
     ({"ok": true, "db": model} or {"ok": false, "error": text})."""
+    workerproc.ignore_stop_signals()      # (the server stops it: workerproc.py)
     inp, out = sys.stdin.buffer, sys.stdout.buffer
     raw = _read_exact(inp, 4)
     if len(raw) < 4:

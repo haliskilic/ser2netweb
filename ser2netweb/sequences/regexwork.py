@@ -28,7 +28,8 @@ first needed), each used by one request at a time from one of the pool's own WOR
 threads: the event loop only waits, a request waiting for its turn is a future (it holds
 no thread of the server's default executor), and one whose caller gave up before its turn
 is dropped. Stopping the pool closes the processes' input (each ends by itself); only a
-stuck one is killed.
+stuck one is killed. At shutdown the pool is closed (Jobs.stop_all, after the jobs): no
+process is started again until it is opened (Jobs.load).
 
 The same approach as the content alerts' worker (contentworker.py, its own module there);
 the two are kept apart until they are merged.
@@ -213,10 +214,13 @@ class Pool:
             self._idle.put(p)
         self._executor = ThreadPoolExecutor(max_workers=size,
                                             thread_name_prefix="console-regex")
+        self.closed = False
 
     def _call(self, req: dict[str, Any]) -> dict[str, Any]:
         proc = self._idle.get()
         try:
+            if self.closed:
+                raise RegexUnavailable("is not available: ser2netweb is stopping")
             return proc.request(req)
         finally:
             self._idle.put(proc)
@@ -253,6 +257,16 @@ class Pool:
         """End the processes, each by its input closing (started again when needed)."""
         for p in self.procs:
             p.stop()
+
+    def close(self) -> None:
+        """At shutdown: end the processes and start none again (a request then raises
+        RegexUnavailable) until open()."""
+        self.closed = True
+        self.stop()
+
+    def open(self) -> None:
+        """At start: processes may be started again (after a close())."""
+        self.closed = False
 
 
 POOL = Pool()
@@ -387,6 +401,7 @@ def _answer(req: dict[str, Any], cache: dict[str, Any]) -> dict[str, Any]:
 def worker_main() -> int:
     """The process (WORKER_ARG of a frozen build runs this): requests from stdin, answers
     to stdout, until stdin ends."""
+    workerproc.ignore_stop_signals()
     if hasattr(signal, "SIGVTALRM"):
         signal.signal(signal.SIGVTALRM, _alarm)
     cache: dict[str, Any] = {}

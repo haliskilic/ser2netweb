@@ -23,10 +23,14 @@ the last block taken for the EOT's would end the transfer "done" with a truncate
   - a block goes again only on a NAK or no answer; when one that went more than once is
     ACKed, the receiver may answer its other copy too (a checksum receiver's start NAK
     that crossed block 1 sent it twice; so did a timeout whose ACK came just after it):
-    a moment (the block's line time, from the link's byte_s, and RESEND_SETTLE_S) lets
-    that answer come, and it is dropped;
+    a moment (the block's line time — the link's byte_s, a byte's frame at the port's
+    baud rate — and RESEND_SETTLE_S) lets that answer come, and it is dropped. This
+    assumes a receiver that answers a block it has already at once, as U-Boot's loadx /
+    loady, lrzsz's rx / rb and common bootloaders do; one that takes longer than that
+    for a copy (it writes even a copy to flash first) can still put the answers out of
+    step;
   - other bytes than the answer waited for (a "C" that crossed block 1, line noise) are
-    skipped; at the end the data acknowledged must be the files' size.
+    skipped.
 (The line time is not used to refuse an answer that comes "too soon": a USB device's
 virtual serial port ignores the baud rate and answers sooner than it.)
 
@@ -311,7 +315,7 @@ class Transfer:
 
     async def _data(self, src: Source) -> None:
         big = self.protocol in ("xmodem-1k", "ymodem") and self.crc
-        seq, left, acked = 1, src.size, 0
+        seq, left = 1, src.size
         while left > 0:
             size = 1024 if big and left > 128 else 128
             data = await src.read(min(size, left))
@@ -320,13 +324,8 @@ class Transfer:
             await self._block(seq, data, size)
             seq += 1
             left -= len(data)
-            acked += len(data)
             self.sent += len(data)
             self._note()
-        if acked != src.size:
-            await self.cancel()
-            raise StepFailed("transfer", f"{src.name}: {acked} of {src.size} bytes were "
-                                         "acknowledged")
 
     async def _expect_c(self) -> None:
         """YMODEM: the receiver asks for what comes next with "C" (an ACK it repeats, and
@@ -370,9 +369,6 @@ class Transfer:
                 await self._data(self.files[0])
                 await self._eot(False)
                 s.transcript.add("note", f"{self.files[0].name}: {self.files[0].size} bytes sent")
-            if self.sent != self.total:
-                raise StepFailed("transfer", f"{self.sent} of {self.total} bytes were "
-                                             "acknowledged")
             self.file_index = len(self.files) - 1
             self._note()
             return self.status()

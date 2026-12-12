@@ -1193,7 +1193,7 @@ class MappingRunner:
         # a command sequence or file transfer that alone writes now (hold_writers), and what
         # waits for it to end (unless_held)
         self._hold: Optional[WriterHold] = None
-        self._deferred: list = []
+        self._deferred: dict = {}    # fn -> what it does (for the log), in order
         self._after_hold: set[asyncio.Future] = set()   # (deferred work under way)
         co = mapping.options.closeon
         # nothing to close on UDP (ignored_settings says so at start)
@@ -1343,9 +1343,17 @@ class MappingRunner:
         self._log(f"{hold.label} released the serial port"
                   + (f" ({hold.total} bytes from other writers were discarded)"
                      if hold.total else ""))
-        deferred, self._deferred = self._deferred, []
+        deferred, self._deferred = list(self._deferred.items()), {}
         if deferred:
             self._later(self._run_deferred(hold, deferred))
+
+    async def deferred_done(self) -> None:
+        """Wait until what the last hold left to do (_run_deferred: its last bytes out of
+        the port, then the line put back, the close / open string) is done — at most
+        SETTLE_MAX_S and those actions: a new job takes the port only then, so it never
+        runs with a leaving client's line settings."""
+        while self._after_hold:
+            await asyncio.wait(set(self._after_hold))
 
     def _later(self, aw) -> None:
         task = asyncio.ensure_future(aw)
@@ -1357,11 +1365,11 @@ class MappingRunner:
         # RFC 2217 client's baud rate put back) would garble them
         with contextlib.suppress(Exception):
             await self.serial_settled(hold.written)
-        for fn in deferred:
+        for fn, what in deferred:
             if self._stop.is_set():
                 return
             if self._hold is not None:   # another job took the port meanwhile: after it
-                self.unless_held(fn)
+                self.unless_held(fn, what)
                 continue
             try:
                 done = fn()
@@ -1382,7 +1390,7 @@ class MappingRunner:
                 self._later(done)
             return
         if fn not in self._deferred:
-            self._deferred.append(fn)
+            self._deferred[fn] = what
             self._log(f"{self._hold.label} holds the serial port: {what} once it ends")
 
     def other_writers(self) -> list[dict]:

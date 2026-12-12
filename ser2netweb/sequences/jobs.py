@@ -300,7 +300,9 @@ class Jobs:
                                           if data_dir else None)
 
     async def load(self) -> None:
-        """At start: the jobs kept on disk (an interrupted one noted in the log)."""
+        """At start: the jobs kept on disk (an interrupted one noted in the log); the regex
+        workers may be started (again, after a stop_all)."""
+        REGEX_POOL.open()
         if self.store is None:
             return
         await asyncio.to_thread(self.store.load)
@@ -980,7 +982,7 @@ class Jobs:
             for t in pending:
                 with contextlib.suppress(BaseException):
                     await t
-        await asyncio.to_thread(REGEX_POOL.stop)   # (the regex worker processes)
+        await asyncio.to_thread(REGEX_POOL.close)   # (the regex workers: none started again)
 
     # ---------------- uploads
     def transfers_dir(self) -> str:

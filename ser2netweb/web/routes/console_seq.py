@@ -951,7 +951,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                     "parameters": [jid],
                     "responses": {"200": {"description": "text/plain", "content": {
                         "text/plain": {"schema": {"type": "string"}}}},
-                        "404": {"$ref": "#/components/responses/NotFound"}}}},
+                        **{code: {"$ref": f"#/components/responses/{name}"} for code, name in (
+                            ("401", "Unauthorized"), ("403", "Forbidden"),
+                            ("404", "NotFound"), ("503", "SetupIncomplete"))}}}},
         "/console/jobs/{jid}/stop": {
             "post": op("Stop a job (a transfer sends CAN CAN)", ("200", "ConsoleJob", "the job"),
                        "NotFound", write=True, parameters=[jid], description=who.strip())},
@@ -1002,7 +1004,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                          **{code: {"$ref": f"#/components/responses/{name}"} for code, name in (
                              ("400", "BadRequest"), ("401", "Unauthorized"),
                              ("403", "Forbidden"), ("404", "NotFound"),
-                             ("409", "Conflict"))}}}},
+                             ("409", "Conflict"), ("413", "TooLarge"),
+                             ("503", "SetupIncomplete"))}}}},
         "/console/transfers/{jid}": {
             "get": op("A file transfer's progress (a job)", ("200", "ConsoleJob", "the job"),
                       "NotFound", operator=True, parameters=[jid], description=who.strip())},

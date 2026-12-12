@@ -1549,7 +1549,8 @@ kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şe
 istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir BREAK — ve
 eşlemenin kendi kapanış metni (son istemci ayrıldı) ile açılış metni (port yeniden açıldı) iş
 bitene ve son baytları porttan çıkana kadar bekler, sonra geldikleri sırayla gider (kapanış
-metni yalnızca bu arada bir istemci geri gelmediyse); böylece iş hattı başladığı gibi tutar.
+metni yalnızca bu arada bir istemci geri gelmediyse); böylece iş hattı başladığı gibi tutar;
+hemen ardından başlatılan bir iş de bunu bekler.
 Cihazın gönderdiğini herkes almayı sürdürür. İşin sonucu atılanı ya da reddedileni kaynağına
 göre sayar. (Sparkplug
 yazmaları olan tek eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
@@ -1588,8 +1589,10 @@ bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadı�
 gönderilir (en çok 10 kez) — yalnızca bir NAK ya da yanıt gelmemesi yeniden gönderir, başka
 her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır, iki kez giden
 bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir başlangıç NAK'ı, zaman
-aşımının hemen ardından gelen bir onay) beklenip atılır, böylece hiçbir yanıt sonraki bloğun
-yanıtı sanılmaz; aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
+aşımının hemen ardından gelen bir onay) — bloğun hattaki süresi artı 0,25 sn — beklenip atılır,
+böylece hiçbir yanıt sonraki bloğun yanıtı sanılmaz (bu, elindeki bir bloğa hemen yanıt veren
+bir alıcı varsayar: U-Boot'un `loadx` / `loady`'si, `rx` / `rb` ve yaygın önyükleyiciler
+öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
 CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
 akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
 yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir

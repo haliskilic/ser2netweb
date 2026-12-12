@@ -35,9 +35,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   The parser process of a standalone (onefile) build unpacked its own copy of the bundle
   (about 60 MB) for every database it read, and left that copy in the temporary folder when
   a parse was stopped (too slow, too much memory). It now runs from the server's own unpacked
-  copy; helper processes are asked to end (their input closed) and killed only when stuck.
-
-### Fixed
+  copy; helper processes are asked to end (their input closed) and killed only when stuck,
+  ignore a Ctrl+C or service stop meant for the server, and on Windows end with it. The
+  timeout and the memory watch now reach the parser itself (before, its launcher), so **in
+  the Windows standalone build the parser's 1024 MB memory limit applies for the first
+  time**: a very large ARXML file that loaded there before may now be stopped with "needed
+  more than 1024 MB of memory".
 - The CAN bus form's script refuses a field key that would reach an object's prototype
   (`__proto__`, `constructor`, `prototype`); the keys come from the form itself, so nothing
   could set one, but the guard keeps it that way (code scanning alert 37).

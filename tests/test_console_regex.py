@@ -29,7 +29,9 @@ Run: python3 tests/test_console_regex.py
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import signal
 import sys
 import time
 
@@ -251,6 +253,7 @@ def test_frozen_worker_command():
     from ser2netweb.can.decode import dbc
     env = {"PATH": "/bin", "HOME": "/home/s", "TMPDIR": "/tmp/x",
            "SER2NETWEB_ADMIN_PASSWORD": "do-not-pass", "LD_LIBRARY_PATH": "/tmp/_MEIabc",
+           "LD_LIBRARY_PATH_ORIG": "/opt/lib", "PYTHONPATH": "/elsewhere",
            "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIabc", "_PYI_ARCHIVE_FILE": "/opt/s2n/s2n",
            "_PYI_PARENT_PROCESS_LEVEL": "1", "_MEIPASS2": "/tmp/_MEIabc"}
     bare = {"PATH": "/bin", "HOME": "/home/s", "TMPDIR": "/tmp/x"}
@@ -264,10 +267,12 @@ def test_frozen_worker_command():
     try:
         assert regexwork.worker_command() == [sys.executable, "--console-regex-worker"]
         assert dbc.worker_command() == [sys.executable, "--can-database-worker"]
+        # (and the library path the bootloader set: the bundle's shared libraries)
         assert workerproc.child_env(env) == {
             **bare, "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIabc",
             "_PYI_ARCHIVE_FILE": "/opt/s2n/s2n", "_PYI_PARENT_PROCESS_LEVEL": "1",
-            "_MEIPASS2": "/tmp/_MEIabc"}, workerproc.child_env(env)
+            "_MEIPASS2": "/tmp/_MEIabc", "LD_LIBRARY_PATH": "/tmp/_MEIabc",
+            "LD_LIBRARY_PATH_ORIG": "/opt/lib"}, workerproc.child_env(env)
     finally:
         if had:
             sys.frozen = saved
@@ -350,6 +355,43 @@ async def _graceful_stop(pool):
           "when needed  OK")
 
 
+async def _stop_signals_and_close(pool):
+    """A helper ignores SIGINT / SIGTERM (a Ctrl+C or a service stop reaches the whole
+    process group; the server stops its helpers after its jobs). A closed pool (shutdown)
+    starts no process again until it is opened."""
+    assert await pool.fullmatch(r"\d+", "4")
+    proc = pool.procs[0]._proc
+    assert proc is not None
+    if sys.platform != "win32":
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            os.kill(proc.pid, sig)
+        await asyncio.sleep(0.3)
+        assert proc.poll() is None, "a helper ended on a signal meant for the server"
+        assert pool.procs[0]._proc is proc and await pool.fullmatch(r"\d+", "5")
+    else:  # every helper is in the job object that ends it with the server
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE,
+                                       ctypes.POINTER(wintypes.BOOL)]
+        inside = wintypes.BOOL()
+        assert workerproc.kill_job(), "no job object"
+        assert k32.IsProcessInJob(int(proc._handle), workerproc.kill_job(),
+                                  ctypes.byref(inside)) and inside.value, "not in the job"
+    await asyncio.to_thread(pool.close)
+    assert proc.returncode == 0, proc.returncode
+    try:
+        await pool.fullmatch(r"\d+", "6")
+        raise AssertionError("a closed pool started a process")
+    except RegexUnavailable as e:
+        assert "stopping" in str(e), e
+    assert all(p._proc is None for p in pool.procs)
+    pool.open()
+    assert await pool.fullmatch(r"\d+", "7")
+    print("helpers ignore SIGINT / SIGTERM (Windows: in the kill-on-close job object); a "
+          "closed pool starts none again until opened  OK")
+
+
 async def _own_threads(pool):
     loop = asyncio.get_running_loop()
     many = [asyncio.ensure_future(pool.search(SLOW, SLOW_TEXT)) for _ in range(48)]
@@ -402,6 +444,7 @@ def test_worker():
             await _engine_wait(pool)
             await _compiled_in_worker(pool)
             await _graceful_stop(pool)
+            await _stop_signals_and_close(pool)
             await _own_threads(pool)
             await _long_match_at_timeout(pool)
             await _dead_worker()

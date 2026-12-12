@@ -50,6 +50,9 @@ async def held(runner: MappingRunner, label: str, job: str = "") -> AsyncIterato
     runner stopped."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
+    await runner.deferred_done()   # (the previous hold's last bytes out, the line put back)
+    if runner.status.state == "stopped":
+        raise Gone("the mapping stopped or restarted")
     h = WriterHold(label, job)
     other = runner.hold_writers(h)
     if other is not None:

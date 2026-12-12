@@ -601,6 +601,33 @@ async def _hold_close_string_and_restore():
     names = [(e[0], e[1]) for e in events if e[0] == "write"]
     assert names[-2:] == [("write", b"<last>"), ("write", b"OPEN\r")], names
     assert not h.report()["sources"], h.report()
+    # the next job taken while the last one's bytes still go out: it waits for them and
+    # for the line to be put back (it never runs at a leaving client's settings)
+    runner.status.state = "running"
+    await pump(runner, sb(1, 0, 0, 0x4B, 0))          # a client's 19200 again
+    assert ser.baudrate == 19200
+    h = hold.WriterHold("sequence “a” (job 6, test)", "6")
+    runner.hold_writers(h)
+    runner.unless_held(runner._restore_port_settings)
+    assert await runner.serial_write(b"<A's last>", "job", hold=h)
+    transport.pending = 10
+    runner.release_writers(h)
+    seen: list = []
+
+    async def job_b():
+        async with attach(runner, "sequence “b” (job 7, test)", job="7") as att:
+            seen.append(ser.baudrate)
+            await att.link.write(b"<B>")
+
+    b = asyncio.ensure_future(job_b())
+    await asyncio.sleep(0.2)
+    assert not seen, "job B took the port under job A's last bytes"
+    transport.pending = 0
+    await asyncio.wait_for(b, 5)
+    assert seen == [9600], seen
+    names = [(e[0], e[1]) for e in events if e[0] in ("write", "baudrate")]
+    assert names[-3:] == [("write", b"<A's last>"), ("baudrate", 9600), ("write", b"<B>")], \
+        names
     # a stopped runner: no hold (nothing would feed the job, nothing end it)
     stopped = bridge.MappingRunner(raw_mapping())
     try:
@@ -610,8 +637,8 @@ async def _hold_close_string_and_restore():
         pass
     print("hold: the close string sent after the job (not when a client came back), RFC "
           "2217 settings put back after the job's last bytes left the port, then a reopened "
-          "port's open string; a pool skips a held mapping, a stopped runner can't be "
-          "held  OK")
+          "port's open string; the next job waits for both; a pool skips a held mapping, a "
+          "stopped runner can't be held  OK")
 
 
 async def _bulk_memory():
@@ -703,6 +730,22 @@ def test_may_still_write():
     assert not js.may_still_write(who), "the token was deleted"
     print("a repeat's starter: an account turned viewer, a deleted token, open access off, "
           "a personal access token deleted, expired or switched off end it  OK")
+
+
+def test_frame_seconds():
+    """A byte's time on the line, for the XMODEM sender's wait after a resent block: its
+    whole frame (start, data, parity, stop bits) at the baud rate, from the open port, else
+    from the mapping's settings."""
+    from ser2netweb.sequences.port import frame_seconds
+    conf = types.SimpleNamespace(baudrate=9600, bytesize=8, parity="N", stopbits=1)
+    assert abs(frame_seconds(None, conf) - 10 / 9600) < 1e-12
+    for parity, stop, bits in (("N", 1, 10), ("E", 1, 11), ("N", 2, 11), ("O", 2, 12)):
+        ser = types.SimpleNamespace(baudrate=1200, bytesize=8, parity=parity, stopbits=stop)
+        assert abs(frame_seconds(ser, conf) - bits / 1200) < 1e-12, (parity, stop)
+    seven = types.SimpleNamespace(baudrate=0, bytesize=7, parity="E", stopbits=1)
+    assert abs(frame_seconds(seven, conf) - 10 / 9600) < 1e-12   # (no baud on the port)
+    assert frame_seconds(None, types.SimpleNamespace(baudrate=0)) == 0.0
+    print("a byte's line time: start + data + parity + stop bits at the baud rate  OK")
 
 
 def test_unsupported():
@@ -830,5 +873,6 @@ if __name__ == "__main__":
     test_engine()
     test_hold()
     test_unsupported()
+    test_frame_seconds()
     test_retention_and_library()
     test_may_still_write()

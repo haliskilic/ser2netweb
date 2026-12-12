@@ -62,6 +62,22 @@ def unsupported_code(mapping: MappingConfig, runner: Any) -> tuple[str, str]:
     return "", ""
 
 
+def frame_seconds(ser: Any, conf: Any) -> float:
+    """Seconds one byte takes on a serial line: (1 start + data + parity + stop bits) /
+    baud, read from the open port `ser` (pyserial's attributes), else from the mapping's
+    settings `conf`; 0 when neither says."""
+    def pick(name: str, default: Any) -> Any:
+        value = getattr(ser, name, None)
+        return value if value not in (None, "", 0) else getattr(conf, name, default)
+    try:
+        baud = float(pick("baudrate", 0))
+        bits = 1 + int(pick("bytesize", 8)) + float(pick("stopbits", 1))
+        bits += 0 if str(pick("parity", "N")).upper()[:1] in ("N", "") else 1
+    except (TypeError, ValueError):
+        return 0.0
+    return bits / baud if baud > 0 else 0.0
+
+
 class RunnerLink:
     """engine.Link on a runner: writes as the hold's owner (or, without a hold, as any
     writer named `label`)."""
@@ -90,15 +106,11 @@ class RunnerLink:
 
     @property
     def byte_s(self) -> float:
-        """The time one byte takes on the line at the port's baud rate (a start bit, 8 data
-        bits, a stop bit); 0 when it is not known. (xmodem.py: how long a resent block's
-        other copy takes to reach the device.)"""
-        ser = self.runner.serial_instance
-        try:
-            baud = float(getattr(ser, "baudrate", 0) or self.runner.mapping.serial.baudrate)
-        except (TypeError, ValueError, AttributeError):
-            return 0.0
-        return 10 / baud if baud > 0 else 0.0
+        """The time one byte takes on the line: its frame (a start bit, the data bits, a
+        parity bit if any, the stop bits) at the port's baud rate, as the port is set now
+        (else as the mapping says); 0 when it is not known. (xmodem.py: how long a resent
+        block's other copy takes to reach the device.)"""
+        return frame_seconds(self.runner.serial_instance, self.runner.mapping.serial)
 
     def set_lines(self, dtr: Optional[bool] = None, rts: Optional[bool] = None) -> bool:
         """Set the port's DTR / RTS lines (a board's reset); False when the port is not
@@ -150,9 +162,15 @@ class Attached:
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "") -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
-    holds it, Gone when the runner stopped (nothing would feed or close its inbox)."""
+    holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
+    exclusive job first waits for what the previous hold left to do (runner.deferred_done:
+    its last bytes out, a leaving client's line settings put back)."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
+    if exclusive:
+        await runner.deferred_done()
+        if runner.status.state == "stopped":
+            raise Gone("the mapping stopped or restarted")
     hold = WriterHold(label, job) if exclusive else None
     if hold is not None:
         other = runner.hold_writers(hold)

@@ -1492,7 +1492,8 @@ a client's leaving puts back on the line — an RFC 2217 client's settings (*res
 disconnect*), a BREAK it left on — and the mapping's own close string (the last client left)
 and open string (the port was reopened) wait until the job ends and its last bytes have
 left the port, then go in the order they came (the close string only if no client came back
-meanwhile), so the job keeps the line as it began with it. Everyone keeps receiving what
+meanwhile), so the job keeps the line as it began with it; a job started right after waits
+for that too. Everyone keeps receiving what
 the device sends. The job's result counts what was discarded or refused by source. (A Modbus gateway, the only mapping with Sparkplug
 writes, runs no sequences.)
 
@@ -1531,8 +1532,10 @@ file): the transfer waits 60 s for it. A block the receiver refuses or doesn't a
 sent again (10 times at most) — only a NAK or no answer sends it again, any other byte (a
 receiver's "C" that crossed the first block, line noise) is skipped, and when a block that
 went twice is acknowledged the answer to its other copy (a start NAK that crossed it, an
-acknowledgement that came just after the timeout) is waited for and dropped, so no answer
-is taken for the next block's; the transfer is *done* only once the receiver acknowledged
+acknowledgement that came just after the timeout) is waited for — the block's time on the
+line plus 0.25 s — and dropped, so no answer is taken for the next block's (this assumes a
+receiver that answers a block it already has at once, as U-Boot's `loadx` / `loady`, `rx` /
+`rb` and common bootloaders do); the transfer is *done* only once the receiver acknowledged
 every block and the end; **Stop** cancels it
 (CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
 a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
