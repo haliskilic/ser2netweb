@@ -123,8 +123,9 @@ itself.
   names the host, the instance and the mapping. *Client connected / disconnected* add the
   client's IP address and port; *Failed sign-in to this UI* adds the account name (or
   `(unknown user)`) and the IP address; *Serial device lost* and *Mapping failed to start*
-  the error. *Leave out personal data* sends addresses only as their network (`10.0.5.x`,
-  IPv6 /48) and no account names; *Send each recipient a message of their own* keeps the
+  the error; *Traffic content matched* (a mapping's content rules, none by default) an
+  excerpt of the traffic around the match, as it is. *Leave out personal data* sends
+  addresses only as their network (`10.0.5.x`, IPv6 /48) and no account names; *Send each recipient a message of their own* keeps the
   e-mail recipients from seeing each other. Where the data goes (and whether abroad) is up
   to the service you choose.
 - **LDAP sign-in:** the user name and password go to the directory server you set; its
@@ -344,8 +345,9 @@ başka hiçbiri varsayılan olarak açık değildir.
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
   kurulumu ve eşlemeyi adlandırır. *İstemci bağlandı / bağlantısı kesildi* istemcinin IP
   adresini ve portunu; *Bu arayüzde başarısız giriş denemesi* hesap adını (ya da
-  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı
-  ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
+  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı;
+  *Trafik içeriği eşleşti* (bir eşlemenin içerik kuralları, varsayılan olarak hiç yok)
+  trafikten eşleşmenin çevresindeki bir alıntıyı olduğu gibi ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
   gönderir, hesap adlarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
   alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.

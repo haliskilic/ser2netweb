@@ -29,6 +29,24 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
   compiled and run in a separate worker process with a time limit (a too slow or invalid one
   is refused when saved, or fails its step), never in ser2netweb's own process.
+- **Notifications on traffic content** (#194, [guide](docs/GUIDE.md#content-alerts)): a
+  mapping can have up to 20 content rules (the mapping form's *Content alerts*,
+  `options.content_rules` in the REST API) — a text, a regular expression or hex bytes in
+  what the device sends, what is sent to it, or both, each with a name, the least time
+  between its notifications (60 s by default) and an on/off switch. A match is written to
+  the mapping's log and sent as the new notification *Traffic content matched*
+  (`content_match`, ticked in Settings → *Notifications*) with the rule, the direction, the
+  time and a short excerpt; the generic JSON webhook gets them as fields (`mapping_id`,
+  `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …), Slack and Discord the
+  excerpt without pings. The matches a rule's interval holds back are counted in its next
+  notification. The rules run in a thread of their own on what the mapping's runner hands
+  to its monitors, find a pattern split over several reads, match text line by line (up to
+  4096 characters) in the mapping's console text encoding and hex in the raw bytes; a
+  regular expression whose search can take very long (`(a+)+`, `.*a.*b`, a back reference)
+  is refused, and one that still takes longer than 0.25 s is switched off. The rules are
+  mapping settings, live until saved as default. REST API feature `content-alerts`;
+  `config.json` changes only for a mapping that has rules (a release before 3.6.0 drops
+  them).
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**

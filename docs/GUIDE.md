@@ -39,6 +39,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 - [Live and default settings](#live-and-default-settings)
 - [Console commands and sequences](#console-commands-and-sequences)
 - [Change history](#change-history)
+- [Content alerts](#content-alerts)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -672,8 +673,10 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   the **system clock stepped** while ser2netweb runs (see *Time synchronisation*),
   **safe values written** (a gateway wrote points to their `safe_value`: the broker or the
   Sparkplug primary host was away for their `safe_after_s`), a **new ser2netweb release**
-  (once per release), **ser2netweb updated** (the first start of a newer version) and an
-  **update failed** (see *Updates*).
+  (once per release), **ser2netweb updated** (the first start of a newer version), an
+  **update failed** (see *Updates*) and **traffic content matched** (a mapping's content
+  rules: a text, regular expression or hex bytes in what the device sends or is sent, with
+  a short excerpt; see [Content alerts](#content-alerts)).
   Repeats are suppressed, and a test message can be sent. The same events are logged in all.log whether or not they are
   sent.
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
@@ -1636,6 +1639,73 @@ restart runs):
   `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)).
 
+## Content alerts
+
+A mapping can watch its own traffic for a text, a regular expression or hex bytes: the
+mapping form's **Content alerts** (up to 20 rules; the REST API's `options.content_rules`).
+A match is written to the mapping's log (and `all.log`) and sent as the notification
+**Traffic content matched** (`content_match`) with a short excerpt, when that event is ticked
+in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#can-buses)).
+
+- **A rule:** a name (blank: the notification names it by its pattern), the match type —
+  **Text** (the text as it is, letter case counts), **Regular expression** (Python syntax;
+  `(?i)` at the start ignores letter case) or **Hex bytes** (`02 FF 10`, `02:ff:10`,
+  `0x02 0xFF`, `02ff10`; up to 64 bytes) —, where to look (**What the device sends**, **What
+  is sent to the device** — by a client, the web console, MQTT or the poll string — or **Both
+  directions**; on a serial-to-serial bridge the device is port A: what port A sends, what
+  port B sends), **Notify at most every** so many seconds (1–86400, 60 by default) and an
+  **On** box. A text or regular expression has at most 256 characters.
+- **How it matches:** text and regular expressions are matched in the traffic decoded with
+  the mapping's *Console text encoding* (bytes it can't decode read as `�`), line by line: a
+  CR or an LF ends a line, so `^` and `$` are a line's start and end. A line is searched
+  as it grows, so a prompt without a line end (`login:`) is found too, and each match is
+  reported once. A line longer than 4096 characters is searched in windows of 4096
+  characters, 2048 apart: a match of up to 2048 characters is found anywhere in it. Hex
+  bytes are matched in the raw bytes, each occurrence once. A pattern that arrives split
+  over several reads is found all the same. The matching runs in a thread of its own,
+  never in the part of ser2netweb that moves the data, and reads what came at most ten
+  times a second; if it can't keep up (more than 1 MB waiting for a mapping), the rest is
+  left out, the mapping's log says how many bytes were not looked at, and nothing is
+  matched across that gap.
+- **Regular expressions are kept cheap:** besides the 4096-character window, a rule is
+  refused when its expression can take time out of all proportion to the line: a repeated
+  group with a repeat inside (`(a+)+`, `(\w+\s)*`: write `[\w\s]+`), alternatives inside a
+  repeat that can begin alike (`(a|a)*`), two repeats that can take the same characters and
+  something after them (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a
+  leading `.*` is not needed), a back reference (`\1`), and an expression that matches an
+  empty text (it would match every line). A rule whose search still takes longer than a
+  quarter of a second is switched off until it is changed, with a line in the mapping's
+  log.
+- **How often:** a rule notifies at most once per its interval; the matches in between are
+  counted, and the next notification says how many there were (`more_matches`). All
+  notifications together are still limited to 20 a minute.
+- **What is sent:** the title *ser2netweb `<node>`: `<mapping>` — traffic content matched*;
+  the text names the rule, its type, the direction, the time (with milliseconds) and the
+  excerpt — the line around the match (at most 200 characters; control characters as
+  `\x1b`), or for hex the matched bytes in brackets with up to 16 bytes on each side. The
+  generic JSON webhook also gets these fields:
+
+  ```json
+  {"event": "content_match", "mapping": "PLC-1", "node": "line-3", "detail": "...",
+   "mapping_id": "a1b2c3d4e5f6", "rule": "Overheat", "rule_index": 0, "match": "regex",
+   "pattern": "TEMP=(\\d+) ALARM", "direction": "from_device",
+   "matched_at": "2026-12-12T19:52:07.123+03:00", "excerpt": "TEMP=98 ALARM",
+   "excerpt_format": "text", "more_matches": 3}
+  ```
+
+  Slack gets the text with `&`, `<` and `>` escaped and Discord with mentions switched off,
+  so an excerpt can't ping anyone.
+- **Privacy:** the excerpt is traffic: it goes to the notification services as it is. Make no
+  rule that matches where passwords or other secrets are typed (what is sent to a console
+  after `Password:`).
+- **Live and default:** the rules are mapping settings, live until saved as default like
+  the others ([Live and default settings](#live-and-default-settings)); the rules that run
+  are the live ones, read again every second. A rule stored in `config.json` that can't be
+  used (written by hand) is
+  not used, and the mapping's log says why; the form and the REST API refuse it with the
+  reason. A version before 3.6.0 drops the rules when it saves `config.json`; a mapping
+  without rules is written as before.
+
 ## CAN buses
 
 A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
@@ -1877,6 +1947,11 @@ JSON `true` (`dual_stack`, `udp_broadcast`, `disconnect_without_device`, `open_o
 the MQTT `tx_enabled`, `proxy_hsts`, `email_separately`) refuse text as
 well; in a hand-edited `config.json` it leaves them off, with a start-up note. Keys that are
 not settings are ignored and named in the response's `warnings` list. An unexpected server error is a JSON `500` too.
+A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
+"pattern", "direction", "min_interval_s", "enabled"}`; the API feature `content-alerts`; left
+out of an answer when there are none): one that can't be used is refused with `400` and
+the reason (`Content rule 1: two repeats that can take the same characters, ...`); see
+[Content alerts](#content-alerts).
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
 would not validate — a start that would share a serial port, an MQTT client ID, a
 Sparkplug B edge node or a command topic with another enabled mapping, for example — and `500` (`save_failed`) when `config.json` can't be written (a full or

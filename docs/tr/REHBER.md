@@ -42,6 +42,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)
 - [Konsol komutları ve diziler](#konsol-komutları-ve-diziler)
 - [Değişiklik geçmişi](#değişiklik-geçmişi)
+- [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [CAN hatları](#can-hatları)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
@@ -688,7 +689,10 @@ düzenlemeye gerek yok.
   senkronizasyonu*) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
   `safe_value` değerini yazdı: broker ya da Sparkplug primary host, `safe_after_s` süresince
   yoktu), **yeni bir ser2netweb sürümü** (her sürüm için bir kez), **ser2netweb güncellendi**
-  (daha yeni bir sürümün ilk açılışı) ve **güncelleme başarısız** (bkz. *Güncellemeler*).
+  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. *Güncellemeler*) ve
+  **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
+  ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
+  [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)).
   Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
@@ -1697,6 +1701,71 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)).
 
+## Trafik içeriği uyarıları
+
+Bir eşleme kendi trafiğinde bir metni, bir düzenli ifadeyi ya da hex baytları izleyebilir:
+eşleme formundaki **İçerik uyarıları** (en fazla 20 kural; REST API'de
+`options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve o olay
+Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeriği eşleşti**
+(`content_match`) bildirimi olarak gönderilir. CAN hatlarının kendi alarmları vardır
+([CAN hatları](#can-hatları)).
+
+- **Bir kural:** bir ad (boşsa bildirim onu deseniyle adlandırır), eşleşme türü — **Metin**
+  (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
+  `(?i)` büyük/küçük harfi yok sayar) ya da **Hex baytlar** (`02 FF 10`, `02:ff:10`,
+  `0x02 0xFF`, `02ff10`; en fazla 64 bayt) —, nereye bakılacağı (**Cihazın gönderdikleri**,
+  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT ya da sorgu dizesi — veya
+  **İki yön**; seriden seriye bir köprüde cihaz A portudur: A portunun ve B portunun
+  gönderdikleri), **En sık bildirim aralığı** (1–86400 saniye, varsayılan 60) ve bir
+  **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir.
+- **Nasıl eşleşir:** metin ve düzenli ifadeler, eşlemenin *Konsol metin kodlaması* ile
+  çözülen trafikte (çözülemeyen baytlar `�` olarak okunur) satır satır eşleştirilir: bir CR
+  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur. Bir satır büyüdükçe
+  aranır, böylece satır sonu olmayan bir istem (`login:`) de bulunur ve her eşleşme bir kez
+  bildirilir. 4096 karakterden uzun bir satır 2048 karakter arayla 4096 karakterlik
+  pencerelerde aranır: 2048 karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex
+  baytlar ham baytlarda eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir
+  desen de bulunur. Eşleştirme kendi iş parçacığında çalışır, ser2netweb'in veriyi taşıyan
+  kısmında asla değil, ve gelenleri saniyede en fazla on kez okur; yetişemezse (bir eşleme
+  için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u kaç baytın bakılmadan
+  geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme çıkmaz.
+- **Düzenli ifadeler ucuz tutulur:** 4096 karakterlik pencerenin yanında, aranması satırla
+  orantısız uzun sürebilecek bir ifadeye sahip kural reddedilir: içinde tekrar olan tekrarlı
+  bir grup (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde
+  başlayabilen seçenekler (`(a|a)*`), aynı karakterleri alabilen ve ardından başka bir şey
+  gelen iki tekrar (`.*a.*b`, `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*`
+  gerekmez), bir geri başvuru (`\1`) ve boş metinle eşleşen bir ifade (her satırla
+  eşleşirdi). Araması yine de çeyrek saniyeden uzun süren bir kural, değiştirilene kadar
+  kapatılır ve eşlemenin log'una bir satır yazılır.
+- **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
+  sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). Tüm bildirimler
+  birlikte yine dakikada 20 ile sınırlıdır.
+- **Ne gönderilir:** başlık *ser2netweb `<düğüm>`: `<eşleme>` — trafik içeriği eşleşti*; metin
+  kuralı, türünü, yönü, zamanı (milisaniyesiyle) ve alıntıyı verir — eşleşmenin çevresindeki
+  satır (en fazla 200 karakter; kontrol karakterleri `\x1b` gibi) ya da hex için köşeli
+  parantez içinde eşleşen baytlar ve her iki yanında 16 bayta kadar. Genel JSON webhook şu
+  alanları da alır:
+
+  ```json
+  {"event": "content_match", "mapping": "PLC-1", "node": "hat-3", "detail": "...",
+   "mapping_id": "a1b2c3d4e5f6", "rule": "Aşırı ısınma", "rule_index": 0, "match": "regex",
+   "pattern": "TEMP=(\\d+) ALARM", "direction": "from_device",
+   "matched_at": "2026-12-12T19:52:07.123+03:00", "excerpt": "TEMP=98 ALARM",
+   "excerpt_format": "text", "more_matches": 3}
+  ```
+
+  Slack metni `&`, `<` ve `>` kaçışlı, Discord ise bahsetmeler kapalı alır; bir alıntı
+  kimseyi çağıramaz.
+- **Gizlilik:** alıntı trafiğin kendisidir: bildirim servislerine olduğu gibi gider. Parola ya
+  da başka gizli bilgilerin yazıldığı yerle eşleşen bir kural yapmayın (bir konsola
+  `Password:`'ten sonra gönderilenler gibi).
+- **Canlı ve varsayılan:** kurallar eşleme ayarlarıdır, diğerleri gibi varsayılan olarak
+  kaydedilene kadar canlıdır ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar));
+  çalışan kurallar canlı olanlardır ve her saniye yeniden okunur. `config.json`'da saklanan
+  ve kullanılamayan bir kural (elle yazılmış) kullanılmaz, eşlemenin log'u nedenini söyler;
+  form ve REST API onu nedeniyle reddeder. 3.6.0'dan önceki bir sürüm `config.json`'u
+  kaydederken kuralları atar; kuralı olmayan bir eşleme eskisi gibi yazılır.
+
 ## CAN hatları
 
 ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
@@ -1957,6 +2026,11 @@ reddeder; elle düzenlenmiş bir `config.json`'da metin onları kapalı bırakı
 düşülür. Ayar olmayan anahtarlar yok sayılır ve yanıttaki `warnings` listesinde
 adlandırılır. Beklenmeyen bir sunucu hatası da JSON bir `500`
 döner.
+Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
+"direction", "min_interval_s", "enabled"}` listesi; API özelliği `content-alerts`; hiç yoksa
+yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
+two repeats that can take the same characters, ...`); bkz.
+[Trafik içeriği uyarıları](#trafik-içeriği-uyarıları).
 Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğrulanmıyorsa — örneğin
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya
 da komut topic'ini kullanacak bir başlatmada — `400` (`validation`),
