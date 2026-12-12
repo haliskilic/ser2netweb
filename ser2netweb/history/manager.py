@@ -137,6 +137,10 @@ class Line:
         if st is not None:
             st.can_rx(frames)
 
+    def offer_can_rx(self, frames: Any) -> bool:
+        st = self.store
+        return st.offer_can_rx(frames) if st is not None else True
+
     def can_tx(self, sid: int, frame: Any, result: str) -> None:
         st = self.store
         if st is not None:
@@ -147,10 +151,11 @@ class Line:
         if st is not None:
             st.event(what, user, sid, **details)
 
-    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0) -> None:
+    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0,
+             **details: Any) -> None:
         st = self.store
         if st is not None:
-            st.lost(count, unit, why, sid)
+            st.lost(count, unit, why, sid, **details)
 
     def set_settings(self, settings: dict[str, Any]) -> None:
         st = self.store

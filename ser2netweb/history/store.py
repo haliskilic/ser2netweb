@@ -4,9 +4,15 @@ Every call of the API below only queues (the event loop, the CAN hub's reader th
 any other thread may call it); the writer threads all lines share (pool.WriterPool) encode,
 compress and write, one store at a time each:
 
-  * records collect into a block until it has BLOCK_RAW_MAX raw bytes or its first record
-    is FLUSH_S old; the block is then compressed and written (and flushed), so what was
-    handed over is on disk about a second later;
+  * records are encoded into the block as they come (records.put_record; the frames of a
+    can_rx() hand-over as one record of columns, packed in C) until it has BLOCK_RAW_MAX
+    raw bytes or its first record is FLUSH_S old; the block is then compressed (zlib lets
+    other threads run meanwhile) and written, so what was handed over is on disk about a
+    second later;
+  * the writer holds the GIL in short stretches: traffic wakes it at most every COALESCE_S
+    (or once EAGER_BYTES wait; jobs and close at once), a turn takes up to BATCH items,
+    and after every YIELD_EVERY_S of work in a row it sleeps YIELD_S so that the event loop
+    and the CAN hub's reader get their turn;
   * a segment is closed (footer, fsync) once it reaches its size (SEGMENT_BYTES, smaller
     for a small limit) and the next one begins with a SNAPSHOT record (the sessions open
     then, the line's settings), so each segment stands alone;
@@ -58,7 +64,7 @@ from typing import Any, Callable, NamedTuple, Optional
 from .. import clockwatch, storage
 from . import records as R
 from .records import FormatError
-from .segment import (BLOCK_HEAD_LEN, ZERO_CHAIN, BlockRef, block_records, build_block,
+from .segment import (BLOCK_HEAD_LEN, FORMAT, ZERO_CHAIN, BlockRef, block_records, build_block,
                       build_footer, build_header, chain_next, file_reader, footer_blocks,
                       list_segments, parse_header, read_footer, read_manifest, scan_blocks,
                       segment_name, write_manifest)
@@ -145,7 +151,13 @@ class HistoryStore:
     RETRY_S = 5.0
     SPACE_CHECK_BYTES = MB
     HELD_MAX = 10000
-    BATCH = 512
+    BATCH = 4096
+    COALESCE_S = 0.05       # traffic waits this long for the writer (jobs, close: not)
+    EAGER_BYTES = MB        # ... unless this much of it waits
+    YIELD_EVERY_S = 0.001   # the writer works this long in a row at most, then
+    YIELD_S = 0.0001        # sleeps this long (other threads take the GIL), unless it is
+    #                         behind (a quarter of the line's memory share queued)
+    CAN_PIECE = 1024        # frames in one CAN_RX_BATCH record at most
     LOG_EVERY_S = 600.0
     RECORD_COST = 64    # bytes of memory a queued record takes besides its payload
     FRAME_COST = 160    # a queued CAN frame (a can.frame.Frame and its data)
@@ -163,6 +175,7 @@ class HistoryStore:
         self.label = label or key
         self.kind = kind
         self.limit = max(1, int(limit))
+        self._limit_now = self.limit   # (the writer's: set_limit takes effect in turn)
         self.settings: dict[str, Any] = dict(settings or {})
         self.deleted = False
         self._log = log or (lambda _m: None)
@@ -214,11 +227,21 @@ class HistoryStore:
         self._seg_min_ts: Optional[int] = None
         self._seg_max_ts: Optional[int] = None
         self._reopen: Optional[tuple[str, int]] = None   # (path, size): written on at start
-        # the block being collected
-        self._buf: list[tuple[int, int, int, bytes]] = []
-        self._buf_raw = 0
-        self._buf_since = 0.0
-        self._buf_sess: list[tuple[int, str, int, dict[str, Any]]] = []
+        self._reopen_close = False
+        # the block being collected (encoded as the records come: records.put_record)
+        self._raw = bytearray()
+        self._blk_n = 0                     # its records (a CAN_RX_BATCH counts its frames)
+        self._blk_base = 0                  # its first record's time (the deltas' base)
+        self._blk_lo = self._blk_hi = 0     # its smallest / largest record time
+        self._blk_since = 0.0               # time.monotonic() at its first record
+        self._blk_types = [0] * 16          # its records per type
+        self._blk_loss = [0, 0, 0]          # bytes, frames, records in it (lost if unwritten)
+        self._blk_sess: list[tuple[int, str, int, int, dict[str, Any]]] = []
+        self._wake_pending = False          # the pool will wake the writer (COALESCE_S)
+        self._slice_end = 0.0               # time.perf_counter() the writer breathes at
+        # since the store opened (metrics, notifications): bytes of blocks written, and
+        # what the GAP records said was not recorded (gaps: how many GAP records)
+        self._totals = {"written": 0, "gaps": 0, "bytes": 0, "frames": 0, "records": 0}
         # pausing
         self._paused = ""                 # why ("disk-low" | "write-error"), "" while writing
         self._low_space = False
@@ -279,6 +302,19 @@ class HistoryStore:
             return
         self._put((_CAN, frames))
 
+    def offer_can_rx(self, frames: Any) -> bool:
+        """can_rx() for a caller that keeps what does not fit (the CAN bus's history feed,
+        can/history.py): False, with nothing queued and nothing counted as lost, when the
+        memory budget has no room for the frames now; the caller tries again later, or
+        says what is missing itself (lost())."""
+        frames = tuple(frames)
+        if not frames or self._closing:
+            return True
+        if not self._pool.reserve(self, len(frames) * self.FRAME_COST):
+            return False
+        self._put((_CAN, frames))
+        return True
+
     def can_tx(self, sid: int, frame: Any, result: str) -> None:
         """A frame session `sid` had sent, and what became of it (records.CAN_RESULTS:
         ok, refused, expired, failed). frame: a can.frame.Frame (its ts is used) or a
@@ -286,7 +322,8 @@ class HistoryStore:
         if self._closing:
             return
         ts = getattr(frame, "ts", 0) or self._wall()
-        payload = R.can_tx_payload(result, frame.can_id, frame.flags, frame.data)
+        payload = R.can_tx_payload(result, frame.can_id, frame.flags, frame.data,
+                                   getattr(frame, "length", 0))
         if not self._pool.reserve(self, self.FRAME_COST):
             with self._lock:
                 self._lost["frames"] += 1
@@ -301,11 +338,13 @@ class HistoryStore:
             self._put((_JSON, R.LINE_EVENT, self._wall(), sid,
                          {"what": what, "user": user, **details}))
 
-    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0) -> None:
+    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0,
+             **details: Any) -> None:
         """A GAP record for traffic that never reached the history (a session's queue
-        overflowed, the hub dropped frames): `count` of `unit` (bytes | frames)."""
+        overflowed, the hub dropped frames): `count` of `unit` (bytes | frames), and
+        details (JSON values: which frames, by their sequence numbers)."""
         if count > 0 and not self._closing:
-            self._put((_JSON, R.GAP, self._wall(), sid, {"why": why, unit: count}))
+            self._put((_JSON, R.GAP, self._wall(), sid, {"why": why, unit: count, **details}))
 
     def set_settings(self, settings: dict[str, Any]) -> None:
         """The line's settings for the next SNAPSHOT records (no record of its own)."""
@@ -313,9 +352,11 @@ class HistoryStore:
             self._put((_SETTINGS, dict(settings)))
 
     def set_limit(self, limit: int, user: str = "") -> concurrent.futures.Future:
-        """A new limit (bytes): a LINE_EVENT history-limit (by `user`), then the oldest
-        segments are dropped until the rest fits (MARK)."""
-        return self._job(lambda: self._set_limit(int(limit), user))
+        """A new limit (bytes): `limit` says it at once; in turn, a LINE_EVENT history-limit
+        (by `user`), then the oldest segments are dropped until the rest fits (MARK)."""
+        was, self.limit = self.limit, max(1, int(limit))
+        new = self.limit
+        return self._job(lambda: self._set_limit(new, user, was))
 
     def clear(self, user: str = "") -> concurrent.futures.Future:
         """Delete everything recorded so far: the segment being written is closed, the
@@ -325,11 +366,15 @@ class HistoryStore:
         return self._job(lambda: self._clear(user))
 
     def set_label(self, label: str) -> concurrent.futures.Future:
-        """The line was renamed: manifest.json (and the next SNAPSHOT records) say so."""
+        """The line was renamed: `label` says it at once, manifest.json (and the next
+        SNAPSHOT records) in turn."""
+        self.label = label
         return self._job(lambda: self._set_manifest(label=label))
 
     def set_deleted(self, deleted: bool) -> concurrent.futures.Future:
-        """The line was deleted (or came back): manifest.json says so."""
+        """The line was deleted (or came back): `deleted` says it at once, manifest.json in
+        turn."""
+        self.deleted = deleted
         return self._job(lambda: self._set_manifest(deleted=deleted))
 
     def flush(self) -> concurrent.futures.Future:
@@ -349,7 +394,9 @@ class HistoryStore:
         """What the store takes and covers now (no I/O): used (bytes of its files), limit,
         segments, oldest / newest (ns of the first and the last record written; None:
         none yet), records (the next record number - 1), open_sessions, paused ("" or
-        why: disk-low | write-error), error (the reason as text)."""
+        why: disk-low | write-error), error (the reason as text), totals (since the store
+        opened: written, the bytes of blocks written; gaps, the GAP records written, and
+        the bytes / frames / records they said were not recorded)."""
         return dict(self._stat)
 
     @property
@@ -365,7 +412,8 @@ class HistoryStore:
             else:
                 self._closing = closing = True
         if closing:
-            self._put(None)
+            self._q.append(None)
+            self._kick()
         self._finished.wait(timeout)
 
     async def aclose(self) -> None:
@@ -396,11 +444,25 @@ class HistoryStore:
         return job.future
 
     def _put(self, item: Any) -> None:
+        """Queue a record: the writer is woken within COALESCE_S (at once once EAGER_BYTES
+        of traffic wait), not for every record."""
         self._q.append(item)
-        self._kick()
+        if self._scheduled or self._wake_pending:
+            return  # (a writer has it in turn: it looks at the queue again before it stops)
+        if self._queued >= self.EAGER_BYTES:
+            self._kick()
+        else:
+            self._wake_soon()
+
+    def _wake_soon(self) -> None:
+        if not self._wake_pending:
+            self._wake_pending = True
+            self._pool.wake_at(self, time.monotonic() + self.COALESCE_S)
 
     def _kick(self) -> None:
         """Put the store in the pool's line unless it is there (or ended)."""
+        if self._scheduled:
+            return
         with self._lock:
             if self._scheduled or self._finished.is_set():
                 return
@@ -488,7 +550,8 @@ class HistoryStore:
                 size = os.fstat(fh.fileno()).st_size
                 head = parse_header(fh.read(4096))
                 foot = read_footer(file_reader(fh), size, head.length)
-                if foot is not None and foot.body_end > self.REOPEN_MAX:
+                if foot is not None and (foot.body_end > self.REOPEN_MAX
+                                         or head.fmt != FORMAT):
                     m = foot.meta
                     self._closed.append(_Seg(seq, path, size, head.prev_chain,
                                              m.get("min_ts"), m.get("max_ts"),
@@ -526,7 +589,7 @@ class HistoryStore:
         max_ts: Optional[int] = None
         for ref in blocks:
             try:
-                recs = block_records(data, ref.offset, ref)
+                recs = block_records(data, ref.offset, ref, head.fmt)
             except FormatError as e:
                 why = why or str(e)
                 good_end = ref.offset
@@ -568,6 +631,7 @@ class HistoryStore:
         self._next_sid = next_sid
         self._sessions = sessions
         self._reopen = (path, good_end)
+        self._reopen_close = head.fmt != FORMAT   # (an older format: closed, not written on)
         if cut:
             self._log(f"history {self.key}: segment {seq} was not closed (ser2netweb did not "
                       f"stop cleanly); {cut} bytes at its end were cut off"
@@ -589,6 +653,8 @@ class HistoryStore:
         wait, else woken by the pool when the next thing is due."""
         if self._finished.is_set():
             return
+        self._wake_pending = False
+        self._slice_end = time.perf_counter() + self.YIELD_EVERY_S
         if not self._begun:
             self._begun = True
             try:
@@ -633,6 +699,7 @@ class HistoryStore:
                     self._take(item)
             except Exception as e:
                 self._failed(e)
+            self._breathe()
         try:
             self._tick()
         except Exception as e:
@@ -649,6 +716,8 @@ class HistoryStore:
         if again:
             self._pool.schedule(self)
             return
+        if q:   # (queued while it stopped: _put saw it scheduled)
+            self._wake_soon()
         wait = self._timeout()
         if wait is not None:
             self._pool.wake_at(self, time.monotonic() + wait)
@@ -658,8 +727,8 @@ class HistoryStore:
         waits = []
         if self._paused:
             waits.append(self._retry_at - now)
-        elif self._buf:
-            waits.append(self._buf_since + self.FLUSH_S - now)
+        elif self._blk_n:
+            waits.append(self._blk_since + self.FLUSH_S - now)
         if self._pending:
             waits.append(self.RETRY_S)
         return max(0.0, min(waits)) if waits else None
@@ -680,70 +749,138 @@ class HistoryStore:
         if self._paused:
             self._miss(item)
             return
-        buf = self._buf
-        if not buf:
-            self._buf_since = time.monotonic()
         if kind == _REC:
             _k, rtype, ts, sid, payload = item
-            buf.append((rtype, ts, sid, payload))
-            self._buf_raw += len(payload) + 9
-        elif kind == _CAN:
-            frames = item[1]
-            raw, cap = self._buf_raw, self.BLOCK_RAW_MAX
-            pack = R.can_payload
-            for i, f in enumerate(frames):
-                payload = pack(f.can_id, f.flags, f.data)
-                buf.append((R.CAN_RX, f.ts, 0, payload))
-                raw += len(payload) + 12
-                if raw >= cap:
-                    self._buf_raw = raw
-                    try:
-                        self._seal()
-                        self._after_write()
-                    except Exception:
-                        self._missed["frames"] += len(frames) - i - 1  # (not taken yet)
-                        raise
-                    buf, raw = self._buf, self._buf_raw
-                    self._buf_since = time.monotonic()
-            self._buf_raw = raw
+            self._add1(rtype, ts, sid, payload)
+            if len(self._raw) >= self.BLOCK_RAW_MAX:
+                self._seal()
+                self._after_write()
+            return
+        if kind == _CAN:
+            self._take_can(item[1])
+            return
         elif kind == _CANTX:
             _k, ts, sid, payload = item
-            buf.append((R.CAN_TX, ts, sid, payload))
-            self._buf_raw += len(payload) + 12
+            self._add(R.CAN_TX, ts, sid, payload)
         elif kind == _META:
             _k, rtype, ts, sid, payload, meta = item
-            m = R.json_payload(meta)
-            buf.append((R.META, ts, sid, m))
-            buf.append((rtype, ts, sid, payload))
-            self._buf_raw += len(payload) + len(m) + 18
+            self._add(R.META, ts, sid, R.json_payload(meta))
+            self._add(rtype, ts, sid, payload)
         elif kind == _OPEN:
             _k, ts, sid, attrs = item
-            self._buf_sess.append((len(buf), "open", sid, attrs))
-            payload = R.json_payload(attrs)
-            buf.append((R.SESSION_OPEN, ts, sid, payload))
-            self._buf_raw += len(payload) + 9
+            self._blk_sess.append((self._blk_n, "open", sid, ts, attrs))
+            self._add(R.SESSION_OPEN, ts, sid, R.json_payload(attrs))
             self._sessions[sid] = {"ts": ts, **attrs}
             if sid >= self._next_sid:  # (an id from a store before a restart)
                 with self._lock:
                     self._next_sid = max(self._next_sid, sid + 1)
         elif kind == _CLOSE:
             _k, ts, sid, attrs = item
-            self._buf_sess.append((len(buf), "close", sid, attrs))
-            payload = R.json_payload(attrs)
-            buf.append((R.SESSION_CLOSE, ts, sid, payload))
-            self._buf_raw += len(payload) + 9
+            self._blk_sess.append((self._blk_n, "close", sid, ts, attrs))
+            self._add(R.SESSION_CLOSE, ts, sid, R.json_payload(attrs))
             self._sessions.pop(sid, None)
         elif kind == _JSON:
             _k, rtype, ts, sid, attrs = item
-            payload = R.json_payload(attrs)
-            buf.append((rtype, ts, sid, payload))
-            self._buf_raw += len(payload) + 9
+            self._add(rtype, ts, sid, R.json_payload(attrs))
+            if rtype == R.GAP:
+                totals = self._totals
+                totals["gaps"] += 1
+                for unit in ("bytes", "frames", "records"):
+                    n = attrs.get(unit)
+                    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
+                        totals[unit] += n
         elif kind == _SETTINGS:
             self.settings = item[1]
             return
-        if self._buf_raw >= self.BLOCK_RAW_MAX:
+        if len(self._raw) >= self.BLOCK_RAW_MAX:
             self._seal()
             self._after_write()
+
+    def _add(self, rtype: int, ts: int, sid: int, payload: bytes, n: int = 1,
+             lo: Optional[int] = None, hi: Optional[int] = None,
+             counted: Optional[int] = None) -> None:
+        """One record into the block being collected (n: the records it stands for, lo /
+        hi: the times they span; counted: the type they count as)."""
+        lo = ts if lo is None else lo
+        hi = ts if hi is None else hi
+        if not self._blk_n:
+            self._raw = R.block_start(ts)
+            self._blk_base, self._blk_lo, self._blk_hi = ts, lo, hi
+            self._blk_since = time.monotonic()
+        else:
+            if lo < self._blk_lo:
+                self._blk_lo = lo
+            if hi > self._blk_hi:
+                self._blk_hi = hi
+        R.put_record(self._raw, rtype, ts - self._blk_base, sid, payload)
+        self._blk_n += n
+        t = rtype if counted is None else counted
+        self._blk_types[t] += n
+        if t in R.CAN_TYPES:
+            self._blk_loss[1] += n
+        elif t in R.DATA_TYPES:
+            self._blk_loss[0] += len(payload)
+        else:
+            self._blk_loss[2] += n
+
+    def _add1(self, rtype: int, ts: int, sid: int, payload: bytes) -> None:
+        """_add() of one data record (TO_DEVICE, FROM_DEVICE, PAIR): the serial lines'
+        path, kept short."""
+        if self._blk_n:
+            if ts < self._blk_lo:
+                self._blk_lo = ts
+            elif ts > self._blk_hi:
+                self._blk_hi = ts
+        else:
+            self._raw = R.block_start(ts)
+            self._blk_base = self._blk_lo = self._blk_hi = ts
+            self._blk_since = time.monotonic()
+        R.put_record(self._raw, rtype, ts - self._blk_base, sid, payload)
+        self._blk_n += 1
+        self._blk_types[rtype] += 1
+        self._blk_loss[0] += len(payload)
+
+    def _take_can(self, frames: tuple) -> None:
+        """The frames of a can_rx() hand-over: CAN_RX_BATCH records of CAN_PIECE frames at
+        most (a frame the columns can't hold: a CAN_RX record each)."""
+        step = self.CAN_PIECE
+        for i in range(0, len(frames), step):
+            piece = frames[i:i + step]
+            t0 = piece[0].ts
+            enc = R.can_batch_payload(piece, t0)
+            if enc is None:
+                for f in piece:
+                    self._add(R.CAN_RX, f.ts, 0, R.can_payload(
+                        f.can_id, f.flags, f.data, getattr(f, "length", 0)))
+            else:
+                payload, lo, hi = enc
+                self._add(R.CAN_RX_BATCH, t0, 0, payload, len(piece), lo, hi, R.CAN_RX)
+            if len(self._raw) >= self.BLOCK_RAW_MAX:
+                try:
+                    self._seal()
+                    self._after_write()
+                except Exception:
+                    self._missed["frames"] += len(frames) - i - len(piece)  # (not taken yet)
+                    raise
+            self._breathe()
+
+    def _breathe(self) -> None:
+        """After YIELD_EVERY_S of work in a row, sleep YIELD_S: the GIL goes to the threads
+        that wait for it (a mere release would mostly be taken back at once). Not while
+        the writer is behind: then it keeps up first."""
+        now = time.perf_counter()
+        if now >= self._slice_end:
+            if self._queued < self._pool.line_max // 4:
+                time.sleep(self.YIELD_S)
+                now = time.perf_counter()
+            self._slice_end = now + self.YIELD_EVERY_S
+
+    def _reset_block(self) -> None:
+        self._raw = bytearray()
+        self._blk_n = 0
+        self._blk_types = [0] * 16
+        self._blk_loss = [0, 0, 0]
+        self._blk_sess = []
 
     def _miss(self, item: tuple) -> None:
         """While paused: traffic is counted, the records that say who did what are held."""
@@ -795,7 +932,7 @@ class HistoryStore:
             if now >= self._retry_at:
                 self._try_resume()
             return
-        if self._buf and now >= self._buf_since + self.FLUSH_S:
+        if self._blk_n and now >= self._blk_since + self.FLUSH_S:
             self._seal()
             self._after_write()
         if self._pending:
@@ -821,7 +958,11 @@ class HistoryStore:
             self._reopen = None
             if self._manifest_dirty:
                 self._write_manifest()
-            if self._seg_size >= self._seg_target():
+            if self._reopen_close:
+                self._reopen_close = False
+                self._finalize()
+                self._new_segment()
+            elif self._seg_size >= self._seg_target():
                 self._roll()
         else:
             if self._manifest_dirty:
@@ -839,7 +980,7 @@ class HistoryStore:
                 raise
 
     def _seg_target(self) -> int:
-        return min(self._segment_bytes, max(self.SEGMENT_MIN, self.limit // 8))
+        return min(self._segment_bytes, max(self.SEGMENT_MIN, self._limit_now // 8))
 
     def _new_segment(self) -> None:
         seq = max(self._seq + 1, self._anchor_seq)
@@ -868,33 +1009,36 @@ class HistoryStore:
             self._seg_counts = collections.Counter()
             self._seg_sessions = {}
             self._seg_min_ts = self._seg_max_ts = None
-        self._buf.insert(0, (R.SNAPSHOT, created, 0, R.json_payload(self._snapshot(seq))))
-        self._buf_sess = [(i + 1, k, sid, a) for i, k, sid, a in self._buf_sess]
-        self._buf_raw += 256
+        held = None
+        if self._blk_n:  # (never so: every caller writes its block first)
+            held = (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
+                    self._blk_since, self._blk_types, self._blk_loss, self._blk_sess)
+            self._reset_block()
+        self._add(R.SNAPSHOT, created, 0, R.json_payload(self._snapshot(seq)))
         self._seal()
+        if held is not None:
+            (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
+             self._blk_since, self._blk_types, self._blk_loss, self._blk_sess) = held
 
     def _snapshot(self, seq: int) -> dict[str, Any]:
         with self._lock:
             next_sid = self._next_sid
         return {"line": self.key, "label": self.label, "kind": self.kind, "seq": seq,
-                "next_sid": next_sid, "limit": self.limit, "settings": self.settings,
+                "next_sid": next_sid, "limit": self._limit_now, "settings": self.settings,
                 "sessions": {str(sid): s for sid, s in sorted(self._sessions.items())}}
 
     def _seal(self) -> None:
         """Write the block collected so far. Raises OSError (the records are lost then,
         and counted by _failed)."""
-        buf = self._buf
-        if not buf:
+        if not self._blk_n:
             return
         if self._fh is None:
             raise OSError(f"no segment of {self.key} is open")
         if self._unchecked >= self.SPACE_CHECK_BYTES:
             self._unchecked = 0
             self._ensure_space()
-        lo = min(r[1] for r in buf)
-        hi = max(r[1] for r in buf)
-        raw = R.encode_records(buf, lo)
-        first_no, n = self._next_no, len(buf)
+        raw, lo, hi = self._raw, self._blk_lo, self._blk_hi
+        first_no, n = self._next_no, self._blk_n
         mono = self._ref()
         block = build_block(raw, lo, hi, mono, first_no, n)
         offset = self._seg_size
@@ -903,19 +1047,22 @@ class HistoryStore:
         # (counted only once it is written)
         self._seg_hash.update(block)
         self._seg_size += len(block)
+        self._totals["written"] += len(block)
         self._unchecked += len(block)
         self._seg_index.append(BlockRef(offset, len(block) - BLOCK_HEAD_LEN, len(raw), lo, hi,
                                         mono, first_no, n))
         self._next_no += n
-        self._seg_counts.update(r[0] for r in buf)
-        for i, what, sid, attrs in self._buf_sess:
+        for t, c in enumerate(self._blk_types):
+            if c:
+                self._seg_counts[t] += c
+        for i, what, sid, ts, attrs in self._blk_sess:
             entry = self._seg_sessions.setdefault(sid, {"sid": sid})
-            entry[what] = {"ts": buf[i][1], "no": first_no + i, **attrs}
+            entry[what] = {"ts": ts, "no": first_no + i, **attrs}
         if self._seg_min_ts is None or lo < self._seg_min_ts:
             self._seg_min_ts = lo
         if self._seg_max_ts is None or hi > self._seg_max_ts:
             self._seg_max_ts = hi
-        self._buf, self._buf_raw, self._buf_sess = [], 0, []
+        self._reset_block()
         self._update_stat()
 
     def _after_write(self) -> None:
@@ -990,20 +1137,20 @@ class HistoryStore:
     def _enforce_limit(self, user: str = "") -> None:
         """Drop the oldest segments while all of them take more than the limit (MARK)."""
         total = self._seg_size + sum(s.size for s in self._closed)
-        if total <= self.limit:
+        if total <= self._limit_now:
             return
         if not self._closed and self._fh is not None:
             self._roll()   # (the limit was lowered below the segment being written)
             total = self._seg_size + sum(s.size for s in self._closed)
         n = 0
         for seg in self._closed:
-            if total <= self.limit:
+            if total <= self._limit_now:
                 break
             total -= seg.size
             n += 1
         dropped = self._drop_oldest(n)
         if dropped:
-            self._control(R.MARK, {"why": "limit", "user": user, "limit": self.limit,
+            self._control(R.MARK, {"why": "limit", "user": user, "limit": self._limit_now,
                                    "dropped": [s.seq for s in dropped],
                                    "anchor_seq": self._anchor_seq})
             self._update_stat()
@@ -1114,10 +1261,10 @@ class HistoryStore:
             self._seal()
             self._after_write()
 
-    def _set_limit(self, limit: int, user: str) -> None:
-        was, self.limit = self.limit, max(1, limit)
+    def _set_limit(self, limit: int, user: str, was: int) -> None:
+        self._limit_now = limit
         self._control(R.LINE_EVENT, {"what": "history-limit", "user": user,
-                                     "limit": self.limit, "was": was})
+                                     "limit": limit, "was": was})
         if self._paused:
             return
         self._seal()
@@ -1166,14 +1313,11 @@ class HistoryStore:
             or type(e).__name__
         self._paused = "disk-low" if low else "write-error"
         self._low_space = low
-        for rtype, _ts, _sid, payload in self._buf:
-            if rtype in R.CAN_TYPES:
-                self._missed["frames"] += 1
-            elif rtype in R.DATA_TYPES:
-                self._missed["bytes"] += len(payload)
-            else:
-                self._missed["records"] += 1
-        self._buf, self._buf_raw, self._buf_sess = [], 0, []
+        lost_bytes, lost_frames, lost_records = self._blk_loss
+        self._missed["bytes"] += lost_bytes
+        self._missed["frames"] += lost_frames
+        self._missed["records"] += lost_records
+        self._reset_block()
         self._retry_at = time.monotonic() + self.RETRY_S
         with self._lock:
             self.error = reason
@@ -1252,7 +1396,8 @@ class HistoryStore:
             "limit": self.limit, "segments": len(closed) + (1 if self._seg_path else 0),
             "oldest": oldest, "newest": newest, "records": self._next_no - 1,
             "open_sessions": len(self._sessions), "paused": self._paused,
-            "error": self.error, "label": self.label, "deleted": self.deleted}
+            "error": self.error, "label": self.label, "deleted": self.deleted,
+            "totals": dict(self._totals)}
 
 
 # ---------------------------------------------------------------------------- dormant folders

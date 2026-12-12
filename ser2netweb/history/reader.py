@@ -30,7 +30,7 @@ from typing import IO, Any, Iterable, Iterator, Optional, Union
 
 from .. import storage
 from . import records as R
-from .records import Event, FormatError, decode_records
+from .records import Event, FormatError, decode_block, first_record
 from .segment import (BLOCK_HEAD_LEN, MANIFEST, ZERO_CHAIN, BlockRef, Footer, SegHeader,
                       chain_next, check_block, footer_blocks, parse_header, parse_manifest,
                       read_footer, read_manifest, scan_blocks, segment_seq)
@@ -162,15 +162,8 @@ class _Scan:
         self.stopped = False              # the time budget ended it
 
 
-def _first_record(raw: bytes, base: int) -> Optional[tuple[int, int, int, bytes]]:
-    try:
-        rtype = raw[0]
-        d, i = R.get_uvarint(raw, 1)
-        sid, i = R.get_uvarint(raw, i)
-        n, i = R.get_uvarint(raw, i)
-    except IndexError:
-        return None
-    return (rtype, base + d, sid, raw[i:i + n]) if i + n <= len(raw) else None
+def _fmt(info: "SegInfo") -> int:
+    return info.header.fmt if info.header is not None else 2
 
 
 class HistoryReader:
@@ -285,7 +278,7 @@ class HistoryReader:
         try:
             entry = self._block(info, ref)
             if entry[1] is None:
-                recs = decode_records(entry[0], ref.min_ts)
+                recs = decode_block(entry[0], ref.min_ts, _fmt(info))
                 if len(recs) != ref.nrec:
                     raise FormatError(f"the block at offset {ref.offset} has the wrong "
                                       "number of records")
@@ -314,7 +307,7 @@ class HistoryReader:
         if info.blocks:
             try:
                 raw = self._block(info, info.blocks[0])[0]
-                first = _first_record(raw, info.blocks[0].min_ts)
+                first = first_record(raw, info.blocks[0].min_ts, _fmt(info))
                 if first is not None and first[0] == R.SNAPSHOT:
                     snap = Event(0, first[1], first[0], first[2], first[3]).attrs
                     snap = {**snap, "ts": first[1]}

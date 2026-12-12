@@ -3,7 +3,11 @@
 Checked, on files in a temporary folder (no sockets, no event loop):
   * every record type goes in through the store's API and comes back from the reader with
     its fields (META merged into its record, CAN ids with their flags, CAN_TX results);
-    the block encoding round trips at the varint edges and refuses a cut-off block;
+    the block encoding (format 2: base time, zigzag deltas; CAN frames in columns) round
+    trips at the varint edges and refuses a cut-off block; a remote request keeps the
+    length it asks for (in columns, alone, sent), one written without it reads as 0;
+    format 1 segments are still read, verified and closed;
+  * the writer is not woken for every record (COALESCE_S), only for jobs at once;
   * time ranges and every filter (session with its device-side records, direction, types,
     text, hex, CAN id/mask) across many segments give what a plain filter of all events
     gives; cursors page through the events both ways without loss or repetition and stay
@@ -43,6 +47,7 @@ Checked, on files in a temporary folder (no sockets, no event loop):
 Run: python3 tests/test_history_store.py
 """
 import contextlib
+import hashlib
 import io
 import itertools
 import json
@@ -64,7 +69,9 @@ from ser2netweb.history import records as R
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, verify_path,
                                        write_archive)
-from ser2netweb.history.segment import list_segments, read_manifest
+from ser2netweb.history.segment import (ZERO_CHAIN, build_block, build_footer, build_header,
+                                        chain_next, list_segments, read_manifest,
+                                        segment_name, write_manifest)
 from ser2netweb.history.store import HistoryStore
 
 KEY = "m-a00000000001"
@@ -146,6 +153,126 @@ def test_encoding():
           "refused  OK")
 
 
+def test_format_2_blocks_and_can_columns():
+    base = 1_800_000_000 * 10**9
+    raw = R.block_start(base)
+    recs = [(R.FROM_DEVICE, base, 0, b"x"), (R.TO_DEVICE, base - 5 * 10**9, 3, b"y" * 200),
+            (R.GAP, base + 2**40, 2**32 - 1, b"{}"), (R.LINE_EVENT, base + 1, 127, b"z" * 127),
+            (R.CLOCK, base - 2**50, 128, b"")]
+    for rtype, ts, sid, payload in recs:
+        R.put_record(raw, rtype, ts - base, sid, payload)
+    assert R.decode_block(bytes(raw), 0) == recs
+    assert R.first_record(bytes(raw), 0) == recs[0]
+    for cut in (3, 9, len(raw) - 1):
+        try:
+            R.decode_block(bytes(raw[:cut]), 0)
+        except R.FormatError:
+            continue
+        raise AssertionError(f"a format 2 block cut at {cut} decoded")
+    # CAN frames in columns: classic, extended, FD, a remote request asking for 8 bytes,
+    # an error frame; one far apart in time (8-byte deltas)
+    frames = [Frame(1, base, 0, 0x123, 0, 2, b"\x01\x02", 0),
+              Frame(2, base + 10, 0, 0x18DAF110 | CAN_EFF_FLAG, F_FD | F_BRS, 12, bytes(12), 0),
+              Frame(3, base - 7, 0, 0x7DF | CAN_RTR_FLAG, 0, 8, b"", 0),
+              Frame(4, base + 20, 0, CAN_ERR_FLAG | 4, 0, 8, b"\xff" * 8, 0)]
+    for extra in ([], [Frame(5, base + 10**12, 0, 0x1, 0, 1, b"\x05", 0)]):
+        group = frames + extra
+        payload, lo, hi = R.can_batch_payload(group, base)
+        assert (lo, hi) == (min(f.ts for f in group), max(f.ts for f in group))
+        raw = R.block_start(base)
+        R.put_record(raw, R.CAN_RX_BATCH, 0, 0, payload)
+        got = [R.Event(i, ts, t, sid, p) for i, (t, ts, sid, p) in
+               enumerate(R.decode_block(bytes(raw), 0))]
+        assert [(e.type, e.ts, e.can_id, e.can_flags, e.data, e.can_len) for e in got] == [
+            (R.CAN_RX, f.ts, f.can_id, f.flags, f.data, f.length) for f in group], got
+    # what the columns can't hold: no batch (the writer writes those one by one)
+    assert R.can_batch_payload([Frame(1, base, 0, 1, 0x1FF, 0, b"", 0)], base) is None
+    assert R.can_batch_payload([Frame(1, base, 0, 1, 0, 3, b"\x01", 0)], base) is None
+    assert R.can_batch_payload([Frame(1, base, 0, 1 | CAN_RTR_FLAG, 0, 1, b"\x01", 0)],
+                               base) is None
+    # a remote request on its own, sent, and one written before its length was kept
+    single = R.Event(0, base, R.CAN_RX, 0, R.can_payload(0x10 | CAN_RTR_FLAG, 0, b"", 6))
+    assert (single.data, single.can_len, single.to_dict()["can_len"]) == (b"", 6, 6)
+    sent = R.Event(0, base, R.CAN_TX, 2, R.can_tx_payload("ok", 0x10 | CAN_RTR_FLAG, 0, b"", 4))
+    assert (sent.data, sent.can_len, sent.can_result) == (b"", 4, "ok")
+    old = R.Event(0, base, R.CAN_RX, 0, R.can_payload(0x10 | CAN_RTR_FLAG, 0, b"\x00")[:5])
+    assert (old.data, old.can_len) == (b"", 0)
+    print("format 2: base time and zigzag deltas, CAN frames in columns (a remote request "
+          "keeps its length; one written without it reads as 0)  OK")
+
+
+def test_format_1_still_read():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        os.makedirs(f)
+        t = 1_800_000_000 * 10**9
+        chain = ZERO_CHAIN
+        for seq in (1, 2):   # two segments as format 1 wrote them, the newest without footer
+            header = build_header(KEY, seq, t, chain, fmt=1)
+            recs = [(R.SNAPSHOT, t, 0, R.json_payload({"seq": seq, "sessions": {}})),
+                    (R.FROM_DEVICE, t + seq, 0, b"old %d" % seq),
+                    (R.CAN_RX, t + 2 * seq, 0, R.can_payload(0x10 | CAN_RTR_FLAG, 0, b"\x00")[:5])]
+            raw = R.encode_records(recs, t)
+            block = build_block(raw, t, t + 2 * seq, 0, 1 + 3 * (seq - 1), 3)
+            body = header + block
+            with open(os.path.join(f, segment_name(seq)), "wb") as fh:
+                fh.write(body)
+                if seq == 1:
+                    digest = hashlib.sha256(body).digest()
+                    fh.write(build_footer({"blocks": [[len(header), len(block) - 52, len(raw), t,
+                                                       t + 2, 0, 1, 3]], "next_no": 4,
+                                           "next_sid": 1, "sessions": []}, digest,
+                                          chain_next(chain, digest)))
+                    chain = chain_next(chain, digest)
+        write_manifest(f, {"key": KEY, "anchor": ZERO_CHAIN.hex(), "anchor_seq": 1})
+        assert verify_path(f)["ok"], verify_path(f)
+        evs = [e for e in all_events(f) if e.is_data]
+        assert [(e.data, e.can_len) for e in evs] == [(b"old 1", 0), (b"", 0), (b"old 2", 0),
+                                                      (b"", 0)], evs
+        st = store(f)   # the format 1 segment is closed, the store writes format 2 after it
+        st.from_device(b"new")
+        st.close()
+        assert verify_path(f)["ok"], verify_path(f)
+        assert [e.data for e in all_events(f) if e.type == R.FROM_DEVICE] == [
+            b"old 1", b"old 2", b"new"]
+        assert len(list_segments(f)) == 3
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("format 1 segments are still read and verified; a store closes the newest one and "
+          "goes on in format 2  OK")
+
+
+def test_writer_wakes_for_traffic_now_and_then():
+    class Counting(WriterPool):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.scheduled = 0
+
+        def schedule(self, st):
+            self.scheduled += 1
+            super().schedule(st)
+
+    d = tmpdir()
+    pool = Counting(threads=1)
+    try:
+        st = store(os.path.join(d, KEY), pool=pool)
+        st.flush().result(10)
+        before = pool.scheduled
+        for i in range(2000):
+            st.from_device(b"chunk %d" % i)
+        wait_for(lambda: not st._q, what="the queue taken")
+        assert pool.scheduled - before <= 10, pool.scheduled - before
+        st.flush().result(10)
+        assert len([e for e in all_events(st.folder) if e.type == R.FROM_DEVICE]) == 2000
+        st.close()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("the writer is woken now and then for traffic (not 2000 times), at once for a "
+          "job  OK")
+
+
 def test_every_record_type():
     d = tmpdir()
     clock = Clock()
@@ -164,7 +291,7 @@ def test_every_record_type():
         frames = [Frame(1, clock.wall(), 0, 0x123, 0, 2, b"\x11\x22", 0),
                   Frame(2, clock.wall(), 0, 0x18DAF110 | CAN_EFF_FLAG, F_FD | F_BRS, 12,
                         bytes(range(12)), 0),
-                  Frame(3, clock.wall(), 0, 0x7FF | CAN_RTR_FLAG, 0, 0, b"", 0),
+                  Frame(3, clock.wall(), 0, 0x7FF | CAN_RTR_FLAG, 0, 8, b"", 0),
                   Frame(4, clock.wall(), 0, CAN_ERR_FLAG | 0x4, 0, 8, b"\x00" * 8, 0)]
         st.can_rx(frames)
         for result in R.CAN_RESULTS:
@@ -193,8 +320,8 @@ def test_every_record_type():
             (0, b"\x01\x03\x04\x00\x01\x00\x02", None), (b, b"\x01\x04\x00", {"unit": 1, "tid": 77})]
         assert [(e.direction, e.data) for e in by["pair"]] == [("A>B", b"ping"), ("B>A", b"pong")]
         rx = by["can_rx"]
-        assert [(e.ts, e.can_id, e.can_flags, e.data) for e in rx] == [
-            (f.ts, f.can_id, f.flags, f.data) for f in frames]
+        assert [(e.ts, e.can_id, e.can_flags, e.data, e.can_len) for e in rx] == [
+            (f.ts, f.can_id, f.flags, f.data, f.length) for f in frames]
         assert [(e.sid, e.can_result, e.can_id, e.data) for e in by["can_tx"]] == [
             (a, r, 0x321, b"\x05") for r in R.CAN_RESULTS]
         ev = by["line_event"][0]
@@ -1208,6 +1335,9 @@ def test_archive_and_cli():
 
 if __name__ == "__main__":
     test_encoding()
+    test_format_2_blocks_and_can_columns()
+    test_format_1_still_read()
+    test_writer_wakes_for_traffic_now_and_then()
     test_every_record_type()
     test_queries_across_segments()
     test_cursor_paging()

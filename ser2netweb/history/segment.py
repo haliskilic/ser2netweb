@@ -43,12 +43,13 @@ import time
 import zlib
 from typing import Any, Callable, NamedTuple, Optional
 
-from .records import FormatError, decode_records
+from .records import FormatError, decode_block
 
 SEG_MAGIC = b"S2NH"
 BLOCK_MAGIC = b"S2NB"
 FOOT_MAGIC = b"S2NF"
-FORMAT = 1
+FORMAT = 2          # (1: blocks without base_ts; still read, never written: records.py)
+FORMATS = (1, 2)
 ZERO_CHAIN = bytes(32)
 SUFFIX = ".s2h"
 MANIFEST = "manifest.json"
@@ -71,6 +72,7 @@ class SegHeader(NamedTuple):
     prev_chain: bytes
     key: str
     length: int   # bytes of the header
+    fmt: int = FORMAT
 
 
 class BlockRef(NamedTuple):
@@ -125,9 +127,10 @@ def chain_next(prev: bytes, body_sha256: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------- header
-def build_header(key: str, seq: int, created_ns: int, prev_chain: bytes) -> bytes:
+def build_header(key: str, seq: int, created_ns: int, prev_chain: bytes,
+                 fmt: int = FORMAT) -> bytes:
     k = key.encode("utf-8")[:KEY_MAX]
-    head = SEG_HEAD.pack(SEG_MAGIC, FORMAT, 0, seq, created_ns, prev_chain, len(k)) + k
+    head = SEG_HEAD.pack(SEG_MAGIC, fmt, 0, seq, created_ns, prev_chain, len(k)) + k
     return head + _CRC.pack(zlib.crc32(head))
 
 
@@ -138,7 +141,7 @@ def parse_header(buf: bytes) -> SegHeader:
     magic, fmt, _flags, seq, created, prev, klen = SEG_HEAD.unpack_from(buf)
     if magic != SEG_MAGIC:
         raise FormatError("not a history segment (no S2NH header)")
-    if fmt != FORMAT:
+    if fmt not in FORMATS:
         raise FormatError(f"segment format {fmt} is not known to this version")
     end = SEG_HEAD.size + klen
     if klen > KEY_MAX or len(buf) < end + _CRC.size:
@@ -147,11 +150,11 @@ def parse_header(buf: bytes) -> SegHeader:
     if crc != zlib.crc32(buf[:end]):
         raise FormatError("the segment header's checksum is wrong")
     return SegHeader(seq, created, prev, buf[SEG_HEAD.size:end].decode("utf-8", "replace"),
-                     end + _CRC.size)
+                     end + _CRC.size, fmt)
 
 
 # ---------------------------------------------------------------------------- blocks
-def build_block(raw: bytes, min_ts: int, max_ts: int, mono_ns: int, first_no: int,
+def build_block(raw: bytes | bytearray, min_ts: int, max_ts: int, mono_ns: int, first_no: int,
                 nrec: int) -> bytes:
     comp = zlib.compress(raw, 1)
     head = BLOCK_HEAD.pack(BLOCK_MAGIC, len(raw), len(comp), min_ts, max_ts, mono_ns,
@@ -203,9 +206,10 @@ def scan_blocks(buf: bytes, base: int, start: int,
     return blocks, base + pos, ""
 
 
-def block_records(buf: bytes, pos: int, ref: BlockRef) -> list[tuple[int, int, int, bytes]]:
-    """The records of the block whose header is at buf[pos:] (checked by check_block).
-    Raises FormatError."""
+def block_records(buf: bytes, pos: int, ref: BlockRef,
+                  fmt: int = FORMAT) -> list[tuple[int, int, int, bytes]]:
+    """The records of the block whose header is at buf[pos:] (checked by check_block), of a
+    segment of format `fmt`. Raises FormatError."""
     comp = buf[pos + BLOCK_HEAD_LEN:pos + BLOCK_HEAD_LEN + ref.comp_len]
     try:
         raw = zlib.decompress(comp)
@@ -213,7 +217,7 @@ def block_records(buf: bytes, pos: int, ref: BlockRef) -> list[tuple[int, int, i
         raise FormatError(f"the block at offset {ref.offset} does not decompress: {e}") from None
     if len(raw) != ref.raw_len:
         raise FormatError(f"the block at offset {ref.offset} has the wrong length")
-    recs = decode_records(raw, ref.min_ts)
+    recs = decode_block(raw, ref.min_ts, fmt)
     if len(recs) != ref.nrec:
         raise FormatError(f"the block at offset {ref.offset} has the wrong number of records")
     return recs
