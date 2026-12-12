@@ -96,13 +96,14 @@ _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": 
 class Who:
     """Who calls: `user` (an account, a token's audit name), `role`, `label` (the audit
     log's name for the call), `ip`, `rest` (the REST API, else the web UI), `scope` (a
-    token's scope, "" for none)."""
+    token's scope, "" for none), `scopes` (all of a token's scopes, 3.6.0)."""
     user: str
     role: str
     label: str
     ip: str
     rest: bool
     scope: str = ""
+    scopes: tuple[str, ...] = ()
 
     @property
     def rank(self) -> int:
@@ -111,7 +112,8 @@ class Who:
     @property
     def content(self) -> bool:
         """May it see the traffic itself (and search it, and download it)?"""
-        return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read"
+        return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read" \
+            or "history-read" in self.scopes
 
     @property
     def admin_session(self) -> bool:
@@ -127,7 +129,8 @@ def who_of_token(request: Request) -> Who:
     if token is None:   # (no token: the gate let nothing through)
         return Who("api-token", "viewer", "api-token", ip, True)
     user = token.user if isinstance(token, PersonalToken) else token.audit_label
-    return Who(user, token.role, token.audit_label, ip, True, auth.token_scope(token))
+    return Who(user, token.role, token.audit_label, ip, True, auth.token_scope(token),
+               auth.token_scopes(token))
 
 
 def who_of_session(request: Request) -> Optional[Who]:

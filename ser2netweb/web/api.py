@@ -747,14 +747,16 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     async def info(request: Request) -> JSONResponse:
         # (1.9.0: this node's name and id, and what the calling token is - its role and
-        # scope - which another node's Fleet updates page shows)
+        # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
+        # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
-                                        "scope": auth.token_scope(token)}})
+                                        "scope": auth.token_scope(token),
+                                        "scopes": list(auth.token_scopes(token))}})
 
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
