@@ -656,7 +656,9 @@ düzenlemeye gerek yok.
   cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
   özet zinciriyle döngüsel bir depoda tutar; süzgeçli, canlı izlemeli ve Modbus çözen bir
   Geçmiş sekmesi; metin, CSV, JSON Lines, pcapng, CAN kayıt biçimleri ya da ham arşiv olarak
-  indirme ([Trafik geçmişi](#trafik-geçmişi)).
+  indirme ([Trafik geçmişi](#trafik-geçmişi)); geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
+  da S3 uyumlu depolamaya dosya dosya gönderilmesi ve şifrelenmiş yapılandırma yedekleri
+  ([Arşiv hedefleri](#arşiv-hedefleri)).
 
 ### Bildirimler
 
@@ -1836,6 +1838,95 @@ ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başı
 `ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
 --text --hex --can-id --can-mask --modbus --utc --gzip -o DOSYA]` her indirme biçimini yazar.
 
+### Arşiv hedefleri
+
+*Ayarlar → Trafik geçmişi → Arşiv hedefleri…* (adminler) her hattın geçmişini başka
+yerlerdeki klasörlere ve sunuculara dosya dosya gönderir; böylece geçmiş, hattın döngüsel
+deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her hedef:
+
+| Tür | Nereye | Notlar |
+|---|---|---|
+| Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı, bir Windows UNC yolu (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli |
+| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH ya da PEM, parolasıyla) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı onaylanana kadar reddedilir (ve bu söylenir). `asyncssh` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır) |
+| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
+| FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
+| SMB | bir Windows ya da Samba paylaşımı (`paylaşım/klasör`) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
+| WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
+| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme |
+
+Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
+
+- **Dosyalar:** seri ve ağ hatları için bir biçim (metin, CSV, JSON Lines, pcapng, ham arşiv)
+  ve CAN hatları için bir biçim (candump, ASC, TRC, BLF ya da aynıları), gzip (ham arşiv
+  hariç), her hat ya da seçilenler (*her hat* ile silinmiş bir hattın geçmişi de).
+- **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
+  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Zamanlama ne olursa olsun,
+  **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
+  *Şimdi yükle* hemen gönderir. Yedekler işaretliyse `config.json`'daki bir değişiklik bir
+  sonraki denetimde bir yedek gönderir.
+- **Boşluk yok, çakışma yok:** bir hedef her hat için aldığı son kaydın numarasını tutar
+  (`data/history/archive.json`) ve her yükleme hemen onun ardından başlar, yeniden
+  başlatmadan sonra da. Bir dosya geçmişin saklandığı haliyle en fazla 256 MB'ını tutar; bir
+  tur gerektiği kadar dosya gönderir. Ham arşiv, segment kapandığında segment segment
+  gönderilir (böylece `ser2netweb history verify` her zip'i tek başına doğrular). Bir hedefin
+  biçimini değiştirmek aynı kayıttan devam eder (metinden sonra ham arşiv, değişikliğin
+  düştüğü segmenti bütün olarak gönderir).
+- **Ulaşılamayan bir hedef** 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada
+  bir yeniden denenir (*Bağlantıyı sına* ve bir değişiklik hemen dener); art arda üçüncü
+  başarısızlıktan itibaren *archive_failing* bildirimini gönderir. En eski kayıtları gitmek
+  üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
+  boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
+  sildiği kayıtlar bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
+  dosyasının ilk satırı), sayılır (`ser2net_archive_missed_records_total`) ve hattın
+  geçmişine bir boşluk kaydı olarak yazılır.
+- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.part`, sonra yerine
+  yeniden adlandırılır; S3 nesneleri zaten bütün olarak görünür) ve yanına bir
+  **`<dosya>.sha256`** konur: `sha256sum -c <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı,
+  ardından açıklama satırları: hat, dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki
+  hattın **zincir başı** (denetim kaydındaki `history_anchor`'ın bağımsız bir kopyası:
+  `ser2netweb history verify --anchor "<chain head: sonrasındaki metin>" data/history/<hat>`
+  hatta o zamandan beri neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım.
+  **ser2netweb oradaki hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`,
+  `-3` … alır; hedefin boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı,
+  bir temizlik işi).
+- **Dosya adları:** şu alanlarla bir şablon: `{node}` (bu düğümün adı), `{host}`, `{line}`
+  (eşlemenin ya da hattın adı), `{line_id}`, `{port}` (seri port, `ttyUSB0`, ya da CAN kanalı),
+  `{tcp}` (bir eşlemenin TCP portu), `{kind}` (`mapping` ya da `can`), `{date}` (`2026-12-13`),
+  `{time}` (`095800`), `{start}` ve `{end}` (ilk ve son kayıt, `20261213-095800`),
+  `{date:<strftime>}` (`{date:%Y/%m}` iki klasör oluşturur), `{utc_date}`, `{utc_time}`,
+  `{seq}` (dosyanın bu hedef ve hat için numarası, `000042`) ve `{ext}` (`log`, `csv.gz`,
+  `zip` …); serbest metin, alt klasörler için `/`. Zamanlar bu düğümün yerel saatidir (UTC
+  için `utc_*` alanları). Her yerde güvenli olmayan karakterler `_` olur (`..` ve Windows'un
+  ayrılmış adları da). Form, adın şu an ne olacağını gösterir. Varsayılan:
+  `{node}/{line}/{date}/{line}_{port}_{start}_{end}.{ext}`.
+- **Yapılandırma yedekleri:** bir hedef yapılandırmayı da (`config.json`, her
+  değiştiğinde) alabilir, **yalnızca şifrelenmiş olarak**: önce bir **yedek parolası**
+  belirleyin (en az 10 karakter). ser2netweb parolayı değil, yalnızca ondan türetilen anahtarı
+  (scrypt) saklar; her yedek AES-256-GCM ile şifrelenip
+  `{node}/config/{node}_config_<UTC tarih>_<UTC saat>.json.enc` olarak (`.sha256`'sıyla)
+  gönderilir. Parola olmadan hiç kimse bir yedeği okuyamaz; onu güvenli bir yerde saklayın.
+  Birini okumak için:
+
+  ```bash
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
+  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
+  ```
+
+  Parolayı değiştirmek yapılandırmayı yeni anahtarla yeniden gönderir; kaldırmak her hedefin
+  yedeklerini durdurur.
+- **Kimlik bilgileri** (parolalar, özel anahtarlar ve parolaları, S3 gizli anahtarları)
+  `config.json`'da oradaki diğer sırlar gibi tutulur; hiçbir sayfada gösterilmez, REST API
+  tarafından yanıtlanmaz (biri belirlenmişse `********`; birini boş bırakan bir form ya da PUT
+  onu korur) ve hiçbir loga yazılmaz. Bir hedefin her değişikliği, onaylanan bir ana makine
+  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
+  `archive_delete`, `archive_host_key`, `archive_passphrase`, `archive_upload`).
+- **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
+  `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
+  `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
+  başına `ser2net_archive_unsent_bytes` ve `ser2net_archive_behind`.
+- **REST API:** `/api/v1/history/archive` (özellik `history-archive`, bir admin token'ı): bkz.
+  [REST API](#rest-api).
+
 ### Metrikler ve bildirimler
 
 `/metrics` her hat için `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
@@ -2124,6 +2215,32 @@ alır; trafikte arama ya da trafiği içeren bir indirme için `403` alır; oper
 token'ları ve Geçmiş: okuma hepsini alır. **Hiçbir token boyut değiştirmez ya da silmez**
 (`PUT /history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` her token'a,
 adminin token'ına da `403` verir): bunu bir admin web arayüzünde yapar.
+
+**Arşiv hedefleri** ([Arşiv hedefleri](#arşiv-hedefleri); API 1.10.0, özellik
+`history-archive`), **yalnızca bir admin token'ı** (admin rollü REST API token'ı, bir adminin
+kendi erişim token'ı; operatör, viewer ve kapsamlı token'lar `403` alır), her değişiklik
+denetim kaydına yazılır (*Şimdi yükle* için `api_archive_upload`, diğerleri web arayüzündeki
+gibi): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
+failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
+`files`, `bytes`, `missed`, `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
+kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
+hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler.
+`POST /history/archive` bir hedef ekler (`name`, `protocol`: folder, sftp, ftps, ftp, smb,
+webdav, s3; `host`, `port`, `url`, `username`, `folder`, `bucket`, `region`, `s3_addressing`,
+`ca_file`, `plain_trusted`, `credentials`: `password`, `ssh_key`, `ssh_key_passphrase`,
+`secret_key`; `format`, `can_format`, `gzip`, `lines` (`[]`: her hat), `schedule`: hourly,
+daily, segment; `template`, `backups`, `enabled`); `GET`, `PUT` (verilen alanlar değişir;
+verilmeyen, `""` ya da `********` olan bir sır korunur, `null` onu siler) ve
+`DELETE /history/archive/{id}`. Bir hedefin yanıtında sırları, belirlenmişse `********`
+olarak yer alır. `POST /history/archive/{id}/test` (ya da henüz kaydedilmemiş bir hedefle
+`POST /history/archive/test`; oradaki `id` kayıtlı bir hedefin sırlarını alır) bağlanır,
+oturum açar ve klasörü denetler, hiçbir dosya yazmaz: `ok`, `detail` ve anahtarı onaylanan
+anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
+`PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar.
+`POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`).
+`GET /history/archive/preview?template=&line=&format=&gzip=` bir dosyanın şu an alacağı adı
+verir. `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler
+(`null` kaldırır); hiçbir zaman yanıtlanmaz.
 
 ---
 
@@ -3767,7 +3884,9 @@ klasörünü verin:
   [Trafik geçmişi](#trafik-geçmişi)): hat başına bir klasör (`m-<eşleme kimliği>`,
   `c-<hat kimliği>`), içinde segmentleri (`00000001.s2h`, ...) ve `manifest.json`; hattın
   boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
-  bildirimi okuduğunda `notice.json`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
+  bildirimi okuduğunda `notice.json`; her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
+  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
+  hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
   özeldir.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
   kuruluma ait dosyası, `update-manifest.json`, `SHA256SUMS` ve `staged.json` (neyin

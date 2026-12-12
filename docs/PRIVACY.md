@@ -160,6 +160,23 @@ itself.
   notifications *history_paused*, *history_gap* and *history_broken* name the line and the
   reason, no traffic. A download holds what the line held: client addresses, user names and
   the traffic itself, passwords typed to a device included.
+- **Archive destinations of the traffic history** (Settings → *Traffic history* → *Archive
+  destinations*, none by default; admins only): each destination an admin adds receives the
+  history of its lines, file after file, and keeps it as long as it keeps files (ser2netweb
+  never deletes anything there): what a download would hold — client addresses, user names,
+  the traffic itself, passwords typed to a device included — in the format chosen, with a
+  `.sha256` file that names the line, the node and the line's chain head. It goes to a
+  folder of this computer (a mounted network share sends it on), to an SFTP server (host key
+  confirmed by an admin), an FTPS or HTTPS (WebDAV, S3-compatible) server (certificate
+  checked), an SMB share (encrypted), or — only with *I trust this network* — plain FTP,
+  unencrypted SMB or `http://`, where anyone on the way can read it. With *The configuration
+  backups too* a destination also receives `config.json` each time it changes: the accounts'
+  password hashes, the API tokens' hashes, the other secrets in it (the destinations'
+  credentials too), **only encrypted** with the admin's backup passphrase (AES-256-GCM; only
+  the key it gives is kept, never the passphrase). Where the data then is (and whether
+  abroad) is up to the destination you choose. Every change of a destination is in the
+  audit log; the notifications *archive_failing* and *archive_behind* name the destination
+  and the line, no traffic.
 - **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no usage
   statistics, no crash reports, and the update check says nothing about this installation.
   The web UI loads only its own files (no fonts, CDNs or analytics; its
@@ -390,6 +407,23 @@ başka hiçbiri varsayılan olarak açık değildir.
   *history_gap* ve *history_broken* bildirimleri hattı ve nedeni bildirir, trafiği değil. Bir
   indirme hattın tuttuğunu içerir: istemci adresleri, kullanıcı adları ve trafiğin kendisi,
   bir cihaza yazılan parolalar dahil.
+- **Trafik geçmişinin arşiv hedefleri** (Ayarlar → *Trafik geçmişi* → *Arşiv hedefleri*,
+  varsayılan olarak hiçbiri; yalnızca adminler): bir adminin eklediği her hedef, hatlarının
+  geçmişini dosya dosya alır ve dosyaları tuttuğu sürece tutar (ser2netweb orada hiçbir şeyi
+  silmez): bir indirmenin içereceği şeyi — istemci adresleri, kullanıcı adları, trafiğin
+  kendisi, bir cihaza yazılan parolalar dahil — seçilen biçimde, hattı, düğümü ve hattın zincir
+  başını belirten bir `.sha256` dosyasıyla. Bu bilgisayardaki bir klasöre (bağlanmış bir ağ
+  paylaşımı onu öteye gönderir), bir SFTP sunucusuna (ana makine anahtarını bir admin
+  onaylar), bir FTPS ya da HTTPS (WebDAV, S3 uyumlu) sunucusuna (sertifika denetlenir), bir SMB
+  paylaşımına (şifreli) ya da — yalnızca *Bu ağa güveniyorum* ile — düz FTP'ye, şifrelemesiz
+  SMB'ye ya da `http://` adresine gider; bu sonuncularda yoldaki herkes onu okuyabilir.
+  *Yapılandırma yedekleri de* ile bir hedef, her değiştiğinde `config.json`'u da alır:
+  hesapların parola özetleri, API token'larının özetleri, içindeki diğer sırlar (hedeflerin
+  kimlik bilgileri de) — **yalnızca şifrelenmiş olarak**, adminin yedek parolasıyla
+  (AES-256-GCM; parola değil, yalnızca ondan türetilen anahtar saklanır). Verinin bundan sonra
+  nerede (ve yurt dışında olup olmadığı) seçtiğiniz hedefe bağlıdır. Bir hedefin her
+  değişikliği denetim kaydındadır; *archive_failing* ve *archive_behind* bildirimleri hedefi ve
+  hattı bildirir, trafiği değil.
 - **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: kullanım
   istatistiği yok, çökme raporu yok; güncelleme kontrolü de bu kurulum hakkında hiçbir şey
   söylemez. Web arayüzü yalnızca kendi dosyalarını yükler (font, CDN ya da analitik yok;
