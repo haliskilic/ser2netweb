@@ -234,7 +234,8 @@ def test_settings_and_deletion(a, sessions):
     assert st == 404, (st, doc)
     st, doc, _ = ui(a, admin, "PUT", "/api/history/settings", {"default_mb": 250})
     assert st == 200 and doc["default_mb"] == 250 and "totals" in doc, doc
-    saved = json.load(open(a.state.store.path))
+    with open(a.state.store.path, encoding="utf-8") as fh:
+        saved = json.load(fh)
     assert saved["history"] == {"default_mb": 250, "lines": {K: {"mb": 7}}}, saved["history"]
     actions = [r.get("action") for r in a.state.read_audit()]
     assert "history_line" in actions and "history_default" in actions, actions
