@@ -4,10 +4,17 @@ name: CI
 # A branch push without a PR no longer runs the suite a second time. release.yml calls
 # this workflow too, so a release tag runs exactly these checks before anything is
 # published (and its standalone build is the one released).
+#
+# A draft pull request runs a reduced suite: ruff, mypy, the workflow lint and the test
+# job on Linux and Windows with Python 3.13 alone; every other job is skipped (if:
+# !github.event.pull_request.draft) and ci-ok accepts that for a draft only. Marking it
+# ready for review (ready_for_review) runs everything, as a push to main, a manual run and
+# a release do (github.event.pull_request is not there for them).
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -88,6 +95,7 @@ jobs:
   # pip-audit on Python 3.10 and 3.12, Linux and Windows (the same workflow release.yml and
   # scheduled.yml use)
   audit:
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/audit.yml
 
   # Everything derived from the pins: the offline wheels, the build locks and the vendored
@@ -98,6 +106,7 @@ jobs:
   # .github/workflows/refresh-pins.yml pushes them.
   vendor:
     name: offline wheels match requirements.txt
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -160,6 +169,7 @@ jobs:
 
   ui:
     name: ui layout (Chromium)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -191,14 +201,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # every supported Python; a draft pull request: 3.13 alone (the reduced suite)
+        python-version: ${{ fromJSON(github.event.pull_request.draft && '["3.13"]' || '["3.10", "3.11", "3.12", "3.13", "3.14"]') }}
         # The py3.12 legs (the binaries' and the image's Python) also install the pinned
         # optional packages, so the LDAP / OIDC / MQTT / CAN code paths run with ldap3, authlib,
         # paho-mqtt, python-can and cantools; the other legs keep testing ser2netweb without
-        # them.
-        include:
-          - python-version: "3.12"
-            optional: true
+        # them. (None for a draft: an include that matches no leg would add one, without an os.)
+        include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"python-version":"3.12","optional":true}]') }}
     env:
       # tests/test_dead_peer.py: run the real half-open-connection scenarios (they
       # blackhole a loopback flow — iptables via passwordless sudo on Linux, WinDivert
@@ -284,7 +293,7 @@ jobs:
   # release.yml's), which it must not hold up.
   test-next:
     name: test ${{ matrix.os }} py3.15 (not required)
-    if: ${{ !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}
+    if: ${{ !github.event.pull_request.draft && !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     strategy:
@@ -327,7 +336,7 @@ jobs:
   # run for a release, which it must not hold up.
   min-deps:
     name: minimum dependencies (py3.10, not required)
-    if: ${{ !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}
+    if: ${{ !github.event.pull_request.draft && !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     env:
@@ -355,6 +364,7 @@ jobs:
   # image bundle requirements-optional.txt's 2.x): run the MQTT tests with the 1.x client too
   paho1:
     name: MQTT with paho-mqtt 1.6
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     env:
       SER2NETWEB_OPTIONAL_TESTS: "1"   # a missing paho-mqtt fails these tests instead of skipping
@@ -375,6 +385,7 @@ jobs:
 
   coverage:
     name: coverage (Linux, full suite)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     env:
       SER2NETWEB_BLACKHOLE_TESTS: "1"
@@ -436,6 +447,7 @@ jobs:
   # standalone binary's unit runs in standalone.yml, next to the binary it is built with.
   systemd:
     name: systemd unit
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -454,6 +466,7 @@ jobs:
   # Settings -> Reverse proxy -> Trusted proxies
   nginx:
     name: reverse proxy (nginx, docs/REVERSE-PROXY.md)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -480,6 +493,7 @@ jobs:
   # Windows, where every wheel is bundled.
   offline:
     name: offline first start ${{ matrix.os }} py${{ matrix.python-version }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -502,6 +516,7 @@ jobs:
   # OS 12 has) and the oldest supported Python (the python:3.10 image).
   offline-armv7:
     name: offline first start linux/arm/v7 (QEMU, ${{ matrix.image }})
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -531,11 +546,13 @@ jobs:
   # The Docker image on amd64, arm64 and arm/v7 (QEMU) (for a release, release.yml then
   # smoke-tests the image it pushes to GHCR with the same script).
   docker:
+    if: ${{ !github.event.pull_request.draft }}
     uses: ./.github/workflows/docker.yml
 
   # Build the standalone executables and prove they need nothing else installed. Heavy,
   # so: pull requests and main only; called from release.yml, these are the released files.
   standalone:
+    if: ${{ !github.event.pull_request.draft }}
     permissions:
       contents: read
       actions: read   # the reusable workflow requests it (SignPath); the caller must grant it
@@ -556,6 +573,7 @@ jobs:
   # Called from release.yml, its artifact pypi-dist is what goes to PyPI.
   pypi-build:
     name: pypi package (build)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -587,6 +605,7 @@ jobs:
   # start with --data-dir on a free port answering /healthz (tests/pypi_smoke.py)
   pypi-install:
     name: pypi package on ${{ matrix.os }} py${{ matrix.python-version }}
+    if: ${{ !github.event.pull_request.draft }}
     needs: pypi-build
     runs-on: ${{ matrix.os }}
     strategy:
@@ -619,6 +638,7 @@ jobs:
   # artifact pypi-client-dist is what goes to PyPI as ser2netweb-can.
   pypi-client-build:
     name: pypi package ser2netweb-can (build)
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -648,6 +668,8 @@ jobs:
   # every job above passed, so jobs added to or renamed in this workflow need no settings
   # change. A needed job that failed, was cancelled or was skipped fails it (GitHub would
   # count a skipped required check as passed, hence if: always() and the explicit check).
+  # For a draft pull request, the jobs of the reduced suite must pass and the others are
+  # skipped by design: there, and only there, a skipped one (of those others) counts.
   # test-next and min-deps are left out on purpose: they may fail.
   ci-ok:
     name: ci-ok
@@ -655,9 +677,17 @@ jobs:
     needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build]
     runs-on: ubuntu-latest
     steps:
-      - name: Every job passed
+      - name: Every job passed (a draft pull request - the reduced suite - its own jobs)
         env:
           RESULTS: ${{ toJSON(needs) }}
+          DRAFT: ${{ github.event.pull_request.draft && 'true' || 'false' }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          if [ "$DRAFT" = true ]; then
+            echo "draft pull request: the reduced suite (the full one runs once it is ready for review)"
+            echo "$RESULTS" | jq -e --argjson reduced '["lint", "typecheck", "workflows", "test"]' \
+              'to_entries | all(.[]; .value.result == "success" or
+                (.value.result == "skipped" and (.key | IN($reduced[]) | not)))' > /dev/null
+          else
+            echo "$RESULTS" | jq -e 'all(.[]; .result == "success")' > /dev/null
+          fi

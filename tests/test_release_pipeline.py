@@ -113,8 +113,8 @@ def test_release_runs_the_whole_ci():
                 in jobs(ci)["standalone"]), secret
     assert "      publish: ${{ inputs.publish == true }}" in jobs(ci)["standalone"]
     # the newest Python's leg may fail; it must not hold a release up
-    assert (key(jobs(ci)["test-next"], "if")
-            == "${{ !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}")
+    assert key(jobs(ci)["test-next"], "if").endswith(
+        " && !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}")
     print(f"the release runs ci.yml; its {len(writers)} publishing jobs wait for all of it  OK")
 
 

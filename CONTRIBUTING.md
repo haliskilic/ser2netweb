@@ -19,7 +19,7 @@ pip install -r requirements.txt cryptography        # + requirements-optional.tx
 python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 ```
 
-### Checks (all run in CI on every pull request)
+### Checks (all run in CI on every pull request that is not a draft)
 | What | Command |
 |---|---|
 | Lint | `ruff check .` |
@@ -35,7 +35,11 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 
 The `ci-ok` job passes only when every other CI job passed (the not-required newest-Python
 leg and "minimum dependencies" aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
-`needs` (`tests/test_ci_gate.py` checks that). Between pull requests,
+`needs` (`tests/test_ci_gate.py` checks that). A draft pull request runs a reduced suite
+for quick feedback: ruff, mypy, the workflow lint and the tests on Linux and Windows with
+Python 3.13 (`ci-ok` passes on those); "Ready for review" starts the whole suite, which a
+merge needs. A new job of `ci.yml` is skipped for drafts unless it belongs to the reduced
+suite (`tests/test_ci_gate.py` checks that too). Between pull requests,
 `.github/workflows/scheduled.yml` re-runs the dependency audit daily, and weekly the Docker
 image build and a soak of the serial data path (`tests/stress_24.py`: 24 bridges, every
 device unplugged and plugged back 20 times, open files and memory checked; the CI test legs
@@ -305,7 +309,7 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 ```
 
 ### Kontroller
-Yukarıdaki tablodaki komutların hepsi her pull request'te CI'da çalışır: `ruff check .`,
+Yukarıdaki tablodaki komutların hepsi taslak olmayan her pull request'te CI'da çalışır: `ruff check .`,
 `mypy` (ayrıca `--platform win32` ile), `python tests/run_all.py -v` (Linux'ta `socat` ile
 `--socat`), coverage, tarayıcı yerleşim testi, çevrimdışı wheel kontrolü, `pip-audit` ve
 workflow denetimi (`zizmor`). `tests/offline_first_start.sh python3`, `lib/`'i olmayan temiz
@@ -314,7 +318,11 @@ macOS ve QEMU altında armv7).
 
 `ci-ok` işi ancak diğer bütün CI işleri geçince geçer (zorunlu olmayan en yeni Python leg'i
 ve "minimum dependencies" hariç); birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
-de girer (`tests/test_ci_gate.py` bunu denetler). Pull request'ler arasında
+de girer (`tests/test_ci_gate.py` bunu denetler). Taslak (draft) bir pull request hızlı geri
+bildirim için kısaltılmış bir set çalıştırır: ruff, mypy, workflow denetimi ve Linux ile
+Windows'ta Python 3.13 ile testler (`ci-ok` bunlarla geçer); "Ready for review" bütün seti
+başlatır, birleştirme onu bekler. `ci.yml`'ye eklenen yeni bir iş, kısaltılmış sete ait
+değilse taslaklarda atlanır (`tests/test_ci_gate.py` bunu da denetler). Pull request'ler arasında
 `.github/workflows/scheduled.yml` bağımlılık denetimini her gün; Docker imajını ve seri veri
 yolunun uzun yük testini (`tests/stress_24.py`: 24 köprü, her cihaz 20 kez çıkarılıp geri
 takılır, açık dosyalar ve bellek denetlenir; CI test leg'leri küçük boyutta çalıştırır) her
