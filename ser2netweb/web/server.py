@@ -68,7 +68,9 @@ _CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                        # a fleet rollout's install request (signed only: routes/cluster.py)
                        "/api/cluster/update/install",
                        # a Fleet updates page's check and approval (signed only; 3.5.0)
-                       "/api/cluster/update/check", "/api/cluster/update/approve"}
+                       "/api/cluster/update/check", "/api/cluster/update/approve",
+                       # the traffic history read through another node (signed only; 3.6.0)
+                       "/api/cluster/history"}
 # ... and the files of the update relay, by their version and name (GET only)
 _CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | _CLUSTER_PEER_PATHS

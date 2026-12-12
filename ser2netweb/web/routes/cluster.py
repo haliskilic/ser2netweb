@@ -3,7 +3,8 @@ update relay and the fleet rollout of an update.
 
 Two kinds of endpoint live here. Peer-facing ones (``/api/cluster/local``,
 ``/control``, ``/mapping-data``, ``/mapping-save``, ``/mapping-save-default``,
-``/mapping-revert``, ``/update``, ``/update/file/...``, ``/update/install``) are called by
+``/mapping-revert``, ``/update``, ``/update/file/...``, ``/update/install``, ``/history``
+(the traffic history read through another node: signed only)) are called by
 OTHER nodes and are authenticated by the shared cluster key, not a session or an API
 token: a request signed with it (or, from a node running 2.8.0 or older while legacy
 authentication is on, the raw key; never for ``/update/install``), and their replies are
@@ -124,8 +125,10 @@ CAPS = ("control", "edit", LIVE_CAP)
 # "update-rings" - its "updates" says its update ring ("ring": early / main), which the
 # main-ring nodes go by (updates/policy.py, ring_gate; 3.5.0); "fleet" - it takes a Fleet
 # updates page's check and approval (POST /api/cluster/update/check, .../approve, signed
-# only, while its updates.allow_peer_install is on: "updates": {"peer_manage"}; 3.5.0)
-NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP, _fleet.PEER_CAP)
+# only, while its updates.allow_peer_install is on: "updates": {"peer_manage"}; 3.5.0);
+# "history" - its traffic history is read through other nodes (POST /api/cluster/history,
+# signed only: routes/history_nodes.py; 3.6.0)
+NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP, _fleet.PEER_CAP, "history")
 
 
 class MappingRow(TypedDict):
@@ -1098,6 +1101,22 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def cluster_update_approve(request: Request) -> Response:
         return await _peer_update_call(request, approve=True)
 
+    async def cluster_history(request: Request) -> Response:
+        """Peer-facing (3.6.0): another cluster node reads this node's traffic history for
+        its user (routes/history_nodes.py: the user and their role travel with the
+        request, this node's role rules apply). Signed requests only - never the raw key,
+        whose sender nothing vouches for."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "legacy"}, 403)
+        from . import history_nodes
+
+        form = await read_form(request)
+        return await history_nodes.peer_answer(state, request, a, form,
+                                               _peer_actor(a, form), _peer_json)
+
     def _rollout_denied(request: Request) -> Response | None:
         """The rollout's browser routes: a signed-in admin (they act on other nodes)."""
         if deny := ctx.require_role(request, "admin"):
@@ -1214,6 +1233,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route(_rollout.PEER_PATH, cluster_update_install, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
         Route(_fleet.CHECK_PATH, cluster_update_check, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
+        Route("/api/cluster/history", cluster_history, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
         Route(_fleet.APPROVE_PATH, cluster_update_approve, methods=["POST"],
               max_body_size=PEER_MAX_BODY),

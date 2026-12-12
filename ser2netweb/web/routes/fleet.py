@@ -170,6 +170,8 @@ def node_view(row: dict[str, Any]) -> dict[str, Any]:
         "ring": row.get("ring", ""), "ring_wait_days": row.get("ring_wait_days", -1),
         "can": row.get("can") or {},
         **({"token": {"role": token.get("role", ""), "scope": token.get("scope", ""),
+                      "scopes": list(token.get("scopes") or []),
+                      "history": bool(token.get("history")),
                       "full": bool(token.get("full"))}} if row.get("kind") == "remote"
            else {}),
         **({"tls": row.get("tls", ""), "fingerprint": row.get("fingerprint", ""),
@@ -854,7 +856,9 @@ def openapi_schemas() -> dict[str, Any]:
             "can": {"type": "object", "additionalProperties": {"type": "string"},
                     "description": "action -> \"\" when it takes it, else why not"},
             "token": {"type": "object", "description": "a remote node: what its token may "
-                                                       "do there (role, scope, full: an "
+                                                       "do there (role, scope, scopes: all "
+                                                       "of them, history: it may read the "
+                                                       "traffic history there, full: an "
                                                        "admin's token)"},
             "tls": {"type": "string", "enum": ["pinned", "ca", ""]},
             "fingerprint": {"type": "string", "description": "the certificate it presented"},

@@ -574,7 +574,10 @@ def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
 # /api/v1, nothing else (no other route, no WebSocket). "fleet-monitor": what another
 # node's Fleet updates page shows; "fleet-update": also check now, approve, install;
 # "history-read" (3.6.0): the traffic history's reading calls (every line's sessions, its
-# events with their content, downloads, the chain check; routes/history.py) and GET /info.
+# events with their content, downloads, the chain check; routes/history.py) and GET /info,
+# also those of the other nodes' lines through this one, the overview and the session
+# search (routes/history_nodes.py). A token with several scopes (3.6.0) reaches what any
+# of them reaches (scopes_allow); each scope's routes stay its own entry here.
 _FLEET_READ = frozenset({("GET", "/api/v1/info"), ("GET", "/api/v1/status"),
                          ("GET", "/api/v1/health"), ("GET", "/api/v1/updates")})
 SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
@@ -587,7 +590,12 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
 # ... and the paths with a part that varies (a line's key), as (method, pattern)
 SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "history-read": (("GET", re.compile(r"/api/v1/history(?:/[mc]-[A-Za-z0-9_]{1,64}"
-                                        r"(?:/(?:sessions|events|export|verify))?)?")),),
+                                        r"(?:/(?:sessions|events|export|verify))?)?")),
+                     # (the other nodes' lines through this one, the overview, the search)
+                     ("GET", re.compile(r"/api/v1/history/(?:overview|search|nodes/"
+                                        r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}(?:/[mc]-"
+                                        r"[A-Za-z0-9_]{1,64}(?:/(?:sessions|events|export"
+                                        r"|verify))?)?)"))),
 }
 # (the logs and the REST API's answers are English: the pages translate their own)
 SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update",

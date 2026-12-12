@@ -174,7 +174,20 @@ class Fleet:
         async with self._limit():
             return await self.offload(fleetnet.call, node.url, method, path, token=node.token,
                                       pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                      body=body)
+                                      body=body, limit=limit)
+
+    async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX
+                  ) -> fleetnet.Reply:
+        """GET a path of a remote node's REST API with its token (3.6.0: its traffic
+        history, web/routes/history_nodes.py): its answer, read up to `limit`. Raises
+        NodeError."""
+        return await self._call(node, "GET", path, limit=limit)
+
+    async def stream(self, node: Any, path: str) -> fleetnet.Stream:
+        """GET a path of a remote node's REST API whose answer is a download, read as it
+        comes (fleetnet.open_stream; the caller closes it). Raises NodeError."""
+        return await self.offload(fleetnet.open_stream, node.url, path, token=node.token,
+                                  pin=node.tls_sha256, plain_ok=node.plain_http_trusted)
 
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its

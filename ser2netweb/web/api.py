@@ -30,6 +30,7 @@ from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
 from .routes import history as history_routes
+from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import acting_user
@@ -53,7 +54,8 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "history-replay", "traffic-history", "history-archive")
+                "fleet", "history-replay", "traffic-history", "history-archive",
+                "history-fleet")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -812,6 +814,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         # history's /history/{key})
         *archive_routes.api_routes(state),
         # the traffic history (routes/history.py)
+        # (the other nodes' history first: /history/{key} would take /history/overview)
+        *history_nodes_routes.api_routes(state),
         *history_routes.api_routes(state),
     ]
 
@@ -1089,6 +1093,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(replay_routes.openapi_schemas())
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
+    schemas.update(history_nodes_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1444,7 +1449,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`traffic-history` (1.10.0): the /history/... "
                                             "calls and the token scope History: read, "
                                             "`history-archive` (1.10.0): the "
-                                            "/history/archive/... calls).")},
+                                            "/history/archive/... calls, "
+                                            "`history-fleet` (1.10.0): the history of the "
+                                            "cluster's and the remote nodes through this one "
+                                            "(/history/overview, /history/search, "
+                                            "/history/nodes/...), tokens with several scopes "
+                                            "(`caller.scopes` here, `scopes` in POST "
+                                            "/fleet/enroll, /scoped-tokens).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1669,5 +1680,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **replay_routes.openapi_paths(op),
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
+            **history_nodes_routes.openapi_paths(op),
         },
     }

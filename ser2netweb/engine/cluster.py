@@ -84,6 +84,16 @@ KEY_OVERLAP_S = 7 * 86400        # a replaced key stays accepted this long (a pl
 BOOT_SKEW_S = 300.0              # a new run of a node may be dated this much before its last beacon
 NOTE_TTL = 30.0                  # how long a node seen with another key / this node's id is shown
 LEGACY_SEEN_S = 600.0            # how long a node that sent the raw key counts as using it
+# A peer's answer streamed through (3.6.0: a download of its traffic history): frames of
+# kind (1 byte) + length (4 bytes, big-endian) + payload - H the head (JSON), D data, K a
+# keep-alive while the answering node works on, E the end: the signature (stream_mac) over
+# every byte before it, which the caller checks before it ends the download it passes on;
+# an answer cut off, altered or unsigned ends that download as broken, never as complete.
+STREAM_TYPE = "application/x-ser2netweb-stream"
+FRAME_HEAD, FRAME_DATA, FRAME_KEEP, FRAME_END = b"H", b"D", b"K", b"E"
+STREAM_FRAME_MAX = 1 << 20       # a frame's payload, at most
+STREAM_KEEPALIVE_S = 10.0        # the answering node sends K when it had nothing this long
+STREAM_READ_S = 60.0             # the caller waits this long for a frame, at most
 _FIELD = re.compile(r"[A-Za-z0-9_.-]{0,128}")
 _NODE_ID = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _TIME = re.compile(r"\d{1,12}(\.\d{1,6})?")
@@ -185,6 +195,115 @@ def reply_mac(key: str, nonce: str, status: int, body: bytes | None, responder: 
     """The signature of the reply to the signed request *nonce*."""
     return _mac(key, "ser2net-cluster-reply", nonce, int(status),
                 hashlib.sha256(body or b"").hexdigest(), responder, now)
+
+
+def stream_mac(key: str, nonce: str, digest: str, responder: str) -> str:
+    """The signature of a streamed answer (STREAM_TYPE) to the signed request *nonce*:
+    *digest* is the SHA-256 (hex) of every byte of the answer before its end frame."""
+    return _mac(key, "ser2net-cluster-stream", nonce, digest, responder)
+
+
+def frame(kind: bytes, payload: bytes = b"") -> bytes:
+    """One frame of a streamed answer (STREAM_TYPE)."""
+    return kind + len(payload).to_bytes(4, "big") + payload
+
+
+class StreamSigner:
+    """The answering node's side of a streamed answer: frame() each part (they go into the
+    digest), end() the end frame with the signature for the request it answers."""
+
+    def __init__(self, key: str, nonce: str, responder: str) -> None:
+        self.key, self.nonce, self.responder = key, nonce, responder
+        self._digest = hashlib.sha256()
+
+    def frame(self, kind: bytes, payload: bytes = b"") -> bytes:
+        out = frame(kind, payload)
+        self._digest.update(out)
+        return out
+
+    def end(self) -> bytes:
+        mac = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
+        return frame(FRAME_END, mac.encode("ascii"))
+
+
+class PeerStream:
+    """The caller's side of a streamed answer (ClusterDiscovery.open_stream): its head (the
+    JSON of the H frame) and its data, read a frame at a time in a worker thread (read()),
+    so nothing more than a frame is held. A frame that is too large, a cut-off answer, a
+    wrong end signature: OSError - the data passed on so far is then not to be taken as
+    the whole."""
+
+    def __init__(self, resp, key: str, nonce: str, responder: str) -> None:
+        self._resp = resp
+        self.key, self.nonce, self.responder = key, nonce, responder
+        self._digest = hashlib.sha256()
+        self.head: dict = {}
+        self.done = False
+
+    def _exact(self, n: int) -> bytes:
+        parts, got = [], 0
+        while got < n:
+            try:
+                chunk = self._resp.read(n - got)
+            except Exception as e:  # cut off, timed out
+                raise OSError(f"the answer could not be read: {e}") from None
+            if not chunk:
+                raise OSError("the answer ended before its end")
+            parts.append(chunk)
+            got += len(chunk)
+        return b"".join(parts)
+
+    def _frame(self) -> tuple[bytes, bytes]:
+        head = self._exact(5)
+        kind, size = head[:1], int.from_bytes(head[1:], "big")
+        if kind not in (FRAME_HEAD, FRAME_DATA, FRAME_KEEP, FRAME_END) or size > STREAM_FRAME_MAX:
+            raise OSError("not a streamed answer of a ser2netweb node")
+        payload = self._exact(size) if size else b""
+        if kind != FRAME_END:
+            self._digest.update(head + payload)
+        return kind, payload
+
+    def read_head(self) -> dict:
+        """The H frame (blocking): the answer's head."""
+        kind, payload = self._frame()
+        if kind != FRAME_HEAD:
+            raise OSError("a streamed answer without its head")
+        try:
+            head = json.loads(payload.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            head = None
+        if not isinstance(head, dict):
+            raise OSError("a streamed answer with a head that is not JSON")
+        self.head = head
+        return head
+
+    def read(self) -> bytes | None:
+        """The next data (blocking), None at its end once the signature is right. Raises
+        OSError."""
+        if self.done:
+            return None
+        while True:
+            kind, payload = self._frame()
+            if kind == FRAME_DATA:
+                return payload
+            if kind == FRAME_END:
+                want = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
+                if not hmac.compare_digest(payload, want.encode("ascii")):
+                    raise OSError("the streamed answer is not signed for this request")
+                self.done = True
+                return None
+            if kind == FRAME_HEAD:
+                raise OSError("a streamed answer with a second head")
+
+    def close(self) -> None:
+        """Ends it (from any thread): its socket is shut down first, so a read under way in
+        another thread returns at once."""
+        sock = getattr(getattr(getattr(self._resp, "fp", None), "raw", None), "_sock", None)
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(Exception):
+            self._resp.close()
 
 
 def format_auth(params: dict) -> str:
@@ -889,6 +1008,88 @@ class ClusterDiscovery:
         status, data = await self._request(target, "POST", path, None, body, timeout,
                                            signed=signed)
         return data if 200 <= status < 300 or status == 400 else None
+
+    def stream_signer(self, auth: PeerAuth) -> StreamSigner | None:
+        """The signer of a streamed answer to the signed request `auth` (None for one that
+        was not signed: such a request gets no streamed answer)."""
+        if auth.legacy or not (auth.key and auth.nonce):
+            return None
+        return StreamSigner(auth.key, auth.nonce, wire_id(self.config.instance_id))
+
+    async def open_stream(self, target: dict, path: str, fields, actor: str = "",
+                          timeout: float = STREAM_READ_S
+                          ) -> tuple[int, dict | None, PeerStream | None]:
+        """POST a form to a key-guarded path of a known peer whose answer may be streamed
+        (STREAM_TYPE; 3.6.0, a download of its traffic history): (status, its JSON answer
+        or None, the stream or None). Signed only, never the raw key, to a peer whose id
+        this node knows (a signed request before it, as download_peer); a JSON answer
+        counts only when it is signed for this request (else (0, None, None)), a stream
+        only with its end signature (PeerStream.read). *actor*: as post_peer's. The stream
+        is the caller's to close."""
+        k = _target_key(target)
+        t = next((x for x in self.all_targets() if _target_key(x) == k), None)
+        if t is None:
+            return 0, None, None
+        try:
+            url = peer_url(t["scheme"], t["ip"], t["port"], path)
+        except ValueError:
+            return 0, None, None
+        how = self._how(t, self._links.get(k) or _Link())
+        if isinstance(how, str) or how["mode"] != "v2" or not how["to"]:
+            return 0, None, None
+        fields = list(fields.items() if isinstance(fields, dict) else fields)
+        if actor:
+            fields += [(ACTOR_FIELD, actor[:ACTOR_MAX]),
+                       (ACTOR_NODE_FIELD, node_label(self.config.admin_ui))]
+        body = urllib.parse.urlencode(fields).encode()
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                self._pool(), self._open_stream, url, how, body, timeout)
+        except RuntimeError:  # the interpreter is shutting down
+            return 0, None, None
+
+    def _open_stream(self, url: str, how: dict, body: bytes,
+                     timeout: float) -> tuple[int, dict | None, PeerStream | None]:
+        """open_stream's request (in a worker thread). Never raises."""
+        headers = {"User-Agent": user_agent(), "Content-Type": "application/x-www-form-urlencoded"}
+        nonce = self._sign_into(headers, "POST", url, body, how)
+        req = urllib.request.Request(url, data=body, method="POST",  # noqa: S310 - peer_url(): http(s)
+                                     headers=headers)
+        try:
+            resp = self._opener.open(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            with contextlib.closing(e):
+                status, reply = e.code, (e.headers.get(AUTH_HEADER) if e.headers else None)
+                raw, _problem = _read(e)
+            return self._signed_json(status, reply, raw, how, nonce)
+        except Exception:  # no connection, timeout, TLS ...
+            return 0, None, None
+        ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if resp.status == 200 and ctype == STREAM_TYPE:
+            stream = PeerStream(resp, how["key"], nonce, how["to"])
+            try:
+                stream.read_head()
+            except OSError:
+                stream.close()
+                return 0, None, None
+            return 200, None, stream
+        with resp:
+            status, reply = resp.status, resp.headers.get(AUTH_HEADER)
+            raw, _problem = _read(resp)
+        return self._signed_json(status, reply, raw, how, nonce)
+
+    @staticmethod
+    def _signed_json(status: int, reply, raw: bytes | None, how: dict,
+                     nonce: str) -> tuple[int, dict | None, PeerStream | None]:
+        """A JSON answer to a signed request: (status, the object, None) when it is signed
+        for that request, else (0, None, None)."""
+        params = parse_auth(reply)
+        if not (params and raw is not None and _TIME.fullmatch(params.get("now", ""))
+                and params.get("sig") and hmac.compare_digest(
+                    reply_mac(how["key"], nonce, status, raw, params.get("id", ""),
+                              params["now"]), params["sig"])):
+            return 0, None, None
+        return status, _json_object(raw), None
 
     async def fetch_peer(self, peer: dict, timeout: float = 2.5) -> dict | None:
         """A peer's fleet-view payload (/api/cluster/local), or None when it doesn't

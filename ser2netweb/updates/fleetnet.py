@@ -297,6 +297,88 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
     return Reply(status, parsed, when, seen, tls)
 
 
+STREAM_READ_S = 120.0           # a streamed answer: each read waits this long, at most
+
+
+class Stream:
+    """A node's answer read as it comes (open_stream; 3.6.0: a download of its traffic
+    history): `status`, `headers` (lower-case names), `data` (the JSON of an answer other
+    than 200, read whole up to REPLY_MAX), read() the body of a 200 a piece at a time
+    (blocking; b"" at its end; OSError when it breaks), close()."""
+
+    def __init__(self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse,
+                 data: Any = None) -> None:
+        self._conn, self._resp = conn, resp
+        self.status = resp.status
+        self.headers = {k.lower(): v for k, v in resp.getheaders()}
+        self.data = data
+
+    def read(self, size: int = _CHUNK) -> bytes:
+        try:
+            return self._resp.read1(size)
+        except Exception as e:  # (broken off, timed out, closed meanwhile by close())
+            raise OSError(_reason(e)) from None
+
+    def close(self) -> None:
+        """Ends it (from any thread): the connection is shut down first, so a read under
+        way in another thread returns at once."""
+        sock = getattr(self._conn, "sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        try:
+            self._resp.close()
+        finally:
+            self._conn.close()
+
+
+def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: bool = False,
+                timeout: float = TIMEOUT_S, read_timeout: float = STREAM_READ_S) -> Stream:
+    """GET `path` of a node's REST API with its token, as call() does (the certificate
+    confirmed, plain HTTP only when trusted, no redirect), but not read whole: a 200's
+    body is read as it comes (Stream.read), so a large download passes through without
+    being held; any other answer is read (up to REPLY_MAX) as its JSON (Stream.data). A 401
+    is NodeError("token-refused"). The caller closes it. Raises NodeError."""
+    w = where(url)
+    if not w.https and not plain_ok:
+        raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
+                        "trusted network")
+    if w.https:
+        conn, seen, _tls = _connect(w, pin, timeout)
+    else:
+        conn, seen = http.client.HTTPConnection(w.host, w.port, timeout=timeout), ""
+    headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Authorization": f"Bearer {token}"}
+    try:
+        conn.request("GET", w.base + path, headers=headers)
+        resp = conn.getresponse()
+        if 300 <= resp.status < 400:
+            raise NodeError("redirect", f"the node answered with a redirect ({resp.status})",
+                            status=resp.status, fingerprint=seen)
+        if resp.status == 401:
+            raise NodeError("token-refused", "the node refused the token", status=401,
+                            fingerprint=seen)
+        if conn.sock is not None:   # (the download: longer gaps than a REST answer's)
+            conn.sock.settimeout(read_timeout)
+        if resp.status == 200:
+            return Stream(conn, resp)
+        raw = resp.read(REPLY_MAX + 1)
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw and len(raw) <= REPLY_MAX else None
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            data = None
+        stream = Stream(conn, resp, data)
+        stream.close()
+        return stream
+    except NodeError:
+        conn.close()
+        raise
+    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+        conn.close()
+        raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
+
+
 def certificate(url: str, timeout: float = TIMEOUT_S) -> tuple[str, bool]:
     """(the SHA-256 of the certificate an https:// node presents now, whether a CA this
     system trusts issued it for the host name) - nothing is sent. Raises NodeError

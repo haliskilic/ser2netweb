@@ -2,9 +2,11 @@
     (_history_panel.html), the CAN bus page's History tab and the page /history/<key>.
     `history`: routes/history.py history_context() (key, label, kind, content: may see the
     traffic, is_admin, modbus: always / option / "", encoding, formats, default_mb,
-    max_mb, page). static/history.js fills it from /api/history/<key>/... #}
+    max_mb, page; a line of another node, routes/history_nodes.py: remote, api - the path
+    of its calls through this node -, node, node_name). static/history.js fills it from
+    /api/history/<key>/... (another node's: /api/history/nodes/<node>/<key>/...) #}
 {% set h = history %}
-<div class="history" data-history data-key="{{ h.key }}" data-kind="{{ h.kind }}"
+<div class="history" data-history data-key="{{ h.key }}" data-kind="{{ h.kind }}"{% if h.api %} data-api="{{ h.api }}"{% endif %}
      data-content="{{ '1' if h.content else '0' }}" data-admin="{{ '1' if h.is_admin else '0' }}"
      data-modbus="{{ h.modbus }}" data-page="{{ h.page }}" data-label="{{ h.label }}"
      data-texts="{{ {
@@ -202,9 +204,12 @@
       range" (data-from / data-to: ns since the epoch as text, the events shown). A CAN bus's
       dialog script opens on them; for a mapping history.js reloads the box in this slot
       with ?session= or ?from=&to=. #}
+  {#- (a line of another node: its replay is on that node) #}
+  {% if not h.remote %}
   <div class="history-replay" data-history-slot="replay">
     {% include ["_history_replay_" ~ h.kind ~ ".html"] ignore missing %}
   </div>
+  {% endif %}
 
   <p class="muted history-privacy">{{ _("The history holds personal data (user names, client addresses) and, for operators and admins, the traffic as it was: passwords typed to a device included. It is kept up to its size and deleted by admins.") }}</p>
 </div>

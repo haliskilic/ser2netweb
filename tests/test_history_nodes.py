@@ -1,0 +1,676 @@
+"""The traffic history of other nodes, read through this one (#204: web/routes/history_nodes.py,
+the signed streamed answers of engine/cluster.py, updates/fleetnet.py open_stream).
+
+Real nodes in this process (uvicorn on 127.0.0.1, an event loop each), with the histories of
+tests/_history_data.py in their data folders:
+  A  the node a user works on: users admin / op / view, tokens of each kind; the LAN cluster
+     on (manual peers, no discovery) with B and D, and the remote nodes C and F;
+  B  a cluster node (3.6.0) that owns lines;
+  C  a remote node of Fleet updates over HTTPS (its certificate pinned on A), with a token
+     for A that has the scopes Fleet: monitor and History: read;
+  D  a cluster node of 3.5.0 (a stand-in that signs its answers as one but has no history);
+  F  a remote node of 3.5.0 over plain HTTP (trusted), a stand-in.
+
+Checked:
+  * a cluster node's line through A: the events with their bytes for an operator and a
+    History: read token, without them for a viewer (A's session or token) - and B applies
+    its rules itself (a signed call that says "viewer" gets no content, a search in the
+    traffic 403); B's audit log names "cluster-peer:<A>/<user>" for a download; a request
+    that is not signed is refused;
+  * downloads stream through A: the same bytes as B's (and C's) own download; one that B
+    produces slowly reaches the client piece by piece (the first piece is there while B
+    still works); a signed stream that is cut off or altered is refused (PeerStream);
+  * a node before 3.6.0: "history needs 3.6 on <node>" (501 old_node), in the overview and
+    on its line's page;
+  * a remote node: with History: read on its token an operator here sees the traffic, a
+    viewer here does not although the token could; its scopes changed on C to Fleet:
+    monitor alone (in place, PATCH /scoped-tokens): A answers forbidden;
+  * the overview: every node and line (A, B, C; D and F as old), deleted lines marked;
+    the session search across nodes (address, kind, user, nodes=local, limit); an
+    open-access visitor sees this node only.
+
+Run: python3 tests/test_history_nodes.py (binds addresses on 127.0.0.1: run it in a network
+namespace, as the full suite)
+"""
+import asyncio
+import contextlib
+import http.client
+import http.server
+import json
+import os
+import secrets
+import shutil
+import ssl
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import uvicorn
+from _asgi import _close_loggers
+from _pki import TestCA
+from _server import Browser, free_port
+
+import _history_data as data
+
+from ser2netweb.config import AppConfig, ClusterSettings, ConfigStore
+from ser2netweb.engine import cluster as cl
+from ser2netweb.history.segment import read_manifest, write_manifest
+from ser2netweb.state import LOG_STDOUT_ENV, AppState
+from ser2netweb.web import auth
+from ser2netweb.web.server import build_app
+
+os.environ.setdefault(LOG_STDOUT_ENV, "off")
+KEY = "cluster-key-of-the-history-test"
+PW = "history-nodes-pass-1"
+ADMIN = "s2n_history_nodes_admin_token"
+TOKENS = {"viewer": "s2n_hn_viewer_token", "operator": "s2n_hn_operator_token",
+          "reader": "s2n_hn_history_read_token"}
+C_READER = "s2n_c_token_for_a_monitor_history"
+IDS = {"a": "a1a1a1a1a1a1a1a1", "b": "b2b2b2b2b2b2b2b2", "c": "c3c3c3c3c3c3c3c3",
+       "d": "d4d4d4d4d4d4d4d4"}
+K = data.MAPPING_KEY
+GONE = "m-a00000000077"
+
+
+def users():
+    return [{"username": u, "password_hash": auth.hash_password(PW), "role": r,
+             "pwd_version": 1} for u, r in (("admin", "admin"), ("op", "operator"),
+                                            ("view", "viewer"))]
+
+
+def line_configs():
+    return {"mappings": [{"id": data.MAPPING_ID, "name": "PLC-1", "enabled": False,
+                          "serial": {"port": "/dev/s2n-hn-1"}, "network": {"port": 47201}},
+                         {"id": data.GATEWAY_ID, "name": "Modbus-GW", "enabled": False,
+                          "serial": {"port": "/dev/s2n-hn-2"},
+                          "network": {"port": 47202, "protocol": "modbus"}}],
+            "can_buses": [{"id": data.BUS_ID, "name": "bench", "enabled": False,
+                           "adapter": {"backend": "sim", "channel": "hn"}}]}
+
+
+class Node:
+    """A ser2netweb in this process: its web UI on 127.0.0.1 (uvicorn on an event loop of
+    its own), TLS when given a certificate, the histories of _history_data when `fill`."""
+
+    def __init__(self, name, port, *, iid, tls=None, more=None, fill=False):
+        self.port, self.tls, self.name = port, tls, name
+        self.tmp = tempfile.mkdtemp(prefix="s2n-hn-")
+        cfg = {"instance_id": iid, "secret_key": secrets.token_hex(16),
+               "admin_ui": {"bind_ip": "127.0.0.1", "port": port, "node_name": name,
+                            **({"tls_enabled": True} if tls else {})},
+               "users": users(), "api_token_hash": auth.hash_token(ADMIN),
+               "api_token_role": "admin", **(more or {})}
+        self.state = AppState(ConfigStore(os.path.join(self.tmp, "config.json")),
+                              AppConfig.from_dict(cfg))
+        if fill:
+            folder = self.state.history.folder
+            data.build_all(folder)
+            data.build_mapping(folder)   # (again: renamed to a line that is gone)
+            os.rename(os.path.join(folder, K), os.path.join(folder, GONE))
+            man = read_manifest(os.path.join(folder, GONE))
+            write_manifest(os.path.join(folder, GONE), {**man, "key": GONE,
+                                                        "label": "Old-PLC", "deleted": True})
+            data.build_mapping(folder)
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        extra = {"ssl_certfile": tls[0], "ssl_keyfile": tls[1]} if tls else {}
+        self.server = uvicorn.Server(uvicorn.Config(
+            build_app(self.state), host="127.0.0.1", port=port, lifespan="off",
+            log_config=None, log_level="warning", access_log=False, **extra))
+        self.serving = asyncio.run_coroutine_threadsafe(self.server.serve(), self.loop)
+        end = time.monotonic() + 15
+        while not self.server.started:
+            assert time.monotonic() < end and not self.serving.done(), "the node did not start"
+            time.sleep(0.05)
+
+    @property
+    def url(self):
+        return f"{'https' if self.tls else 'http'}://127.0.0.1:{self.port}"
+
+    def run(self, coro, timeout=60.0):
+        return asyncio.run_coroutine_threadsafe(coro, self.loop).result(timeout)
+
+    def close(self):
+        with contextlib.suppress(Exception):
+            self.run(self.state.fleet.stop_task())
+        self.server.should_exit = True
+        with contextlib.suppress(Exception):
+            self.serving.result(15)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+        self.loop.close()
+        _close_loggers()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+def _ctx():
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # (the test's own nodes)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx
+
+
+def rest(node, method, path, token=ADMIN, body=None, raw=False):
+    req = urllib.request.Request(
+        f"{node.url}/api/v1{path}", method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    try:
+        r = urllib.request.urlopen(req, timeout=60, context=_ctx())
+    except urllib.error.HTTPError as e:
+        r = e
+    content = r.read()
+    if raw:
+        return r.status, content, {k.lower(): v for k, v in r.headers.items()}
+    try:
+        return r.status, json.loads(content.decode())
+    except ValueError:
+        return r.status, content.decode("utf-8", "replace")
+
+
+def ui(browser, path):
+    st, _h, body = browser._open(urllib.request.Request(
+        browser.base + path, headers={"Accept": "application/json"}))
+    text = body.decode("utf-8", "replace")
+    try:
+        return st, json.loads(text)
+    except ValueError:
+        return st, text
+
+
+def data_events(doc):
+    return [e for e in doc.get("events", []) if "dir" in e]
+
+
+class OldPeer:
+    """A cluster node of 3.5.0: it checks signed requests and signs its answers as one does,
+    answers /api/cluster/local without the cap "history", and knows no /api/cluster/history."""
+
+    def __init__(self, iid, name="old-d"):
+        cfg = AppConfig()
+        cfg.instance_id = iid
+        cfg.cluster = ClusterSettings(enabled=True, key=KEY, discovery=False)
+        self.node = cl.ClusterDiscovery(cfg, lambda m: None)
+        self.iid, self.name = iid, name
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def handle_one(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n) if n else b""
+                path, _sep, query = self.path.partition("?")
+                a = outer.node.check_request(self.command, urllib.parse.unquote(path), query,
+                                             body, self.headers, "127.0.0.1")
+                if not a.ok:
+                    status, doc = 403, {"error": "forbidden", "reason": a.reason}
+                elif path == "/api/cluster/local":
+                    status, doc = 200, {
+                        "id": outer.iid, "name": outer.name, "ip": "127.0.0.1",
+                        "port": outer.port, "scheme": "http", "version": "3.5.0",
+                        "caps": ["control", "edit", "live-settings", "can", "updates",
+                                 "rollout", "update-rings", "fleet"],
+                        "uptime_s": 5, "mapping_count": 1, "running_count": 0,
+                        "mappings": [{"id": "d00000000001", "name": "old-line",
+                                      "enabled": True, "kind": "TCP", "endpoint": ":4001",
+                                      "serial": "/dev/x", "state": "stopped",
+                                      "client_count": 0}]}
+                else:
+                    status, doc = 404, {"detail": "Not Found"}
+                raw = json.dumps(doc).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header(cl.AUTH_HEADER, outer.node.reply_auth(a, status, raw))
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = do_POST = handle_one
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+class OldRemote:
+    """A remote node of 3.5.0 over plain HTTP: health, info (no feature traffic-history),
+    no update check (404)."""
+
+    def __init__(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/v1/health":
+                    status, doc = 200, {"status": "ok", "mappings": 1}
+                elif self.path == "/api/v1/info":
+                    status, doc = 200, {"version": "3.5.0", "api": "1.9.0", "name": "old-f",
+                                        "id": "f6f6f6f6f6f6f6f6",
+                                        "features": ["fleet", "updates"],
+                                        "caller": {"role": "viewer", "scope": "fleet-monitor"}}
+                else:
+                    status, doc = 404, {"detail": "Not Found"}
+                raw = json.dumps(doc).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, *args):
+                pass
+
+        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.srv.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+# ---------------------------------------------------------------------------- unit checks
+def test_signed_stream():
+    """StreamSigner / PeerStream: the data as sent; an answer cut off, altered or signed
+    for another request is refused."""
+    import io
+
+    def stream(parts, key=KEY, nonce="ab" * 16, responder="node-b", cut=0, flip=None,
+               end=True):
+        s = cl.StreamSigner(key, nonce, responder)
+        raw = s.frame(cl.FRAME_HEAD, b'{"media_type": "text/csv"}')
+        for p in parts:
+            raw += s.frame(cl.FRAME_DATA, p)
+        raw += s.frame(cl.FRAME_KEEP)
+        if end:
+            raw += s.end()
+        raw = bytearray(raw[:len(raw) - cut] if cut else raw)
+        if flip is not None:
+            raw[flip] ^= 0x01
+        return cl.PeerStream(io.BytesIO(bytes(raw)), KEY, "ab" * 16, "node-b")
+
+    def read_all(ps):
+        ps.read_head()
+        out = []
+        while (piece := ps.read()) is not None:
+            out.append(piece)
+        return out
+
+    assert read_all(stream([b"one", b"two"])) == [b"one", b"two"]
+    for broken in (stream([b"one", b"two"], cut=3), stream([b"one", b"two"], end=False),
+                   stream([b"one", b"two"], flip=40), stream([b"one"], nonce="cd" * 16),
+                   stream([b"one"], key="another key"), stream([b"one"], responder="x")):
+        try:
+            read_all(broken)
+            raise AssertionError("a broken stream was taken")
+        except OSError:
+            pass
+    print("signed streams: the data as sent; cut off, altered, or signed for another "
+          "request, node or key: refused  OK")
+
+
+def test_openapi_and_scope():
+    """OpenAPI describes every call of history_nodes and the tokens with scopes; /info has
+    the feature history-fleet; History: read reaches the other nodes' reading calls, the
+    overview and the search, nothing else."""
+    from _asgi import App
+
+    from ser2netweb.web.routes import history_nodes as hn
+
+    with App({"users": users(), "api_token_hash": auth.hash_token(ADMIN),
+              "api_token_role": "admin"}) as a:
+        st, _h, text = a.call("GET", "/api/v1/openapi.json")
+        paths = json.loads(text)["paths"]
+        for method, path, _name in hn.CALLS:
+            assert method.lower() in paths["/history" + path], (method, path)
+        assert "get" in paths["/scoped-tokens"] and "patch" in paths["/scoped-tokens/{tid}"]
+        st, _h, text = a.call("GET", "/api/v1/info",
+                              headers={"Authorization": f"Bearer {ADMIN}"})
+        assert "history-fleet" in json.loads(text)["features"], text
+    allow = auth.scope_allows
+    for path in ("/api/v1/history/overview", "/api/v1/history/search",
+                 f"/api/v1/history/nodes/{IDS['b']}", f"/api/v1/history/nodes/{IDS['b']}/{K}",
+                 f"/api/v1/history/nodes/fleet:{IDS['c']}/{K}/events",
+                 f"/api/v1/history/nodes/{IDS['b']}/{data.BUS_KEY}/export",
+                 f"/api/v1/history/nodes/{IDS['b']}/{K}/sessions",
+                 f"/api/v1/history/nodes/{IDS['b']}/{K}/verify"):
+        assert allow("history-read", "GET", path), path
+        assert not allow("history-read", "POST", path), path
+        assert not allow("fleet-monitor", "GET", path), path
+    for path in (f"/api/v1/history/nodes/{IDS['b']}/{K}/settings",
+                 f"/api/v1/history/nodes/{IDS['b']}/x-1/events", "/api/v1/history/settings",
+                 "/api/v1/history/nodes/a/b/c/d", "/api/v1/history/overview/x"):
+        assert not allow("history-read", "GET", path), path
+    assert auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/status")
+    assert auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/history")
+    assert not auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/mappings")
+    print("OpenAPI describes every call of the other nodes' history and the tokens with "
+          "scopes; /info: history-fleet; History: read reaches those reading calls only  OK")
+
+
+# ---------------------------------------------------------------------------- the nodes
+def start_nodes():
+    tmp = tempfile.mkdtemp(prefix="s2n-hn-pki-")
+    ca = TestCA(tmp)
+    c_cert = ca.issue(tmp, "c", ["127.0.0.1"], self_signed=True)
+    nodes = {}
+    d = OldPeer(IDS["d"])
+    f = OldRemote()
+    b = Node("node-b", free_port(), iid=IDS["b"], fill=True, more={
+        "cluster": {"enabled": True, "key": KEY, "discovery": False}, **line_configs()})
+    c = Node("node-c", free_port(), iid=IDS["c"], tls=c_cert, fill=True, more={
+        "scoped_api_tokens": [{"id": "00000000000000e1", "name": "for-a",
+                               "sha256": auth.hash_token(C_READER),
+                               "scopes": ["fleet-monitor", "history-read"],
+                               "created": 1, "expires": 0}], **line_configs()})
+    a = Node("node-a", free_port(), iid=IDS["a"], more={
+        "cluster": {"enabled": True, "key": KEY, "discovery": False,
+                    "peers": [f"127.0.0.1:{b.port}", f"127.0.0.1:{d.port}"]},
+        "api_tokens": [{"id": "00000000000000a1", "name": "viewer", "role": "viewer",
+                        "sha256": auth.hash_token(TOKENS["viewer"]), "created": 1, "expires": 0},
+                       {"id": "00000000000000a2", "name": "operator", "role": "operator",
+                        "sha256": auth.hash_token(TOKENS["operator"]), "created": 1,
+                        "expires": 0}],
+        "scoped_api_tokens": [{"id": "00000000000000a3", "name": "collector",
+                               "sha256": auth.hash_token(TOKENS["reader"]),
+                               "scopes": ["history-read"], "created": 1, "expires": 0}]})
+    nodes.update(a=a, b=b, c=c, d=d, f=f, tmp=tmp)
+    # C and F as remote nodes of A (C's certificate pinned, F over trusted plain HTTP)
+    import hashlib
+    with open(c_cert[0], encoding="ascii") as fh:
+        fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(fh.read())).hexdigest()
+    st, doc = rest(a, "POST", "/fleet/nodes", body={"url": c.url, "token": C_READER,
+                                                     "tls_sha256": fp, "may_install": False})
+    assert st == 201 and doc["token"]["scope"] == "fleet-monitor", (st, doc)
+    nodes["c_key"] = doc["key"]
+    st, doc = rest(a, "POST", "/fleet/nodes", body={"url": f.url, "token": "s2n_old_f_token",
+                                                     "plain_http_trusted": True,
+                                                     "may_install": False})
+    assert st == 201, (st, doc)
+    nodes["f_key"] = doc["key"]
+    return nodes
+
+
+def stop_nodes(nodes):
+    for k in ("a", "b", "c"):
+        if k in nodes:
+            nodes[k].close()
+    for k in ("d", "f"):
+        if k in nodes:
+            nodes[k].close()
+    shutil.rmtree(nodes.get("tmp", ""), ignore_errors=True)
+
+
+def sessions_of(a):
+    out = {}
+    for user in ("admin", "op", "view"):
+        b = Browser(a.url)
+        b.login(user, PW)
+        out[user] = b
+    return out
+
+
+def test_cluster(n, browsers):
+    a, b = n["a"], n["b"]
+    base = f"/history/nodes/{IDS['b']}/{K}"
+    # ---- the roles here: operator and History: read see the bytes, a viewer does not
+    for who, token in (("operator", TOKENS["operator"]), ("reader", TOKENS["reader"]),
+                       ("admin", ADMIN), ("viewer", TOKENS["viewer"])):
+        st, doc = rest(a, "GET", f"{base}/events?limit=500&text=1", token)
+        assert st == 200, (who, st, doc)
+        sees = who != "viewer"
+        evs = data_events(doc)
+        assert evs and all(("hex" in e) == sees for e in evs), who
+        assert (data.SECRET.decode() in json.dumps(doc)) == sees and doc["content"] == sees, who
+        assert any(e["type"] == "line_event" for e in doc["events"]), who
+        st, doc = rest(a, "GET", f"{base}/events?q=secret", token)
+        assert st == (200 if sees else 403), (who, st, doc)
+        st, _d = rest(a, "GET", f"{base}/export?format=csv", token)
+        assert st == (200 if sees else 403), (who, st)
+        st, text = rest(a, "GET", f"{base}/export?format=sessions-csv", token)
+        assert st == 200 and "10.0.0.5:51234" in text and data.SECRET.decode() not in text, who
+    for user, browser in browsers.items():
+        st, doc = ui(browser, f"/api{base}/events?limit=500&text=1")
+        sees = user != "view"
+        assert st == 200 and all(("hex" in e) == sees for e in data_events(doc)), (user, st)
+        st, doc = ui(browser, f"/api{base}")
+        assert st == 200 and doc["label"] == "PLC-1" and doc["content"] == sees, (user, doc)
+        st, doc = ui(browser, f"/api{base}/sessions")
+        assert st == 200 and {s["peer"] for s in doc["sessions"]} >= {"10.0.0.5:51234"}, doc
+        st, doc = ui(browser, f"/api{base}/verify")
+        assert st == 200 and doc["status"] == "verified", doc
+    # ---- B applies its own rules: a signed call that says "viewer" gets no bytes
+    target = a.state.cluster.find_target("127.0.0.1", b.port)
+    fields = [("op", "events"), ("key", K), ("query", "limit=500"), ("_actor_role", "viewer"),
+              ("_actor_scope", "")]
+    got = a.run(a.state.cluster.post_peer(target, "/api/cluster/history", fields,
+                                          actor="someone", signed=True))
+    assert got["status"] == 200 and not any("hex" in e for e in got["body"]["events"]), got
+    got = a.run(a.state.cluster.post_peer(target, "/api/cluster/history", [
+        ("op", "events"), ("key", K), ("query", "q=secret"), ("_actor_role", "viewer")],
+        actor="someone", signed=True))
+    assert got["status"] == 403, got
+    # ... and an operator (as A says) does
+    got = a.run(a.state.cluster.post_peer(target, "/api/cluster/history", [
+        ("op", "events"), ("key", K), ("query", "limit=500"), ("_actor_role", "operator")],
+        actor="someone", signed=True))
+    assert any("hex" in e for e in got["body"]["events"]), got
+    # ---- no signature, no history (the raw key of 2.8 neither)
+    for headers in ({}, {cl.KEY_HEADER: cl.key_header(KEY)}):
+        req = urllib.request.Request(f"{b.url}/api/cluster/history", method="POST",
+                                     data=b"op=lines", headers=headers)
+        try:
+            urllib.request.urlopen(req, timeout=20)
+            raise AssertionError("an unsigned history request was answered")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403, e.code
+    # ---- B's audit log names A's user for a download
+    st, _d = rest(a, "GET", f"{base}/export?format=csv", TOKENS["operator"])
+    rec = [r for r in b.state.read_audit() if r["action"] == "history_export"]
+    assert rec and rec[0]["user"] == "cluster-peer:node-a/api-token:operator", rec[:2]
+    rec_a = [r for r in a.state.read_audit() if r["action"] == "api_history_export"]
+    assert rec_a and rec_a[0]["detail"].startswith(f"node-b: {K} csv"), rec_a[:2]
+    print("a cluster node's line through this node: operators, admins and History: read "
+          "see the bytes, viewers (session or token) not; the owning node applies its rules "
+          "to the user and role sent (signed), refuses unsigned and raw-key requests, and "
+          "audits the download as cluster-peer:<node>/<user>  OK")
+
+
+def test_downloads(n, browsers):
+    a, b, c = n["a"], n["b"], n["c"]
+    # ---- the same bytes as the owning node's own download
+    st, direct, _h = rest(b, "GET", f"/history/{K}/export?format=csv", raw=True)
+    st2, through, h = rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/export?format=csv",
+                           TOKENS["operator"], raw=True)
+    assert st == st2 == 200 and direct == through and len(direct) > 500, (st, st2)
+    assert "attachment" in h.get("content-disposition", "") and \
+        h.get("content-type", "").startswith("text/csv"), h
+    st, gz, h = rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/export?format=csv&gzip=1",
+                     TOKENS["operator"], raw=True)
+    import gzip as _gz
+    assert st == 200 and _gz.decompress(gz) == direct and h["content-type"] == \
+        "application/gzip", h
+    st, direct_c, _h = rest(c, "GET", f"/history/{K}/export?format=csv", raw=True)
+    st2, through_c, _h = rest(a, "GET", f"/history/nodes/{n['c_key']}/{K}/export?format=csv",
+                              TOKENS["operator"], raw=True)
+    assert st == st2 == 200 and direct_c == through_c, (st, st2)
+    # ---- streamed, not held: B's download waits after its first piece until the client
+    # here has that piece through A
+    from ser2netweb.history import export as hx
+    real = hx.iter_export
+    go = threading.Event()
+
+    def slow(reader, fmt, *args, **kwargs):
+        if fmt != "jsonl":
+            return real(reader, fmt, *args, **kwargs)
+
+        def gen():
+            yield b"FIRST-PIECE " * 2000 + b"\n"
+            go.wait(30)
+            yield b"LAST-PIECE\n"
+        return gen()
+
+    hx.iter_export = slow
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", a.port, timeout=30)
+        conn.request("GET", f"/api/v1/history/nodes/{IDS['b']}/{K}/export?format=jsonl",
+                     headers={"Authorization": f"Bearer {TOKENS['operator']}"})
+        resp = conn.getresponse()
+        assert resp.status == 200, resp.status
+        got = b""
+        end = time.monotonic() + 20
+        while b"FIRST-PIECE" not in got and time.monotonic() < end:
+            got += resp.read1(65536)
+        assert b"FIRST-PIECE" in got and not go.is_set(), "the first piece did not come first"
+        go.set()
+        got += resp.read()
+        assert got.endswith(b"LAST-PIECE\n") and got.count(b"FIRST-PIECE") == 2000, len(got)
+        conn.close()
+    finally:
+        hx.iter_export = real
+        go.set()
+    print("downloads through this node: the same bytes as the owning node's (cluster and "
+          "remote, gzip too), with its file name; passed on piece by piece while the owning "
+          "node still produces them  OK")
+
+
+def test_old_nodes(n, browsers):
+    a = n["a"]
+    for node, name in ((IDS["d"], "old-d"), (n["f_key"], "old-f")):
+        st, doc = rest(a, "GET", f"/history/nodes/{node}/{K}/events", TOKENS["operator"])
+        assert st == 501 and doc == {"error": "old_node",
+                                     "detail": f"history needs 3.6 on {name}"}, (st, doc)
+        st, _d = rest(a, "GET", f"/history/nodes/{node}/{K}/export?format=csv",
+                      TOKENS["operator"])
+        assert st == 501, st
+    st, _h, page = browsers["view"].get(f"/history/nodes/{IDS['d']}/m-d00000000001")
+    assert st == 200 and "History needs 3.6 on old-d." in page, (st, page[:500])
+    st, _h, page = browsers["view"].get("/api/cluster/status")
+    assert f"/history/nodes/{IDS['b']}/{K}" in page, page[:300]
+    print("a node before 3.6.0 (cluster or remote): \"history needs 3.6 on <node>\" (501 "
+          "old_node), on its line's page too; the cluster panel links a node's lines to "
+          "their history  OK")
+
+
+def test_remote(n, browsers):
+    a, c = n["a"], n["c"]
+    base = f"/history/nodes/{n['c_key']}/{K}"
+    for who, token in (("operator", TOKENS["operator"]), ("viewer", TOKENS["viewer"])):
+        st, doc = rest(a, "GET", f"{base}/events?limit=500&text=1", token)
+        sees = who == "operator"
+        assert st == 200 and all(("hex" in e) == sees for e in data_events(doc)), (who, st)
+        assert (data.SECRET.decode() in json.dumps(doc)) == sees, who
+        st, _d = rest(a, "GET", f"{base}/export?format=jsonl", token)
+        assert st == (200 if sees else 403), (who, st)
+    st, doc = ui(browsers["view"], f"/api{base}/events?limit=500")
+    assert st == 200 and not any("hex" in e for e in data_events(doc)), st
+    st, _h, page = browsers["view"].get(base)
+    assert st == 200 and 'data-api="/api/history/nodes/fleet:' in page and \
+        "As a viewer you see the sessions" in page, page[:300]
+    st, _h, page = browsers["op"].get(base)
+    assert st == 200 and "on node-c" in page and 'data-content="1"' in page
+    # ---- C's token loses History: read (changed in place on C): A answers forbidden
+    st, doc = rest(c, "PATCH", "/scoped-tokens/00000000000000e1",
+                   body={"scopes": ["fleet-monitor"]})
+    assert st == 200 and doc["scopes"] == ["fleet-monitor"], (st, doc)
+    node = a.state.config.fleet.nodes[0]
+    a.run(a.state.fleet.look(node, fresh=True))
+    st, doc = rest(a, "GET", f"{base}/events", TOKENS["operator"])
+    assert st == 403 and "History: read" in doc["detail"], (st, doc)
+    st, doc = rest(c, "PATCH", "/scoped-tokens/00000000000000e1",
+                   body={"scopes": ["fleet-monitor", "history-read"]})
+    a.run(a.state.fleet.look(node, fresh=True))
+    assert rest(a, "GET", f"{base}/events", TOKENS["operator"])[0] == 200
+    print("a remote node: with History: read on its token operators here see the traffic, "
+          "viewers here do not (the token could); without that scope (changed in place on "
+          "the node) 403  OK")
+
+
+def test_overview_and_search(n, browsers):
+    a = n["a"]
+    st, doc = rest(a, "GET", "/history/overview", TOKENS["viewer"])
+    assert st == 200, (st, doc)
+    nodes = {x["node"]: x for x in doc["nodes"]}
+    assert set(nodes) == {IDS["a"], IDS["b"], IDS["d"], n["c_key"], n["f_key"]}, nodes
+    assert nodes[IDS["a"]]["kind"] == "self" and nodes[IDS["a"]]["lines"] == []
+    for key in (IDS["b"], n["c_key"]):
+        lines = {x["key"]: x for x in nodes[key]["lines"]}
+        assert nodes[key]["status"] == "ok" and {K, data.BUS_KEY, GONE} <= set(lines), nodes[key]
+        assert lines[GONE]["deleted"] and lines[GONE]["label"] == "Old-PLC"
+        assert lines[K]["used"] > 0 and lines[K]["coverage_s"] > 0 and "archived" in lines[K]
+    assert nodes[IDS["d"]]["status"] == "old" and nodes[n["f_key"]]["status"] == "old"
+    assert nodes[IDS["d"]]["detail"] == "history needs 3.6 on old-d"
+    st, doc = rest(a, "GET", "/history/overview?nodes=local", TOKENS["reader"])
+    assert st == 200 and [x["node"] for x in doc["nodes"]] == [IDS["a"]], doc
+    # ---- the search across nodes (metadata only)
+    st, doc = rest(a, "GET", "/history/search?address=10.0.0.5", TOKENS["viewer"])
+    assert st == 200, (st, doc)
+    found = {(r["node"], r["key"], r["sid"]) for r in doc["sessions"]}
+    assert {(IDS["b"], K, 1), (n["c_key"], K, 1), (IDS["b"], GONE, 1)} <= found, found
+    assert all("hex" not in r for r in doc["sessions"])
+    assert {x["node"]: x["status"] for x in doc["nodes"]}[IDS["d"]] == "old"
+    st, doc = rest(a, "GET", "/history/search?kind=native", TOKENS["viewer"])
+    assert {(r["node"], r["key"]) for r in doc["sessions"]} == {
+        (IDS["b"], data.BUS_KEY), (n["c_key"], data.BUS_KEY)}, doc["sessions"]
+    st, doc = rest(a, "GET", "/history/search?user=ALI&limit=1", TOKENS["viewer"])
+    assert len(doc["sessions"]) == 1 and doc["truncated"], doc
+    st, doc = rest(a, "GET", f"/history/search?address=10.0.0.5&nodes={IDS['b']}",
+                   TOKENS["viewer"])
+    assert {r["node"] for r in doc["sessions"]} == {IDS["b"]}, doc
+    st, doc = rest(a, "GET", "/history/search?limit=0", TOKENS["viewer"])
+    assert st == 400, (st, doc)
+    st, doc = ui(browsers["view"], "/api/history/search?address=10.0.0.6")
+    assert st == 200 and doc["sessions"] and all(r["peer"] == "10.0.0.6:40000"
+                                                 for r in doc["sessions"]), doc
+    st, _h, page = browsers["view"].get("/history")
+    assert st == 200 and "data-history-overview" in page and "history_overview.js" in page
+    print("the overview: every node with its state and lines (deleted marked, the last "
+          "archive field), nodes before 3.6.0 as old, ?nodes=local; the session search "
+          "across nodes by address, kind, user, nodes and limit  OK")
+
+
+def test_open_access(n):
+    """An open-access visitor (no login) sees this node's history only."""
+    a = n["a"]
+    a.state.config.admin_ui.require_login = False
+    try:
+        visitor = Browser(a.url)
+        st, doc = ui(visitor, "/api/history/overview")
+        assert st == 200 and [x["node"] for x in doc["nodes"]] == [IDS["a"]], (st, doc)
+        st, doc = ui(visitor, f"/api/history/nodes/{IDS['b']}/{K}/events")
+        assert st == 404, (st, doc)
+        st, doc = ui(visitor, "/api/history/search?address=10.0.0.5")
+        assert st == 200 and doc["sessions"] == [] and len(doc["nodes"]) == 1, (st, doc)
+    finally:
+        a.state.config.admin_ui.require_login = True
+    print("open access: this node's history only  OK")
+
+
+def main():
+    test_signed_stream()
+    test_openapi_and_scope()
+    nodes = start_nodes()
+    try:
+        browsers = sessions_of(nodes["a"])
+        test_cluster(nodes, browsers)
+        test_downloads(nodes, browsers)
+        test_old_nodes(nodes, browsers)
+        test_remote(nodes, browsers)
+        test_overview_and_search(nodes, browsers)
+        test_open_access(nodes)
+    finally:
+        stop_nodes(nodes)
+    print("\nPASS: the traffic history of other nodes through this one")
+
+
+if __name__ == "__main__":
+    main()
