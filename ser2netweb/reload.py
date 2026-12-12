@@ -16,7 +16,9 @@ same way (CanManager.apply: a bus whose adapter, bus or record settings changed 
 another change is applied to it live). The file's mappings and CAN buses are their new
 defaults (ser2netweb/live.py, rebase): one with a live change keeps it (a live change against
 the new default then), and the reload is refused when a live change kept would clash with
-them. A reload writes nothing. The admin UI's certificate files, and
+them. A reload doesn't write config.json; the file it applied is kept in backups/ (unless
+it is the newest backup already), as a version of the change history (ser2netweb/changes.py).
+The admin UI's certificate files, and
 those of the TLS listeners of unchanged mappings, are read again for new connections
 (ser2netweb/tlsreload.py). The admin UI's address can't move while it listens: a changed one is
 reported, and used from the next start.
@@ -319,6 +321,9 @@ async def _reload(state) -> tuple[bool, str]:
         cur.tolerated = {**still, **live_still}
         state.store.note_read(seen)  # in use now: a save no longer replaces an outside edit
         state.store.replaced_edit = None
+        # the defaults it set are a version of the configuration: kept in backups/ as a
+        # save keeps what it writes, so the change history (changes.py) has it, at this time
+        await asyncio.to_thread(state.store.backup_current)
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []

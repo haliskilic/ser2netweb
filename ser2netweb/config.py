@@ -5566,7 +5566,9 @@ class ConfigStore:
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept. Starting and
     stopping mappings takes no backup of its own (save(backup=False)), so it doesn't push
-    the backups of real changes out. A new name always sorts first, also when the clock
+    the backups of real changes out, and the newest keeps the time of the change that made
+    it (the change history matches it with its audit record by that time: changes.py). A
+    new name always sorts first, also when the clock
     went back (it then takes the newest name's time, with the next number). Backups are
     never read back on their own: restoring one is an explicit admin action (deleting
     config.json alone leaves them, and the next admin sees them in Settings). An admin can
@@ -5700,9 +5702,10 @@ class ConfigStore:
         validate=False is for a change the caller checked itself and that must not
         fail on an unrelated setting (account recovery, ser2netweb/accounts.py; start-up right
         after tolerate_problems(), runtime.prepare_config).
-        backup=False: a change only of which mappings run (start / stop). It takes no backup
-        of its own: when the newest backup is the file it replaces, the new file takes its
-        place (as the newest backup, under a new name); otherwise it is kept as usual.
+        backup=False: a change only of which mappings run (start / stop), or of a timed
+        capture's end. It takes no backup of its own: when the newest backup is the file it
+        replaces, the new file takes its place (as the newest backup, under that one's time
+        with the next number); otherwise it is kept as usual.
         Returns whether the configuration config.json held before is kept in backups/
         (False: that backup could not be written; logged)."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
@@ -5745,7 +5748,8 @@ class ConfigStore:
         # written: only now does a part this save fixed stop being accepted while broken
         config.tolerated = still_accepted
         _fsync_dir(directory)
-        if self._add_backup(data, prune=replaces is None) and replaces is not None:
+        if self._add_backup(data, prune=replaces is None, takes_place_of=replaces) \
+                and replaces is not None:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.backup_dir, replaces))
         if outside and current_seen is not None:
@@ -5777,11 +5781,14 @@ class ConfigStore:
                 return None
         return None
 
-    def _add_backup(self, current: str, *, prune: bool = True) -> str:
+    def _add_backup(self, current: str, *, prune: bool = True,
+                    takes_place_of: Optional[str] = None) -> str:
         """Make `current` (a config.json's text) the newest backup, unless it is that
         already; its name when it is now, "" when not. Best effort: a failing backup is
         logged, and never stops the save itself. The name sorts first: when the clock is
-        behind the newest backup, the new one takes that one's time with the next number."""
+        behind the newest backup, the new one takes that one's time with the next number.
+        `takes_place_of`: the newest backup, which the new one replaces (save(backup=False)):
+        it takes that one's time with the next number."""
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
             lock_down_dir(self.backup_dir)
@@ -5790,7 +5797,9 @@ class ConfigStore:
                 return newest[0]  # this version is already the newest backup
             clock = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now()))
             stamp = clock
-            if newest is not None and (top := _backup_order(newest[0])[0]) > clock:
+            if takes_place_of is not None and _backup_order(takes_place_of)[0]:
+                stamp = _backup_order(takes_place_of)[0]
+            elif newest is not None and (top := _backup_order(newest[0])[0]) > clock:
                 stamp = top
                 if not self._clock_noted:
                     self._clock_noted = True
