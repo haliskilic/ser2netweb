@@ -879,7 +879,8 @@ class Jobs:
     @staticmethod
     def _action(job: Job) -> str:
         return {"sequence": "console_run", "command": "console_run", "repeat": "console_repeat",
-                "transfer": "console_transfer"}.get(job.kind, "console_program")
+                "transfer": "console_transfer",
+                "bootenv": "bootenv_job"}.get(job.kind, "console_program")
 
     def _started(self, job: Job, runner: Any) -> None:
         what = f"{job.kind} “{job.title}”"

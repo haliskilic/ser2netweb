@@ -1,0 +1,449 @@
+"""A bootloader environment profile as JSON: what an apply writes, and how it reaches the
+board. Kept in config.json's "bootenv" section (section.py) under its name:
+
+    {"type": "uboot",                       # or "custom" (templates below)
+     "description": "",
+     "vars": {"bootdelay": "3", "ipaddr": "{ipaddr}", "serverip": "192.168.1.1",
+              "bootcmd": "run distro_bootcmd"},   # in order; "" deletes the variable
+     "params": [{"name": "ipaddr", "kind": "ipv4", "label": "IP address"}],
+     "options": {...},                      # OPTIONS (defaults filled in)
+     "custom": {...},                       # type custom: CUSTOM (templates)
+     "credentials": {"stop_string": "", "login_password": "", "webhook_url": "",
+                     "webhook_header": ""}} # secret: never shown (REDACTED when set)
+
+Parameters: {name} in a value (and in the reset command, the webhook's URL and body) is
+replaced by the value given when it runs (sequences.model's kinds: text, integer, ipv4,
+mac, hex, choice; a default; a full-match pattern). A U-Boot variable reference ${name}
+is no parameter, nor is {name} when no parameter has that name: both stay as they are.
+
+The credentials are the profile's secrets — the keyed autoboot stop string
+(AUTOBOOT_KEYED), the Linux login's password (method C), the reset webhook's URL and an
+extra header line (a token): views and exports show REDACTED for a set one, and the change
+history masks the whole "credentials" object (its name says it holds secrets). A change
+that sends REDACTED (or leaves one out) keeps the stored value, "" clears it. What the
+board receives is recorded in the job's transcript as it was sent (not masked).
+
+Everything here is pure: parse_profile raises SequenceError(path, message), as the
+sequences' model does.
+"""
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any, Optional
+
+from ..i18n import _
+from ..sequences.model import Param, SequenceError, check_value, parse_param
+from . import envtext
+from .escape import LINE_MAX_DEFAULT, MAX_ARGS_DEFAULT, QUOTES
+
+REDACTED = "********"   # (config.REDACTED; not imported: config.py imports this package)
+BOARD_TMP = "/tmp"  # noqa: S108 - a folder on the board (method C's script), not here
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+TYPES = ("uboot", "custom")
+METHODS = ("auto", "A", "B", "C")
+MODES = ("merge", "exact", "factory")
+RESETS = ("none", "command", "dtr", "rts", "webhook")
+STOP_KEYS = ("space", "enter", "ctrl-c", "text")
+CREDENTIALS = ("stop_string", "login_password", "webhook_url", "webhook_header")
+PROFILES_MAX = 200
+PARAMS_MAX = 32
+DESCRIPTION_MAX = 500
+TEMPLATE_MAX = 512
+LIST_MAX = 64
+SECRET_MAX = 1024
+DEFAULT_PROTECTED = ["ethaddr", "eth*addr", "serial#"]
+# set by U-Boot while it runs, not by anyone's environment: left out of differences and
+# never deleted by an exact apply
+DEFAULT_VOLATILE = ["ver", "stdin", "stdout", "stderr", "filesize", "fileaddr",
+                    "fdtcontroladdr", "ethact"]
+AUTOBOOT_DEFAULT = (r"(?i)(hit any key to stop autoboot|press \S{1,20} to (stop|abort)|"
+                    r"autoboot in \d+ seconds|stop autoboot)")
+OPTIONS: dict[str, Any] = {
+    "method": "auto",           # METHODS
+    "ram_addr": "${loadaddr}",  # method A's RAM address: hex, or ${variable}
+    "protected": DEFAULT_PROTECTED,
+    "volatile": DEFAULT_VOLATILE,
+    "prompt": "",               # the bootloader's prompt ("": learnt)
+    "char_delay_ms": 0,
+    "line_delay_ms": 0,
+    "echo": True,               # echo check of each setenv line
+    "line_max": LINE_MAX_DEFAULT,
+    "max_args": MAX_ARGS_DEFAULT,
+    "timeout_s": 10,            # a command's answer
+    "save": True,               # saveenv at the end
+    "reboot_verify": False,     # reset, read it again and compare
+    "autoboot": {"regex": AUTOBOOT_DEFAULT, "key": "space", "timeout_s": 30},
+    "reset": {"method": "none", "command": "reset", "active": True, "pulse_ms": 200,
+              "webhook_method": "POST", "webhook_body": "", "settle_s": 0},
+    "linux": {"user": "root", "shell_prompt": "", "sudo": False,
+              "fw_printenv": "fw_printenv", "fw_setenv": "fw_setenv", "tmp_dir": BOARD_TMP},
+}
+CUSTOM: dict[str, Any] = {
+    "set": "setenv {name} {value}",
+    "delete": "setenv {name}",
+    "save": "saveenv",
+    "read": "printenv",
+    "read_regex": r"^(?P<name>[^=\s]+)=(?P<value>.*)$",
+    "factory": "",
+    "quote": "single",
+    "errors": [],
+}
+_PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+_HEX_ADDR = re.compile(r"(0x)?[0-9A-Fa-f]{1,16}")
+_VAR_ADDR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def default_options() -> dict[str, Any]:
+    return copy.deepcopy(OPTIONS)
+
+
+# ------------------------------------------------------------------ reading JSON
+def _obj(value: Any, path: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise SequenceError(path, _("must be a JSON object"))
+    return value
+
+
+def _keys(d: dict[str, Any], allowed: set[str], path: str) -> None:
+    unknown = sorted(set(d) - allowed)
+    if unknown:
+        raise SequenceError(path, _("unknown fields: {0}").format(", ".join(unknown)))
+
+
+def _text(d: dict[str, Any], key: str, path: str, default: str, limit: int = TEMPLATE_MAX,
+          control: bool = False) -> str:
+    value = d.get(key, default)
+    if value is None:
+        value = default
+    if not isinstance(value, str):
+        raise SequenceError(f"{path}{key}", _("must be text"))
+    if len(value) > limit:
+        raise SequenceError(f"{path}{key}", _("is longer than {0} characters").format(limit))
+    if not control and _CONTROL.search(value):
+        raise SequenceError(f"{path}{key}", _("can't hold control characters (line breaks, "
+                                              "tabs, ...)"))
+    return value
+
+
+def _num(d: dict[str, Any], key: str, path: str, default: float, low: float,
+         high: float) -> Any:
+    value = d.get(key, default)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value \
+            or not low <= value <= high:
+        raise SequenceError(f"{path}{key}", _("must be a number from {0} to {1}").format(
+            f"{low:g}", f"{high:g}"))
+    return value
+
+
+def _flag(d: dict[str, Any], key: str, path: str, default: bool) -> bool:
+    value = d.get(key, default)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise SequenceError(f"{path}{key}", _("must be true or false"))
+    return value
+
+
+def _choice(d: dict[str, Any], key: str, path: str, default: str, choices: tuple) -> str:
+    value = d.get(key, default)
+    if value is None or value == "":
+        return default
+    if value not in choices:
+        raise SequenceError(f"{path}{key}", _("must be one of {0}").format(", ".join(choices)))
+    return str(value)
+
+
+def _names(d: dict[str, Any], key: str, path: str, default: list[str]) -> list[str]:
+    value = d.get(key, default)
+    if value is None:
+        return list(default)
+    if not isinstance(value, list) or len(value) > LIST_MAX or not all(
+            isinstance(v, str) and 0 < len(v) <= envtext.NAME_MAX and not _CONTROL.search(v)
+            and "=" not in v and " " not in v for v in value):
+        raise SequenceError(f"{path}{key}", _("must be a list of at most {0} variable names "
+                                              "(* matches any characters)").format(LIST_MAX))
+    return list(dict.fromkeys(value))
+
+
+def ram_addr_ok(value: str) -> bool:
+    """A RAM address as an admin writes it: hex (0x optional) or ${variable}."""
+    return bool(_HEX_ADDR.fullmatch(value) or _VAR_ADDR.fullmatch(value))
+
+
+def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
+    d = _obj(raw if raw is not None else {}, path)
+    p = path + "."
+    _keys(d, set(OPTIONS), path)
+    o = default_options()
+    o["method"] = _choice(d, "method", p, "auto", METHODS)
+    o["ram_addr"] = _text(d, "ram_addr", p, OPTIONS["ram_addr"], 64).strip() or "${loadaddr}"
+    if not ram_addr_ok(o["ram_addr"]):
+        raise SequenceError(f"{p}ram_addr", _("must be a hex address (such as 0x82000000) or "
+                                              "a variable (such as ${loadaddr})"))
+    o["protected"] = _names(d, "protected", p, DEFAULT_PROTECTED)
+    o["volatile"] = _names(d, "volatile", p, DEFAULT_VOLATILE)
+    o["prompt"] = _text(d, "prompt", p, "", 64)
+    o["char_delay_ms"] = _num(d, "char_delay_ms", p, 0, 0, 1000)
+    o["line_delay_ms"] = _num(d, "line_delay_ms", p, 0, 0, 10000)
+    o["echo"] = _flag(d, "echo", p, True)
+    o["line_max"] = int(_num(d, "line_max", p, LINE_MAX_DEFAULT, 32, 65536))
+    o["max_args"] = int(_num(d, "max_args", p, MAX_ARGS_DEFAULT, 4, 1024))
+    o["timeout_s"] = _num(d, "timeout_s", p, 10, 1, 600)
+    o["save"] = _flag(d, "save", p, True)
+    o["reboot_verify"] = _flag(d, "reboot_verify", p, False)
+    a = _obj(d.get("autoboot") or {}, f"{p}autoboot")
+    _keys(a, set(OPTIONS["autoboot"]), f"{p}autoboot")
+    regex = _text(a, "regex", f"{p}autoboot.", AUTOBOOT_DEFAULT, 500) or AUTOBOOT_DEFAULT
+    _regex(regex, f"{p}autoboot.regex")
+    o["autoboot"] = {"regex": regex,
+                     "key": _choice(a, "key", f"{p}autoboot.", "space", STOP_KEYS),
+                     "timeout_s": _num(a, "timeout_s", f"{p}autoboot.", 30, 1, 600)}
+    r = _obj(d.get("reset") or {}, f"{p}reset")
+    _keys(r, set(OPTIONS["reset"]), f"{p}reset")
+    rp = f"{p}reset."
+    o["reset"] = {"method": _choice(r, "method", rp, "none", RESETS),
+                  "command": _text(r, "command", rp, "reset", 200) or "reset",
+                  "active": _flag(r, "active", rp, True),
+                  "pulse_ms": int(_num(r, "pulse_ms", rp, 200, 10, 10000)),
+                  "webhook_method": _choice(r, "webhook_method", rp, "POST",
+                                            ("POST", "GET", "PUT")),
+                  "webhook_body": _text(r, "webhook_body", rp, "", 2000),
+                  "settle_s": _num(r, "settle_s", rp, 0, 0, 120)}
+    lx = _obj(d.get("linux") or {}, f"{p}linux")
+    _keys(lx, set(OPTIONS["linux"]), f"{p}linux")
+    lp = f"{p}linux."
+    o["linux"] = {"user": _text(lx, "user", lp, "root", 64),
+                  "shell_prompt": _text(lx, "shell_prompt", lp, "", 64),
+                  "sudo": _flag(lx, "sudo", lp, False),
+                  "fw_printenv": _text(lx, "fw_printenv", lp, "fw_printenv", 200)
+                  or "fw_printenv",
+                  "fw_setenv": _text(lx, "fw_setenv", lp, "fw_setenv", 200) or "fw_setenv",
+                  "tmp_dir": _text(lx, "tmp_dir", lp, BOARD_TMP, 200) or BOARD_TMP}
+    if not o["linux"]["tmp_dir"].startswith("/") or "'" in o["linux"]["tmp_dir"] \
+            or " " in o["linux"]["tmp_dir"]:
+        raise SequenceError(f"{lp}tmp_dir", _("must be an absolute path without blanks or "
+                                              "quotes"))
+    return o
+
+
+def _regex(value: str, path: str) -> re.Pattern[str]:
+    try:
+        return re.compile(value)
+    except (re.error, RecursionError, OverflowError) as e:
+        raise SequenceError(path, _("is not a valid regular expression: {0}").format(e)) \
+            from None
+
+
+def parse_custom(raw: Any, path: str = "custom") -> dict[str, Any]:
+    d = _obj(raw if raw is not None else {}, path)
+    p = path + "."
+    _keys(d, set(CUSTOM), path)
+    c = copy.deepcopy(CUSTOM)
+    for key in ("set", "delete", "save", "read", "factory"):
+        c[key] = _text(d, key, p, CUSTOM[key])
+    if "{name}" not in c["set"] or "{value}" not in c["set"]:
+        raise SequenceError(f"{p}set", _("needs {0} and {1}").format("{name}", "{value}"))
+    if c["delete"] and "{name}" not in c["delete"]:
+        raise SequenceError(f"{p}delete", _("needs {0}").format("{name}"))
+    if not c["read"]:
+        raise SequenceError(f"{p}read", _("needs the command that prints the variables"))
+    c["read_regex"] = _text(d, "read_regex", p, CUSTOM["read_regex"], 500)
+    rx = _regex(c["read_regex"], f"{p}read_regex")
+    if not {"name", "value"} <= set(rx.groupindex):
+        raise SequenceError(f"{p}read_regex", _("needs the groups (?P<name>...) and "
+                                                "(?P<value>...)"))
+    c["quote"] = _choice(d, "quote", p, "single", QUOTES)
+    errors = d.get("errors") or []
+    if not isinstance(errors, list) or len(errors) > 16 or not all(
+            isinstance(e, str) and 0 < len(e) <= 200 for e in errors):
+        raise SequenceError(f"{p}errors", _("must be a list of at most {0} texts").format(16))
+    c["errors"] = list(errors)
+    return c
+
+
+def parse_vars(raw: Any, path: str = "vars") -> dict[str, str]:
+    """The variables: {"name": "value", ...} (or a list of {"name", "value"})."""
+    if isinstance(raw, list):
+        items = []
+        for i, item in enumerate(raw):
+            d = _obj(item, f"{path}[{i}]")
+            items.append((d.get("name"), d.get("value", "")))
+    elif isinstance(raw, dict):
+        items = list(raw.items())
+    elif raw is None:
+        items = []
+    else:
+        raise SequenceError(path, _("must be an object of variables (name: value)"))
+    if len(items) > envtext.VARS_MAX:
+        raise SequenceError(path, _("at most {0} are allowed").format(envtext.VARS_MAX))
+    out: dict[str, str] = {}
+    for name, value in items:
+        if not envtext.valid_name(name):
+            raise SequenceError(f"{path}.{str(name)[:40]}", _(
+                "is no variable name (1 to {0} characters, no '=' or blanks)").format(
+                envtext.NAME_MAX))
+        if not isinstance(value, str):
+            raise SequenceError(f"{path}.{name}", _("must be text"))
+        if len(value) > envtext.VALUE_MAX:
+            raise SequenceError(f"{path}.{name}", _("is longer than {0} characters").format(
+                envtext.VALUE_MAX))
+        if "\n" in value or "\r" in value:
+            raise SequenceError(f"{path}.{name}", _("holds a line break: a value of several "
+                                                    "lines can't be written through the "
+                                                    "console"))
+        out[str(name)] = value
+    return out
+
+
+def parse_credentials(raw: Any, old: Optional[dict[str, str]],
+                      path: str = "credentials") -> dict[str, str]:
+    """The secrets: REDACTED (or left out) keeps the stored one, "" clears it."""
+    d = _obj(raw if raw is not None else {}, path)
+    _keys(d, set(CREDENTIALS), path)
+    old = old or {}
+    out = {}
+    for key in CREDENTIALS:
+        value = d.get(key, REDACTED)
+        if value is None or value == REDACTED:
+            value = old.get(key, "")
+        if not isinstance(value, str) or len(value) > SECRET_MAX or "\n" in value \
+                or "\r" in value:
+            raise SequenceError(f"{path}.{key}", _("must be text of at most {0} characters "
+                                                   "on one line").format(SECRET_MAX))
+        out[key] = value
+    if out["webhook_url"] and not re.match(r"https?://", out["webhook_url"], re.I):
+        raise SequenceError(f"{path}.webhook_url", _("must be an http:// or https:// URL"))
+    if out["webhook_header"] and ":" not in out["webhook_header"]:
+        raise SequenceError(f"{path}.webhook_header", _("must be a header line such as "
+                                                        "“Authorization: Bearer …”"))
+    return out
+
+
+def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
+                  path: str = "") -> tuple[dict[str, Any], list[str]]:
+    """A profile from its JSON (module docstring), its stored form and warnings; `old`:
+    the stored profile it replaces (its secrets are kept where REDACTED is sent).
+    "text" instead of "vars": an environment's text (envtext.parse). Raises
+    SequenceError."""
+    d = _obj(raw, path or "profile")
+    p = f"{path}." if path else ""
+    _keys(d, {"name", "type", "description", "vars", "text", "format", "params", "options",
+              "custom", "credentials"}, path or "profile")
+    kind = _choice(d, "type", p, "uboot", TYPES)
+    warnings: list[str] = []
+    if "text" in d and d.get("vars") is None:
+        text = d.get("text")
+        if not isinstance(text, str) or len(text.encode("utf-8", "replace")) > \
+                envtext.TEXT_MAX_BYTES:
+            raise SequenceError(f"{p}text", _("must be an environment's text of at most "
+                                              "{0} KiB").format(envtext.TEXT_MAX_BYTES // 1024))
+        env = envtext.parse(text, "export" if d.get("format") == "export" else "printenv")
+        if env.multiline:
+            raise SequenceError(f"{p}text", _("{0} has a value of several lines, which "
+                                              "can't be written through the console").format(
+                ", ".join(sorted(env.multiline)[:5])))
+        warnings += env.notes
+        vars_ = parse_vars(env.vars, f"{p}vars")
+    else:
+        vars_ = parse_vars(d.get("vars"), f"{p}vars")
+    params_raw = d.get("params") or []
+    if not isinstance(params_raw, list) or len(params_raw) > PARAMS_MAX:
+        raise SequenceError(f"{p}params", _("at most {0} are allowed").format(PARAMS_MAX))
+    params = [parse_param(x, f"{p}params[{i}]") for i, x in enumerate(params_raw)]
+    if len({x.name for x in params}) != len(params):
+        raise SequenceError(f"{p}params", _("two parameters have the same name"))
+    out: dict[str, Any] = {"type": kind,
+                           "description": _text(d, "description", p, "", DESCRIPTION_MAX),
+           "vars": vars_, "params": [x.to_dict() for x in params],
+           "options": parse_options(d.get("options"), f"{p}options"),
+           "credentials": parse_credentials(d.get("credentials"),
+                                            (old or {}).get("credentials"),
+                                            f"{p}credentials")}
+    if kind == "custom":
+        out["custom"] = parse_custom(d.get("custom"), f"{p}custom")
+    elif d.get("custom") not in (None, {}):
+        raise SequenceError(f"{p}custom", _("only a custom profile has templates"))
+    names = {x.name for x in params}
+    used: set[str] = set()
+    for value in list(vars_.values()) + _templates(out):
+        used |= placeholders(value)
+    unused = names - used
+    if unused:
+        warnings.append(f"parameters not used in any value: {', '.join(sorted(unused))}")
+    if out["options"]["method"] == "C" and kind == "custom":
+        raise SequenceError(f"{p}options.method", _("a custom profile writes with its "
+                                                    "templates (method B)"))
+    return out, warnings
+
+
+def _templates(profile: dict[str, Any]) -> list[str]:
+    o = profile.get("options") or {}
+    r = o.get("reset") or {}
+    c = profile.get("credentials") or {}
+    return [r.get("command", ""), r.get("webhook_body", ""), c.get("webhook_url", "")]
+
+
+# ------------------------------------------------------------------ parameters
+def placeholders(text: str) -> set[str]:
+    """The parameter names {name} in `text` (not U-Boot's ${name})."""
+    return set(_PLACEHOLDER.findall(text or ""))
+
+
+def substitute(text: str, values: dict[str, str]) -> str:
+    """`text` with each {name} of a parameter in `values` replaced (others left)."""
+    return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
+
+
+def params_of(profile: dict[str, Any]) -> list[Param]:
+    return [parse_param(x, f"params[{i}]") for i, x in enumerate(profile.get("params") or [])]
+
+
+def resolve_values(profile: dict[str, Any], given: Any, path: str = "values",
+                   partial: bool = False) -> dict[str, str]:
+    """The values of a run: `given` checked (sequences.model.check_value), a missing one
+    from its default. `partial`: a missing value without a default is left out (a diff
+    that shows {name} as it is). Raises SequenceError."""
+    if given is None:
+        given = {}
+    if not isinstance(given, dict):
+        raise SequenceError(path, _("must be an object of parameter values"))
+    params = params_of(profile)
+    known = {x.name for x in params}
+    unknown = sorted(set(given) - known)
+    if unknown:
+        raise SequenceError(path, _("not a parameter of this profile: {0}").format(
+            ", ".join(unknown)))
+    out: dict[str, str] = {}
+    for x in params:
+        value = given.get(x.name)
+        if value is None or value == "":
+            if not x.default:
+                if partial:
+                    continue
+                raise SequenceError(f"{path}.{x.name}", _("needs a value"))
+            value = x.default
+        out[x.name] = check_value(x, value, f"{path}.{x.name}")
+    return out
+
+
+def resolved_vars(profile: dict[str, Any], values: dict[str, str]) -> dict[str, str]:
+    """The profile's variables with the values filled in."""
+    return {k: substitute(v, values) for k, v in (profile.get("vars") or {}).items()}
+
+
+# ------------------------------------------------------------------ views
+def view(profile: dict[str, Any], name: str) -> dict[str, Any]:
+    """The profile as pages and the REST API show it: the credentials REDACTED when set."""
+    out = copy.deepcopy(profile)
+    out["name"] = name
+    out["credentials"] = {k: (REDACTED if v else "")
+                          for k, v in (profile.get("credentials") or {}).items()}
+    return out
+
+
+def credentials_of(profile: dict[str, Any]) -> dict[str, str]:
+    return dict(profile.get("credentials") or {})

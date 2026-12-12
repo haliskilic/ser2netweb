@@ -1,0 +1,158 @@
+"""A mapping's bootloader environments as they were read from its board: a pull, the
+backup an apply takes before it writes, the environment after it. Kept on disk under the
+data folder:
+
+    data/bootenv/<mapping id>/<taken ms>-<snapshot id>.json
+      {"id", "mapping", "mapping_name", "kind": pull | backup | after, "taken", "by",
+       "job", "identity": {"serial#", "ethaddr", "board", "board_name", "version"},
+       "vars": {...}, "size": [used, limit] | null, "multiline": [...], "notes": [...]}
+
+The last KEEP_PER_MAPPING of a mapping are kept (the oldest go first); a mapping that is
+gone from the configuration loses its folder at the next start (prune). A backup restores
+the board by an exact apply of it. File I/O: call these in a worker thread.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import threading
+import time
+from typing import Any, Optional
+
+KEEP_PER_MAPPING = 100
+KINDS = ("pull", "backup", "after")
+IDENTITY = ("serial#", "ethaddr", "board", "board_name")
+_FILE = re.compile(r"(\d+)-([0-9a-f]{12})\.json")
+_MID = re.compile(r"[A-Za-z0-9_]{1,64}")
+
+
+def identity_of(vars: dict[str, str], version: str = "") -> dict[str, str]:
+    out = {k: vars[k] for k in IDENTITY if vars.get(k)}
+    if version:
+        out["version"] = version
+    return out
+
+
+class Snapshots:
+    def __init__(self, folder: str) -> None:
+        self.folder = folder
+        self._lock = threading.Lock()
+
+    def _dir(self, mid: str) -> str:
+        if not _MID.fullmatch(mid):
+            raise ValueError("not a mapping id")
+        return os.path.join(self.folder, mid)
+
+    def _files(self, mid: str) -> list[tuple[int, str, str]]:
+        """(taken ms, id, path) of a mapping's snapshots, oldest first."""
+        try:
+            names = os.listdir(self._dir(mid))
+        except (OSError, ValueError):
+            return []
+        out = []
+        for name in names:
+            m = _FILE.fullmatch(name)
+            if m:
+                out.append((int(m.group(1)), m.group(2), os.path.join(self._dir(mid), name)))
+        return sorted(out)
+
+    def _mappings(self) -> list[str]:
+        try:
+            return [n for n in os.listdir(self.folder) if _MID.fullmatch(n)
+                    and os.path.isdir(os.path.join(self.folder, n))]
+        except OSError:
+            return []
+
+    def save(self, mapping: str, mapping_name: str, kind: str, vars: dict[str, str], *,
+             by: str = "", job: str = "", version: str = "",
+             size: Optional[tuple[int, int]] = None, multiline: Any = (),
+             notes: Any = ()) -> dict[str, Any]:
+        """Keep a snapshot; it (with its id)."""
+        sid = secrets.token_hex(6)
+        taken = time.time()
+        snap = {"id": sid, "mapping": mapping, "mapping_name": mapping_name, "kind": kind,
+                "taken": round(taken, 3), "by": by, "job": job,
+                "identity": identity_of(vars, version), "vars": dict(vars),
+                "size": list(size) if size else None, "multiline": sorted(multiline),
+                "notes": list(notes)[:20]}
+        folder = self._dir(mapping)
+        with self._lock:
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, f"{int(taken * 1000)}-{sid}.json")
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(snap, fh, ensure_ascii=False)
+            os.replace(tmp, path)
+            files = self._files(mapping)
+            for _ms, _sid, old in files[:max(0, len(files) - KEEP_PER_MAPPING)]:
+                with contextlib.suppress(OSError):
+                    os.remove(old)
+        return snap
+
+    def _find(self, sid: str) -> Optional[str]:
+        if not re.fullmatch(r"[0-9a-f]{12}", sid or ""):
+            return None
+        for mid in self._mappings():
+            for _ms, s, path in self._files(mid):
+                if s == sid:
+                    return path
+        return None
+
+    def get(self, sid: str) -> Optional[dict[str, Any]]:
+        path = self._find(sid)
+        if path is None:
+            return None
+        try:
+            with open(path, encoding="utf-8") as fh:
+                snap = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        return snap if isinstance(snap, dict) else None
+
+    def listing(self, mapping: str = "") -> list[dict[str, Any]]:
+        """Summaries (no variables), newest first."""
+        out = []
+        for mid in ([mapping] if mapping else self._mappings()):
+            for _ms, _sid, path in self._files(mid):
+                try:
+                    with open(path, encoding="utf-8") as fh:
+                        snap = json.load(fh)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(snap, dict):
+                    snap["count"] = len(snap.pop("vars", None) or {})
+                    out.append(snap)
+        return sorted(out, key=lambda s: -(s.get("taken") or 0))
+
+    def latest(self, mapping: str, kinds: tuple[str, ...] = KINDS) -> Optional[dict[str, Any]]:
+        for _ms, sid, _path in reversed(self._files(mapping)):
+            snap = self.get(sid)
+            if snap is not None and snap.get("kind") in kinds:
+                return snap
+        return None
+
+    def delete(self, sid: str) -> bool:
+        path = self._find(sid)
+        if path is None:
+            return False
+        with self._lock, contextlib.suppress(OSError):
+            os.remove(path)
+            return True
+        return False
+
+    def prune(self, mapping_ids: set[str]) -> int:
+        """The folders of mappings that are gone; how many."""
+        gone = 0
+        for mid in self._mappings():
+            if mid in mapping_ids:
+                continue
+            for _ms, _sid, path in self._files(mid):
+                with contextlib.suppress(OSError):
+                    os.remove(path)
+            with contextlib.suppress(OSError):
+                os.rmdir(self._dir(mid))
+                gone += 1
+        return gone

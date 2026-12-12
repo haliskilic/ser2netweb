@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
 from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
+from .bootenv import section as _bootenv
 from .sequences import library as _library
 from .textfold import fold  # how names compare; still importable as ser2netweb.config.fold
 
@@ -235,6 +236,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "updates",            # (ser2netweb/updates/install/)
                        "transfers",          # (ser2netweb/sequences/jobs.py: uploads)
                        "jobs",               # (ser2netweb/sequences/store.py)
+                       "bootenv",            # (ser2netweb/bootenv/snapshots.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
@@ -4640,6 +4642,9 @@ class AppConfig:
     # the console's saved commands and sequences: shared, per mapping, per account
     # (3.6.0; ser2netweb/sequences/library.py; written only when it has some)
     console_library: dict[str, Any] = field(default_factory=_library.empty)
+    # the bootloader environment profiles and the mappings' default environments (3.6.0;
+    # ser2netweb/bootenv/section.py; admins edit it; written only when it has some)
+    bootenv: dict[str, Any] = field(default_factory=_bootenv.empty)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -4676,7 +4681,7 @@ class AppConfig:
                "scoped_api_tokens", "fleet", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
-               "console_library",
+               "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
@@ -4703,6 +4708,7 @@ class AppConfig:
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         library_notes: list[str] = []
         console_library = _library.normalize(d.get("console_library"), library_notes)
+        bootenv = _bootenv.normalize(d.get("bootenv"), library_notes)
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
@@ -4721,6 +4727,7 @@ class AppConfig:
             updates=updates,
             fleet=fleet,
             console_library=console_library,
+            bootenv=bootenv,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -4966,6 +4973,8 @@ class AppConfig:
             # saved commands)
             **({"console_library": raw} if (raw := _library.to_raw(self.console_library))
                else {}),
+            # the same for the bootloader environment's profiles and defaults
+            **({"bootenv": raw_env} if (raw_env := _bootenv.to_raw(self.bootenv)) else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],

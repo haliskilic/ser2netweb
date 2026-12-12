@@ -1,0 +1,372 @@
+"""What an apply does, worked out before anything is written: from the wanted variables
+(a profile with its values filled in, or a file's), the mode, the board's environment as
+it was read (the backup) and what the probe found.
+
+    plan = make_plan(wanted, "merge", board, probe, options, ...)
+    if plan.problems: ...       # refused before anything is written (code, text)
+    plan.method                 # A, B or C
+    plan.sets / plan.deletes    # what goes to the board
+    verify(plan, after)         # the read-back: [] when the board holds what it should
+
+Modes:
+  merge    only the listed variables change (an empty value deletes one);
+  exact    the board ends with the listed variables only: the others are deleted, except
+           the protected ones and those U-Boot sets while it runs (volatile);
+  factory  the default environment first (`env default -a`; with force `-f -a`), then the
+           listed variables on top.
+Protected variables (ethaddr, eth*addr, serial# and the profile's own) keep the board's
+value in every mode: they are read before and written back after (a factory reset may
+have cleared them). A listed value for one the board lacks is written (a first set: a
+new board's MAC address); one that differs from the board's is not, with a warning,
+unless the job is forced (an admin's flag: `setenv -f`).
+
+Methods (auto, unless the profile or the request fixes one):
+  A  loady (YMODEM; loadx = XMODEM when loady is missing) of the text `env import -t`
+     reads to the RAM address, `crc32` of it checked against ours, `env import -t <addr>
+     <true size>`; needs env import and a RAM address inside the DRAM the probe found and
+     below U-Boot's own (relocaddr, the stack) with a margin;
+  B  `setenv` a line each, escaped for the parser (escape.py), paced and echo-checked;
+     works on any U-Boot, but not for every value (a single quote, a line too long);
+  C  the board runs Linux: the script `fw_setenv -s` reads, through the console.
+Auto takes A when the board can, else B; a board that runs Linux takes C.
+
+Pure: no I/O.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from . import envtext
+from .envtext import matches
+from .escape import Unescapable, custom_value, setenv_line
+
+RAM_MARGIN = 1024 * 1024        # between the data and U-Boot's own memory
+MALLOC_GUESS = 32 * 1024 * 1024  # below relocaddr when bdinfo has no stack pointer
+SIZE_MARGIN = 16                # bytes kept free in the environment
+LINUX_LINE_MAX = 4000           # a terminal's line (canonical mode takes 4095)
+
+
+@dataclass
+class Probe:
+    """What the probe found on the board (device.py)."""
+    mode: str = "uboot"            # uboot, linux, custom
+    prompt: str = ""
+    version: str = ""
+    year: Optional[int] = None     # U-Boot's version year (2016.01 -> 2016)
+    commands: list[str] = field(default_factory=list)
+    env_import: bool = False
+    env_default: str = ""          # "-a" (env default -a), "-f" (only env default -f), ""
+    env_delete: bool = False
+    setenv_force: bool = False
+    parser: str = "unknown"        # hush, simple, unknown
+    size: Optional[tuple[int, int]] = None
+    dram: list[tuple[int, int]] = field(default_factory=list)
+    relocaddr: Optional[int] = None
+    sp: Optional[int] = None
+    fw_tools: bool = False         # Linux: fw_printenv and fw_setenv
+
+    def has(self, command: str) -> bool:
+        return command in self.commands
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"mode": self.mode, "prompt": self.prompt, "version": self.version,
+                "commands": sorted(c for c in self.commands if c in INTERESTING),
+                "env_import": self.env_import, "env_default": self.env_default,
+                "env_delete": self.env_delete, "setenv_force": self.setenv_force,
+                "parser": self.parser,
+                "size": list(self.size) if self.size else None,
+                "dram": [[hex(a), hex(b)] for a, b in self.dram],
+                "relocaddr": hex(self.relocaddr) if self.relocaddr is not None else None,
+                "sp": hex(self.sp) if self.sp is not None else None,
+                "fw_tools": self.fw_tools}
+
+
+INTERESTING = ("env", "printenv", "setenv", "saveenv", "loady", "loadx", "crc32", "bdinfo",
+               "reset", "version", "help", "echo")
+
+
+@dataclass
+class Plan:
+    mode: str
+    method: str = ""
+    sets: dict[str, str] = field(default_factory=dict)          # name -> value
+    deletes: list[str] = field(default_factory=list)
+    protected: dict[str, str] = field(default_factory=dict)     # the board's, kept
+    protected_sets: dict[str, str] = field(default_factory=dict)  # written (first / forced)
+    expected: dict[str, Optional[str]] = field(default_factory=dict)  # None: absent
+    wanted: dict[str, str] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    problems: list[tuple[str, str]] = field(default_factory=list)   # (code, text)
+    ram_addr: Optional[int] = None
+    import_data: bytes = b""
+    lines: list[tuple[str, str]] = field(default_factory=list)   # B: (name, command)
+    size_after: Optional[int] = None
+    force: bool = False
+    volatile: list[str] = field(default_factory=list)
+    protected_names: list[str] = field(default_factory=list)
+
+    def problem(self, code: str, text: str) -> None:
+        self.problems.append((code, text))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"mode": self.mode, "method": self.method, "sets": dict(self.sets),
+                "deletes": list(self.deletes), "protected": dict(self.protected),
+                "protected_sets": dict(self.protected_sets), "warnings": list(self.warnings),
+                "problems": [{"code": c, "detail": t} for c, t in self.problems],
+                "ram_addr": hex(self.ram_addr) if self.ram_addr is not None else None,
+                "import_bytes": len(self.import_data), "size_after": self.size_after,
+                "force": self.force}
+
+
+def resolve_addr(text: str, board: dict[str, str]) -> Optional[int]:
+    """A RAM address as written (hex, or ${variable} / $variable of the board)."""
+    text = text.strip()
+    m = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", text)
+    if m:
+        text = board.get(m.group(1), "").strip()
+        if not text:
+            return None
+    try:
+        return int(text, 16)
+    except ValueError:
+        return None
+
+
+def ram_check(addr: Optional[int], size: int, probe: Probe) -> str:
+    """Why the RAM address is not safe for `size` bytes ("" when it is)."""
+    if addr is None:
+        return "no RAM address: the board's ${loadaddr} is not set; set one in the profile"
+    end = addr + max(size, 1)
+    if probe.dram and not any(start <= addr and end <= start + length
+                              for start, length in probe.dram):
+        banks = ", ".join(f"{hex(s)}-{hex(s + n - 1)}" for s, n in probe.dram)
+        return f"the RAM address {hex(addr)} is not inside the board's DRAM ({banks})"
+    top = probe.sp if probe.sp is not None else (
+        probe.relocaddr - MALLOC_GUESS if probe.relocaddr is not None else None)
+    if top is not None and end + RAM_MARGIN > top:
+        return (f"the RAM address {hex(addr)} is too close to U-Boot's own memory (below "
+                f"{hex(top)} with a 1 MiB margin)")
+    return ""
+
+
+def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: Probe,
+              options: dict[str, Any], *, method: str = "auto", ram_addr: str = "",
+              force: bool = False, expect: Optional[dict[str, str]] = None,
+              multiline: frozenset[str] | set[str] = frozenset(), encoding: str = "utf-8",
+              custom: Optional[dict[str, Any]] = None) -> Plan:
+    """The plan (module docstring). `wanted`: the variables with their values filled in;
+    `board`: the environment read before; `multiline`: the board's variables whose value
+    spans lines (never written back); `custom`: a custom profile's templates."""
+    plan = Plan(mode=mode, force=force, wanted=dict(wanted))
+    protected_pats = list(options.get("protected") or [])
+    plan.protected_names = protected_pats
+    plan.volatile = list(options.get("volatile") or [])
+    # ---- identity
+    for key, value in (expect or {}).items():
+        have = board.get(key)
+        if have != value:
+            plan.problem("identity", f"the board's {key} is {have!r}, not {value!r}: "
+                                     "another board is connected")
+    # ---- values
+    for name, value in wanted.items():
+        if not envtext.valid_name(name):
+            plan.problem("invalid", f"{name!r} is no variable name")
+        elif "\n" in value or "\r" in value:
+            plan.problem("multiline", f"{name}: the value spans several lines, which can't "
+                                      "be written through the console")
+    plan.protected = {k: v for k, v in board.items() if matches(k, protected_pats)}
+    for name, value in wanted.items():
+        if matches(name, protected_pats):
+            if name in board:
+                if value == board[name]:
+                    continue
+                if force and value != "":
+                    plan.protected_sets[name] = value
+                else:
+                    plan.warnings.append(f"{name} is protected: the board's value "
+                                         f"{board[name]!r} is kept")
+            elif value != "":
+                plan.protected_sets[name] = value   # a first set
+            continue
+        if value == "":
+            if name in board or mode == "factory":
+                plan.deletes.append(name)
+            continue
+        if mode != "factory" and board.get(name) == value:
+            continue   # (already so)
+        plan.sets[name] = value
+    if mode == "exact":
+        for name in board:
+            if name not in wanted and not matches(name, protected_pats) \
+                    and not matches(name, plan.volatile):
+                plan.deletes.append(name)
+    for name in plan.sets:
+        if name in multiline:
+            plan.warnings.append(f"{name}: the board's value spans lines; it is replaced")
+    # ---- expected after
+    for name, value in wanted.items():
+        if not matches(name, protected_pats):
+            plan.expected[name] = value if value != "" else None
+    for name in plan.deletes:
+        plan.expected[name] = None
+    for name, value in plan.protected.items():
+        plan.expected[name] = plan.protected_sets.get(name, value)
+    for name, value in plan.protected_sets.items():
+        plan.expected[name] = value
+    # ---- the environment's size
+    if mode != "factory":
+        after = dict(board)
+        for name in plan.deletes:
+            after.pop(name, None)
+        after.update(plan.sets)
+        after.update(plan.protected_sets)
+        plan.size_after = envtext.env_bytes(after, encoding)
+        if probe.size is not None and plan.size_after > probe.size[1] - SIZE_MARGIN:
+            plan.problem("overflow", f"the environment would take {plan.size_after} bytes; "
+                                     f"the board's holds {probe.size[1]}: nothing was "
+                                     "written")
+    elif probe.size is None:
+        plan.warnings.append("the size of the default environment is not known before")
+    # ---- the method
+    _method(plan, probe, options, method, ram_addr, board, encoding, custom)
+    return plan
+
+
+def _lines(plan: Plan, probe: Probe, options: dict[str, Any], encoding: str,
+           custom: Optional[dict[str, Any]]) -> dict[str, str]:
+    """B's command lines (plan.lines); {name: why} of the values B can't write."""
+    bad: dict[str, str] = {}
+    lines: list[tuple[str, str]] = []
+    line_max = int(options.get("line_max") or 256)
+    max_args = int(options.get("max_args") or 16)
+    parser = probe.parser if probe.parser in ("hush", "simple") else "simple"
+    todo = list(plan.sets.items()) + [(k, "") for k in plan.deletes]
+    for name, value in todo:
+        try:
+            if custom is not None:
+                template = custom["set"] if value != "" else custom["delete"]
+                if not template:
+                    raise Unescapable("the profile has no delete template")
+                line = template.replace("{name}", name).replace(
+                    "{value}", custom_value(value, custom.get("quote", "none")))
+                if len(line.encode(encoding, "replace")) > line_max - 1:
+                    raise Unescapable("the line is longer than the profile's line limit")
+            else:
+                line = setenv_line(name, value, parser, line_max=line_max,
+                                   max_args=max_args, encoding=encoding)
+            lines.append((name, line))
+        except Unescapable as e:
+            bad[name] = str(e)
+    plan.lines = lines
+    return bad
+
+
+def protected_lines(plan: Plan, probe: Probe, options: dict[str, Any], values: dict[str, str],
+                    encoding: str = "utf-8") -> list[tuple[str, str]]:
+    """setenv lines that write protected variables (a first set, a forced change, the
+    write-back after a factory reset): `values` name -> value."""
+    parser = probe.parser if probe.parser in ("hush", "simple") else "simple"
+    out = []
+    for name, value in values.items():
+        out.append((name, setenv_line(name, value, parser, force=plan.force and
+                                      probe.setenv_force, line_max=max(
+                                          int(options.get("line_max") or 256), 64),
+                                      max_args=int(options.get("max_args") or 16),
+                                      encoding=encoding)))
+    return out
+
+
+def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_addr: str,
+            board: dict[str, str], encoding: str, custom: Optional[dict[str, Any]]) -> None:
+    wanted_method = method if method and method != "auto" else (options.get("method") or "auto")
+    if plan.force and plan.protected_sets and any(k in board for k in plan.protected_sets) \
+            and probe.mode == "uboot" and not probe.setenv_force:
+        plan.problem("unsupported", "this U-Boot's setenv has no -f: a protected variable "
+                                    "can't be changed")
+    if plan.mode == "factory":
+        if probe.mode == "linux":
+            plan.problem("unsupported", "fw_setenv has no default environment: a factory "
+                                        "reset needs the board in its bootloader")
+        elif custom is not None and not custom.get("factory"):
+            plan.problem("unsupported", "the profile has no factory template")
+        elif custom is None and probe.env_default != "-a" and not (
+                probe.env_default == "-f" and plan.force):
+            plan.problem("unsupported", "this U-Boot has no `env default -a`"
+                         + (" (only `env default -f`: run it forced)"
+                            if probe.env_default == "-f" else ""))
+    if probe.mode == "linux":
+        if wanted_method not in ("auto", "C"):
+            plan.problem("unsupported", f"the board runs Linux: method {wanted_method} needs "
+                                        "its bootloader's prompt")
+        if not probe.fw_tools:
+            plan.problem("unsupported", "the board runs Linux without fw_printenv / "
+                                        "fw_setenv (u-boot-tools / libubootenv)")
+        plan.method = "C"
+        for name, value in {**plan.sets, **plan.protected_sets}.items():
+            if value != value.lstrip(" \t"):
+                plan.problem("unescapable", f"{name}: fw_setenv drops a value's leading "
+                                            "blanks")
+            if len(name) + len(value.encode(encoding, "replace")) + 2 > LINUX_LINE_MAX:
+                plan.problem("unescapable", f"{name}: the line is longer than a terminal "
+                                            "takes")
+        return
+    if custom is not None:
+        if wanted_method not in ("auto", "B"):
+            plan.problem("unsupported", "a custom profile writes with its templates "
+                                        "(method B)")
+        plan.method = "B"
+        for name, why in _lines(plan, probe, options, encoding, custom).items():
+            plan.problem("unescapable", f"{name}: {why}")
+        return
+    if wanted_method == "C":
+        plan.problem("unsupported", "method C needs the board running Linux; it is in "
+                                    "U-Boot")
+        return
+    bad = _lines(plan, probe, options, encoding, None)
+    imported = {**plan.sets, **{k: "" for k in plan.deletes}}
+    plan.import_data = envtext.import_text(imported, encoding)
+    why_a = ""
+    if not probe.env_import:
+        why_a = "this U-Boot has no `env import`"
+    elif not (probe.has("loady") or probe.has("loadx")):
+        why_a = "this U-Boot has neither loady nor loadx"
+    else:
+        plan.ram_addr = resolve_addr(ram_addr or options.get("ram_addr") or "${loadaddr}",
+                                     board)
+        why_a = ram_check(plan.ram_addr, len(plan.import_data), probe)
+    if not imported:
+        plan.method = "B"   # (nothing but protected variables, if any)
+    elif wanted_method == "A":
+        if why_a:
+            plan.problem("unsupported", f"method A: {why_a}")
+        plan.method = "A"
+    elif wanted_method == "B":
+        for name, why in bad.items():
+            plan.problem("unescapable", f"{name}: {why}")
+        plan.method = "B"
+    elif not why_a:
+        plan.method = "A"
+    else:
+        plan.method = "B"
+        if bad:
+            plan.warnings.append(f"method A can't be used: {why_a}")
+            for name, why in bad.items():
+                plan.problem("unescapable", f"{name}: {why}")
+
+
+def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
+    """What the board holds that it should not (the read-back): [{"name", "want", "have"}];
+    an exact apply also lists what is left over."""
+    out = []
+    for name, want in plan.expected.items():
+        have = after.get(name)
+        if have != want:
+            out.append({"name": name, "want": want, "have": have})
+    if plan.mode == "exact":
+        for name, have in after.items():
+            if name not in plan.expected and not matches(name, plan.protected_names) \
+                    and not matches(name, plan.volatile):
+                out.append({"name": name, "want": None, "have": have})
+    return out

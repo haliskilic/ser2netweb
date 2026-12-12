@@ -1,0 +1,204 @@
+"""Environment text: what U-Boot's printenv, Linux's fw_printenv and `env export -t` print,
+what `env import -t` and `fw_setenv -s` read, and the differences of two environments.
+
+    env = parse(text)                    # EnvText: vars (in order), size, multiline, notes
+    data = import_text(vars, "utf-8")    # bytes for `env import -t <addr> <size>`
+    crc32(data)                          # what U-Boot's `crc32 <addr> <size>` prints
+    diff(board, wanted)                  # [{"name", "change", "a", "b"}]
+
+printenv and fw_printenv print "name=value" a line each, the value as it is (a value that
+holds a line break goes on over the next lines: such a variable is in `multiline`, and is
+never written back by an apply), and U-Boot ends with "Environment size: <used>/<limit>
+bytes". `env export -t` escapes a backslash as \\\\ and a line break as a backslash and a
+line break (fmt="export"); `env import -t` reads that escaping, so import_text writes it.
+An empty value ("name=") deletes the variable in `env import`, as `setenv name` does.
+
+Everything here is pure (no I/O).
+"""
+from __future__ import annotations
+
+import re
+import zlib
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Optional
+
+# a variable's name: U-Boot takes anything but '=' and white space; kept short and
+# printable here (a name that is no such name is never written)
+NAME_MAX = 128
+VALUE_MAX = 64 * 1024
+TEXT_MAX_BYTES = 1024 * 1024        # an environment's text (a file, a pull)
+VARS_MAX = 4096
+_NAME = re.compile(r"[^=\s\x00-\x1f\x7f]{1,%d}" % NAME_MAX)
+_SIZE = re.compile(r"^\s*Environment size:\s*(\d+)\s*/\s*(\d+)\s*bytes", re.I)
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def valid_name(name: Any) -> bool:
+    return isinstance(name, str) and bool(_NAME.fullmatch(name))
+
+
+def has_control(value: str) -> bool:
+    """A character no console line can carry (a line break, a tab is fine)."""
+    return bool(_CONTROL.search(value)) or "\n" in value or "\r" in value
+
+
+@dataclass
+class EnvText:
+    vars: dict[str, str] = field(default_factory=dict)   # in the order printed
+    size: Optional[tuple[int, int]] = None              # (used, limit) bytes, U-Boot's
+    multiline: set[str] = field(default_factory=set)    # values that spanned lines
+    notes: list[str] = field(default_factory=list)      # lines left out, names doubled
+
+
+def normalize_text(text: str) -> str:
+    """CRLF and CR as LF, a byte-order mark dropped."""
+    return text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def parse(text: str, fmt: str = "printenv") -> EnvText:
+    """An environment from printenv / fw_printenv output (fmt "printenv": values as
+    printed) or `env export -t` text (fmt "export": backslash escapes). "Environment size"
+    lines, blank lines and "#" comment lines are left out."""
+    out = EnvText()
+    lines = normalize_text(text).split("\n")
+    last: Optional[str] = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        m = _SIZE.match(line)
+        if m:
+            out.size = (int(m.group(1)), int(m.group(2)))
+            last = None
+            continue
+        if not line.strip():
+            last = None
+            continue
+        if line.startswith("#"):
+            last = None
+            continue
+        name, eq, value = line.partition("=")
+        if eq and valid_name(name):
+            if fmt == "export":
+                value, i = _unescaped(value, lines, i)
+                if "\n" in value:
+                    out.multiline.add(name)
+            if name in out.vars:
+                out.notes.append(f"{name} is given twice: the later value is used")
+                out.vars.pop(name)
+            if len(out.vars) >= VARS_MAX:
+                out.notes.append(f"more than {VARS_MAX} variables: the rest left out")
+                break
+            out.vars[name] = value
+            last = name
+        elif last is not None and fmt != "export":
+            # a value with a line break goes on here (printenv prints it as it is)
+            out.vars[last] += "\n" + line
+            out.multiline.add(last)
+        else:
+            out.notes.append(f"left out: {line[:80]!r}")
+    return out
+
+
+def _unescaped(value: str, lines: list[str], i: int) -> tuple[str, int]:
+    """`env export -t` escaping undone: \\x is x, a backslash at the end of a line joins
+    the next line (a line break in the value)."""
+    out = []
+    while True:
+        j = 0
+        while j < len(value):
+            c = value[j]
+            if c == "\\" and j + 1 < len(value):
+                out.append(value[j + 1])
+                j += 2
+                continue
+            if c == "\\" and j + 1 == len(value) and i < len(lines):
+                out.append("\n")
+                value = lines[i]
+                i += 1
+                break
+            out.append(c)
+            j += 1
+        else:
+            return "".join(out), i
+
+
+def env_bytes(vars: dict[str, str], encoding: str = "utf-8") -> int:
+    """How many bytes the variables take in U-Boot's environment ("name=value\\0" each):
+    the "used" of printenv's "Environment size"."""
+    return sum(len(k.encode(encoding, "replace")) + len(v.encode(encoding, "replace")) + 2
+               for k, v in vars.items())
+
+
+def import_text(vars: dict[str, str], encoding: str = "utf-8") -> bytes:
+    """The text `env import -t` reads: "name=value\\n" each, a backslash in a value
+    written \\\\ (import reads escapes); an empty value deletes the variable."""
+    return "".join(f"{k}={v.replace(chr(92), chr(92) * 2)}\n"
+                   for k, v in vars.items()).encode(encoding)
+
+
+def fw_script(sets: dict[str, str], deletes: Iterable[str] = ()) -> str:
+    """The script `fw_setenv -s <file>` reads: "name value" a line each (the value is the
+    rest of the line after the first blank), a name alone deletes it."""
+    return "".join(f"{k} {v}\n" if v != "" else f"{k}\n" for k, v in sets.items()) + \
+        "".join(f"{k}\n" for k in deletes)
+
+
+def crc32(data: bytes) -> int:
+    """CRC-32 as U-Boot's `crc32` command prints it (zlib's)."""
+    return zlib.crc32(data) & 0xFFFFFFFF
+
+
+def _cksum_table() -> list[int]:
+    table = []
+    for i in range(256):
+        c = i << 24
+        for _ in range(8):
+            c = ((c << 1) ^ 0x04C11DB7) if c & 0x80000000 else (c << 1)
+        table.append(c & 0xFFFFFFFF)
+    return table
+
+
+_CKSUM = _cksum_table()
+
+
+def posix_cksum(data: bytes) -> int:
+    """The CRC POSIX `cksum` prints (BusyBox's too): the file, then its length."""
+    crc = 0
+    for b in data:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ _CKSUM[(crc >> 24) ^ b]
+    n = len(data)
+    while n:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ _CKSUM[(crc >> 24) ^ (n & 0xFF)]
+        n >>= 8
+    return (~crc) & 0xFFFFFFFF
+
+
+def diff(a: dict[str, str], b: dict[str, str], names: Optional[Iterable[str]] = None,
+         ignore: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """What differs from `a` (the board, the older) to `b` (what is wanted, the newer):
+    {"name", "change": added | removed | changed, "a", "b"} in b's order, then a's;
+    `names`: only these; `ignore`: names (fnmatch patterns) left out."""
+    skip = list(ignore)
+    keys = list(b) + [k for k in a if k not in b]
+    if names is not None:
+        wanted = set(names)
+        keys = [k for k in keys if k in wanted]
+    out: list[dict[str, Any]] = []
+    for k in keys:
+        if skip and matches(k, skip):
+            continue
+        if k in a and k in b:
+            if a[k] != b[k]:
+                out.append({"name": k, "change": "changed", "a": a[k], "b": b[k]})
+        elif k in b:
+            out.append({"name": k, "change": "added", "a": None, "b": b[k]})
+        else:
+            out.append({"name": k, "change": "removed", "a": a[k], "b": None})
+    return out
+
+
+def matches(name: str, patterns: Iterable[str]) -> bool:
+    """Does `name` match one of the patterns (fnmatch: eth*addr; case-sensitive)?"""
+    from fnmatch import fnmatchcase
+    return any(fnmatchcase(name, p) for p in patterns)
