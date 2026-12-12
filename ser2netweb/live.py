@@ -101,7 +101,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .config import AppConfig, ConfigError, MappingConfig, mqtt_clashes
-from .history.capture import peer_user
+from .history.capture import line_of, peer_user
 from .i18n import _
 
 if TYPE_CHECKING:
@@ -491,7 +491,7 @@ def _line_events(state: AppState, op: str, done: list[Done], user: str,
         if history.store(key) is None:
             later.append(d)
         else:
-            history.line(key).event(what, peer_user(user), change=d.change, all=everything)
+            line_of(state, key).event(what, peer_user(user), change=d.change, all=everything)
     return later
 
 

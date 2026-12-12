@@ -27,6 +27,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -37,6 +38,7 @@ from _server import free_port, free_udp_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import serial_io, serial_link
 from ser2netweb.engine.bridge import MappingRunner
+from ser2netweb.history import capture
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import Line
 from ser2netweb.history.pool import WriterPool
@@ -457,10 +459,140 @@ async def t_openstr() -> None:
         hist.close()
 
 
+# ---------------------------------------------------------------------------- late stores
+async def t_late_store() -> None:
+    """A client that came while its line had no store (history turned on later, a slow
+    start) gets a session of its own with its first bytes, never session 0; so does one
+    whose line's store was replaced (history off and on)."""
+    hist, other, device = Hist(), Hist(), await FakeDevice().start()
+    store = hist.store
+    hist.line.store = None
+    try:
+        async with running(mapping(free_port()), device, hist) as runner:
+            r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+            await until(lambda: runner.status.client_count == 1)
+            hist.line.store = store            # the history is turned on
+            w.write(b"PASSWORD=secret\r\n")
+            await w.drain()
+            await until(lambda: bytes(device.heard).endswith(b"secret\r\n"))
+            hist.line.store = other.store      # ... off and on again: another store
+            w.write(b"again\r\n")
+            await w.drain()
+            await until(lambda: bytes(device.heard).endswith(b"again\r\n"))
+            w.close()
+            await until(lambda: runner.status.client_count == 0)
+        for h, data in ((hist, b"PASSWORD=secret\r\n"), (other, b"again\r\n")):
+            evs = h.events()
+            opened = of(evs, R.SESSION_OPEN, kind="raw")
+            assert len(opened) == 1 and opened[0].sid and \
+                opened[0].attrs["resumed"] is True, evs
+            to = [(e.sid, e.data) for e in evs if e.type == R.TO_DEVICE]
+            assert to == [(opened[0].sid, data)], to
+        closes = of(other.events(), R.SESSION_CLOSE)
+        assert len(closes) == 1 and closes[0].attrs["reason"] == "closed by peer", closes
+        print("a client that came before its line's store gets a session with its first "
+              "bytes (also after a store change), never session 0  OK")
+    finally:
+        await device.close()
+        hist.close()
+        other.close()
+
+
+def t_refusal_limit() -> None:
+    """Refusals from many addresses can't fill a line's history: at most PER_MINUTE a
+    minute in all; the next one after the minute says how many were held back."""
+    gate = capture.RefusalLimiter(per_minute=20, every_s=0.3)
+    let = [gate((f"10.0.{i // 250}.{i % 250}", "allow-list")) for i in range(30000)]
+    through = [d for d in let if d is not None]
+    assert len(through) == 20, len(through)
+    time.sleep(0.35)
+    after = gate(("10.9.9.9", "allow-list"))
+    assert after == {"held": 29980, "addresses": 4096}, after   # (addresses counted to 4096)
+    assert gate(("10.9.9.9", "allow-list")) is None              # (per address: once a minute)
+    print("refusals: at most 20 a minute per line, then a count of those held back  OK")
+
+
+# ---------------------------------------------------------------------------- Recorder
+def _shape(events) -> list:
+    return [(e.type, e.sid, e.payload if e.is_data else e.attrs, e.meta) for e in events]
+
+
+def _script(line) -> None:
+    sid = line.open_session("raw", "10.0.0.1:1")
+    line.to_device(sid, b"one")
+    line.to_device(sid, b"two", unit=5, tid=7)
+    line.from_device(b"three")
+    line.pair("B>A", b"four")
+    line.event("break", "ali", sid, ms=250)
+    line.from_device(b"five", sid)
+    line.close_session(sid, "closed", bytes_in=6, bytes_out=5)
+
+
+async def t_recorder() -> None:
+    direct, batched = Hist(), Hist()
+    try:
+        rec = capture.Recorder(batched.line)
+        _script(direct.line)
+        t0 = time.time_ns()
+        _script(rec)
+        want, got = _shape(direct.events()), _shape(batched.events())
+        assert got == want, (got, want)
+        # the times are those of the calls, not of the hand-over
+        assert all(e.ts >= t0 for e in batched.events())
+        # traffic after the last control call: handed over by the tick
+        rec.to_device(0, b"late")
+        assert not [e for e in batched.events() if e.payload == b"late"]
+        await asyncio.sleep(rec.TICK_S + 0.1)
+        late = [e for e in batched.events() if e.payload == b"late"]
+        assert len(late) == 1 and late[0].type == R.TO_DEVICE, late
+        # BATCH_BYTES at once: no wait for the tick
+        rec.from_device(b"x" * rec.BATCH_BYTES)
+        assert rec._timer is None and not rec._buf
+        # from another thread: to the line at once
+        await asyncio.to_thread(rec.to_device, 9, b"thread")
+        assert [e.sid for e in batched.events() if e.payload == b"thread"] == [9]
+    finally:
+        direct.close()
+        batched.close()
+
+    # a store with data_batch() gets the batch whole; without the engine's queue items the
+    # records go one by one through the public API
+    class BatchStore:
+        def __init__(self):
+            self.batches = []
+
+        def data_batch(self, records):
+            self.batches.append(list(records))
+
+    class Bare:
+        store = BatchStore()
+    rec = capture.Recorder(Bare())
+    rec.to_device(1, b"a")
+    rec.from_device(b"b", 1, unit=1)
+    rec.flush()
+    assert [[(r[0], r[2], r[3], r[4]) for r in b] for b in Bare.store.batches] == \
+        [[(R.TO_DEVICE, 1, b"a", None), (R.FROM_DEVICE, 1, b"b", {"unit": 1})]]
+    hist = Hist()
+    try:
+        with mock.patch.object(capture, "_ITEMS", [None]):
+            rec = capture.Recorder(hist.line)
+            rec.to_device(3, b"pub")
+            rec.pair("A>B", b"lic")
+            rec.flush()
+        assert [(e.type, e.sid, e.data) for e in hist.events() if e.is_data] == \
+            [(R.TO_DEVICE, 3, b"pub"), (R.PAIR, 0, b"lic")]
+    finally:
+        hist.close()
+    print("Recorder: the same records as direct calls, in order, times kept; tick, size, "
+          "threads, data_batch  OK")
+
+
 def main() -> int:
     for t in (t_raw, t_telnet_break, t_rfc2217_setting, t_refusals_kicks, t_connect_out,
-              t_udp, t_serial_pair, t_port_events, t_mqtt_writes, t_openstr):
+              t_udp, t_serial_pair, t_port_events, t_mqtt_writes, t_openstr, t_recorder,
+              t_late_store):
         asyncio.run(t())
+    t_refusal_limit()
     print("\nPASS")
     return 0
 

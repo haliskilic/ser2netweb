@@ -41,6 +41,8 @@ import re
 import time
 from typing import Any, Optional
 
+from . import records as R
+
 READY_S = 5.0   # how long a runner's start waits for its line's store to open
 
 
@@ -50,6 +52,7 @@ class NullLine:
     __slots__ = ()
     key = ""
     recording = False
+    store = None
 
     def open_session(self, *_a: Any, **_kw: Any) -> int:
         return 0
@@ -63,9 +66,190 @@ class NullLine:
 
 NULL_LINE = NullLine()
 
+# the traffic records a Recorder hands over (records.py's numbers)
+_TO_DEVICE, _FROM_DEVICE, _PAIR = R.TO_DEVICE, R.FROM_DEVICE, R.PAIR
+
+
+class Recorder:
+    """A line's traffic as the capture points on the event loop give it: each chunk is one
+    append of (type, wall-clock ns, session, bytes) to a list, nothing more (no lock, no
+    copy, no encoding, no wake-up of a writer thread); the list goes to the line's store in
+    one hand-over once TICK_S after its first chunk, or as soon as it holds BATCH_BYTES.
+    Session opens and closes, line events and gaps hand the traffic collected before them
+    over first, so the records keep their order. The time of each chunk is taken when it
+    is given, so the batching moves no timestamp.
+
+    Only the event loop's thread collects: a call from another thread (or without a running
+    loop) goes to the line at once. Has the Line API (it can stand where a Line does)."""
+
+    TICK_S = 0.1
+    BATCH_BYTES = 64 * 1024
+
+    __slots__ = ("line", "_buf", "_size", "_timer", "_loop")
+
+    def __init__(self, line: Any) -> None:
+        self.line = line
+        self._buf: list[tuple] = []
+        self._size = 0
+        self._timer: Optional[asyncio.TimerHandle] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    @property
+    def key(self) -> str:
+        return self.line.key
+
+    @property
+    def store(self) -> Any:
+        return self.line.store
+
+    @property
+    def recording(self) -> bool:
+        return self.line.recording
+
+    # ---- traffic (collected)
+    def _add(self, rtype: int, sid: int, data: bytes, meta: Optional[dict]) -> None:
+        loop = asyncio_running_loop()
+        if loop is None:  # (a thread without a loop: at once)
+            hand_over(self.line.store, [(rtype, time.time_ns(), sid, data, meta)])
+            return
+        if loop is not self._loop:  # (the first chunk, or a new loop: a test's next run)
+            self._buf, self._size, self._timer = [], 0, None
+            self._loop = loop
+        self._buf.append((rtype, time.time_ns(), sid, data, meta))
+        self._size += len(data)
+        if self._size >= self.BATCH_BYTES:
+            self.flush()
+        elif self._timer is None:
+            self._timer = loop.call_later(self.TICK_S, self.flush)
+
+    def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
+        if data:
+            self._add(_TO_DEVICE, sid, data, meta or None)
+
+    def from_device(self, data: bytes, sid: int = 0, **meta: Any) -> None:
+        if data:
+            self._add(_FROM_DEVICE, sid, data, meta or None)
+
+    def pair(self, tag: str, data: bytes) -> None:
+        if data:
+            self._add(_PAIR, 0, R.pair_payload(tag, data), None)
+
+    def flush(self) -> None:
+        """Hand what was collected to the line's store now (on the loop's thread; from
+        another one nothing: the loop's tick does it)."""
+        if self._loop is None or asyncio_running_loop() is not self._loop:
+            return
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            timer.cancel()
+        if self._buf:
+            buf, self._buf, self._size = self._buf, [], 0
+            hand_over(self.line.store, buf)
+
+    # ---- the rest: at once, after the traffic collected before it
+    def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "",
+                     **attrs: Any) -> int:
+        self.flush()
+        return self.line.open_session(kind, peer, user, role, **attrs)
+
+    def close_session(self, sid: int, reason: str = "", **counters: Any) -> None:
+        self.flush()
+        self.line.close_session(sid, reason, **counters)
+
+    def event(self, what: str, user: str = "", sid: int = 0, **details: Any) -> None:
+        self.flush()
+        self.line.event(what, user, sid, **details)
+
+    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0) -> None:
+        self.flush()
+        self.line.lost(count, unit, why, sid)
+
+    def set_settings(self, settings: dict[str, Any]) -> None:
+        self.line.set_settings(settings)
+
+    def can_rx(self, frames: Any) -> None:
+        self.flush()
+        self.line.can_rx(frames)
+
+    def can_tx(self, sid: int, frame: Any, result: str) -> None:
+        self.flush()
+        self.line.can_tx(sid, frame, result)
+
+
+def asyncio_running_loop() -> Optional[asyncio.AbstractEventLoop]:
+    """The event loop running in this thread, None when none is."""
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def hand_over(store: Any, records: list[tuple]) -> None:
+    """Give a store traffic records collected elsewhere, in order: (type, ts ns, sid,
+    payload, meta or None), keeping their times. Through HistoryStore.data_batch() when the
+    engine has it (proposed to #200: one memory reservation and one wake-up of the writer
+    per batch); until then through the store's queue items as its own to_device() makes them
+    (_REC / _META), and when those are not there either, record by record through its
+    public API (each record then takes the time of the hand-over)."""
+    if store is None or not records:
+        return
+    batch = getattr(store, "data_batch", None)
+    if batch is not None:
+        batch(records)
+        return
+    items = _queue_items()
+    if items is not None and all(hasattr(store, a) for a in _STORE_PARTS):
+        _queue_batch(store, records, items)
+        return
+    for rtype, _ts, sid, payload, meta in records:
+        if rtype == _TO_DEVICE:
+            store.to_device(sid, payload, **(meta or {}))
+        elif rtype == _FROM_DEVICE:
+            store.from_device(payload, sid, **(meta or {}))
+        elif rtype == _PAIR:
+            store.pair(R.PAIR_TAGS[payload[0]] if payload[0] < 2 else "A>B", payload[1:])
+
+
+_ITEMS: list = []   # [the engine's (_REC, _META) or None], looked up once
+_STORE_PARTS = ("_closing", "_pool", "_q", "_kick", "_lock", "_lost", "RECORD_COST")
+
+
+def _queue_items() -> Optional[tuple[int, int]]:
+    """The store's queue item kinds of a data record without / with META (store.py)."""
+    if not _ITEMS:
+        from . import store as engine
+        rec, meta = getattr(engine, "_REC", None), getattr(engine, "_META", None)
+        _ITEMS.append((rec, meta) if isinstance(rec, int) and isinstance(meta, int) else None)
+    return _ITEMS[0]
+
+
+def _queue_batch(store: Any, records: list[tuple], items: tuple[int, int]) -> None:
+    """What HistoryStore.data_batch() would do (see hand_over), with the store's own queue
+    items: the traffic's memory reserved once for the batch (what does not fit is counted as
+    lost, for the store's next GAP record), the items queued in one go, the writer told
+    once. (A stopgap until #200 has data_batch: test_history_capture checks it gives the
+    same records as the per-record calls.)"""
+    if store._closing:
+        return
+    rec_item, meta_item = items
+    size = sum(len(r[3]) for r in records)
+    if not store._pool.reserve(store, size + len(records) * store.RECORD_COST):
+        with store._lock:
+            store._lost["bytes"] += size
+        return
+    store._q.extend([(meta_item, rtype, ts, sid, payload, meta) if meta else
+                     (rec_item, rtype, ts, sid, payload)
+                     for rtype, ts, sid, payload, meta in records])
+    store._kick()
+
 
 def line_of(state: Any, key: str) -> Any:
-    """The Line handle of `key` in the AppState's history (NULL_LINE without one)."""
+    """The handle to record into the line `key` of the AppState's history: a mapping's
+    Recorder (shared with its runner, so the records keep their order), else the Line
+    (NULL_LINE without a history)."""
+    lines = getattr(getattr(state, "supervisor", None), "history", None)
+    if key.startswith("m-") and isinstance(lines, MappingLines):
+        return lines.line(key[2:])
     history = getattr(state, "history", None)
     return history.line(key) if history is not None else NULL_LINE
 
@@ -100,17 +284,46 @@ def peer_user(actor: str) -> str:
 
 class Session:
     """A party talking on a line for a while (see the module docstring). Counters:
-    bytes_in what it sent towards the device, bytes_out what it got from it."""
+    bytes_in what it sent towards the device, bytes_out what it got from it.
 
-    __slots__ = ("line", "sid", "bytes_in", "bytes_out", "closed")
+    Its session id is that of the line's store at hand: opened when the party comes if the
+    line has a store then, else (no store yet: the history turned on later, a slow start;
+    or the store was replaced since: the history off and on again) with the first record
+    it is asked for (`sid`), with its attributes and resumed=true. So what a party sends
+    is never recorded as session 0, ser2netweb's own."""
+
+    __slots__ = ("line", "kind", "peer", "user", "role", "attrs", "bytes_in", "bytes_out",
+                 "closed", "_sid", "_store", "_tries")
 
     def __init__(self, line: Any, kind: str, peer: str = "", user: str = "",
                  role: str = "", **attrs: Any) -> None:
         self.line = line
-        self.sid = line.open_session(kind, peer, user, role, **attrs)
+        self.kind, self.peer, self.user, self.role, self.attrs = kind, peer, user, role, attrs
         self.bytes_in = 0
         self.bytes_out = 0
         self.closed = False
+        self._sid = 0
+        self._store: Any = None
+        self._tries = 0
+        self._open()
+
+    def _open(self) -> None:
+        store = getattr(self.line, "store", None)
+        self._store = store
+        if store is None:
+            self._sid = 0
+        else:
+            extra = {"resumed": True} if self._tries else {}
+            self._sid = self.line.open_session(self.kind, self.peer, self.user, self.role,
+                                               **self.attrs, **extra)
+        self._tries += 1
+
+    @property
+    def sid(self) -> int:
+        """Its id in the line's store now (0 while the line has none)."""
+        if not self.closed and getattr(self.line, "store", None) is not self._store:
+            self._open()
+        return self._sid
 
     def to_device(self, data: bytes, **meta: Any) -> None:
         """What the session sent to the device (once the device has it)."""
@@ -123,11 +336,15 @@ class Session:
     def event(self, what: str, user: str = "", **details: Any) -> None:
         self.line.event(what, user, self.sid, **details)
 
-    def close(self, reason: str = "") -> None:
-        if not self.closed:
-            self.closed = True
-            self.line.close_session(self.sid, reason, bytes_in=self.bytes_in,
-                                    bytes_out=self.bytes_out)
+    def close(self, reason: str = "", **counters: Any) -> None:
+        """Close it with `counters` (bytes_in, bytes_out, ...; its own when none are
+        given), in the store it was opened in, if that is still the line's."""
+        if self.closed:
+            return
+        self.closed = True
+        if self._sid and getattr(self.line, "store", None) is self._store:
+            self.line.close_session(self._sid, reason, **(counters or {
+                "bytes_in": self.bytes_in, "bytes_out": self.bytes_out}))
 
 
 class RepeatGate:
@@ -153,6 +370,47 @@ class RepeatGate:
         return held
 
 
+class RefusalLimiter:
+    """The refusals of one line (connections, datagrams, writes turned away), as LINE_EVENTs:
+    at most one a minute per key (address and reason: RepeatGate), and at most PER_MINUTE a
+    minute in all. Past that they are only counted, and the next one recorded says how many
+    were held back meanwhile and from how many addresses, so senders that are not let in
+    (a scan, spoofed datagrams from many addresses) can't fill the line's history.
+    __call__(key) is None to hold this one back, else the details to record with it
+    (repeated: held back for its key; held / addresses: held back by the line's cap)."""
+
+    PER_MINUTE = 20
+    ADDRESSES_MAX = 4096    # distinct addresses counted while held back
+
+    def __init__(self, per_minute: int = PER_MINUTE, every_s: float = 60.0) -> None:
+        self.gate = RepeatGate(every_s)
+        self._limit, self._every = per_minute, every_s
+        self._window = -every_s
+        self._used = 0
+        self._held = 0
+        self._addresses: set = set()
+
+    def __call__(self, key: Any) -> Optional[dict[str, int]]:
+        now = time.monotonic()
+        if now - self._window >= self._every:
+            self._window, self._used = now, 0
+        if self._used >= self._limit:
+            self._held += 1
+            if len(self._addresses) < self.ADDRESSES_MAX:
+                self._addresses.add(key[0] if isinstance(key, tuple) else key)
+            return None
+        repeated = self.gate(key)
+        if repeated is None:
+            return None
+        self._used += 1
+        out: dict[str, int] = {"repeated": repeated} if repeated else {}
+        if self._held:
+            out.update(held=self._held, addresses=len(self._addresses))
+            self._held = 0
+            self._addresses.clear()
+        return out
+
+
 class MappingLines:
     """The supervisor's view of the mappings' lines (engine/supervisor.py): line(mapping
     id) is the runner's Line handle (HistoryManager.line: the same for the life of the
@@ -162,9 +420,15 @@ class MappingLines:
 
     def __init__(self, manager: Any) -> None:
         self.manager = manager
+        self._recorders: dict[str, Recorder] = {}
 
-    def line(self, mapping_id: str) -> Any:
-        return self.manager.line(f"m-{mapping_id}")
+    def line(self, mapping_id: str) -> Recorder:
+        """The mapping's Recorder (one per mapping for the life of the AppState: its
+        runners, its consoles and the operations on it record through it)."""
+        rec = self._recorders.get(mapping_id)
+        if rec is None:
+            rec = self._recorders[mapping_id] = Recorder(self.manager.line(f"m-{mapping_id}"))
+        return rec
 
     async def ready(self, mapping_id: str) -> None:
         key = f"m-{mapping_id}"

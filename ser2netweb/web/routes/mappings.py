@@ -355,7 +355,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           acting_user(request), getattr(current_user(request), "role", ""),
                           may_write=False, action="modbus-read", points=len(poll.points))
         try:
-            rows = await read_now(poll.points, sid=session.sid)
+            rows = await read_now(poll.points, session=session)
         finally:
             session.close("done")
         return render(request, "_modbus_read.html", error=None, more=len(poll.points) > len(rows),

@@ -73,7 +73,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from ..config import (MODBUS_PULSE_MS, MODBUS_SAFE_AFTER_S, MappingConfig, ModbusPoint,
                       canonical_ip, host_port, modbus_response_timeout, modbus_unit_map,
                       point_order, point_scale, poll_block_gap)
-from ..history.capture import NULL_LINE, RepeatGate
+from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from . import modbus, netguard, sockopts, tls
 from .access import AccessPolicy, connection_order, server_ssl
 from .bridge import (
@@ -140,12 +140,14 @@ SAFE_STEADY_S = 10.0
 READ_NOW_MAX = 32
 READ_NOW_S = 10.0
 
-# Who the request being made is for, in the traffic history: (session id, what the META
-# record before its TO_DEVICE and FROM_DEVICE says: a master's unit id and transaction id,
-# the point an MQTT write is for; None: nothing). Set by whoever makes the request, in its
-# own task: a master's handler, the write queue, the mapping form's test read.
-_REQUESTER: contextvars.ContextVar[tuple[int, Optional[dict]]] = contextvars.ContextVar(
-    "modbus_requester", default=(0, None))
+# Who the request being made is for, in the traffic history: (its session — a
+# capture.Session, opened lazily in the line's store; None: ser2netweb's own, session 0 —,
+# what the META record before its TO_DEVICE and FROM_DEVICE says: a master's unit id and
+# transaction id, the point an MQTT write is for; None: nothing). Set by whoever makes the
+# request, in its own task: a master's handler, the write queue, the mapping form's test
+# read.
+_REQUESTER: contextvars.ContextVar[tuple[Any, Optional[dict]]] = contextvars.ContextVar(
+    "modbus_requester", default=(None, None))
 
 
 def _next_timer(idle_s: float, deadline: Optional[float]) -> Optional[float]:
@@ -167,7 +169,7 @@ class _Master:
     close_reason: str = ""          # why the gateway dropped it (first cause wins)
     refused: int = 0                # requests refused because the mapping is read-only
     closing: bool = False           # kicked: listed until its handler is done
-    sid: int = 0                    # its traffic history session (0: none)
+    session: Any = None             # its traffic history session (capture.Session)
     bytes_in: int = 0               # the bytes of its requests (Modbus/TCP ADUs)
     bytes_out: int = 0              # the bytes of the replies it was sent
 
@@ -176,6 +178,10 @@ class _Master:
         self.close_reason = self.close_reason or reason
         with contextlib.suppress(Exception):
             self.writer.transport.abort()
+
+    @property
+    def sid(self) -> int:
+        return self.session.sid if self.session is not None else 0
 
 
 @dataclass(eq=False)
@@ -253,9 +259,10 @@ class ModbusGatewayRunner:
         self.log = logger
         # the mapping's traffic history line (see the module docstring)
         self.history = history if history is not None else NULL_LINE
-        self._refusals = RepeatGate()   # refused connections recorded: per address and why
-        self._sessions: dict[str, list] = {}  # mqtt / sparkplug -> [sid, bytes written]
-        self._reply_to: tuple[int, Optional[dict]] = (0, None)  # the request on the bus
+        self._refusals = RefusalLimiter()   # refusals recorded: per address and in all
+        self._sessions: dict[str, Session] = {}  # mqtt / sparkplug -> their session
+        self._write_counts: dict[str, int] = {}  # ... and the writes made for each
+        self._reply_to: tuple[Any, Optional[dict]] = (None, None)  # the request on the bus
         self._serial_task: Optional[asyncio.Task] = None
         self._server: Optional[netguard.Listener] = None
         self._stop = asyncio.Event()
@@ -483,9 +490,11 @@ class ModbusGatewayRunner:
         if self._tracer:
             await self._tracer.aclose()
             self._tracer = None
-        for sid, written in self._sessions.values():  # the MQTT / Sparkplug writes'
-            self.history.close_session(sid, "mapping stopped", writes=written)
+        for origin, session in self._sessions.items():  # the MQTT / Sparkplug writes'
+            session.close("mapping stopped", writes=self._write_counts.get(origin, 0),
+                          bytes_in=session.bytes_in, bytes_out=session.bytes_out)
         self._sessions.clear()
+        self._write_counts.clear()
         self.status.state = "stopped"
         self.status.client_count = 0
         self.status.clients = []
@@ -516,13 +525,16 @@ class ModbusGatewayRunner:
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
             rtu_req = modbus.rtu_wrap(unit, pdu)
             loop = asyncio.get_running_loop()
-            sid, meta = self._reply_to = _REQUESTER.get()
+            requester, meta = self._reply_to = _REQUESTER.get()
             try:
                 await self._settle(reader)  # drop what the line holds, then send
                 self._feed_monitors(b"\xbb tx " + rtu_req)
                 if self._tracer:
                     self._tracer.write("net>ser", rtu_req)
-                self.history.to_device(sid, rtu_req, **(meta or {}))
+                if requester is not None:
+                    requester.bytes_in += len(rtu_req)
+                self.history.to_device(requester.sid if requester is not None else 0,
+                                       rtu_req, **(meta or {}))
                 self._feed_traffic(TO_DEVICE, rtu_req)
                 writer.write(rtu_req)
                 if job is not None:
@@ -601,7 +613,7 @@ class ModbusGatewayRunner:
         unit, and publish the decoded values (to <base_topic>/<point name>, or as Sparkplug
         B); see _poll_unit."""
         poll = self.mapping.modbus_poll
-        _REQUESTER.set((0, None))  # (the poll is ser2netweb's own)
+        _REQUESTER.set((None, None))  # (the poll is ser2netweb's own)
         while not self._stop.is_set():
             lost = []  # units that went offline in this cycle because the port is gone
             failed = ""  # the cycle's publishing failure (logged once, not every interval)
@@ -762,13 +774,13 @@ class ModbusGatewayRunner:
         self.status.units = [u.as_dict() for u in self._units.values()]
         self.status.points = list(self._last.values())
 
-    async def read_now(self, points, sid: int = 0) -> list[tuple[Any, Any, str]]:
+    async def read_now(self, points, session: Any = None) -> list[tuple[Any, Any, str]]:
         """The mapping form's test read: ``points`` (as typed in the form, maybe not saved)
         read once now, each with a request of its own that takes its turn on the bus with
         the poll, the writes and the masters; nothing is published. At most READ_NOW_MAX
         points, for at most READ_NOW_S. Returns (point, value, error) for each. ``sid``:
-        the traffic history session the requests are recorded for."""
-        _REQUESTER.set((sid, None))  # (the caller's task: its request handler)
+        the traffic history session (capture.Session) the requests are recorded for."""
+        _REQUESTER.set((session, None))  # (the caller's task: its request handler)
         out: list[tuple[Any, Any, str]] = []
         end = time.monotonic() + READ_NOW_S
         for p in points[:READ_NOW_MAX]:
@@ -942,7 +954,7 @@ class ModbusGatewayRunner:
         then write false with a request of its own; a failed one is tried again (see
         PULSE_OFF_TRIES). A stop cuts the waits short and writes at once (_end_pulses)."""
         task = asyncio.current_task()
-        _REQUESTER.set((0, {"point": point.name, "by": "pulse"}))  # (ser2netweb's own write)
+        _REQUESTER.set((None, {"point": point.name, "by": "pulse"}))  # (ser2netweb's own)
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._pulse_now.wait(), timeout=ms / 1000)
         pdu = modbus.write_single_coil_pdu(point.address, False)
@@ -1140,13 +1152,17 @@ class ModbusGatewayRunner:
         if self._closing:
             self._note("write stopping", point.unit, f"write to '{point.name}' refused: the "
                        "mapping is stopping")
+            self._write_refused(w, "mapping stopped")
             self._finish(w, "mapping stopped")
             return
         if len(self._writes) >= WRITE_QUEUE_MAX:
             self._note("write busy", point.unit, f"write to '{point.name}' refused: "
                        f"{WRITE_QUEUE_MAX} writes are waiting for the bus already (busy)")
+            self._write_refused(w, "busy")
             self._finish(w, "busy")
             return
+        if refused is not None:
+            self._write_refused(w, refused)
         self._writes.append(w)
         if self._writer is None or self._writer.done():
             self._writer = asyncio.create_task(self._run_writes(),
@@ -1192,28 +1208,38 @@ class ModbusGatewayRunner:
             self._log(f"{len(dropped)} MQTT write(s) cancelled before they were sent, the "
                       f"mapping stopped: {_names(dropped[:5])}{more}")
 
-    def _write_session(self, origin: str) -> int:
+    def _write_session(self, origin: str) -> Optional[Session]:
         """The traffic history session of the writes from MQTT or Sparkplug B (`origin`),
-        opened with the first one; 0 for ser2netweb's own (a safe value)."""
+        made with the first one; None for ser2netweb's own (a safe value)."""
         if origin not in ("mqtt", "sparkplug"):
-            return 0
-        entry = self._sessions.get(origin)
-        if entry is None:
+            return None
+        session = self._sessions.get(origin)
+        if session is None:
             mq = self.mapping.mqtt
-            sid = self.history.open_session(
-                origin, host_port(mq.host, mq.port),
+            session = self._sessions[origin] = Session(
+                self.history, origin, host_port(mq.host, mq.port),
                 may_write=not self.mapping.network.read_only,
                 **({"topic": mq.base_topic} if origin == "mqtt" else
                    {"group": mq.sparkplug_group_id}))
-            entry = self._sessions[origin] = [sid, 0]
-        return entry[0]
+        return session
+
+    def _write_refused(self, w: _Write, why: str) -> None:
+        """A write from MQTT / Sparkplug B that was refused (read-only, invalid, too large,
+        busy, the mapping stopping): a LINE_EVENT in its session's name (rate-limited)."""
+        session = self._write_session(w.origin)
+        if session is None:
+            return
+        details = self._refusals((w.origin, why.split(":")[0][:40]))
+        if details is not None:
+            self.history.event("write-refused", sid=session.sid, why=why, point=w.point.name,
+                               **details)
 
     async def _run_write(self, w: _Write) -> tuple[Optional[str], Any]:
-        sid = self._write_session(w.origin)
+        session = self._write_session(w.origin)
         meta: dict[str, Any] = {"point": w.point.name}
         if w.origin == "safe-value":
             meta["by"] = "safe-value"
-        _REQUESTER.set((sid, meta))  # (the writer task's own: its read-back too)
+        _REQUESTER.set((session, meta))  # (the writer task's own: its read-back too)
         if w.refused is not None:
             await self._report(w.point)
             return w.refused, None
@@ -1226,7 +1252,7 @@ class ModbusGatewayRunner:
         try:
             value = await self.write_point(w.point, w.value, w, source=w.source)
             if w.origin in self._sessions:
-                self._sessions[w.origin][1] += 1
+                self._write_counts[w.origin] = self._write_counts.get(w.origin, 0) + 1
             return None, value
         except Exception as e:
             err = str(e) or type(e).__name__
@@ -1279,7 +1305,7 @@ class ModbusGatewayRunner:
             too_large = f"too large: {len(payload)} bytes (at most {SET_MAX_BYTES})"
             self._note("write too large", point.unit, f"write '{point.name}' from MQTT "
                        f"refused: {too_large}")
-            self._write_soon(point, None, answer, refused=too_large)
+            self._write_soon(point, None, answer, refused=too_large, source=f"MQTT {topic}")
             return
         try:
             if request is None:
@@ -1287,12 +1313,13 @@ class ModbusGatewayRunner:
             else:
                 value = parse_write_request(payload, point, request)
         except ValueError as e:
-            self._write_soon(point, None, answer, refused=str(e))
+            self._write_soon(point, None, answer, refused=str(e), source=f"MQTT {topic}")
             return
         if self.mapping.network.read_only:
             self._note("write read-only", point.unit,
                        f"write '{point.name}' from MQTT refused: the mapping is read-only")
-            self._write_soon(point, None, answer, refused="mapping is read-only")
+            self._write_soon(point, None, answer, refused="mapping is read-only",
+                             source=f"MQTT {topic}")
             return
         self._write_soon(point, value, answer, source=f"MQTT {topic}")
 
@@ -1417,8 +1444,11 @@ class ModbusGatewayRunner:
         self._feed_monitors(b"\xaa rx " + frame)
         if self._tracer:
             self._tracer.write("ser>net", frame)
-        sid, meta = self._reply_to  # (the request on the bus: _transaction)
-        self.history.from_device(frame, sid, **(meta or {}))
+        requester, meta = self._reply_to  # (the request on the bus: _transaction)
+        if requester is not None:
+            requester.bytes_out += len(frame)
+        self.history.from_device(frame, requester.sid if requester is not None else 0,
+                                 **(meta or {}))
         self._feed_traffic(FROM_DEVICE, frame)
 
     def _dropped(self, data) -> None:
@@ -1531,6 +1561,8 @@ class ModbusGatewayRunner:
         if master.refused == 1:
             self._log(f"read-only: refused FC{function} from {master.peer} with exception 01 "
                       "(further refusals for this master are only counted)")
+            self.history.event("write-refused", sid=master.sid, why="read-only",
+                               fc=function)
         return modbus.exception_pdu(function, modbus.ILLEGAL_FUNCTION)
 
     def _refresh_clients(self) -> None:
@@ -1561,8 +1593,8 @@ class ModbusGatewayRunner:
         self._refresh_clients()
         tag = (" [priority]" if master.priority else "") + tls.client_certificate(writer)
         self._log(f"modbus master connected: {peer}{tag} ({len(self._clients)} total)")
-        master.sid = self.history.open_session(
-            "modbus-tcp", peer, tls=bool(net.tls), may_write=not net.read_only,
+        master.session = Session(
+            self.history, "modbus-tcp", peer, tls=bool(net.tls), may_write=not net.read_only,
             tls_subject=tls.subject(writer.get_extra_info("peercert")) if net.tls else "",
             priority=master.priority)
         opts = self.mapping.options
@@ -1601,7 +1633,7 @@ class ModbusGatewayRunner:
                     if net.read_only and not modbus.is_read_request(pdu):
                         rpdu = self._refuse(master, pdu)
                     else:
-                        _REQUESTER.set((master.sid, {"unit": unit, "tid": txn}))
+                        _REQUESTER.set((master.session, {"unit": unit, "tid": txn}))
                         rpdu = await self._transaction(self._unit_map.get(unit, unit), pdu)
                     adu = modbus.build_tcp_adu(txn, unit, rpdu)
                     writer.write(adu)
@@ -1621,17 +1653,15 @@ class ModbusGatewayRunner:
             refused = f", {master.refused} request(s) refused (read-only)" if master.refused else ""
             self._log(f"modbus master disconnected: {peer} after {held} — {reason}{refused} "
                       f"({len(self._clients)} total)")
-            self.history.close_session(master.sid, reason, bytes_in=master.bytes_in,
-                                       bytes_out=master.bytes_out,
-                                       **({"refused": master.refused} if master.refused else {}))
+            master.session.close(reason, bytes_in=master.bytes_in, bytes_out=master.bytes_out,
+                                 **({"refused": master.refused} if master.refused else {}))
 
     def _refused(self, ip: str, label: str, why: str) -> None:
         """A LINE_EVENT for a connection turned away, as the bridge's (at most one a minute
         per address and reason)."""
-        held = self._refusals((canonical_ip(ip), why))
-        if held is not None:
-            self.history.event("refused", peer=label, why=why,
-                               **({"repeated": held} if held else {}))
+        details = self._refusals((canonical_ip(ip), why))
+        if details is not None:
+            self.history.event("refused", peer=label, why=why, **details)
 
     def _kicked(self, victim, why: str) -> None:
         self.history.event("kick", sid=getattr(victim, "sid", 0), peer=victim.peer,

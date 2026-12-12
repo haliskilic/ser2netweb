@@ -94,7 +94,7 @@ else:  # pragma: no cover - exercised only on Python 3.10
     from exceptiongroup import BaseExceptionGroup
 
 from .. import i18n, storage
-from ..history.capture import NULL_LINE, RepeatGate
+from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from ..config import (
     MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
     mapping_file, mqtt_topic_problem, pack_settings, poll_bytes, pool_member, port_linger,
@@ -910,11 +910,17 @@ class _ClientConn:
         self._closing = False
         self.close_reason = ""  # why the session ended (first cause wins; for the log)
         self._unsettled = 0  # bytes written to the port since its last BREAK / setting change
-        # its traffic history session (0: none), what it sent that reached the port and
-        # what it was given of the device's output
-        self.sid = 0
+        # its traffic history session (None: none yet), what it sent that reached the port
+        # and what it was given of the device's output
+        self.session: Optional[Session] = None
         self.bytes_in = 0
         self.bytes_out = 0
+
+    @property
+    def sid(self) -> int:
+        """Its session id in the line's store now (opened lazily: capture.Session)."""
+        session = self.session
+        return session.sid if session is not None else 0
 
     @property
     def closing(self) -> bool:
@@ -1110,6 +1116,8 @@ class _ClientConn:
             self._input_refused = True
             self.runner._log(f"client {self.peer} only listens (it is not one of the writer "
                              "client IPs): what it sends for the device is dropped")
+            self.runner.history.event("write-refused", sid=self.sid, why="listen-only",
+                                      bytes=n)
 
     async def _pump_serial_to_net(self) -> None:
         while True:
@@ -1180,9 +1188,8 @@ class MappingRunner:
         self.log = logger
         # the mapping's traffic history line (see the module docstring)
         self.history = history if history is not None else NULL_LINE
-        self._refusals = RepeatGate()   # refused connections recorded: per address and why
-        self._mqtt_sid = 0              # the session of the MQTT writes (0: none yet)
-        self._mqtt_bytes = 0
+        self._refusals = RefusalLimiter()   # refused connections recorded: per address too
+        self._mqtt_writes: Optional[Session] = None  # the session of the MQTT writes
         self._server: Optional[netguard.Listener] = None
         self._serial_task: Optional[asyncio.Task] = None
         self._main_task: Optional[asyncio.Task] = None       # client/udp/serialbridge driver
@@ -1471,10 +1478,9 @@ class MappingRunner:
         if self._udp is not None:  # (after its task: no datagram is taken any more)
             self._udp.close_sessions("mapping stopped")
             self._udp = None
-        if self._mqtt_sid:  # (after its writer task: nothing more is written for it)
-            self.history.close_session(self._mqtt_sid, "mapping stopped",
-                                       bytes_in=self._mqtt_bytes, bytes_out=0)
-            self._mqtt_sid = self._mqtt_bytes = 0
+        if self._mqtt_writes is not None:  # (after its writer task: nothing more for it)
+            self._mqtt_writes.close("mapping stopped")
+            self._mqtt_writes = None
         await self._link.close()
         if self._tracer:
             await self._tracer.aclose()
@@ -1527,10 +1533,10 @@ class MappingRunner:
         if why:
             self._tx_log(f"MQTT write from {topic} refused: {why}")
             mqtt.publish_raw(topic + "/result", f"error: {why}".encode())
-            held = self._refusals(("mqtt", why.partition(" (")[0]))
-            if held is not None:
+            details = self._refusals(("mqtt", why.partition(" (")[0]))
+            if details is not None:
                 self.history.event("write-refused", sid=sid, why=why, bytes=len(payload),
-                                   **({"repeated": held} if held else {}))
+                                   **details)
             return
         self._tx_queue.append(payload)
         self._tx_queued += len(payload)
@@ -1550,7 +1556,7 @@ class MappingRunner:
                 try:
                     if await self.serial_write(payload, self._mqtt_session()):
                         err = None
-                        self._mqtt_bytes += len(payload)
+                        self._mqtt_session_obj().bytes_in += len(payload)
                     else:
                         err = "the serial port is not open"
                 except Exception as e:  # the port went away mid-write: SerialLink reopens it
@@ -1561,15 +1567,18 @@ class MappingRunner:
                     self._mqtt.publish_raw(result, b"ok" if err is None else
                                            f"error: {err}".encode())
 
-    def _mqtt_session(self) -> int:
-        """The traffic history session of the MQTT writes (opened with the first one, closed
+    def _mqtt_session_obj(self) -> Session:
+        """The traffic history session of the MQTT writes (made with the first one, closed
         when the mapping stops): who sent them is the broker's to know."""
-        if not self._mqtt_sid:
+        if self._mqtt_writes is None:
             mq = self.mapping.mqtt
-            self._mqtt_sid = self.history.open_session(
-                "mqtt", host_port(mq.host, mq.port), topic=self._tx_topic,
+            self._mqtt_writes = Session(
+                self.history, "mqtt", host_port(mq.host, mq.port), topic=self._tx_topic,
                 may_write=not self.mapping.network.read_only)
-        return self._mqtt_sid
+        return self._mqtt_writes
+
+    def _mqtt_session(self) -> int:
+        return self._mqtt_session_obj().sid
 
     def _poll_settings(self) -> Optional[tuple[bytes, float]]:
         """options.poll_string as bytes and poll_interval_s, or None when there is no poll
@@ -1990,8 +1999,9 @@ class MappingRunner:
         self._log(f"client connected: {peer_label}{tag} ({len(self._clients)} total)")
         net = self.mapping.network
         extra = {"pool": pool_member(self.mapping)} if handed else {}
-        client.sid = self.history.open_session(
-            "tls" if net.tls else net.protocol, peer_label, protocol=net.protocol,
+        client.session = Session(
+            self.history, "tls" if net.tls else net.protocol, peer_label,
+            protocol=net.protocol,
             tls_subject=tls.subject(writer.get_extra_info("peercert")) if net.tls else "",
             may_write=not (net.read_only or client.listen_only), priority=is_priority,
             **extra)
@@ -1999,12 +2009,11 @@ class MappingRunner:
 
     def _refused(self, ip: str, label: str, why: str) -> None:
         """A LINE_EVENT for a connection turned away (``why``: allow-list, max-connections,
-        port-not-open): at most one a minute per address and reason, with how many were
-        held back since (a scan, a poller retrying in a loop)."""
-        held = self._refusals((canonical_ip(ip), why))
-        if held is not None:
-            self.history.event("refused", peer=label, why=why,
-                               **({"repeated": held} if held else {}))
+        port-not-open): at most one a minute per address and reason and a few a minute in
+        all (capture.RefusalLimiter: a scan, a poller retrying in a loop)."""
+        details = self._refusals((canonical_ip(ip), why))
+        if details is not None:
+            self.history.event("refused", peer=label, why=why, **details)
 
     def _kicked(self, victim, why: str) -> None:
         """AccessPolicy.admit kicked a client to make room (``why``: for whom)."""
@@ -2042,8 +2051,9 @@ class MappingRunner:
                     await sw.drain()
 
     def _end_session(self, client: _ClientConn) -> None:
-        self.history.close_session(client.sid, client.close_reason or "closed",
-                                   bytes_in=client.bytes_in, bytes_out=client.bytes_out)
+        if client.session is not None:
+            client.session.close(client.close_reason or "closed", bytes_in=client.bytes_in,
+                                 bytes_out=client.bytes_out)
 
     def _enable_keepalive(self, writer: asyncio.StreamWriter, peer: str) -> None:
         net = self.mapping.network
@@ -2168,9 +2178,9 @@ class MappingRunner:
                     client = _ClientConn(self, reader, writer, *targets[index])
                     self._clients.add(client)
                     self._refresh_clients()
-                    client.sid = self.history.open_session(
-                        "connect-out", target, protocol=net.protocol, tls=bool(tls_note),
-                        may_write=not net.read_only, target_no=index + 1)
+                    client.session = Session(
+                        self.history, "connect-out", target, protocol=net.protocol,
+                        tls=bool(tls_note), may_write=not net.read_only, target_no=index + 1)
                     other = (f" (target {index + 1} of {len(targets)}: "
                              f"{host_port(*targets[current])} did not answer)"
                              if index != current and index else "")
@@ -2338,6 +2348,20 @@ def _udp_label(addr) -> str:
     return netguard.client_label(canonical_ip(str(addr[0])), addr[1])
 
 
+class _Sender:
+    """A UDP mapping's sender: its traffic history session, its last datagram
+    (time.monotonic()), the bytes of its datagrams waiting for the port, and why its
+    session ends once they are written ("" while it goes on)."""
+
+    __slots__ = ("session", "last", "queued", "reason")
+
+    def __init__(self, session: Session, last: float) -> None:
+        self.session, self.last, self.queued, self.reason = session, last, 0, ""
+
+    def close(self) -> None:
+        self.session.close(self.reason, bytes_in=self.session.bytes_in, bytes_out=0)
+
+
 class _UdpPeer:
     """Where a UDP mapping sends the device's output; listed as its client."""
 
@@ -2383,12 +2407,11 @@ class _UdpBridge(asyncio.DatagramProtocol):
         self.transport: Optional[asyncio.DatagramTransport] = None
         self.peer: Optional[_UdpPeer] = None
         self._target_addrs: set = set()  # where the targets are sent (as the socket needs)
-        self._queue: list[tuple[int, bytes]] = []  # (the sender's history session, datagram)
+        self._queue: list[tuple[_Sender, bytes]] = []  # (its sender, the datagram)
         self._queued = 0  # bytes waiting: queued, or being written by run()
-        # the traffic history sessions of the senders: "ip:port" -> [sid, last datagram
-        # (monotonic), bytes it sent that reached the port]; closed after
-        # UDP_SESSION_IDLE_S without a datagram (the peer timeout, when shorter)
-        self._senders: dict[str, list] = {}
+        # the traffic history sessions of the senders, by "ip:port" (_Sender); each ends
+        # after UDP_SESSION_IDLE_S without a datagram (the peer timeout, when shorter)
+        self._senders: dict[str, _Sender] = {}
         self._idle = min(self.timeout, UDP_SESSION_IDLE_S) if self.timeout else \
             UDP_SESSION_IDLE_S
         self._wake = asyncio.Event()
@@ -2453,7 +2476,7 @@ class _UdpBridge(asyncio.DatagramProtocol):
             self._refused_log(f"rejected datagram from {_udp_label(addr)}: not in allowed list")
             r._refused(str(addr[0]), _udp_label(addr), "allow-list")
             return
-        sid = self._session(addr)
+        sender = self._sender(addr)
         # (with writer_client_ips only a writer's datagram moves the peer: a listener that
         # sends would take the device's output away from the writer)
         if self.reply_to is None and r._access.may_write(addr[0]):
@@ -2469,49 +2492,55 @@ class _UdpBridge(asyncio.DatagramProtocol):
             r._drop(len(data), f"the serial port cannot keep up with the datagrams "
                                f"({self._queued} bytes waiting for it)")
         else:
-            self._queue.append((sid, data))
+            self._queue.append((sender, data))
             self._queued += len(data)
+            sender.queued += len(data)
             self._wake.set()
 
     # ---- the senders' traffic history sessions ----
-    def _session(self, addr) -> int:
-        """The history session of a datagram's sender (opened with its first datagram)."""
+    def _sender(self, addr) -> "_Sender":
+        """A datagram's sender (its history session made with its first datagram)."""
         label = _udp_label(addr)
-        entry = self._senders.get(label)
+        sender = self._senders.get(label)
         now = time.monotonic()
-        if entry is not None:
-            entry[1] = now
-            return entry[0]
+        if sender is not None:
+            sender.last = now
+            return sender
         r = self.runner
         if len(self._senders) >= UDP_SESSIONS_MAX:  # the one quiet the longest makes room
-            oldest = min(self._senders, key=lambda k: self._senders[k][1])
-            self._end_session(oldest, "too many senders")
+            oldest = min(self._senders, key=lambda k: self._senders[k].last)
+            self._end_sender(oldest, "too many senders")
         ip = str(addr[0])
-        sid = r.history.open_session(
-            "udp", label, may_write=not r.mapping.network.read_only and r._access.may_write(ip))
-        self._senders[label] = [sid, now, 0]
-        return sid
+        sender = self._senders[label] = _Sender(Session(
+            r.history, "udp", label,
+            may_write=not r.mapping.network.read_only and r._access.may_write(ip)), now)
+        return sender
 
-    def _end_session(self, label: str, reason: str) -> None:
-        entry = self._senders.pop(label, None)
-        if entry is not None:
-            self.runner.history.close_session(entry[0], reason, bytes_in=entry[2], bytes_out=0)
+    def _end_sender(self, label: str, reason: str) -> None:
+        """A sender's session ends: at once, or once what it queued is written (its
+        counters are right then)."""
+        sender = self._senders.pop(label, None)
+        if sender is None:
+            return
+        sender.reason = reason
+        if not sender.queued:
+            sender.close()
 
     def _expire_sessions(self) -> None:
         now = time.monotonic()
-        for label in [k for k, e in self._senders.items() if now - e[1] >= self._idle]:
-            self._end_session(label, f"no datagram for {fmt_duration(self._idle)}")
+        for label in [k for k, e in self._senders.items() if now - e.last >= self._idle]:
+            self._end_sender(label, f"no datagram for {fmt_duration(self._idle)}")
 
     def close_sessions(self, reason: str) -> None:
-        """The mapping stops: every sender's session ends."""
+        """The mapping stops: every sender's session ends (also those of senders let go
+        whose datagrams were still queued)."""
         for label in list(self._senders):
-            self._end_session(label, reason)
-
-    def _sent(self, sid: int, n: int) -> None:
-        for entry in self._senders.values():
-            if entry[0] == sid:
-                entry[2] += n
-                return
+            self._end_sender(label, reason)
+        for sender, _data in self._queue:
+            sender.queued = 0
+            if sender.reason:
+                sender.close()
+        self._queue.clear()
 
     # ---- the peer ----
     def _set_peer(self, addr, label: str = "") -> _UdpPeer:
@@ -2590,18 +2619,21 @@ class _UdpBridge(asyncio.DatagramProtocol):
                 continue
             queued, self._queue = self._queue, []
             # what one sender sent in a row goes in one write (in its session's name)
-            runs: list[tuple[int, list[bytes]]] = []
-            for sid, data in queued:
-                if runs and runs[-1][0] == sid:
+            runs: list[tuple[_Sender, list[bytes]]] = []
+            for sender, data in queued:
+                if runs and runs[-1][0] is sender:
                     runs[-1][1].append(data)
                 else:
-                    runs.append((sid, [data]))
-            for sid, parts in runs:
+                    runs.append((sender, [data]))
+            for sender, parts in runs:
                 batch = parts[0] if len(parts) == 1 else b"".join(parts)
                 try:
-                    if await r.serial_write(batch, sid):
-                        self._sent(sid, len(batch))
+                    if await r.serial_write(batch, sender.session.sid):
+                        sender.session.bytes_in += len(batch)
                 except Exception:  # the port went away mid-write: SerialLink reopens it
                     pass
                 finally:
                     self._queued -= len(batch)
+                    sender.queued -= len(batch)
+                    if sender.reason and sender.queued <= 0:  # (let go meanwhile)
+                        sender.close()

@@ -39,6 +39,7 @@ if not hasattr(os, "openpty"):
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.supervisor import Supervisor
 from ser2netweb.history import records as R
+from ser2netweb.history.capture import Recorder
 from ser2netweb.history.manager import Line
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import HistoryReader
@@ -112,20 +113,24 @@ def raw_pty():
 
 
 class Lines:
-    """The supervisor's history (capture.MappingLines' shape) over stores of one pool."""
+    """The supervisor's history as capture.MappingLines gives it (a Recorder per mapping in
+    front of its line; recorder=False: the bare line) over stores of one pool."""
 
-    def __init__(self, folder: str) -> None:
+    def __init__(self, folder: str, recorder: bool = True) -> None:
         self.folder = folder
         self.pool = WriterPool()
+        self.recorder = recorder
         self.lines: dict[str, Line] = {}
+        self.recorders: dict[str, Recorder] = {}
 
-    def line(self, mapping_id: str) -> Line:
+    def line(self, mapping_id: str):
         line = self.lines.get(mapping_id)
         if line is None:
             line = self.lines[mapping_id] = Line(f"m-{mapping_id}")
             line.store = HistoryStore(os.path.join(self.folder, f"m-{mapping_id}"),
                                       f"m-{mapping_id}", limit=200 * MB, pool=self.pool)
-        return line
+            self.recorders[mapping_id] = Recorder(line)
+        return self.recorders[mapping_id] if self.recorder else line
 
     async def ready(self, mapping_id: str) -> None:
         self.line(mapping_id)

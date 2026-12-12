@@ -148,7 +148,7 @@ async def t_writes_and_test_read() -> None:
             assert await asyncio.wait_for(spark, 5) is None
             web = Session(hist.line, "web", "10.0.0.7", "ali", "operator", action="modbus-read")
             rows = await runner.read_now([ModbusPoint(name="t", unit=2, fn=3, address=1)],
-                                         sid=web.sid)
+                                         session=web)
             web.close("done")
             assert rows[0][1] == 201, rows
         evs = hist.events()
