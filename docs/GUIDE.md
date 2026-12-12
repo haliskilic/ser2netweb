@@ -41,6 +41,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [what is recorded](#what-is-recorded) ·
   [replay as a virtual device](#replay-as-a-virtual-device)
 - [CAN buses](#can-buses)
+- [Traffic history](#traffic-history)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
 - [Run as a service](#run-as-a-service): [upgrading from 2.9.x](#upgrading-from-29x) ·
@@ -638,6 +639,11 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   B → A). Data from the network that could not be written to the device (its port was not
   open, or a UDP datagram found the queue full) is counted as dropped (`bytes_dropped`,
   `ser2net_mapping_bytes_dropped_total`), flagged on the dashboard and logged.
+- **Traffic history** (3.6.0): every mapping and CAN bus keeps who connected, when and from
+  where, what went to the device and came back, and what happened on the line, in a
+  circular store of a size per line with a hash chain; a History tab with filters, follow
+  mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
+  a raw archive ([Traffic history](#traffic-history)).
 
 ### Notifications
 
@@ -1593,6 +1599,166 @@ checked on one bus: classic CAN from 10 kbit/s to 1 Mbit/s and CAN FD up to
 
 ---
 
+## Traffic history
+
+Every mapping and CAN bus (each **line**) keeps a **traffic history**: who connected, when and
+from where, what was sent to the device and what came back, and what happened on the line
+(the port opened or failed, a setting changed and by whom, a client refused or kicked, a live
+change, a start or stop), kept back in time in a circular store of a size per line: when a
+line's history is full, its oldest records go first. It is on for every line, the existing
+ones too after the upgrade (100 MB each by default), and it runs next to the trace files,
+timed captures and CAN recordings, which stay as they are.
+
+- **What it records:** each **session** (one party talking on the line: a TCP client, a
+  telnet / RFC 2217 / TLS client, a web console, a REST API send, a Modbus TCP master, a
+  connect-out link, an MQTT / Sparkplug write, a cluster node, a CAN client) with its kind,
+  address, user or token name, role, TLS client certificate and whether it may write, and
+  when it ended, why and how much it moved; the **data** with ns time stamps and its
+  direction (to the device with the session that sent it, from the device to every client
+  or, as the Modbus gateway's replies, to one); every **CAN frame** received, and each one
+  sent with its session and result; **line events**; **gaps** (traffic that could not be
+  recorded, and why) and steps of the system clock. Session numbers go on across restarts;
+  session #0 is the device side.
+- **On disk:** `data/history/<line>/` (`m-<mapping id>`, `c-<bus id>`): segments of 4 MB of
+  independently compressed blocks with a time index, and `manifest.json`. Writing never holds
+  up the traffic: it is queued, and what does not fit (a disk far too slow) becomes a gap
+  record. Below the data disk's floor (where trace files pause too) the oldest segments of
+  all lines are deleted first to make room, a line's newest one kept.
+- **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
+  every hour each line's chain head goes into the audit log (`history_anchor`). A check
+  (**Verify** on the History tab, daily by itself, `GET /api/v1/history/<line>/verify`,
+  `ser2netweb history verify`) finds a segment changed, put in or removed, also in the
+  middle and also the newest ones: the tab shows **verified** or **broken at segment N**
+  (notification *history_broken*). It does not protect against someone who can rewrite the
+  data folder and the audit log alike (root).
+- **A deleted mapping or bus** keeps its history (it is listed under *Settings → Traffic
+  history → Deleted lines* with its name of the time) until an admin deletes it there.
+
+### The History tab
+
+**History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
+gives `/history/<line>`) and the **History** tab of a CAN bus's page:
+
+- **The header:** size used of its limit, coverage ("last 2 d 6 h": from its oldest to its
+  newest record), the hash chain's state with **Verify**, whether it records (or why not), and
+  **Download**.
+- **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
+  (frames) in and out, close reason. A click shows that session's events.
+- **Events:** time in ms (this browser's time zone, or UTC), session, direction (▶ to the
+  device, ◀ from it; A → B / B → A for a serial↔serial bridge), length and content as hex,
+  text (in the mapping's console encoding) or both. Session openings, line events and gaps
+  stand out. Filters: a time range, *Jump to* a time, a session, a direction, the kind of
+  event (traffic, sessions, line events and gaps), a text or hex search in the traffic, a CAN
+  id with a mask. Pages of 500 (**Newest**, **Older**, **Newer**); **Follow** shows new events
+  as they come. A search in the traffic reads for at most 3 seconds a page: *Search on* goes
+  further (one search per user at a time).
+- **Modbus:** a Modbus gateway's frames are shown decoded under their bytes (unit, function,
+  address, count, values, an exception and its name, a wrong CRC, the transaction of a
+  Modbus/TCP frame) with each request paired with its response and the response time; for
+  another mapping that carries Modbus RTU, tick **Decode Modbus**. Display only: the history
+  keeps the bytes as they are.
+- **Admins** also find the line's size (the default, a size of its own, or off) and **Delete
+  this history** on the tab.
+
+### Downloads
+
+**Download** takes the Events view's time range and filters (gzip optional):
+
+| Format | For |
+|---|---|
+| Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id, hex, text, details |
+| JSON Lines | every field, one object a line (scripts, a SIEM) |
+| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
+| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can) |
+| Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
+| Sessions (CSV, JSON) | the session list only, without the traffic |
+
+Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
+line, the format, the range, the filters).
+
+### Who sees what
+
+| | viewer | operator | admin |
+|---|---|---|---|
+| Sessions, line events, size, coverage, chain state | yes | yes | yes |
+| The traffic itself (bytes, frames, Modbus fields) and searching it | – | yes | yes |
+| Downloading the session list | yes | yes | yes |
+| Downloading with the traffic (every other format, the raw archive) | – | yes | yes |
+| Sizes, the default, on / off | – | – | yes |
+| Deleting a line's history, or a deleted line's | – | – | yes |
+
+A viewer's Events view shows how much went which way, never what. API tokens follow their
+role (viewer, operator); **no token changes sizes or deletes** (an admin's token neither: an
+admin does it in the web UI). A token with the scope **History: read** (*Settings → REST API
+token → More tokens*) reads every line's history, its traffic and downloads included, and
+nothing else (also `GET /api/v1/info`): for a collector or a SIEM.
+
+### Sizes and settings
+
+*Settings → Traffic history* (admins): the size every line keeps (`history.default_mb`, 1 to
+100000 MB, 100 by default), each line's own size or *off* (what it has stays readable), the
+deleted lines' histories, and the disk: what the histories take, what their sizes add up to,
+and a warning when that is more than the disk has room for. A line's setting is also on its
+History tab. Sizes are not in the mapping form or the mapping REST calls: an operator who
+changes a mapping can't turn its history off or make it smaller. Every change is written to
+`config.json` at once (not a live change), recorded in the line's history and in the audit
+log (`history_default`, `history_line`, `history_clear`, `history_delete`); lowering a size
+deletes the oldest records at once.
+
+How long 100 MB lasts (measured; data that compresses lasts longer):
+
+| Traffic on the line | On disk | 100 MB keeps about |
+|---|---|---|
+| A GPS receiver: 2 NMEA sentences a second | 30 B/s | 5 weeks |
+| Modbus RTU: 10 polls a second | 170 B/s | 7 days |
+| CAN: 1000 frames a second (about 35 % of 500 kbit/s) | 3.5 KB/s | 8 hours |
+| 115200 baud, half loaded both ways, data that does not compress | 12 KB/s | 2 hours |
+| A line nobody uses | sessions and events only | months |
+
+After the upgrade an admin sees a notice once on the dashboard: history recording is on, and
+how much its sizes reserve on this node's disk, with a link to *Settings → Traffic history*.
+
+### REST API and the command line
+
+`/api/v1/history` (API 1.10.0, feature `traffic-history`): the lines; `.../<line>/sessions`,
+`.../events` (the filters `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
+`can_mask`, `cursor`, `limit`, `order`, and `text=1`, `modbus=1`), `.../export?format=...`,
+`.../verify`. Times are RFC 3339 or epoch ns. Details: [REST API](#rest-api) and
+`openapi.json`.
+
+```bash
+# the last hour of a mapping's traffic as text, Modbus decoded
+curl -H "Authorization: Bearer $TOKEN" -o plc.log \
+  "http://HOST:8080/api/v1/history/m-<mapping id>/export?format=text&modbus=1&from=2026-12-12T18:00:00Z"
+# check a downloaded raw archive offline, and turn it into a pcapng for Wireshark
+ser2netweb history verify plc.zip
+ser2netweb history export plc.zip --format pcapng -o plc.pcapng
+```
+
+`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT]` checks one line,
+every line or an archive (with `--anchor`, against a chain head from the audit log);
+`ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
+--text --hex --can-id --can-mask --modbus --utc --gzip -o FILE]` writes any download format.
+
+### Metrics and notifications
+
+`/metrics` has per line `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
+`ser2net_history_coverage_seconds`, `ser2net_history_recording`, `ser2net_history_paused`,
+`ser2net_history_chain_ok` (once checked), and since the start
+`ser2net_history_written_bytes_total`, `ser2net_history_gaps_total` and
+`ser2net_history_dropped_total{unit="bytes|frames|records"}`. The notifications
+*history_paused* (a line's history can't be written), *history_gap* (traffic it could not
+record) and *history_broken* (its hash chain) are off until ticked in *Settings →
+Notifications*.
+
+**Personal data:** the history holds user names, client addresses and, for operators and
+admins to see, the traffic as it was, passwords typed to a device included (nothing is
+redacted). See [PRIVACY.md](PRIVACY.md); turn it off for a line, or make it smaller, where
+that is too much.
+
+---
+
 ## REST API
 
 Alongside the browser UI, a JSON API at `/api/v1` for automation. Authenticate with
@@ -1810,7 +1976,34 @@ was last used (since ser2netweb started; never written to disk). The first token
 `GET /api/v1/info`, `/status`, `/health` and `/updates` only, **Fleet: monitor and update**
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` (*Fleet updates*
 under *Updates*); every other route refuses them. They are kept in `scoped_api_tokens`,
-which a release before 3.5.0 drops: there they stop working.
+which a release before 3.5.0 drops: there they stop working. A third scope (3.6.0),
+**History: read**, reaches the traffic history's reading calls only (below) and
+`GET /api/v1/info`; a release before 3.6.0 drops such a token too.
+
+**Traffic history** ([Traffic history](#traffic-history); API 1.10.0, feature
+`traffic-history`):
+`GET /history` lists every line (`key`: `m-<mapping id>` or `c-<bus id>`, `label`, `kind`,
+`used`, `limit`, `oldest` / `newest` in ns, `coverage_s`, `recording`, `paused`, `chain`,
+`deleted`); `GET /history/{key}` one of them. `GET /history/{key}/sessions?from&to&cursor&limit`
+pages the sessions newest first (`next`: the cursor of the next page).
+`GET /history/{key}/events` pages the events (`from`, `to`: RFC 3339 or epoch ns; `session`,
+`dir` (`to`, `from`, `A>B`, `B>A`), `type` (comma-separated record types), `q` (text), `qhex`
+(bytes), `can_id` / `can_mask` (hex); `cursor`, `limit` 1–5000 (500), `order` `asc` / `desc`;
+`text=1` adds a mapping's bytes as text, `modbus=1` the Modbus frames, on by default for a
+Modbus gateway); the answer has `events` (`no`, the cursor; `ts` in ns; `type`; `sid`; a data
+record's `dir`, `len` and, for a token that sees the traffic, `hex`, `can_id`, `text`,
+`modbus`; a JSON record's `attrs`), `next`, `complete` (`false`: cut short by the limit or by
+a search's 3-second budget: go on with `next`), `last` (where a tail goes on with
+`order=asc`) and the page's `sessions`. `GET /history/{key}/export?format=` text, csv, jsonl,
+pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
+`gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
+as `api_history_export`; `501` for BLF without python-can). `GET /history/{key}/verify`
+checks the hash chain (`status`: verified, broken, empty; `broken_at`, `problem`).
+`GET /history/settings` answers the sizes and the disk. A viewer token gets the events without
+the traffic, and `403` for a search in it or a download that holds it; operator and admin
+tokens and History: read get it all. **No token changes a size or deletes** (`PUT
+/history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` answer `403` to
+every token, an admin's too): an admin does that in the web UI.
 
 ---
 
@@ -3402,6 +3595,11 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   run well by an early-ring node and which ones failed it (*Update rings*). Written only
   while updates are on, or after an update from the command line (see *Updates*). Deleted,
   the next check comes 15 to 45 minutes after the next start.
+- `history/` — the traffic history of every mapping and CAN bus (3.6.0,
+  [Traffic history](#traffic-history)): a folder per line (`m-<mapping id>`, `c-<bus id>`) with
+  its segments (`00000001.s2h`, ...) and `manifest.json`, kept up to the line's size; a gone
+  line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
+  notice. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

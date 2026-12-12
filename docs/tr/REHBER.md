@@ -44,6 +44,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
   [neler kaydedilir](#neler-kaydedilir) ·
   [sanal cihaz olarak oynatma](#sanal-cihaz-olarak-oynatma)
 - [CAN hatları](#can-hatları)
+- [Trafik geçmişi](#trafik-geçmişi)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -651,6 +652,11 @@ düzenlemeye gerek yok.
   sayılır (serial↔serial: A → B / B → A). Ağdan gelip cihaza yazılamayan veri (port açık
   değilken ya da bir UDP datagram'ı kuyruğu dolu bulduğunda) atılmış sayılır
   (`bytes_dropped`, `ser2net_mapping_bytes_dropped_total`), panoda işaretlenir ve loglanır.
+- **Trafik geçmişi** (3.6.0): her eşleme ve CAN hattı kimin ne zaman ve nereden bağlandığını,
+  cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
+  özet zinciriyle döngüsel bir depoda tutar; süzgeçli, canlı izlemeli ve Modbus çözen bir
+  Geçmiş sekmesi; metin, CSV, JSON Lines, pcapng, CAN kayıt biçimleri ya da ham arşiv olarak
+  indirme ([Trafik geçmişi](#trafik-geçmişi)).
 
 ### Bildirimler
 
@@ -1653,6 +1659,167 @@ aynı hatta denendi: 10 kbit/s'ten 1 Mbit/s'e klasik CAN ve 1 Mbit/s / 8 Mbit/s'
 
 ---
 
+## Trafik geçmişi
+
+Her eşleme ve CAN hattı (her **hat**) bir **trafik geçmişi** tutar: kimin ne zaman ve nereden
+bağlandığı, cihaza ne gönderildiği ve ne geri geldiği, hatta ne olduğu (port açıldı ya da hata
+verdi, bir ayar değişti ve kim değiştirdi, bir istemci reddedildi ya da atıldı, bir canlı
+değişiklik, başlatma ya da durdurma); hat başına bir boyuta kadar döngüsel bir depoda geriye
+doğru saklanır: bir hattın geçmişi dolunca önce en eski kayıtları gider. Her hat için açıktır,
+yükseltmeden sonra var olanlar için de (varsayılan her biri 100 MB) ve olduğu gibi kalan iz
+dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
+
+- **Ne kaydedilir:** her **oturum** (hatta konuşan bir taraf: bir TCP istemcisi, bir telnet /
+  RFC 2217 / TLS istemcisi, bir web konsolu, bir REST API gönderimi, bir Modbus TCP ana
+  cihazı, dışarı bağlanan bir bağlantı, bir MQTT / Sparkplug yazması, bir küme düğümü, bir CAN
+  istemcisi) türü, adresi, kullanıcı ya da token adı, rolü, TLS istemci sertifikası ve
+  yazabilip yazamadığıyla; ne zaman, neden bittiği ve ne kadar taşıdığıyla; ns zaman damgalı
+  **veri** ve yönü (cihaza: gönderen oturumla; cihazdan: her istemciye ya da Modbus ağ
+  geçidinin yanıtları gibi birine); alınan her **CAN çerçevesi** ve gönderilen her biri
+  oturumu ve sonucuyla; **hat olayları**; **boşluklar** (kaydedilemeyen trafik ve nedeni) ve
+  sistem saatinin sıçramaları. Oturum numaraları yeniden başlatmalarda sürer; #0 oturumu
+  cihaz tarafıdır.
+- **Diskte:** `data/history/<hat>/` (`m-<eşleme kimliği>`, `c-<hat kimliği>`): bağımsız
+  sıkıştırılmış bloklardan oluşan, zaman dizinli 4 MB'lık segmentler ve `manifest.json`.
+  Yazma trafiği asla bekletmez: kuyruğa alınır, sığmayan (çok yavaş bir disk) bir boşluk
+  kaydı olur. Veri diskinin taban sınırının altında (iz dosyalarının da durakladığı yer) yer
+  açmak için önce tüm hatların en eski segmentleri silinir, her hattın en yenisi kalır.
+- **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
+  ve her saat her hattın zincir başı denetim kaydına yazılır (`history_anchor`). Bir
+  denetim (Geçmiş sekmesinde **Doğrula**, kendiliğinden her gün,
+  `GET /api/v1/history/<hat>/verify`, `ser2netweb history verify`) değiştirilmiş, araya
+  konmuş ya da çıkarılmış bir segmenti — ortadakileri ve en yenileri de — bulur: sekme
+  **doğrulandı** ya da **N numaralı segmentte bozuk** gösterir (bildirim *history_broken*).
+  Veri klasörünü ve denetim kaydını birlikte yeniden yazabilen birine (root) karşı koruma
+  değildir.
+- **Silinmiş bir eşleme ya da hat** geçmişini tutar (o zamanki adıyla *Ayarlar → Trafik
+  geçmişi → Silinmiş hatlar* altında listelenir), bir admin orada silene kadar.
+
+### Geçmiş sekmesi
+
+Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
+sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
+
+- **Başlık:** sınırının ne kadarının kullanıldığı, kapsam ("son 2 g 6 sa": en eski kaydından
+  en yenisine), **Doğrula** ile özet zincirinin durumu, kaydedip kaydetmediği (ya da neden
+  kaydetmediği) ve **İndir**.
+- **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir.
+- **Olaylar:** ms hassasiyetinde zaman (bu tarayıcının saat diliminde ya da UTC), oturum, yön
+  (▶ cihaza, ◀ cihazdan; seri↔seri köprüde A → B / B → A), uzunluk ve içerik: hex, metin
+  (eşlemenin konsol kodlamasında) ya da ikisi. Oturum açılışları, hat olayları ve boşluklar
+  öne çıkar. Süzgeçler: bir zaman aralığı, bir zamana *Git*, bir oturum, bir yön, olay türü
+  (trafik, oturumlar, hat olayları ve boşluklar), trafikte metin ya da hex arama, maskesiyle
+  bir CAN kimliği. 500'lük sayfalar (**En yeni**, **Daha eski**, **Daha yeni**); **Canlı
+  izle** yeni olayları geldikçe gösterir. Trafikte arama sayfa başına en çok 3 saniye okur:
+  *Aramaya devam et* ileri gider (kullanıcı başına aynı anda bir arama).
+- **Modbus:** bir Modbus ağ geçidinin çerçeveleri baytlarının altında çözülmüş olarak
+  gösterilir (birim, fonksiyon, adres, adet, değerler, bir istisna ve adı, hatalı CRC, bir
+  Modbus/TCP çerçevesinin işlem numarası); her istek yanıtıyla eşlenir ve yanıt süresi
+  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir. Yalnızca
+  görüntüdür: geçmiş baytları olduğu gibi tutar.
+- **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
+  geçmişi sil** düğmesini bulur.
+
+### İndirmeler
+
+**İndir**, Olaylar görünümünün zaman aralığını ve süzgeçlerini alır (gzip isteğe bağlı):
+
+| Biçim | Ne için |
+|---|---|
+| Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği, hex, metin, ayrıntılar |
+| JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM) |
+| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
+| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister) |
+| Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
+| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan |
+
+Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
+aralık, süzgeçler).
+
+### Kim neyi görür
+
+| | izleyici (viewer) | operatör | admin |
+|---|---|---|---|
+| Oturumlar, hat olayları, boyut, kapsam, zincir durumu | evet | evet | evet |
+| Trafiğin kendisi (baytlar, çerçeveler, Modbus alanları) ve içinde arama | – | evet | evet |
+| Oturum listesini indirme | evet | evet | evet |
+| Trafikle indirme (diğer her biçim, ham arşiv) | – | evet | evet |
+| Boyutlar, varsayılan, açık / kapalı | – | – | evet |
+| Bir hattın ya da silinmiş bir hattın geçmişini silme | – | – | evet |
+
+Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
+API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
+silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
+(History: read) kapsamlı bir token (*Ayarlar → REST API token → Diğer token'lar*) her hattın
+geçmişini trafiği ve indirmeleri dahil okur, başka hiçbir şeyi okuyamaz (`GET /api/v1/info`
+de): bir toplayıcı ya da SIEM için.
+
+### Boyutlar ve ayarlar
+
+*Ayarlar → Trafik geçmişi* (adminler): her hattın tuttuğu boyut (`history.default_mb`, 1 ile
+100000 MB arası, varsayılan 100), her hattın kendi boyutu ya da *kapalı* (kaydettikleri
+okunabilir kalır), silinmiş hatların geçmişleri ve disk: geçmişlerin ne kadar yer kapladığı,
+boyutlarının toplamı ve bu diskin yerinden fazlaysa bir uyarı. Bir hattın ayarı Geçmiş
+sekmesinde de vardır. Boyutlar eşleme formunda ya da eşlemenin REST çağrılarında yoktur: bir
+eşlemeyi değiştiren operatör geçmişini kapatamaz ya da küçültemez. Her değişiklik hemen
+`config.json`'a yazılır (canlı değişiklik değildir), hattın geçmişine ve denetim kaydına
+yazılır (`history_default`, `history_line`, `history_clear`, `history_delete`); boyutu
+küçültmek en eski kayıtları hemen siler.
+
+100 MB ne kadar yeter (ölçülmüştür; sıkıştırılabilen veri daha uzun yeter):
+
+| Hattaki trafik | Diskte | 100 MB yaklaşık |
+|---|---|---|
+| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 30 B/sn | 5 hafta |
+| Modbus RTU: saniyede 10 sorgu | 170 B/sn | 7 gün |
+| CAN: saniyede 1000 çerçeve (500 kbit/s'in yaklaşık %35'i) | 3,5 KB/sn | 8 saat |
+| 115200 baud, iki yönde yarı yüklü, sıkıştırılamayan veri | 12 KB/sn | 2 saat |
+| Kimsenin kullanmadığı bir hat | yalnızca oturumlar ve olaylar | aylar |
+
+Yükseltmeden sonra bir admin panoda bir kez bir bildirim görür: geçmiş kaydı açık ve
+boyutları bu düğümün diskinde ne kadar yer ayırıyor; *Ayarlar → Trafik geçmişi* bağlantısıyla.
+
+### REST API ve komut satırı
+
+`/api/v1/history` (API 1.10.0, özellik `traffic-history`): hatlar; `.../<hat>/sessions`,
+`.../events` (süzgeçler `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
+`can_mask`, `cursor`, `limit`, `order` ve `text=1`, `modbus=1`), `.../export?format=...`,
+`.../verify`. Zamanlar RFC 3339 ya da epoch ns'dir. Ayrıntılar: [REST API](#rest-api) ve
+`openapi.json`.
+
+```bash
+# bir eşlemenin son bir saatlik trafiği metin olarak, Modbus çözülmüş
+curl -H "Authorization: Bearer $TOKEN" -o plc.log \
+  "http://HOST:8080/api/v1/history/m-<eşleme kimliği>/export?format=text&modbus=1&from=2026-12-12T18:00:00Z"
+# indirilmiş bir ham arşivi çevrimdışı denetle ve Wireshark için pcapng'ye dönüştür
+ser2netweb history verify plc.zip
+ser2netweb history export plc.zip --format pcapng -o plc.pcapng
+```
+
+`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN]` bir hattı, her hattı
+ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre);
+`ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
+--text --hex --can-id --can-mask --modbus --utc --gzip -o DOSYA]` her indirme biçimini yazar.
+
+### Metrikler ve bildirimler
+
+`/metrics` her hat için `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
+`ser2net_history_coverage_seconds`, `ser2net_history_recording`, `ser2net_history_paused`,
+`ser2net_history_chain_ok` (denetlendikten sonra) ve açılıştan beri
+`ser2net_history_written_bytes_total`, `ser2net_history_gaps_total` ve
+`ser2net_history_dropped_total{unit="bytes|frames|records"}` verir. *history_paused* (bir
+hattın geçmişi yazılamıyor), *history_gap* (kaydedemediği trafik) ve *history_broken* (özet
+zinciri) bildirimleri *Ayarlar → Bildirimler*'de işaretlenene kadar kapalıdır.
+
+**Kişisel veri:** geçmiş kullanıcı adlarını, istemci adreslerini ve operatörler ile adminlerin
+görebileceği şekilde trafiği olduğu gibi tutar; bir cihaza yazılan parolalar dahil (hiçbir şey
+maskelenmez). Bkz. [PRIVACY.md](../PRIVACY.md); bu fazlaysa bir hat için kapatın ya da
+küçültün.
+
+---
+
 ## REST API
 
 Tarayıcı arayüzünün yanında, otomasyon için JSON bir API (`/api/v1`). Kimlik doğrulama
@@ -1888,7 +2055,34 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
 `/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
-orada çalışmaz olurlar.
+orada çalışmaz olurlar. Üçüncü bir kapsam (3.6.0), **Geçmiş: okuma** (History: read),
+yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır; 3.6.0
+öncesi bir sürüm böyle bir token'ı da atar.
+
+**Trafik geçmişi** ([Trafik geçmişi](#trafik-geçmişi); API 1.10.0, özellik
+`traffic-history`): `GET /history` her hattı listeler (`key`: `m-<eşleme kimliği>` ya da
+`c-<hat kimliği>`, `label`, `kind`, `used`, `limit`, ns cinsinden `oldest` / `newest`,
+`coverage_s`, `recording`, `paused`, `chain`, `deleted`); `GET /history/{key}` birini.
+`GET /history/{key}/sessions?from&to&cursor&limit` oturumları en yeniden başlayarak sayfalar
+(`next`: sonraki sayfanın imleci). `GET /history/{key}/events` olayları sayfalar (`from`,
+`to`: RFC 3339 ya da epoch ns; `session`, `dir` (`to`, `from`, `A>B`, `B>A`), `type` (virgülle
+ayrılmış kayıt türleri), `q` (metin), `qhex` (baytlar), `can_id` / `can_mask` (hex); `cursor`,
+`limit` 1–5000 (500), `order` `asc` / `desc`; `text=1` bir eşlemenin baytlarını metin olarak,
+`modbus=1` Modbus çerçevelerini ekler, Modbus ağ geçidinde varsayılan olarak açıktır); yanıtta
+`events` (`no`: imleç; ns cinsinden `ts`; `type`; `sid`; bir veri kaydının `dir`, `len` ve
+trafiği gören bir token için `hex`, `can_id`, `text`, `modbus`; bir JSON kaydının `attrs`),
+`next`, `complete` (`false`: sınır ya da aramanın 3 saniyelik süresi yüzünden kesildi: `next`
+ile devam edin), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
+`sessions`'ı vardır. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
+asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
+`content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
+olarak denetim kaydına yazılır; python-can yoksa BLF için `501`). `GET /history/{key}/verify`
+özet zincirini denetler (`status`: verified, broken, empty; `broken_at`, `problem`).
+`GET /history/settings` boyutları ve diski verir. Bir viewer token olayları trafiği olmadan
+alır; trafikte arama ya da trafiği içeren bir indirme için `403` alır; operatör ve admin
+token'ları ve Geçmiş: okuma hepsini alır. **Hiçbir token boyut değiştirmez ya da silmez**
+(`PUT /history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` her token'a,
+adminin token'ına da `403` verir): bunu bir admin web arayüzünde yapar.
 
 ---
 
@@ -3528,6 +3722,12 @@ klasörünü verin:
   Yalnızca güncellemeler açıkken ya da komut satırından yapılan bir güncellemeden sonra
   yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila 45
   dakika sonra yapılır.
+- `history/` — her eşlemenin ve CAN hattının trafik geçmişi (3.6.0,
+  [Trafik geçmişi](#trafik-geçmişi)): hat başına bir klasör (`m-<eşleme kimliği>`,
+  `c-<hat kimliği>`), içinde segmentleri (`00000001.s2h`, ...) ve `manifest.json`; hattın
+  boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
+  bildirimi okuduğunda `notice.json`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
+  özeldir.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
   kuruluma ait dosyası, `update-manifest.json`, `SHA256SUMS` ve `staged.json` (neyin
   doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken

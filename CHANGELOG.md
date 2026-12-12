@@ -5,6 +5,68 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+**Upgrading to 3.6.0 (draft):** the traffic history is on for every mapping and CAN bus
+after the upgrade, the existing ones too: each line keeps up to 100 MB of its sessions,
+events and traffic in `data/history/` (*Settings → Traffic history* adds the sizes up against
+the disk's free space and warns when they don't fit; an admin changes the default, a line's
+size, or turns a line's history off there). An admin sees a one-time notice on the
+dashboard saying so. The history holds client addresses, user names and, for operators and
+admins, the traffic itself, passwords typed to a device included: see `docs/PRIVACY.md`.
+Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` section of
+`config.json` at its first save (the newest backup keeps it), and tokens with the scope
+*History: read* stop working there.
+
+### Added
+- **Traffic history: the History tab** (#191, [guide](docs/GUIDE.md#traffic-history)): a
+  mapping's row in the dashboard (**History**), a CAN bus's page (the **History** tab) and
+  `/history/<line>` show the line's sessions (who, from where, when, how long, how much, why
+  it ended) and its events: the time in ms (local or UTC), the session, the direction, the
+  length and the bytes as hex, text (the mapping's console encoding) or both; line events and
+  gaps stand out. Filters: a time range, jump to a time, a session, a direction, the kind of
+  event, a text or hex search in the traffic, a CAN id and mask; pages of 500 older and newer,
+  and **Follow** for new events. The header shows the size used of the limit, how far back
+  it reaches, the hash chain (**Verify**: verified, or broken at segment N) and whether it
+  records. A search in the traffic reads at most 3 s a page and goes on from there; one per
+  user at a time, ended when the browser goes away. Viewers see the sessions, the line
+  events and how much went each way, never the traffic.
+- **Traffic history: downloads** (#191): the Events view's range and filters as text (the
+  trace format with ms, the UTC offset, the session and its address), CSV, JSON Lines,
+  pcapng (one interface per line, the direction and ns time stamps, the session and the
+  line's events in packet comments; CAN frames as SocketCAN), candump, ASC, TRC and BLF for
+  a CAN bus, a raw archive (the segments as stored, which `ser2netweb history verify`
+  checks offline) or the session list alone (viewers too), gzip on request; streamed, and
+  each one in the audit log (`history_export`). `ser2netweb history export <folder | zip>
+  --format ...` writes the same files on the command line, from a line's folder or a raw
+  archive.
+- **Modbus in the traffic history** (#193): a Modbus gateway's frames are shown decoded next
+  to their bytes in the History tab and the text export (unit, function, address, count,
+  values, an exception and its name, a CRC that is wrong, a Modbus/TCP frame's transaction),
+  each request paired with its response and the response time; an RTU frame a serial read
+  cut in pieces is put together. Another mapping that carries Modbus RTU shows it with
+  **Decode Modbus**. Display only: the history keeps the bytes as they are.
+- **Settings → Traffic history** (#191, admins): the size every line keeps (100 MB by
+  default), each line's own size or off, the histories of deleted mappings and CAN buses
+  (kept until deleted there), and what the histories take and their sizes add up to against
+  the disk, with a warning when they don't fit. A line's size and **Delete this history**
+  are on its History tab too. Not in the mapping form or the mapping REST calls; every change
+  is audited (`history_default`, `history_line`, `history_clear`, `history_delete`).
+- **REST API for the traffic history** (#191, API 1.10.0, feature `traffic-history`):
+  `GET /api/v1/history`, `.../history/{line}`, `.../sessions`, `.../events` (the filters,
+  cursors in both orders, `text=1`, `modbus=1`), `.../export?format=...`, `.../verify`, and
+  `GET /history/settings`; a viewer token gets no traffic, and no token changes sizes or
+  deletes (`403`, an admin's token too). A token with the new scope **History: read**
+  (*Settings → REST API token → More tokens*) reaches these reading calls and `GET /info`,
+  nothing else: for a collector or a SIEM.
+- **Metrics and notifications of the traffic history** (#191): `ser2net_history_bytes`,
+  `_limit_bytes`, `_coverage_seconds`, `_recording`, `_paused`, `_chain_ok`,
+  `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events
+  *history_paused*, *history_gap* and *history_broken* (each line's hash chain is checked
+  daily), off for every notification setting until ticked.
+
+### Changed
+- `/history` is a page of the web UI now: a public URL (Settings → *Reverse proxy*) whose
+  path begins with it is left out at the start, with a note, as one beginning with another
+  page is.
 
 ## [3.5.0] — 2026-12-11
 **Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main
