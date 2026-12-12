@@ -1680,7 +1680,10 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   (`content_rule_off`) names the rule and the reason. On Linux and macOS a processor-time
   timer stops such a search at 100 ms; where none can (Windows), a search without an answer
   within a second ends the process, which is started afresh at once, and the other rules
-  of the batch run there. Either way the other rules, the data and the web UI go on.
+  of the batch run there. Either way the other rules, the data and the web UI go on. The
+  process ends by itself when no regular expression rule is left (or ser2netweb stops); a
+  standalone build's process runs from the files the program unpacked, without unpacking them
+  again.
   Switch the rule on again (tick *On*) once its expression is fixed. An edit also refuses
   the expressions known to take that long: a repeated group with a repeat inside (`(a+)+`,
   `(\w+\s)*`: write `[\w\s]+`), alternatives inside a repeat that can begin alike

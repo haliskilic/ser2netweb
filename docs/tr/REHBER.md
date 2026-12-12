@@ -1743,7 +1743,9 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   ve macOS'ta bir işlemci süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur;
   durduramadığı yerde (Windows) bir saniye içinde yanıt vermeyen bir arama süreci
   sonlandırır, süreç hemen yeniden başlatılır ve toplu işin diğer kuralları orada çalışır.
-  Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. İfadesi düzeltilen
+  Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. Düzenli ifade kuralı
+  kalmadığında (ya da ser2netweb durduğunda) süreç kendiliğinden kapanır; standalone bir
+  sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
   kuralı yeniden açın (*Açık*'ı işaretleyin). Bir düzenleme, bu kadar uzun sürdüğü bilinen
   ifadeleri de reddeder: içinde tekrar olan tekrarlı bir grup (`(a+)+`, `(\w+\s)*`:
   `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen seçenekler (`(a|a)*`),

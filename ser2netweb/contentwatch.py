@@ -226,6 +226,7 @@ class ContentWatch:
         self._ready = threading.Event()
         self._quit = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._thread_done = asyncio.Event()     # set (in the event loop) as the thread ends
         self._task: Optional[asyncio.Task] = None
         self._recorders: list[Recorder] = []
         self.reported = 0
@@ -269,8 +270,12 @@ class ContentWatch:
         self._watched.clear()
         self._view = ()
         thread, self._thread = self._thread, None
-        if thread is not None:   # (it ends the worker's process as it ends)
-            await asyncio.to_thread(thread.join, contentworker.KILL_S + 2.0)
+        if thread is not None and thread.is_alive():   # (it ends the worker's process)
+            # (its end is awaited here, not joined in the default executor, which the
+            # requests use)
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._thread_done.wait(),
+                                       contentworker.KILL_S + 3 * contentworker.STOP_S)
         if self._offs:
             await asyncio.wait(list(self._offs), timeout=5.0)
 
@@ -306,8 +311,9 @@ class ContentWatch:
         self._view = tuple(self._watched.values())
         if self._view and (self._thread is None or not self._thread.is_alive()):
             self._quit.clear()
-            self._thread = threading.Thread(target=self._run, name="content-rules",
-                                            daemon=True)
+            self._thread_done = asyncio.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._thread_done,),
+                                            name="content-rules", daemon=True)
             self._thread.start()
 
     def _build(self, m: MappingConfig, rules: list[tuple[int, ContentRule]], sig: tuple,
@@ -345,7 +351,7 @@ class ContentWatch:
         return maker(SimpleNamespace(id=mapping_id, name=name))
 
     # ------------------------------------------------------------------ the thread
-    def _run(self) -> None:
+    def _run(self, done: asyncio.Event) -> None:
         try:
             while not self._quit.is_set():
                 self._ready.wait(1.0)
@@ -363,6 +369,7 @@ class ContentWatch:
                 self._quit.wait(TICK_S)
         finally:
             self.worker.stop()
+            self._call(done.set)
 
     def _scan(self, w: _Watched) -> None:
         items, dropped = w.tap.take()

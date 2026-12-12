@@ -602,7 +602,51 @@ def test_frozen_worker_entry():
     finally:
         contentworker.worker_main = saved
     assert contentworker.worker_command()[-1] == "ser2netweb.contentworker:worker_main"
-    print("a frozen build's regex process reaches worker_main  OK")
+    # the command line and environment of a frozen build's worker: itself with WORKER_ARG,
+    # its PyInstaller variables kept (the child runs from the bundle the parent unpacked)
+    # and nothing of the server's own
+    import sys as _sys
+    environ = {"PATH": "/usr/bin", "TEMP": "/tmp", "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIx1",
+               "_PYI_ARCHIVE_FILE": "/opt/s2n/ser2netweb", "_PYI_PARENT_PROCESS_LEVEL": "1",
+               "_MEIPASS2": "/tmp/_MEIx1", "PYINSTALLER_RESET_ENVIRONMENT": "1",
+               "SER2NETWEB_ADMIN_PASSWORD": "secret", "PYTHONPATH": "/elsewhere"}
+    frozen = {k: v for k, v in environ.items()
+              if k not in ("PYINSTALLER_RESET_ENVIRONMENT", "SER2NETWEB_ADMIN_PASSWORD",
+                           "PYTHONPATH")}
+    assert contentworker.child_env(environ, frozen=True) == frozen, \
+        contentworker.child_env(environ, frozen=True)
+    assert contentworker.child_env(environ, frozen=False) == {"PATH": "/usr/bin",
+                                                              "TEMP": "/tmp"}
+    was = (getattr(_sys, "frozen", None), _sys.executable)
+    _sys.frozen, _sys.executable = True, "/opt/s2n/ser2netweb"   # type: ignore[attr-defined]
+    try:
+        assert contentworker.worker_command() == ["/opt/s2n/ser2netweb",
+                                                  "--content-regex-worker"]
+        assert set(contentworker.child_env(environ)) == set(frozen)
+    finally:
+        if was[0] is None:
+            del _sys.frozen
+        else:
+            _sys.frozen = was[0]
+        _sys.executable = was[1]
+    # an idle worker is stopped through its stdin (it exits by itself, status 0); a stuck
+    # one is terminated
+    w = contentworker.RegexWorker(lambda msg: None)
+    assert w.run(0, "ALARM 1\n", [contentworker.Rule("k", r"ALARM (\d+)", "from_device")]
+                 )[0].hit is not None
+    w.stop()
+    assert w.ended == 0 and not w.running, w.ended
+    w.interrupt, kill_s = False, contentworker.KILL_S
+    contentworker.KILL_S = 0.5
+    try:
+        res = w.run(0, "a" * 40 + "b\n", [contentworker.Rule("x", "(a+)+$", "from_device")])
+    finally:
+        contentworker.KILL_S = kill_s
+    assert "no answer within 0.5 s" in res[0].off and w.ended not in (0, None), (res, w.ended)
+    w.stop()
+    print("a frozen build's regex process reaches worker_main; its command line and "
+          "environment (PyInstaller variables kept, nothing else of the server's); an idle "
+          "worker exits through its stdin, a stuck one is terminated  OK")
 
 
 def test_watcher():

@@ -5,10 +5,12 @@ Python's re has no timeout, and it holds the GIL while it searches: in the serve
 regular expression that takes very long would stop every other rule, and the rest of the
 server with them. Here it can only hold up this process, which is ended and started afresh.
 
-The server (RegexWorker, in contentwatch's thread) starts the process when a mapping has a
-regular expression rule (the same Python, isolated: -I, a bare environment; a frozen build
-runs itself with WORKER_ARG, which cli.main hands to worker_main() before anything else)
-and talks to it over stdin and stdout, one JSON object per line. A request is a batch: one
+The server (RegexWorker) starts the process when a mapping has a regular expression rule:
+the same Python, isolated (-I, a bare environment: child_env); a frozen build runs itself
+with WORKER_ARG, which cli.main hands to worker_main() before anything else, and keeps its
+PyInstaller variables, so the child runs from the bundle the parent unpacked. Only
+contentwatch's own thread talks to it (never a thread of the event loop's default
+executor), over stdin and stdout, one JSON object per line. A request is a batch: one
 direction of one mapping's traffic, decoded (at most PIECE characters; more goes in several
 requests), and its regex rules (a key, the pattern, the directions); the process keeps each
 rule's line (contentrules.LineMatcher) between requests and answers one line per rule, in
@@ -19,7 +21,11 @@ search when the time is up (re looks for signals while it searches); elsewhere t
 measured when the search ends. A rule over the limit is switched off. A rule that gives no
 answer within KILL_S (the timer did not stop it) ends the process: that rule is the one
 switched off, and the process is started afresh for the rules after it in the batch (the
-lines kept there start afresh too, as after a gap in the traffic)."""
+lines kept there start afresh too, as after a gap in the traffic).
+
+An idle process is stopped by closing its stdin (it exits by itself); a stuck one is
+terminated; either is killed only when that did not end it within STOP_S, and is always
+waited for."""
 from __future__ import annotations
 
 import contextlib
@@ -41,6 +47,7 @@ _WORKER = "ser2netweb.contentworker:worker_main"
 KILL_S = 1.0          # a rule without an answer this long ends the process
 START_S = 15.0        # the process says it is ready within this long, or it is no use
 RETRY_S = 60.0        # ... and is not started again before this long
+STOP_S = 2.0          # each step of ending the process (stdin closed, terminate) waits so long
 PIECE = 64 * 1024     # characters of text per request
 IDLE_S = 600.0        # a rule's line not used this long is forgotten by the process
 
@@ -72,12 +79,25 @@ def worker_command(target: str = _WORKER) -> list[str]:
     return [sys.executable, "-I", "-B", "-c", _BOOT, json.dumps(path), target]
 
 
-def _child_env() -> dict[str, str]:
-    """A bare environment: nothing of the server's (tokens, paths) but what starting a
-    program needs."""
-    keep = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
-            "LC_ALL", "LC_CTYPE", "HOME", "USERPROFILE")
-    return {k: v for k, v in os.environ.items() if k in keep}
+# what starting a program needs; nothing else of the server's (tokens, paths)
+_ENV_KEEP = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
+             "LC_ALL", "LC_CTYPE", "HOME", "USERPROFILE")
+# a frozen (PyInstaller) build's own variables: with them the child is the same
+# application's subprocess and runs from the bundle the parent unpacked; without them a
+# one-file build unpacks the whole bundle again at every start and leaves it behind when
+# the child is killed (PYINSTALLER_RESET_ENVIRONMENT, which asks for exactly that, is
+# never passed on)
+_FROZEN_PREFIXES = ("_PYI_", "_MEIPASS")
+
+
+def child_env(environ: Optional[dict[str, str]] = None,
+              frozen: Optional[bool] = None) -> dict[str, str]:
+    """The process's environment: _ENV_KEEP of `environ` (os.environ), and in a frozen build
+    (`frozen`: sys.frozen) its PyInstaller variables too."""
+    env = os.environ if environ is None else environ
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
+    return {k: v for k, v in env.items()
+            if k in _ENV_KEEP or (frozen and k.startswith(_FROZEN_PREFIXES))}
 
 
 def slow_reason(took: float) -> str:
@@ -97,6 +117,7 @@ class RegexWorker:
         self._lines: queue.Queue[Optional[str]] = queue.Queue()
         self._failed_at = -1e18    # time.monotonic() of a start that failed
         self.starts = 0
+        self.ended: Optional[int] = None   # the exit status of the last process ended
 
     # ------------------------------------------------------------------ the process
     @property
@@ -110,7 +131,7 @@ class RegexWorker:
         try:
             proc = subprocess.Popen(worker_command(self.target), stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                    env=_child_env(), cwd=tempfile.gettempdir(),
+                                    env=child_env(), cwd=tempfile.gettempdir(),
                                     creationflags=flags, text=True, encoding="ascii",
                                     bufsize=1)
         except OSError as e:
@@ -141,22 +162,39 @@ class RegexWorker:
             return None
         return None if line is None else line.strip()
 
-    def _kill(self) -> None:
+    def _end(self, graceful: bool) -> None:
+        """End the process: `graceful` (it is idle) by closing its stdin, which ends its
+        loop; else (a stuck search) by terminating it; killed only when neither ended it
+        within STOP_S; then its pipes are closed and it is waited for (no zombie)."""
         proc, self._proc = self._proc, None
         if proc is None:
             return
-        with contextlib.suppress(OSError):
-            proc.kill()
-        with contextlib.suppress(Exception):
-            proc.wait(timeout=5)
+        steps: list[Callable[[], None]] = []
+        if graceful and proc.stdin is not None:
+            steps.append(proc.stdin.close)
+        steps += [proc.terminate, proc.kill]
+        for step in steps:
+            with contextlib.suppress(OSError, ValueError):
+                step()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=STOP_S)
+                break
         for stream in (proc.stdin, proc.stdout):
             with contextlib.suppress(Exception):
                 if stream is not None:
                     stream.close()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=STOP_S)
+        self.ended = proc.returncode
+
+    def _kill(self) -> None:
+        """End a process that is stuck or gone (terminate, then kill)."""
+        self._end(graceful=False)
 
     def stop(self) -> None:
-        """End the process (it is started again when a batch needs it)."""
-        self._kill()
+        """End the process when nothing is asked of it (it is started again when a batch
+        needs it): its stdin is closed and it exits by itself."""
+        self._end(graceful=True)
 
     # ------------------------------------------------------------------ a batch
     def run(self, direction: int, text: str, rules: list[Rule],
