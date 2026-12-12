@@ -41,6 +41,7 @@ import glob
 import json
 import os
 import re
+import signal
 import socketserver
 import tempfile
 import time
@@ -493,6 +494,10 @@ class LoopLag:
 
 
 CATASTROPHIC = b"a" * 40 + b"b\n"   # (a+)+$ tries every way of splitting the run of a's
+# where a CPU timer can stop a search (POSIX) it stops at 100 ms; elsewhere the process is
+# ended after KILL_S
+TIMER = hasattr(signal, "setitimer")
+STOPPED = "one search took" if TIMER else "one search gave no answer within"
 
 
 async def watcher_limits():
@@ -514,20 +519,21 @@ async def watcher_limits():
         lag = LoopLag()
         begun = time.monotonic()
         runner.send(FROM_DEVICE, CATASTROPHIC + b"ALARM 1 OK\n")
-        assert await until(lambda: any("content rule 1 (slow) was switched off: one search "
-                                       "took" in ln for ln in st.logs), 10), st.logs
+        assert await until(lambda: any("content rule 1 (slow) was switched off: " + STOPPED
+                                       in ln for ln in st.logs), 10), st.logs
         took = time.monotonic() - begun
         assert await until(lambda: {s.rule for s in seen} >= {"alarm", "fast"}), seen
         worst = lag.stop()
         assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
         rule = m.options.content_rules[0]
-        assert rule.enabled is False and "one search took" in rule.disabled_reason, rule
+        assert rule.enabled is False and STOPPED in rule.disabled_reason, rule
         assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d ", rule.disabled_reason), rule
         off = [e for e in st.notifier.emitted if e[0] == "content_rule_off"]
         assert len(off) == 1 and off[0][4]["extra"]["rule"] == "slow" and \
-            off[0][4]["extra"]["pattern"] == "(a+)+$" and "100 ms" in off[0][3], off
-        assert cw.worker.starts == 1, "the CPU timer stopped the search: no restart"
-        print(f"watcher: (a+)+$ stopped by the worker's CPU timer in {took:.2f} s, written "
+            off[0][4]["extra"]["pattern"] == "(a+)+$" and STOPPED in off[0][3], off
+        assert cw.worker.starts == (1 if TIMER else 2), "a restart only after a kill"
+        print(f"watcher: (a+)+$ stopped by the worker ({'its CPU timer' if TIMER else 'a kill'}) "
+              f"in {took:.2f} s, written "
               f"disabled with the reason, notified (content_rule_off); the other rules "
               f"matched; the event loop was held up {worst * 1000:.0f} ms at most  OK")
         # where the timer can't stop it (Windows): no answer within KILL_S ends the process,
@@ -539,7 +545,7 @@ async def watcher_limits():
         cw.check()
         await asyncio.sleep(1.1)   # (the rules' interval since their last report)
         n = len(seen)
-        lag = LoopLag()
+        lag, starts = LoopLag(), cw.worker.starts
         runner.send(FROM_DEVICE, b"x" * 40 + b"y\nALARM 2 OK\n")
         assert await until(lambda: any("content rule 1 (stuck) was switched off: one search "
                                        "gave no answer within 0.5 s" in ln
@@ -547,7 +553,7 @@ async def watcher_limits():
         assert await until(lambda: {s.rule for s in seen[n:]} >= {"alarm", "fast"}), seen[n:]
         worst = lag.stop()
         assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
-        assert cw.worker.starts == 2 and m.options.content_rules[0].enabled is False
+        assert cw.worker.starts == starts + 1 and m.options.content_rules[0].enabled is False
         assert [s.excerpt for s in seen[n:] if s.rule == "alarm"] == ["ALARM 2 OK"]
         print("watcher: a search the timer can't stop: the process is ended after KILL_S and "
               "started afresh, the stuck rule is written disabled, the rules after it in the "
@@ -794,7 +800,7 @@ async def live_checks(d: str):
         cw.check()
         runner.send(FROM_DEVICE, CATASTROPHIC)
         assert await until(lambda: on_disk()[1]["enabled"] is False, 10), on_disk()
-        assert "one search took" in on_disk()[1]["disabled_reason"], on_disk()
+        assert STOPPED in on_disk()[1]["disabled_reason"], on_disk()
         assert state.config.mappings[0].options.content_rules[1].enabled is False
         assert live.mapping_change(state, "live00000001") is None, "the default is off too"
         assert [a[0] for a, _k in emitted] == ["content_rule_off"], emitted
