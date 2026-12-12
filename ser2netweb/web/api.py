@@ -27,6 +27,7 @@ from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
 from .routes import fleet as fleet_routes
+from .routes import replay as replay_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import client_ip as _client_ip
@@ -49,7 +50,7 @@ API_VERSION = "1.9.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet")
+                "fleet", "history-replay")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -800,6 +801,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # a mapping's traffic history replayed as a virtual device, its jobs (routes/replay.py)
+        *replay_routes.api_routes(state),
     ]
 
 
@@ -1073,6 +1076,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(replay_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1638,5 +1642,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **replay_routes.openapi_paths(op),
         },
     }
