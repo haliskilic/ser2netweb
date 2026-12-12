@@ -1,0 +1,364 @@
+"""The bootloader environment through the REST API (/api/v1/bootenv, /api/v1/mappings/{id}/
+bootenv...) and the pages' calls (/api/...), in-process, on mappings whose serial ports are
+simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS):
+
+  * /info lists `bootloader-env`, OpenAPI has the paths;
+  * permissions (decision 7a): a viewer (token or session) gets nothing; an operator reads
+    profiles (credentials REDACTED) and snapshots, pulls, applies a saved profile in merge
+    mode, sets single variables, returns a board to its default environment in the mode
+    the admin chose; exact / factory / force / a RAM address / a text need an admin;
+    profiles and defaults are an admin's; a token with the scope bootenv-apply reaches only
+    these calls, applies in every mode, and edits no profile;
+  * profiles: added, the secrets stored but shown REDACTED, REDACTED in a PUT keeps them, a
+    profile in use can't be deleted, a slow regex refused, written to config.json at once;
+  * pull (GET .../bootenv?wait=), snapshots, a difference against a profile;
+  * one-shot apply from a text file (multipart, text/plain with values.* in the query),
+    ?wait= over 60 refused, save_as_profile;
+  * the default environment: assigned, its difference with the board, POST .../apply with
+    no profile applies it (an operator, in exact mode as chosen), 404 without one;
+  * single variables (GET / PUT / DELETE, also serial# and .../vars/{name});
+  * a reset by DTR pulse on a board that booted past its bootloader;
+  * bulk with targets; jobs, transcript, stop; the audit records;
+  * the Bootloader page and the console's button.
+
+Run: python3 tests/test_bootenv_rest.py
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from unittest import mock
+
+from _asgi import App, cookies
+from _device import _fast_pause
+from _uboot_sim import UBootSim, device_sim
+
+from ser2netweb.config import REDACTED
+from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.web.auth import hash_password, hash_token
+
+PW = "bootenv-rest-pw-1"
+CSRF = "bootenv-rest-csrf"
+VIEW_T, OP_T, ADMIN_T, SCOPE_T = "s2n_bview", "s2n_bop", "s2n_badmin", "s2n_bscope"
+A, B, C = "map_a", "map_b", "map_c"
+
+
+def token(tid, name, raw, role):
+    return {"id": tid, "name": name, "sha256": hash_token(raw), "role": role,
+            "created": time.time(), "expires": 0}
+
+
+def free_ports(n):
+    import socket
+    out, socks = [], []
+    for _ in range(n):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        out.append(s.getsockname()[1])
+        socks.append(s)
+    for s in socks:
+        s.close()
+    return out
+
+
+def config(ports):
+    users = [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
+             for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
+    maps = [{"id": mid, "name": mid[4:], "serial": {"port": f"/dev/{mid}"},
+             "network": {"bind_ip": "127.0.0.1", "port": port}}
+            for mid, port in zip((A, B, C), ports, strict=True)]
+    return {"users": users, "mappings": maps,
+            "api_tokens": [token("00000000000000b1", "monitor", VIEW_T, "viewer"),
+                           token("00000000000000b2", "robot", OP_T, "operator")],
+            "personal_tokens": [{"id": "00000000000000b3", "name": "root",
+                                 "sha256": hash_token(ADMIN_T), "role": "admin",
+                                 "user": "admin", "source": "local", "created": time.time(),
+                                 "expires": 0}],
+            "scoped_api_tokens": [{"id": "00000000000000b4", "name": "provision",
+                                   "sha256": hash_token(SCOPE_T), "scope": "bootenv-apply",
+                                   "created": time.time(), "expires": 0}]}
+
+
+class Client:
+    def __init__(self, a, token_="", user="", lang="en"):
+        self.a = a
+        self.ui = not token_
+        if token_:
+            self.headers = {"Authorization": f"Bearer {token_}"}
+        else:
+            st, h, _ = a.call("POST", "/login", headers={"Cookie": f"ser2net_csrf={CSRF}"},
+                              fields={"username": user, "password": PW, "_csrf": CSRF})
+            assert st == 303, (user, st)
+            self.headers = {"Cookie": f"ser2net_csrf={CSRF}; ser2net_session="
+                                      f"{cookies(h)['ser2net_session'][0]}; ser2net_lang={lang}",
+                            "X-CSRF-Token": CSRF}
+
+    def call(self, method, path, body=None, raw=None, headers=None):
+        base = "/api" if self.ui else "/api/v1"
+        st, h, text = self.a.call(method, base + path, json_body=body, raw_body=raw,
+                                  headers={**self.headers, **(headers or {})})
+        try:
+            return st, json.loads(text)
+        except ValueError:
+            return st, text
+
+
+def done(st, out):
+    assert st == 200 and out["status"]["state"] == "done", (st, json.dumps(out)[:3000])
+    return out["status"]["result"]["bootenv"]
+
+
+def audit(a):
+    try:
+        with open(a.state.audit_path, encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+PROFILE = {"name": "base", "type": "uboot",
+           "vars": {"bootdelay": "5", "ipaddr": "{ip}", "serverip": "10.0.0.1"},
+           "params": [{"name": "ip", "kind": "ipv4"}],
+           "options": {"timeout_s": 5, "autoboot": {"timeout_s": 10}},
+           "credentials": {"stop_string": "hunter2"}}
+
+
+def test_bootenv_rest():
+    env = {"bootdelay": "2", "loadaddr": "0x40200000", "serial#": "SA", "extra": "x"}
+    sims = {A: UBootSim(env=dict(env)), B: UBootSim(env={**env, "serial#": "SB"}),
+            C: UBootSim(env={**env, "serial#": "SC"}, bootdelay=1)}
+    devices = {f"/dev/{mid}": device_sim(sim) for mid, sim in sims.items()}
+
+    async def open_any(settings):
+        dev = devices.get(settings.port)
+        if dev is None:
+            raise OSError(2, f"could not open port {settings.port}")
+        return await dev.open(settings)
+
+    with App(config(free_ports(3))) as a, \
+            mock.patch.object(serial_io, "open_serial", open_any), \
+            mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
+        for sim in sims.values():
+            sim.state = "prompt"
+        for d in devices.values():
+            a.loop.run_until_complete(d.start())
+        a.loop.run_until_complete(a.state.write_config())
+        a.loop.run_until_complete(a.state.supervisor.start_all(a.state.config))
+        end = time.monotonic() + 15
+        while not all(d.is_open for d in devices.values()):
+            assert time.monotonic() < end
+            a.loop.run_until_complete(asyncio.sleep(0.05))
+        try:
+            _checks(a, sims)
+        finally:
+            a.loop.run_until_complete(a.state.sequences.stop_all())
+            for d in devices.values():
+                a.loop.run_until_complete(d.close())
+
+
+def _checks(a, sims):
+    view, op, admin, scoped = (Client(a, VIEW_T), Client(a, OP_T), Client(a, ADMIN_T),
+                               Client(a, SCOPE_T))
+    ui_op, ui_admin, ui_view = Client(a, user="op"), Client(a, user="admin"), Client(a, user="view")
+
+    # ---- /info, OpenAPI
+    st, h, text = a.call("GET", "/api/v1/info", headers=op.headers)
+    assert "bootloader-env" in json.loads(text)["features"]
+    st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
+    paths = json.loads(text)["paths"]
+    for p in ("/bootenv/profiles", "/mappings/{mid}/bootenv", "/mappings/{mid}/bootenv/apply",
+              "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
+        assert p in paths, p
+
+    # ---- viewers: nothing
+    for c in (view, ui_view):
+        st, out = c.call("GET", "/bootenv/profiles")
+        assert st == 403, (st, out)
+    st, out = view.call("GET", f"/mappings/{A}/bootenv")
+    assert st == 403
+
+    # ---- profiles: an admin's; secrets REDACTED
+    st, out = op.call("POST", "/bootenv/profiles", PROFILE)
+    assert st == 403
+    st, out = scoped.call("POST", "/bootenv/profiles", PROFILE)
+    assert st == 403, (st, out)
+    st, out = admin.call("POST", "/bootenv/profiles", PROFILE)
+    assert st == 201 and out["credentials"]["stop_string"] == REDACTED, (st, out)
+    with open(a.state.store.path, encoding="utf-8") as fh:
+        saved = json.load(fh)
+    assert saved["bootenv"]["profiles"]["base"]["credentials"]["stop_string"] == "hunter2"
+    st, out = op.call("GET", "/bootenv/profiles/base")
+    assert st == 200 and "hunter2" not in json.dumps(out)
+    st, out = admin.call("PUT", "/bootenv/profiles/base", {**out, "description": "lab"})
+    assert st == 200 and out["description"] == "lab"
+    assert a.state.config.bootenv["profiles"]["base"]["credentials"]["stop_string"] == "hunter2"
+    st, out = admin.call("POST", "/bootenv/profiles", {**PROFILE, "name": "slow",
+                                                        "options": {"autoboot": {"regex": "(a+)+$"}}})
+    assert st == 400 and "too slow" in out["detail"], (st, out)
+    st, out = admin.call("POST", "/bootenv/profiles", {**PROFILE, "name": "bad",
+                                                        "vars": {"a b": "1"}})
+    assert st == 400 and out["path"].startswith("vars."), out
+    st, out = ui_admin.call("POST", "/bootenv/profiles", {"name": "exact1", "vars": {
+        "bootdelay": "1", "loadaddr": "0x40200000"}, "options": {"timeout_s": 5}})
+    assert st == 201, (st, out)
+
+    # ---- pull, snapshots, a difference
+    st, out = op.call("GET", f"/mappings/{A}/bootenv?wait=30")
+    pulled = done(st, out)
+    assert pulled["identity"]["serial#"] == "SA" and pulled["vars"]["extra"] == "x"
+    st, out = op.call("GET", f"/bootenv/snapshots?mapping={A}")
+    assert st == 200 and out["snapshots"][0]["id"] == pulled["snapshot"]
+    st, out = op.call("GET", f"/bootenv/snapshots/{pulled['snapshot']}")
+    assert out["vars"]["serial#"] == "SA"
+    st, out = op.call("POST", "/bootenv/diff", {"a": {"snapshot": pulled["snapshot"]},
+                                                "b": {"profile": "base"},
+                                                "values": {"ip": "10.0.0.9"}, "only_b": True})
+    assert st == 200 and {d["name"] for d in out["diff"]} == {"bootdelay", "ipaddr",
+                                                               "serverip"}, out
+    st, out = op.call("GET", "/mappings/nope/bootenv")
+    assert st == 404
+
+    # ---- apply: operator merge; exact, force, a text: admin or the scope
+    st, out = op.call("POST", f"/mappings/{A}/bootenv/apply?wait=61", {"profile": "base"})
+    assert st == 400 and "wait" in out["detail"]
+    st, out = op.call("POST", f"/mappings/{A}/bootenv/apply?wait=60",
+                      {"profile": "base", "values": {"ip": "10.0.0.31"}})
+    res = done(st, out)
+    assert res["persistent"] and sims[A].stored["ipaddr"] == "10.0.0.31"
+    assert out["status_url"] == f"/api/v1/bootenv/jobs/{out['job']}"
+    for body in ({"profile": "exact1", "mode": "exact"}, {"profile": "base", "force": True,
+                                                         "values": {"ip": "10.0.0.31"}},
+                 {"profile": "base", "ram_addr": "0x41000000", "values": {"ip": "10.0.0.31"}},
+                 {"text": "a=1\n"}):
+        st, out = op.call("POST", f"/mappings/{A}/bootenv/apply", body)
+        assert st == 403, (body, st, out)
+    st, out = ui_op.call("POST", f"/mappings/{A}/bootenv/apply", {"profile": "exact1",
+                                                                  "mode": "exact"})
+    assert st == 403
+    st, out = op.call("POST", f"/mappings/{A}/bootenv/factory", {})
+    assert st == 403
+    st, out = scoped.call("POST", f"/mappings/{A}/bootenv/apply?wait=60",
+                          {"profile": "exact1", "mode": "exact"})
+    res = done(st, out)
+    assert "extra" not in sims[A].stored and sims[A].stored["serial#"] == "SA"
+    # the scope reaches nothing else
+    for path in ("/api/v1/status", "/api/v1/console/jobs", f"/api/v1/mappings/{A}"):
+        st, h, text = a.call("GET", path, headers=scoped.headers)
+        assert st == 403 and "Bootloader: apply" in text, (path, st, text)
+
+    # ---- one-shot apply from a text file (multipart; text/plain with values.*)
+    boundary = "s2nboundary"
+    form = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"mode\"\r\n\r\nmerge\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"values\"\r\n\r\n"
+            "{\"host\": \"b1\"}\r\n"
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+            "filename=\"env.txt\"\r\nContent-Type: text/plain\r\n\r\n"
+            "hostname={host}\r\nbootargs=console=ttyS0\r\n# a comment\r\n"
+            f"Environment size: 30/8000 bytes\r\n\r\n--{boundary}--\r\n").encode()
+    st, out = scoped.call("POST", f"/mappings/{B}/bootenv/apply?wait=60", raw=form,
+                          headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    done(st, out)
+    assert sims[B].stored["hostname"] == "b1" and sims[B].stored["bootargs"] == "console=ttyS0"
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply?wait=60&values.v=7"
+                         "&save_as_profile=fromtext", raw=b"x={v}\n",
+                         headers={"Content-Type": "text/plain"})
+    done(st, out)
+    assert sims[B].stored["x"] == "7" and "fromtext" in a.state.config.bootenv["profiles"]
+    st, out = scoped.call("POST", f"/mappings/{B}/bootenv/apply?save_as_profile=other",
+                          raw=b"x=1\n", headers={"Content-Type": "text/plain"})
+    assert st == 403
+
+    # ---- the default environment
+    st, out = op.call("POST", f"/mappings/{B}/bootenv/apply", {})
+    assert st == 404 and "default environment" in out["detail"]
+    st, out = op.call("PUT", f"/mappings/{B}/bootenv/default", {"profile": "exact1"})
+    assert st == 403
+    st, out = admin.call("PUT", f"/mappings/{B}/bootenv/default",
+                         {"profile": "exact1", "mode": "exact", "expect": {"serial#": "SB"}})
+    assert st == 200 and out["default"]["mode"] == "exact", out
+    st, out = admin.call("DELETE", "/bootenv/profiles/exact1")
+    assert st == 409 and out["mappings"] == [B]
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert st == 200 and out["default"]["profile"] == "exact1" and out["diff"], out
+    st, out = op.call("POST", f"/mappings/{B}/bootenv/apply?wait=60")
+    res = done(st, out)
+    assert res["mode"] == "exact" and "hostname" not in sims[B].stored, sims[B].stored
+    assert sims[B].stored["serial#"] == "SB"
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert out["diff"] == [], out
+
+    # ---- single variables
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/bootcmd?wait=60",
+                      {"value": "run a; bootm ${loadaddr}"})
+    done(st, out)
+    assert sims[A].stored["bootcmd"] == "run a; bootm ${loadaddr}"
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/bootcmd?wait=60")
+    assert done(st, out)["value"] == "run a; bootm ${loadaddr}"
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/serial#?wait=60")
+    assert done(st, out)["value"] == "SA"
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/vars/default?wait=60", {"value": "1"})
+    done(st, out)
+    assert sims[A].stored["default"] == "1"
+    st, out = op.call("DELETE", f"/mappings/{A}/bootenv/vars/default?wait=60")
+    done(st, out)
+    assert "default" not in sims[A].stored
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/serial%23", {"value": "x", "force": True})
+    assert st == 403
+
+    # ---- a reset by DTR pulse (the board booted past its bootloader)
+    sims[C].state = "kernel"
+    st, out = admin.call("POST", "/bootenv/profiles", {"name": "dtr", "vars": {"k": "v"},
+                                                        "options": {"timeout_s": 5, "reset": {
+                                                            "method": "dtr", "pulse_ms": 50},
+                                                            "autoboot": {"timeout_s": 10}}})
+    assert st == 201, out
+    st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60", {"profile": "dtr"})
+    done(st, out)
+    assert sims[C].stored["k"] == "v" and sims[C].boots >= 1
+    st, text = op.call("GET", f"/bootenv/jobs/{out['job']}/transcript")
+    assert st == 200 and "DTR pulse" in text and "hunter2" not in text, text[:2000]
+
+    # ---- bulk with targets; the pages' calls
+    st, out = ui_op.call("POST", "/bootenv/apply-bulk?wait=60", {
+        "profile": "base", "targets": [{"mapping": A, "values": {"ip": "10.0.1.1"}},
+                                       {"mapping": C, "values": {"ip": "10.0.1.3"}}]})
+    assert st == 200 and out["bulk"]["counts"] == {"done": 2}, (st, out)
+    assert sims[C].stored["ipaddr"] == "10.0.1.3"
+    st, out = ui_op.call("GET", f"/bootenv/bulks/{out['bulk']['id']}")
+    assert st == 200 and len(out["jobs"]) == 2
+    st, out = op.call("POST", "/bootenv/apply-bulk", {"profile": "base", "targets": [
+        {"mapping": A, "values": {"ip": "nope"}}]})
+    assert st == 400 and out["rows"][0]["mapping"] == A, out
+
+    # ---- jobs
+    st, out = op.call("GET", f"/bootenv/jobs?mapping={A}")
+    assert st == 200 and out["jobs"] and all(j["kind"] == "bootenv" for j in out["jobs"])
+    jid = out["jobs"][0]["id"]
+    st, out = op.call("GET", f"/bootenv/jobs/{jid}?transcript=5")
+    assert st == 200 and len(out["transcript"]) <= 5
+    st, out = op.call("POST", f"/bootenv/jobs/{jid}/stop")
+    assert st == 200
+    st, out = op.call("GET", "/bootenv/jobs/0000000000000000")
+    assert st == 404
+    log = audit(a)
+    for action in ("api_bootenv_profile_add", "api_bootenv_job_end", "bootenv_profile_add",
+                   "api_bootenv_default_set", "bootenv_bulk"):
+        assert action in log, action
+
+    # ---- the page and the console's button
+    st, h, page = a.call("GET", "/bootenv", headers=ui_op.headers)
+    assert st == 200 and 'id="bootenv-page"' in page and "data-bootenv-i18n" in page
+    assert 'href="/bootenv"' in page
+    st, h, page = a.call("GET", "/bootenv", headers=ui_view.headers)
+    assert st == 403
+    st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)
+    assert "data-bootenv-open" in page and 'id="bootenv-pane"' in page, page[:500]
+    st, h, page = a.call("GET", "/settings", headers=ui_admin.headers)
+    assert 'value="bootenv-apply"' in page
+    print("REST and pages: permissions, scope, profiles, pull, apply (file, default), "
+          "variables, DTR reset, bulk, jobs, audit, page  OK")
+
+
+if __name__ == "__main__":
+    test_bootenv_rest()

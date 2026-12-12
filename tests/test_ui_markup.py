@@ -1569,6 +1569,36 @@ def test_console_commands_panel():
           "the page, only on a console that types to the device  OK")
 
 
+def test_bootenv_pane():
+    """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
+    the Bootloader page, puts server texts in as text (no HTML sinks); the console's button
+    and pane come with the commands panel only; the page has its texts."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert writes and all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=True, cmd_account=True)
+    assert "data-bootenv-open" in out and 'id="bootenv-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-bootenv-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
+    page = env.get_template("bootenv.html")
+    head = "".join(page.blocks["head"](page.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
+          "the console's button and pane with the commands panel only  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -1611,6 +1641,7 @@ def main():
     test_can_recording()
     test_can_js_inserts_no_server_html()
     test_console_commands_panel()
+    test_bootenv_pane()
     print("\nPASS: UI markup contract")
 
 
