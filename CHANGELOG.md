@@ -14,7 +14,9 @@ dashboard saying so. The history holds client addresses, user names and, for ope
 admins, the traffic itself, passwords typed to a device included: see `docs/PRIVACY.md`.
 Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` section of
 `config.json` at its first save (the newest backup keeps it), and tokens with the scope
-*History: read* stop working there.
+*History: read* stop working there. A token with several scopes keeps, on 3.5, only the
+fleet scope it has (`scope` in `config.json`: the narrowest one; fleet monitoring goes on),
+one without a fleet scope stops working there - none gets more than it had.
 
 ### Added
 - **Traffic history: the History tab** (#191, [guide](docs/GUIDE.md#traffic-history)): a
@@ -69,6 +71,31 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   and 4 for everybody at a time (`429` beyond; one download place kept for operators and
   admins, a viewer's session lists in places of their own, a client that takes less than
   1 KB/s for a minute cut off); reading never cuts a line's blocks short.
+- **Traffic history across the cluster and the fleet** (#204,
+  [guide](docs/GUIDE.md#other-nodes-and-the-history-overview)): a cluster node's line opens
+  its History tab from any node (**History** in the cluster panel), with its sessions, events,
+  chain check and downloads, asked with signed cluster requests that carry the acting user
+  and role - the owning node applies its own rules (a viewer gets no traffic there either)
+  and audits the download as `cluster-peer:<node>/<user>`. A remote node of *Fleet updates*
+  shows its history when the token kept for it has the scope *History: read*. The node a
+  user works on applies their role too: a viewer there sees no traffic of another node,
+  even where the token could read it. Downloads pass through as they come, never held; one
+  from a cluster node is signed end to end and ends broken if cut off or altered. A node
+  before 3.6.0 says "history needs 3.6 on <node>".
+- **History overview and a session search across nodes** (#204): **History** in the top bar
+  lists every line of every node (this one, the cluster's, the remote nodes): size used of
+  its limit, coverage, hash chain state, the last archive upload where there is one, deleted
+  lines marked; **Search the sessions** finds sessions on every node by address, user, kind
+  and time range (metadata only, never the traffic).
+- **Several scopes on one API token** (#204): a token with scopes may have several (*Settings
+  → REST API token*: the role *Scopes*), reaching what any of them reaches; its scopes are
+  changed in place without a new token (*Scopes…* on its row). The *Fleet updates* add dialog
+  asks for *History: read* too when the node makes the token.
+- **REST API** (1.10.0, feature `history-fleet`): `GET /api/v1/history/overview`,
+  `/history/search`, `/history/nodes/{node}[/{line}[/sessions|events|export|verify]]` (another
+  node's history through this one), `GET /api/v1/scoped-tokens` and `PATCH
+  /api/v1/scoped-tokens/{id}` (an admin's token: change a token's scopes), `"scopes"` in
+  `POST /api/v1/fleet/enroll` and `caller.scopes` in `GET /api/v1/info`.
 - **Metrics and notifications of the traffic history** (#191): `ser2net_history_bytes`,
   `_limit_bytes`, `_coverage_seconds`, `_recording`, `_paused`, `_chain_ok`,
   `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events

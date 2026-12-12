@@ -41,7 +41,8 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [what is recorded](#what-is-recorded) ·
   [replay as a virtual device](#replay-as-a-virtual-device)
 - [CAN buses](#can-buses)
-- [Traffic history](#traffic-history)
+- [Traffic history](#traffic-history): [other nodes and the History
+  overview](#other-nodes-and-the-history-overview)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
 - [Run as a service](#run-as-a-service): [upgrading from 2.9.x](#upgrading-from-29x) ·
@@ -1930,6 +1931,43 @@ A kind whose package is missing is listed as unavailable, with the command that 
   destinations and their status with an admin token; changing, testing or running one is an
   admin's web session's only, no token does it. See [REST API](#rest-api).
 
+### Other nodes and the History overview
+
+Each node keeps its own lines' history; any node shows the others' too, read through it:
+
+- **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
+  cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
+  sessions, events, Verify and downloads. They are asked from the node that owns the line
+  with signed cluster requests (never the raw key of 2.8) that name the user acting here and
+  their role; **that node applies its own rules to them** — a viewer gets no traffic there
+  either — and records a download in its audit log as `cluster-peer:<this node>/<user>`.
+- **Remote nodes** of [Fleet updates](#fleet-updates) (added by address and token): their
+  history is read with the token this node keeps for them, over the certificate confirmed
+  for them (plain HTTP only with *I trust this network*), when that token may read it there:
+  the scope **History: read** (tick it in the add dialog when the node makes the token, or
+  add it to the token on that node later, in place: *Settings → REST API token → Scopes…*);
+  a token without scopes as its role allows.
+- **This node applies its user's role too**: a viewer here sees no traffic of another node
+  (no bytes, no search in them, only the session lists to download), even where the token
+  could read it; operators and admins (and a token with History: read here) see it as there.
+  Sizes and deletion are changed on the node itself. An open-access visitor (no login) sees
+  this node's history only.
+- **Downloads pass through as they come**, never held whole here: from a cluster node as a
+  signed stream whose end signature is checked before the download here ends (one cut off
+  or altered ends broken, not complete); from a remote node over its pinned TLS. Both nodes'
+  audit logs have it (`history_export` here names the node).
+- **A node before 3.6.0** has no history to read: its line's page and the overview say
+  *History needs 3.6 on <node>* (REST: `501 old_node`).
+
+**History** in the top bar (`/history`) is the **History overview**: every line of every node
+— this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
+coverage, hash chain state and its **last archive** (the last upload to an [archive
+destination](#traffic-history), where there is one; blank otherwise); deleted lines are
+marked, and a node that can't be read is named with the reason. A line opens its History
+tab. **Search the sessions** finds sessions on every node by address, user, kind and time
+range — who talked on which line, from where and when, never the traffic itself — newest
+first, each linked to its line.
+
 ### Metrics and notifications
 
 `/metrics` has per line `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
@@ -2169,6 +2207,21 @@ which a release before 3.5.0 drops: there they stop working. A third scope (3.6.
 **History: read**, reaches the traffic history's reading calls only (below) and
 `GET /api/v1/info`; a release before 3.6.0 drops such a token too.
 
+**Several scopes on one token** (3.6.0): the role **Scopes (tick them below)** makes one token
+with the scopes ticked — say *Fleet: monitor* and *History: read* for another node that
+shows this node's updates and its history — which reaches what any of them reaches, nothing
+else. A token's scopes are changed in place (**Scopes…** on its row; or
+`PATCH /api/v1/scoped-tokens/{id}` `{"scopes": [...]}` with an admin's token,
+`GET /api/v1/scoped-tokens` lists them, never a token or its hash): whatever uses it keeps
+working without a new token, and the audit log has `api_token_scopes`. `GET /api/v1/info`
+names them in `caller.scopes`. In `config.json` such a token has `"scopes"` (all of them) and
+`"scope"`, the one a release before 3.6.0 reads: the narrowest fleet scope it has (*Fleet:
+monitor* before *Fleet: monitor and update*), else one 3.5 does not know. So after a
+downgrade a token with a fleet scope keeps exactly that one there (fleet monitoring goes on),
+one without is ignored there — never with more than it had. A scope this release does not
+know (one of a later release) is left out with a note at the start; a token left with none
+is ignored.
+
 **Traffic history** ([Traffic history](#traffic-history); API 1.10.0, feature
 `traffic-history`):
 `GET /history` lists every line (`key`: `m-<mapping id>` or `c-<bus id>`, `label`, `kind`,
@@ -2231,6 +2284,21 @@ no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed o
 (`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
 (`null` removes it), which is never answered. A failing line's own back-off is in its status
 as `line_next_try`, records of a block that can't be read as `damaged`.
+
+**Other nodes' history** (feature `history-fleet`; [Other nodes and the History
+overview](#other-nodes-and-the-history-overview)): `GET /history/overview` lists every node
+(`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
+updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
+`forbidden` / `error`, `detail`) with its `lines` (as `GET /history`, plus `archived`: the last
+upload to an archive destination, epoch seconds, or `null`); `?nodes=local` this node only.
+`GET /history/search?address&user&kind&from&to&line&limit&nodes` searches the sessions of every
+node's lines (metadata only, newest first; `nodes`: `all`, `local` or node IDs; `truncated`:
+more matched than `limit`, at most 1000). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}`
+and its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
+through this node: the token's role applies here too (a viewer token gets no traffic), and that
+node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on
+<node>"), one that does not answer `502`; a remote node whose token may not read its history
+`403`.
 
 ---
 
@@ -3552,8 +3620,11 @@ are asked through their REST API with the token this node keeps for them.
     password and two-factor code of a **local admin account** of that node. They go to that
     node once, over the connection its confirmed certificate protects, and are kept nowhere;
     that node makes a
-    token with the scope the box above asks for (named `fleet-<this node's name>-<6 hex
-    digits>`), applies
+    token with the scopes the boxes ask for (*Fleet: monitor and update* with *May install
+    updates*, else *Fleet: monitor*, and **History: read** when ticked — this node then
+    shows that node's [traffic history](#other-nodes-and-the-history-overview) too; one
+    token, several scopes; named `fleet-<this node's name>-<6 hex digits>`; a node before
+    3.6.0 makes the fleet scope alone, and the page says history needs 3.6 there), applies
     its sign-in limits and records it in its audit log (`api_token_enroll`). A directory
     (LDAP) or SSO account can't make one (a token must not outlive what the directory says
     of the account): paste a token instead. Should the node then not be added (its token
@@ -3575,7 +3646,10 @@ are asked through their REST API with the token this node keeps for them.
   *Approve* from another node of the cluster. A full admin token works too, but the page warns
   that it grants far more than it needs; a viewer or operator token is monitor only. A node
   before 3.5.0 has no scopes: give it a viewer token (monitor only) or an admin token
-  (monitor and update).
+  (monitor and update). **History: read** (3.6.0) adds the traffic history's reading calls;
+  a token may have several scopes (the role *Scopes (tick them below)*), and its scopes are
+  changed on that node in place (*Scopes…* on its row, or `PATCH /api/v1/scoped-tokens/{id}`):
+  no new token, nothing to re-add here. The table's *token:* line names them.
 - **Certificates.** From the first contact on, this node talks to the remote node only while
   it presents the certificate confirmed then (its fingerprint is kept as `tls_sha256`) — a
   self-signed certificate is fine — or one a CA this system trusts issued for the address's
@@ -3612,8 +3686,9 @@ tell its name or version before a token is given: the table shows them once it i
 - `GET /api/v1/fleet/nodes` (`?fresh=1`: ask every node now) — each node: `key` (what the
   actions name it by: a node ID, `fleet:<id>` for a remote node), `kind` (`self`, `peer`,
   `remote`), `name`, `addr`, `url`, `version`, `status`, `updates`, `ring`, `can` (each
-  action: `""` or why not), for a remote node its `token` (`role`, `scope`, `full`: what it
-  may do there — never the token), `tls`, `fingerprint`, `pinned`, `plain_http`;
+  action: `""` or why not), for a remote node its `token` (`role`, `scope`, `scopes`,
+  `history`: it may read the traffic history there, `full`: what it may do there — never the
+  token), `tls`, `fingerprint`, `pinned`, `plain_http`;
 - `POST /api/v1/fleet/nodes` `{"url", "token", "name", "may_install", "plain_http_trusted",
   "tls_sha256"}` → 201; 409 `tls_unconfirmed` / `tls_mismatch` (with `tls_sha256`, the
   certificate it presents: confirm it and send it again; not needed for one a trusted CA
@@ -3627,10 +3702,13 @@ tell its name or version before a token is given: the table shows them once it i
   `GET /api/v1/updates/rollout`);
 - on the node a page adds: `POST /api/v1/fleet/enroll` `{"user", "password", "totp",
   "scope", "label"}` (`application/json`; no token) → 201 `{"token", …}`; 401, 403 (not an
-  admin), 409 (the name is taken), 429 (the sign-in's limits);
+  admin), 409 (the name is taken), 429 (the sign-in's limits); 3.6.0 also takes `"scopes"`
+  (a list, instead of `"scope"`) and answers `scopes`;
 - `GET /api/v1/updates` has `ring` and `ring_wait_days` at the top in every mode, and
   `GET /api/v1/info` this node's `name`, `id` and the calling token's `caller` (`role`,
-  `scope`). The REST API 1.9.0 has the feature `fleet`.
+  `scope`; 3.6.0: `scopes`). The REST API 1.9.0 has the feature `fleet`; 1.10.0
+  `history-fleet` (several scopes, `GET` / `PATCH /api/v1/scoped-tokens`, the other nodes'
+  history).
 
 In `config.json` (written only when there are remote nodes; the tokens with a scope in
 `scoped_api_tokens`, written only when there are some):
