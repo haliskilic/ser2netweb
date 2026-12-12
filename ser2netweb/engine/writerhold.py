@@ -9,7 +9,12 @@ result:
   - a serial BREAK (telnet IAC BRK, the console's button, an RFC 2217 SET-CONTROL) and
     an RFC 2217 request that changes the line settings (baud rate, data size, parity,
     stop bits, flow control, DTR / RTS, a purge): not applied, answered as on a
-    read-only mapping (with the setting as it is).
+    read-only mapping (with the setting as it is);
+  - the mapping's own close string (the last client left) and open string (the port was
+    reopened): discarded and counted ("close string", "open string");
+  - what a client's leaving puts back on the line (an RFC 2217 client's settings with
+    rfc2217_restore_on_disconnect, a BREAK it left on): deferred until the hold ends
+    (MappingRunner.unless_held), so the job keeps the line as it began with it.
 The hold's owner writes through MappingRunner.serial_write(..., hold=hold) and
 send_break(..., hold=hold). ser2netweb/sequences/hold.py is the public way to take one.
 """

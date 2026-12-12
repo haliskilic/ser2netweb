@@ -34,9 +34,9 @@ from typing import Any
 
 from ..engine.bridge import MappingRunner
 from ..engine.writerhold import COUNTS, WriterHold
-from .port import Busy, unsupported
+from .port import Busy, Gone, unsupported
 
-__all__ = ["COUNTS", "Busy", "WriterHold", "held", "other_writers", "send_break",
+__all__ = ["COUNTS", "Busy", "Gone", "WriterHold", "held", "other_writers", "send_break",
            "unsupported", "write"]
 
 
@@ -44,7 +44,10 @@ __all__ = ["COUNTS", "Busy", "WriterHold", "held", "other_writers", "send_break"
 async def held(runner: MappingRunner, label: str, job: str = "") -> AsyncIterator[WriterHold]:
     """Hold `runner`'s port for the block (`label` names the holder in the other writers'
     refusals and the mapping's log; `job`: its job id, which a refused REST call gets).
-    Raises Busy (the other holder's label) when the port is held already."""
+    Raises Busy (the other holder's label) when the port is held already, Gone when the
+    runner stopped."""
+    if runner.status.state == "stopped":
+        raise Gone("the mapping stopped or restarted")
     h = WriterHold(label, job)
     other = runner.hold_writers(h)
     if other is not None:

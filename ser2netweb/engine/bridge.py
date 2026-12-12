@@ -55,8 +55,10 @@ Opt-in, per mapping (each off by default):
 
 While a command sequence or a file transfer holds the port (hold_writers, engine/
 writerhold.py), only it writes: what every other writer sends — TCP and UDP clients, web
-consoles, MQTT writes, the poll string, a BREAK — is discarded and counted (bytes_dropped,
-and by source in the hold); everyone keeps receiving the device's output.
+consoles, MQTT writes, the poll string, a BREAK, the close and open strings — is discarded
+and counted (bytes_dropped, and by source in the hold), and what a client's leaving puts
+back on the line waits for the hold to end (unless_held); a port pool hands no client to a
+held mapping; everyone keeps receiving the device's output.
 """
 from __future__ import annotations
 
@@ -1010,7 +1012,7 @@ class _ClientConn:
         finally:
             self._closing = True
             await _close_client(self.writer)
-            self._release_break()
+            self.runner.unless_held(self._release_break)
 
     def _release_break(self) -> None:
         """An RFC 2217 client that set BREAK on (SET-CONTROL) and left without turning it
@@ -1186,8 +1188,10 @@ class MappingRunner:
         self._tx_log = _LogEvery(self._log)
         self._tx_task: Optional[asyncio.Task] = None
         self._poll_task: Optional[asyncio.Task] = None  # options.poll_string
-        # a command sequence or file transfer that alone writes now (hold_writers)
+        # a command sequence or file transfer that alone writes now (hold_writers), and what
+        # waits for it to end (unless_held)
         self._hold: Optional[WriterHold] = None
+        self._deferred: list = []
         co = mapping.options.closeon
         # nothing to close on UDP (ignored_settings says so at start)
         if mapping.kind == "net" and mapping.network.mode == "udp":
@@ -1327,13 +1331,32 @@ class MappingRunner:
         return None
 
     def release_writers(self, hold: WriterHold) -> None:
-        """End `hold` (nothing when another one is in place)."""
+        """End `hold` (nothing when another one is in place); then what a client's leaving
+        left to do meanwhile (unless_held) is done."""
         if self._hold is not hold:
             return
         self._hold = None
         self._log(f"{hold.label} released the serial port"
                   + (f" ({hold.total} bytes from other writers were discarded)"
                      if hold.total else ""))
+        deferred, self._deferred = self._deferred, []
+        for fn in deferred:
+            try:
+                fn()
+            except Exception as e:  # (a port gone meanwhile: what it did is moot)
+                self._log(f"after the hold: {type(e).__name__}: {e}")
+
+    def unless_held(self, fn) -> None:
+        """A change of the port's line state that a client's leaving makes (an RFC 2217
+        client's settings put back, a BREAK it left on turned off): at once, or — while a
+        job holds the port, whose data must not cross it — once the hold ends."""
+        if self._hold is None:
+            fn()
+            return
+        if fn not in self._deferred:
+            self._deferred.append(fn)
+            self._log(f"{self._hold.label} holds the serial port: a client's port settings "
+                      "or BREAK are put back once it ends")
 
     def other_writers(self) -> list[dict]:
         """Who else may write to the device now (what a hold would discard): connected
@@ -1776,8 +1799,13 @@ class MappingRunner:
         """While the port is open (SerialLink.run): send the open string, then relay what
         the device sends until the port goes away."""
         if self.mapping.options.openstr:
-            writer.write(self.mapping.options.openstr.encode("utf-8", "replace"))
-            await writer.drain()
+            data = self.mapping.options.openstr.encode("utf-8", "replace")
+            if self._hold is not None:   # (a port reopened while a job holds it)
+                self._hold.discard("open string", len(data))
+                self._log(f"open string not sent: {self._hold.label} holds the serial port")
+            else:
+                writer.write(data)
+                await writer.drain()
         try:
             await self._serial_read_loop(reader)
         finally:
@@ -1895,7 +1923,8 @@ class MappingRunner:
         without anyone being kicked for it? (A TCP server mapping that runs, lets the
         address in, has a connection left and, where a session needs the serial port, has
         it open or opens it for its clients.)"""
-        return self.lets_in(peer_ip) and not self.full
+        # (not while a job holds the port: what the client sends would only be discarded)
+        return self.lets_in(peer_ip) and not self.full and self._hold is None
 
     def lets_in(self, peer_ip: str) -> bool:
         """A port pool asks: is this a running TCP server mapping (without TLS: the pool's
@@ -2017,13 +2046,20 @@ class MappingRunner:
             why = f" — {client.close_reason}" if client.close_reason else ""
             self._log(f"client disconnected: {client.peer} after {held}{why} "
                       f"({len(self._clients)} total)")
-            self._restore_port_settings()
-            # closestr to device when the last client leaves
+            self.unless_held(self._restore_port_settings)
+            # closestr to device when the last client leaves (not into a job's data: while a
+            # job holds the port it is discarded and counted)
             sw = self._link.writer
             if not self._clients and self.mapping.options.closestr and sw:
-                with contextlib.suppress(Exception):
-                    sw.write(self.mapping.options.closestr.encode("utf-8", "replace"))
-                    await sw.drain()
+                data = self.mapping.options.closestr.encode("utf-8", "replace")
+                if self._hold is not None:
+                    self._hold.discard("close string", len(data))
+                    self._log(f"close string not sent: {self._hold.label} holds the serial "
+                              "port")
+                else:
+                    with contextlib.suppress(Exception):
+                        sw.write(data)
+                        await sw.drain()
 
     def _enable_keepalive(self, writer: asyncio.StreamWriter, peer: str) -> None:
         net = self.mapping.network
@@ -2178,7 +2214,7 @@ class MappingRunner:
                         held = fmt_duration(time.monotonic() - client.connected_at)
                         why = f" — {client.close_reason}" if client.close_reason else ""
                         self._log(f"connect-out link to {target} closed after {held}{why}")
-                        self._restore_port_settings()
+                        self.unless_held(self._restore_port_settings)
                 except asyncio.CancelledError:
                     if returned is not None:
                         returned[1].transport.abort()

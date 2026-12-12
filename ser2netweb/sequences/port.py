@@ -34,6 +34,10 @@ class Busy(Exception):
     """Another job holds the port (its label)."""
 
 
+class Gone(Exception):
+    """The runner stopped (the mapping was stopped or restarted: a new runner runs it)."""
+
+
 def unsupported(mapping: MappingConfig, runner: Any) -> str:
     """Why commands, sequences and transfers can't run on this mapping ("" when they
     can), in English (the web layer has its own texts for the codes in REASON_CODES)."""
@@ -134,7 +138,9 @@ class Attached:
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "") -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
-    holds it."""
+    holds it, Gone when the runner stopped (nothing would feed or close its inbox)."""
+    if runner.status.state == "stopped":
+        raise Gone("the mapping stopped or restarted")
     hold = WriterHold(label, job) if exclusive else None
     if hold is not None:
         other = runner.hold_writers(hold)
