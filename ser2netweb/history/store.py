@@ -1263,13 +1263,17 @@ class HistoryStore:
 
     def _set_limit(self, limit: int, user: str, was: int) -> None:
         self._limit_now = limit
-        self._control(R.LINE_EVENT, {"what": "history-limit", "user": user,
-                                     "limit": limit, "was": was})
+        event = {"what": "history-limit", "user": user, "limit": limit, "was": was}
         if self._paused:
+            self._control(R.LINE_EVENT, event)
             return
+        # (the segment being written is closed first when it is past the new size, so that
+        # the record of the change goes into the next one: dropping the old segments for
+        # the smaller size never takes it with them)
         self._seal()
         if self._fh is not None and self._seg_size >= self._seg_target():
             self._roll()
+        self._control(R.LINE_EVENT, event)
         self._enforce_limit(user)
         self._update_stat()
 

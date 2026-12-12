@@ -31,7 +31,7 @@ from ...config import (
     NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
-    AppConfig, ClusterSettings, ConfigError, PersonalToken, ScopedToken,
+    AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
     NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
     clean_login_notice, data_path, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
@@ -2021,7 +2021,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         bring those back. With `accounts`, they come from the backup too and a new
         session key ends every session made since (the admin restoring stays signed in
         if the backup has their account). A POST without the box (a script written for
-        2.8) restores everything else, as before."""
+        2.8) restores everything else, as before. The traffic-history settings stay as
+        they are unless `history` is ticked (an older backup's smaller sizes would delete
+        history); with it, each change is applied and recorded as an admin's change of
+        them (HistoryManager.changing)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2029,6 +2032,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         name = form.get("name", "")
         with_accounts = _checkbox(form, "accounts")
+        with_history = _checkbox(form, "history")
         try:
             restored = AppConfig.from_dict(json.loads(await asyncio.to_thread(state.store.read_backup, name)))
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
@@ -2055,13 +2059,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
                      # nodes with the tokens this node keeps for them)
                      "scoped_api_tokens", "fleet"}
+        if not with_history:
+            keep.add("history")
         notes: list[str] = []
         moved: list[str] = []
         dropped: list[tuple[str, str]] = []
         cur = state.config
         prepared = None
         try:
-            async with state.edit_config() as edit:
+            async with state.history.changing(user=ctx.actor(request), ip=client_ip(request),
+                                              why=f"backup {name}"), \
+                    state.edit_config() as edit:
                 previous = {f.name: getattr(cur, f.name) for f in dataclasses.fields(AppConfig)}
                 previous["mappings"] = list(cur.mappings)    # (rebased in place below)
                 previous["can_buses"] = list(cur.can_buses)
@@ -2142,6 +2150,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 f"{cur.admin_ui.bind_ip}:{cur.admin_ui.port}"))
         ok.append(_("Everyone else was signed out.") if with_accounts else
                   _("User accounts, the REST API token and the cluster key were kept."))
+        if not with_history and restored.history != cur.history:
+            ok.append(_("Its traffic-history settings were not restored."))
         if changes:
             ok.append(_("Access-related changes: {0}.").format("; ".join(changes)))
         resp = await _tls_answer(request, "backups", switched, ok=" ".join(ok + notes))
@@ -2583,7 +2593,26 @@ def _restore_preview(name: str, cur: AppConfig, backup: AppConfig, me: User | No
             notes.append(_("In this backup your account “{0}” has the role {1}.").format(
                 me.username, mine.role))
     return {"name": name, "time": backup_time(name), "settings": _setting_changes(cur, backup),
-            "accounts": _account_changes(cur, backup), "accounts_ok": accounts_ok, "notes": notes}
+            "accounts": _account_changes(cur, backup), "accounts_ok": accounts_ok, "notes": notes,
+            "history": _history_changes(cur.history, backup.history)}
+
+
+def _history_changes(cur: HistorySettings, backup: HistorySettings) -> str:
+    """What restoring a backup's traffic-history settings would change, as text ("" when
+    nothing): the default size and each line's own size or off."""
+    def entry(e: dict) -> str:
+        if e.get("off"):
+            return _("off")
+        return f"{e['mb']} MB" if "mb" in e else _("Default").lower()
+
+    out = []
+    if cur.default_mb != backup.default_mb:
+        out.append(f"{_('Default').lower()} {cur.default_mb} MB → {backup.default_mb} MB")
+    for key in sorted(set(cur.lines) | set(backup.lines)):
+        was, now = cur.lines.get(key) or {}, backup.lines.get(key) or {}
+        if was != now:
+            out.append(f"{key} {entry(was)} → {entry(now)}")
+    return "; ".join(out)
 
 
 def _without_session_key(text: str) -> str:

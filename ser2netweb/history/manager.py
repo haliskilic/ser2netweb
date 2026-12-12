@@ -34,6 +34,8 @@ anchor() hands it out (for a file next to an uploaded archive).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import os
 import shutil
 import sys
@@ -42,8 +44,8 @@ import time
 from typing import Any, Optional
 
 from .. import storage
-from ..config import (ConfigError, history_key_kind, history_line_entry, history_mb,
-                      lock_down_dir)
+from ..config import (ConfigError, HistorySettings, history_key_kind, history_line_entry,
+                      history_mb, lock_down_dir)
 from ..i18n import _
 from .pool import WriterPool
 from .reader import HistoryReader, anchor_text, parse_anchor, write_archive
@@ -590,6 +592,57 @@ class HistoryManager:
                     st.event("history-on", user=user, limit=limit)
             self.state.audit(ip, "history_line", f"{key}: {_describe(was)} -> "
                              f"{_describe(entry)}", user)
+
+    @contextlib.asynccontextmanager
+    async def changing(self, *, user: str = "", ip: str = "local", why: str = ""):
+        """For a caller that changes config.json's `history` section some other way (a
+        backup restore that takes its traffic-history settings too):
+
+            async with state.history.changing(user=..., ip=..., why="backup X"):
+                async with state.edit_config():
+                    state.config.history = ...
+
+        Afterwards each change is applied as set_default / set_line apply theirs: a
+        LINE_EVENT by `user` in every line it changes (history-limit, history-off,
+        history-on; a MARK when a smaller size drops segments) and an audit record per
+        change (with `why`). The follower doesn't apply it first meanwhile (without the
+        user). Nothing happens when the section didn't change (the block raised)."""
+        async with self._alock():
+            before = copy.deepcopy(self.state.config.history)
+            try:
+                yield
+            finally:
+                await self._apply_change(before, user, ip, why)
+
+    async def _apply_change(self, before: HistorySettings, user: str, ip: str,
+                            why: str) -> None:
+        after = self.state.config.history
+        if after == before:
+            return
+        note = f" ({why})" if why else ""
+        if after.default_mb != before.default_mb:
+            self.state.audit(ip, "history_default",
+                             f"{before.default_mb} MB -> {after.default_mb} MB{note}", user)
+        for key in sorted(set(before.lines) | set(after.lines)):
+            was, now = before.lines.get(key) or {}, after.lines.get(key) or {}
+            if was != now:
+                self.state.audit(ip, "history_line",
+                                 f"{key}: {_describe(was)} -> {_describe(now)}{note}", user)
+        for key, st in list(self._stores.items()):
+            limit = self.limit(key)
+            if limit is None:
+                st.event("history-off", user=user)
+                await self._close_store(key, deleted=False)
+            elif st.limit != limit:
+                st.set_limit(limit, user)
+        if self._closed:   # (the engine is not running: its start opens what is on)
+            return
+        recording = set(self._stores)
+        await self._sync()
+        for key in set(self._stores) - recording:
+            st = self._stores[key]
+            if before.limit_mb(key) is None:
+                st.event("history-on", user=user, limit=st.limit)
 
     async def delete(self, key: str, *, user: str = "", ip: str = "local") -> str:
         """Delete a line's history. A line that records is cleared (its store goes on: a

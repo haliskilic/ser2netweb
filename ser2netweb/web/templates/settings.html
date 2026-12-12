@@ -1027,6 +1027,7 @@
     <label class="chk"><input type="checkbox" name="accounts" {% if not rp.accounts_ok %}disabled{% endif %}> {{ _("Also restore its user accounts, REST API token and cluster key (everyone else is signed out)") }}</label>
     {% if rp.accounts %}<ul class="muted">{% for line in rp.accounts %}<li>{{ line }}</li>{% endfor %}</ul>
     {% elif rp.accounts_ok %}<p class="muted">{{ _("Its accounts and credentials are the same as now.") }}</p>{% endif %}
+    {% if rp.history %}<label class="chk"><input type="checkbox" name="history"> {{ _("Also restore its traffic-history settings: %(changes)s (a smaller size deletes the oldest history at once)", changes=rp.history) }}</label>{% endif %}
     {% for note in rp.notes %}<div class="banner warn">{{ note }}</div>{% endfor %}
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Restore") }}</button>

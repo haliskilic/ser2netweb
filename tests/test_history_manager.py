@@ -16,6 +16,10 @@ Checked:
     what was recorded, on again goes on; delete() clears a line that records (MARK) and
     deletes a gone line's folder with its settings entry; totals() against the disk;
     verify() is kept for lines(); what is no line is refused;
+  * a backup restore leaves the history settings as they are (an older backup's smaller
+    sizes would delete history) unless "also restore traffic-history settings" is ticked;
+    then a smaller size is recorded like an admin's change: a LINE_EVENT and a MARK by the
+    admin in the line, audit records naming the backup; the preview offers the box;
   * chain heads: written to the audit log (history_anchor) on request, hourly and at
     close; read back at start; verify() checks the line against the newest one, so the
     newest segments removed while ser2netweb was stopped are found;
@@ -44,6 +48,8 @@ from ser2netweb.history.manager import bus_key, mapping_key
 from ser2netweb.history.reader import HistoryReader, parse_anchor
 from ser2netweb.history.segment import list_segments, read_manifest
 from ser2netweb.state import AppState
+from ser2netweb.web import auth
+from ser2netweb.web.server import build_app
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 A, B = "a00000000001", "b00000000001"
@@ -330,6 +336,83 @@ def test_settings_changes():
           "totals against the disk; delete clears or deletes  OK")
 
 
+def test_backup_restore_keeps_the_history_settings():
+    from test_login_throttle import CSRF, call
+
+    admin = {"username": "admin", "password_hash": auth.hash_password("restore-pass-1"),
+             "role": "admin", "pwd_version": 1}
+    # fixed port: the mapping is disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24141)], "users": [admin],
+               "history": {"default_mb": 50, "lines": {mapping_key(A): {"mb": 1}}}})
+    st, h, key = env.state, env.state.history, mapping_key(A)
+    try:
+        env.run(h.start())
+        env.run(h.set_line(key, {}, user="root"))       # (backs up the 50 MB / 1 MB file)
+        env.run(h.set_default(100, user="root"))
+        names = st.store.backup_names()
+        old = next(n for n in names if json.loads(st.store.read_backup(n)).get(
+            "history", {}).get("lines"))
+        assert st.config.history.limit_mb(key) == 100
+        line = h.line(key)
+        rng = random.Random(5)
+        for _ in range(2000):
+            line.from_device(rng.randbytes(1500))
+        h.store(key).flush().result(10)
+        app = build_app(st)
+        cookie = auth.issue_session(st.config.secret_key, 3600, "admin", 1)
+        headers = {"Content-Type": "application/x-www-form-urlencoded",
+                   "Cookie": f"ser2net_csrf={CSRF}; ser2net_session={cookie}"}
+
+        def post(fields: dict) -> str:
+            status, _h, body = env.run(call(app, "POST", "/settings/backups/restore", fields,
+                                            headers=headers))
+            assert status == 303, (status, body[-400:])
+            status, _h, page = env.run(call(app, "GET", "/settings", headers=headers))
+            assert status == 200
+            return page   # (with the restore's flash)
+
+        def history_audit() -> list:
+            return [(r["action"], r["detail"], r["user"]) for r in st.read_audit()
+                    if r["action"] in ("history_default", "history_line")]
+
+        before = history_audit()
+        # without the box: the sizes stay
+        body = post({"name": old})
+        assert "Its traffic-history settings were not restored." in body
+        assert st.config.history.limit_mb(key) == 100 and h.store(key).limit == 100 * 1024 * 1024
+        assert "history" not in env.saved(), "(100 MB, no entry: the default, not written)"
+        assert history_audit() == before
+        # the preview offers it, with what it changes
+        async def with_query(scope, receive, send):
+            path, _q, query = scope["path"].partition("?")
+            await app({**scope, "path": path, "raw_path": path.encode(),
+                       "query_string": query.encode()}, receive, send)
+
+        _st, _h, preview = env.run(call(with_query, "GET", f"/settings?restore={old}",
+                                        headers=headers))
+        assert 'name="history"' in preview and "Also restore its traffic-history settings" \
+            in preview and f"{key} default → 1 MB" in preview, preview[-3000:]
+        # with the box: the backup's sizes, recorded as an admin's change
+        post({"name": old, "history": "on"})
+        assert env.saved()["history"] == {"default_mb": 50, "lines": {key: {"mb": 1}}}
+        assert h.store(key).limit == 1024 * 1024
+        h.store(key).flush().result(10)
+        evs = env.events(key)
+        limit = [e.attrs for e in evs if e.type == R.LINE_EVENT
+                 and e.attrs["what"] == "history-limit"]
+        assert limit[-1] == {"what": "history-limit", "user": "admin", "limit": 1024 * 1024,
+                             "was": 100 * 1024 * 1024}, limit
+        marks = [e.attrs for e in evs if e.type == R.MARK]
+        assert marks and marks[-1]["user"] == "admin" and marks[-1]["why"] == "limit", marks
+        audited = history_audit()[:2]   # (newest first)
+        assert ("history_line", f"{key}: default -> 1 MB (backup {old})", "admin") in audited
+        assert ("history_default", f"100 MB -> 50 MB (backup {old})", "admin") in audited
+    finally:
+        env.close()
+    print("backup restore: the history settings stay unless asked for; then a smaller size "
+          "is a LINE_EVENT and MARK by the admin, and audit records naming the backup  OK")
+
+
 def test_chain_heads_in_the_audit_log():
     # fixed port: the mapping is disabled, nothing listens
     env = Env({"mappings": [mapping(A, "PLC-1", 24131)],
@@ -411,6 +494,7 @@ if __name__ == "__main__":
     test_older_release_drops_it()
     test_lines_follow_the_configuration()
     test_settings_changes()
+    test_backup_restore_keeps_the_history_settings()
     test_chain_heads_in_the_audit_log()
     test_engine_starts_and_stops_it()
     print("\nPASS: the traffic history of every line and its settings")

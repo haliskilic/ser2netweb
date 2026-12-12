@@ -3702,5 +3702,7 @@
   "The traffic history size is a whole number of MB from {0} to {1}.": "Trafik geçmişinin boyutu {0} ile {1} arasında tam sayı bir MB değeri olmalı.",
   "A line's traffic history setting has a size (mb), or off, or neither for the default size.": "Bir eşlemenin ya da CAN hattının trafik geçmişi ayarında ya bir boyut (mb) ya da off olur; varsayılan boyut için ikisi de verilmez.",
   "{0} is not the traffic history key of a mapping or a CAN bus.": "{0}, bir eşlemenin ya da CAN hattının trafik geçmişi anahtarı değil.",
-  "There is no mapping or CAN bus with the traffic history key {0}.": "Trafik geçmişi anahtarı {0} olan bir eşleme ya da CAN hattı yok."
+  "There is no mapping or CAN bus with the traffic history key {0}.": "Trafik geçmişi anahtarı {0} olan bir eşleme ya da CAN hattı yok.",
+  "Its traffic-history settings were not restored.": "Yedeğin trafik geçmişi ayarları geri yüklenmedi.",
+  "Also restore its traffic-history settings: %(changes)s (a smaller size deletes the oldest history at once)": "Trafik geçmişi ayarlarını da geri yükle: %(changes)s (daha küçük bir boyut en eski geçmişi hemen siler)"
 }
