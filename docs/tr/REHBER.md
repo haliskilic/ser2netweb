@@ -40,6 +40,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Kullanım](#kullanım):
   [başka programlarla paylaşılan seri portlar](#başka-programlarla-paylaşılan-seri-portlar-linux)
 - [Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)
+- [Konsol komutları ve diziler](#konsol-komutları-ve-diziler)
 - [CAN hatları](#can-hatları)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
@@ -648,6 +649,11 @@ düzenlemeye gerek yok.
   sayılır (serial↔serial: A → B / B → A). Ağdan gelip cihaza yazılamayan veri (port açık
   değilken ya da bir UDP datagram'ı kuyruğu dolu bulduğunda) atılmış sayılır
   (`bytes_dropped`, `ser2net_mapping_bytes_dropped_total`), panoda işaretlenir ve loglanır.
+- **Konsol komutları ve diziler** (3.6.0): kayıtlı komutlar (ortak, eşlemeye özel, hesaba
+  özel), bekleme, doğrulama, hız ayarı, yankı denetimi ve parametreler içeren adım adım
+  diziler; sunucuda bir ya da birçok eşlemede, her birinin kendi değerleriyle (tablo ya da
+  CSV) çalışır, çalışırken portu tek başına tutar, döküm tutar; XMODEM / YMODEM ile dosya
+  gönderme; hepsi REST API'de de ([ayrıntı](#konsol-komutları-ve-diziler)).
 
 ### Bildirimler
 
@@ -1279,7 +1285,10 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   eşlemenin *Konsol metin kodlaması* ayarını seç (varsayılan UTF-8; ISO-8859-9,
   Windows-1254, CP857, ISO-8859-1, Windows-1252, CP437): konsol cihazın metnini bununla
   gösterir, yazılanı bununla gönderir; hex görünümünün metin sütunu da. Köprü baytları her
-  durumda değiştirmeden iletir.
+  durumda değiştirmeden iletir. Operator konsolunun yanındaki **Komutlar** paneli kayıtlı
+  komutları ve dizileri tutar, onları sunucuda çalıştırır (birden çok eşlemede birden de)
+  ve XMODEM / YMODEM ile dosya gönderir: bkz.
+  [Konsol komutları ve diziler](#konsol-komutları-ve-diziler).
 - **Trace** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve silinir (tek
   dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı bir eşlemede
   *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
@@ -1440,6 +1449,113 @@ kaydedilir; `config.json`'un biçimi değişmez.
   `can_bus_update`, …), ayrıntısının sonunda `(live)` ile; kaydetme ve geri dönme
   `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
   `live_save_all`, `live_revert_all` (REST API'ninkiler başında `api_` ile).
+
+## Konsol komutları ve diziler
+
+Bir eşlemenin konsolunun (**İzle**) yanındaki **Komutlar** paneli, tarayıcıda değil
+**sunucuda** çalışan komutları ve dizileri tutar: sayfayı kapatmak bir diziyi durdurmaz, REST
+API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yazan bir konsolda
+(salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
+yazamadığı için komutları yoktur.
+
+**Üç liste** `config.json`'da tutulur (`console_library`; hemen yazılır, canlı bir ayar
+değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir komutu geri almaz):
+
+| Liste | Kim görür | Kim düzenler |
+|---|---|---|
+| **Ortak** | her operator ve admin | admin'ler |
+| **Bu eşleme** | her operator ve admin | operator ve admin'ler |
+| **Benim** | yalnızca o hesap, her tarayıcıdan (ve kişisel erişim token'ları) | o hesap |
+
+Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
+listesini siler.
+
+**Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
+tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
+(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası) gönderilir;
+düğmesine yeniden tıklanınca, iş durdurulunca, eşleme durunca ya da kullanıcısının o
+eşlemedeki son konsolu kapandıktan birkaç saniye sonra durur. Komut her istemci gibi yazar:
+portu tutmaz.
+
+**Dizi** seçenekleri olan bir adım listesidir:
+- **gönder**: metin (her satırından sonra satır sonu), hex baytlar ya da bir tuş;
+- **bekle**: bir metin ya da düzenli ifade, zaman aşımı içinde (varsayılanı *Bekleme zaman
+  aşımı*); bekleme, cihazın son gönderimden ya da son eşleşmeden sonra gönderdiğine bakar;
+- **doğrula**: bir metin ya da düzenli ifade, zaman aşımı içinde cihazın son gönderimden beri
+  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir);
+- **bekle (süre)**: N saniye;
+- **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
+  ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
+- **hız ayarı**: her karakterden ve her satırdan sonra bir bekleme; tam hızda karakter
+  kaçıran cihazlar için;
+- **yankı denetimi**: bir satırın sonu gitmeden önce cihaz satırı gönderildiği gibi
+  yankılamış olmalı; yanlış yankı backspace'lerle silinir ve satır bir kez daha gönderilir,
+  yine yanlışsa adım başarısız olur (komut hiç çalışmamıştır);
+- **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
+  sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
+  değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
+  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+
+Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
+(başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:
+
+```json
+{"kind": "sequence", "name": "IP adresini ayarla", "echo": true,
+ "errors": [{"text": "Unknown command"}, {"regex": "## Error.*"}],
+ "params": [{"name": "ipaddr", "kind": "ipv4"}],
+ "steps": [{"type": "wait", "text": "Hit any key to stop autoboot", "timeout_s": 30},
+           {"type": "send", "key": "space"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "setenv ipaddr {ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "printenv ipaddr"},
+           {"type": "verify", "text": "ipaddr={ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "saveenv"},
+           {"type": "verify", "text": "OK", "timeout_s": 10}]}
+```
+
+**Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
+başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
+konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
+`…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
+ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
+uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır) ve bu arada başlatılan bir komut ya
+da dizi reddedilir (REST: işin kimliğiyle 409 `busy`). Cihazın gönderdiğini herkes almayı
+sürdürür. İşin sonucu bunların hepsini kaynağına göre sayar. (Sparkplug yazmaları olan tek
+eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
+
+**İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
+durduruldu), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız oldu: zaman
+aşımı, hiçbir şey bulamayan bir doğrulama, yanlış yankı, bir hata metni, açık olmayan port,
+duran eşleme) ve **Döküm**'ü gösterir: gönderilen ve alınanlar, zamanlarıyla, bir metin
+dosyası olarak. Son 500 iş (ya da 200 MB döküm; hangisi önce dolarsa, en eskiler önce gider)
+ser2netweb yeniden başlayana kadar tutulur. Duran ya da yeniden başlayan bir eşleme işlerini
+bitirir.
+
+**Birden çok eşlemede:** *Birden çok eşleme…* kayıtlı bir diziyi seçilen eşlemelerde aynı anda
+(aynı anda 32, en fazla 256) her birinin kendi değerleriyle çalıştırır: değerleri tabloya yaz
+ya da tabloyu dolduran bir CSV yapıştır ya da yükle (`mapping` — eşlemenin kimliği ya da adı —
+ve parametrelerle bir başlık satırı, her eşleme için bir satır). Her satır önce denetlenir;
+yanlış bir satır bütün çalıştırmayı reddeder. Sonuçta her eşleme için bir satır vardır:
+bitti, ya da durduğu adım ve nedeni.
+
+**Dosya gönder:** *Dosya gönder…* en fazla 64 MB'lık bir dosyayı **XMODEM** (128 baytlık
+bloklar, alıcının istediği gibi sağlama toplamı ya da CRC-16), **XMODEM-1K** (1024 baytlık
+bloklar, CRC-16) ya da **YMODEM** (önce dosyanın adı ve boyutu; bir toplu gönderimde birden
+çok dosya) ile gönderir. Önce cihazda alıcıyı başlat (U-Boot: `loadx`, `loady`; sonra dosyayı
+bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadığı bir blok yeniden
+gönderilir (en çok 10 kez); **Durdur** onu iptal eder (alıcıya CAN CAN), iptal eden bir alıcı
+da. İlerleme işte görünür; yüklenen dosya gönderilince silinir (bu arada veri klasöründeki
+`transfers/` onu tutar).
+
+**Denetim kaydı:** her çalıştırma ve aktarım başlarken ve biterken kim, eşleme, komut ya da
+dizi, değerler ve sonuçla kaydedilir (`console_run`, `console_run_end`, `console_repeat`,
+`console_transfer`, `console_bulk`, `console_job_stop`, `console_library_add` / `_update` /
+`_delete`; REST API'ninkiler başında `api_` ile); bir işin portu tuttuğunu eşlemenin logu
+söyler. Özellik geliştirenler için: `ser2netweb/sequences/`, adım motorunu, işleri ve yazma
+kilidini yeniden kullanılabilir bir API olarak belgeler.
 
 ## CAN hatları
 
@@ -1725,6 +1841,46 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 `/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
 orada çalışmaz olurlar.
+
+**Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
+[kullanıcı tarafı](#konsol-komutları-ve-diziler)): operator ya da admin token'ı gerekir (viewer
+token'ı okurken de 403 alır). `GET /api/v1/console/library?mapping=<kimlik>` ortak öğeleri, o
+eşlemeninkileri ve — kişisel erişim token'ıyla — kendi öğelerini listeler;
+`POST /console/library` bir öğe ekler (öğenin JSON'u ve `"level"`: `shared` admin token'ı
+ister, `mapping` `"mapping"` ile, `personal` kişisel erişim token'ı), `PUT` / `DELETE
+/console/library/<öğe kimliği>` değiştirir ya da siler. `POST /console/preview` adımları
+değerler yerleştirilmiş olarak yanıtlar. `POST /console/run` bir kütüphane öğesini (`"item"`)
+ya da bütün olarak verileni (`"sequence"`, `"command"`) bir eşlemede (`"mapping"`, `"params"`)
+ya da birçoğunda (`"targets": [{"mapping", "params"}]` ya da `"csv"`) çalıştırır ve işi (ya da
+toplu çalıştırmayı ve işlerini) 202 ile yanıtlar. `?wait=N` (en fazla **60** saniye: nginx gibi
+ters vekiller bir isteği varsayılan olarak 60 sn sonra keser) iş bitince 200, N saniye sonra
+hâlâ sürüyorsa 202 ile yanıtlar; daha uzun bir iş `GET /console/jobs/<iş kimliği>` ile
+izlenir (orada da `?wait=`; `?transcript=N` dökümünün son N girdisini ekler), dökümü
+`GET /console/jobs/<iş kimliği>/transcript` (metin dosyası), `POST /console/jobs/<iş
+kimliği>/stop` onu durdurur, `GET /console/bulks/<kimlik>` ve `POST /console/bulks/<kimlik>/stop`
+toplu çalıştırma için aynısını yapar. `GET /console/mappings/<kimlik>/writers` orada iş
+çalışıp çalışamayacağını, şu an başka kimin yazdığını ve portu hangi işin tuttuğunu söyler.
+Ret: 409 `unsupported` (`reason`: `kind`, `modbus`, `read_only`, `stopped`) ya da `busy`
+(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım; toplu
+çalıştırmada `rows`), 429 `limit`.
+```bash
+# kayıtlı bir diziyi değerleriyle çalıştır, sonucu 60 sn'ye kadar bekle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<öğe kimliği>","mapping":"<kimlik>","params":{"ipaddr":"10.0.0.7"}}' \
+  "http://HOST:8080/api/v1/console/run?wait=60"
+# aynısını iki kartta birden, her birini kendi adresiyle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<öğe kimliği>","csv":"mapping,ipaddr\nkart-1,10.0.0.11\nkart-2,10.0.0.12"}' \
+  http://HOST:8080/api/v1/console/run
+# YMODEM ile dosya gönder (önce cihazda loady'yi başlat), sonra izle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  --data-binary @u-boot.itb \
+  "http://HOST:8080/api/v1/console/transfers?mapping=<kimlik>&protocol=ymodem&name=u-boot.itb"
+curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfers/<iş kimliği>?wait=30"
+```
+`POST /console/transfers` `protocol` olarak `xmodem`, `xmodem-1k` ya da `ymodem` ve gövde
+olarak dosyayı (ya da `file` parçalı bir multipart form: YMODEM için birden çok) alır, en
+fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
 
 ---
 
@@ -3371,6 +3527,12 @@ klasörünü verin:
   `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
   İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
   yokken silinirse sürüm, kurulurken yeniden indirilir.
+- `transfers/` — konsoldan bir XMODEM / YMODEM aktarımı için yüklenen dosya, gönderilene
+  kadar (sonra, ve her açılışta silinir).
+- `config.json`'daki `console_library` (3.6.0) konsolun kayıtlı komutlarını ve dizilerini
+  tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
+  API'nin gösterdiği gibi öğelerden oluşan bir liste
+  ([Konsol komutları ve diziler](#konsol-komutları-ve-diziler)).
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.
@@ -3480,7 +3642,9 @@ da bu sürümün bilmediği ayarları içeren bir `config.json`, açılışta ve
 3.5'ten 3.4'e ya da daha eskiye: güncelleme halkasının ayarları (`updates.ring`,
 `ring_wait_days`), *Filo güncellemeleri*'nin uzak düğümleri (`fleet`) ve kapsamlı token'lar
 (`scoped_api_tokens`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır; bu
-token'lar orada çalışmaz olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+token'lar orada çalışmaz olur. 3.6'dan 3.5'e ya da daha eskiye: konsolun kayıtlı komutları ve
+dizileri (`console_library`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır
+(yedek onları tutar). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 
