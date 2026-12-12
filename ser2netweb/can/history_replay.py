@@ -161,10 +161,9 @@ class HistoryReplaySpec(ReplaySpec):
 
 def record_length(ev: Any, data: bytes) -> int:
     """A CAN record's length: its data's, or for a remote request the DLC the history kept
-    (Event.can_length where the engine has it; 0 in a history that kept none)."""
+    (Event.can_len; 0 in a history written before it kept one)."""
     if ev.can_id is not None and ev.can_id & CAN_RTR_FLAG:
-        dlc = getattr(ev, "can_length", None)
-        return int(dlc) if isinstance(dlc, int) else 0
+        return int(ev.can_len)
     return len(data)
 
 

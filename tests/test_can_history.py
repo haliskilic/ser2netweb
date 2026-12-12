@@ -54,7 +54,8 @@ from ser2netweb import envvars
 from ser2netweb.can.backend import BusSettings, RawRx
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.formats import open_writer
-from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, F_TX, Frame, TxRequest
+from ser2netweb.can.frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_TX, Frame,
+                                  TxRequest)
 from ser2netweb.can.history import BusHistory, attach, tx_result
 from ser2netweb.can.history_replay import (HistoryReplayJob, HistoryReplaySpec, history_frames,
                                            parse_time, preview)
@@ -1010,6 +1011,36 @@ def test_transmit_results_held_like_frames():
           "frames are  OK")
 
 
+def test_remote_requests_keep_their_length():
+    bus = Bus("hist-m7", tx={"allow_ids": "100-1FF"})
+    peer = SimNode(bus.name, "peer", RATE)
+    other = SimNode(bus.name, "other", RATE)
+    try:
+        s, sink = bus.session("rita")
+        t_from = time.time_ns()
+        peer.send(0x123 | CAN_RTR_FLAG, b"", length=8)
+        bus.hub.submit(s, [TxRequest(1, 0x7E0 | CAN_RTR_FLAG, 0, 3, b"", 0, 0)])  # (refused)
+        assert sink.wait(lambda k: len(k.of_kind("tx")) == 1, 5)
+        assert _wait(lambda: any(e.type == R.CAN_RX for e in bus.rec.frames(from_ns=t_from)), 5)
+        t_to = time.time_ns()
+        events = bus.rec.frames(from_ns=t_from)
+        rx = [e for e in events if e.type == R.CAN_RX][0]
+        assert (rx.can_id, rx.data, rx.can_len) == (0x123 | CAN_RTR_FLAG, b"", 8), rx
+        refused = [e for e in events if e.type == R.CAN_TX][0]
+        assert (refused.can_result, refused.can_len) == ("refused", 3), refused
+        since = len(other.received)
+        job = bus.reg.add(_job(bus, {"from": t_from, "to": t_to}))
+        assert job.wait(10) and job.state == "done", job.status()
+        got = [r for r in other.received[since:] if r.can_id & CAN_RTR_FLAG]
+        assert [(r.can_id, r.length) for r in got] == [(0x123 | CAN_RTR_FLAG, 8)], got
+    finally:
+        peer.close()
+        other.close()
+        bus.close()
+    print("a remote request keeps the DLC it asks for (received, refused) and a replay sends "
+          "it with that DLC  OK")
+
+
 class _Events:
     def __init__(self, events):
         self.events = events
@@ -1114,6 +1145,7 @@ def main():
     test_periodic_beats_that_fail_are_recorded()
     test_transmit_results_held_like_frames()
     test_replay_takes_clock_steps_out_and_bad_times_refused()
+    test_remote_requests_keep_their_length()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
         why = "not Linux" if not sys.platform.startswith("linux") else \
