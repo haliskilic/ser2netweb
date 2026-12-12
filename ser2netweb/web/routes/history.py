@@ -777,7 +777,8 @@ async def dismiss_notice(state: AppState, user: str) -> None:
         path = _notice_path(state)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # (private)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"read_by": user, "at": time.time()}, fh)
         os.replace(tmp, path)
     await asyncio.to_thread(write)
