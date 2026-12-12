@@ -1,8 +1,11 @@
 """A real U-Boot (QEMU's virt machine, Debian's u-boot-qemu builds) whose serial console is a
 ser2netweb mapping: the bootloader environment read, written with method A (loady + crc32
-+ env import) and B (setenv lines), checked after a reset, a factory reset with a protected
-variable written back, an exact apply, and everything read again after a power cycle (QEMU
-started anew on the same flash image, where U-Boot keeps its environment).
++ env import) and B (setenv lines), checked after a reset; the board's identity first-set
+and a protected value no setenv line can carry (written by import); names a command line
+would read refused before any job; a factory reset (real U-Boot's env default -a clears
+ethaddr and serial# too) with every protected variable written back; a write stopped
+half-way rolled back by a reset; an exact apply; and everything read again after a power
+cycle (QEMU started anew on the same flash image, where U-Boot keeps its environment).
 
     python tests/qemu_bootenv.py --uboot /path/qemu_arm/u-boot.bin --arch arm \\
         --label 2023.01 --out out/
@@ -32,6 +35,7 @@ from ser2netweb.web.auth import hash_password, hash_token
 TOKEN = "s2n_qemubootenv"
 ADMIN = "s2n_qemuadmin"
 FLASH_BYTES = 64 * 1024 * 1024
+PROTECTED = ["ethaddr", "eth*addr", "serial#", "s2n_keep", "a_keep"]
 OPTIONS = {"timeout_s": 15, "reset": {"method": "command", "command": "reset"},
            "autoboot": {"timeout_s": 60}, "reboot_verify": True}
 
@@ -91,10 +95,12 @@ def config(pty: str) -> dict:
         "b": {"vars": {"s2n_b": "B ${kernel_addr_r} ok", "s2n_a": "", "s2n_keep": "kept"},
               "options": {**OPTIONS, "method": "B"}},
         "fac": {"vars": {"s2n_fac": "on top"},
-                "options": {**OPTIONS, "protected": ["ethaddr", "eth*addr", "serial#",
-                                                     "s2n_keep"]}},
+                "options": {**OPTIONS, "protected": PROTECTED}},
+        "slow": {"vars": {f"s2n_slow{i}": str(i) for i in range(20)},
+                 "options": {**OPTIONS, "method": "B", "line_delay_ms": 300,
+                             "reboot_verify": False}},
         "exact": {"vars": {"bootdelay": "2", "s2n_exact": "only me", "bootcmd": "echo s2n"},
-                  "options": {**OPTIONS, "protected": ["s2n_keep"]}},
+                  "options": {**OPTIONS, "protected": PROTECTED}},
     }
     return {"users": [{"username": "admin", "password_hash": hash_password("qemu-pw-1"),
                        "role": "admin", "pwd_version": 1}],
@@ -108,6 +114,9 @@ def config(pty: str) -> dict:
                                                                    "baudrate": 115200},
                           "network": {"bind_ip": "127.0.0.1", "port": port}}],
             "bootenv": {"profiles": profiles}}
+
+
+IDENTITY = {"ethaddr": "52:54:00:12:34:56", "serial#": "SN-0001"}
 
 
 class Run:
@@ -124,10 +133,12 @@ class Run:
         except ValueError:
             return st, text
 
-    async def job(self, name: str, method: str, path: str, body=None, timeout: float = 300):
+    async def job(self, name: str, method: str, path: str, body=None, timeout: float = 300,
+                  token: str = TOKEN):
         """Start a job, wait for it, keep its transcript; its result's bootenv part."""
         t0 = time.monotonic()
-        st, out = await self.call(method, path + ("&" if "?" in path else "?") + "wait=60", body)
+        st, out = await self.call(method, path + ("&" if "?" in path else "?") + "wait=60", body,
+                                  token)
         if st not in (200, 202):
             raise AssertionError(f"{name}: HTTP {st} {out}")
         jid = out["job"]
@@ -152,6 +163,35 @@ class Run:
                                  f"{res.get('detail')}")
         return b
 
+    async def stop_half_way(self, name: str, body: dict, lines: int = 3) -> dict:
+        """Start an apply, stop it once it wrote `lines` setenv lines; its final status."""
+        t0 = time.monotonic()
+        st, out = await self.call("POST", "/mappings/qemu/bootenv/apply", body)
+        assert st in (200, 202), (st, out)
+        jid = out["job"]
+        while True:
+            st, status = await self.call("GET", f"/bootenv/jobs/{jid}")
+            progress = status.get("progress") or {}
+            if status.get("state") not in ("queued", "running"):
+                raise AssertionError(f"{name}: ended before it was stopped: {status}")
+            if progress.get("phase") == "write" and progress.get("done", 0) >= lines:
+                break
+            assert time.monotonic() - t0 < 120, progress
+            await asyncio.sleep(0.1)
+        await self.call("POST", f"/bootenv/jobs/{jid}/stop")
+        while status.get("state") in ("queued", "running"):
+            assert time.monotonic() - t0 < 300, status
+            st, status = await self.call("GET", f"/bootenv/jobs/{jid}?wait=30")
+        st, text = await self.call("GET", f"/bootenv/jobs/{jid}/transcript")
+        with open(os.path.join(self.out, f"{self.tag}-{len(self.steps) + 1:02d}-{name}.txt"),
+                  "w", encoding="utf-8") as fh:
+            fh.write(text if isinstance(text, str) else json.dumps(text))
+        b = (status.get("result") or {}).get("bootenv") or {}
+        self.steps.append({"step": name, "state": status["state"], "seconds":
+                           round(time.monotonic() - t0, 1), "method": b.get("method"),
+                           "rollback": b.get("rollback"), "detail": b.get("note")})
+        return status
+
 
 async def scenario(r: Run, restart) -> None:
     b = await r.job("pull", "GET", "/mappings/qemu/bootenv")
@@ -167,12 +207,37 @@ async def scenario(r: Run, restart) -> None:
     assert b["persistent"], b
     b = await r.job("get", "GET", "/mappings/qemu/bootenv/s2n_one")
     assert b["value"] == "1 2 3", b
+    # the board's identity (first sets; write-once from then on) and a protected value no
+    # setenv line can carry (a single quote: written by import)
+    for name, value in IDENTITY.items():
+        await r.job(f"first-set-{name}", "PUT", f"/mappings/qemu/bootenv/vars/{name}",
+                    {"value": value}, token=ADMIN)
+    b = await r.job("set-quoted", "PUT", "/mappings/qemu/bootenv/vars/a_keep",
+                    {"value": "it's"}, token=ADMIN)
+    assert b["method"] == "A", b
+    # names a command line would read never make a job (; $ a leading -)
+    for name in ("x;$evil", "x;saveenv", "-f"):
+        st, out = await r.call("GET", f"/mappings/qemu/bootenv/{name}")
+        assert st == 400, (name, st, out)
+        st, out = await r.call("PUT", f"/mappings/qemu/bootenv/vars/{name}", {"value": "ethaddr"})
+        assert st == 400, (name, st, out)
+    r.steps.append({"step": "names-refused", "state": "done", "seconds": 0, "method": None})
+    # factory: env default -a clears everything; every protected variable is written back
     b = await r.job("factory", "POST", "/mappings/qemu/bootenv/factory", {"profile": "fac"})
     assert b["persistent"] and b["reboot"]["ok"], b
-    b = await r.job("pull-after-factory", "GET", "/mappings/qemu/bootenv?reset=false")
+    b = await r.job("pull-after-factory", "GET", "/mappings/qemu/bootenv")
     v = b["vars"]
     assert v.get("s2n_keep") == "kept" and v.get("s2n_fac") == "on top", v
+    assert v.get("a_keep") == "it's" and all(v.get(k) == val for k, val in IDENTITY.items()), v
     assert "s2n_b" not in v and "s2n_one" not in v, v
+    # a write stopped half-way: rolled back by a reset (nothing of it stored), then a set
+    status = await r.stop_half_way("stopped-B", {"profile": "slow"})
+    bs = status["result"]["bootenv"]
+    assert status["state"] == "stopped" and bs.get("rollback") == "reset", bs
+    await r.job("set-after-rollback", "PUT", "/mappings/qemu/bootenv/vars/s2n_after",
+                {"value": "1"})
+    b = await r.job("pull-after-rollback", "GET", "/mappings/qemu/bootenv")
+    assert not any(k.startswith("s2n_slow") for k in b["vars"]), b["vars"]
     b = await r.job("exact-A", "POST", "/mappings/qemu/bootenv/apply",
                     {"profile": "exact", "mode": "exact", "method": "A"})
     assert b["persistent"] and b["reboot"]["ok"], b
@@ -182,9 +247,10 @@ async def scenario(r: Run, restart) -> None:
     v = b["vars"]
     assert v.get("s2n_exact") == "only me" and v.get("s2n_keep") == "kept", v
     assert v.get("bootcmd") == "echo s2n" and "s2n_fac" not in v, v
-    left = sorted(set(v) - {"bootdelay", "s2n_exact", "bootcmd", "s2n_keep", "stdin", "baudrate",
-                            "stdout", "stderr", "ver", "fdtcontroladdr", "filesize",
-                            "fileaddr", "ethact"})
+    assert v.get("a_keep") == "it's" and all(v.get(k) == val for k, val in IDENTITY.items()), v
+    left = sorted(set(v) - {"bootdelay", "s2n_exact", "bootcmd", "s2n_keep", "a_keep",
+                            "ethaddr", "serial#", "stdin", "baudrate", "stdout", "stderr",
+                            "ver", "fdtcontroladdr", "filesize", "fileaddr", "ethact"})
     assert not left, f"exact left {left}"
 
 
