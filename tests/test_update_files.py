@@ -5,8 +5,8 @@
   * they are written whole (a new temporary file renamed over the old one, never through a
     link) and read with a size limit, never through a link, never anything but a JSON object
     of this format;
-  * a file another thread has open for a moment is still removed and replaced (Windows: a
-    sharing violation is tried again);
+  * a file another thread has open for a moment is still removed and replaced, and one
+    another thread replaces is still read (Windows: a sharing violation is tried again);
   * the staged folder is named by a release version only;
   * --apply-update reaches the platform's installer with the data folder and the service's
     name.
@@ -163,8 +163,44 @@ def test_busy_files():
                 os.close(fd)
         finally:
             install.BUSY_RETRY_S = kept
-    print("a file another thread reads for a moment is still removed and replaced (Windows: "
-          "tried again for up to 2 s)  OK")
+        # a read while another handle replaces the file: Windows refuses the open for that
+        # moment (a sharing violation; the CI failure of test_update_follow, which read
+        # pending.json while the service noted its snapshot in it)
+        install.write_json(path, {"id": "read"})
+        real_open, refused = os.open, []
+
+        def busy_open(name, *args, **kw):
+            if name == path and len(refused) < 3:
+                refused.append(name)
+                raise PermissionError(13, "being used by another process", name)
+            return real_open(name, *args, **kw)
+        os.open = busy_open
+        try:
+            got = install.read_json(path)
+        finally:
+            os.open = real_open
+        if sys.platform == "win32":
+            assert got is not None and len(refused) == 3, (got, refused)
+        else:   # (elsewhere a refusal is the file's permissions, not a moment's)
+            assert got is None and len(refused) == 1, (got, refused)
+        # and for real: one thread rewrites the file over and over, the other reads it
+        stop = threading.Event()
+
+        def rewrite():
+            n = 0
+            while not stop.is_set():
+                install.write_json(path, {"id": f"w{n}"})
+                n += 1
+        writer = threading.Thread(target=rewrite)
+        writer.start()
+        try:
+            misses = sum(install.read_json(path) is None for _ in range(300))
+        finally:
+            stop.set()
+            writer.join()
+        assert misses == 0, f"{misses} of 300 reads found no file while it was replaced"
+    print("a file another thread reads for a moment is still removed and replaced, one another "
+          "thread replaces is still read (Windows: tried again for up to 2 s)  OK")
 
 
 def test_apply_update():

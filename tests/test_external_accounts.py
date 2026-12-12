@@ -261,7 +261,9 @@ def test_expiry():
                  + audit_line(2, "login", "viewer, ldap", "fresh"))
     with srv:
         admin = Browser(srv.base)
+        signed_in = {time.strftime("%Y-%m-%d")}
         admin.login("admin", PW)
+        signed_in.add(time.strftime("%Y-%m-%d"))   # (a sign-in at midnight: either day)
         for _ in range(100):   # the audit log is read at start-up
             _, _, page = admin.get("/settings")
             if f"last sign-in: {record(2, '')['time'][:16]}" in page:
@@ -271,8 +273,8 @@ def test_expiry():
         assert set(users(srv)) == everyone, users(srv)
         assert 'name="expire_days" min="0" max="3650" value="0"' in page
         assert "Off by default: an account that stops signing in stays until you delete it." in page
-        today = time.strftime("%Y-%m-%d")
-        assert f"last sign-in: {today}" in page.split("boss.sso")[0].split('-name">admin</span>')[1]
+        row = page.split("boss.sso")[0].split('-name">admin</span>')[1]
+        assert any(f"last sign-in: {day}" in row for day in signed_in), (signed_in, row)
         assert f"last sign-in: {record(2, '')['time'][:16]}" in page
         assert page.split('-name">boss.sso</span>')[1].find("last sign-in: —") >= 0
         assert "whether that person can sign in again is up to the directory" in page

@@ -1902,7 +1902,12 @@ def test_kvaser_set_up_anew_under_the_hub():
                 for h in [h for h in fake.handles_of(0) if h.external]:
                     fake._close(h)
             backend._kv._next_init_probe = 0.0
-            assert eventually(lambda: leaf.params[0] == 500_000), leaf.params
+            # (the status thread asks whether the channel is free at most every
+            # INIT_PROBE_S: a look that misses the moment, or whose answer that poll doesn't
+            # act on, is followed by the next one INIT_PROBE_S later, which a wait as long
+            # as INIT_PROBE_S itself didn't reach - Windows CI)
+            assert eventually(lambda: leaf.params[0] == 500_000, 2 * pc.INIT_PROBE_S + 2), \
+                leaf.params
             n = len(fake.wire)
             assert eventually(lambda: len(fake.wire) > n + 200, 3), (
                 n, len(fake.wire), hub.snapshot()["tx"])

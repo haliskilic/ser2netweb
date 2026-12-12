@@ -155,12 +155,17 @@ async def test_udp_flood():
 
 
 async def test_udp_reply_address():
-    udp_port = free_udp_port()
     import serial
     p, dev_a, dev_b = await socat()
     reply = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     reply.bind(("127.0.0.1", 0)); reply.settimeout(2)
     rport = reply.getsockname()[1]
+    other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    other.bind(("127.0.0.1", 0)); other.settimeout(0.5)
+    # (the mapping's port only once the test's own sockets have theirs: a port free_udp_port
+    # found free and let go of could else be given to one of them, and the mapping's bind
+    # failed with "Address already in use" - CI)
+    udp_port = free_udp_port()
     sup = Supervisor(logger=lambda m: None)
     m = MappingConfig.from_dict({
         "name": "udp-fixed", "enabled": True, "serial": {"port": dev_a, "baudrate": 115200},
@@ -171,8 +176,6 @@ async def test_udp_reply_address():
     await asyncio.sleep(0.4)
     assert [c["peer"] for c in sup.status(m.id)["clients"]] == [f"127.0.0.1:{rport}"]
     device = serial.Serial(dev_b, 115200, timeout=1)
-    other = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    other.bind(("127.0.0.1", 0)); other.settimeout(0.5)
     other.sendto(b"cmd", ("127.0.0.1", udp_port))           # any allowed sender reaches the device
     await asyncio.sleep(0.3)
     assert (await asyncio.to_thread(device.read, 16)) == b"cmd"

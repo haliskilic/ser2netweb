@@ -45,6 +45,23 @@ def _wait(predicate, timeout=5.0):
     return True
 
 
+def _ms(a, b):
+    """Milliseconds from frame a to frame b, on the clock of the node that received them
+    (perf_counter: precise everywhere; the frames' wall-clock time stamps move in ~15.6 ms
+    steps on Windows before Python 3.13, which made a 30 ms gap measure 2 or 46 ms)."""
+    return (b.hw - a.hw) / MS
+
+
+def _late(got, gap_ms):
+    """How late (ms) each frame came against a plan of one frame every gap_ms, the plan
+    placed by the frame that came least late: a frame sent late (a wait that overslept, a
+    runner that stalled) makes the gap after it short, which no gap-by-gap check allows
+    for, while a replay that drifts or bunches frames up shows here as lateness."""
+    offsets = [_ms(got[0], g) - i * gap_ms for i, g in enumerate(got)]
+    first = min(offsets)
+    return [round(o - first, 1) for o in offsets]
+
+
 def _settled(count, quiet=0.3, timeout=5.0):
     """count() once it has not changed for `quiet` seconds (a frame the adapter had taken
     before a replay ended may still be on its way to the peer)."""
@@ -119,12 +136,12 @@ def test_timing_speed_loops():
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         assert len(got) == 20, len(got)
-        gaps = [(b.ts - a.ts) / MS for a, b in zip(got, got[1:])]
-        # (on Windows before Python 3.13 the simulated frames' clock moves in ~15.6 ms
-        # steps: a gap is measured up to a step short or long; the total below holds)
+        gaps = [_ms(a, b) for a, b in zip(got, got[1:])]
+        # (on Windows a timed wait, and time.sleep before Python 3.11, can end ~16 ms late:
+        # the gap after a frame sent that late is that much shorter; the total holds)
         low, high = (25, 75) if os.name != "nt" else (10, 95)
         assert all(low <= g <= high for g in gaps), gaps
-        total = (got[-1].ts - got[0].ts) / MS
+        total = _ms(got[0], got[-1])
         assert abs(total - 950) <= 50, total          # no drift over the run
         st = json.loads(json.dumps(job.status()))
         r = st["result"]
@@ -137,7 +154,7 @@ def test_timing_speed_loops():
         job = env.replay(path, {"speed": 2.0})
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
-        total = (got[-1].ts - got[0].ts) / MS
+        total = _ms(got[0], got[-1])
         assert len(got) == 20 and abs(total - 475) <= 50, total
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(5, 20), "short.log"),
@@ -145,8 +162,8 @@ def test_timing_speed_loops():
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         assert [g.data[0] for g in got] == list(range(5)) * 3, [g.data[0] for g in got]
-        loop_gap = (got[5].ts - got[4].ts) / MS
-        low, high = (80, 160) if os.name != "nt" else (55, 160)     # (the clock's steps)
+        loop_gap = _ms(got[4], got[5])
+        low, high = (80, 160) if os.name != "nt" else (55, 160)     # (a wait's lateness)
         assert low <= loop_gap <= high, loop_gap
         assert job.status()["result"]["loop"] == 3
     finally:
@@ -172,8 +189,10 @@ def test_step_pause_resume():
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got()
         assert len(got) == 10
-        gaps = [(b.ts - a.ts) / MS for a, b in zip(got[3:], got[4:])]
-        assert all(10 <= g <= 60 for g in gaps), gaps
+        # (the next one goes at once, the rest at the file's times from it: the plan, not
+        # each gap, which one frame sent late makes short)
+        late = _late(got[3:], 30)
+        assert max(late) <= 30, (late, [_ms(a, b) for a, b in zip(got[3:], got[4:])])
         # pause and resume: the plan moves by the pause
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(20, 30), "p.log"))
@@ -190,7 +209,7 @@ def test_step_pause_resume():
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
         assert [g.data[0] for g in got] == list(range(20))
-        assert (got[-1].ts - got[0].ts) / MS >= 570 + 400, "the pause added to the run"
+        assert _ms(got[0], got[-1]) >= 570 + 400, "the pause added to the run"
         # stop: the rest is dropped, it ends cancelled
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(200, 20), "s.log"))         # 4 s
@@ -230,7 +249,7 @@ def test_window_filter_remap_gap():
         job = env.replay(env.log(slow, "slow.log.gz", gz=True), {"gap_ms": 40})
         assert job.wait(15) and job.state == "done", job.status()
         got = env.got(n)
-        total = (got[-1].ts - got[0].ts) / MS
+        total = _ms(got[0], got[-1])
         assert len(got) == 6 and 150 <= total <= 260, total
         # an error frame alone: nothing to send
         try:

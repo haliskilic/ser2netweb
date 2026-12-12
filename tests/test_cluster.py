@@ -1160,9 +1160,19 @@ def test_signed_legacy_and_mismatch():
                 out[addr.group(1) if addr else "?"] = m.group(1)
             return out
 
-        html = status_html()
-        r = rows(html)
-        b_row, old_row, d_row = (r[f"127.0.0.1:{p}"] for p in (relay.port, old.port, ui_d))
+        # (each peer has its row once A has heard from it: B answers through the relay a
+        # little after its port opens - CI once asked before, and B had no row yet)
+        want = [f"127.0.0.1:{p}" for p in (relay.port, old.port, ui_d)]
+        deadline = time.monotonic() + 20
+        while True:
+            html = status_html()
+            r = rows(html)
+            if (all(a in r for a in want) and "up " in r[want[0]]) or \
+                    time.monotonic() > deadline:
+                break
+            time.sleep(0.2)
+        assert all(a in r for a in want), (want, sorted(r))
+        b_row, old_row, d_row = (r[a] for a in want)
         # B: signed, online; the key itself never went over the wire, in either direction
         assert "up " in b_row and "unsigned key" not in b_row and "state-error" not in b_row, b_row
         sent = b"".join(relay.sent)

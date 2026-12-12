@@ -138,7 +138,14 @@ def test_fallbacks_without_cryptography():
         with tempfile.TemporaryDirectory() as d:
             cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
             if shutil.which("openssl"):
-                assert selfsigned.generate(cert, key) == "openssl"
+                # (on a Windows CI runner the command once ran past the 30 s it gets: a slow
+                # start of the runner's openssl.exe; it takes well under a second otherwise.
+                # What is checked here is the fallback, not how fast the machine is)
+                kept, selfsigned.OPENSSL_TIMEOUT_S = selfsigned.OPENSSL_TIMEOUT_S, 180.0
+                try:
+                    assert selfsigned.generate(cert, key) == "openssl"
+                finally:
+                    selfsigned.OPENSSL_TIMEOUT_S = kept
                 ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
                 print("no cryptography: falls back to the openssl command  OK")
             with EmptyPath():

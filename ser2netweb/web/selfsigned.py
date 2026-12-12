@@ -24,6 +24,7 @@ from ..i18n import _
 
 DAYS = 825  # the longest lifetime browsers accept for a TLS server certificate
 BACKDATE = datetime.timedelta(days=1)   # valid from this long before it is made
+OPENSSL_TIMEOUT_S = 30.0   # the openssl command gets this long to make the pair
 
 
 class CertError(RuntimeError):
@@ -48,7 +49,7 @@ def generate(cert_path: str, key_path: str, common_name: str = "ser2netweb", day
         subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                         "-keyout", key_path, "-out", cert_path, "-days", str(days),
                         "-subj", f"/CN={common_name}"],
-                       check=True, capture_output=True, timeout=30)
+                       check=True, capture_output=True, timeout=OPENSSL_TIMEOUT_S)
     except FileNotFoundError:
         raise missing from None
     except (subprocess.SubprocessError, OSError) as e:

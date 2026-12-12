@@ -15,7 +15,8 @@ table and the fleet view give it.
   * the mappings table's shape ignores what changes all the time — the clients'
     connection times (the browser counts them on from connected_at) and In / Out — but
     not a client coming or going; a counter span patched in shows the same text as the
-    table renders;
+    table renders; a client's connected_at is the same at every look (two clocks read one
+    after the other), a clock step moves it;
   * the fleet view's shape ignores the uptime in seconds and the counters, unless two
     of its rows would get the same counter id (then a change is a whole table again).
 
@@ -198,6 +199,28 @@ def _mappings_shape():
           "no-data alarm, an offline unit and the MQTT link are  OK")
 
 
+def test_connected_at_steady():
+    """A client's connected_at comes from both clocks, read one after the other (on Windows
+    before Python 3.13 time.time() moves in ~16 ms steps): a time near the half second must
+    not round up at one look and down at the next (the mappings table changed then, the
+    dashboard test's 204 was a 200), and a clock step still moves it."""
+    st = status([("10.0.0.5:5000", 900.0)])
+
+    def look(wall):
+        with mock.patch("time.time", lambda: wall), mock.patch("time.monotonic", lambda: MONO):
+            return st.as_dict()["clients"][0]["connected_at"]
+    first = look(WALL + 0.49)
+    assert first == WALL - MONO + 900.0
+    assert [look(WALL + d) for d in (0.51, 0.47, 0.53, 0.9, 0.1)] == [first] * 5, \
+        "the same Unix time at every look"
+    assert look(WALL + 3600.2) == first + 3600, "a clock step moves it along"
+    assert look(WALL - 7.0) == first - 7, "and back"
+    st.set_clients([])
+    assert st.as_dict()["clients"] == [] and not st._walls, "a client gone is forgotten"
+    print("a client's connected_at stays the same from one look to the next, a clock step "
+          "moves it  OK")
+
+
 def test_fleet_shape():
     def node(addr, uptime_s, maps):
         return {"addr": addr, "uptime_s": uptime_s, "uptime": "1h 2m", "online": True,
@@ -229,6 +252,7 @@ def main():
     test_answers()
     test_arender_off_loop()
     test_mappings_shape()
+    test_connected_at_steady()
     test_fleet_shape()
     print("\nPASS: dashboard tables answered without re-rendering, off the event loop")
 
