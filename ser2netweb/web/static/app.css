@@ -567,6 +567,7 @@ tr.live-removed td.col-name > span:first-child { text-decoration: line-through; 
 /* the change history (changes.html): a mapping's, CAN bus's or settings section's differences,
    with its Restore under them */
 .change-item { margin: 0 0 10px; }
-.change-item > summary { margin-bottom: 6px; }
+.change-item > summary { margin-bottom: 6px; overflow-wrap: anywhere; }  /* (a long name) */
+.change-result, .change-item { min-width: 0; }
 .change-item table.grid td { padding: 4px 8px; font-size: 12px; }
 .change-item > form.inline { display: block; margin-top: 4px; }

@@ -25,7 +25,7 @@
 {% macro items(list, kind) -%}
 {% for x in list %}
 <details class="change-item" open id="change-{{ kind }}-{{ x.id|domid }}">
-  <summary><strong>{{ x.name }}</strong> <span class="tag">{{ x.label }}</span></summary>
+  <summary><strong>{{ x.name|softbreak }}</strong> <span class="tag">{{ x.label }}</span></summary>
   {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
   {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
   {% if diff.restorable and allowed and x.change != 'added' %}
@@ -92,7 +92,7 @@
     <tbody>
     {% for v in versions %}
       <tr id="version-{{ v.id|domid }}">
-        <td class="nowrap col-name"><span class="{{ 'mono' if v.kind == 'backup' else '' }}">{{ v.label }}</span>
+        <td class="col-name"><span class="{{ 'mono' if v.kind == 'backup' else '' }}">{{ v.label }}</span>
           {% if v.kind == 'live' %}<br><span class="muted">{{ _("what runs now") }}</span>
           {% elif v.kind == 'default' %}<br><span class="muted">{{ _("config.json: what a restart runs") }}</span>
           {% else %}{% if v.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=v.written_by) if v.written_by else _("written by 2.8.1 or older") }}</span>{% endif %}</td>
