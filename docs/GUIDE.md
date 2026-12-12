@@ -1855,8 +1855,9 @@ A kind whose package is missing is listed as unavailable, with the command that 
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
   destination and line `ser2net_archive_unsent_bytes` and `ser2net_archive_behind`.
-- **REST API:** `/api/v1/history/archive` (feature `history-archive`, an admin token): see
-  [REST API](#rest-api).
+- **REST API:** `/api/v1/history/archive` (feature `history-archive`): reading the
+  destinations and their status with an admin token; changing, testing or running one is an
+  admin's web session's only, no token does it. See [REST API](#rest-api).
 
 ### Metrics and notifications
 
@@ -2132,29 +2133,32 @@ tokens and History: read get it all. **No token changes a size or deletes** (`PU
 every token, an admin's too): an admin does that in the web UI.
 
 **Archive destinations** ([Archive destinations](#archive-destinations); API 1.10.0, feature
-`history-archive`), **an admin token only** (the REST API token with the admin role, an
-admin's own access token; `403` for operator, viewer and scoped tokens), every change audited
-(`api_archive_upload` for *Upload now*, the others as in the web UI):
+`history-archive`). A destination sends the history off the host and holds credentials, so
+**no token changes, tests or runs one** (an admin's own access token neither): every call
+below but the three `GET`s answers `403` to every token; an admin does those in the web UI,
+whose page makes the same calls under `/api/history/archive/...` (an admin's session, the
+`X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
+admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
 ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
 `next_due`, `files`, `bytes`, `missed`, `last_file`, `unsent` per line, `behind`, `lines`:
 each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
-package), the formats, schedules and template fields. `POST /history/archive` adds one
-(`name`, `protocol`: folder, sftp, ftps, ftp, smb, webdav, s3; `host`, `port`, `url`,
+package), the formats, schedules and template fields; `GET /history/archive/{id}` one
+destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
+would get now. A destination's answer has its secrets as `********` where set. The web UI's
+calls: `POST /history/archive` adds one (`name`, `protocol`: folder, sftp, ftps, ftp, smb, webdav, s3; `host`, `port`, `url`,
 `username`, `folder`, `bucket`, `region`, `s3_addressing`, `ca_file`, `plain_trusted`,
 `credentials`: `password`, `ssh_key`, `ssh_key_passphrase`, `secret_key`; `format`,
 `can_format`, `gzip`, `lines` (`[]`: every line), `schedule`: hourly, daily, segment;
-`template`, `backups`, `enabled`); `GET`, `PUT` (the fields given change; a secret left out,
-`""` or `********` stays, `null` removes it) and `DELETE /history/archive/{id}`. A
-destination's answer has its secrets as `********` where set. `POST
+`template`, `backups`, `enabled`); `PUT` (the fields given change; a secret left out, `""` or
+`********` stays, `null` removes it) and `DELETE /history/archive/{id}`; `POST
 /history/archive/{id}/test` (or `POST /history/archive/test` with a destination not saved
 yet; `id` there takes a saved one's secrets) connects, signs in and checks the folder, writing
 no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed one
 `host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
-"ssh-ed25519 AAAA…"}` confirms it. `POST /history/archive/{id}/upload` starts a round now
-(`202`). `GET /history/archive/preview?template=&line=&format=&gzip=` answers the name a file
-would get now. `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup
-passphrase (`null` removes it); it is never answered.
+"ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
+(`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
+(`null` removes it), which is never answered.
 
 ---
 

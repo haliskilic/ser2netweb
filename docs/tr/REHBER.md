@@ -1924,8 +1924,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
   başına `ser2net_archive_unsent_bytes` ve `ser2net_archive_behind`.
-- **REST API:** `/api/v1/history/archive` (özellik `history-archive`, bir admin token'ı): bkz.
-  [REST API](#rest-api).
+- **REST API:** `/api/v1/history/archive` (özellik `history-archive`): hedefleri ve
+  durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
+  yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
 
 ### Metrikler ve bildirimler
 
@@ -2217,30 +2218,33 @@ token'ları ve Geçmiş: okuma hepsini alır. **Hiçbir token boyut değiştirme
 adminin token'ına da `403` verir): bunu bir admin web arayüzünde yapar.
 
 **Arşiv hedefleri** ([Arşiv hedefleri](#arşiv-hedefleri); API 1.10.0, özellik
-`history-archive`), **yalnızca bir admin token'ı** (admin rollü REST API token'ı, bir adminin
-kendi erişim token'ı; operatör, viewer ve kapsamlı token'lar `403` alır), her değişiklik
-denetim kaydına yazılır (*Şimdi yükle* için `api_archive_upload`, diğerleri web arayüzündeki
-gibi): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
+`history-archive`). Bir hedef geçmişi host'un dışına gönderir ve kimlik bilgileri tutar; bu
+yüzden **hiçbir token bir hedefi değiştirmez, sınamaz ya da çalıştırmaz** (bir adminin kendi
+erişim token'ı da): aşağıdaki üç `GET` dışındaki her çağrı her token'a `403` verir; bunları
+bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/history/archive/...`
+altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
+`GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
+token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
 failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
 `files`, `bytes`, `missed`, `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
 kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
-hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler.
-`POST /history/archive` bir hedef ekler (`name`, `protocol`: folder, sftp, ftps, ftp, smb,
+hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
+`GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
+bir dosyanın şu an alacağı adı verir. Bir hedefin yanıtında sırları, belirlenmişse `********`
+olarak yer alır. Web arayüzünün çağrıları: `POST /history/archive` bir hedef ekler (`name`, `protocol`: folder, sftp, ftps, ftp, smb,
 webdav, s3; `host`, `port`, `url`, `username`, `folder`, `bucket`, `region`, `s3_addressing`,
 `ca_file`, `plain_trusted`, `credentials`: `password`, `ssh_key`, `ssh_key_passphrase`,
 `secret_key`; `format`, `can_format`, `gzip`, `lines` (`[]`: her hat), `schedule`: hourly,
-daily, segment; `template`, `backups`, `enabled`); `GET`, `PUT` (verilen alanlar değişir;
-verilmeyen, `""` ya da `********` olan bir sır korunur, `null` onu siler) ve
-`DELETE /history/archive/{id}`. Bir hedefin yanıtında sırları, belirlenmişse `********`
-olarak yer alır. `POST /history/archive/{id}/test` (ya da henüz kaydedilmemiş bir hedefle
+daily, segment; `template`, `backups`, `enabled`); `PUT` (verilen alanlar değişir; verilmeyen,
+`""` ya da `********` olan bir sır korunur, `null` onu siler) ve
+`DELETE /history/archive/{id}`; `POST /history/archive/{id}/test` (ya da henüz kaydedilmemiş bir hedefle
 `POST /history/archive/test`; oradaki `id` kayıtlı bir hedefin sırlarını alır) bağlanır,
 oturum açar ve klasörü denetler, hiçbir dosya yazmaz: `ok`, `detail` ve anahtarı onaylanan
 anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
-`PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar.
-`POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`).
-`GET /history/archive/preview?template=&line=&format=&gzip=` bir dosyanın şu an alacağı adı
-verir. `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler
-(`null` kaldırır); hiçbir zaman yanıtlanmaz.
+`PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
+`POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
+`PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
+kaldırır), parola hiçbir zaman yanıtlanmaz.
 
 ---
 

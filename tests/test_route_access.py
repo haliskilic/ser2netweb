@@ -19,8 +19,9 @@ made from another site:
                         by its handler; token-admin-read: a GET only an admin token may
                         make, refused by its handler) / no token at all (token-none: a
                         change only an admin's web session makes, under /api/...: the
-                        traffic history's sizes and deletions; refused by its handler for
-                        every token, an admin's too); never a session cookie
+                        traffic history's sizes and deletions, its archive destinations'
+                        changes, tests and uploads; refused by its handler for every token,
+                        an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -240,18 +241,20 @@ ROUTES = {
     ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
     ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
-    # ---- routes/archive.py: the traffic history's archive destinations (an admin token)
+    # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
+    #      admin token; changing, testing or running one an admin's web session only (no
+    #      token at all, refused by the handler)
     ("GET", "/api/v1/history/archive"): (TOKEN_ADMIN_READ, NONE),
-    ("POST", "/api/v1/history/archive"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/history/archive"): (TOKEN_NONE, NONE),
     ("GET", "/api/v1/history/archive/preview"): (TOKEN_ADMIN_READ, NONE),
-    ("POST", "/api/v1/history/archive/test"): (TOKEN_ADMIN, NONE),
-    ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/history/archive/test"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_NONE, NONE),
     ("GET", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN_READ, NONE),
-    ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN, NONE),
-    ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN, NONE),
-    ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_ADMIN, NONE),
-    ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_ADMIN, NONE),
-    ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_ADMIN, NONE),
+    ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_NONE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),

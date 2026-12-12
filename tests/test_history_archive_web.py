@@ -4,9 +4,11 @@ API under /api/v1/history/archive, the page's calls under /api/history/archive, 
 (tests/_asgi.py).
 
 Checked:
-  * admins only: an admin token (REST) or an admin's session; operator and viewer tokens
-    and sessions, and a token with the scope History: read, get 403; the page's forms
-    without their CSRF token are refused;
+  * admins only: reading the destinations for an admin token or an admin's session;
+    changing, testing or running one (add, change, delete, host key, passphrase, Test
+    connection, Upload now) for an admin's session only: 403 for every token, an admin's
+    too; operator and viewer tokens and sessions, and a token with the scope History: read,
+    get 403 for everything; the page's forms without their CSRF token are refused;
   * secrets (password, private key, secret key) never in an answer, a page, the audit log
     or the log: REDACTED where set; a PUT or a form that sends them blank or REDACTED keeps
     them, null (or "forget") removes them; config.json keeps them (like other secrets);
@@ -110,6 +112,14 @@ def test_access(a, sessions):
         assert st == 403, (who, st, doc)
     st, doc, _ = api(a, "GET", "/api/v1/history/archive")
     assert st == 401, st
+    # everything that changes, tests or runs a destination: no token, an admin's neither
+    for method, path, name in aroutes.CALLS:
+        if name in aroutes.READS:
+            continue
+        path = "/api/v1/history/archive" + path.replace("{id}", "00000000000000ff")
+        for who in ("admin", "operator", "reader"):
+            st, doc, _ = api(a, method, path, TOKENS[who], body)
+            assert st == 403 and doc["error"] == "forbidden", (who, method, path, st, doc)
     for who in ("op", "view"):
         st, doc, _ = ui(a, sessions[who], "GET", "/api/history/archive")
         assert st == 403, (who, st)
@@ -131,16 +141,23 @@ def test_access(a, sessions):
     assert "{line}" in doc["default_template"] and "seq" in doc["fields"]
     st, doc, _ = ui(a, sessions["admin"], "GET", "/api/history/archive")
     assert st == 200, st
-    print("access: admins only (admin token, admin session); scoped, operator and viewer "
-          "tokens and sessions refused; CSRF on the forms and calls  OK")
+    print("access: admins only; changes, tests and uploads an admin's session's only (403 for "
+          "every token, an admin's too); reads also an admin token; CSRF on the forms and "
+          "calls  OK")
 
 
 def test_secrets_and_changes(a, sessions):
-    admin = TOKENS["admin"]
+    admin = TOKENS["admin"]   # (reads only)
+    cookie = sessions["admin"]
+
+    def change(method, path, payload=None):
+        """A change, as the page's script makes it: an admin's session."""
+        return ui(a, cookie, method, "/api/history/archive" + path, payload)
+
     body = {"name": "sftp box", "protocol": "sftp", "host": "sftp.example", "username": "arch",
             "folder": "up", "credentials": {"password": SECRET, "ssh_key": KEY_SECRET},
             "format": "jsonl", "template": "{node}/{line}_{seq}.{ext}"}
-    st, doc, _ = api(a, "POST", "/api/v1/history/archive", admin, body)
+    st, doc, _ = change("POST", "", body)
     assert st == 201, (st, doc)
     did = doc["id"]
     assert doc["credentials"] == {"password": REDACTED, "ssh_key": REDACTED,
@@ -157,22 +174,21 @@ def test_secrets_and_changes(a, sessions):
     for k in ("id", "where", "host_key_fingerprint"):
         doc.pop(k, None)
     doc["schedule"] = "daily"
-    st, doc2, _ = api(a, "PUT", f"/api/v1/history/archive/{did}", admin, doc)
+    st, doc2, _ = change("PUT", f"/{did}", doc)
     assert st == 200 and doc2["schedule"] == "daily", (st, doc2)
     assert a.state.config.history.archive.get(did).secret("password") == SECRET
-    st, doc2, _ = api(a, "PUT", f"/api/v1/history/archive/{did}", admin,
-                      {"credentials": {"password": "", "ssh_key": None}})
+    st, doc2, _ = change("PUT", f"/{did}", {"credentials": {"password": "",
+                                                            "ssh_key": None}})
     stored = a.state.config.history.archive.get(did)
     assert stored.secret("password") == SECRET and not stored.secret("ssh_key"), stored
     assert doc2["credentials"]["ssh_key"] == "", doc2
     # another host: its host key is to be confirmed again
-    st, doc2, _ = api(a, "PUT", f"/api/v1/history/archive/{did}/host-key", admin,
-                      {"host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"})
+    st, doc2, _ = change("PUT", f"/{did}/host-key", {
+        "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"})
     assert st == 200 and doc2["host_key_fingerprint"].startswith("SHA256:"), (st, doc2)
-    st, doc2, _ = api(a, "PUT", f"/api/v1/history/archive/{did}", admin, {"host": "other.example"})
+    st, doc2, _ = change("PUT", f"/{did}", {"host": "other.example"})
     assert doc2["host_key"] == "", "another server: confirm again"
-    st, doc2, _ = api(a, "PUT", f"/api/v1/history/archive/{did}/host-key", admin,
-                      {"host_key": "not a key"})
+    st, doc2, _ = change("PUT", f"/{did}/host-key", {"host_key": "not a key"})
     assert st == 400, st
     # validation: nothing written
     for bad, word in (({"protocol": "ftp", "host": "h", "name": "f"}, "trust this network"),
@@ -187,11 +203,11 @@ def test_secrets_and_changes(a, sessions):
                       ({"protocol": "folder", "folder": "/x", "name": "u", "nope": 1},
                        "Not a setting"),
                       ({"protocol": "folder", "folder": "/x", "name": "sftp box"}, "called")):
-        st, doc, _ = api(a, "POST", "/api/v1/history/archive", admin, bad)
+        st, doc, _ = change("POST", "", bad)
         assert st == 400 and word in doc.get("detail", ""), (bad, st, doc)
     assert len(a.state.config.history.archive.destinations) == 1
     # test, upload, preview
-    st, doc, _ = api(a, "POST", f"/api/v1/history/archive/{did}/upload", admin)
+    st, doc, _ = change("POST", f"/{did}/upload")
     assert st == 202 and doc["started"], (st, doc)
     st, doc, _ = api(a, "GET", "/api/v1/history/archive/preview?template=%7Bnode%7D/%7Bline%7D"
                      "_%7Bstart%7D.%7Bext%7D&format=csv&gzip=1", admin)
@@ -199,26 +215,25 @@ def test_secrets_and_changes(a, sessions):
     assert doc["changes"] and not doc["error"]
     st, doc, _ = api(a, "GET", "/api/v1/history/archive/preview?template=%7Bbad%7D", admin)
     assert st == 200 and doc["error"] and not doc["path"], doc
-    st, doc, _ = api(a, "POST", "/api/v1/history/archive/test", admin,
-                     {"id": did, "protocol": "folder", "name": "t", "folder": "relative"})
+    st, doc, _ = change("POST", "/test", {"id": did, "protocol": "folder", "name": "t",
+                                          "folder": "relative"})
     assert st == 200 and not doc["ok"] and "full path" in doc["detail"], doc
-    st, doc, _ = api(a, "POST", "/api/v1/history/archive/test", admin,
-                     {"protocol": "folder", "name": "t", "folder": os.path.join(a.tmp, "t1")})
+    st, doc, _ = change("POST", "/test", {"protocol": "folder", "name": "t",
+                                          "folder": os.path.join(a.tmp, "t1")})
     assert st == 200 and doc["ok"], doc
     # the passphrase: only its key kept, never answered
     real = crypto.derive.__defaults__
     crypto.derive.__defaults__ = (10, crypto.R, crypto.P, None)
     try:
-        st, doc, _ = api(a, "PUT", "/api/v1/history/archive/passphrase", admin, {"passphrase": "short"})
+        st, doc, _ = change("PUT", "/passphrase", {"passphrase": "short"})
         assert st == 400, st
         if crypto.missing() is None:
-            st, doc, _ = api(a, "PUT", "/api/v1/history/archive/passphrase", admin,
-                             {"passphrase": PASSPHRASE})
+            st, doc, _ = change("PUT", "/passphrase", {"passphrase": PASSPHRASE})
             assert st == 200 and doc == {"backup_passphrase": True}, (st, doc)
             key = a.state.config.history.archive.backup_secret["key"]
             st, doc, _ = api(a, "GET", "/api/v1/history/archive", admin)
             assert doc["backup_passphrase"] and key not in json.dumps(doc)
-            st, doc, _ = api(a, "PUT", f"/api/v1/history/archive/{did}", admin, {"backups": True})
+            st, doc, _ = change("PUT", f"/{did}", {"backups": True})
             assert st == 200 and doc["backups"], doc
     finally:
         crypto.derive.__defaults__ = real
@@ -234,12 +249,12 @@ def test_secrets_and_changes(a, sessions):
     assert "/settings/archive/" + did in page and "Archive destinations…" in page
     # audited, without secrets; never logged
     text = audit_text(a)
-    for action in ("api_archive_upload", "archive_add", "archive_change", "archive_host_key",
+    for action in ("archive_upload", "archive_add", "archive_change", "archive_host_key",
                    "archive_passphrase"):
         assert action in text, action
     no_secret(text, "the audit log")
     no_secret("\n".join(a.lines), "the log")
-    st, doc, _ = api(a, "DELETE", f"/api/v1/history/archive/{did}", admin)
+    st, doc, _ = change("DELETE", f"/{did}")
     assert st == 200 and doc == {"deleted": did}, doc
     assert "archive_delete" in audit_text(a)
     assert api(a, "GET", f"/api/v1/history/archive/{did}", admin)[0] == 404

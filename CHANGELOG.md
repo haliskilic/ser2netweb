@@ -92,7 +92,9 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   `ser2net_archive_*` metrics tell; data dropped before it was sent is said in the next file
   and written to the history as a gap. *Test connection* writes no file. Credentials are
   never shown, answered or logged; every change is audited. REST API:
-  `/api/v1/history/archive` (feature `history-archive`, an admin token).
+  `GET /api/v1/history/archive` (feature `history-archive`) reads the destinations and their
+  status with an admin token; changing, testing or running one is an admin's web session's
+  only (`403` for every token, an admin's too), as for the history's sizes.
 - **Encrypted configuration backups to an archive destination** (#197): with a backup
   passphrase set (only the key derived from it with scrypt is kept), a destination can also
   receive `config.json` each time it changes, encrypted with AES-256-GCM; `ser2netweb backup

@@ -3,9 +3,14 @@ ser2netweb/history/archive/): Settings -> Traffic history -> Archive destination
 /settings/archive and its forms), the calls the page's script makes (/api/history/archive,
 the session and X-CSRF-Token), and the same calls in the REST API (/api/v1/history/archive).
 
-Admins only: a web session of an admin; in the REST API an admin token (the REST API token
-with the admin role, an admin's own access token), never a scoped token. Every change is
-audited (archive_add, archive_change, archive_delete, archive_host_key,
+Admins only. A destination sends the history off this host and holds credentials, so
+everything that changes or uses one (add, change, delete, confirm an SFTP host key, the
+backup passphrase, Test connection, Upload now) is an admin's web session's only: in the
+REST API those calls answer 403 to every token, an admin's own access token too (as the
+history's sizes and deletions). Reading the destinations and their status (secrets
+REDACTED) and the preview of a file name: an admin's session, or an admin token (the REST
+API token with the admin role, an admin's own access token), never a scoped token. Every
+change is audited (archive_add, archive_change, archive_delete, archive_host_key,
 archive_passphrase, archive_upload). A destination's secrets (password, private key and its
 passphrase, S3 secret key) are never in a page or an answer: REDACTED where set, and an
 edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the backup
@@ -222,7 +227,8 @@ class ArchiveCalls:
             self.state.config.history.archive.backup_secret)})
 
 
-# (method, path under the base, ArchiveCalls method); the fixed paths before /{id}
+# (method, path under the base, ArchiveCalls method); the fixed paths before /{id}. Only
+# READS are open to a token (an admin's); the others are an admin's web session's.
 CALLS: tuple[tuple[str, str, str], ...] = (
     ("GET", "", "list"),
     ("POST", "", "create"),
@@ -236,12 +242,18 @@ CALLS: tuple[tuple[str, str, str], ...] = (
     ("POST", "/{id}/upload", "upload"),
     ("PUT", "/{id}/host-key", "host_key"),
 )
+READS = frozenset({"list", "get", "preview"})
 Handler = Callable[["Request", Who], Awaitable[Response]]
 
 
-def _api_endpoint(handler: Handler) -> Callable[..., Any]:
+def _api_endpoint(handler: Handler, read: bool) -> Callable[..., Any]:
     async def endpoint(request: Request) -> Response:
         who = who_of_token(request)
+        if not read:
+            return _error(403, "forbidden", "archive destinations send the traffic history off "
+                          "this host and hold credentials: they are changed, tested and run by "
+                          "an admin in the web UI (Settings → Traffic history → Archive "
+                          "destinations); no API token does that, an admin's neither")
         if who.scope or who.rank < ROLE_RANK["admin"]:
             return _error(403, "forbidden", "the archive destinations are an admin's: an admin "
                           "token is needed (not a scoped one)")
@@ -264,8 +276,8 @@ def api_routes(state: AppState) -> list[Route]:
     """The REST API's archive calls (build_api_routes takes them in, before the history's
     /history/{key})."""
     calls = ArchiveCalls(state)
-    return [Route(API_BASE + path, _api_endpoint(getattr(calls, name)), methods=[method])
-            for method, path, name in CALLS]
+    return [Route(API_BASE + path, _api_endpoint(getattr(calls, name), name in READS),
+                  methods=[method]) for method, path, name in CALLS]
 
 
 # ---------------------------------------------------------------------------- the page
@@ -588,14 +600,18 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         return {"required": True, "content": {"application/json": {"schema": schema}}}
 
     ref = {"$ref": "#/components/schemas/ArchiveDestination"}
-    admin = " An admin token only (403 for others, scoped tokens too). Audited."
+    admin = " An admin token only (403 for others, scoped tokens too)."
+    # (everything that changes or uses a destination: an admin's web session only)
+    never = (" No API token makes this call (403 for every token, an admin's too): an admin "
+             "does it in the web UI (Settings → Traffic history → Archive destinations), "
+             "audited.")
     return {
         "/history/archive": {
             "get": op("The archive destinations, their status and what they can be",
                       ("200", "ArchiveDestinations", "the destinations"),
                       description="Secrets REDACTED." + admin, operator=True),
             "post": op("Add an archive destination", ("201", "ArchiveDestination", "added"),
-                       "BadRequest", write=True, body=body(ref), description=admin)},
+                       "BadRequest", write=True, body=body(ref), description=never.strip())},
         "/history/archive/preview": {
             "get": op("The name a file would get now", ("200", "ArchivePreview", "the name"),
                       operator=True, description=admin, parameters=[
@@ -612,7 +628,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        "BadRequest", write=True, body=body(ref),
                        description="Connects, signs in and checks (or makes) the folder; "
                                    "writes no file. `id`: take a saved one's secrets for "
-                                   "those left blank." + admin)},
+                                   "those left blank." + never)},
         "/history/archive/passphrase": {
             "put": op("Set or remove the backup passphrase", ("200", "ArchiveDestinations",
                                                              "set"),
@@ -620,7 +636,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                       body=body({"type": "object", "properties": {
                           "passphrase": {"type": "string", "nullable": True}}}),
                       description="Only the key it gives (scrypt) is kept; null removes it "
-                                  "and every destination's backups." + admin)},
+                                  "and every destination's backups." + never)},
         "/history/archive/{id}": {
             "get": op("One archive destination", ("200", "ArchiveDestination", "it"),
                       "NotFound", operator=True, parameters=[ident], description=admin),
@@ -628,25 +644,25 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                         "changed"),
                       "BadRequest", "NotFound", write=True, parameters=[ident], body=body(ref),
                       description="The fields given change; secrets left out, \"\" or "
-                                  "REDACTED stay." + admin),
+                                  "REDACTED stay." + never),
             "delete": op("Delete an archive destination", ("200", "ArchiveDestination",
                                                            "deleted"),
                          "NotFound", write=True, parameters=[ident],
-                         description="What it received stays there." + admin)},
+                         description="What it received stays there." + never)},
         "/history/archive/{id}/test": {
             "post": op("Test connection", ("200", "ArchiveTest", "the result"), "NotFound",
                        write=True, parameters=[ident],
                        description="An SFTP server whose host key is not confirmed answers "
-                                   "it with its fingerprint." + admin)},
+                                   "it with its fingerprint." + never)},
         "/history/archive/{id}/upload": {
             "post": op("Upload now", ("202", "ArchiveDestination", "started"), "NotFound",
-                       "Conflict", write=True, parameters=[ident], description=admin)},
+                       "Conflict", write=True, parameters=[ident], description=never.strip())},
         "/history/archive/{id}/host-key": {
             "put": op("Confirm an SFTP server's host key", ("200", "ArchiveDestination",
                                                             "pinned"),
                       "BadRequest", "NotFound", write=True, parameters=[ident],
                       body=body({"type": "object", "properties": {
-                          "host_key": {"type": "string"}}}), description=admin)},
+                          "host_key": {"type": "string"}}}), description=never.strip())},
     }
 
 
