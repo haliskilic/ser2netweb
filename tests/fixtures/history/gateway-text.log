@@ -1,0 +1,10 @@
+# ser2netweb traffic history: Modbus-GW (m-a00000000002)
+# range: … – …; exported 2027-01-15 10:30:00.000Z
+# times: UTC
+2027-01-15 08:16:40.002Z #1 10.0.0.7:5020 open kind=modbus-tcp user="" role=""
+2027-01-15 08:16:40.003Z #1 10.0.0.7:5020 net>ser [8] 01 03 00 10 00 02 c5 ce | RTU unit 1 FC03 Read Holding Registers addr 16 count 2
+2027-01-15 08:16:40.004Z #1 10.0.0.7:5020 ser>net [9] 01 03 04 00 07 00 09 8b f4 {unit=1 tid=5} | RTU unit 1 FC03 Read Holding Registers response addr 16 values 7 9 in 1.0 ms
+2027-01-15 08:16:40.005Z #1 10.0.0.7:5020 net>ser [8] 02 06 00 01 00 03 98 38 | RTU unit 2 FC06 Write Single Register addr 1 value 3
+2027-01-15 08:16:40.006Z #1 10.0.0.7:5020 ser>net [5] 02 86 02 33 a1 {unit=2 tid=6} | RTU unit 2 FC06 Write Single Register exception 02 Illegal Data Address in 1.0 ms
+2027-01-15 08:16:40.007Z #1 10.0.0.7:5020 net>ser [8] 01 03 00 10 00 02 c5 9b | RTU unit 1 FC03 Read Holding Registers addr 16 count 2 CRC bad (got 9BC5, expected CEC5)
+2027-01-15 08:16:40.008Z #1 10.0.0.7:5020 close reason=client-closed bytes_in=20 bytes_out=18

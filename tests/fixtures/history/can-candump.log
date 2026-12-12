@@ -1,0 +1,15 @@
+# ser2netweb traffic history: bench (c-b00000000001)
+# range: … – …; exported 2027-01-15 10:30:00.000Z
+# times: UTC
+# 2027-01-15 08:33:20.002Z #1 10.0.0.8:4000 open kind=native user=veli role=operator
+(1800002000.005000) bench 123#0102 R
+(1800002000.006000) bench 18FF50E5#0001020304050607 R
+(1800002000.007000) bench 1F0##1000102030405060708090A0B R
+(1800002000.008000) bench 7DF#R R
+(1800002000.009000) bench 20000080#0000000000000000 R
+# #1 10.0.0.8:4000 veli tx ok
+(1800002000.011000) bench 7E0#021003 T
+# #1 10.0.0.8:4000 veli tx refused
+(1800002000.012000) bench 7E1#021003 T
+# 2027-01-15 08:33:20.003Z #0 - event bus-state user="" state=error-passive
+# 2027-01-15 08:33:20.004Z #1 10.0.0.8:4000 close reason=client-closed frames_in=5 frames_out=2

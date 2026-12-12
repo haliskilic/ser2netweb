@@ -2,8 +2,10 @@
 it runs before any dependency is loaded, also beside a running ser2netweb).
 
     ser2netweb history verify <folder|zip> [--anchor TEXT] [--json]
+    ser2netweb history export <folder|zip> --format FMT [--from T] [--to T] [filters]
+                              [--gzip] [-o FILE]
 
-checks the hash chain of a line's history folder (data/history/<key>), of every line in
+`verify` checks the hash chain of a line's history folder (data/history/<key>), of every line in
 data/history, or of a raw archive (.zip) downloaded from a History tab: exit status 0 when
 it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read. With
 --anchor (a chain head as anchors.log or the file next to an upload has it) the line must
@@ -11,6 +13,11 @@ still hold what that head covered: the newest segments removed or cut are found 
 so is a line whose files are all gone. data/history is checked against the newest head of
 each line in its anchors.log (a line deleted by an admin is not looked for), so a line
 folder removed whole is found as well.
+
+`export` writes a line's history (its folder, or a raw archive) in one of the download
+formats (export.FORMATS: text, csv, jsonl, pcapng, candump, asc, trc, blf, raw,
+sessions-csv, sessions-json) to a file or the standard output: exit status 0, 2 when it
+can't be read or the format or a filter is no such thing.
 """
 from __future__ import annotations
 
@@ -18,9 +25,12 @@ import argparse
 import json
 import os
 import sys
+import zipfile
 from typing import Any, Optional
 
-from .reader import anchors_log, parse_anchor, parse_anchors_digest, verify_path
+from . import export
+from .reader import (HistoryReader, anchors_log, parse_anchor, parse_anchors_digest,
+                     verify_path)
 from .segment import MANIFEST, list_segments
 
 ANCHORS = "anchors.log"
@@ -125,7 +135,40 @@ def main(argv: Optional[list[str]] = None) -> int:
                         "file next to an upload has it: \"<key> seq=N size=N records=N "
                         "chain=<hex> ts=N\"")
     v.add_argument("--json", action="store_true", help="print the result as JSON")
+    e = sub.add_parser(
+        "export", help="write a line's history as text, CSV, JSON Lines, pcapng, a CAN log, "
+                       "a raw archive or its sessions",
+        description="Write a line's traffic history (its folder data/history/<key>, or a raw "
+                    "archive .zip) in a download format, with the History tab's filters. "
+                    "Times: RFC 3339 (2026-12-12T19:52:07+03:00; without an offset this "
+                    "computer's local time) or epoch ns.")
+    e.add_argument("path", help="a line's history folder or a raw archive (.zip)")
+    e.add_argument("--format", "-f", required=True, choices=list(export.FORMATS))
+    e.add_argument("--output", "-o", metavar="FILE", help="the file (default: the standard "
+                                                          "output)")
+    e.add_argument("--from", dest="start", metavar="TIME", help="records from this time")
+    e.add_argument("--to", dest="end", metavar="TIME", help="records up to this time")
+    e.add_argument("--session", type=int, help="one session's records (and the device's of "
+                                               "its time)")
+    e.add_argument("--dir", choices=["to", "from", "A>B", "B>A"],
+                   help="data records of this direction only")
+    e.add_argument("--type", metavar="T,T", help="record types (session_open, to_device, "
+                                                 "from_device, can_rx, line_event, gap, ...)")
+    e.add_argument("--text", metavar="TEXT", help="data containing this text")
+    e.add_argument("--hex", metavar="HEX", help="data containing these bytes (\"01 03\")")
+    e.add_argument("--can-id", metavar="ID", help="CAN identifier (hex; 29-bit ends in x)")
+    e.add_argument("--can-mask", metavar="MASK", help="the bits of --can-id compared (hex)")
+    e.add_argument("--modbus", action="store_true", help="decode Modbus RTU / TCP (text, "
+                                                         "csv, jsonl)")
+    e.add_argument("--content", choices=list(export.CONTENT_MODES), default="hex",
+                   help="text: the bytes as hex, as text or both")
+    e.add_argument("--encoding", default="utf-8", help="the text of the bytes (a mapping's "
+                                                       "console encoding)")
+    e.add_argument("--utc", action="store_true", help="times in UTC (default: local time)")
+    e.add_argument("--gzip", action="store_true", help="gzip-compress it")
     args = p.parse_args(argv)
+    if args.command == "export":
+        return _export(args)
     if args.command != "verify":
         p.print_help()
         return 2
@@ -173,6 +216,42 @@ def main(argv: Optional[list[str]] = None) -> int:
     for note in notes:
         print(note, file=sys.stderr if args.json else sys.stdout)
     return 0 if all(r["ok"] for _p, r in results) and not anchors_broken else 1
+
+
+def _export(args: argparse.Namespace) -> int:
+    path = args.path
+    if not os.path.exists(path):
+        print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
+        return 2
+    try:
+        start, end = export.parse_time(args.start), export.parse_time(args.end)
+        can_id = can_mask = None
+        if args.can_id:
+            from ..can.frame import parse_id
+            can_id = parse_id(args.can_id)
+        if args.can_mask:
+            can_mask = int(args.can_mask.removeprefix("0x"), 16)
+        filters = {"session": args.session, "direction": args.dir,
+                   "types": [t for t in args.type.split(",") if t.strip()] if args.type
+                   else None, "text": args.text, "hex": args.hex, "can_id": can_id,
+                   "can_mask": can_mask}
+        with HistoryReader(path) as reader:
+            pieces = export.iter_export(reader, args.format, start, end, filters, args.gzip,
+                                        modbus=args.modbus, content=args.content,
+                                        encoding=args.encoding, utc=args.utc)
+            if args.output:
+                with open(args.output, "wb") as fh:
+                    for piece in pieces:
+                        fh.write(piece)
+            else:
+                out = sys.stdout.buffer
+                for piece in pieces:
+                    out.write(piece)
+                out.flush()
+    except (OSError, zipfile.BadZipFile, ValueError, export.FormatUnavailable) as e:
+        print(f"ser2netweb history: {path}: {e}", file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
