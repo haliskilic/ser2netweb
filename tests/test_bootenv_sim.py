@@ -83,6 +83,7 @@ class Rig:
         self.state = self.app.state
 
     def __enter__(self):
+        self.run(self.state.sequences.load())   # (as at a start: the regex workers may run)
         self.run(self.state.supervisor.start_all(self.state.config))
         end = time.monotonic() + 10
         while any(self.state.supervisor.get_runner(m) is None
