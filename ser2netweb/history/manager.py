@@ -109,15 +109,16 @@ class Line:
         st = self.store
         return st is not None and st.recording
 
-    def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "",
-                     **attrs: Any) -> int:
+    def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "", *,
+                     ts: Optional[int] = None, **attrs: Any) -> int:
         st = self.store
-        return st.open_session(kind, peer, user, role, **attrs) if st is not None else 0
+        return st.open_session(kind, peer, user, role, ts=ts, **attrs) if st is not None else 0
 
-    def close_session(self, sid: int, reason: str = "", **counters: Any) -> None:
+    def close_session(self, sid: int, reason: str = "", *, ts: Optional[int] = None,
+                      **counters: Any) -> None:
         st = self.store
         if st is not None:
-            st.close_session(sid, reason, **counters)
+            st.close_session(sid, reason, ts=ts, **counters)
 
     def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
         st = self.store
@@ -153,16 +154,25 @@ class Line:
         if st is not None:
             st.can_tx(sid, frame, result)
 
-    def event(self, what: str, user: str = "", sid: int = 0, **details: Any) -> None:
+    def offer_can_tx(self, sid: int, frame: Any, result: str) -> bool:
         st = self.store
-        if st is not None:
-            st.event(what, user, sid, **details)
+        return st.offer_can_tx(sid, frame, result) if st is not None else True
 
-    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0,
-             **details: Any) -> None:
+    def offer_can_tx_many(self, items: Any) -> bool:
+        st = self.store
+        return st.offer_can_tx_many(items) if st is not None else True
+
+    def event(self, what: str, user: str = "", sid: int = 0, *, ts: Optional[int] = None,
+              **details: Any) -> None:
         st = self.store
         if st is not None:
-            st.lost(count, unit, why, sid, **details)
+            st.event(what, user, sid, ts=ts, **details)
+
+    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0, *,
+             ts: Optional[int] = None, **details: Any) -> None:
+        st = self.store
+        if st is not None:
+            st.lost(count, unit, why, sid, ts=ts, **details)
 
     def set_settings(self, settings: dict[str, Any]) -> None:
         st = self.store

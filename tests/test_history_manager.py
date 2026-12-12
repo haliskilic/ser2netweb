@@ -73,6 +73,11 @@ def _close_loggers() -> None:
                 lg.removeHandler(h)
 
 
+def plain(attrs: dict) -> dict:
+    """A record's attrs without the steady-clock stamp of control records."""
+    return {k: v for k, v in attrs.items() if k != "mono_ns"}
+
+
 class Env:
     def __init__(self, config: dict) -> None:
         self.dir = tempfile.mkdtemp(prefix="s2n_hist_mgr_")
@@ -280,12 +285,12 @@ def test_settings_changes():
         env.run(h.set_line(mapping_key(A), {"off": True}, user="root"))
         assert h.store(mapping_key(A)) is None
         assert env.saved()["history"]["lines"][mapping_key(A)] == {"off": True}
-        assert env.events(mapping_key(A))[-1].attrs == {"what": "history-off", "user": "root"}
+        assert plain(env.events(mapping_key(A))[-1].attrs) == {"what": "history-off", "user": "root"}
         env.run(h.set_line(mapping_key(A), {}, user="root"))
         assert h.store(mapping_key(A)).limit == 50 * 1024 * 1024
         assert mapping_key(A) not in env.saved()["history"]["lines"]
         h.store(mapping_key(A)).flush().result(10)
-        on = [e.attrs for e in env.events(mapping_key(A)) if e.type == R.LINE_EVENT][-1]
+        on = [plain(e.attrs) for e in env.events(mapping_key(A)) if e.type == R.LINE_EVENT][-1]
         assert on == {"what": "history-on", "user": "root", "limit": 50 * 1024 * 1024}, on
         assert [(r["action"], r["detail"], r["user"]) for r in reversed(env.audit())] == [
             ("history_default", "100 MB -> 40 MB", "root"),
@@ -398,7 +403,7 @@ def test_backup_restore_keeps_the_history_settings():
         assert h.store(key).limit == 1024 * 1024
         h.store(key).flush().result(10)
         evs = env.events(key)
-        limit = [e.attrs for e in evs if e.type == R.LINE_EVENT
+        limit = [plain(e.attrs) for e in evs if e.type == R.LINE_EVENT
                  and e.attrs["what"] == "history-limit"]
         assert limit[-1] == {"what": "history-limit", "user": "admin", "limit": 1024 * 1024,
                              "was": 100 * 1024 * 1024}, limit

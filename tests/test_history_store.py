@@ -72,8 +72,8 @@ from ser2netweb.history import cli as history_cli
 from ser2netweb.history import pool as pool_module
 from ser2netweb.history import records as R
 from ser2netweb.history.pool import WriterPool
-from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, verify_path,
-                                       write_archive)
+from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, time_ordered,
+                                       verify_path, write_archive)
 from ser2netweb.history.segment import (ZERO_CHAIN, build_block, build_footer, build_header,
                                         chain_next, list_segments, read_manifest,
                                         segment_name, write_manifest)
@@ -131,6 +131,11 @@ def store(folder: str, cls=Small, clock: Clock | None = None, key: str = KEY,
 def all_events(folder: str, **kw) -> list:
     with HistoryReader(folder) as r:
         return list(r.iter_events(types=list(R.NAMES.values()), **kw))
+
+
+def plain(attrs: dict) -> dict:
+    """A record's attrs without the steady-clock stamp of control records."""
+    return {k: v for k, v in attrs.items() if k != "mono_ns"}
 
 
 def noise(rng: random.Random, n: int) -> bytes:
@@ -306,7 +311,7 @@ def test_data_batch():
         assert st._lost["bytes"] == 100 * 1000
         gate.set()
         st.flush().result(10)
-        gaps = [e.attrs for e in all_events(f) if e.type == R.GAP]
+        gaps = [plain(e.attrs) for e in all_events(f) if e.type == R.GAP]
         assert gaps == [{"why": "queue-full", "bytes": 100 * 1000}], gaps
         assert st._queued == 0 and pool.queued == 0
         st.close()
@@ -390,7 +395,7 @@ def test_every_record_type():
         for e in evs:
             by.setdefault(e.name, []).append(e)
         o = by["session_open"][0]
-        assert (o.sid, o.attrs) == (a, {"kind": "raw", "peer": "10.0.0.5:51234", "user": "bob",
+        assert (o.sid, plain(o.attrs)) == (a, {"kind": "raw", "peer": "10.0.0.5:51234", "user": "bob",
                                          "role": "operator", "may_write": True}), o.attrs
         td = by["to_device"]
         assert [(e.sid, e.data, e.meta, e.direction) for e in td] == [
@@ -406,12 +411,12 @@ def test_every_record_type():
         assert [(e.sid, e.can_result, e.can_id, e.data) for e in by["can_tx"]] == [
             (a, r, 0x321, b"\x05") for r in R.CAN_RESULTS]
         ev = by["line_event"][0]
-        assert (ev.sid, ev.attrs) == (a, {"what": "baud", "user": "bob", "baud": 19200,
+        assert (ev.sid, plain(ev.attrs)) == (a, {"what": "baud", "user": "bob", "baud": 19200,
                                           "was": 9600})
         gap = by["gap"][0]
-        assert gap.attrs == {"why": "the client's queue overflowed", "bytes": 42} and gap.sid == a
+        assert plain(gap.attrs) == {"why": "the client's queue overflowed", "bytes": 42} and gap.sid == a
         c = by["session_close"][0]
-        assert c.attrs == {"reason": "client closed", "bytes_in": 7, "bytes_out": 6}
+        assert plain(c.attrs) == {"reason": "client closed", "bytes_in": 7, "bytes_out": 6}
         # the REST form: a viewer gets no traffic bytes (nor CAN ids)
         assert by["to_device"][1].to_dict(content=False) == {
             "no": td[1].no, "ts": td[1].ts, "type": "to_device", "sid": b, "dir": "to",
@@ -425,7 +430,7 @@ def test_every_record_type():
         st.close()
         # close: the session still open is closed "shutdown", then the footer
         tail = all_events(f)[-1]
-        assert (tail.name, tail.sid, tail.attrs) == ("session_close", b, {"reason": "shutdown"})
+        assert (tail.name, tail.sid, plain(tail.attrs)) == ("session_close", b, {"reason": "shutdown"})
         assert verify_path(f)["ok"]
     finally:
         shutil.rmtree(d, ignore_errors=True)
@@ -650,7 +655,7 @@ def test_limit_and_clear():
         st.flush().result(10)
         assert _segment_bytes(f) <= 20 * 1024
         evs = all_events(f)
-        assert any(e.type == R.LINE_EVENT and e.attrs == {
+        assert any(e.type == R.LINE_EVENT and plain(e.attrs) == {
             "what": "history-limit", "user": "admin", "limit": 20 * 1024, "was": limit}
             for e in evs)
         assert any(e.type == R.MARK and e.attrs["user"] == "admin" for e in evs)
@@ -662,7 +667,7 @@ def test_limit_and_clear():
         assert [e.name for e in evs[:3]] == ["snapshot", "mark", "line_event"], \
             [e.name for e in evs]
         assert evs[1].attrs["why"] == "cleared" and evs[1].attrs["user"] == "admin"
-        assert evs[2].attrs == {"what": "history-cleared", "user": "admin"}
+        assert plain(evs[2].attrs) == {"what": "history-cleared", "user": "admin"}
         assert evs[0].no > last_no and evs[0].attrs["sessions"] == {
             str(sid): {"ts": evs[0].attrs["sessions"][str(sid)]["ts"], "kind": "raw",
                        "peer": "1.2.3.4:5", "user": "", "role": ""}}
@@ -888,19 +893,25 @@ def test_clock_back_in_time():
         f = os.path.join(d, KEY)
         st = store(f, clock=clock, segment_bytes=4096)
         t = clock.start
-        # inside one block: a frame stamped an hour earlier than the ones around it
+        half = hour // 2
+        # inside one block: a frame stamped half an hour earlier than the ones around it
         st.can_rx([Frame(1, t, 0, 0x100, 0, 1, b"\x01", 0),
                    Frame(2, t + 10**6, 0, 0x100, 0, 1, b"\x02", 0),
-                   Frame(3, t - hour, 0, 0x100, 0, 1, b"\x03", 0),
+                   Frame(3, t - half, 0, 0x100, 0, 1, b"\x03", 0),
                    Frame(4, t + 2 * 10**6, 0, 0x100, 0, 1, b"\x04", 0)])
         st.flush().result(10)
         with HistoryReader(f) as r:
-            assert [e.data for e in r.iter_events(t - hour - 1, t - hour + 1)] == [b"\x03"]
-            assert [e.data for e in r.iter_events(t - hour - 1, t - hour + 1, order="desc")] \
+            assert [e.data for e in r.iter_events(t - half - 1, t - half + 1)] == [b"\x03"]
+            assert [e.data for e in r.iter_events(t - half - 1, t - half + 1, order="desc")] \
                 == [b"\x03"]
             assert [e.data for e in r.iter_events(t, t + 3 * 10**6)] == [b"\x01", b"\x02", b"\x04"]
-            block = [b for i in r.segments() for b in i.blocks if b.min_ts == t - hour]
+            block = [b for i in r.segments() for b in i.blocks if b.min_ts == t - half]
             assert block and block[0].max_ts == t + 2 * 10**6, block
+            # in time order for an export: the late-stamped frame first
+            ordered = [e.data for e in time_ordered(r.iter_events(t - hour, t + 10**9,
+                                                                  types=["can_rx"]),
+                                                    slack_ns=hour)]
+            assert ordered == [b"\x03", b"\x01", b"\x02", b"\x04"], ordered
         # across segments: the wall clock set back two hours; what follows sits in later
         # segments with earlier times
         rng = random.Random(11)
@@ -937,6 +948,115 @@ def test_clock_back_in_time():
           "by its time (blocks keep their smallest and largest)  OK")
 
 
+def test_given_times():
+    d = tmpdir()
+    clock = Clock()
+    hour = 3600 * 10**9
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, clock=clock)
+        st.from_device(b"first")   # (the store's clock moves on)
+        now = clock.start + clock.tick * (clock.last + 1)
+        # a control record handed over later keeps the time it happened
+        sid = st.open_session("raw", ts=now - 5 * 10**9)
+        st.event("baud", user="bob", sid=sid, ts=now - 4 * 10**9, baud=9600)
+        st.lost(3, "frames", "dropped by the hub", ts=now - 3 * 10**9)
+        st.close_session(sid, "done", ts=now - 2 * 10**9)
+        # a bogus one is kept within an hour back / ten minutes ahead, the given value noted
+        st.event("bogus-old", ts=1)
+        st.event("bogus-new", ts=now + 10 * hour)
+        st.event("not-a-time", ts="soon")
+        # CAN stamps out of the window: kept within it, counted
+        st.can_rx([Frame(1, 5, 0, 0x100, 0, 1, b"\x01", 0),
+                   Frame(2, now, 0, 0x100, 0, 1, b"\x02", 0)])
+        st.flush().result(10)
+        evs = {e.attrs.get("what") or e.name: e for e in all_events(f)}
+        assert evs["session_open"].ts == now - 5 * 10**9 and evs["baud"].ts == now - 4 * 10**9
+        assert evs["gap"].ts == now - 3 * 10**9 and evs["session_close"].ts == now - 2 * 10**9
+        old, new, junk = evs["bogus-old"], evs["bogus-new"], evs["not-a-time"]
+        assert old.attrs["ts_given"] == 1 and old.ts >= now - hour - 10**9, old
+        assert new.attrs["ts_given"] == now + 10 * hour and new.ts <= now + 600 * 10**9 + 10**9
+        assert junk.attrs["ts_given"] == "soon" and abs(junk.ts - now) < 10**9
+        with HistoryReader(f) as r:
+            rx = list(r.iter_events(types=["can_rx"]))
+            assert [e.data for e in rx] == [b"\x01", b"\x02"] and rx[0].ts >= now - hour - 10**9
+            table = r.session_table()
+        assert st.usage()["totals"]["clamped"] == 2
+        # every control record carries the steady clock; sessions don't show it
+        assert all(isinstance(e.mono_ns, int) for e in all_events(f) if e.type in R.JSON_TYPES and e.type != R.SNAPSHOT)
+        assert "mono_ns" not in table[sid] and table[sid]["opened"] == now - 5 * 10**9
+        snap = all_events(f)[0]
+        assert snap.type == R.SNAPSHOT and isinstance(snap.attrs["ref_ns"], int)
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("given times: control records keep the time they happened, bogus ones are kept "
+          "within the window (noted), CAN stamps too; every control record has mono_ns  OK")
+
+
+def test_clock_steps_by_time():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, clock=clock)
+        st.event("before")
+        st.flush().result(10)
+        clock.jump = -3600 * 10**9
+        st.event("after")
+        st.flush().result(10)
+        with HistoryReader(f) as r:
+            steps = r.clock_steps()
+            evs = {e.attrs.get("what"): e for e in r.iter_events(types=["line_event"])}
+        assert len(steps) == 1 and steps[0]["step_ns"] == -3600 * 10**9, steps
+        step = steps[0]
+        assert step["offset_after_ns"] - step["offset_before_ns"] == step["step_ns"]
+        # the side of the step each record is on, by its own stamps (the CLOCK record lands
+        # where the writer noticed the step, not where it happened)
+        before, after = evs["before"], evs["after"]
+        assert before.ts - before.mono_ns == step["offset_before_ns"]
+        assert after.ts - after.mono_ns == step["offset_after_ns"]
+        assert before.no < step["no"]   # ("after" may come before or after it)
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("clock steps: clock_steps() and Event.mono_ns place each control record on its side "
+          "of a step (by ts - mono_ns), wherever the CLOCK record lands  OK")
+
+
+def test_can_tx_batches():
+    d = tmpdir()
+    pool = WriterPool(threads=1, budget=64 * 1024, line_max=64 * 1024)
+    try:
+        f = os.path.join(d, "c-bus")
+        st = store(f, key="c-bus", pool=pool)
+        t = time.time_ns()
+        sent = [(3, Frame(i, t + i, 0, 0x200 + i, 0, 1, bytes((i,)), 3), "ok") for i in range(10)]
+        assert st.offer_can_tx_many(sent) is True and st.offer_can_tx_many([]) is True
+        assert st.offer_can_tx(4, Frame(0, t, 0, 0x300, 0, 0, b"", 4), "refused") is True
+        st.flush().result(10)
+        tx = [e for e in all_events(f) if e.type == R.CAN_TX]
+        assert [(e.sid, e.can_id, e.data, e.can_result) for e in tx[:10]] == [
+            (3, 0x200 + i, bytes((i,)), "ok") for i in range(10)]
+        assert (tx[10].sid, tx[10].can_result) == (4, "refused")
+        # no room: False, nothing queued, nothing counted
+        entered, gate = threading.Event(), threading.Event()
+        st._job(lambda: (entered.set(), gate.wait(10)))
+        assert entered.wait(10)
+        many = [(3, Frame(0, t, 0, 1, 0, 1, b"\x01", 3), "ok")] * 1000
+        assert st.offer_can_tx_many(many) is False
+        assert st._lost["frames"] == 0
+        gate.set()
+        st.flush().result(10)
+        assert st._queued == 0 and pool.queued == 0
+        st.close()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("CAN results in batches: offer_can_tx_many / offer_can_tx in order; no room: False, "
+          "nothing counted  OK")
+
+
 def test_writer_pool_and_shared_budget():
     d = tmpdir()
     pool = WriterPool(threads=1, budget=96 * 1024, line_max=64 * 1024)
@@ -968,14 +1088,14 @@ def test_writer_pool_and_shared_budget():
         b.flush().result(10)
         evs = all_events(os.path.join(d, KEY))
         gap = next(e for e in evs if e.type == R.GAP)
-        assert gap.attrs == {"why": "queue-full", "bytes": lost_a["bytes"]}, gap.attrs
+        assert plain(gap.attrs) == {"why": "queue-full", "bytes": lost_a["bytes"]}, gap.attrs
         assert sum(len(e.data) for e in evs if e.type == R.TO_DEVICE) + lost_a["bytes"] == sent_a
         assert [e.name for e in evs if e.type in (R.SESSION_OPEN, R.LINE_EVENT,
                                                   R.SESSION_CLOSE)] == [
             "session_open", "line_event", "session_close"]
         evs = all_events(os.path.join(d, "c-bus"))
         gap = next(e for e in evs if e.type == R.GAP)
-        assert gap.attrs == {"why": "queue-full", "bytes": lost_b["bytes"], "frames": 10}, gap.attrs
+        assert plain(gap.attrs) == {"why": "queue-full", "bytes": lost_b["bytes"], "frames": 10}, gap.attrs
         assert pool.queued == 0 and a._queued == 0 and b._queued == 0
         # many lines: still the pool's one thread, no thread per line
         more = [store(os.path.join(d, f"m-x{i}"), key=f"m-x{i}", pool=pool) for i in range(20)]
@@ -1433,6 +1553,9 @@ if __name__ == "__main__":
     test_restart_continuity()
     test_clock_step()
     test_clock_back_in_time()
+    test_given_times()
+    test_clock_steps_by_time()
+    test_can_tx_batches()
     test_writer_pool_and_shared_budget()
     test_disk_floor_makes_room()
     test_disk_floor_takes_deleted_lines_too()

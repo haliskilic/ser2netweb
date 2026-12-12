@@ -74,7 +74,7 @@ MB = 1024 * 1024
 DROPPED_NOTES = 100   # what a deleted line's manifest keeps of the segments dropped for room
 
 # what the queue carries (the first item of a tuple)
-_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANTX, _SETTINGS, _BATCH = range(9)
+_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANTX, _SETTINGS, _BATCH, _CANTXB = range(10)
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})
 
 
@@ -162,6 +162,11 @@ class HistoryStore:
     RECORD_COST = 64    # bytes of memory a queued record takes besides its payload
     FRAME_COST = 160    # a queued CAN frame (a can.frame.Frame and its data)
     STEP_MIN_NS = int(clockwatch.STEP_MIN_S * 1e9)
+    # a time a caller gives (ts=, a CAN frame's stamp) is kept within now - TS_PAST_NS ..
+    # now + TS_FUTURE_NS: a bogus one would make its segment look the oldest of all (the
+    # free-space floor deletes those first) or spoil the coverage shown
+    TS_PAST_NS = 3600 * 10**9
+    TS_FUTURE_NS = 600 * 10**9
 
     def __init__(self, folder: str, key: str, *, limit: int, label: str = "", kind: str = "",
                  settings: Optional[dict[str, Any]] = None,
@@ -242,7 +247,8 @@ class HistoryStore:
         self._slice_end = 0.0               # time.perf_counter() the writer breathes at
         # since the store opened (metrics, notifications): bytes of blocks written, and
         # what the GAP records said was not recorded (gaps: how many GAP records)
-        self._totals = {"written": 0, "gaps": 0, "bytes": 0, "frames": 0, "records": 0}
+        self._totals = {"written": 0, "gaps": 0, "bytes": 0, "frames": 0, "records": 0,
+                        "clamped": 0}
         # pausing
         self._paused = ""                 # why ("disk-low" | "write-error"), "" while writing
         self._low_space = False
@@ -260,23 +266,28 @@ class HistoryStore:
         self._kick()
 
     # ================================================================ the API (any thread)
-    def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "",
-                     **attrs: Any) -> int:
+    def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "", *,
+                     ts: Optional[int] = None, **attrs: Any) -> int:
         """A party begins talking on the line: its session id (0 once the store is
-        closed). attrs: tls_subject, may_write and whatever the kind of session has."""
+        closed). attrs: tls_subject, may_write and whatever the kind of session has. `ts`:
+        when it began (ns; default now), for a caller that hands it over later; see
+        _stamp for what a control record keeps of its time."""
         with self._lock:
             if self._closing:
                 return 0
             sid = self._next_sid
             self._next_sid += 1
-        self._put((_OPEN, self._wall(), sid,
-                     {"kind": kind, "peer": peer, "user": user, "role": role, **attrs}))
+        a = {"kind": kind, "peer": peer, "user": user, "role": role, **attrs}
+        self._put((_OPEN, self._stamp(a, ts), sid, a))
         return sid
 
-    def close_session(self, sid: int, reason: str = "", **counters: Any) -> None:
-        """The session ended: why, and its counters (bytes_in, bytes_out; frames...)."""
+    def close_session(self, sid: int, reason: str = "", *, ts: Optional[int] = None,
+                      **counters: Any) -> None:
+        """The session ended: why, and its counters (bytes_in, bytes_out; frames...);
+        `ts`: when (default now)."""
         if sid > 0 and not self._closing:
-            self._put((_CLOSE, self._wall(), sid, {"reason": reason, **counters}))
+            a = {"reason": reason, **counters}
+            self._put((_CLOSE, self._stamp(a, ts), sid, a))
 
     def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
         """Bytes session `sid` sent to the device (0: ser2netweb itself, e.g. a poll)."""
@@ -335,34 +346,78 @@ class HistoryStore:
 
     def can_tx(self, sid: int, frame: Any, result: str) -> None:
         """A frame session `sid` had sent, and what became of it (records.CAN_RESULTS:
-        ok, refused, expired, failed). frame: a can.frame.Frame (its ts is used) or a
-        TxRequest (now is)."""
-        if self._closing:
-            return
-        ts = getattr(frame, "ts", 0) or self._wall()
-        payload = R.can_tx_payload(result, frame.can_id, frame.flags, frame.data,
-                                   getattr(frame, "length", 0))
-        if not self._pool.reserve(self, self.FRAME_COST):
+        ok, refused, expired, failed). frame: a can.frame.Frame (its ts is used, kept
+        within the TS_PAST_NS / TS_FUTURE_NS window) or a TxRequest (now is)."""
+        if not self.offer_can_tx(sid, frame, result):
             with self._lock:
                 self._lost["frames"] += 1
-            return
-        self._put((_CANTX, ts, sid, payload))
 
-    def event(self, what: str, user: str = "", sid: int = 0, **details: Any) -> None:
+    def offer_can_tx(self, sid: int, frame: Any, result: str) -> bool:
+        """can_tx() for a caller that keeps what does not fit (as offer_can_rx): False,
+        with nothing queued and nothing counted, when the memory budget has no room now."""
+        return self.offer_can_tx_many([(sid, frame, result)])
+
+    def offer_can_tx_many(self, items: Any) -> bool:
+        """offer_can_tx() of several (sid, frame, result), in order: one memory
+        reservation and one queue item for all of them; False (nothing queued, nothing
+        counted) when the budget has no room for them now."""
+        if self._closing:
+            return True
+        wall = self._wall()
+        out = []
+        for sid, frame, result in items:
+            ts = getattr(frame, "ts", 0) or wall
+            out.append((self._bounded(ts, wall), sid, R.can_tx_payload(
+                result, frame.can_id, frame.flags, frame.data, getattr(frame, "length", 0))))
+        if not out:
+            return True
+        if not self._pool.reserve(self, len(out) * self.FRAME_COST):
+            return False
+        self._put((_CANTXB, out) if len(out) > 1 else (_CANTX, *out[0]))
+        return True
+
+    def event(self, what: str, user: str = "", sid: int = 0, *, ts: Optional[int] = None,
+              **details: Any) -> None:
         """A LINE_EVENT: what happened on the line (port open/close/error, a setting
         changed, a kick, a refusal, a live change, start/stop, ...), by whom (`user`, and
-        `sid` when a session did it), and its details (JSON values)."""
+        `sid` when a session did it), and its details (JSON values); `ts`: when (default
+        now)."""
         if not self._closing:
-            self._put((_JSON, R.LINE_EVENT, self._wall(), sid,
-                         {"what": what, "user": user, **details}))
+            a = {"what": what, "user": user, **details}
+            self._put((_JSON, R.LINE_EVENT, self._stamp(a, ts), sid, a))
 
-    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0,
-             **details: Any) -> None:
+    def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0, *,
+             ts: Optional[int] = None, **details: Any) -> None:
         """A GAP record for traffic that never reached the history (a session's queue
         overflowed, the hub dropped frames): `count` of `unit` (bytes | frames), and
-        details (JSON values: which frames, by their sequence numbers)."""
+        details (JSON values: which frames, by their sequence numbers); `ts`: when (default
+        now)."""
         if count > 0 and not self._closing:
-            self._put((_JSON, R.GAP, self._wall(), sid, {"why": why, unit: count, **details}))
+            a = {"why": why, unit: count, **details}
+            self._put((_JSON, R.GAP, self._stamp(a, ts), sid, a))
+
+    def _stamp(self, attrs: dict[str, Any], ts: Any = None) -> int:
+        """The time of a control record (sessions, line events, gaps): now, or the `ts` a
+        caller gives (an event it hands over later), kept within now - TS_PAST_NS .. now +
+        TS_FUTURE_NS (the given value is kept in attrs as ts_given when it is not); and in
+        attrs mono_ns, the steady clock now (clockwatch.steady): with it a reader places
+        the record against a CLOCK record's ref_ns by time, not by record order."""
+        now = self._wall()
+        attrs["mono_ns"] = self._ref()
+        if ts is None:
+            return now
+        try:
+            t = int(ts)
+        except (TypeError, ValueError):
+            attrs["ts_given"] = str(ts)[:40]
+            return now
+        bounded = self._bounded(t, now)
+        if bounded != t:
+            attrs["ts_given"] = t
+        return bounded
+
+    def _bounded(self, t: int, now: int) -> int:
+        return min(max(t, now - self.TS_PAST_NS), now + self.TS_FUTURE_NS)
 
     def set_settings(self, settings: dict[str, Any]) -> None:
         """The line's settings for the next SNAPSHOT records (no record of its own)."""
@@ -763,6 +818,8 @@ class HistoryStore:
             return self.FRAME_COST
         if kind == _BATCH:
             return item[2]
+        if kind == _CANTXB:
+            return len(item[1]) * self.FRAME_COST
         return 0
 
     def _take(self, item: tuple) -> None:
@@ -792,7 +849,8 @@ class HistoryStore:
             _k, ts, sid, attrs = item
             self._blk_sess.append((self._blk_n, "open", sid, ts, attrs))
             self._add(R.SESSION_OPEN, ts, sid, R.json_payload(attrs))
-            self._sessions[sid] = {"ts": ts, **attrs}
+            self._sessions[sid] = {"ts": ts, **{k: v for k, v in attrs.items()
+                                                if k != "mono_ns"}}
             if sid >= self._next_sid:  # (an id from a store before a restart)
                 with self._lock:
                     self._next_sid = max(self._next_sid, sid + 1)
@@ -814,6 +872,9 @@ class HistoryStore:
         elif kind == _BATCH:
             self._take_batch(item[1])
             return
+        elif kind == _CANTXB:
+            for ts, sid, payload in item[1]:
+                self._add(R.CAN_TX, ts, sid, payload)
         elif kind == _SETTINGS:
             self.settings = item[1]
             return
@@ -890,6 +951,15 @@ class HistoryStore:
             piece = frames[i:i + step]
             t0 = piece[0].ts
             enc = R.can_batch_payload(piece, t0)
+            if enc is not None:
+                now = self._wall()
+                if enc[1] < now - self.TS_PAST_NS or enc[2] > now + self.TS_FUTURE_NS:
+                    for f in piece:   # (stamps out of the window: each frame kept within it)
+                        self._add(R.CAN_RX, self._bounded(f.ts, now), 0, R.can_payload(
+                            f.can_id, f.flags, f.data, getattr(f, "length", 0)))
+                    self._totals["clamped"] += len(piece)
+                    enc = None
+                    piece = ()
             if enc is None:
                 for f in piece:
                     self._add(R.CAN_RX, f.ts, 0, R.can_payload(
@@ -938,6 +1008,8 @@ class HistoryStore:
             self._missed["frames"] += len(item[1])
         elif kind == _BATCH:
             self._missed["bytes"] += sum(len(r[3]) for r in item[1])
+        elif kind == _CANTXB:
+            self._missed["frames"] += len(item[1])
         elif kind == _CANTX:
             self._missed["frames"] += 1
         else:
@@ -945,7 +1017,8 @@ class HistoryStore:
 
     def _control(self, rtype: int, attrs: dict[str, Any], sid: int = 0,
                  ts: Optional[int] = None) -> None:
-        """A record of the store's own (GAP, CLOCK, MARK, LINE_EVENT)."""
+        """A record of the store's own (GAP, CLOCK, MARK, LINE_EVENT), with mono_ns."""
+        attrs = {**attrs, "mono_ns": self._ref()}
         self._take((_JSON, rtype, self._wall() if ts is None else ts, sid, attrs))
 
     def _note_lost(self) -> None:
@@ -967,8 +1040,12 @@ class HistoryStore:
             return
         if not self._paused:
             self._seal()  # (no block spans the step)
+        # (the step happened between ref_from_ns and ref_ns; a control record's ts - mono_ns
+        # is offset_before_ns or offset_after_ns: the side of the step it is on)
         self._control(R.CLOCK, {"step_ns": step, "wall_ns": wall, "ref_ns": ref,
-                                "ref": clockwatch.REFERENCE}, ts=wall)
+                                "ref_from_ns": last[1], "offset_before_ns": last[0] - last[1],
+                                "offset_after_ns": wall - ref, "ref": clockwatch.REFERENCE},
+                      ts=wall)
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -1068,6 +1145,7 @@ class HistoryStore:
         with self._lock:
             next_sid = self._next_sid
         return {"line": self.key, "label": self.label, "kind": self.kind, "seq": seq,
+                "ref_ns": self._ref(), "ref": clockwatch.REFERENCE,
                 "next_sid": next_sid, "limit": self._limit_now, "settings": self.settings,
                 "sessions": {str(sid): s for sid, s in sorted(self._sessions.items())}}
 

@@ -453,6 +453,14 @@ class Event:
         return ""
 
     @property
+    def mono_ns(self) -> Optional[int]:
+        """The steady clock (clockwatch.steady, ns) when a control record was handed over,
+        None for the others: compare it with a CLOCK record's ref_ns to tell by time, not
+        record order, on which side of a wall-clock step it happened."""
+        v = self.attrs.get("mono_ns") if self.type in JSON_TYPES else None
+        return v if isinstance(v, int) else None
+
+    @property
     def attrs(self) -> dict[str, Any]:
         """A JSON record's object ({} for a data record, or one that doesn't parse)."""
         if self._attrs is None:

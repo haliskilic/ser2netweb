@@ -12,12 +12,23 @@ Cursors are record numbers (Event.no): they go on across segments and restarts a
 change, so a page that begins after a cursor stays the same while newer records come in;
 once the segments a cursor points into are dropped by the limit, a page begins at the
 oldest record kept.
+
+Record order is the order the records were handed over; their times need not follow it: a
+control record a capture point hands over later carries the time it happened (ts=), a CAN
+frame its own stamp, and the wall clock can be stepped (a CLOCK record says so where the
+writer noticed it). Time ranges match by every block's smallest and largest time and then
+record by record, so no record is missed; a consumer that needs times in order (an export
+format) passes the events through time_ordered(); clock_steps() and Event.mono_ns (the
+steady clock of each control record, ref_ns in each SNAPSHOT) place records against a step
+by time. The writer keeps given times within an hour back and ten minutes ahead of its
+clock.
 """
 from __future__ import annotations
 
 import collections
 import datetime
 import hashlib
+import heapq
 import io
 import json
 import os
@@ -352,6 +363,7 @@ class HistoryReader:
                         continue
                     a = dict(attrs) if isinstance(attrs, dict) else {}
                     opened = a.pop("ts", None)
+                    a.pop("mono_ns", None)
                     table[sid] = {"sid": sid, **a, "opened": opened, "closed": None,
                                   "open": True, "open_no": None, "close_no": None}
             elif snap:
@@ -369,15 +381,29 @@ class HistoryReader:
                 if isinstance(e.get("open"), dict):
                     o = dict(e["open"])
                     s = table.setdefault(sid, {"sid": sid})
-                    s.update({k: v for k, v in o.items() if k not in ("ts", "no")},
+                    s.update({k: v for k, v in o.items() if k not in ("ts", "no", "mono_ns")},
                              opened=o.get("ts"), open_no=o.get("no"), open=True,
                              closed=None, close_no=None)
                 if isinstance(e.get("close"), dict):
                     c = dict(e["close"])
                     s = table.setdefault(sid, {"sid": sid, "opened": None, "open_no": None})
-                    s.update({k: v for k, v in c.items() if k not in ("ts", "no")},
+                    s.update({k: v for k, v in c.items() if k not in ("ts", "no", "mono_ns")},
                              closed=c.get("ts"), close_no=c.get("no"), open=False)
         return table
+
+    def clock_steps(self, from_ns: Optional[int] = None,
+                    to_ns: Optional[int] = None) -> list[dict[str, Any]]:
+        """The steps of the wall clock the writer noticed (CLOCK records): {no, ts, step_ns,
+        wall_ns, ref_ns, ref_from_ns, offset_before_ns, offset_after_ns}. The step happened
+        between the steady clock's ref_from_ns and ref_ns (when the writer noticed it,
+        which is where the record is); a control record's ts - Event.mono_ns is
+        offset_before_ns before the step and offset_after_ns after it, whatever its place
+        in the records, and mono_ns + offset_after_ns is its time on the clock as set
+        afterwards."""
+        keys = ("step_ns", "wall_ns", "ref_ns", "ref_from_ns", "offset_before_ns",
+                "offset_after_ns")
+        return [{"no": e.no, "ts": e.ts, **{k: e.attrs.get(k) for k in keys}}
+                for e in self.iter_events(from_ns, to_ns, types=["clock"])]
 
     def _open_summary(self, info: SegInfo) -> dict[int, dict[str, Any]]:
         """The sessions opened / closed in a segment being written, so far (read on)."""
@@ -790,6 +816,23 @@ def _zip_info(name: str, ns: int) -> zipfile.ZipInfo:
     return info
 
 
+def time_ordered(events: Iterable[Event], slack_ns: int = 10**9) -> Iterator[Event]:
+    """The events in time order, for a consumer that needs it (pcapng, candump): records out
+    of order by up to `slack_ns` (control records handed over later, CAN stamps) come out
+    in place; one later than that comes out as soon as possible (never dropped). Holds the
+    events of `slack_ns` in memory."""
+    heap: list[tuple[int, int, Event]] = []
+    newest = None
+    for ev in events:
+        heapq.heappush(heap, (ev.ts, ev.no, ev))
+        if newest is None or ev.ts > newest:
+            newest = ev.ts
+        while heap and heap[0][0] <= newest - slack_ns:
+            yield heapq.heappop(heap)[2]
+    while heap:
+        yield heapq.heappop(heap)[2]
+
+
 def verify_path(path: str, anchor: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """verify() of a line's folder or a raw archive."""
     with HistoryReader(path) as reader:
@@ -828,4 +871,4 @@ def anchor_time(head: Optional[dict[str, Any]]) -> str:
 
 
 __all__ = ["HistoryReader", "SegInfo", "write_archive", "verify_path", "open_source",
-           "anchor_text", "parse_anchor", "anchor_time", "PAGE_MAX"]
+           "anchor_text", "parse_anchor", "anchor_time", "time_ordered", "PAGE_MAX"]
