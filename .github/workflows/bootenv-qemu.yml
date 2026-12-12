@@ -1,0 +1,91 @@
+name: Bootloader environment (QEMU U-Boot)
+
+# A real U-Boot per year it was packaged in Debian (u-boot-qemu: the qemu_arm and
+# qemu_arm64 builds; the oldest Debian has is 2019.07, as U-Boot's qemu_arm board itself is
+# from 2017), each booted in QEMU's virt machine with a flash drive for its environment and
+# its serial console mapped through ser2netweb: tests/qemu_bootenv.py reads the
+# environment, writes it with method A (loady + crc32 + env import) and B (setenv lines),
+# checks it after a reset, runs a factory reset with a protected variable written back and
+# an exact apply, and reads it again after a power cycle. Odd cases (no env import, the
+# simple parser, no crc32, keyed autoboot, ...) are tests/test_bootenv_sim.py's.
+#
+# Not a merge condition yet: a workflow of its own (ci.yml's ci-ok doesn't need it), on pull
+# requests that touch the bootloader environment or the console sequences it builds on, and
+# by hand. The packages come from snapshot.debian.org by their SHA-1 (the file's own hash:
+# what is downloaded is what was pinned here).
+on:
+  pull_request:
+    paths:
+      - "ser2netweb/bootenv/**"
+      - "ser2netweb/sequences/**"
+      - "tests/qemu_bootenv.py"
+      - ".github/workflows/bootenv-qemu.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootenv-qemu-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qemu:
+    name: U-Boot ${{ matrix.uboot.version }} ${{ matrix.arch }} (QEMU)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm, arm64]
+        uboot:
+          - {version: "2019.07", deb: "u-boot-qemu_2019.07+dfsg-1_all.deb",
+             sha1: "b9e65f6bbc745943083a575d2d67c8a597269c57"}
+          - {version: "2021.01", deb: "u-boot-qemu_2021.01+dfsg-5_all.deb",
+             sha1: "83366ad67756312b8275c247fdbde0f8775a1d9f"}
+          - {version: "2023.01", deb: "u-boot-qemu_2023.01+dfsg-2_all.deb",
+             sha1: "7562ca1ee2ffc0692e99870a471728ad2a8ccc38"}
+          - {version: "2024.01", deb: "u-boot-qemu_2024.01+dfsg-5_all.deb",
+             sha1: "a42a9a41089f2ac56f90dec32bfc43bdf123379e"}
+          - {version: "2025.01", deb: "u-boot-qemu_2025.01-3_all.deb",
+             sha1: "c2714f4886d9aa15433751cf3e543f5ad9a54971"}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: ser2netweb's requirements, QEMU
+        run: |
+          python -m pip install -r requirements.txt
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends qemu-system-arm
+      - name: U-Boot ${{ matrix.uboot.version }} from snapshot.debian.org (checked by its SHA-1)
+        env:
+          DEB: ${{ matrix.uboot.deb }}
+          SHA1: ${{ matrix.uboot.sha1 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/uboot-deb"
+          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/uboot-deb/$DEB" \
+            "https://snapshot.debian.org/file/$SHA1"
+          echo "$SHA1  $RUNNER_TEMP/uboot-deb/$DEB" | sha1sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/uboot-deb/$DEB" "$RUNNER_TEMP/uboot"
+          ls -l "$RUNNER_TEMP/uboot/usr/lib/u-boot/qemu_arm" "$RUNNER_TEMP/uboot/usr/lib/u-boot/qemu_arm64"
+      - name: Read, apply A and B, reset, factory, exact, power cycle
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ matrix.uboot.version }}
+        run: |
+          dir=qemu_arm
+          if [ "$ARCH" = arm64 ]; then dir=qemu_arm64; fi
+          python tests/qemu_bootenv.py --uboot "$RUNNER_TEMP/uboot/usr/lib/u-boot/$dir/u-boot.bin" \
+            --arch "$ARCH" --label "$VERSION" --out "$RUNNER_TEMP/qemu-bootenv"
+      - name: The jobs' transcripts and the summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: qemu-bootenv-${{ matrix.uboot.version }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/qemu-bootenv
+          if-no-files-found: ignore
+          retention-days: 14
