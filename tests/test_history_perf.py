@@ -14,7 +14,7 @@ plus LATENCY_SLACK_S (bounds wide enough for a shared CI runner; the numbers are
 
 Linux (PTYs). Run: python3 tests/test_history_perf.py
 SER2NET_PERF_FULL=1: 1 MB both ways per bridge and 1000 latency samples (the default, 128
-KB and 200 samples, keeps the CI run short).
+KB and 200 samples, keeps the CI run short). Under coverage.py the bounds are not checked.
 """
 import asyncio
 import os
@@ -48,6 +48,8 @@ FULL = os.environ.get("SER2NET_PERF_FULL") == "1"
 N = 24
 PAYLOAD = (1024 if FULL else 128) * 1024
 SAMPLES = 1000 if FULL else 200
+# under coverage.py (tests/coverage_run.py) the timings say nothing: only the bytes count
+TRACED = bool(os.environ.get("COVERAGE_PROCESS_START"))
 MIN_RATIO = 0.4
 LATENCY_FACTOR = 3.0
 LATENCY_SLACK_S = 0.02
@@ -256,10 +258,12 @@ def main() -> int:
         on["recorded_from"] + on["gap"] >= first, on
     ratio = on["mb_s"] / off["mb_s"]
     print(f"throughput with history: {ratio * 100:.0f}% of without (bound {MIN_RATIO * 100:.0f}%)")
-    assert ratio >= MIN_RATIO, (off, on)
+    assert TRACED or ratio >= MIN_RATIO, (off, on)
     bound = off["p95_ms"] * LATENCY_FACTOR + LATENCY_SLACK_S * 1e3
     print(f"latency p95 with history: {on['p95_ms']:.2f} ms (bound {bound:.2f} ms)")
-    assert on["p95_ms"] <= bound, (off, on)
+    assert TRACED or on["p95_ms"] <= bound, (off, on)
+    if TRACED:
+        print("(under coverage: the bounds are not checked, only the bytes)")
     print("\nPASS")
     return 0
 
