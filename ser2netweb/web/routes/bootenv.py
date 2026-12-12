@@ -1059,8 +1059,12 @@ def openapi_schemas() -> dict[str, Any]:
             "A job started: its id, where to poll it, its status (a ConsoleJob of kind "
             "bootenv; result.bootenv has op, mode, method, plan, probe, backup and after "
             "snapshot ids, verify {ok, mismatch}, reboot, persistent, warnings, diff; a "
-            "pull: snapshot, identity, vars; a variable: name, value)",
+            "pull: snapshot, identity, vars; a variable: name, value; after a failure: "
+            "rollback (reset | restored | failed), dirty, storage (unknown), note)",
             job=s, status_url=s, status={"$ref": "#/components/schemas/ConsoleJob"}),
+        "BootenvDirty": obj("The unsaved-changes mark of a mapping, cleared: whether there "
+                            "was one", mapping=s, dirty={"type": "object", "nullable": True},
+                            cleared={"type": "boolean"}),
     }
 
 
@@ -1087,8 +1091,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     apply_text = (
         "Apply to the board. JSON {\"profile\": name, \"values\": {param: value}, \"mode\": "
         "merge|exact|factory, \"method\": auto|A|B|C, \"verify\": \"reboot\" (also reset and "
-        "read it again), \"save\": false (no saveenv), \"reset\": false (never reset the "
-        "board), \"force\": true (env default -f, setenv -f on protected variables), "
+        "read it again), \"save\": false (no saveenv), \"reset\": true | false (absent: "
+        "reset only when no network client is connected to the mapping), \"reset_first\": "
+        "true (reset before anything: clears an unsaved-changes mark), \"force\": true (env default -f, setenv -f on protected variables), "
         "\"ram_addr\", \"expect\": {\"serial#\": ...}}; or the environment itself: "
         "{\"text\" | \"vars\"} in JSON, a multipart form with `file` (and the fields), or a "
         "text/plain body (the fields as query parameters, values.<name>=...): name=value "
@@ -1191,9 +1196,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "password as ******)." + who,
                     "responses": {"200": {"description": "text/plain", "content": {
                         "text/plain": {"schema": {"type": "string"}}}},
-                        "404": {"$ref": "#/components/responses/NotFound"}}}},
+                        **{code: {"$ref": f"#/components/responses/{name}"} for code, name in (
+                            ("401", "Unauthorized"), ("403", "Forbidden"),
+                            ("404", "NotFound"), ("503", "SetupIncomplete"))}}}},
         "/bootenv/jobs/{jid}/stop": {
-            "post": op("Stop a bootloader job (nothing is stored before saveenv)",
+            "post": op("Stop a bootloader job (a change to the RAM environment is rolled back)",
                        ("200", "ConsoleJob", "the job"), "NotFound", write=True,
                        parameters=[p("jid")], description=who.strip())},
         "/bootenv/bulks/{bid}": {
@@ -1205,8 +1212,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/mappings/{mid}/bootenv": {
             "get": op("Read the board's environment (a job; a snapshot)", started, "NotFound",
                       "Conflict", operator=True, parameters=[p("mid"), wait_q, profile_q],
-                      description="The same as POST .../bootenv/pull. reset=false: never reset "
-                                  "the board." + who)},
+                      description="The same as POST .../bootenv/pull. reset=true: reset "
+                                  "the board when it shows no prompt (default: never)." + who)},
         "/mappings/{mid}/bootenv/pull": {
             "post": op("Read the board's environment (a job; a snapshot)", started,
                        "NotFound", "Conflict", write=True,
@@ -1243,11 +1250,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "before and written back. Body as an apply's; \"force\": "
                                    "env default -f." + adm)},
         "/mappings/{mid}/bootenv/{name}": {
-            "get": op("Read one variable (a job)", started, "NotFound", "Conflict",
-                      operator=True, parameters=[p("mid"), p("name"), wait_q, profile_q],
+            "get": op("Read one variable (a job)", started, "BadRequest", "NotFound",
+                      "Conflict", operator=True,
+                      parameters=[p("mid"), p("name"), wait_q, profile_q],
                       description="result.bootenv.value (null: not set). A variable named "
                                   "apply, factory, pull, default or vars: .../bootenv/vars/"
-                                  "{name}." + who),
+                                  "{name}. Names are 1-128 letters, digits or _ . : / + @ % "
+                                  ", # - not starting with - or # (else 400, no job)." + who),
             "put": op("Set one variable (a job: setenv, read back, saveenv)", started,
                       "BadRequest", "NotFound", "Conflict", write=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q], body=json_body,
@@ -1256,14 +1265,32 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "delete": op("Delete one variable (a job)", started, "NotFound", "Conflict",
                          write=True, parameters=[p("mid"), p("name"), wait_q, profile_q],
                          description=who.strip())},
+        "/mappings/{mid}/bootenv/dirty": {
+            "delete": op("Clear the mapping's unsaved-changes mark (after a reset)",
+                         ("200", "BootenvDirty", "{mapping, dirty: null, cleared}"),
+                         "NotFound", write=True, parameters=[p("mid")],
+                         description="A job that could not roll its RAM changes back marks "
+                                     "the mapping: no job runs saveenv there until the board "
+                                     "was reset. Clear it once the board was reset by hand."
+                                     + cfg)},
+        "/mappings/{mid}/bootenv/vars/{name}/read": {
+            "post": op("Read one variable (a job; the pages' call)", started, "BadRequest",
+                       "NotFound", "Conflict", write=True,
+                       parameters=[p("mid"), p("name"), wait_q, profile_q],
+                       body={"required": False, "content": {"application/json": {
+                           "schema": o()}}},
+                       description="The same as GET .../bootenv/vars/{name}." + who)},
         "/mappings/{mid}/bootenv/vars/{name}": {
-            "get": op("Read one variable (any name)", started, "NotFound", operator=True,
+            "get": op("Read one variable (also apply, default, ...)", started, "BadRequest",
+                      "NotFound", operator=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q],
                       description=who.strip()),
-            "put": op("Set one variable (any name)", started, "BadRequest", "NotFound",
+            "put": op("Set one variable (also apply, default, ...)",
+                      started, "BadRequest", "NotFound",
                       write=True, parameters=[p("mid"), p("name"), wait_q, profile_q],
                       body=json_body, description=who.strip()),
-            "delete": op("Delete one variable (any name)", started, "NotFound", write=True,
+            "delete": op("Delete one variable (also apply, default, ...)",
+                         started, "BadRequest", "NotFound", write=True,
                          parameters=[p("mid"), p("name"), wait_q, profile_q],
                          description=who.strip())},
     }
