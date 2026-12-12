@@ -2,7 +2,8 @@
 download, delete), the flight recorder (what the bus's ring buffer holds as a log file: a
 download, or a file kept on the server), captures started and stopped by triggers,
 replays of a log file into a bus (one of its recordings, or a file uploaded with the
-request), and the serial + CAN timeline (not of one bus: /can/timelines). The engine is
+request) or of a time range or session of its traffic history (.../replays/history), and
+the serial + CAN timeline (not of one bus: /can/timelines). The engine is
 ser2netweb/can/record.py, replay.py and timeline.py (CanManager.records).
 
 Like routes/can.py's calls, each is written once and offered twice (CanCalls' helpers,
@@ -122,12 +123,18 @@ def export_query(q: Any) -> dict[str, Any]:
     return spec
 
 
+def history_replay_query(q: Any) -> dict[str, Any]:
+    """A HistoryReplaySpec as JSON from the query of GET .../replays/history/preview: from,
+    to (ns or RFC 3339), session, direction, ids, exclude."""
+    return _query_spec(q, ("from", "to", "ids", "direction"), (), ("session",), ("exclude",))
+
+
 def replay_query(q: Any) -> dict[str, Any]:
     """A ReplaySpec as JSON from the query of an upload (POST .../replays with the file as
     the body); remap as "123=456, 7E0=7E8"."""
     spec = _query_spec(q, ("ids", "bus", "direction", "format"),
                        ("speed", "start_s", "end_s", "gap_ms", "loop_gap_ms", "late_ms"),
-                       ("loops", "max_age_ms"), ("exclude", "step"))
+                       ("loops", "max_age_ms"), ("exclude", "step", "asap"))
     remap = q.get("remap")
     if remap:
         spec["remap"] = remap_pairs(remap)
@@ -660,6 +667,66 @@ class CanRecordCalls(CanCalls):
             await asyncio.to_thread(fh.close)
         return size
 
+    async def replay_history_start(self, request: Request, c: Caller) -> Response:
+        """POST .../replays/history: a time range or a session of the bus's traffic history
+        played into the bus as the caller (can/history_replay.py): the same job, transmit
+        policy, locks and refusals as a file's replay, listed and controlled with them.
+        JSON {"from", "to": ns since 1970 or RFC 3339, "session": a session of the history,
+        ...the replay's settings but bus and format, "asap": as fast as the bus takes
+        them}. Audited (can_history_replay) and noted in the history (job-start)."""
+        from ...can.history_replay import HistoryReplaySpec
+        from ...can.jobs import JobError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        body, bad = await _json_body(request)
+        if bad is not None or (bad := _object(body)) is not None:
+            return bad
+        try:
+            spec = HistoryReplaySpec.from_dict(body)
+        except JobError as e:
+            return _job_refused(c, e)
+        if self._hub(bus) is None:
+            return _stopped(c)
+        records = self._records()
+
+        def start() -> dict[str, Any]:
+            job = records.history_replay(bus.id, spec, user=c.user, role=c.role, peer=c.ip)
+            return dict(job.status())
+
+        try:
+            status = await asyncio.to_thread(start)
+        except JobError as e:
+            return _job_refused(c, e)
+        shown = (status.get("result") or {}).get("file") or "history"
+        self._log(c, f"CAN replay {status['id']} on {bus.label()}: {shown}")
+        self._audit(c, "can_history_replay", f"{bus.label()}: {status['id']}, {shown}")
+        return JSONResponse(status, status_code=201)
+
+    async def replay_history_preview(self, request: Request, c: Caller) -> Response:
+        """GET .../replays/history/preview?from=&to=&session=&direction=&ids=&exclude=: what
+        a replay of that part of the bus's traffic history would send (frames, rx / tx,
+        first and last time, duration, the most frequent identifiers), counted for at most
+        a few seconds (complete: false when it stopped there)."""
+        from ...can.history_replay import HistoryReplaySpec
+        from ...can.jobs import JobError
+        bus = self._bus(request)
+        if bus is None:
+            return _not_found(c)
+        try:
+            spec = HistoryReplaySpec.from_dict(history_replay_query(request.query_params))
+        except ValueError as e:
+            return _error(400, "invalid_parameter", str(e) if c.rest
+                          else _("Refused: {0}").format(e))
+        except JobError as e:
+            return _job_refused(c, e)
+        records = self._records()
+        try:
+            found = await asyncio.to_thread(records.history_preview, bus.id, spec)
+        except JobError as e:
+            return _job_refused(c, e)
+        return JSONResponse({"id": bus.id, **found})
+
     async def replay_get(self, request: Request, c: Caller) -> Response:
         bus = self._bus(request)
         if bus is None:
@@ -963,6 +1030,8 @@ RECORD_CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("POST", "/buses/{bid}/captures/{job}/fire", "operator", "capture_fire", 0),
     ("GET", "/buses/{bid}/replays", "viewer", "replays", 0),
     ("POST", "/buses/{bid}/replays", "operator", "replay_start", REPLAY_UPLOAD_MAX),
+    ("POST", "/buses/{bid}/replays/history", "operator", "replay_history_start", 0),
+    ("GET", "/buses/{bid}/replays/history/preview", "operator", "replay_history_preview", 0),
     ("GET", "/buses/{bid}/replays/{job}", "viewer", "replay_get", 0),
     ("POST", "/buses/{bid}/replays/{job}/pause", "operator", "replay_pause", 0),
     ("POST", "/buses/{bid}/replays/{job}/resume", "operator", "replay_resume", 0),

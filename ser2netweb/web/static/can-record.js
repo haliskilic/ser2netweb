@@ -630,6 +630,7 @@
       });
     });
     CAN.whileShown(panel, "replay", 1000, list.refresh);
+    document.addEventListener("can:replay-started", list.refresh);   // (from the history)
     document.addEventListener("can:tab", function (e) { if (e.detail === "replay") loadFiles(); });
     if (!panel.hidden) loadFiles();
   }

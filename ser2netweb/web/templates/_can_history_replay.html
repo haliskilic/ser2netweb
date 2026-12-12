@@ -1,0 +1,60 @@
+{#- Replay from the traffic history (#205): a dialog that sends a time range or one session of
+    the bus's history into the bus, through its transmit policy and locks, as the person who
+    asks (operators and admins). static/can-history-replay.js opens it from any element with
+    data-history-replay (optional data-from / data-to: ns since the epoch as text, or
+    data-session: a history session number, to fill it in), shows a preview (GET
+    /api/can/buses/{id}/replays/history/preview) and starts the replay (POST
+    .../replays/history); the replay is then listed and controlled on the Replay tab.
+    Included once by can_bus.html, outside its tab panels (a dialog in a hidden panel would
+    not show): the Replay tab's button and the History tab's buttons only carry
+    data-history-replay and the data-* above. Needs `bus` and `can_operate`. #}
+{% if can_operate %}
+<div hidden id="can-history-replay-i18n" data-can-i18n="{{ {
+  'hr_bad_time': _('Give the start of the range (date and time).'),
+  'hr_bad_session': _('Give a session number of the history.'),
+  'hr_counting': _('Counting…'),
+  'hr_preview': _('{0} frames ({1} received, {2} sent by sessions), {3} s, identifiers {4}.'),
+  'hr_preview_more': _('Counted so far (the range is large): {0} frames.'),
+  'hr_preview_none': _('No frame of this range would be sent.'),
+  'hr_started': _('Replaying from the history: {0} ({1}). The Replay tab shows its progress.')
+} | tojson | forceescape }}"></div>
+<dialog class="can-dialog" id="history-replay" data-history-replay-dialog aria-labelledby="hr-title">
+  <form class="mform" method="dialog" data-hr-form>
+    <h3 id="hr-title" class="mb-sm">{{ _("Replay from the traffic history") }}</h3>
+    <p class="sub mb-sm">{{ _("Frames of this bus’s traffic history sent to the bus again, as you, through its transmit policy and locks. Frames that never reached the bus and error frames are not sent.") }}</p>
+    {% if bus.bus.listen_only %}<div class="banner warn">{{ _("The adapter only listens: it can’t send. An admin changes that in the bus’s form (Take part in the bus).") }}</div>
+    {% elif not bus.tx.enabled %}<div class="banner warn">{{ _("Transmission is off for this bus. An admin switches it on in the bus’s form.") }}</div>{% endif %}
+    <div class="send-flags">
+      <label class="chk"><input type="radio" name="hr_source" id="hr-src-range" value="range" checked> {{ _("a time range") }}</label>
+      <label class="chk"><input type="radio" name="hr_source" id="hr-src-session" value="session"> {{ _("one session") }}</label>
+    </div>
+    <div class="send-grid">
+      <label class="wide" data-hr-src="range">{{ _("From") }} <input type="datetime-local" name="from" id="hr-from" step="0.001"></label>
+      <label class="wide" data-hr-src="range">{{ _("To") }} <input type="datetime-local" name="to" id="hr-to" step="0.001" title="{{ _('empty: now') }}"></label>
+      <label class="narrow" data-hr-src="session">{{ _("Session") }} <input type="number" name="session" id="hr-session" min="1" step="1"></label>
+      <label class="narrow">{{ _("Frames") }}
+        <select name="direction" id="hr-direction">
+          <option value="">{{ _("all (a session: its own)") }}</option>
+          <option value="all">{{ _("all") }}</option>
+          <option value="rx">{{ _("received ones") }}</option>
+          <option value="tx">{{ _("sent by sessions") }}</option>
+        </select></label>
+    </div>
+    <div class="send-grid">
+      <label class="narrow">{{ _("Speed") }} <input type="number" name="speed" id="hr-speed" min="0.01" max="1000" step="any" value="1"></label>
+      <label class="narrow">{{ _("Loops") }} <input type="number" name="loops" id="hr-loops" min="0" max="1000000" value="1" title="{{ _('0: until stopped') }}"></label>
+      <label class="wide">{{ _("Identifiers") }} <input type="text" name="ids" id="hr-ids" placeholder="100-1FF, 7DF" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    </div>
+    <div class="send-flags">
+      <label class="chk"><input type="checkbox" name="asap" id="hr-asap"> {{ _("as fast as possible (the recorded times ignored)") }}</label>
+      <label class="chk"><input type="checkbox" name="exclude" id="hr-exclude"> {{ _("all but these identifiers") }}</label>
+    </div>
+    <p class="sub mb-sm" data-hr-msg role="status" aria-live="polite"></p>
+    <div class="send-flags">
+      <button type="button" class="btn" id="hr-preview" data-hr-preview>{{ _("Preview") }}</button>
+      <button type="button" class="btn primary" id="hr-go" data-hr-go>{{ _("Start the replay") }}</button>
+      <button type="button" class="btn" id="hr-cancel" data-hr-cancel>{{ _("Cancel") }}</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}

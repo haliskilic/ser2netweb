@@ -1597,6 +1597,13 @@ def main():
                                      ("replay", CAN_IDS[0])):
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
+                    # replay from the traffic history: its dialog, opened from the Replay tab
+                    page.click("#rp-history")
+                    page.wait_for_selector("dialog#history-replay[open]")
+                    page.click("#hr-src-session")
+                    page.wait_for_timeout(200)
+                    check(f"{lang} CAN bus history replay @{w}")
+                    page.click("#hr-cancel")
                     can_bittiming()
                     check(f"{lang} CAN bit timing @{w}")
                     can_timeline()

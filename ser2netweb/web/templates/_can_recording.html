@@ -240,6 +240,13 @@
     <p class="sub mb-sm" data-rp-msg role="status" aria-live="polite"></p>
   </form>
   <div class="can-box">
+    <h3 class="mb-sm">{{ _("Replay from the traffic history") }}</h3>
+    <p class="sub mb-sm">{{ _("A time range or one session of what this bus carried, sent to it again.") }}</p>
+    <div class="send-flags">
+      <button type="button" class="btn" id="rp-history" data-history-replay>{{ _("Replay from the history…") }}</button>
+    </div>
+  </div>
+  <div class="can-box">
     <h3 class="mb-sm">{{ _("Replays") }}</h3>
     <div data-rp-list role="status" aria-live="polite"><p class="muted">{{ _("Loading…") }}</p></div>
   </div>

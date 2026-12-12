@@ -1797,6 +1797,48 @@ class RecordManager:
                 with self._upload_lock:
                     self._uploading.discard(_norm_path(os.path.dirname(path)))
 
+    def _history_source(self, bus_id: str) -> tuple[Any, Any, str]:
+        """(the reader of the bus's traffic history, a function that has its store write
+        what it collected or None, the line's key). JobError when there is no history."""
+        history = getattr(self.can.state, "history", None)
+        if history is None:
+            raise JobError("unavailable", "This server keeps no traffic history.")
+        from ..history.manager import bus_key
+        key = bus_key(bus_id)
+        store = history.store(key)
+
+        def flush() -> None:
+            from .history_replay import FLUSH_S
+            feed = getattr(self.can.hub(bus_id), "history", None)
+            if feed is not None:   # (what the hub queued for the history, handed over)
+                feed.sync()
+            store.flush().result(timeout=FLUSH_S)
+
+        return history.reader(key), (flush if store is not None else None), key
+
+    def history_replay(self, bus_id: str, spec: Any, *, user: str, role: str,
+                       peer: str = "") -> Any:
+        """Starts a replay of a time range or a session of the bus's traffic history into
+        the bus (history_replay.HistoryReplayJob; operators): the same job, policy, locks
+        and refusals as replay() of a file. Blocking (it reads the history)."""
+        from .history_replay import HistoryReplayJob
+        hub = self._hub(bus_id)
+        reader, flush, key = self._history_source(bus_id)
+        job = HistoryReplayJob(hub, spec, user=user, role=role, peer=peer,
+                               audit=self.can.job_audit(bus_id), reader=reader, flush=flush,
+                               log=self._logger(bus_id), key=key)
+        return self.jobs.add(job)
+
+    def history_preview(self, bus_id: str, spec: Any) -> dict[str, Any]:
+        """What history_replay() of `spec` would send (history_replay.preview). Blocking."""
+        from .history_replay import HistoryReplaySpec, preview
+        if self.can.state.config.get_can_bus(bus_id) is None:
+            raise JobError("not-found", f"No such CAN bus: {bus_id}.")
+        if not isinstance(spec, HistoryReplaySpec):
+            spec = HistoryReplaySpec.from_dict(spec)
+        reader, flush, _key = self._history_source(bus_id)
+        return preview(reader, spec, flush=flush)
+
     def upload_path(self, bus_id: str, name: str) -> str:
         """Where a log file uploaded for a replay of the bus goes: <data>/can/<bus id>/replay/
         <random>/<name> (a folder of its own, made now; the name is the caller's safe

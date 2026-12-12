@@ -3,11 +3,13 @@ policy, as a session of kind "job" of the user who started it (the hub's transmi
 names that user; a transmit lock, the allow-list, the rate limit apply to it as to any
 client).
 
-Any file formats/ reads (candump, ASC, CSV, TRC, pcapng/pcap, BLF; .gz too). Options
-(ReplaySpec): a speed factor, a number of loops, start and end offsets from the file's
-first frame, an identifier filter and remapping, the frames of one bus of the file, rx or
-tx frames only, fixed gaps instead of the file's time stamps, step mode (the next frame on
-request), pause / resume. Frames are sent at absolute deadlines (the time of the first
+Any file formats/ reads (candump, ASC, CSV, TRC, pcapng/pcap, BLF; .gz too), or a time
+range or session of the bus's traffic history (history_replay.HistoryReplayJob, the same
+job with another source). Options (ReplaySpec): a speed factor, a number of loops, start
+and end offsets from the file's first frame, an identifier filter and remapping, the frames
+of one bus of the file, rx or tx frames only, fixed gaps instead of the file's time stamps,
+as fast as the bus takes them (asap), step mode (the next frame on request), pause /
+resume. Frames are sent at absolute deadlines (the time of the first
 frame plus each frame's offset divided by the speed, on the monotonic clock), so delays
 never add up; a frame handed to the hub later than late_ms after its deadline counts as
 late, and the echo of each frame tells how far behind the plan it went on the wire (lag).
@@ -29,11 +31,12 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Generator, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Optional
 
 from ..i18n import ngettext
 from .formats import FormatError, FormatUnavailable, Reader, detect, open_reader
-from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT, TxRequest, parse_id
+from .frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT, Frame, TxRequest,
+                    parse_id)
 from .jobs import HubPort, Job, JobError, refusal_error
 from .record import FrameFilter, _bool, _known_keys, _number, _text
 
@@ -64,9 +67,11 @@ class ReplaySpec:
     late_ms: float = 5.0          # handed over later than this after its time: late
     format: str = ""              # the file's format ("" from its content)
     max_age_ms: int = 0           # a frame not sent within this is given up (0: the bus's)
+    asap: bool = False            # every frame as soon as the bus takes it (no times)
 
-    KEYS = ("speed", "loops", "start_s", "end_s", "ids", "exclude", "remap", "bus",
-            "direction", "gap_ms", "loop_gap_ms", "step", "late_ms", "format", "max_age_ms")
+    KEYS: ClassVar[tuple[str, ...]] = (
+        "speed", "loops", "start_s", "end_s", "ids", "exclude", "remap", "bus", "direction",
+        "gap_ms", "loop_gap_ms", "step", "late_ms", "format", "max_age_ms", "asap")
 
     @classmethod
     def from_dict(cls, d: Any) -> ReplaySpec:
@@ -93,13 +98,17 @@ class ReplaySpec:
                    loop_gap_ms=_number(d, "loop_gap_ms", 0.0, w, 0, 3_600_000) or 0.0,
                    step=_bool(d, "step", False, w),
                    late_ms=_number(d, "late_ms", 5.0, w, 0, 60_000) or 0.0,
-                   format=_text(d, "format", "", w), max_age_ms=max_age)
+                   format=_text(d, "format", "", w), max_age_ms=max_age,
+                   asap=_bool(d, "asap", False, w))
         spec.check()
         return spec
 
     def check(self) -> None:
         if self.direction not in ("all", "rx", "tx"):
             raise JobError("bad-request", "replay.direction must be all, rx or tx.")
+        if self.asap and self.gap_ms:
+            raise JobError("bad-request", "replay.asap and replay.gap_ms don't go together: "
+                           "as fast as possible, or a fixed gap.")
         if self.end_s and self.end_s <= self.start_s:
             raise JobError("bad-request", "replay.end_s must be after start_s.")
         self.filter()
@@ -173,6 +182,7 @@ class ReplayJob(Job):
     kind = "replay"
     Params = ReplaySpec
     transmits = True
+    source = "file"       # where the frames come from (history_replay.py: "history")
     WINDOW = 256          # frames handed to the hub and not answered yet, at most
     PUBLISH_S = 0.25      # the status shows the frames' results at least this often
     BATCH_NS = 200_000    # frames due within this much of the first of a batch go with it
@@ -228,7 +238,20 @@ class ReplayJob(Job):
 
     # ------------------------------------------------------------------ the job
     def prepare(self) -> None:
-        """Checks the file and the transmission policy now (in the caller's thread)."""
+        """Checks the source and the transmission policy now (in the caller's thread)."""
+        self.check_source()
+        self._tx = self.port(kind="job", may_tx=True, want_own=False, want_errors=False,
+                             filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
+        tx = getattr(self.hub.bus, "tx", None)
+        queue = getattr(tx, "session_queue", 1000) if tx is not None else 1000
+        self._window = max(1, min(self.WINDOW, int(queue) // 2 or 1))
+        code = self._tx.refusal(0)
+        if code in ENDING:
+            raise refusal_error(code)
+        self._publish()
+
+    def check_source(self) -> None:
+        """JobError unless the file is there and holds a CAN frame."""
         if not self.path or not os.path.isfile(self.path):
             raise JobError("not-found", f"No such file: {os.path.basename(self.path)}.")
         reader = open_log(self.path, self.spec.format)
@@ -241,15 +264,6 @@ class ReplayJob(Job):
         if first is None:
             why = f" ({reader.problems[0]})" if reader.problems else ""
             raise JobError("bad-request", f"{self.name}: no CAN frame in it{why}.")
-        self._tx = self.port(kind="job", may_tx=True, want_own=False, want_errors=False,
-                             filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
-        tx = getattr(self.hub.bus, "tx", None)
-        queue = getattr(tx, "session_queue", 1000) if tx is not None else 1000
-        self._window = max(1, min(self.WINDOW, int(queue) // 2 or 1))
-        code = self._tx.refusal(0)
-        if code in ENDING:
-            raise refusal_error(code)
-        self._publish()
 
     def run(self) -> None:
         self._scan()
@@ -283,6 +297,17 @@ class ReplayJob(Job):
 
     def summary(self) -> str:
         return ngettext("{0} frame sent.", "{0} frames sent.", self.sent).format(self.sent)
+
+    def history_details(self) -> dict[str, Any]:
+        spec = self.spec
+        return {"source": self.source, "file": self.name, "speed": spec.speed,
+                "asap": spec.asap, "loops": spec.loops, "direction": spec.direction,
+                "ids": spec.ids, **self.source_details()}
+
+    def history_result(self) -> dict[str, Any]:
+        return {"sent": self.sent, "submitted": self.submitted, "late": self.late,
+                "expired": self.expired, "failed": self.failed, "refused": dict(self.refused),
+                "stopped_by": self.stopped_by}
 
     # ------------------------------------------------------------------ control
     def pause(self) -> None:
@@ -377,21 +402,31 @@ class ReplayJob(Job):
                                                "more: " + e.detail)
 
     # ------------------------------------------------------------------ the thread
+    def _records(self) -> Generator[tuple[Frame, bool], None, None]:
+        """The frames of the source, in order: (frame, usable) (not usable: a frame of
+        another bus of the file; skipped, but the window's offsets count from the first
+        frame of the file)."""
+        reader = open_log(self.path, self.spec.format)
+        bus = self.spec.bus
+        try:
+            for rec in reader:
+                yield rec.frame, not bus or rec.bus == bus
+        finally:
+            reader.close()
+
     def _frames(self) -> Generator[tuple[int, TxRequest], None, None]:
         """(offset in ns from the first frame of the window, at speed 1, the request) of the
-        frames of one loop."""
-        reader = open_log(self.path, self.spec.format)
+        frames of one loop (asap: all at offset 0)."""
         spec = self.spec
         first_ts: Optional[int] = None
         window_ts: Optional[int] = None
         k = 0
+        records = self._records()
         try:
-            for rec in reader:
-                f = rec.frame
+            for f, usable in records:
                 if first_ts is None:
                     first_ts = f.ts
-                if f.can_id & CAN_ERR_FLAG or (spec.bus and rec.bus != spec.bus) \
-                        or not self._filter.match(f):
+                if f.can_id & CAN_ERR_FLAG or not usable or not self._filter.match(f):
                     self.skipped += 1
                     continue
                 rel = f.ts - first_ts
@@ -402,7 +437,12 @@ class ReplayJob(Job):
                     break
                 if window_ts is None:
                     window_ts = f.ts
-                offset = int(k * spec.gap_ms * 1e6) if spec.gap_ms else max(0, f.ts - window_ts)
+                if spec.asap:
+                    offset = 0
+                elif spec.gap_ms:
+                    offset = int(k * spec.gap_ms * 1e6)
+                else:
+                    offset = max(0, f.ts - window_ts)
                 k += 1
                 can_id = f.can_id
                 key = can_id & ~CAN_RTR_FLAG
@@ -412,7 +452,7 @@ class ReplayJob(Job):
                                         b"" if can_id & CAN_RTR_FLAG else f.data, 0,
                                         self.spec.max_age_ms * 1_000_000)
         finally:
-            reader.close()
+            records.close()
 
     def _scan(self) -> None:
         count = 0
@@ -522,7 +562,7 @@ class ReplayJob(Job):
                     reqs.append(req._replace(ref=self._ref))
                     self._planned[self._ref] = self._wall_base + self._shift + planned
                     late = now_mono - self._deadline(planned)
-                    if late > late_ns and not self._step_mode:
+                    if late > late_ns and not self._step_mode and not self.spec.asap:
                         self.late += 1
                         self.max_late_ms = max(self.max_late_ms, late / 1e6)
                 self._outstanding += len(reqs)
@@ -571,6 +611,11 @@ class ReplayJob(Job):
                 if self.lag_count else None,
                 "lag_max_ms": round(self.lag_max_ms, 3), "position_s": round(self.position_s, 6),
                 "step_mode": self._step_mode, "paused": self._paused_at is not None,
-                "steps_waiting": self._steps, "stopped_by": self.stopped_by}
+                "steps_waiting": self._steps, "stopped_by": self.stopped_by,
+                "source": self.source, **self.source_details()}
         with self._lock:
             self.result_data = out
+
+    def source_details(self) -> dict[str, Any]:
+        """What the status says of the source besides its name (`file`)."""
+        return {}
