@@ -25,9 +25,11 @@ from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
 from . import ops, updates
+from ...history.capture import Session
+from ...history.manager import mapping_key
 from .common import (
-    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, notice, read_form,
-    reason, sees_to_device, start_failed,
+    TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
+    console_interactive, notice, read_form, reason, sees_to_device, start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -189,6 +191,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if dup is None:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)")
+        await ops.record_change(state, dup.id, "added", acting_user(request))
         return Response("", headers={**TRIGGER, **notice(
             _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name))})
 
@@ -228,7 +231,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ids = [i for i in form.getlist("ids") if i]
         if not ids or len(ids) > 500:
             return PlainTextResponse(_("Select one or more mappings."), status_code=400)
-        results = await ops.apply_actions(state, ids, action)  # one save for all
+        results = await ops.apply_actions(state, ids, action,  # one save for all
+                                          acting_user(request))
         done, refused, failed = [], [], []
         for mid, res in zip(dict.fromkeys(ids), results, strict=True):
             if res.error is not None:  # (this one can't be started; the others go on)
@@ -346,7 +350,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not poll.points:
             return render(request, "_modbus_read.html", rows=[], error=_("There are no points "
                                                                           "to read."))
-        rows = await read_now(poll.points)
+        # (a session of the traffic history: who put these requests on the bus)
+        session = Session(state.history.line(mapping_key(m.id)), "web", client_ip(request),
+                          acting_user(request), getattr(current_user(request), "role", ""),
+                          may_write=False, action="modbus-read", points=len(poll.points))
+        try:
+            rows = await read_now(poll.points, sid=session.sid)
+        finally:
+            session.close("done")
         return render(request, "_modbus_read.html", error=None, more=len(poll.points) > len(rows),
                       rows=[{"name": p.name, "unit": p.unit, "value": v, "error": e}
                             for p, v, e in rows])
@@ -441,7 +452,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _traces_panel(request, m, error=_(
                 "Choose how long to record: 15 minutes, 1 hour or 24 hours."))
         try:
-            until = await state.captures.begin(m.id, minutes * 60)
+            until = await state.captures.begin(m.id, minutes * 60, acting_user(request))
         except capture.CaptureRefused:  # (traced already; deleted meanwhile)
             return await _traces_panel(request, m, error=_(
                 "This mapping is traced already (its trace file name is set): there is "
@@ -463,7 +474,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         error = ""
         try:
-            ended = await state.captures.end(m.id)
+            ended = await state.captures.end(m.id, user=acting_user(request))
         except ConfigError as e:  # ended, but config.json could not keep it
             ended, error = True, str(e)
         if ended:
@@ -510,7 +521,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         form = await read_form(request)
-        ok, msg, saved = await ops.save_mapping_from_form(state, form)
+        ok, msg, saved = await ops.save_mapping_from_form(state, form, acting_user(request))
         if not ok or saved is None:
             return _form_error(render, request, state, form, msg)
         state.log(f"mapping saved: {msg}")
@@ -634,7 +645,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         try:
-            removed = await ops.delete_mapping(state, request.path_params["mid"])
+            removed = await ops.delete_mapping(state, request.path_params["mid"],
+                                               user=acting_user(request))
         except ConfigError as e:  # not deleted
             return PlainTextResponse(_("Not deleted: {0}").format(e), status_code=400)
         if removed is None:
@@ -650,7 +662,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return PlainTextResponse(_("Unknown action"), status_code=400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, acting_user(request))
         if not res.found:  # (ops answers in English: the REST API and the cluster peers use it too)
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         if res.error is not None:  # nothing changed (a serial port in use, config.json, ...)

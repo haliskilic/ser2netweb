@@ -49,7 +49,8 @@ from ..starlette_compat import Route
 from ...updates.service import InstallRefused
 from . import ops
 from . import updates as updates_view
-from .common import Ctx, client_ip, csrf_failed, has_role, read_form, unchanged_or
+from .common import (Ctx, acting_user, client_ip, csrf_failed, has_role, read_form,
+                     unchanged_or)
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
 )
@@ -1656,7 +1657,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                             legacy: bool = False) -> Response:
         """`legacy`: the one-step import of 2.7 scripts, answered with the page as before."""
         try:
-            rows, new_maps, edit = await ops.import_mappings(state, plan, mode)
+            rows, new_maps, edit = await ops.import_mappings(state, plan, mode,
+                                                             acting_user(request))
         except ConfigError as e:
             error = _("Import rejected: {0}").format(e)
             if legacy:

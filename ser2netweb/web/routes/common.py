@@ -253,6 +253,19 @@ def current_user(request: HTTPConnection) -> User | None:
     return getattr(request.state, "user", None)
 
 
+def acting_user(request: HTTPConnection) -> str:
+    """Who acts, for the traffic history's sessions and line events: a REST API call's
+    token (api-token:<name>, "api-token" for the token of api_token_hash), else the
+    signed-in user ("(no login)" for an open-access visitor). A cluster peer's call names
+    its node's user with history.capture.peer_user()."""
+    token = getattr(request.state, "api_token", None)
+    if token is not None:
+        return token.audit_label
+    if request.url.path.startswith("/api/v1/"):
+        return "api-token"
+    return Ctx.actor(request)
+
+
 def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
 

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Optional
 
 from . import clock
 from .config import CAPTURE_MAX_S, ConfigError
+from .history.capture import mapping_event
 
 if TYPE_CHECKING:
     from .state import AppState
@@ -85,10 +86,11 @@ class Captures:
         left = self.left(mapping)
         return None if left is None else time.time() + left
 
-    async def begin(self, mapping_id: str, seconds: float) -> float:
+    async def begin(self, mapping_id: str, seconds: float, user: str = "") -> float:
         """Capture the mapping's traffic for `seconds` from now (a capture under way gets
         this as its new end). Returns the end (Unix seconds). Raises CaptureRefused, or
-        ConfigError when config.json can't be written (nothing changed then)."""
+        ConfigError when config.json can't be written (nothing changed then). A LINE_EVENT
+        capture-start by `user` in the mapping's traffic history."""
         if not 60 <= seconds <= CAPTURE_MAX_S:
             raise CaptureRefused("duration")
         async with self.state.edit_config(backup=False):
@@ -100,15 +102,19 @@ class Captures:
             until = m.options.trace_until = time.time() + seconds
             self._saved_too(mapping_id, until)
             self._ends[m.id] = (until, time.monotonic(), float(seconds))
+        mapping_event(self.state, mapping_id, "capture-start", user, seconds=seconds,
+                      until=round(until, 3))
         await self.state.supervisor.retrace(mapping_id)
         return until
 
-    async def end(self, mapping_id: str, until: Optional[float] = None) -> bool:
+    async def end(self, mapping_id: str, until: Optional[float] = None,
+                  user: str = "") -> bool:
         """End the mapping's capture now. Returns whether it had one. Its trace is closed
         (not one that is on by its trace file name) even when config.json can't be
         written: ConfigError is raised then, and the next start ends it for good.
         `until`: the end the watcher found due; a capture begun again meanwhile (another
-        end) is left alone, and False returned."""
+        end) is left alone, and False returned. A LINE_EVENT capture-end by `user` ("":
+        its time was over) in the mapping's traffic history."""
         try:
             async with self.state.edit_config(backup=False, keep_on_failure=True):
                 m = self.state.config.get_mapping(mapping_id)
@@ -120,6 +126,8 @@ class Captures:
                 self._ends.pop(mapping_id, None)
                 m.options.trace_until = 0.0
                 self._saved_too(mapping_id, 0.0)
+                mapping_event(self.state, mapping_id, "capture-end", user,
+                              why="stopped" if until is None else "time")
         finally:
             await self.state.supervisor.retrace(mapping_id)
         return True

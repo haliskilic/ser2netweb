@@ -34,6 +34,7 @@ from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
 from ...engine import netinfo, portlist
+from ...history.capture import peer_user
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
@@ -678,7 +679,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         mid, action = form.get("mapping_id", ""), form.get("action", "")
         if action not in ("start", "stop", "restart"):
             return _peer_json(a, {"error": "bad_action"}, 400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, peer_user(_peer_actor(a, form)))
         if not res.found:
             return _peer_json(a, {"error": "Mapping not found"}, 404)
         if res.error is not None:  # not saved, nothing changed: the controlling node says why
@@ -760,7 +761,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny:
             return deny
         form = await read_form(request)
-        ok, msg, saved = await ops.save_mapping_from_form(state, form)
+        ok, msg, saved = await ops.save_mapping_from_form(state, form,
+                                                          peer_user(_peer_actor(a, form)))
         if not ok or saved is None:
             return _peer_json(a, {"ok": False, "error": msg}, 400)
         ip = client_ip(request)

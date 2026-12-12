@@ -43,6 +43,7 @@ from .config import (
     AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
     valid_mapping_id,
 )
+from .history.capture import MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
@@ -713,6 +714,8 @@ class AppState:
         self.can = CanManager(self)
         # the traffic history of every mapping and CAN bus (ser2netweb/history/)
         self.history = HistoryManager(self)
+        # each mapping's runner records into its line (opened before the runner starts)
+        self.supervisor.history = MappingLines(self.history)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()

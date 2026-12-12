@@ -16,6 +16,11 @@ The page asks for protocol 2 with ?v=2 (a socket without it gets what 2.8 sent):
 
 A refused handshake (no session, another site's page) gets HTTP 403. After the handshake
 a close says why, with one of the CLOSE_* codes and a reason.
+
+Traffic history: each console is a session of the mapping's line (kind console: the user,
+role, address, whether it may write; what it types is TO_DEVICE in its name, and it closes
+with the bytes typed and shown), each hex view one of kind web (view: hex; it only
+watches); the console's BREAK is a LINE_EVENT by the user.
 """
 from __future__ import annotations
 
@@ -32,6 +37,8 @@ from starlette.routing import BaseRoute, Route, WebSocketRoute
 
 from ...engine import netguard
 from ...engine.bridge import TO_DEVICE
+from ...history.capture import Session
+from ...history.manager import mapping_key
 from ...i18n import _
 from .. import auth, proxy
 from .common import Ctx, client_ip, console_interactive, current_user, notice, sees_to_device
@@ -207,6 +214,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes were typed to the device (never what)
+        session = Session(state.history.line(mapping_key(v.mapping.id)), "console",
+                          client_ip(websocket), ctx.actor(websocket), v.user.role,
+                          may_write=interactive)
 
         async def sender() -> None:
             while True:
@@ -214,7 +224,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if dropped and v.v2:
                     await websocket.send_json({"dropped": dropped})
                 if chunks:
-                    await websocket.send_bytes(b"".join(chunks))
+                    out = b"".join(chunks)
+                    await websocket.send_bytes(out)
+                    session.received(len(out))
                     mon.sent()
                 if ended:  # mapping stopped
                     return
@@ -228,7 +240,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
                 if data and interactive:
-                    await v.runner.serial_write(data)
+                    # (the runner records it in the session's name once the port has it)
+                    if await v.runner.serial_write(data, session.sid):
+                        session.bytes_in += len(data)
                     written[0] += len(data)
 
         try:
@@ -239,6 +253,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             code, reason = await _serve(websocket, v, mon, sender, receiver)
         finally:
             v.runner.discard_monitor(mon)
+            session.close(reason or "closed")
             await _end(websocket, "console", v, code, reason, written[0])
             if written[0]:  # who wrote to the device, and how much (bounded: console_writes)
                 state.console_writes.add(client_ip(websocket), ctx.actor(websocket),
@@ -257,6 +272,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return
         to_device = sees_to_device(v.user, v.mapping)
         mon, (code, reason) = _TrafficMonitor(to_device=to_device), (1000, "")
+        session = Session(state.history.line(mapping_key(v.mapping.id)), "web",
+                          client_ip(websocket), ctx.actor(websocket), v.user.role,
+                          may_write=False, view="hex", to_device=to_device)
 
         async def sender() -> None:
             while True:
@@ -287,6 +305,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             code, reason = await _serve(websocket, v, mon, sender, receiver)
         finally:
             v.runner.discard_traffic_monitor(mon)
+            session.close(reason or "closed")
             await _end(websocket, "hex view", v, code, reason)
 
     # ---------------- serial BREAK (the console's "Send BREAK") ----------------
@@ -311,7 +330,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not console_interactive(current_user(request), mapping):
             return PlainTextResponse(_("The mapping is read-only: no serial BREAK is sent."),
                                      status_code=400)
-        if not await runner.send_break(f"web console, {ctx.actor(request)}"):
+        if not await runner.send_break(f"web console, {ctx.actor(request)}",
+                                       user=ctx.actor(request)):
             return PlainTextResponse(_("No serial BREAK was sent: the serial port is not open, "
                                        "or it can't send one (see the mapping's log)."),
                                      status_code=409)

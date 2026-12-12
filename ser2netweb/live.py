@@ -101,6 +101,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .config import AppConfig, ConfigError, MappingConfig, mqtt_clashes
+from .history.capture import peer_user
 from .i18n import _
 
 if TYPE_CHECKING:
@@ -474,6 +475,33 @@ def _record(state: AppState, op: str, outcome: Outcome, everything: bool, ip: st
         state.audit(ip, f"{prefix}{d.kind}_{op}", f"{d.name} ({d.change})", user=user)
 
 
+def _line_events(state: AppState, op: str, done: list[Done], user: str,
+                 everything: bool) -> list[Done]:
+    """The LINE_EVENT (save-default / revert, by `user`) in the traffic history of each
+    mapping and CAN bus done that has an open line now (called under config_lock, before
+    a revert takes away a line that existed live only); the others are returned, for
+    _later_events once their line is open (a revert that brings a deleted one back)."""
+    what = "save-default" if op == "save_default" else "revert"
+    later = []
+    for d in done:
+        key = ("m-" if d.kind == MAPPING else "c-") + d.id
+        if state.history.store(key) is None:
+            later.append(d)
+        else:
+            state.history.line(key).event(what, peer_user(user), change=d.change,
+                                          all=everything)
+    return later
+
+
+async def _later_events(state: AppState, op: str, done: list[Done], user: str,
+                        everything: bool) -> None:
+    for d in done:
+        key = ("m-" if d.kind == MAPPING else "c-") + d.id
+        if state.history.exists(key):
+            await state.history.ensure(key)
+    _line_events(state, op, done, user, everything)
+
+
 async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
                        ip: str = "local", user: str = "", api: bool = False) -> Outcome:
     """Make the live version of these ids their default (see the module docstring)."""
@@ -504,6 +532,9 @@ async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (),
             # and what an edit is held to, next to the rest of config.json
             _edit_check(disk, [state.saved.get_mapping(i) for i in todo_maps]
                         + [state.saved.get_can_bus(i) for i in todo_buses])
+            # (a deletion made for good has no open line any more: nothing recorded there)
+            _line_events(state, "save_default", outcome.changed, user,
+                         mappings is None and can_buses is None)
         gone_maps = [i for i in todo_maps if changes.mappings[i] == REMOVED]
         gone_buses = [i for i in todo_buses if changes.can_buses[i] == REMOVED]
     outcome.saved, outcome.backed_up = edit.saved, edit.backed_up
@@ -530,6 +561,7 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
     added_buses: list[str] = []
     dbs: dict[str, set[str]] = {}
     before = None
+    later: list[Done] = []   # the lines a revert brings back: recorded once they are open
     async with state.edit_config():
         changes = live_changes(state)
         unknown_maps: list[str] = []
@@ -552,6 +584,8 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
             # and what an edit is held to, next to the rest of what runs
             _edit_check(state.config, [state.config.get_mapping(i) for i in todo_maps]
                         + [state.config.get_can_bus(i) for i in todo_buses])
+            later = _line_events(state, "revert", outcome.changed, user,
+                                 mappings is None and can_buses is None)
         added_maps = [i for i in todo_maps if changes.mappings[i] == ADDED]
         added_buses = [i for i in todo_buses if changes.can_buses[i] == ADDED]
     if before is not None:
@@ -559,6 +593,8 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
         # a CAN bus whose adapter settings were set live starts afresh with the saved ones)
         applied = await reload.apply_changes(state, before)
         outcome.failed = applied.failed
+    if later:
+        await _later_events(state, "revert", later, user, mappings is None and can_buses is None)
     # what existed live only is gone for good: its files go, as a delete's did before
     for mid in added_maps:
         state.delete_mapping_log(mid)
