@@ -49,6 +49,7 @@ from ..starlette_compat import Route
 from ...updates.service import InstallRefused
 from . import ops
 from . import updates as updates_view
+from ...history.capture import Later
 from .common import (Ctx, acting_user, client_ip, csrf_failed, has_role, read_form,
                      unchanged_or)
 from .forms import (
@@ -2068,6 +2069,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         dropped: list[tuple[str, str]] = []
         cur = state.config
         prepared = None
+        events = Later(state)   # (the mappings' lines: live-change, via restore; once kept)
         try:
             async with state.history.changing(user=ctx.actor(request), ip=client_ip(request),
                                               why=f"backup {name}"), \
@@ -2087,7 +2089,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # the backup's mappings and CAN buses are the new defaults: what has no live
                 # change runs them (one it has as it is keeps its object, its runner's), a
                 # live change stays (live.rebase)
-                dropped = live.rebase(state, restored.mappings, restored.can_buses)
+                dropped = live.rebase(state, restored.mappings, restored.can_buses,
+                                      events=events, actor=acting_user(request),
+                                      via="restore")
                 reload.keep_env_address(cur.admin_ui)
                 if moved:
                     notes.append(_("TLS files the backup names in another data directory are "
@@ -2112,6 +2116,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                         "need their sign-in method on)"))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
+        events.emit()
         if with_accounts:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway
         # as a reload applies config.json: an unchanged mapping keeps running with its

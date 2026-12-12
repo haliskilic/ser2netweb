@@ -30,6 +30,7 @@ from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
+from .routes.common import acting_user
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
 from .routes.system import METRICS_TYPE, metrics_text
@@ -261,7 +262,7 @@ def build_api_routes(state: AppState) -> list[Route]:
                     raise ConfigError(conflict)
         except ConfigError as e:  # not saved: not created either
             return _not_saved(e)
-        await ops.record_change(state, mapping.id, "added", _caller(request))
+        await ops.record_change(state, mapping.id, "added", acting_user(request))
         await state.supervisor.apply_mapping(mapping)
         state.log(f"api: mapping created: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_create", f"{mapping.name} (live)",
@@ -319,7 +320,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({"error": "not_found"}, status_code=404)
         same = existing.to_dict() == mapping.to_dict()
         if not same:
-            await ops.record_change(state, mid, "changed", _caller(request))
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping updated: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_update", f"{mapping.name} (live)",
@@ -387,7 +388,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         except ops.StaleRevision:
             return JSONResponse(_STALE, status_code=412)
         if not same:
-            await ops.record_change(state, mid, "changed", _caller(request))
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping patched: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_patch", f"{mapping.name} (live)",
@@ -401,7 +402,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         try:
             removed = await ops.delete_mapping(
                 state, mid, expected=lambda m: _if_match(request, state, m),
-                user=_caller(request))
+                user=acting_user(request))
         except ConfigError as e:  # not deleted
             return _not_saved(e)
         except ops.StaleRevision:
@@ -436,7 +437,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         return JSONResponse(live_answer(live.MAPPING, mid, outcome,
@@ -487,7 +488,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=mids, can_buses=bids, ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         out: dict[str, Any] = {**outcome.to_json(), "count": len(outcome.changed),
@@ -507,7 +508,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action, _caller(request))
+        res = await ops.apply_action(state, mid, action, acting_user(request))
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -600,7 +601,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({"error": "validation", "detail": "minutes: a number from 1 to "
                                  f"{config.CAPTURE_MAX_S // 60} is expected"}, status_code=400)
         try:
-            until = await state.captures.begin(mid, minutes * 60, _caller(request))
+            until = await state.captures.begin(mid, minutes * 60, acting_user(request))
         except capture.CaptureRefused as e:
             if e.code == "not_found":
                 return JSONResponse(_NOT_FOUND, status_code=404)
@@ -628,7 +629,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse(_NOT_FOUND, status_code=404)
         warning = ""
         try:
-            ended = await state.captures.end(mid, user=_caller(request))
+            ended = await state.captures.end(mid, user=acting_user(request))
         except ConfigError as e:  # ended, but config.json could not keep it
             ended, warning = True, str(e)
         if ended:
@@ -676,7 +677,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({**answer, "rows": rows, "summary": ops.import_counts(rows),
                                  "valid": problem is None, "problem": problem, "applied": False})
         try:
-            rows, _new, _edit = await ops.import_mappings(state, plan, mode, _caller(request))
+            rows, _new, _edit = await ops.import_mappings(state, plan, mode, acting_user(request))
         except ConfigError as e:
             return JSONResponse({**answer, "error": "validation", "detail": str(e),
                                  "applied": False}, status_code=400)

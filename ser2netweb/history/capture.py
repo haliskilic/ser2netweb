@@ -150,7 +150,7 @@ class Recorder:
     def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "",
                      **attrs: Any) -> int:
         self.flush()
-        return self.line.open_session(kind, peer, user, role, **attrs)
+        return self.line.open_session(kind, peer, user, role, **actor_fields(user), **attrs)
 
     def close_session(self, sid: int, reason: str = "", **counters: Any) -> None:
         self.flush()
@@ -158,7 +158,7 @@ class Recorder:
 
     def event(self, what: str, user: str = "", sid: int = 0, **details: Any) -> None:
         self.flush()
-        self.line.event(what, user, sid, **details)
+        self.line.event(what, user, sid, **actor_fields(user), **details)
 
     def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0) -> None:
         self.flush()
@@ -257,7 +257,35 @@ def line_of(state: Any, key: str) -> Any:
 def record_event(state: Any, key: str, what: str, user: str = "", sid: int = 0,
                  **details: Any) -> None:
     """A LINE_EVENT in the history of the line `key` (see the module docstring)."""
-    line_of(state, key).event(what, user, sid, **details)
+    line = line_of(state, key)
+    if not isinstance(line, Recorder):   # (a Recorder adds them itself)
+        details = {**actor_fields(user), **details}
+    line.event(what, user, sid, **details)
+
+
+class Later:
+    """LINE_EVENTs decided inside a change of the configuration, written once the change
+    is kept (emit(); not at all when it fails): each line's store is taken when the event
+    is added, so a line the change takes away (a deletion) still gets its event."""
+
+    def __init__(self, state: Any) -> None:
+        self.state = state
+        self.items: list[tuple] = []
+
+    def add(self, key: str, what: str, user: str = "", **details: Any) -> None:
+        line = line_of(self.state, key)
+        self.items.append((line, getattr(line, "store", None), what, user, details))
+
+    def emit(self) -> None:
+        items, self.items = self.items, []
+        for line, store, what, user, details in items:
+            if store is None or getattr(line, "store", None) is store:
+                line.event(what, user, **details)
+            else:  # (the line was closed meanwhile: into the store it had)
+                flush = getattr(line, "flush", None)
+                if flush is not None:
+                    flush()
+                store.event(what, user, 0, **actor_fields(user), **details)
 
 
 def mapping_event(state: Any, mapping_id: str, what: str, user: str = "", sid: int = 0,
@@ -272,14 +300,39 @@ def bus_event(state: Any, bus_id: str, what: str, user: str = "", sid: int = 0,
     record_event(state, f"c-{bus_id}", what, user, sid, **details)
 
 
+class Actor(str):
+    """A user as the history records it: the name (the str itself, as it is shown) and how
+    it acts, recorded next to it as `auth` (local, ldap, oidc, anonymous, token, cluster)
+    and, for a cluster peer's call, `via` (the node). So an account whose name reads like a
+    cluster call ("ali (via hub)") is told apart from one by its auth."""
+
+    auth: str
+    via: str
+
+    def __new__(cls, name: str, auth: str = "", via: str = "") -> "Actor":
+        actor = super().__new__(cls, name)
+        actor.auth, actor.via = auth, via
+        return actor
+
+
+def actor_fields(user: Any) -> dict[str, str]:
+    """The structured fields of a user that is an Actor ({} for a plain name)."""
+    if not isinstance(user, Actor) or not user.auth:
+        return {}
+    return {"auth": user.auth, **({"via": user.via} if user.via else {})}
+
+
 _PEER_ACTOR = re.compile(r"cluster-peer:([^/]*)/(.+)", re.S)
 
 
-def peer_user(actor: str) -> str:
-    """The history's user of a cluster peer's call: "cluster-peer:NODE/USER" (the audit
-    log's, web/routes/cluster._peer_actor) as "USER (via NODE)"; anything else as it is."""
+def peer_user(actor: str) -> Actor:
+    """The history's user of a cluster peer's call (only for what cluster._peer_actor
+    gives): "cluster-peer:NODE/USER" as "USER (via NODE)", auth cluster, via NODE; the
+    bare "cluster-peer" (a node that names nobody) as it is."""
     m = _PEER_ACTOR.fullmatch(actor or "")
-    return f"{m.group(2)} (via {m.group(1) or '?'})" if m else (actor or "")
+    if m:
+        return Actor(f"{m.group(2)} (via {m.group(1) or '?'})", "cluster", m.group(1) or "?")
+    return Actor(actor or "cluster-peer", "cluster")
 
 
 class Session:
@@ -313,7 +366,9 @@ class Session:
         if store is None:
             self._sid = 0
         else:
-            extra = {"resumed": True} if self._tries else {}
+            extra: dict[str, Any] = {"resumed": True} if self._tries else {}
+            if not isinstance(self.line, Recorder):   # (a Recorder adds them itself)
+                extra.update(actor_fields(self.user))
             self._sid = self.line.open_session(self.kind, self.peer, self.user, self.role,
                                                **self.attrs, **extra)
         self._tries += 1
@@ -441,5 +496,6 @@ class MappingLines:
             pass
 
 
-__all__ = ["NULL_LINE", "MappingLines", "NullLine", "RepeatGate", "Session", "bus_event",
-           "line_of", "mapping_event", "peer_user", "record_event"]
+__all__ = ["NULL_LINE", "Actor", "MappingLines", "NullLine", "Recorder", "RefusalLimiter",
+           "RepeatGate", "Session", "actor_fields", "bus_event", "hand_over", "line_of",
+           "mapping_event", "peer_user", "record_event"]

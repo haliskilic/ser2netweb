@@ -554,7 +554,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         else why not (the change stays live)."""
         try:
             await live.save_default(state, mappings=mids, can_buses=(),
-                                    ip=ctx.client_ip(request), user=ctx.actor(request))
+                                    ip=ctx.client_ip(request), user=ctx.actor(request),
+                                    actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _("It was applied live, but not saved as default: {0}").format(
                 ops.live_refusal(e))
@@ -578,7 +579,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(),
-                               ip=ctx.client_ip(request), user=ctx.actor(request))
+                               ip=ctx.client_ip(request), user=ctx.actor(request),
+                               actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return live_refused(e)
         done = outcome.mappings[0] if outcome.mappings else None
@@ -619,7 +621,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             outcome = await op(state, mappings=None if kind == "mappings" else (),
                                can_buses=None if kind == "can_buses" else (),
-                               ip=ctx.client_ip(request), user=ctx.actor(request))
+                               ip=ctx.client_ip(request), user=ctx.actor(request),
+                               actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return live_refused(e)
         n = len(outcome.changed)

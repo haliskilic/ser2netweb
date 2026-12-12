@@ -774,7 +774,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if form.get("save_default") == "1":
             try:
                 await live.save_default(state, mappings=[saved.id], can_buses=(), ip=ip,
-                                        user=actor)
+                                        user=actor, actor=peer_user(actor))
                 out["saved"] = True   # (it is the default now: config.json may have it so)
             except (live.UnknownIds, ConfigError) as e:
                 out["save_error"] = ops.live_refusal(e)
@@ -800,7 +800,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
-                               user=_peer_actor(a, form))
+                               user=_peer_actor(a, form), actor=peer_user(_peer_actor(a, form)))
         except (live.UnknownIds, ConfigError) as e:
             return _peer_json(a, {"ok": False, "error": ops.live_refusal(e)}, 400)
         done = outcome.mappings[0] if outcome.mappings else None

@@ -23,6 +23,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
 from ...explain import explain
+from ...history.capture import Actor
 from ...i18n import _
 from .. import auth, proxy
 
@@ -253,17 +254,19 @@ def current_user(request: HTTPConnection) -> User | None:
     return getattr(request.state, "user", None)
 
 
-def acting_user(request: HTTPConnection) -> str:
-    """Who acts, for the traffic history's sessions and line events: a REST API call's
-    token (api-token:<name>, "api-token" for the token of api_token_hash), else the
-    signed-in user ("(no login)" for an open-access visitor). A cluster peer's call names
+def acting_user(request: HTTPConnection) -> Actor:
+    """Who acts, for the traffic history's sessions and line events (capture.Actor: the
+    name and how it acts): a REST API call's token (api-token:<name>, "api-token" for the
+    token of api_token_hash; auth token), else the signed-in user ("(no login)" for an
+    open-access visitor; auth local, ldap, oidc or anonymous). A cluster peer's call names
     its node's user with history.capture.peer_user()."""
     token = getattr(request.state, "api_token", None)
     if token is not None:
-        return token.audit_label
+        return Actor(token.audit_label, "token")
     if request.url.path.startswith("/api/v1/"):
-        return "api-token"
-    return Ctx.actor(request)
+        return Actor("api-token", "token")
+    user = current_user(request)
+    return Actor(Ctx.actor(request), (user.source or "local") if user is not None else "")
 
 
 def csrf_failed() -> PlainTextResponse:

@@ -22,7 +22,7 @@ from ...config import (
     ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
     sparkplug_identity, valid_mapping_id,
 )
-from ...history.capture import mapping_event
+from ...history.capture import Later, mapping_event
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
 from .forms import mapping_from_form
@@ -116,7 +116,8 @@ async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
                 raise ConfigError(conflict)
     except ConfigError as e:  # not saved, nothing changed (config.json unwritable too)
         return False, str(e), None
-    await record_change(state, mapping.id, "changed" if posted_id else "added", user)
+    if existing is None or existing.to_dict() != mapping.to_dict():  # (not a save of the same)
+        await record_change(state, mapping.id, "changed" if posted_id else "added", user)
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
@@ -338,6 +339,7 @@ async def delete_mapping(state: AppState, mid: str,
     id. Raises ConfigError when the deletion can't be made (then nothing is deleted),
     StaleRevision when `expected` (a test of the mapping, e.g. its revision) fails."""
     removed = None
+    later = Later(state)  # (its line's store taken now, while it is open; written once kept)
     async with state.edit_config():
         m = state.config.get_mapping(mid)
         if m and expected is not None and not expected(m):
@@ -345,8 +347,8 @@ async def delete_mapping(state: AppState, mid: str,
         if m:
             state.config.mappings.remove(m)
             removed = m
-            # (now, while its line is open: its history stays, the manifest says deleted)
-            mapping_event(state, m.id, "live-change", user, change="removed")
+            later.add(f"m-{m.id}", "live-change", user, change="removed")
+    later.emit()  # (its history stays: the manifest says deleted)
     if removed is not None:  # by the stored id, never the id from the request
         await state.forget_mappings([removed.id])  # (its runner and open log file)
         if state.saved.get_mapping(removed.id) is None:

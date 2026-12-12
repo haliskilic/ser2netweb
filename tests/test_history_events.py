@@ -30,6 +30,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from _asgi import App, cookies
 from _server import free_port
 
+from _formsubmit import browser_post
+
+from ser2netweb import reload
 from ser2netweb.history import capture
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import mapping_key
@@ -68,8 +71,9 @@ class Client:
             self.headers = {"Cookie": f"ser2net_csrf={CSRF}; ser2net_session={self.cookie}",
                             "X-CSRF-Token": CSRF, "HX-Request": "true"}
 
-    def call(self, method: str, path: str, body=None):
-        st, _h, text = self.a.call(method, path, json_body=body, headers=self.headers)
+    def call(self, method: str, path: str, body=None, fields=None):
+        st, _h, text = self.a.call(method, path, json_body=body, fields=fields,
+                                   headers=self.headers)
         try:
             return st, json.loads(text)
         except ValueError:
@@ -109,6 +113,16 @@ def test_events() -> None:
             did = [(e.attrs["what"], e.attrs["user"]) for e in line_events(evs)
                    if e.attrs["what"] in ("start", "restart", "stop")]
             assert did == [("start", "op"), ("restart", "op"), ("stop", "op")], did
+            # (how they act is recorded next to the name: an account here)
+            assert {e.attrs.get("auth") for e in line_events(evs)
+                    if e.attrs["what"] in ("start", "restart", "stop")} == {"local"}, evs
+            # a save of the form with nothing changed records no live change
+            st, page = op.call("GET", f"/api/mappings/{A}/form")
+            assert st == 200, page
+            fields = [(k, v) for k, v in browser_post(page) if k != "_csrf"]
+            st, body = op.call("POST", "/api/mappings/save", fields=fields + [("_csrf", CSRF)])
+            assert st == 200, body
+            assert not line_events(events(a, key), "live-change"), events(a, key)
             # ---- REST API: a change, save as default, revert, a timed capture
             st, body = robot.call("PATCH", f"/api/v1/mappings/{A}", {"name": "alpha2"})
             assert st == 200, body
@@ -131,15 +145,37 @@ def test_events() -> None:
                            ("live-change", tok, "changed"), ("revert", tok, "changed"),
                            ("capture-start", tok, None), ("capture-end", tok, None)], did
             assert line_events(evs, "capture-start")[0].attrs["seconds"] == 300
+            assert {e.attrs.get("auth") for e in line_events(evs, "live-change")} == {"token"}
+            # a reload of config.json that changes the mapping: live-change, via reload
+            with open(a.state.store.path, encoding="utf-8") as fh:
+                disk = json.load(fh)
+            disk["mappings"][0]["name"] = "alpha-r"
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                json.dump(disk, fh)
+            ok, text = a.loop.run_until_complete(reload.reload_config(a.state, "test",
+                                                                      user="admin"))
+            assert ok, text
+            ch = line_events(events(a, key), "live-change")[-1].attrs
+            assert (ch["change"], ch["via"], ch["user"]) == ("changed", "reload", "admin"), ch
+            # a deletion that is not made (a stale revision) records nothing
+            try:
+                a.loop.run_until_complete(ops.delete_mapping(a.state, A, expected=lambda m: False,
+                                                             user="op"))
+            except ops.StaleRevision:
+                pass
+            assert not [e for e in line_events(events(a, key), "live-change")
+                        if e.attrs.get("change") == "removed"]
             # the rename reached the manifest (the manager follows the configuration)
             a.loop.run_until_complete(a.state.history.sync())
             store.flush().result(10)
-            assert read_manifest(store.folder)["label"] == "alpha2", read_manifest(store.folder)
+            assert read_manifest(store.folder)["label"] == "alpha-r", read_manifest(store.folder)
             # ---- a cluster peer's call: "ali (via nodeA)"
             res = a.loop.run_until_complete(ops.apply_action(
                 a.state, A, "start", capture.peer_user("cluster-peer:nodeA/ali")))
             assert res.found and res.changed, res
-            assert line_events(events(a, key), "start")[-1].attrs["user"] == "ali (via nodeA)"
+            started = line_events(events(a, key), "start")[-1].attrs
+            assert (started["user"], started["auth"], started["via"]) == \
+                ("ali (via nodeA)", "cluster", "nodeA"), started
             # ---- the web console: a session of kind console
             msg = a.websocket(f"/api/mappings/{A}/console",
                               headers={"Cookie": f"ser2net_session={op.cookie}",
@@ -193,7 +229,14 @@ def test_helpers() -> None:
     assert capture.peer_user("cluster-peer:nodeA/ali") == "ali (via nodeA)"
     assert capture.peer_user("cluster-peer:/ali") == "ali (via ?)"
     assert capture.peer_user("cluster-peer") == "cluster-peer"
-    assert capture.peer_user("op") == "op" and capture.peer_user("") == ""
+    assert capture.peer_user("") == "cluster-peer"
+    ali = capture.peer_user("cluster-peer:nodeA/ali")
+    assert (ali.auth, ali.via) == ("cluster", "nodeA")
+    # an account named like a cluster call is told apart by how it acts
+    fake = capture.Actor("ali (via nodeA)", "ldap")
+    assert fake == ali and capture.actor_fields(fake) == {"auth": "ldap"}
+    assert capture.actor_fields(ali) == {"auth": "cluster", "via": "nodeA"}
+    assert capture.actor_fields("op") == {}
     gate = capture.RepeatGate(every_s=60, keys=2)
     assert gate("a") == 0 and gate("a") is None and gate("a") is None
     assert gate("b") == 0 and gate("c") == 0          # (a third key: the oldest goes)
