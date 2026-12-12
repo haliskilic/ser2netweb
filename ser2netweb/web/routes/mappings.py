@@ -24,6 +24,7 @@ from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll,
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
+from ...sequences import library as console_library
 from . import ops, updates
 from .common import (
     TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, has_role, notice,
@@ -184,6 +185,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if m:  # disabled, on a free port, with an MQTT identity of its own
                     dup = ops.copy_of(state.config, m, state.disk_config())
                     state.config.mappings.append(dup)
+                    # with the console commands of m (written at once: the library is no
+                    # live setting; they go with the copy if it is not kept)
+                    console_library.copy_list(state.config.console_library, m.id, dup.id)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:

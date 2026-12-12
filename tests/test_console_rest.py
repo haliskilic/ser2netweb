@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import time
 from unittest import mock
 
@@ -437,7 +438,7 @@ def _checks(a, devices, ports):
             settle(a, 0.3)
             assert a.state.sequences.get(rep["id"]).running
             closed("op")
-            until(a, lambda: not a.state.sequences.get(rep["id"]).running)
+            until(a, lambda: a.state.sequences.get(rep["id"]) is None)   # (ended: on disk)
         st, body = op.call("GET", f"/jobs/{rep['id']}")
         assert body["state"] == "done" and body["progress"]["sent"] >= 2, body
         assert body["stopped_by"] == "closing the console", body
@@ -449,6 +450,62 @@ def _checks(a, devices, ports):
     assert events[-1].result["state"] == "done" and "discarded" in events[-1].result
     print("a repeating command ends a few seconds after its user's console closed (not "
           "another user's); the hooks get start, sent and end  OK")
+
+    # ---- a repeat's limits: a count, a time; out of range refused
+    st, body = op.call("POST", "/run?wait=10", {"command": {"name": "tick", "text": "tick",
+                                                            "repeat_s": 0.1},
+                                                "mapping": A, "repeat_count": 3})
+    job = body["job"]
+    assert st == 200 and job["state"] == "done" and job["progress"]["sent"] == 3, job
+    assert job["result"]["detail"] == "sent 3 times as asked" and job["progress"]["ends_at"]
+    t0 = time.monotonic()
+    st, body = op.call("POST", "/run?wait=10", {"command": {"name": "tock", "text": "tock",
+                                                            "repeat_s": 0.2},
+                                                "mapping": A, "repeat_for_s": 1})
+    assert st == 200 and body["job"]["result"]["detail"] == "repeated for 1 s as asked", body
+    assert time.monotonic() - t0 < 5 and 3 <= body["job"]["progress"]["sent"] <= 7, body
+    for bad in ({"repeat_for_s": 86401}, {"repeat_for_s": 0}, {"repeat_count": 0},
+                {"repeat_count": "3"}):
+        st, body = op.call("POST", "/run", {"command": {"name": "x", "text": "x",
+                                                        "repeat_s": 1}, "mapping": A, **bad})
+        assert st == 400 and body["error"] == "invalid", (bad, body)
+    print("a repeat ends after the count or the time chosen (default 1 h, at most 24 h)  OK")
+
+    # ---- finished jobs on disk: read back, listed after a restart, interrupted ones
+    folder = a.state.sequences.store.folder
+    names = os.listdir(folder)
+    assert f"{held['id']}.json" in " ".join(names) and not any(n.startswith("running-")
+                                                                 for n in names), names
+    assert held["id"] not in a.state.sequences._jobs, "a finished job leaves memory"
+    st, body = op.call("GET", f"/jobs/{held['id']}?transcript=50")
+    assert st == 200 and body["state"] == "stopped" and body["result"]["steps"][0]["state"] \
+        == "ok" and any(e["kind"] == "sent" and "setenv step one" in e["text"]
+                        for e in body["transcript"]), body
+    st, text = op.call("GET", f"/jobs/{held['id']}/transcript")
+    assert st == 200 and "setenv step one" in text and "# result: stopped" in text, text
+    # a job that was running when the process stopped: listed as interrupted after a start
+    with open(os.path.join(folder, "running-00000000000000aa.json"), "w") as fh:
+        json.dump({"id": "00000000000000aa", "kind": "sequence", "title": "cut",
+                   "mapping": A, "mapping_name": "a", "state": "running",
+                   "started": time.time() - 5}, fh)
+    fresh = jobs_mod.Jobs(a.state)
+    a.loop.run_until_complete(fresh.load())
+    listed = {j["id"]: j for j in fresh.listing(A)}
+    assert listed["00000000000000aa"]["state"] == "interrupted" and held["id"] in listed, \
+        sorted(listed)
+    print("finished jobs on disk: status, steps and transcript read back; listed again after "
+          "a restart, a job left running as interrupted  OK")
+
+    # ---- copying a mapping copies its command list (not the shared or personal ones)
+    st, h, _t = a.call("POST", f"/api/mappings/{A}/duplicate", headers=ui_op.headers)
+    assert st == 200, (st, _t)
+    copy = next(m for m in a.state.config.mappings if m.name == "a (copy)")
+    lib = a.state.config.console_library
+    assert [i["name"] for i in lib["mappings"][copy.id]] == ["reset2"]
+    assert lib["mappings"][copy.id][0]["id"] != lib["mappings"][A][0]["id"]
+    with open(a.state.store.path, encoding="utf-8") as fh:
+        assert copy.id in json.load(fh)["console_library"]["mappings"]
+    print("a copied mapping gets its own copy of the mapping's commands  OK")
 
     # ---- the panel's markup
     st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)

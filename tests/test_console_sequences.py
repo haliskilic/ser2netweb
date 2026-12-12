@@ -20,10 +20,12 @@ Run: python3 tests/test_console_sequences.py
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import shutil
 import sys
+import tempfile
 import time
-import types
 from unittest import mock
 
 import _server  # noqa: F401  (puts the repo root on sys.path)
@@ -32,7 +34,7 @@ from test_protocol_commands import pump, runner_with_port, sb
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import bridge
-from ser2netweb.sequences import engine, hold, jobs, library, model
+from ser2netweb.sequences import engine, hold, jobs, library, model, store
 from ser2netweb.sequences.model import SequenceError
 from ser2netweb.sequences.port import Busy, attach, unsupported_code
 
@@ -515,29 +517,57 @@ def test_unsupported():
 
 
 def test_retention_and_library():
-    js = jobs.Jobs(types.SimpleNamespace())
-    who = jobs.Who("u", "operator", "u", "192.0.2.1")
+    folder = tempfile.mkdtemp(prefix="s2n-jobs-")
+    try:
+        _job_store(folder)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    assert (store.JOBS_KEEP, store.BYTES_KEEP, jobs.WAIT_MAX_S, engine.TRANSCRIPT_MAX) == \
+        (500, 200 * 1024 * 1024, 60.0, 1024 * 1024)
+    _library_checks()
 
-    def finished(i, size):
-        j = jobs.Job(js, "command", "m", "m", f"c{i}", who)
-        j.state, j.ended = "done", 1000.0 + i
-        j.transcript.add("note", "x" * size)
-        js._jobs[j.id] = j
-        return j
 
-    with mock.patch.object(jobs, "FINISHED_KEEP", 5), \
-            mock.patch.object(jobs, "TRANSCRIPTS_BUDGET", 10_000):
+def _job_store(folder):
+    """Finished jobs on disk: kept by count and by size (the oldest go first), read back
+    (status with steps, transcript), listed again by a new store; a job left running
+    becomes interrupted."""
+    s = store.JobStore(folder)
+
+    def status(i, **extra):
+        return {"id": f"{i:016x}", "kind": "sequence", "title": f"j{i}", "mapping": "m",
+                "mapping_name": "M", "state": "done", "started": 1000.0 + i,
+                "ended": 1000.5 + i, "result": {"state": "done", "steps": [{"index": 0}]},
+                **extra}
+
+    with mock.patch.object(store, "JOBS_KEEP", 5):
         for i in range(8):
-            finished(i, 100)
-        js._trim()
-        assert [j.title for j in js._jobs.values()] == [f"c{i}" for i in range(3, 8)]
-        for i in range(10, 13):
-            finished(i, 4000)          # 3 x 4000 + 500 > 10000: the oldest go first
-        js._trim()
-        assert [j.title for j in js._jobs.values()] == ["c11", "c12"], \
-            [j.title for j in js._jobs.values()]
-    assert (jobs.FINISHED_KEEP, jobs.TRANSCRIPTS_BUDGET, jobs.WAIT_MAX_S) == \
-        (500, 200 * 1024 * 1024, 60.0)
+            assert s.finished(status(i), [[1000.0 + i, "sent", f"line {i}"]])
+        assert [x["title"] for x in s.summaries()] == [f"j{i}" for i in range(7, 2, -1)]
+        assert len([n for n in os.listdir(folder) if n.endswith(".json")]) == 5
+    assert s.status(f"{7:016x}")["result"]["steps"] == [{"index": 0}]
+    assert "steps" not in s.summaries()[0]["result"], "the list has no steps"
+    assert s.transcript(f"{7:016x}") == [[1007.0, "sent", "line 7"]]
+    assert s.status(f"{1:016x}") is None, "pruned"
+    # by size: a big transcript pushes the oldest out
+    noise = [[2000.0, "received", os.urandom(30000).hex()]]   # (hex of random: barely shrinks)
+    with mock.patch.object(store, "BYTES_KEEP", 1000):
+        s.finished(status(20), noise)
+        kept = [x["title"] for x in s.summaries()]
+        assert kept == ["j20"], kept   # (the newest stays, alone over the size)
+    # a new store (a restart) lists them again; a marker left running is interrupted
+    s.started(status(30, state="running", step=2))
+    again = store.JobStore(folder)
+    loaded = again.load()
+    assert any(x["title"] == "j20" for x in loaded)
+    gone = next(x for x in again.summaries() if x["id"] == f"{30:016x}")
+    assert gone["state"] == "interrupted" and gone["result"]["reason"] == "interrupted", gone
+    assert not any(n.startswith("running-") for n in os.listdir(folder))
+    assert again.notes and "interrupted" in again.notes[0]
+    print("jobs on disk: kept by count and size (oldest first), status and transcript read "
+          "back, listed after a restart, a job left running becomes interrupted  OK")
+
+
+def _library_checks():
     # the library: its shape fixed on load, with notes; pruned with accounts and mappings
     notes: list[str] = []
     lib = library.normalize({"shared": [{"id": "x", "name": "a", "text": "a"}, 5],
@@ -561,8 +591,13 @@ def test_retention_and_library():
     raw = library.to_raw(lib)
     raw["users"]["kept"][0]["name"] = "changed"
     assert lib["users"]["kept"][0]["name"] == "d", "to_raw gives a copy"
-    print("jobs kept: the last FINISHED_KEEP or TRANSCRIPTS_BUDGET of transcripts, the oldest "
-          "first; the library's shape fixed on load, pruned, who may edit what  OK")
+    # a copied mapping gets its own copies of the mapping's list (new ids)
+    lib["mappings"] = {"src": [{"id": "3" * 16, "name": "e", "text": "e"}]}
+    assert library.copy_list(lib, "src", "dst") == 1
+    assert lib["mappings"]["dst"][0]["name"] == "e" and lib["mappings"]["dst"][0]["id"] != "3" * 16
+    assert library.copy_list(lib, "none", "x") == 0 and "x" not in lib["mappings"]
+    print("the library's shape fixed on load, pruned, who may edit what, a mapping's list "
+          "copied with it  OK")
 
 
 if __name__ == "__main__":

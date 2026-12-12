@@ -3845,7 +3845,18 @@
   "{0} bytes from other writers were discarded.": "Diğer yazanlardan gelen {0} bayt atıldı.",
   "{0} can't be sent in the encoding {1}": "{0}, {1} kodlamasıyla gönderilemez",
   "{0} of {1} bytes": "{0} / {1} bayt",
-  "“{0}” is sent every {1} s until you stop it (or close the console).": "“{0}”, sen durdurana (ya da konsolu kapatana) kadar her {1} sn'de gönderilir.",
   "“{0}” sent.": "“{0}” gönderildi.",
-  "{0} requests from other writers were refused (MQTT writes, BREAKs, line settings).": "Diğer yazanlardan gelen {0} istek reddedildi (MQTT yazmaları, BREAK'ler, hat ayarları)."
+  "{0} requests from other writers were refused (MQTT writes, BREAKs, line settings).": "Diğer yazanlardan gelen {0} istek reddedildi (MQTT yazmaları, BREAK'ler, hat ayarları).",
+  "At most this many times (empty: no limit)": "En fazla bu kadar kez (boş: sınırsız)",
+  "For (minutes, at most 1440)": "Süre (dakika, en fazla 1440)",
+  "Repeat “{0}” every {1} s": "“{0}” komutunu her {1} sn'de tekrarla",
+  "interrupted": "yarıda kaldı",
+  "is empty: a header row (mapping and the parameters' names), then a row per mapping": "boş: bir başlık satırı (mapping ve parametrelerin adları), ardından her eşleme için bir satır",
+  "is larger than {0} KiB": "{0} KiB'tan büyük",
+  "row 1: not a parameter of “{0}”: {1}": "1. satır: “{0}” dizisinin parametresi değil: {1}",
+  "row 1: the header needs a column named “mapping”": "1. satır: başlıkta “mapping” adlı bir sütun olmalı",
+  "row {0}: no mapping has the id or name {1}": "{0}. satır: kimliği ya da adı {1} olan bir eşleme yok",
+  "ser2netweb stopped while it ran": "çalışırken ser2netweb durdu",
+  "until {0}": "bitiş: {0}",
+  "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).": "“{0}” her {1} sn'de gönderilir; bitiş: {2} (ya da sen durdurduğunda ya da konsolu kapattığında)."
 }

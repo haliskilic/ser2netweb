@@ -33,7 +33,8 @@ from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
 from ... import storage
 from ...i18n import _
 from ...sequences import library as lib
-from ...sequences.jobs import WAIT_MAX_S, Job, JobRefused, Who, parse_targets_csv
+from ...sequences.jobs import (REPEAT_FOR_DEFAULT_S, REPEAT_FOR_MAX_S, WAIT_MAX_S, Job,
+                                JobRefused, Who, parse_targets_csv)
 from ...sequences.model import (Command, Sequence, SequenceError, compile_sequence,
                                 parse_command, parse_sequence, resolve_params)
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
@@ -136,7 +137,7 @@ class ConsoleCalls:
     def _refused(self, who: Who, e: JobRefused) -> JSONResponse:
         status = {"not_found": 404, "unsupported": 409, "busy": 409, "invalid": 400,
                   "limit": 429}.get(e.code, 409)
-        if who.rest:
+        if who.rest or (e.code == "invalid" and not e.rows):
             text = str(e)
         else:
             text = {
@@ -436,7 +437,8 @@ class ConsoleCalls:
                     return _error(400, "validation", "a command runs on one mapping" if who.rest
                                   else _("A command runs on one mapping."))
                 job = jobs.start_command(str(body.get("mapping") or ""), what, who, item=iid,
-                                         level=level)
+                                         level=level, repeat_for_s=body.get("repeat_for_s"),
+                                         repeat_count=body.get("repeat_count"))
             elif bulk:
                 group = jobs.start_bulk(what, self._targets(what, body), who, item=iid,
                                         level=level)
@@ -461,36 +463,38 @@ class ConsoleCalls:
 
     async def jobs_list(self, request: Request, who: Who) -> Response:
         mid = request.query_params.get("mapping", "")
-        return JSONResponse({"jobs": [j.status(steps=False)
-                                      for j in self.state.sequences.listing(mid)]})
+        return JSONResponse({"jobs": self.state.sequences.listing(mid)})
 
     async def job_get(self, request: Request, who: Who) -> Response:
-        job = self._job(request)
-        if job is None:
-            return self._no_job(who)
+        """A job's status: a running one from memory, a finished one from disk."""
+        jid = request.path_params["jid"]
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
-        if wait:
+        job = self._job(request)
+        if job is not None and wait:
             await self.state.sequences.wait(job, wait)
         raw = request.query_params.get("transcript", "")
         n = int(raw) if raw.isdigit() else (0 if who.rest else TRANSCRIPT_TAIL)
-        return JSONResponse(job.status(transcript=min(n, 10000)))
+        status = await self.state.sequences.status_of(jid, transcript=min(n, 10000))
+        if status is None:
+            return self._no_job(who)
+        return JSONResponse(status)
 
     async def job_transcript(self, request: Request, who: Who) -> Response:
-        job = self._job(request)
-        if job is None:
+        jid = request.path_params["jid"]
+        text = await self.state.sequences.transcript_text(jid)
+        if text is None:
             return self._no_job(who)
-        text = job.transcript.render(job.header())
         return Response(text.encode("utf-8"), media_type="text/plain; charset=utf-8",
                         headers={"Content-Disposition":
-                                 f'attachment; filename="job-{job.id}.txt"'})
+                                 f'attachment; filename="job-{jid}.txt"'})
 
     async def job_stop(self, request: Request, who: Who) -> Response:
-        job = self.state.sequences.stop(request.path_params["jid"], who)
-        if job is None:
+        status = self.state.sequences.stop(request.path_params["jid"], who)
+        if status is None:
             return self._no_job(who)
-        return JSONResponse(job.status(steps=False))
+        return JSONResponse(status)
 
     async def bulk_get(self, request: Request, who: Who) -> Response:
         group = self.state.sequences.get_bulk(request.path_params["bid"])
@@ -748,13 +752,14 @@ def openapi_schemas() -> dict[str, Any]:
                                                         "data is discarded and counted"},
         "params": {"type": "object"},
         "state": {"type": "string", "enum": ["queued", "running", "done", "failed",
-                                             "stopped"]},
+                                             "stopped", "interrupted"],
+                  "description": "interrupted: ser2netweb stopped while it ran"},
         "started": {"type": "number"}, "ended": {"type": "number", "nullable": True},
         "step": {"type": "integer", "nullable": True}, "steps_total": {"type": "integer"},
         "bulk": {"type": "string"},
         "progress": {"type": "object", "description": "a transfer: protocol, crc, bytes, total, "
                                                       "blocks, retries, file; a repeat: sent, "
-                                                      "missed"},
+                                                      "missed, every_s, ends_at, count"},
         "discarded": {"type": "object", "description": "what other writers sent meanwhile: "
                                                        "bytes, sources [{source, bytes, breaks, "
                                                        "settings, messages}]"},
@@ -866,7 +871,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "{\"csv\": text} for many at once. A sequence holds the "
                                    "port: what other clients send meanwhile is discarded or "
                                    "refused and counted (`discarded`). A command with "
-                                   "repeat_s repeats until stopped. With ?wait=N the answer "
+                                   "repeat_s repeats for `repeat_for_s` seconds (default "
+                                   f"{REPEAT_FOR_DEFAULT_S:g}, at most {REPEAT_FOR_MAX_S:g}) "
+                                   "and, with `repeat_count`, at most that many times "
+                                   "(`progress.ends_at`), until stopped. With ?wait=N the answer "
                                    "comes when the job ended (200) or after N seconds (202, "
                                    "still running). 409 unsupported (`reason`: kind, modbus, "
                                    "read_only, stopped) or busy (another job holds the port: "
@@ -875,7 +883,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/console/jobs": {
             "get": op("The jobs: running, then the finished ones kept",
                       ("200", "ConsoleJobs", "{\"jobs\": [ConsoleJob]}"), operator=True,
-                      parameters=[mapping_q], description=who.strip())},
+                      parameters=[mapping_q],
+                      description="Finished jobs are kept on disk (data/jobs: the last 500 or "
+                                  "200 MB, the oldest go first) and listed after a restart; a "
+                                  "job that was running when ser2netweb stopped is "
+                                  "`interrupted`." + who)},
         "/console/jobs/{jid}": {
             "get": op("A job's status and result", ("200", "ConsoleJob", "the job"),
                       "NotFound", operator=True,

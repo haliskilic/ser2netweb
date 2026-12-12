@@ -233,6 +233,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "transfers",          # (ser2netweb/sequences/jobs.py: uploads)
+                       "jobs",               # (ser2netweb/sequences/store.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"

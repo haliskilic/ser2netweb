@@ -1560,6 +1560,7 @@ class AppState:
         self.prune_orphan_traces()
         self.can.prune_files()
         self.sequences.prune_transfers()  # (uploads a file transfer did not get to send)
+        await self.sequences.load()  # (the console jobs kept on disk; interrupted ones)
         await self.captures.end_overdue()  # (before any of them is traced again)
         await self.ports.start()
         await self.supervisor.start_all(self.config)

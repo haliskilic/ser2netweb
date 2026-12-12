@@ -3,25 +3,30 @@ transfers and programs, run on the server (AppState.sequences).
 
     job = state.sequences.start_sequence(mid, seq, values, who, item=...)   # Job
     bulk = state.sequences.start_bulk(seq, [(mid, values), ...], who)       # Bulk
-    job = state.sequences.start_command(mid, cmd, who)     # repeat_s: until stopped
+    job = state.sequences.start_command(mid, cmd, who, repeat_for_s=600)  # repeat_s: a while
     job = state.sequences.start_transfer(mid, "ymodem", [FileSource(...)], who)
     job = state.sequences.start_custom(mid, "Apply env", body, who)   # body(session, job)
     state.sequences.stop(job.id, who)
-    job.status() / job.transcript.render()
+    await state.sequences.status_of(job_id) / .transcript_text(job_id)   # running or kept
 
 A sequence, a transfer and a program hold the mapping's port alone while they run
 (port.attach; bridge.MappingRunner.hold_writers): what other writers send meanwhile is
 discarded and counted (Job.discarded). A single or repeating command writes like any
-client and is refused while another job holds the port. A job ends when it is done, fails
-(a step's result says where and why), is stopped, or its mapping stops or restarts; a
-repeating command started from the web console also ends a few seconds after its user's
-last console of that mapping closed (console_closed). Every job is audited when it starts
-and ends (console_run, console_repeat, console_transfer, console_program; api_... from
-the REST API) and logged in the mapping's log; hooks.py tells listeners (the traffic
-history) about it. Finished jobs are kept for their status and transcript, across all
-mappings: the last FINISHED_KEEP jobs or TRANSCRIPTS_BUDGET of transcripts, whichever is
-reached first (the oldest go first). wait() lets a caller wait for a job to end (the REST
-API's ?wait=, at most WAIT_MAX_S).
+client and is refused while another job holds the port; a repeating one ends after the
+time chosen (REPEAT_FOR_DEFAULT_S, at most REPEAT_FOR_MAX_S) or a number of sends. A job
+ends when it is done, fails (a step's result says where and why), is stopped, or its
+mapping stops or restarts; a repeating command started from the web console also ends a
+few seconds after its user's last console of that mapping closed (console_closed). Every
+job is audited when it starts and ends (console_run, console_repeat, console_transfer,
+console_program; api_... from the REST API) and logged in the mapping's log; hooks.py tells
+listeners (the traffic history) about it.
+
+A running job is in memory, with at most engine.TRANSCRIPT_MAX of recent transcript; once
+it ended its status and transcript go to disk (store.py: data/jobs/, the last 500 jobs or
+200 MB, the oldest go first) and it leaves memory (a job that can't be written stays, at
+most MEMORY_KEEP of them). The kept jobs are listed again after a restart; one that was
+running when the process stopped is "interrupted". wait() lets a caller wait for a job to
+end (the REST API's ?wait=, at most WAIT_MAX_S).
 
 Running needs write permission (operators and admins, as typing in the console); the web
 layer checks it, and the mapping must be one a console types to (port.unsupported).
@@ -41,20 +46,25 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..config import console_encoding
+from ..i18n import _
 from . import hooks
 from .engine import Options, RunResult, Session, SequenceRun, StepFailed, Transcript
 from .model import (Command, Sequence, SequenceError, compile_errors, compile_sequence,
                     resolve_params)
 from .port import Busy, attach, unsupported_code
+from .store import JobStore
 from .xmodem import PROTOCOLS, Source, Transfer
 
 if TYPE_CHECKING:
     from ..state import AppState
 
 JOBS_MAX = 300             # queued and running at once
-FINISHED_KEEP = 500        # finished jobs kept for their status and transcript ...
-TRANSCRIPTS_BUDGET = 200 * 1024 * 1024  # ... or this much of their transcripts (characters)
+JOBS_DIR = "jobs"          # finished jobs (data folder; store.py)
+MEMORY_KEEP = 50           # finished jobs kept in memory when they could not be written
 WAIT_MAX_S = 60.0          # the longest wait() (a reverse proxy cuts longer requests)
+REPEAT_FOR_DEFAULT_S = 3600.0   # how long a repeating command repeats when not told
+REPEAT_FOR_MAX_S = 86400.0
+REPEAT_COUNT_MAX = 10_000_000
 BULK_TARGETS_MAX = 256
 BULK_CONCURRENCY = 32      # a bulk's mappings running at once
 BULKS_KEEP = 50
@@ -115,6 +125,7 @@ class Job:
         self.transcript = Transcript()
         self.task: Optional[asyncio.Task] = None
         self.stopped_by = ""
+        self.persisted = False    # its status and transcript are on disk (store.py)
         self._stop_asked = False
 
     @property
@@ -145,18 +156,6 @@ class Job:
         if transcript:
             d["transcript"] = self.transcript.tail(transcript)
         return d
-
-    def header(self) -> str:
-        """The transcript file's first lines."""
-        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.started))
-        lines = [f"# ser2netweb {self.kind} “{self.title}” on {self.mapping_name} "
-                 f"({self.mapping_id}), job {self.id}",
-                 f"# started {when} by {self.who.label} ({self.origin}, {self.who.ip})"]
-        if self.params:
-            lines.append("# parameters: " + ", ".join(f"{k}={v}" for k, v in self.params.items()))
-        if self.result:
-            lines.append(f"# result: {summary(self)}")
-        return "\n".join(lines)
 
     # ---------------- the engine's callbacks
     def _on_step(self, index: int) -> None:
@@ -190,24 +189,48 @@ class Bulk:
                 "jobs": [j.status(steps=False) for j in self.jobs]}
 
 
-def summary(job: Job) -> str:
-    """A job's result in words (English: the audit log and the mapping's log)."""
-    r = job.result
-    state = r.get("state") or job.state
+def summary(status: dict[str, Any]) -> str:
+    """A job's result in words, from its status (English: the audit log, the mapping's
+    log, the transcript's header)."""
+    r = status.get("result") or {}
+    progress = status.get("progress") or {}
+    state = r.get("state") or status.get("state", "")
     if state == "done":
         out = "done"
-        if job.kind == "transfer" and job.progress:
-            out += f" ({job.progress.get('bytes', 0)} bytes)"
-        if job.kind == "repeat" and job.progress:
-            out += f" (sent {job.progress.get('sent', 0)} times)"
+        if status.get("kind") == "transfer" and progress:
+            out += f" ({progress.get('bytes', 0)} bytes)"
+        if status.get("kind") == "repeat" and progress:
+            out += f" (sent {progress.get('sent', 0)} times)"
+        if r.get("detail"):
+            out += f": {r['detail']}"
     else:
         step = r.get("step")
         out = state + (f" at step {step + 1}" if isinstance(step, int) else "")
         if r.get("detail"):
             out += f": {r['detail']}"
-    if job.discarded.get("bytes"):
-        out += f"; {job.discarded['bytes']} bytes from other writers discarded"
+    discarded = (status.get("discarded") or {}).get("bytes")
+    if discarded:
+        out += f"; {discarded} bytes from other writers discarded"
     return out
+
+
+def header_of(status: dict[str, Any]) -> str:
+    """A transcript file's first lines, from the job's status."""
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(status.get("started") or 0))
+    lines = [f"# ser2netweb {status.get('kind')} “{status.get('title')}” on "
+             f"{status.get('mapping_name')} ({status.get('mapping')}), job {status.get('id')}",
+             f"# started {when} by {status.get('by')} ({status.get('origin')}, "
+             f"{status.get('ip')})"]
+    params = status.get("params") or {}
+    if params:
+        lines.append("# parameters: " + ", ".join(f"{k}={v}" for k, v in params.items()))
+    if status.get("result"):
+        lines.append(f"# result: {summary(status)}")
+    return "\n".join(lines)
+
+
+def _tail(entries: list, n: int) -> list[dict[str, Any]]:
+    return [{"t": round(e[0], 3), "kind": e[1], "text": e[2]} for e in entries[-n:]]
 
 
 def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional[str]]
@@ -217,7 +240,7 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
     mapping (comma, semicolon or tab between the fields). Raises SequenceError naming the
     row."""
     if len(text.encode("utf-8", "replace")) > CSV_MAX_BYTES:
-        raise SequenceError("csv", f"is larger than {CSV_MAX_BYTES // 1024} KiB")
+        raise SequenceError("csv", _("is larger than {0} KiB").format(CSV_MAX_BYTES // 1024))
     text = text.lstrip("﻿")
     try:
         dialect: Any = csv.Sniffer().sniff(text.split("\n", 1)[0], delimiters=",;\t")
@@ -225,23 +248,24 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
         dialect = csv.excel
     rows = [r for r in csv.reader(io.StringIO(text), dialect) if any(c.strip() for c in r)]
     if not rows:
-        raise SequenceError("csv", "is empty: a header row (mapping and the parameters' "
-                                   "names), then a row per mapping")
+        raise SequenceError("csv", _("is empty: a header row (mapping and the parameters' "
+                                     "names), then a row per mapping"))
     head = [h.strip() for h in rows[0]]
     if "mapping" not in head:
-        raise SequenceError("csv", "row 1: the header needs a column named “mapping”")
+        raise SequenceError("csv", _("row 1: the header needs a column named “mapping”"))
     names = {p.name for p in seq.params}
     unknown = [h for h in head if h and h != "mapping" and h not in names]
     if unknown:
-        raise SequenceError("csv", f"row 1: not a parameter of “{seq.name}”: "
-                                   f"{', '.join(unknown)}")
+        raise SequenceError("csv", _("row 1: not a parameter of “{0}”: {1}").format(
+            seq.name, ", ".join(unknown)))
     out = []
     for n, row in enumerate(rows[1:], 2):
         values = {h: (row[i].strip() if i < len(row) else "") for i, h in enumerate(head) if h}
         ref = values.pop("mapping", "")
         mid = lookup(ref)
         if mid is None:
-            raise SequenceError("csv", f"row {n}: no mapping has the id or name {ref!r}")
+            raise SequenceError("csv", _("row {0}: no mapping has the id or name {1}").format(
+                n, repr(ref)))
         out.append((mid, {k: v for k, v in values.items() if v != ""}))
     return out
 
@@ -249,21 +273,72 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
 class Jobs:
     def __init__(self, state: AppState) -> None:
         self.state = state
-        self._jobs: OrderedDict[str, Job] = OrderedDict()
+        self._jobs: OrderedDict[str, Job] = OrderedDict()   # running, and not yet on disk
         self._bulks: OrderedDict[str, Bulk] = OrderedDict()
         self._tasks: set[asyncio.Task] = set()
+        data_dir = getattr(state, "data_dir", None)
+        self.store: Optional[JobStore] = (JobStore(os.path.join(data_dir, JOBS_DIR))
+                                          if data_dir else None)
+
+    async def load(self) -> None:
+        """At start: the jobs kept on disk (an interrupted one noted in the log)."""
+        if self.store is None:
+            return
+        await asyncio.to_thread(self.store.load)
+        for note in self.store.notes:
+            self.state.log(note)
+        self.store.notes.clear()
 
     # ---------------- looking
     def get(self, jid: str) -> Optional[Job]:
+        """A job in memory (running, or not yet on disk)."""
         return self._jobs.get(jid)
 
     def get_bulk(self, bid: str) -> Optional[Bulk]:
         return self._bulks.get(bid)
 
-    def listing(self, mapping_id: str = "") -> list[Job]:
-        """The jobs (running first, then the finished ones, newest first)."""
-        jobs = [j for j in self._jobs.values() if not mapping_id or j.mapping_id == mapping_id]
-        return sorted(jobs, key=lambda j: (not j.running, -j.started))
+    def listing(self, mapping_id: str = "") -> list[dict[str, Any]]:
+        """The jobs' statuses without their steps: running first, then the finished ones
+        (in memory and on disk), newest first."""
+        out = [j.status(steps=False) for j in self._jobs.values()
+               if not mapping_id or j.mapping_id == mapping_id]
+        if self.store is not None:
+            seen = {s["id"] for s in out}
+            out += [s for s in self.store.summaries()
+                    if s.get("id") not in seen and (not mapping_id
+                                                    or s.get("mapping") == mapping_id)]
+        running = ("queued", "running")
+        return sorted(out, key=lambda s: (s.get("state") not in running,
+                                          -(s.get("started") or 0)))
+
+    async def status_of(self, jid: str, transcript: int = 0) -> Optional[dict[str, Any]]:
+        """A job's status with its steps (and its last `transcript` entries), from memory or
+        disk; None when no job has this id."""
+        job = self._jobs.get(jid)
+        if job is not None:
+            return job.status(transcript=transcript)
+        if self.store is None or not self.store.has(jid):
+            return None
+        status = await asyncio.to_thread(self.store.status, jid)
+        if status is not None and transcript:
+            entries = await asyncio.to_thread(self.store.transcript, jid) or []
+            status["transcript"] = _tail(entries, transcript)
+        return status
+
+    async def transcript_text(self, jid: str) -> Optional[str]:
+        """A job's transcript as a text file (Transcript.render), or None."""
+        job = self._jobs.get(jid)
+        if job is not None:
+            return job.transcript.render(header_of(job.status(steps=False)))
+        if self.store is None or not self.store.has(jid):
+            return None
+        status = await asyncio.to_thread(self.store.status, jid)
+        entries = await asyncio.to_thread(self.store.transcript, jid)
+        if status is None:
+            return None
+        t = Transcript(limit=1 << 62)
+        t.entries.extend(tuple(e) for e in entries or [])
+        return t.render(header_of(status))
 
     def holder(self, mapping_id: str) -> Optional[Job]:
         """The running job that holds a mapping's port."""
@@ -406,6 +481,9 @@ class Jobs:
                               else "unsupported", "detail": str(e), "step": None,
                               "bytes_sent": 0, "why": e.why}
                 self._jobs[job.id] = job
+                task = asyncio.ensure_future(self._persist(job))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
             bulk.jobs.append(job)
         self._bulks[bulk.id] = bulk
         while len(self._bulks) > BULKS_KEEP:
@@ -415,17 +493,37 @@ class Jobs:
         return bulk
 
     def start_command(self, mapping_id: str, cmd: Command, who: Who, *, item: str = "",
-                      level: str = "") -> Job:
-        """Send a command once, or every repeat_s seconds until stopped. It writes like
-        any client (no hold), so it is refused while a job holds the port."""
+                      level: str = "", repeat_for_s: Any = None,
+                      repeat_count: Any = None) -> Job:
+        """Send a command once, or every repeat_s seconds: for `repeat_for_s` seconds
+        (REPEAT_FOR_DEFAULT_S when not given, at most REPEAT_FOR_MAX_S) and, when given, at
+        most `repeat_count` times; until stopped. It writes like any client (no hold), so
+        it is refused while a job holds the port. Raises JobRefused ("invalid": a limit
+        out of range)."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
         seq = cmd.as_sequence()
         actions = compile_sequence(seq, {}, console_encoding(mapping.options))
         kind = "repeat" if cmd.repeat_s else "command"
+        for_s, count = REPEAT_FOR_DEFAULT_S, 0
+        if cmd.repeat_s:
+            if repeat_for_s is not None:
+                if isinstance(repeat_for_s, bool) or not isinstance(repeat_for_s, (int, float)) \
+                        or not 1 <= repeat_for_s <= REPEAT_FOR_MAX_S:
+                    raise JobRefused("invalid", f"repeat_for_s must be 1 to "
+                                                f"{REPEAT_FOR_MAX_S:g} seconds")
+                for_s = float(repeat_for_s)
+            if repeat_count is not None:
+                if isinstance(repeat_count, bool) or not isinstance(repeat_count, int) \
+                        or not 1 <= repeat_count <= REPEAT_COUNT_MAX:
+                    raise JobRefused("invalid", f"repeat_count must be 1 to {REPEAT_COUNT_MAX}")
+                count = repeat_count
         job = Job(self, kind, mapping.id, mapping.name, cmd.name, who, item=item, level=level,
                   exclusive=False, steps_total=1)
+        if cmd.repeat_s:
+            job.progress = {"sent": 0, "missed": 0, "every_s": cmd.repeat_s,
+                            "ends_at": round(time.time() + for_s, 3), "count": count or None}
 
         async def once(session: Session) -> None:
             run = job.run = SequenceRun(session, actions, on_step=job._on_step)
@@ -436,9 +534,21 @@ class Jobs:
             sent = missed = 0
             action = actions[0]
             job.step = 0
-            job.transcript.add("note", f"sending “{action.shown}” every {cmd.repeat_s:g} s")
+            loop = asyncio.get_running_loop()
+            end = loop.time() + for_s
+            job.progress["ends_at"] = round(time.time() + for_s, 3)
+            job.transcript.add("note", f"sending “{action.shown}” every {cmd.repeat_s:g} s "
+                                       f"for {for_s:g} s" + (f", at most {count} times"
+                                                             if count else ""))
+            why = ""
             try:
                 while True:
+                    if count and sent + missed >= count:
+                        why = f"sent {count} times as asked"
+                        break
+                    if loop.time() >= end:
+                        why = f"repeated for {for_s:g} s as asked"
+                        break
                     try:
                         if action.brk:
                             await session.send_break()
@@ -452,8 +562,13 @@ class Jobs:
                         if e.reason not in ("port", "busy"):
                             raise
                         missed += 1
-                    job.progress = {"sent": sent, "missed": missed, "every_s": cmd.repeat_s}
-                    await session.delay(cmd.repeat_s)
+                    job.progress.update(sent=sent, missed=missed)
+                    if count and sent + missed >= count:
+                        continue   # (no pause after the last one)
+                    await session.delay(min(cmd.repeat_s, max(0.0, end - loop.time())))
+                job.transcript.add("note", why)
+                job.result = {"state": "done", "reason": "", "detail": why, "step": None,
+                              "bytes_sent": session.bytes_sent}
             except StepFailed as e:
                 failure = session.failure or e
                 job.result = {"state": "done" if failure.reason == "stopped" else "failed",
@@ -572,6 +687,9 @@ class Jobs:
                                       encoding=console_encoding(mapping.options)) as port:
                         job.state = "running"
                         self._started(job, runner)
+                        if self.store is not None:   # (found at the next start if it never
+                            await asyncio.to_thread(  # ends: "interrupted")
+                                self.store.started, job.status(steps=False))
                         if not binary:
                             port.inbox.on_text = lambda text: job.transcript.add("received",
                                                                                    text)
@@ -618,7 +736,24 @@ class Jobs:
                 job.state = "failed"
             job.ended = time.time()
             self._ended(job)
+            await self._persist(job)
             self._trim()
+
+    async def _persist(self, job: Job) -> None:
+        """A finished job's status and transcript to disk (store.py); it then leaves memory
+        (a bulk run still holds it, without its transcript). Kept in memory when they can't
+        be written."""
+        if self.store is None:
+            return
+        entries = [list(e) for e in job.transcript.entries]
+        if job.transcript.dropped:
+            entries.insert(0, [job.started, "note", f"[... {job.transcript.dropped} characters "
+                                                    "of the beginning left out]"])
+        ok = await asyncio.to_thread(self.store.finished, job.status(), entries)
+        if ok:
+            job.persisted = True
+            job.transcript = Transcript()
+            self._jobs.pop(job.id, None)
 
     def _mapping_log(self, mapping_id: str, text: str) -> None:
         runner = self.state.supervisor.get_runner(mapping_id)
@@ -647,7 +782,7 @@ class Jobs:
         hooks.emit(hooks.JobEvent("start", job.status(steps=False)))
 
     def _ended(self, job: Job) -> None:
-        text = summary(job)
+        text = summary(job.status(steps=False))
         what = f"{job.kind} “{job.title}”"
         self._mapping_log(job.mapping_id, f"{what} (job {job.id}) ended: {text}")
         self._audit(job.who, self._action(job) + "_end",
@@ -659,36 +794,31 @@ class Jobs:
                                           "discarded": job.discarded}))
 
     def _trim(self) -> None:
-        """Keep the last FINISHED_KEEP finished jobs, and of them only as many as have
-        TRANSCRIPTS_BUDGET of transcripts (counted with the running ones'): the oldest
-        finished jobs go first."""
+        """Finished jobs that could not be written to disk stay in memory: the last
+        MEMORY_KEEP of them (the oldest go first)."""
         finished = sorted((j for j in self._jobs.values() if not j.running),
                           key=lambda j: j.ended or j.started)
-        size = sum(j.transcript.size for j in self._jobs.values())
-        while finished and (len(finished) > FINISHED_KEEP or size > TRANSCRIPTS_BUDGET):
-            j = finished.pop(0)
-            size -= j.transcript.size
+        for j in finished[:max(0, len(finished) - MEMORY_KEEP)]:
             del self._jobs[j.id]
-        alive = {j.id for j in self._jobs.values()}
-        for bid in [b.id for b in self._bulks.values()
-                    if not any(j.id in alive for j in b.jobs)]:
-            del self._bulks[bid]
 
     # ---------------- stopping
-    def stop(self, jid: str, who: Who) -> Optional[Job]:
-        """Stop a job (None: no such job). A finished one is left as it is."""
+    def stop(self, jid: str, who: Who) -> Optional[dict[str, Any]]:
+        """Stop a job; its status without the steps (None: no such job). A finished one
+        is left as it is."""
         job = self._jobs.get(jid)
         if job is None:
+            if self.store is not None and self.store.has(jid):
+                return next((s for s in self.store.summaries() if s.get("id") == jid), None)
             return None
         if not job.running:
-            return job
+            return job.status(steps=False)
         job._stop_asked = True
         job.stopped_by = who.label
         if job.session is not None:
             job.session.stop("stopped", f"stopped by {who.label}")
         self._audit(who, "console_job_stop", f"{job.mapping_name}: {job.kind} “{job.title}” "
                                              f"(job {job.id})")
-        return job
+        return job.status(steps=False)
 
     def stop_bulk(self, bid: str, who: Who) -> Optional[Bulk]:
         bulk = self._bulks.get(bid)

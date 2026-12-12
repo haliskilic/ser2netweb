@@ -114,6 +114,22 @@ def prune(lib: dict[str, Any], mapping_ids: set[str], usernames: set[str]) -> bo
     return changed
 
 
+def copy_list(lib: dict[str, Any], source: str, target: str) -> int:
+    """A copied mapping (the dashboard's Copy) gets the commands of the one it was copied
+    from, as items of its own (new ids); the shared and personal lists are not touched.
+    How many were copied."""
+    items = (lib.get("mappings") or {}).get(source) or []
+    if not items:
+        return 0
+    copies = []
+    for item in items:
+        dup = copy.deepcopy(item)
+        dup["id"] = new_id()
+        copies.append(dup)
+    lib.setdefault("mappings", {})[target] = copies
+    return len(copies)
+
+
 def problem(item: dict[str, Any]) -> str:
     """Why `item` can't be used here ("" when it can)."""
     try:

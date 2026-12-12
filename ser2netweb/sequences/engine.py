@@ -49,7 +49,7 @@ T = TypeVar("T")
 
 TEXT_KEEP = 64 * 1024        # characters of the device's output kept for the waits
 RAW_KEEP = 256 * 1024        # raw bytes kept for a transfer to read
-TRANSCRIPT_MAX = 512 * 1024  # characters of a transcript kept (the oldest dropped first)
+TRANSCRIPT_MAX = 1024 * 1024  # characters of a running job's transcript kept (oldest go first)
 TRANSCRIPT_TAIL = 200        # entries a job's status shows
 ERROR_OVERLAP = 1024         # characters an error regex looks back across two reads
 ECHO_SETTLE_S = 0.2          # after erasing a wrong echo, before the line goes again

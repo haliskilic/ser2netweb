@@ -276,7 +276,7 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .state-job-queued, .state-job-running { background: rgba(210,153,34,.18); color: var(--warn); }
 .state-job-done { background: rgba(46,160,67,.18); color: var(--ok); }
 .state-job-failed { background: rgba(248,81,73,.18); color: var(--err); }
-.state-job-stopped { background: rgba(139,152,165,.18); color: var(--stopped); }
+.state-job-stopped, .state-job-interrupted { background: rgba(139,152,165,.18); color: var(--stopped); }
 .cmds-pane { margin-top: 12px; background: var(--panel); border: 1px solid var(--border);
              border-radius: 7px; padding: 10px 12px; }
 .cmds-pane[hidden] { display: none; }

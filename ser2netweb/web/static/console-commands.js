@@ -192,12 +192,46 @@
       });
       return;
     }
+    if (it.repeat_s) { openRepeat(it); return; }
     api("POST", "/run", {item: it.id, mapping: P.mid}).then(function (r) {
       if (!r.ok) { say(why(r), true); return; }
-      say(it.repeat_s ? t("repeat_on", "“{0}” is sent every {1} s until you stop it (or close the console).", it.name, it.repeat_s)
-                      : t("sent", "“{0}” sent.", it.name));
+      say(t("sent", "“{0}” sent.", it.name));
       poll();
     });
+  }
+  // a repeating command: for how long (and how many times at most) is chosen at its start
+  function openRepeat(it) {
+    var body = pane(t("repeat_title", "Repeat “{0}” every {1} s", it.name, it.repeat_s));
+    var g = el("div", "grid2");
+    var mins = input("number", 60, {min: "1", max: "1440", step: "1", required: "required"});
+    var count = input("number", "", {min: "1", step: "1"});
+    g.appendChild(field(t("repeat_for", "For (minutes, at most 1440)"), mins));
+    g.appendChild(field(t("repeat_count", "At most this many times (empty: no limit)"), count));
+    body.appendChild(g);
+    var msg = el("p", "err");
+    var bar = el("div", "btn-group mt-sm");
+    bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
+      var m = Number(mins.value), req = {item: it.id, mapping: P.mid};
+      if (!(m >= 1 && m <= 1440)) { msg.textContent = t("repeat_for", "For (minutes, at most 1440)"); return; }
+      req.repeat_for_s = Math.round(m * 60);
+      if (count.value !== "") req.repeat_count = Math.floor(Number(count.value));
+      ev.target.disabled = true;
+      api("POST", "/run", req).then(function (r) {
+        ev.target.disabled = false;
+        if (!r.ok) { msg.textContent = why(r); return; }
+        say(t("repeat_on", "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).",
+              it.name, it.repeat_s, clock(r.data.job.progress && r.data.job.progress.ends_at)));
+        closePane();
+        poll();
+      });
+    }));
+    body.appendChild(bar);
+    body.appendChild(msg);
+  }
+  function clock(epoch) {
+    if (!epoch) return "";
+    var d = new Date(epoch * 1000);
+    return d.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"});
   }
 
   // ------------------------------------------------------------ panes
@@ -843,7 +877,10 @@
   }
   function progressText(j) {
     if (j.kind === "transfer" && j.progress) return t("progress_bytes", "{0} of {1} bytes", j.progress.bytes || 0, j.progress.total || 0);
-    if (j.kind === "repeat" && j.progress) return t("progress_sent", "sent {0} times", j.progress.sent || 0);
+    if (j.kind === "repeat" && j.progress) {
+      return t("progress_sent", "sent {0} times", j.progress.sent || 0)
+        + (j.progress.ends_at ? ", " + t("until", "until {0}", clock(j.progress.ends_at)) : "");
+    }
     if (typeof j.step === "number" && j.steps_total) return t("progress_step", "step {0} of {1}", j.step + 1, j.steps_total);
     return t("state_" + j.state, j.state);
   }
