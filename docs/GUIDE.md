@@ -674,9 +674,10 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   **safe values written** (a gateway wrote points to their `safe_value`: the broker or the
   Sparkplug primary host was away for their `safe_after_s`), a **new ser2netweb release**
   (once per release), **ser2netweb updated** (the first start of a newer version), an
-  **update failed** (see *Updates*) and **traffic content matched** (a mapping's content
+  **update failed** (see *Updates*), **traffic content matched** (a mapping's content
   rules: a text, regular expression or hex bytes in what the device sends or is sent, with
-  a short excerpt; see [Content alerts](#content-alerts)).
+  a short excerpt) and a **content rule switched off** (its regular expression took too
+  long; see [Content alerts](#content-alerts)).
   Repeats are suppressed, and a test message can be sent. The same events are logged in all.log whether or not they are
   sent.
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
@@ -1666,16 +1667,27 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   never in the part of ser2netweb that moves the data, and reads what came at most ten
   times a second; if it can't keep up (more than 1 MB waiting for a mapping), the rest is
   left out, the mapping's log says how many bytes were not looked at, and nothing is
-  matched across that gap.
-- **Regular expressions are kept cheap:** besides the 4096-character window, a rule is
-  refused when its expression can take time out of all proportion to the line: a repeated
-  group with a repeat inside (`(a+)+`, `(\w+\s)*`: write `[\w\s]+`), alternatives inside a
-  repeat that can begin alike (`(a|a)*`), two repeats that can take the same characters and
-  something after them (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a
-  leading `.*` is not needed), a back reference (`\1`), and an expression that matches an
-  empty text (it would match every line). A rule whose search still takes longer than a
-  quarter of a second is switched off until it is changed, with a line in the mapping's
-  log.
+  matched across that gap. Text and hex rules take time in proportion to the traffic
+  (a plain search for a pattern of bounded length).
+- **Regular expressions run in a process of their own:** Python's regular expressions have
+  no time limit, and one can take time out of all proportion to the line. So they run in a
+  separate process that ser2netweb starts while a mapping has a regular expression rule,
+  fed each mapping's traffic in batches; each search there may take 100 ms of processor
+  time. A rule whose search takes longer is **switched off**: it is written disabled in
+  the mapping (live and in its default in `config.json`, so it stays off after a restart),
+  with when and why (`disabled_reason`, shown in the form: *Switched off by ser2netweb: …*),
+  the mapping's log says so, and the notification **Content rule switched off**
+  (`content_rule_off`) names the rule and the reason. On Linux and macOS a processor-time
+  timer stops such a search at 100 ms; where none can (Windows), a search without an answer
+  within a second ends the process, which is started afresh at once, and the other rules
+  of the batch run there. Either way the other rules, the data and the web UI go on.
+  Switch the rule on again (tick *On*) once its expression is fixed. An edit also refuses
+  the expressions known to take that long: a repeated group with a repeat inside (`(a+)+`,
+  `(\w+\s)*`: write `[\w\s]+`), alternatives inside a repeat that can begin alike
+  (`(a|a)*`), two repeats that can take the same characters and something after them
+  (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a leading `.*` is not
+  needed), a back reference (`\1`), and an expression that matches an empty text (it would
+  match every line).
 - **How often:** a rule notifies at most once per its interval; the matches in between are
   counted, and the next notification says how many there were (`more_matches`). All
   notifications together are still limited to 20 a minute.
@@ -1948,7 +1960,8 @@ the MQTT `tx_enabled`, `proxy_hsts`, `email_separately`) refuse text as
 well; in a hand-edited `config.json` it leaves them off, with a start-up note. Keys that are
 not settings are ignored and named in the response's `warnings` list. An unexpected server error is a JSON `500` too.
 A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
-"pattern", "direction", "min_interval_s", "enabled"}`; the API feature `content-alerts`; left
+"pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
+`content-alerts`; left
 out of an answer when there are none): one that can't be used is refused with `400` and
 the reason (`Content rule 1: two repeats that can take the same characters, ...`); see
 [Content alerts](#content-alerts).

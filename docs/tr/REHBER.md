@@ -689,10 +689,11 @@ düzenlemeye gerek yok.
   senkronizasyonu*) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
   `safe_value` değerini yazdı: broker ya da Sparkplug primary host, `safe_after_s` süresince
   yoktu), **yeni bir ser2netweb sürümü** (her sürüm için bir kez), **ser2netweb güncellendi**
-  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. *Güncellemeler*) ve
+  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. *Güncellemeler*),
   **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
   ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
-  [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)).
+  [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)) ve **içerik kuralı kapatıldı**
+  (düzenli ifadesi çok uzun sürdü).
   Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
@@ -1728,15 +1729,27 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   desen de bulunur. Eşleştirme kendi iş parçacığında çalışır, ser2netweb'in veriyi taşıyan
   kısmında asla değil, ve gelenleri saniyede en fazla on kez okur; yetişemezse (bir eşleme
   için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u kaç baytın bakılmadan
-  geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme çıkmaz.
-- **Düzenli ifadeler ucuz tutulur:** 4096 karakterlik pencerenin yanında, aranması satırla
-  orantısız uzun sürebilecek bir ifadeye sahip kural reddedilir: içinde tekrar olan tekrarlı
-  bir grup (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde
-  başlayabilen seçenekler (`(a|a)*`), aynı karakterleri alabilen ve ardından başka bir şey
-  gelen iki tekrar (`.*a.*b`, `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*`
-  gerekmez), bir geri başvuru (`\1`) ve boş metinle eşleşen bir ifade (her satırla
-  eşleşirdi). Araması yine de çeyrek saniyeden uzun süren bir kural, değiştirilene kadar
-  kapatılır ve eşlemenin log'una bir satır yazılır.
+  geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme çıkmaz. Metin ve hex
+  kuralları trafikle orantılı süre alır (uzunluğu sınırlı bir desenin düz araması).
+- **Düzenli ifadeler kendi süreçlerinde çalışır:** Python'un düzenli ifadelerinin süre sınırı
+  yoktur ve biri satırla hiç orantısız uzun sürebilir. Bu yüzden ser2netweb'in, bir
+  eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte, her eşlemenin
+  trafiğiyle toplu olarak beslenerek çalışırlar; oradaki her arama 100 ms işlemci süresi
+  alabilir. Araması daha uzun süren bir kural **kapatılır**: eşlemede devre dışı olarak
+  yazılır (canlıda ve `config.json`'daki varsayılanında, yani yeniden başlatmadan sonra da
+  kapalı kalır), ne zaman ve neden kapatıldığıyla birlikte (`disabled_reason`, formda
+  gösterilir: *ser2netweb tarafından kapatıldı: …*); eşlemenin log'u bunu söyler ve
+  **İçerik kuralı kapatıldı** (`content_rule_off`) bildirimi kuralı ve nedeni verir. Linux
+  ve macOS'ta bir işlemci süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur;
+  durduramadığı yerde (Windows) bir saniye içinde yanıt vermeyen bir arama süreci
+  sonlandırır, süreç hemen yeniden başlatılır ve toplu işin diğer kuralları orada çalışır.
+  Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. İfadesi düzeltilen
+  kuralı yeniden açın (*Açık*'ı işaretleyin). Bir düzenleme, bu kadar uzun sürdüğü bilinen
+  ifadeleri de reddeder: içinde tekrar olan tekrarlı bir grup (`(a+)+`, `(\w+\s)*`:
+  `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen seçenekler (`(a|a)*`),
+  aynı karakterleri alabilen ve ardından başka bir şey gelen iki tekrar (`.*a.*b`,
+  `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*` gerekmez), bir geri
+  başvuru (`\1`) ve boş metinle eşleşen bir ifade (her satırla eşleşirdi).
 - **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
   sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). Tüm bildirimler
   birlikte yine dakikada 20 ile sınırlıdır.
@@ -2027,7 +2040,8 @@ düşülür. Ayar olmayan anahtarlar yok sayılır ve yanıttaki `warnings` list
 adlandırılır. Beklenmeyen bir sunucu hatası da JSON bir `500`
 döner.
 Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
-"direction", "min_interval_s", "enabled"}` listesi; API özelliği `content-alerts`; hiç yoksa
+"direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
+`content-alerts`; hiç yoksa
 yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
 two repeats that can take the same characters, ...`); bkz.
 [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları).

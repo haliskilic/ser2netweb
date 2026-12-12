@@ -39,14 +39,18 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   time and a short excerpt; the generic JSON webhook gets them as fields (`mapping_id`,
   `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …), Slack and Discord the
   excerpt without pings. The matches a rule's interval holds back are counted in its next
-  notification. The rules run in a thread of their own on what the mapping's runner hands
-  to its monitors, find a pattern split over several reads, match text line by line (up to
-  4096 characters) in the mapping's console text encoding and hex in the raw bytes; a
-  regular expression whose search can take very long (`(a+)+`, `.*a.*b`, a back reference)
-  is refused, and one that still takes longer than 0.25 s is switched off. The rules are
-  mapping settings, live until saved as default. REST API feature `content-alerts`;
-  `config.json` changes only for a mapping that has rules (a release before 3.6.0 drops
-  them).
+  notification. The rules run off the event loop on what the mapping's runner hands to its
+  monitors, find a pattern split over several reads, match text line by line (up to 4096
+  characters) in the mapping's console text encoding and hex in the raw bytes. **Regular
+  expressions run in a separate process**, fed in batches, where each search may take
+  100 ms of processor time: a rule over it is switched off — written disabled with the
+  reason (`disabled_reason`, live and in `config.json`), logged and sent as the new
+  notification *Content rule switched off* (`content_rule_off`) — and a search that can't be
+  stopped ends the process, which starts afresh, so the other rules, the data and the web UI
+  go on; an edit also refuses the expressions known to take that long (`(a+)+`, `.*a.*b`, a
+  back reference). The rules are mapping settings, live until saved as default. REST API
+  feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
+  release before 3.6.0 drops them).
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
