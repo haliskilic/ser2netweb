@@ -38,6 +38,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 - [Usage](#usage): [serial ports shared with other programs](#serial-ports-shared-with-other-programs-linux)
 - [Live and default settings](#live-and-default-settings)
 - [Console commands and sequences](#console-commands-and-sequences)
+- [Change history](#change-history)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -620,6 +621,10 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   it — so no flicker, and a selection, a tooltip or a click stays. The rendering runs
   outside the event loop that drives the bridges. In / Out are shown in B / KB / MB / GB
   (exact counts in the REST API and `/metrics`).
+- **Change history:** the configuration's versions with when, who and what changed, the
+  differences between any two (or with what runs now) per mapping, CAN bus and settings
+  section with the secrets masked, and one mapping or CAN bus restored from a version as a
+  live change ([Change history](#change-history)).
 - **Turkish / English UI:** pick **TR / EN** in the top bar (remembered per browser);
   otherwise the browser's language or the admin's default (Settings → Web UI access), which
   notifications use as well. Logs, the audit log and the REST API stay English.
@@ -1550,6 +1555,51 @@ who, the mapping, the command or sequence, the values and the result (`console_r
 mapping's log says when a job holds its port. Feature builders: `ser2netweb/sequences/`
 documents the step engine, the jobs and the writer hold as a reusable API.
 
+## Change history
+
+Every change saved to `config.json` keeps the file as a configuration backup (the newest 50;
+with *Retention* older ones go, never the newest 5): each one is a **version** of the
+defaults. **Change history** (Settings → *Change history*, a mapping's form, a CAN bus's page)
+lists them newest first, next to **Live** (what runs now, with the
+[live changes](#live-and-default-settings)) and **Default** (what `config.json` holds, what a
+restart runs):
+
+- **When, who, what:** each version's time (UTC), the release that wrote it, what changed
+  from the version before it (each mapping and CAN bus added, deleted or changed, each
+  settings section) and who made the change: the audit records written within seconds of it
+  (`mapping_save_default`, `config_backup_restore`, `ldap_settings`, …). The Live row lists the
+  audit records of its live changes. A reload of `config.json` (SIGHUP, `--reload`, *Reload
+  config.json*) keeps the file it applied as a version too, with its `config_reload` record.
+  A timed capture's begin and end take no version of their own (they update the newest).
+- **Differences:** *What changed* compares a version with the one before it, *Compare with
+  live* with what runs now; any two can be picked. Per mapping, CAN bus and settings section
+  each setting that differs is shown with its two values (a mapping or bus only one version
+  has: the settings in which it differs from a new one's). Lists of objects are matched by
+  their id, user name or name (`users[alice].role`, `pools[lab].port`), else by position. A
+  password, secret, key, token, hash or webhook URL is never shown, only `********` when it
+  is set. A timed capture's end is no setting.
+- **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
+  left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
+  restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
+  mapping uses, MQTT client IDs and topics, a CAN bus's ports; refused, nothing changes),
+  applied at once and audited (`mapping_restore`, `can_bus_restore`; the REST API's with
+  `api_` in front). A mapping or bus deleted since comes back as new, after its neighbour in
+  that version. **Passwords, accounts and tokens are never restored this way:** the mapping
+  or bus keeps its current passwords; one restored as new gets none, and the notice names the
+  ones to enter again. A CAN bus's database files that are no longer stored are left out
+  (the notice names them). To bring back a whole configuration with its accounts, use
+  Settings → *Configuration backups* (admins).
+- **Who sees what:** every role opens the page. Viewers see the versions and the
+  differences of the mappings, CAN buses and port pools (secrets masked, as a viewer token's
+  `GET` of them); operators also who made each change (user and action) and restore
+  mappings; admins see the other settings sections too (accounts, tokens, sign-in, the
+  cluster, notifications, updates: their differences, secrets masked; the others get their
+  number) and the audit records' detail and address, and restore CAN buses, as their edits
+  need an admin.
+- **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
+  `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
+  ([REST API](#rest-api)).
+
 ## CAN buses
 
 A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
@@ -1646,6 +1696,30 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `{"pools": [{"name": "lab", "port": 3000}]}`, also `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb's version, the API's version and its `features`),
 `GET /health` and `GET /openapi.json` (both unauthenticated).
+**Change history** (`change-history` in `features`, [Change history](#change-history)):
+`GET /config/versions` (`?mapping=<id>` / `?can_bus=<id>`: the versions that changed it)
+answers `{"versions": [{"id", "kind", "time", "written_by", "current", "readable",
+"previous", "changes": {"mappings": [{"id", "name", "change"}], "can_buses": [...],
+"settings": [...], "settings_hidden"}, "who": [{"time", "user", "action"}], "who_more"}]}`
+(`id`: `live`, `default` or a backup's file name; `who` for operator and admin tokens, with
+`detail` and `ip` for an admin's). `GET /config/diff?from=<id>&to=<id>` (`to`: `live` when
+left out; also `?mapping=` / `?can_bus=`) answers `{"from", "to", "same", "mappings":
+[{"id", "name", "change", "fields": [{"path", "from", "to", "secret"}]}], "can_buses": [...],
+"settings": [{"section", "change", "fields"}], "settings_hidden"}` (a value left out: that
+version has no such setting; a secret only as `"********"`; the settings sections other
+than `pools` for an admin token only). `POST /config/restore` with `{"version": "<backup>",
+"mapping": "<id>"}` (or `"can_bus"`, an admin token) answers `{"kind", "id", "name",
+"version", "as_new", "changed", "secrets_left", "databases_left", "saved": false,
+"live_change"}`: a live change, checked as an edit (`400`), `404` for an unknown version
+or an id it doesn't have, `409` for a backup that can't be read.
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://HOST:8080/api/v1/config/diff?from=config-20261212T101500Z.json&mapping=<id>"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
+  http://HOST:8080/api/v1/config/restore
+```
 **CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
 `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
@@ -3357,7 +3431,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   one backup or all of them there. Deleting a user leaves the account (with its password
   hash) in the backups made before — a restore with accounts would bring it back — so
   *Remove it from the backups* takes an account that no longer exists out of every backup
-  that has it (the rest of each backup stays as it was). All of it is audited.
+  that has it (the rest of each backup stays as it was). All of it is audited. The
+  backups are the versions of the [change history](#change-history), which compares them and
+  restores one mapping or CAN bus from one (operators too, without the secrets); a reload of
+  `config.json` keeps the file it applied there as well.
 - `all.log` — global activity (size-rotated): also every REST API request but the
   successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
   token's name, and the warnings and errors of the web server and other libraries (an
@@ -3534,7 +3611,8 @@ are read again for new connections (a renewed certificate: e.g. certbot's
 `--deploy-hook "systemctl reload ser2netweb"`). The admin UI's address takes effect only at the
 next start (the log, the reply and Settings say so), as do `--data-dir` / `--config` and the
 environment variables. In a terminal, SIGHUP from the terminal closing still ends ser2netweb
-(cleanly). The log line and the audit record (`config_reload`) say what changed. An edit that
+(cleanly). The log line and the audit record (`config_reload`) say what changed; the file
+applied is kept in `backups/`, a version of the [change history](#change-history). An edit that
 isn't reloaded is noticed within seconds (a WARNING in `all.log`, a banner in Settings). A
 change saved meanwhile — in the UI, a start or stop, an LDAP/OIDC sign-in — is not refused,
 but it writes the configuration in use: the edited file is kept in `backups/` first, and
