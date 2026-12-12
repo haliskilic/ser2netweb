@@ -1603,7 +1603,11 @@ def main():
                                       " && document.querySelector('[data-rec-captures] .job-item')",
                          "replay": "() => document.querySelector('[data-rp-list] .job-item')"
                                    " && document.querySelector('[data-rp-files]"
-                                   " option:not([value=\"\"])')"}[tab]
+                                   " option:not([value=\"\"])')",
+                         # (the traffic history's tab: its sessions asked for and shown)
+                         "history": "() => { const b = document.querySelector('#panel-history"
+                                    " [data-h-sessions]'); return b && b.textContent"
+                                    " && !b.textContent.includes('…'); }"}[tab]
                 page.wait_for_function(ready, timeout=20000)
                 if tab == "signals":   # a plot of a signal's recent values
                     page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
@@ -1656,7 +1660,7 @@ def main():
                     for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
                                      ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
                                      ("bittiming", CAN_IDS[0]), ("recording", CAN_IDS[0]),
-                                     ("replay", CAN_IDS[0])):
+                                     ("replay", CAN_IDS[0]), ("history", CAN_IDS[0])):
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
                     # replay from the traffic history: its dialog, opened from the Replay tab
@@ -1672,9 +1676,17 @@ def main():
                     check(f"{lang} CAN timeline @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
-                    for view in ("Log", "Monitor", "Edit", "Trace"):
+                    for view in ("Log", "Monitor", "Edit", "Trace", "History"):
                         dashboard()
                         open_view(TR[view] if lang == "tr" else view)
+                        if view == "History":  # its sessions, then its events
+                            page.wait_for_function(
+                                "() => { const b = document.querySelector('#form-panel"
+                                " [data-h-sessions]'); return b && !b.textContent.includes('…'); }")
+                            page.click("#form-panel [data-h-tab=events]")
+                            page.wait_for_function(
+                                "() => { const b = document.querySelector('#form-panel"
+                                " [data-h-events]'); return b && !b.textContent.includes('…'); }")
                         if view == "Monitor":  # xterm.js opened the console and FitAddon sized it
                             page.wait_for_selector("#term .xterm-screen")
                             cols = page.evaluate("() => document.getElementById('term')._term.cols")

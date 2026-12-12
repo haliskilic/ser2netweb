@@ -3,7 +3,8 @@ a mapping fails to start, clients come and go, a sign-in fails, the data disk is
 full, a device sends nothing, a cluster node goes offline, a Modbus unit that a gateway
 polls stops answering or answers again, a TLS certificate is about to end, the system
 clock is stepped (clockwatch.py reports that itself), ser2netweb has started, or a new
-release is out or this node was updated (ser2netweb/updates/service.py reports those).
+release is out or this node was updated (ser2netweb/updates/service.py reports those), a
+line's traffic history can't be written, has a gap or its hash chain is broken.
 
 The Notifier watches the supervisor's status snapshot (every POLL_S seconds) and
 turns state changes into events; the login route reports failed sign-ins itself. Every
@@ -17,7 +18,12 @@ peer_offline, peer_back when they return (PeerWatch). SERVICE_STARTED_S after th
 service_started sums up which mappings run (and whether the previous run was ended by
 the event loop watchdog). Once a day (certwatch.CHECK_S) the TLS certificates in use are
 read: one with fewer than 30, 7 or 1 days left, or that has ended, is logged and sends
-cert_expiring, once per certificate and threshold (ser2netweb/certwatch.py).
+cert_expiring, once per certificate and threshold (ser2netweb/certwatch.py). Every
+HISTORY_CHECK_S the traffic history of each line that records is looked at (check_history):
+one that stops writing (disk full, a write error) sends history_paused, one whose gap
+records say traffic was not recorded history_gap; each line's hash chain is checked
+HISTORY_FIRST_VERIFY_S after the start and then every HISTORY_VERIFY_S, one line at a time,
+and a broken one (also one found by a check from its History tab) sends history_broken.
 Each enabled event is sent to the configured webhook (generic JSON, Slack, Microsoft
 Teams Workflows, Discord or Telegram) and/or by e-mail (SMTP), from a worker task so
 a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can/alerts.py)
@@ -68,6 +74,9 @@ SERVICE_STARTED_S = 15.0  # after the start: the devices that open at all have o
 PEER_PROBE_S = 60.0       # a configured peer (no beacons) is asked this often ...
 PEER_PROBE_MISSES = 2     # ... and is offline after this many answers missed in a row
 DRAIN_S = 3.0             # at a stop, what is queued gets this long to be sent
+HISTORY_CHECK_S = 30.0          # the traffic histories are looked at this often ...
+HISTORY_FIRST_VERIFY_S = 600.0  # ... each line's hash chain checked this long after the start
+HISTORY_VERIFY_S = 86400.0      # ... and then once a day
 
 def title(event: str) -> str:
     """The event's name in the notification language (see Notifier.deliver)."""
@@ -96,6 +105,9 @@ def title(event: str) -> str:
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),
+        "history_paused": _("traffic history not recording"),
+        "history_gap": _("traffic history has a gap"),
+        "history_broken": _("traffic history chain broken"),
         "test": _("test notification"),
     }.get(event, event)
 
@@ -552,6 +564,13 @@ class Notifier:
         self.peers = PeerWatch()
         self._started: Optional[float] = None  # time.monotonic() of start(); None once sent
         self._certs_checked: Optional[float] = None  # time.monotonic() of the last look
+        # the traffic histories (check_history): per line key, why it does not write ("":
+        # it does), its store's totals at the last look, when its chain is checked next
+        self._history_checked: Optional[float] = None
+        self._history_paused: dict[str, str] = {}
+        self._history_totals: dict[str, dict] = {}
+        self._history_verify_at: dict[str, float] = {}
+        self._history_verifying: Optional[asyncio.Task] = None
 
     @property
     def settings(self):
@@ -565,6 +584,11 @@ class Notifier:
 
     async def stop(self) -> None:
         """Stop watching; what is queued (or being sent) gets DRAIN_S more to go out."""
+        verifying, self._history_verifying = self._history_verifying, None
+        if verifying is not None:
+            verifying.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await verifying
         if self._tasks:
             watcher = self._tasks[0]
             watcher.cancel()
@@ -638,6 +662,9 @@ class Notifier:
                 if self._certs_checked is None or now - self._certs_checked >= certwatch.CHECK_S:
                     self._certs_checked = now
                     await self.check_certificates()
+                if self._history_checked is None or now - self._history_checked >= HISTORY_CHECK_S:
+                    self._history_checked = now
+                    self.check_history(now)
             except Exception as e:  # never let the watcher die
                 self.state.log(f"notifications: watcher error: {e}")
 
@@ -681,6 +708,59 @@ class Notifier:
         if hang:
             detail += "\n" + hang.removeprefix("WARNING: ")
         self.emit("service_started", "service", "", detail)
+
+    def check_history(self, now: Optional[float] = None) -> None:
+        """The traffic history of each line that records (see the module docstring): a
+        store that stops writing sends history_paused (once until it writes again), new gap
+        records history_gap; a line whose chain check is due has it checked in a task of
+        its own (one at a time), and a broken chain sends history_broken."""
+        history = getattr(self.state, "history", None)
+        if history is None:
+            return
+        now = time.monotonic() if now is None else now
+        due = []
+        for n, (key, (_kind, label, _settings)) in enumerate(history.present().items()):
+            st = history.store(key)
+            if st is None:
+                continue
+            u = st.usage()
+            paused = str(u.get("paused") or "")
+            if paused and not self._history_paused.get(key):
+                self.emit("history_paused", key, label,
+                          f"the traffic history of {label} ({key}) is not written: "
+                          f"{u.get('error') or paused}")
+            self._history_paused[key] = paused
+            totals = dict(u.get("totals") or {})
+            before = self._history_totals.get(key)
+            if before is not None and totals.get("gaps", 0) > before.get("gaps", 0):
+                lost = ", ".join(f"{totals.get(unit, 0) - before.get(unit, 0)} {unit}"
+                                 for unit in ("bytes", "frames", "records")
+                                 if totals.get(unit, 0) > before.get(unit, 0))
+                self.emit("history_gap", key, label,
+                          f"the traffic history of {label} ({key}) has a gap: "
+                          f"{lost or 'traffic'} not recorded")
+            self._history_totals[key] = totals
+            at = self._history_verify_at.setdefault(key, now + HISTORY_FIRST_VERIFY_S + 60 * n)
+            if now >= at:
+                due.append((at, key, label))
+        busy = self._history_verifying is not None and not self._history_verifying.done()
+        if due and not busy:
+            _at, key, label = min(due)
+            self._history_verify_at[key] = now + HISTORY_VERIFY_S
+            self._history_verifying = asyncio.create_task(self._verify_history(key, label),
+                                                          name=f"history-verify:{key}")
+
+    async def _verify_history(self, key: str, label: str) -> None:
+        try:
+            result = await self.state.history.verify(key)
+        except Exception as e:  # (the next day tries again)
+            self.state.log(f"history {key}: the hash chain could not be checked: {e!r}")
+            return
+        if result.get("status") == "broken":
+            text = (f"the traffic history of {label} ({key}): the hash chain is broken at "
+                    f"segment {result.get('broken_at')}: {result.get('problem', '')}")
+            self.state.log(f"WARNING: {text}")
+            self.emit("history_broken", key, label, text)
 
     async def check_certificates(self) -> None:
         """The TLS certificates in use past a threshold (certwatch.CertWatch.check): logged

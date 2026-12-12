@@ -47,6 +47,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
+from . import history as history_routes
 from . import ops
 from . import updates as updates_view
 from ...history.capture import Later
@@ -190,6 +191,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         gone_accounts = sorted({a["username"] for b in backups for a in b["accounts"]
                                 if a["username"] and a["username"] not in current})
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
+        # Settings -> Traffic history: the lines, the deleted ones, the disk
+        history_view = await history_routes.settings_view(state) if admin else None
         # config.json edited outside ser2netweb: not in use yet, or replaced by a save since
         outside = await asyncio.to_thread(state.store.changed_on_disk) if admin else None
         replaced = state.store.replaced_edit if admin else None
@@ -251,6 +254,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       trace_days=state.config.trace_max_age_days, trace_days_max=TRACE_DAYS_MAX,
                       log_days=state.config.log_max_age_days, log_days_max=LOG_DAYS_MAX,
                       backups_min=BACKUPS_MIN_KEPT, disk=disk, size_text=storage.size_text,
+                      history_view=history_view,
                       pools_text=pools_text(state.config.pools), pool_rows=ops.pool_rows(state),
                       ldap=state.config.ldap, ldap_problem=ldap_problem,
                       ldap_tls_problem=state.ldap_tls_problem,
@@ -929,7 +933,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "api_token_create", f"{name}:{role}" + (f":{days}d" if days else ""))
         # shown once, on the page the redirect leads to (from the flash: never in a URL)
         shown_role = {"fleet-monitor": _("Fleet: monitor"),
-                      "fleet-update": _("Fleet: monitor and update")}.get(role, role)
+                      "fleet-update": _("Fleet: monitor and update"),
+                      "history-read": _("History: read")}.get(role, role)
         return _done(request, "api-token", new_api_token=token, ok=_(
             "New API token '{0}' (role: {1}). Copy it now — it is not shown again.").format(
                 name, shown_role))
@@ -1354,6 +1359,78 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if gone:
             ok += " " + _("Removed now: {0}.").format(", ".join(u.username for u in gone))
         return _done(request, "users", ok=ok)
+
+    async def settings_history(request: Request) -> Response:
+        """Settings → Traffic history: the size every line keeps unless it has one of its
+        own (HistoryManager.set_default: written to config.json, a LINE_EVENT in each line
+        it changes, an audit record)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        raw = str(form.get("default_mb", "")).strip()
+        try:
+            await state.history.set_default(raw, user=ctx.actor(request),
+                                            ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e),
+                                 history={"default_mb": raw})
+        return _done(request, "traffic-history", ok=_(
+            "Every line without a size of its own now keeps {0} MB of traffic history.").format(
+                state.config.history.default_mb))
+
+    async def settings_history_line(request: Request) -> Response:
+        """A line's own traffic history size, the default, or off (HistoryManager.set_line);
+        also from a line's History tab (routes/history.py)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        key, mode = str(form.get("key", "")), str(form.get("mode", ""))
+        setting: dict = ({"off": True} if mode == "off" else
+                         {"mb": str(form.get("mb", "")).strip()} if mode == "mb" else {})
+        if mode not in ("default", "mb", "off"):
+            return await _failed(request, "traffic-history", _("Invalid choice."))
+        try:
+            await state.history.set_line(key, setting, user=ctx.actor(request),
+                                         ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e))
+        return _done(request, "traffic-history", ok=_("The traffic history setting of {0} was "
+                                                     "saved.").format(key))
+
+    async def settings_history_delete(request: Request) -> Response:
+        """Delete a line's traffic history (HistoryManager.delete): a line that records is
+        cleared, a gone line's folder deleted. Audited."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        key = str(form.get("key", ""))
+        try:
+            done = await state.history.delete(key, user=ctx.actor(request),
+                                              ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e))
+        except OSError as e:
+            return await _failed(request, "traffic-history", _(
+                "The traffic history of {0} can't be deleted now: {1}").format(key, e))
+        return _done(request, "traffic-history", ok=(
+            _("The traffic history of {0} was deleted.") if done == "deleted" else
+            _("The traffic history of {0} was cleared; recording goes on.")).format(key))
+
+    async def settings_history_notice(request: Request) -> Response:
+        """The dashboard's one-time notice that every line records its traffic: read."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        await history_routes.dismiss_notice(state, ctx.actor(request))
+        return proxy.redirect(request, "/")
 
     async def settings_retention(request: Request) -> Response:
         """How many days a trace file is kept after it was last written (0: until it is
@@ -2418,6 +2495,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/users/expiry", settings_users_expiry, methods=["POST"]),
         Route("/settings/users/totp-reset", settings_users_totp_reset, methods=["POST"]),
         Route("/settings/retention", settings_retention, methods=["POST"]),
+        Route("/settings/history", settings_history, methods=["POST"]),
+        Route("/settings/history/line", settings_history_line, methods=["POST"]),
+        Route("/settings/history/delete", settings_history_delete, methods=["POST"]),
+        Route("/settings/history/notice", settings_history_notice, methods=["POST"]),
         # the user name in the URL: older pages and scripts (only names without /)
         Route("/settings/users/{username}/role", settings_users_role, methods=["POST"]),
         Route("/settings/users/{username}/delete", settings_users_delete, methods=["POST"]),

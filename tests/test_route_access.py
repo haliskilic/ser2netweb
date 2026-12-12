@@ -12,12 +12,15 @@ made from another site:
            admin        admin only
            cluster-key  other cluster nodes, with the shared cluster key; never a session
            token-public, token-read, token-write, token-operator, token-admin,
-           token-admin-read
+           token-admin-read, token-none
                         the REST API: no token / any token / an operator or admin token
                         (token-operator: a GET only they may make, refused by its
                         handler) / an admin token (a change an operator token is refused
                         by its handler; token-admin-read: a GET only an admin token may
-                        make, refused by its handler); never a session cookie
+                        make, refused by its handler) / no token at all (token-none: a
+                        change only an admin's web session makes, under /api/...: the
+                        traffic history's sizes and deletions; refused by its handler for
+                        every token, an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -74,8 +77,9 @@ TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-wri
 TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
 TOKEN_CREDENTIALS = "token-credentials"
+TOKEN_NONE = "token-none"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -124,6 +128,11 @@ ROUTES = {
     ("POST", "/settings/users/expiry"): (ADMIN, FORM),
     ("POST", "/settings/users/totp-reset"): (ADMIN, FORM),
     ("POST", "/settings/retention"): (ADMIN, FORM),
+    # Settings -> Traffic history (routes/history.py's data) and the dashboard's notice
+    ("POST", "/settings/history"): (ADMIN, FORM),
+    ("POST", "/settings/history/line"): (ADMIN, FORM),
+    ("POST", "/settings/history/delete"): (ADMIN, FORM),
+    ("POST", "/settings/history/notice"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
     ("POST", "/settings/users/{username}/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/signout"): (ADMIN, FORM),
@@ -209,6 +218,19 @@ ROUTES = {
     ("GET", "/api/v1/jobs"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/jobs/{jid}"): (TOKEN_READ, NONE),
     ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
+    # ---- routes/history.py: the traffic history in the REST API (the traffic itself for
+    #      operator and admin tokens and the scope History: read, by the handler); its
+    #      sizes and deletions: an admin's web session only, no token
+    ("GET", "/api/v1/history"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/settings"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/settings"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}"): (TOKEN_READ, NONE),
+    ("DELETE", "/api/v1/history/{key}"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -450,6 +472,21 @@ ROUTES = {
     # a Fleet updates page's Check now and Approve (3.5.0; signed only, the same way)
     ("POST", "/api/cluster/update/check"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/update/approve"): (CLUSTER_KEY, NONE),
+    # ---- routes/history.py: a line's History tab (the traffic itself for operators and
+    #      admins, by the handler), its own page, a mapping's panel; sizes and deletions
+    #      for admins
+    ("GET", "/api/history"): (VIEWER, NONE),
+    ("GET", "/api/history/settings"): (VIEWER, NONE),
+    ("PUT", "/api/history/settings"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}"): (VIEWER, NONE),
+    ("DELETE", "/api/history/{key}"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
+    ("GET", "/history/{key}"): (VIEWER, NONE),
+    ("GET", "/api/mappings/{mid}/history"): (VIEWER, NONE),
     # ---- routes/fleet.py: the Fleet updates page (admins: it acts on other nodes; its
     #      GETs that ask the nodes check the CSRF header in their handler)
     ("GET", "/fleet"): (ADMIN, NONE),
@@ -578,7 +615,7 @@ def test_inventory():
             continue
         if path.startswith("/api/v1"):  # token auth in the middleware, no cookies, no CSRF
             assert access in TOKEN_CLASSES and csrf == NONE, where
-            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS)) == (
+            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS, TOKEN_NONE)) == (
                 method in WRITE_METHODS), where
             continue
         assert access not in TOKEN_CLASSES, where
@@ -915,7 +952,8 @@ def _live(srv) -> None:
                     f"{method} {probe} token={bad} cookie={who and who.name} -> {st}"
             st, text = api(method, probe, token)
             if (access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write) or (
-                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token):
+                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token) or (
+                    access == TOKEN_NONE):
                 assert st == 403 and json.loads(text)["error"] == "forbidden", f"{method} {probe} -> {st}"
             else:  # past the token check: the handler answers (404, 400 for the bad body)
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"

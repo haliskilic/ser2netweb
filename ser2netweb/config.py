@@ -3012,9 +3012,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "fleet", "healthz", "lang",
-                            "licenses", "login", "logout", "metrics", "settings", "setup",
-                            "static"})
+RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "fleet", "healthz",
+                            "history", "lang", "licenses", "login", "logout", "metrics",
+                            "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3401,7 +3401,9 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values",
                  "can_alert", "can_alert_cleared",
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
-                 "update_available", "update_installed", "update_failed")
+                 "update_available", "update_installed", "update_failed",
+                 # a line's traffic history (3.6.0): not written, a gap, its chain broken
+                 "history_paused", "history_gap", "history_broken")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
@@ -4311,8 +4313,9 @@ class PersonalToken(ApiToken):
 
 # the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
 # "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
-# installs updates; nothing else (web/auth.py, SCOPE_ROUTES)
-API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update")
+# installs updates; and for a collector of the traffic history (3.6.0): "history-read"
+# reads every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES)
+API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update", "history-read")
 
 
 @dataclass

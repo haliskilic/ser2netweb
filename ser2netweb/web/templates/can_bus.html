@@ -15,6 +15,7 @@
   <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-record.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-history-replay.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/history.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% include "_can_texts.html" %}
@@ -90,7 +91,7 @@
        + ([('transmit', _('Transmit')), ('replay', _('Replay')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
        + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
        + ([('settings', _('Settings'))] if may_configure else [])
-       + [('clients', _('Clients'))]
+       + [('clients', _('Clients')), ('history', _('History'))]
        + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
   <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}">
     {% for key, label in tabs %}
@@ -442,6 +443,11 @@
     <div id="can-clients" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/clients" hx-trigger="every 3s, refreshTab" hx-swap="innerHTML">
       <p class="muted">{{ _("Loading…") }}</p>
     </div>
+  </div>
+
+  {# ------------------------------------------------------------ History (#191) #}
+  <div class="tab-panel" role="tabpanel" id="panel-history" aria-labelledby="tab-history" data-tab-panel="history" hidden>
+    {% include "_history.html" %}
   </div>
 
   {# ------------------------------------------------------------ Lending #}

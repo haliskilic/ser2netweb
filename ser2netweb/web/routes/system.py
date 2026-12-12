@@ -190,7 +190,45 @@ async def metrics_text(state: AppState) -> str:
         lines.append(f"ser2net_mqtt_messages_dropped_total{{{_label(m)}}} "
                      f"{mq.get('dropped', 0)}")
     lines += can_metrics(state)
+    lines += await history_metrics(state)
     return exposition(lines)
+
+
+async def history_metrics(state: AppState) -> list[str]:
+    """The traffic history of every line (ser2netweb/history/): what it takes and may take,
+    how far back it reaches, whether it records, and since the start what it wrote and
+    what its gap records said was not recorded; its hash chain once it was checked."""
+    history = getattr(state, "history", None)
+    if history is None:
+        return []
+    try:
+        items = await history.lines()
+    except Exception as e:  # (the other metrics are served all the same)
+        state.log(f"metrics: the traffic history's lines can't be read: {e!r}")
+        return []
+    lines: list[str] = []
+    for i in items:
+        lbl = (f'line="{_metric_label(i["key"])}",kind="{_metric_label(i["kind"])}",'
+               f'name="{_metric_label(str(i["label"]))}"')
+        oldest, newest = i.get("oldest"), i.get("newest")
+        coverage = (newest - oldest) / 1e9 if oldest is not None and newest is not None else 0
+        lines += [f"ser2net_history_bytes{{{lbl}}} {i['used']}",
+                  f"ser2net_history_coverage_seconds{{{lbl}}} {coverage:.3f}",
+                  f"ser2net_history_recording{{{lbl}}} {1 if i['recording'] else 0}",
+                  f"ser2net_history_paused{{{lbl}}} {1 if i['paused'] else 0}"]
+        if i.get("limit") is not None:
+            lines.append(f"ser2net_history_limit_bytes{{{lbl}}} {i['limit']}")
+        if i.get("chain") in ("verified", "broken", "empty"):
+            lines.append(f"ser2net_history_chain_ok{{{lbl}}} {0 if i['chain'] == 'broken' else 1}")
+        st = history.store(i["key"])
+        totals = (st.usage().get("totals") or {}) if st is not None else {}
+        if totals:
+            lines.append(f"ser2net_history_written_bytes_total{{{lbl}}} {totals.get('written', 0)}")
+            lines.append(f"ser2net_history_gaps_total{{{lbl}}} {totals.get('gaps', 0)}")
+            for unit in ("bytes", "frames", "records"):
+                lines.append(f'ser2net_history_dropped_total{{{lbl},unit="{unit}"}} '
+                             f"{totals.get(unit, 0)}")
+    return lines
 
 
 # The states of a CAN bus's engine (CanHub.state) and of its link (LinkInfo.state):
@@ -304,6 +342,23 @@ METRIC_INFO = {
     "ser2net_can_tec": ("gauge", "The adapter's transmit error counter"),
     "ser2net_can_rec": ("gauge", "The adapter's receive error counter"),
     "ser2net_can_sessions": ("gauge", "Clients of the CAN bus (pages, streams, services)"),
+    "ser2net_history_bytes": ("gauge", "Bytes the line's traffic history takes on the disk"),
+    "ser2net_history_limit_bytes": ("gauge", "Bytes the line's traffic history may take "
+                                             "(left out while it is off)"),
+    "ser2net_history_coverage_seconds": ("gauge", "Seconds from the oldest to the newest "
+                                                  "record of the line's traffic history"),
+    "ser2net_history_recording": ("gauge", "1 while the line's traffic history records"),
+    "ser2net_history_paused": ("gauge", "1 while the line's traffic history can't be written "
+                                        "(disk full, write error)"),
+    "ser2net_history_chain_ok": ("gauge", "1 when the last check of the line's hash chain "
+                                          "found it intact, 0 broken (left out until checked)"),
+    "ser2net_history_written_bytes_total": ("counter", "Bytes written to the line's traffic "
+                                                       "history since ser2netweb started"),
+    "ser2net_history_gaps_total": ("counter", "Gap records of the line's traffic history "
+                                              "since ser2netweb started"),
+    "ser2net_history_dropped_total": ("counter", "Traffic the line's history could not "
+                                                 "record since ser2netweb started (label unit: "
+                                                 "bytes, frames, records)"),
 }
 
 # The states a mapping's runner has (RunnerStatus.state): ser2net_mapping_state has one

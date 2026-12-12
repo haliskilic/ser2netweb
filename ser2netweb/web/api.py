@@ -28,6 +28,7 @@ from .routes import can as can_routes
 from .routes import can_lend, ops
 from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
+from .routes import history as history_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import acting_user
@@ -47,11 +48,11 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.9.0"
+API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "history-replay")
+                "fleet", "history-replay", "traffic-history")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -804,6 +805,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *fleet_routes.api_routes(state),
         # a mapping's traffic history replayed as a virtual device, its jobs (routes/replay.py)
         *replay_routes.api_routes(state),
+        # the traffic history (routes/history.py)
+        *history_routes.api_routes(state),
     ]
 
 
@@ -1078,6 +1081,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
     schemas.update(replay_routes.openapi_schemas())
+    schemas.update(history_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1421,7 +1425,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "state waiting-ring, `fleet` (1.9.0): the Fleet "
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
-                                            "`name`, `id` and `caller` here).")},
+                                            "`name`, `id` and `caller` here), "
+                                            "`traffic-history` (1.10.0): the /history/... "
+                                            "calls and the token scope History: read).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1644,5 +1650,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
             **replay_routes.openapi_paths(op),
+            **history_routes.openapi_paths(op),
         },
     }
