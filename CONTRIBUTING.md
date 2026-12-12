@@ -37,8 +37,8 @@ The `ci-ok` job passes only when every other CI job passed (the not-required new
 leg and "minimum dependencies" aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
 `needs` (`tests/test_ci_gate.py` checks that). A draft pull request runs a reduced suite
 for quick feedback: ruff, mypy, the workflow lint and the tests on Linux and Windows with
-Python 3.13 (`ci-ok` passes on those); "Ready for review" starts the whole suite, which a
-merge needs. A new job of `ci.yml` is skipped for drafts unless it belongs to the reduced
+Python 3.13, gated by the check `ci-ok (draft: reduced suite)`; the required `ci-ok` comes
+only from the whole suite, which "Ready for review" starts. A new job of `ci.yml` is skipped for drafts unless it belongs to the reduced
 suite (`tests/test_ci_gate.py` checks that too). Between pull requests,
 `.github/workflows/scheduled.yml` re-runs the dependency audit daily, and weekly the Docker
 image build and a soak of the serial data path (`tests/stress_24.py`: 24 bridges, every
@@ -320,8 +320,8 @@ macOS ve QEMU altında armv7).
 ve "minimum dependencies" hariç); birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
 de girer (`tests/test_ci_gate.py` bunu denetler). Taslak (draft) bir pull request hızlı geri
 bildirim için kısaltılmış bir set çalıştırır: ruff, mypy, workflow denetimi ve Linux ile
-Windows'ta Python 3.13 ile testler (`ci-ok` bunlarla geçer); "Ready for review" bütün seti
-başlatır, birleştirme onu bekler. `ci.yml`'ye eklenen yeni bir iş, kısaltılmış sete ait
+Windows'ta Python 3.13 ile testler; bunların kapısı `ci-ok (draft: reduced suite)`
+denetimidir. Zorunlu `ci-ok` yalnızca bütün setten gelir, onu "Ready for review" başlatır. `ci.yml`'ye eklenen yeni bir iş, kısaltılmış sete ait
 değilse taslaklarda atlanır (`tests/test_ci_gate.py` bunu da denetler). Pull request'ler arasında
 `.github/workflows/scheduled.yml` bağımlılık denetimini her gün; Docker imajını ve seri veri
 yolunun uzun yük testini (`tests/stress_24.py`: 24 köprü, her cihaz 20 kez çıkarılıp geri

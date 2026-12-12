@@ -7,9 +7,10 @@ name: CI
 #
 # A draft pull request runs a reduced suite: ruff, mypy, the workflow lint and the test
 # job on Linux and Windows with Python 3.13 alone; every other job is skipped (if:
-# !github.event.pull_request.draft) and ci-ok accepts that for a draft only. Marking it
-# ready for review (ready_for_review) runs everything, as a push to main, a manual run and
-# a release do (github.event.pull_request is not there for them).
+# !github.event.pull_request.draft) and the gate accepts that for a draft only, under the
+# name "ci-ok (draft: reduced suite)": the required check ci-ok comes from a full run.
+# Marking it ready for review (ready_for_review) runs everything, as a push to main, a
+# manual run and a release do (github.event.pull_request is not there for them).
 on:
   push:
     branches: [main]
@@ -669,10 +670,13 @@ jobs:
   # change. A needed job that failed, was cancelled or was skipped fails it (GitHub would
   # count a skipped required check as passed, hence if: always() and the explicit check).
   # For a draft pull request, the jobs of the reduced suite must pass and the others are
-  # skipped by design: there, and only there, a skipped one (of those others) counts.
+  # skipped by design: there, and only there, a skipped one (of those others) counts. That
+  # run's gate is named "ci-ok (draft: reduced suite)", never ci-ok: the required check
+  # comes from a full run only (a re-run of a draft run, which keeps its draft payload, or a
+  # draft run that outlived the ready_for_review one can't stand in for it).
   # test-next and min-deps are left out on purpose: they may fail.
   ci-ok:
-    name: ci-ok
+    name: "${{ github.event.pull_request.draft && 'ci-ok (draft: reduced suite)' || 'ci-ok' }}"
     if: always()
     needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build]
     runs-on: ubuntu-latest

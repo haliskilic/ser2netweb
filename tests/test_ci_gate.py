@@ -12,8 +12,8 @@ requires today: a renamed or removed one would block every pull request. And eve
 to main gets a run of its own (no shared concurrency group that drops waiting runs).
 A draft pull request runs the reduced suite (ruff, mypy, the workflow lint, the test job
 with Python 3.13 on Linux and Windows): every other job has the draft condition in its if,
-ci-ok lets exactly those be skipped and only for a draft, and ready_for_review starts the
-full run.
+the gate lets exactly those be skipped and only for a draft, where it is not named ci-ok
+(a draft run never reports the required check), and ready_for_review starts the full run.
 
 Run: python3 tests/test_ci_gate.py   (stdlib only)
 """
@@ -112,6 +112,9 @@ def test_draft_runs_the_reduced_suite():
     # ci-ok: a draft needs the reduced suite passed and lets the rest (only) be skipped; any
     # other run needs every job passed
     gate = jobs["ci-ok"]
+    assert _key(gate, "name") == \
+        f"\"${{{{ {DRAFT} && 'ci-ok (draft: reduced suite)' || 'ci-ok' }}}}\"", \
+        "a draft run must not report the required check ci-ok"
     assert f"DRAFT: ${{{{ {DRAFT} && 'true' || 'false' }}}}" in gate
     m = re.search(r"--argjson reduced '(\[[^']*\])'", gate)
     assert m and set(json.loads(m.group(1))) == REDUCED, gate
@@ -120,8 +123,8 @@ def test_draft_runs_the_reduced_suite():
     assert '.value.result == "skipped" and (.key | IN($reduced[]) | not)' in draft_check
     assert "all(.[]; .result == \"success\")" in full_check and "skipped" not in full_check
     print("a draft pull request: ruff, mypy, workflow lint and Python 3.13 on Linux / Windows; "
-          "every other job skipped, which ci-ok allows for a draft only; ready_for_review runs "
-          "all  OK")
+          "every other job skipped, which its gate (not named ci-ok) allows for a draft only; "
+          "ready_for_review runs all  OK")
 
 
 def test_latest_deps_never_gates():
