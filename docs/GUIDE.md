@@ -1463,14 +1463,30 @@ elsewhere or to the REST API). A U-Boot example:
            {"type": "verify", "text": "OK", "timeout_s": 10}]}
 ```
 
+An item is at most 1 MB (its JSON) and the three lists together at most 5 MB; more is
+refused (413) with a message.
+
+**Regular expressions** (waits, verifies, error patterns, parameter patterns) run in a
+separate worker process, never in ser2netweb's own: each match may take 100 ms of
+processor time. When an item is saved, its expressions are tried on test texts and one that
+is too slow (`(a+)+b`, `(\w+\s?)+=> $` …) is refused with a message; at a run, a parameter
+value whose pattern takes too long is refused, and a wait, verify or error pattern that
+takes too long on the device's output fails its step (*a regular expression took too
+long*). As the device's output grows, a wait looks again from 8 KB before where it looked
+last, so a match is at most 8 KB long.
+
 **While a sequence runs it alone writes to the device** (so does a file transfer). The
 start pane lists who else may write now; meanwhile what TCP and UDP clients, web consoles
 and the poll string send is discarded, an MQTT write (`<base topic>/tx`) is refused with
 `error: … holds the serial port` on `…/tx/result`, a serial BREAK and an RFC 2217 change of
 the line settings (baud rate, parity, flow control, DTR / RTS) are not applied (answered as
-on a read-only mapping), and a command or sequence started meanwhile is refused (REST:
-409 `busy` with the job's id). Everyone keeps receiving what the device sends. The job's
-result counts all of it by source. (A Modbus gateway, the only mapping with Sparkplug
+on a read-only mapping), the mapping's own close string (the last client left) and open
+string (the port was reopened) are not sent, a port pool hands its new clients to the
+other mappings, and a command or sequence started meanwhile is refused (REST: 409 `busy`
+with the job's id). What a client's leaving puts back on the line — an RFC 2217 client's
+settings (*restore on disconnect*), a BREAK it left on — waits until the job ends, so the job
+keeps the line as it began with it. Everyone keeps receiving what the device sends. The
+job's result counts all of it by source. (A Modbus gateway, the only mapping with Sparkplug
 writes, runs no sequences.)
 
 **Jobs:** the panel shows the mapping's jobs with their state (queued, running, done,
@@ -1482,14 +1498,20 @@ result and transcript are written to `jobs/` in the data folder (gzip) and kept 
 restarts: the last 500 jobs or 200 MB, whichever comes first, the oldest go first. A job
 that was running when ser2netweb stopped (a crash, a power cut) is listed as
 *interrupted* after the next start (its transcript is lost). A mapping that stops or
-restarts ends its jobs. Transcripts and the values of parameters are kept as they are —
-nothing is masked, a password typed by a sequence included — as in traces and the traffic
-history: whoever may read them (operators and admins) sees them.
+restarts ends its jobs; a repeating command also ends when whoever started it may no longer
+write (the account deleted or made a viewer, its REST token deleted or expired, open access
+switched off). Transcripts and the values of parameters are kept as they are — nothing is
+masked, a password typed by a sequence included — as in traces and the traffic history:
+whoever may read them (operators and admins) sees them. The jobs list shows every job to
+every operator, also the steps of a sequence from someone's personal list (the hex view
+shows them what it sends anyway): a personal list keeps the definition to its account, not
+what a run of it sends.
 
 **Several mappings at once:** *Several mappings…* runs a saved sequence on the chosen
 mappings at the same time (32 at a time, up to 256), each with its own values: type them
 in the table, or paste or load a CSV (a header row with `mapping` — a mapping's id or name
-— and the parameters, a row per mapping), which fills the table. Every row is checked
+— and the parameters, a row per mapping; UTF-8: save a spreadsheet's CSV as *CSV UTF-8*,
+or Turkish letters in names come out wrong), which fills the table. Every row is checked
 first; a wrong one refuses the whole run. The result has a line per mapping: done, or the
 step it stopped at and why.
 
@@ -1498,9 +1520,14 @@ blocks, with the checksum or CRC-16 as the receiver asks), **XMODEM-1K** (1024-b
 blocks, CRC-16) or **YMODEM** (the file's name and size first; several files in one batch).
 Start the receiver on the device first (U-Boot: `loadx`, `loady`; it then waits for the
 file): the transfer waits 60 s for it. A block the receiver refuses or doesn't answer is
-sent again (10 times at most); **Stop** cancels it (CAN CAN to the receiver), and so does
-a receiver that cancels. The progress shows in the job; the upload is deleted once sent
-(`transfers/` in the data folder holds it meanwhile).
+sent again (10 times at most) — only a NAK or no answer sends it again, any other byte (a
+receiver's "C" that crossed the first block, line noise) is skipped, and the transfer is
+*done* only once the receiver acknowledged every block and the end; **Stop** cancels it
+(CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
+a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
+is uploaded. The progress shows in the job; the upload is deleted once sent (`transfers/`
+in the data folder holds it meanwhile; one file goes straight there, the files of a YMODEM
+batch pass through the system's temporary folder first).
 
 **Audit log:** every run and transfer is recorded when it starts and when it ends, with
 who, the mapping, the command or sequence, the values and the result (`console_run`,

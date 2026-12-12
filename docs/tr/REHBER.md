@@ -1518,15 +1518,31 @@ Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JS
            {"type": "verify", "text": "OK", "timeout_s": 10}]}
 ```
 
+Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
+mesajla reddedilir (413).
+
+**Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
+ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte çalışır: her eşleştirme 100 ms
+işlemci zamanı alabilir. Bir öğe kaydedilirken ifadeleri deneme metinlerinde denenir ve çok
+yavaş olan (`(a+)+b`, `(\w+\s?)+=> $` …) bir mesajla reddedilir; çalıştırmada deseni çok uzun
+süren bir parametre değeri reddedilir, cihazın çıktısında çok uzun süren bir bekleme,
+doğrulama ya da hata deseni de adımını başarısız kılar (*bir düzenli ifade çok uzun sürdü*).
+Cihazın çıktısı büyüdükçe bir bekleme, son baktığı yerin 8 KB öncesinden yeniden bakar; bu
+yüzden bir eşleşme en fazla 8 KB uzunluğundadır.
+
 **Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
 başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
 konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
 `…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
 ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
-uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır) ve bu arada başlatılan bir komut ya
-da dizi reddedilir (REST: işin kimliğiyle 409 `busy`). Cihazın gönderdiğini herkes almayı
-sürdürür. İşin sonucu bunların hepsini kaynağına göre sayar. (Sparkplug yazmaları olan tek
-eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
+uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), eşlemenin kendi kapanış metni (son
+istemci ayrıldı) ve açılış metni (port yeniden açıldı) gönderilmez, bir port havuzu yeni
+istemcilerini diğer eşlemelere verir ve bu arada başlatılan bir komut ya da dizi reddedilir
+(REST: işin kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şeyler —
+bir RFC 2217 istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir
+BREAK — iş bitene kadar bekler; böylece iş hattı başladığı gibi tutar. Cihazın gönderdiğini
+herkes almayı sürdürür. İşin sonucu bunların hepsini kaynağına göre sayar. (Sparkplug
+yazmaları olan tek eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
 
 **İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
 durduruldu, yarıda kaldı), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız
@@ -1537,14 +1553,19 @@ sonucu ve dökümü veri klasöründeki `jobs/` altına (gzip) yazılır ve yeni
 sonra da tutulur: son 500 iş ya da 200 MB, hangisi önce dolarsa, en eskiler önce gider.
 ser2netweb durduğunda (çökme, elektrik kesintisi) çalışmakta olan bir iş sonraki açılışta
 *yarıda kaldı* olarak listelenir (dökümü kaybolur). Duran ya da yeniden başlayan bir eşleme
-işlerini bitirir. Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin
-yazdığı parola da dahil hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi:
-onları okuyabilen (operator ve admin'ler) görür.
+işlerini bitirir; tekrarlanan bir komut, onu başlatan artık yazamadığında da biter (hesap
+silindi ya da viewer yapıldı, REST token'ı silindi ya da süresi doldu, açık erişim kapatıldı).
+Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin yazdığı parola da dahil
+hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi: onları okuyabilen
+(operator ve admin'ler) görür. İş listesi her işi her operatöre gösterir, birinin kişisel
+listesindeki bir dizinin adımlarını da (hex görünümü onlara gönderileni zaten gösterir):
+kişisel liste tanımı o hesaba saklar, bir çalıştırmanın gönderdiğini değil.
 
 **Birden çok eşlemede:** *Birden çok eşleme…* kayıtlı bir diziyi seçilen eşlemelerde aynı anda
 (aynı anda 32, en fazla 256) her birinin kendi değerleriyle çalıştırır: değerleri tabloya yaz
 ya da tabloyu dolduran bir CSV yapıştır ya da yükle (`mapping` — eşlemenin kimliği ya da adı —
-ve parametrelerle bir başlık satırı, her eşleme için bir satır). Her satır önce denetlenir;
+ve parametrelerle bir başlık satırı, her eşleme için bir satır; UTF-8: bir tablonun CSV'sini
+*CSV UTF-8* olarak kaydet, yoksa adlardaki Türkçe harfler bozulur). Her satır önce denetlenir;
 yanlış bir satır bütün çalıştırmayı reddeder. Sonuçta her eşleme için bir satır vardır:
 bitti, ya da durduğu adım ve nedeni.
 
@@ -1553,9 +1574,14 @@ bloklar, alıcının istediği gibi sağlama toplamı ya da CRC-16), **XMODEM-1K
 bloklar, CRC-16) ya da **YMODEM** (önce dosyanın adı ve boyutu; bir toplu gönderimde birden
 çok dosya) ile gönderir. Önce cihazda alıcıyı başlat (U-Boot: `loadx`, `loady`; sonra dosyayı
 bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadığı bir blok yeniden
-gönderilir (en çok 10 kez); **Durdur** onu iptal eder (alıcıya CAN CAN), iptal eden bir alıcı
-da. İlerleme işte görünür; yüklenen dosya gönderilince silinir (bu arada veri klasöründeki
-`transfers/` onu tutar).
+gönderilir (en çok 10 kez) — yalnızca bir NAK ya da yanıt gelmemesi yeniden gönderir, başka
+her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır ve aktarım ancak
+alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
+CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
+akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
+yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir
+dosya doğrudan oraya gider, bir YMODEM toplu gönderiminin dosyaları önce sistemin geçici
+klasöründen geçer).
 
 **Denetim kaydı:** her çalıştırma ve aktarım başlarken ve biterken kim, eşleme, komut ya da
 dizi, değerler ve sonuçla kaydedilir (`console_run`, `console_run_end`, `console_repeat`,
