@@ -1,0 +1,533 @@
+"""The change history (ser2netweb/changes.py): its page and the REST API's twins.
+
+  GET  /changes                    the versions (live, default, the configuration backups
+                                   newest first: when, who, what changed), and with
+                                   ?a=<version>&b=<version> the differences between two
+                                   (b: live when left out); ?mapping=<id> / ?can_bus=<id>:
+                                   that one alone. Every role: a viewer sees no audit
+                                   records, only an admin the settings sections other than
+                                   the port pools (changes.section_visible)
+  POST /changes/restore            one mapping (operators) or CAN bus (admins) back as a
+                                   version has it: a live change (changes.restore)
+
+  GET  /api/v1/config/versions     the versions as JSON (?mapping= / ?can_bus=: those that
+                                   changed it)
+  GET  /api/v1/config/diff         ?from=<version>&to=<version> (to: live when left out),
+                                   ?mapping= / ?can_bus=
+  POST /api/v1/config/restore      {"version", "mapping" | "can_bus"}: an operator token a
+                                   mapping, an admin token a CAN bus
+
+The REST API's feature `change-history`. Linked from Settings, the mapping form and a CAN
+bus's page.
+"""
+from __future__ import annotations
+
+import json
+import urllib.parse
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+
+from ... import changes, live
+from ...config import REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, valid_mapping_id
+from ...i18n import _
+from .. import auth, proxy
+from ..starlette_compat import Route
+from .common import Ctx, client_ip, csrf_failed, read_form
+from .settings import _Flash
+
+if TYPE_CHECKING:
+    from starlette.routing import BaseRoute
+
+    from ...config import User
+    from ...state import AppState
+
+PAGE = "/changes"
+VERSIONS_PATH = "/config/versions"
+DIFF_PATH = "/config/diff"
+RESTORE_PATH = "/config/restore"
+# the largest body of POST /config/restore: three short fields
+RESTORE_BODY_MAX = 4096
+_RESTORE_FIELDS = {"version", "mapping", "can_bus"}
+
+
+def _role(user: Optional[User]) -> str:
+    return user.role if user is not None else "viewer"
+
+
+def section_label(section: str) -> str:
+    """A settings section's name for the page (its key in config.json when it has none)."""
+    labels = {changes.GENERAL: _("General"), "admin_ui": _("Admin interface"),
+              "users": _("User accounts"), "api_tokens": _("REST API tokens"),
+              "personal_tokens": _("Access tokens"),
+              "scoped_api_tokens": _("Tokens with a scope"), "pools": _("Port pools"),
+              "ldap": "LDAP", "oidc": "OIDC", "cluster": _("LAN cluster"),
+              "notifications": _("Notifications"), "updates": _("Updates"),
+              "fleet": _("Fleet updates"), "defaults": _("Serial defaults")}
+    return labels.get(section, section)
+
+
+def change_label(change: str) -> str:
+    return {changes.ADDED: _("added"), changes.REMOVED: _("deleted"),
+            changes.CHANGED: _("changed")}.get(change, change)
+
+
+def _shown(value: Any, secret: bool) -> str:
+    """A setting's value in a difference: JSON, "—" when that version has none; a secret
+    only as set (REDACTED) or not."""
+    if value is changes.MISSING or (secret and not value):
+        return "—"
+    if secret:
+        return REDACTED
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _field_rows(fields: list[changes.Field]) -> list[dict[str, str]]:
+    return [{"path": f.path, "old": _shown(f.old, f.secret), "new": _shown(f.new, f.secret)}
+            for f in fields]
+
+
+def _item_view(x: changes.ItemDiff) -> dict[str, Any]:
+    return {"id": x.id, "name": x.name, "change": x.change, "label": change_label(x.change),
+            "rows": _field_rows(x.fields)}
+
+
+def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
+    """What a version changed, a line per mapping, CAN bus and settings section the role
+    sees, and one for those it doesn't."""
+    if summary is None:
+        return []
+    out = [_("Mapping “{0}”: {1}").format(n, change_label(c)) for _i, n, c in summary.mappings]
+    out += [_("CAN bus “{0}”: {1}").format(n, change_label(c))
+            for _i, n, c in summary.can_buses]
+    shown = [s for s in summary.settings if changes.section_visible(s, role)]
+    out += [_("Settings: {0}").format(section_label(s)) for s in shown]
+    if hidden := len(summary.settings) - len(shown):
+        out.append(_("Settings sections only admins see: {0}").format(hidden))
+    return out
+
+
+def _version_label(version: str) -> str:
+    if version == changes.LIVE:
+        return _("Live")
+    if version == changes.DEFAULT:
+        return _("Default")
+    return changes.label(version)
+
+
+def _item_param(params: Any) -> tuple[Optional[str], Optional[str]]:
+    """(kind, id) of the one mapping or CAN bus a request asks about, (None, None) for
+    all; an id that is no mapping id at all counts as none."""
+    for kind, key in ((changes.MAPPING, "mapping"), (changes.CAN_BUS, "can_bus")):
+        value = params.get(key)
+        if value:
+            return (kind, value) if valid_mapping_id(value) else (kind, "")
+    return None, None
+
+
+def _item_name(state: AppState, kind: str, item_id: str) -> str:
+    """The name of a mapping or CAN bus as it is live, else as the default has it (the id
+    when neither has it)."""
+    if kind == changes.MAPPING:
+        m = state.config.get_mapping(item_id) or live.saved_mapping(state, item_id)
+        return (m.name or m.id) if m is not None else item_id
+    b = state.config.get_can_bus(item_id) or live.saved_can_bus(state, item_id)
+    return b.label() if b is not None else item_id
+
+
+def routes(ctx: Ctx) -> list[BaseRoute]:
+    state, render, require_role = ctx.state, ctx.render, ctx.require_role
+    current_user = ctx.current_user
+    # what a restore said, for the page its redirect leads to (Post/Redirect/Get, as
+    # Settings does), by the browser's CSRF token and the account
+    flash = _Flash()
+
+    def _browser(request: Request) -> str:
+        return getattr(request.state, "csrf_token", None) or ""
+
+    def _who(request: Request) -> str:
+        u = current_user(request)
+        return u.username if u is not None else ""
+
+    def _query(params: dict[str, str]) -> str:
+        kept = {k: v for k, v in params.items() if v}
+        return PAGE + ("?" + urllib.parse.urlencode(kept) if kept else "")
+
+    async def _page(request: Request, params: dict[str, str], ok: Optional[str] = None,
+                    error: Optional[str] = None, status_code: int = 200) -> Response:
+        me = current_user(request)
+        role = _role(me)
+        kind, item_id = _item_param(params)
+        listed = await changes.versions(state, role)
+        if kind is not None and item_id:
+            listed = [v for v in listed if changes.touches(v, kind, item_id)]
+        a, b = params.get("a") or "", params.get("b") or changes.LIVE
+        diff = None
+        if a:
+            try:
+                found = await changes.compare(
+                    state, a, b, role, mapping=item_id if kind == changes.MAPPING else None,
+                    can_bus=item_id if kind == changes.CAN_BUS else None)
+                diff = {"a": a, "b": b, "a_label": _version_label(a),
+                        "b_label": _version_label(b), "same": found.same,
+                        "hidden": found.hidden, "restorable": a not in (changes.LIVE,
+                                                                        changes.DEFAULT),
+                        "mappings": [_item_view(x) for x in found.mappings],
+                        "can_buses": [_item_view(x) for x in found.can_buses],
+                        "settings": [{"section": s.section, "title": section_label(s.section),
+                                      "label": change_label(s.change),
+                                      "rows": _field_rows(s.fields)} for s in found.settings]}
+            except changes.UnknownVersion:
+                error = error or _("No such version: it may have been deleted meanwhile.")
+            except changes.UnreadableVersion as e:
+                error = error or _("This version can’t be read: {0}").format(e)
+        rows = [{"id": v.id, "kind": v.kind, "label": _version_label(v.id),
+                 "time": v.time_text(), "written_by": v.written_by, "current": v.current,
+                 "readable": v.readable, "previous": v.previous,
+                 "who": [changes.who_view(r, role) for r in v.who],
+                 "more": v.more, "lines": _summary_lines(v.changes, role),
+                 "summary": v.changes} for v in listed]
+        return render(request, "changes.html", status_code=status_code, ok=ok, error=error,
+                      versions=rows, diff=diff, params=params,
+                      item={"kind": kind, "id": item_id,
+                            "name": _item_name(state, kind, item_id)} if kind and item_id
+                      else None,
+                      sees_who=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
+                      sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+                      may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
+                      may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+                      choices=[(v.id, _version_label(v.id)) for v in listed
+                               if v.kind != changes.BACKUP or v.readable],
+                      page_url=None if request.method == "GET" else _query(params),
+                      me=me)
+
+    def _params(source: Any) -> dict[str, str]:
+        return {k: str(source.get(k) or "")[:80] for k in ("a", "b", "mapping", "can_bus")}
+
+    async def page(request: Request) -> Response:
+        ok = error = None
+        if done := flash.take(_browser(request), _who(request)):
+            ok, error = done.get("ok"), done.get("error")
+        return await _page(request, _params(request.query_params), ok, error)
+
+    async def restore_post(request: Request) -> Response:
+        if deny := require_role(request, "operator"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        params = _params(form)
+        kind = form.get("kind") or ""
+        if kind == changes.CAN_BUS and (deny := require_role(request, "admin")):
+            return deny
+        if kind not in (changes.MAPPING, changes.CAN_BUS):
+            return await _page(request, params, error=_("Nothing to restore."),
+                               status_code=400)
+        version, item_id = form.get("version") or "", form.get("id") or ""
+        try:
+            done = await changes.restore(state, version, kind, item_id,
+                                         ip=client_ip(request), user=ctx.actor(request))
+        except changes.UnknownVersion:
+            error = _("No such version: it may have been deleted meanwhile.")
+        except changes.UnreadableVersion as e:
+            error = _("This version can’t be read: {0}").format(e)
+        except changes.NotInVersion:
+            error = (_("This version has no such mapping.") if kind == changes.MAPPING
+                     else _("This version has no such CAN bus."))
+        except ConfigError as e:
+            error = _("Not restored: {0}").format(e)
+        else:
+            flash.put(_browser(request), _who(request), ok=restored_text(done))
+            return proxy.redirect(request, _query(params))
+        return await _page(request, params, error=error, status_code=400)
+
+    return [
+        Route(PAGE, page, methods=["GET"]),
+        Route(PAGE + "/restore", restore_post, methods=["POST"]),
+    ]
+
+
+def restored_text(done: changes.Restored) -> str:
+    """What the page says after a restore."""
+    when = changes.label(done.version)
+    if not done.changed:
+        text = (_("Mapping “{0}” is already as it was in the version of {1}: nothing changed.")
+                if done.kind == changes.MAPPING else
+                _("CAN bus “{0}” is already as it was in the version of {1}: nothing changed."))
+        return text.format(done.name, when)
+    if done.kind == changes.MAPPING:
+        text = (_("Mapping “{0}” is back as it was in the version of {1}, as a new mapping.")
+                if done.as_new else _("Mapping “{0}” is back as it was in the version of {1}."))
+    else:
+        text = (_("CAN bus “{0}” is back as it was in the version of {1}, as a new bus.")
+                if done.as_new else _("CAN bus “{0}” is back as it was in the version of {1}."))
+    parts = [text.format(done.name, when),
+             _("This is a live change: Save as default keeps it after ser2netweb restarts.")]
+    if done.secrets_left:
+        parts.append(_("Passwords are not restored from a version: enter them again ({0}).")
+                     .format(", ".join(done.secrets_left)))
+    if done.databases_left:
+        parts.append(_("Database files it attached are no longer stored, attach them again: "
+                       "{0}.").format(", ".join(done.databases_left)))
+    if done.failed:
+        parts.append(_("Not running: {0}").format("; ".join(done.failed)))
+    return " ".join(parts)
+
+
+# ---------------------------------------------------------------- the REST API
+def _token_role(request: Request, state: AppState) -> str:
+    """The calling token's role (a named token's, else api_token_role)."""
+    token = getattr(request.state, "api_token", None)
+    return token.role if token is not None else state.config.api_token_role
+
+
+def _caller(request: Request) -> str:
+    token = getattr(request.state, "api_token", None)
+    return token.audit_label if token is not None else "api-token"
+
+
+def _error(status: int, code: str, detail: str = "") -> JSONResponse:
+    return JSONResponse({"error": code, **({"detail": detail} if detail else {})},
+                        status_code=status)
+
+
+def api_routes(state: AppState) -> list[Route]:
+    """GET /config/versions, GET /config/diff, POST /config/restore (they read `state`
+    only when called)."""
+    from ..api import API_PREFIX
+
+    def item(request: Request) -> tuple[Optional[str], Optional[str], Optional[Response]]:
+        kind, item_id = _item_param(request.query_params)
+        if kind is not None and not item_id:
+            return None, None, _error(400, "invalid_request", "mapping / can_bus: an id")
+        return kind, item_id, None
+
+    async def get_versions(request: Request) -> Response:
+        role = _token_role(request, state)
+        kind, item_id, bad = item(request)
+        if bad is not None:
+            return bad
+        listed = await changes.versions(state, role)
+        if kind is not None and item_id:
+            listed = [v for v in listed if changes.touches(v, kind, item_id)]
+        return JSONResponse({"versions": [v.to_json(role) for v in listed]})
+
+    async def get_diff(request: Request) -> Response:
+        role = _token_role(request, state)
+        kind, item_id, bad = item(request)
+        if bad is not None:
+            return bad
+        old = request.query_params.get("from") or ""
+        new = request.query_params.get("to") or changes.LIVE
+        if not old:
+            return _error(400, "invalid_request", "from: a version's id (GET /config/versions)")
+        try:
+            found = await changes.compare(
+                state, old, new, role, mapping=item_id if kind == changes.MAPPING else None,
+                can_bus=item_id if kind == changes.CAN_BUS else None)
+        except changes.UnknownVersion as e:
+            return _error(404, "not_found", f"no version {e}")
+        except changes.UnreadableVersion as e:
+            return _error(409, "unreadable", f"the version can't be read: {e}")
+        return JSONResponse({"from": old, "to": new, **found.to_json()})
+
+    async def post_restore(request: Request) -> Response:
+        from .updates import _json_object
+        body, bad = await _json_object(request, required=True)
+        if bad is not None or body is None:
+            return bad or _error(400, "invalid_json")
+        version, mapping, bus = body.get("version"), body.get("mapping"), body.get("can_bus")
+        unknown = sorted(set(body) - _RESTORE_FIELDS)
+        if unknown or not isinstance(version, str) or not version \
+                or (mapping is None) == (bus is None) \
+                or not isinstance(mapping if mapping is not None else bus, str):
+            return _error(400, "invalid_request", (
+                f"unknown field(s): {', '.join(unknown)}" if unknown else
+                "version: a backup's id (GET /config/versions); and mapping or can_bus: "
+                "an id (one of them)"))
+        kind = changes.MAPPING if mapping is not None else changes.CAN_BUS
+        item_id = str(mapping if mapping is not None else bus)
+        role = _token_role(request, state)
+        if kind == changes.CAN_BUS and ROLE_RANK.get(role, 0) < ROLE_RANK["admin"]:
+            return _error(403, "forbidden", "restoring a CAN bus needs an admin token")
+        try:
+            done = await changes.restore(state, version, kind, item_id, ip=client_ip(request),
+                                         user=_caller(request), api=True)
+        except changes.UnknownVersion:
+            return _error(404, "not_found", f"no version {version}")
+        except changes.NotInVersion:
+            return _error(404, "not_found", f"the version has no {kind} {item_id}")
+        except changes.UnreadableVersion as e:
+            return _error(409, "unreadable", f"the version can't be read: {e}")
+        except ConfigWriteError as e:
+            return _error(500, "save_failed", str(e))
+        except ConfigError as e:
+            return _error(400, "validation", str(e))
+        change = (live.mapping_change(state, item_id) if kind == changes.MAPPING
+                  else live.can_bus_change(state, item_id))
+        out = {**done.to_json(), "saved": False, "live_change": change}
+        if done.failed:
+            out["warnings"] = done.failed
+        return JSONResponse(out)
+
+    return [
+        Route(API_PREFIX + VERSIONS_PATH, get_versions, methods=["GET"]),
+        Route(API_PREFIX + DIFF_PATH, get_diff, methods=["GET"]),
+        Route(API_PREFIX + RESTORE_PATH, post_restore, methods=["POST"],
+              max_body_size=RESTORE_BODY_MAX),
+    ]
+
+
+def openapi_schemas() -> dict[str, Any]:
+    change = {"type": "string", "enum": [changes.ADDED, changes.REMOVED, changes.CHANGED],
+              "description": "added: only the newer version has it; removed: only the "
+                             "older one; changed"}
+    named = {"type": "object", "properties": {"id": {"type": "string"},
+                                              "name": {"type": "string"}, "change": change}}
+    field = {"type": "object", "required": ["path"], "properties": {
+        "path": {"type": "string",
+                 "description": "the setting: \"serial.baudrate\", \"users[alice].role\", "
+                                "\"modbus_poll.points[2].fn\" (a list of objects by their "
+                                "id, username or name when each has a distinct one, else "
+                                "by position)"},
+        "from": {"description": "its value in `from` (left out: that version has no such "
+                                "setting); a secret: \"********\" when set, \"\" when not"},
+        "to": {"description": "its value in `to`, the same way"},
+        "secret": {"type": "boolean",
+                   "description": "a password, secret, key, token or hash: never shown"}}}
+    item = {"type": "object", "properties": {
+        "id": {"type": "string"}, "name": {"type": "string"}, "change": change,
+        "fields": {"type": "array", "items": field,
+                   "description": "the settings that differ; of an item only one version "
+                                  "has, those in which it differs from a new one's"}}}
+    return {
+        "ConfigVersion": {"type": "object", "properties": {
+            "id": {"type": "string",
+                   "description": "\"live\" (what runs now), \"default\" (what config.json "
+                                  "holds) or a configuration backup's file name "
+                                  "(config-<UTC time>.json)"},
+            "kind": {"type": "string", "enum": [changes.LIVE, changes.DEFAULT,
+                                                changes.BACKUP]},
+            "time": {"type": "string", "nullable": True,
+                     "description": "a backup's: when it was saved (UTC, RFC 3339); live: now"},
+            "written_by": {"type": "string", "nullable": True,
+                           "description": "the release that wrote the backup (null: 2.8.1 "
+                                          "or older)"},
+            "current": {"type": "boolean", "description": "the backup config.json holds now"},
+            "readable": {"type": "boolean"},
+            "previous": {"type": "string", "nullable": True,
+                         "description": "the id of the version before it"},
+            "changes": {"type": "object", "nullable": True,
+                        "description": "what changed from `previous` to it (null: no "
+                                       "previous, or one of them can't be read); live: its "
+                                       "live changes",
+                        "properties": {
+                            "mappings": {"type": "array", "items": named},
+                            "can_buses": {"type": "array", "items": named},
+                            "settings": {"type": "array", "items": {"type": "string"},
+                                         "description": "the settings sections (\"general\": "
+                                                        "the top-level values); an admin "
+                                                        "token's, the others' only "
+                                                        "\"pools\""},
+                            "settings_hidden": {"type": "integer"}}},
+            "who": {"type": "array", "description": "operator and admin tokens: the audit "
+                                                    "records of the change that saved it "
+                                                    "(written within seconds of it; live: "
+                                                    "those of its live changes), newest "
+                                                    "first, at most 5; detail and ip for an "
+                                                    "admin token",
+                    "items": {"type": "object", "properties": {
+                        "time": {"type": "string"}, "user": {"type": "string"},
+                        "action": {"type": "string"}, "detail": {"type": "string"},
+                        "ip": {"type": "string"}}}},
+            "who_more": {"type": "integer"}}},
+        "ConfigVersions": {"type": "object", "properties": {
+            "versions": {"type": "array", "items": {"$ref": "#/components/schemas/"
+                                                            "ConfigVersion"}}}},
+        "ConfigDiff": {"type": "object", "properties": {
+            "from": {"type": "string"}, "to": {"type": "string"},
+            "same": {"type": "boolean"},
+            "mappings": {"type": "array", "items": item},
+            "can_buses": {"type": "array", "items": item},
+            "settings": {"type": "array", "items": {"type": "object", "properties": {
+                "section": {"type": "string"}, "change": change,
+                "fields": {"type": "array", "items": field}}},
+                "description": "an admin token's; the others' only \"pools\""},
+            "settings_hidden": {"type": "integer",
+                                "description": "settings sections that differ too, which "
+                                               "the token's role does not see"}}},
+        "ConfigRestored": {"type": "object", "properties": {
+            "kind": {"type": "string", "enum": [changes.MAPPING, changes.CAN_BUS]},
+            "id": {"type": "string"}, "name": {"type": "string"},
+            "version": {"type": "string"},
+            "as_new": {"type": "boolean",
+                       "description": "it did not exist live: it came back as a new one"},
+            "changed": {"type": "boolean",
+                        "description": "false: it was as the version has it already"},
+            "secrets_left": {"type": "array", "items": {"type": "string"},
+                             "description": "passwords the version has that are not "
+                                            "restored (one restored as new gets none)"},
+            "databases_left": {"type": "array", "items": {"type": "string"},
+                               "description": "a CAN bus's database files that are no "
+                                              "longer stored (left out)"},
+            "saved": {"type": "boolean", "description": "false: a live change"},
+            "live_change": {"type": "string", "nullable": True},
+            "warnings": {"type": "array", "items": {"type": "string"},
+                         "description": "why it does not run"}}},
+    }
+
+
+def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
+    """The paths, with api.openapi_spec's op()."""
+    item = [{"name": "mapping", "in": "query", "required": False,
+             "schema": {"type": "string"}, "description": "that mapping alone"},
+            {"name": "can_bus", "in": "query", "required": False,
+             "schema": {"type": "string"}, "description": "that CAN bus alone"}]
+    return {
+        VERSIONS_PATH: {"get": op(
+            "The configuration's versions (change history)",
+            ("200", "ConfigVersions", "live, default, then the backups newest first"),
+            "BadRequest", parameters=item,
+            description="Every change saved to config.json keeps it as a configuration "
+                        "backup (the newest 50; older ones go with log_max_age_days, never "
+                        "the newest 5): each is a version, with what changed from the one "
+                        "before it and who made it (the audit records written within "
+                        "seconds of it: operator and admin tokens). With `mapping` or "
+                        "`can_bus`: the versions that changed it (and live, default, the "
+                        "oldest).")},
+        DIFF_PATH: {"get": op(
+            "The differences between two versions",
+            ("200", "ConfigDiff", "per mapping, CAN bus and settings section"),
+            "BadRequest", "NotFound", "Conflict",
+            parameters=[{"name": "from", "in": "query", "required": True,
+                         "schema": {"type": "string"}, "description": "a version's id"},
+                        {"name": "to", "in": "query", "required": False,
+                         "schema": {"type": "string", "default": changes.LIVE},
+                         "description": "a version's id"}, *item],
+            description="Secrets are never shown. A viewer or operator token gets the "
+                        "mappings, the CAN buses and the port pools; the other settings "
+                        "sections (accounts, tokens, sign-in, the cluster, notifications, "
+                        "updates) only an admin token (settings_hidden: how many differ). "
+                        "404 for an unknown version, 409 `unreadable` for a backup this "
+                        "version can't read.")},
+        RESTORE_PATH: {"post": op(
+            "Restore one mapping or CAN bus from a version",
+            ("200", "ConfigRestored", "restored (live)"),
+            "BadRequest", "NotFound", "Conflict", "TooLarge", "SaveFailed", write=True,
+            body={"required": True, "content": {"application/json": {"schema": {
+                "type": "object", "required": ["version"], "properties": {
+                    "version": {"type": "string",
+                                "description": "a configuration backup's id"},
+                    "mapping": {"type": "string", "description": "a mapping's id"},
+                    "can_bus": {"type": "string",
+                                "description": "a CAN bus's id (instead of mapping)"}}}}}},
+            description="An edit like any other: live (`saved`: false; POST "
+                        ".../save-default keeps it after a restart), checked as an edit is "
+                        "(400 validation), applied at once and audited (mapping_restore, "
+                        "can_bus_restore with api_ in front). A mapping or bus deleted "
+                        "since comes back as new. Passwords, accounts and tokens are never "
+                        "restored this way: the item keeps its current passwords. A "
+                        "mapping takes an operator token, a CAN bus an admin token (403). "
+                        "404 for an unknown version or an id the version doesn't have.")},
+    }

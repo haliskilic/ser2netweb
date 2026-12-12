@@ -996,6 +996,11 @@
 </section>
 {% endif %}
 
+<section class="panel panel-narrow" id="change-history">
+  <div class="panel-head"><h2>{{ _("Change history") }}</h2><a class="btn sm" href="{{ base }}/changes">{{ _("Open change history →") }}</a></div>
+  <p class="muted">{{ _("The configuration’s versions with when, who and what changed; the differences between any two, or with what runs now; one mapping or CAN bus restored from a version as a live change.") }}</p>
+</section>
+
 {% if is_admin %}
 <section class="panel panel-narrow" id="backups">
   <div class="panel-head"><h2>{{ _("Configuration backups") }}</h2></div>

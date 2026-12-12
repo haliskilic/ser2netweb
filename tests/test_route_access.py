@@ -225,6 +225,11 @@ ROUTES = {
     ("POST", "/api/v1/console/transfers"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/console/transfers/{jid}"): (TOKEN_OPERATOR, NONE),
     ("POST", "/api/v1/console/transfers/{jid}/cancel"): (TOKEN_WRITE, NONE),
+    # ---- routes/changes.py: the change history (a CAN bus's restore: an admin token, as its
+    # edits; its handler refuses an operator's) ----
+    ("GET", "/api/v1/config/versions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/config/diff"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/config/restore"): (TOKEN_WRITE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -499,6 +504,10 @@ ROUTES = {
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
     ("POST", "/api/cluster/rollout/stop"): (ADMIN, HEADER),
+    # ---- routes/changes.py: the change history (what each role sees: its handler; a CAN
+    # bus's restore needs an admin, as its edits) ----
+    ("GET", "/changes"): (VIEWER, NONE),
+    ("POST", "/changes/restore"): (OPERATOR, FORM),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),

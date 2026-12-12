@@ -564,3 +564,9 @@ tr.live-removed td.col-name > span:first-child { text-decoration: line-through; 
    where the column is narrow */
 .btn-group.live-actions { flex-wrap: wrap; justify-content: flex-end; }
 .row-actions .live-actions .btn { white-space: normal; text-align: center; }
+/* the change history (changes.html): a mapping's, CAN bus's or settings section's differences,
+   with its Restore under them */
+.change-item { margin: 0 0 10px; }
+.change-item > summary { margin-bottom: 6px; }
+.change-item table.grid td { padding: 4px 8px; font-size: 12px; }
+.change-item > form.inline { display: block; margin-top: 4px; }

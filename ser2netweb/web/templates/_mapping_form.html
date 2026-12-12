@@ -76,7 +76,10 @@
 
   <div class="form-head">
     <h3 id="panel-title" tabindex="-1">{{ _("New mapping") if is_new else _("Edit mapping") }}{% if remote %} <span class="tag">{{ _("on %(host)s", host=remote.addr) }}</span>{% endif %}</h3>
-    <button type="button" class="btn sm" id="form-cancel" data-cancel>{{ _("Cancel") }}</button>
+    <div class="btn-group">
+      {% if not is_new and not remote %}<a class="btn sm" id="form-history" href="{{ base }}/changes?mapping={{ mapping.id }}">{{ _("Change history") }}</a>{% endif %}
+      <button type="button" class="btn sm" id="form-cancel" data-cancel>{{ _("Cancel") }}</button>
+    </div>
   </div>
   {% if remote and remote.version_note %}<div class="banner warn">{{ remote.version_note }}</div>{% endif %}
   {% if error %}<div class="banner error" role="alert" tabindex="-1">{{ error }}</div>{% endif %}

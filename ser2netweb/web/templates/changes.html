@@ -1,0 +1,124 @@
+{% extends "_shell.html" %}
+{#- The change history (routes/changes.py, ser2netweb/changes.py): the configuration's
+    versions (live, default, the backups newest first) with when, who and what changed;
+    the differences between two (`diff`); Restore of one mapping (operators) or CAN bus
+    (admins) from the version on the left. `item`: the list and the differences of one
+    mapping or CAN bus. #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Change history") }} — ser2netweb{% endblock %}
+{% block main %}
+{%- set item_q = ('&mapping=' ~ (item.id|urlencode) if item.kind == 'mapping' else '&can_bus=' ~ (item.id|urlencode)) if item else '' -%}
+{% macro back_fields() -%}
+<input type="hidden" name="a" value="{{ params.a }}"><input type="hidden" name="b" value="{{ params.b }}">
+{%- if item %}<input type="hidden" name="{{ 'mapping' if item.kind == 'mapping' else 'can_bus' }}" value="{{ item.id }}">{% endif %}
+{%- endmacro %}
+{% macro rows_table(rows) -%}
+<div class="table-scroll">
+<table class="grid live-diff change-diff">
+  <thead><tr><th scope="col">{{ _("Setting") }}</th><th scope="col">{{ diff.a_label }}</th><th scope="col">{{ diff.b_label }}</th></tr></thead>
+  <tbody>
+  {% for r in rows %}<tr><td class="mono">{{ r.path|softbreak }}</td><td class="mono">{{ r.old|softbreak }}</td><td class="mono">{{ r.new|softbreak }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{%- endmacro %}
+{% macro items(list, kind) -%}
+{% for x in list %}
+<details class="change-item" open id="change-{{ kind }}-{{ x.id|domid }}">
+  <summary><strong>{{ x.name }}</strong> <span class="tag">{{ x.label }}</span></summary>
+  {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
+  {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
+  {% if diff.restorable and allowed and x.change != 'added' %}
+  {% set question = _('Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) if kind == 'mapping' else _('Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) %}
+  <form method="post" action="{{ base }}/changes/restore" class="inline" data-confirm="{{ question }}">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="version" value="{{ diff.a }}">
+    <input type="hidden" name="kind" value="{{ kind }}">
+    <input type="hidden" name="id" value="{{ x.id }}">
+    {{ back_fields() }}
+    <button class="btn sm" type="submit">{% if x.change == 'removed' %}{{ _("Restore as it was (as new)") }}{% else %}{{ _("Restore as it was") }}{% endif %}</button>
+  </form>
+  {% endif %}
+</details>
+{% endfor %}
+{%- endmacro %}
+
+<section class="panel" id="change-history">
+  <div class="panel-head">
+    <h2>{{ _("Change history") }}{% if item %} <span class="tag">{% if item.kind == 'mapping' %}{{ _("mapping “%(name)s”", name=item.name) }}{% else %}{{ _("CAN bus “%(name)s”", name=item.name) }}{% endif %}</span>{% endif %}</h2>
+    <div class="actions">
+      {% if item %}<a class="btn sm" id="changes-all" href="{{ base }}/changes">{{ _("All changes") }}</a>{% endif %}
+      {% if item and item.kind == 'can_bus' %}<a class="btn sm" href="{{ base }}/can/{{ item.id }}">{{ _("← CAN bus") }}</a>{% endif %}
+      <a class="btn sm" href="{{ base }}/settings">{{ _("← Settings") }}</a>
+    </div>
+  </div>
+  {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
+  {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
+  <p class="muted mb-sm">{{ _("Every change saved to config.json keeps the configuration as a version (the configuration backups: the newest 50). Live is what runs now, with the live changes of the mappings and CAN buses; Default is what config.json holds, what runs after a restart. Compare any two versions, or a version with what runs now. Restoring one mapping or CAN bus from a version is a live change, as an edit is: Save as default keeps it. Passwords, accounts and tokens are never restored this way.") }}{% if not sees_detail %} {{ _("Only admins see the settings sections other than the port pools.") }}{% endif %}</p>
+
+  <form method="get" action="{{ base }}/changes" class="filters" id="changes-compare">
+    {%- if item %}<input type="hidden" name="{{ 'mapping' if item.kind == 'mapping' else 'can_bus' }}" value="{{ item.id }}">{% endif %}
+    <label class="inline-label">{{ _("From version") }}
+      <select name="a">{% for id, label in choices %}<option value="{{ id }}" {% if id == (diff.a if diff else (versions[2].id if versions|length > 2 else 'default')) %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    <label class="inline-label">{{ _("To version") }}
+      <select name="b">{% for id, label in choices %}<option value="{{ id }}" {% if id == (diff.b if diff else 'live') %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    </label>
+    <button class="btn" type="submit">{{ _("Compare") }}</button>
+  </form>
+
+  {% if diff %}
+  <section class="change-result" id="changes-diff" aria-labelledby="changes-diff-title">
+  <h3 id="changes-diff-title">{{ _("From %(a)s to %(b)s", a=diff.a_label, b=diff.b_label) }}</h3>
+  {% if diff.same %}<p class="muted">{{ _("No differences.") }}</p>{% endif %}
+  {% if diff.mappings %}<h4>{{ _("Mappings") }}</h4>{{ items(diff.mappings, 'mapping') }}{% endif %}
+  {% if diff.can_buses %}<h4>{{ _("CAN buses") }}</h4>{{ items(diff.can_buses, 'can_bus') }}{% endif %}
+  {% if diff.settings %}<h4>{{ _("Settings") }}</h4>
+  {% for s in diff.settings %}
+  <details class="change-item" open id="change-section-{{ s.section|domid }}">
+    <summary><strong>{{ s.title }}</strong> <span class="tag">{{ s.label }}</span></summary>
+    {{ rows_table(s.rows) }}
+  </details>
+  {% endfor %}{% endif %}
+  {% if diff.hidden %}<p class="muted">{{ ngettext("%(num)s more settings section differs; only admins see it.", "%(num)s more settings sections differ; only admins see them.", diff.hidden) }}</p>{% endif %}
+  {% if diff.restorable and not diff.same %}<p class="muted">{{ _("Restore puts one mapping or CAN bus back as it is in the version of %(time)s.", time=diff.a_label) }}</p>{% endif %}
+  </section>
+  {% endif %}
+
+  <h3 class="mt-sm">{{ _("Versions") }}</h3>
+  <div class="table-scroll">
+  <table class="grid th-wrap stackable" id="changes-versions">
+    <thead><tr><th>{{ _("Version") }}</th>{% if sees_who %}<th>{{ _("Who") }}</th>{% endif %}<th>{{ _("What changed") }}</th><th class="col-actions"></th></tr></thead>
+    <tbody>
+    {% for v in versions %}
+      <tr id="version-{{ v.id|domid }}">
+        <td class="nowrap col-name"><span class="{{ 'mono' if v.kind == 'backup' else '' }}">{{ v.label }}</span>
+          {% if v.kind == 'live' %}<br><span class="muted">{{ _("what runs now") }}</span>
+          {% elif v.kind == 'default' %}<br><span class="muted">{{ _("config.json: what a restart runs") }}</span>
+          {% else %}{% if v.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=v.written_by) if v.written_by else _("written by 2.8.1 or older") }}</span>{% endif %}</td>
+        {% if sees_who %}<td data-label="{{ _('Who') }}">
+          {% for r in v.who %}<div><span>{{ r.user or '—' }}</span> · <span class="mono">{{ r.action }}</span>{% if sees_detail and r.detail %} <span class="muted">{{ r.detail|softbreak }}</span>{% endif %}</div>{% endfor %}
+          {% if v.more %}<div class="muted">{{ ngettext("and %(num)s more record", "and %(num)s more records", v.more) }}</div>{% endif %}
+          {% if not v.who %}<span class="muted">—</span>{% endif %}</td>{% endif %}
+        <td data-label="{{ _('What changed') }}">
+          {% if not v.readable %}<span class="muted">{{ _("This backup can’t be read as a configuration.") }}</span>
+          {% elif v.lines %}{% for line in v.lines %}<div>{{ line }}</div>{% endfor %}
+          {% elif v.kind == 'live' %}<span class="muted">{{ _("No live changes: what runs is the default.") }}</span>
+          {% elif v.kind == 'default' and v.previous %}<span class="muted">{% if v.summary is not none %}{{ _("The same as the newest version.") }}{% else %}—{% endif %}</span>
+          {% elif v.kind == 'default' %}<span class="muted">{{ _("No version kept yet: the first one is made at the next change.") }}</span>
+          {% elif not v.previous %}<span class="muted">{{ _("The oldest version kept.") }}</span>
+          {% elif v.summary is none %}<span class="muted">{{ _("Not compared: the version before it can’t be read.") }}</span>
+          {% else %}<span class="muted">{{ _("No setting changed.") }}</span>{% endif %}</td>
+        <td class="col-actions">
+          <div class="row-actions">
+            {% if v.previous and v.readable %}<a class="btn sm" href="{{ base }}/changes?a={{ v.previous|urlencode }}&amp;b={{ v.id|urlencode }}{{ item_q }}#changes-diff">{{ _("What changed") }}</a>{% endif %}
+            {% if v.kind != 'live' and v.readable %}<a class="btn sm" href="{{ base }}/changes?a={{ v.id|urlencode }}&amp;b=live{{ item_q }}#changes-diff">{{ _("Compare with live") }}</a>{% endif %}
+          </div>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

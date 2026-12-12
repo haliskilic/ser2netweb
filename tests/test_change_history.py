@@ -1,0 +1,611 @@
+"""The change history (issue #192): the configuration's versions, their differences and one
+mapping or CAN bus restored from a version (ser2netweb/changes.py, routes/changes.py).
+
+  * differences: per mapping, CAN bus and settings section, by id (a list of objects by
+    its id, username or name); added / removed items with the settings that are not a new
+    one's; a timed capture's end is no setting; a secret (password, key, token, hash, a
+    webhook URL) never shows; who sees what: the mappings, the CAN buses and the port
+    pools for every role, the other sections for admins (the others get their number);
+    a backup an older release wrote differs only where a setting does (normalized);
+  * the versions: live, default, the backups newest first, each with what changed and the
+    audit records written within seconds of it (match_audit: the nearest backup, the newer
+    of two as near; the live row's "(live)" records); a reload keeps what it applied in
+    backups/;
+  * restore: a live change (config.json is not written), checked as an edit (a port
+    another mapping uses: refused, nothing changed), audited; a mapping deleted since comes
+    back as new; passwords stay the current ones (none for one restored as new); a CAN bus
+    needs an admin; unknown version or id: 404;
+  * the REST API (feature change-history, openapi.json) and the page (/changes): every
+    role sees its part, the restore buttons by role, Post/Redirect/Get, the links from
+    Settings, the mapping form and a CAN bus's page, Turkish texts.
+No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
+
+Run: python3 tests/test_change_history.py
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from _asgi import App, cookies, header
+
+from ser2netweb import changes, clock
+from ser2netweb import config as config_module
+from ser2netweb.config import AppConfig, ConfigStore
+from ser2netweb.web.api import API_FEATURES, openapi_spec
+from ser2netweb.web.auth import hash_password, hash_token
+
+PW = "change-history-pass-1"
+CSRF = "change-history-csrf"
+VIEW_T, OP_T, ADMIN_T = "s2n_hist-view", "s2n_hist-op", "s2n_hist-admin"
+A, B, C, BUS = "a00000000001", "b00000000001", "c00000000001", "d00000000001"
+SECRETS = ("broker-secret", "bus-secret", "bind-secret", "smtp-secret", "hook-secret")
+
+
+def token(tid: str, name: str, raw: str, role: str) -> dict:
+    return {"id": tid, "name": name, "sha256": hash_token(raw), "role": role,
+            "created": time.time(), "expires": 0}
+
+
+def mapping(mid: str, name: str, port: int, **extra) -> dict:
+    return {"id": mid, "name": name, "enabled": False, "serial": {"port": f"/dev/s2n-{mid}"},
+            "network": {"bind_ip": "127.0.0.1", "port": port}, **extra}
+
+
+def config(**extra) -> dict:
+    users = [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
+             for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
+    return {"users": users,
+            "api_tokens": [token("00000000000000e1", "monitor", VIEW_T, "viewer"),
+                           token("00000000000000e2", "robot", OP_T, "operator"),
+                           token("00000000000000e3", "root", ADMIN_T, "admin")],
+            "ldap": {"bind_dn": "cn=reader", "bind_password": "bind-secret"},
+            "mappings": [mapping(A, "alpha", 45201,
+                                 mqtt={"host": "broker", "password": "broker-secret"}),
+                         mapping(B, "beta", 45202, serial={"port": "/dev/s2n-b",
+                                                           "baudrate": 19200})],
+            "can_buses": [{"id": BUS, "name": "lab", "enabled": False,
+                           "adapter": {"backend": "sim", "channel": "s2n-hist"},
+                           "bus": {"bitrate": 125000, "listen_only": True},
+                           "mqtt": {"host": "broker", "password": "bus-secret"}}],
+            **extra}
+
+
+class Client:
+    """REST calls with one token, or the web UI's with one session."""
+
+    def __init__(self, a: App, token: str = "", user: str = "", lang: str = "en") -> None:
+        self.a = a
+        if token:
+            self.headers = {"Authorization": f"Bearer {token}"}
+        else:
+            st, h, _ = a.call("POST", "/login", headers={"Cookie": f"ser2net_csrf={CSRF}"},
+                              fields={"username": user, "password": PW, "_csrf": CSRF})
+            assert st == 303, (user, st)
+            self.headers = {"Cookie": f"ser2net_csrf={CSRF}; ser2net_session="
+                                      f"{cookies(h)['ser2net_session'][0]}",
+                            "Accept-Language": lang}
+
+    def call(self, method: str, path: str, body=None, fields=None, headers=None):
+        """(status, JSON or text, response headers); a page without the <wbr> its long
+        words get (softbreak)"""
+        st, h, text = self.a.call(method, path, json_body=body, fields=fields,
+                                  headers={**self.headers, **(headers or {})})
+        try:
+            return st, json.loads(text), h
+        except ValueError:
+            return st, text.replace("<wbr>", ""), h
+
+
+def on_disk(a: App) -> dict:
+    with open(a.state.store.path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def audit(a: App) -> str:
+    try:
+        with open(a.state.audit_path, encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return ""
+
+
+def run(a: App, coro):
+    return a.loop.run_until_complete(coro)
+
+
+REAL_NOW, REAL_STAMP = config_module.now, clock.stamp
+
+
+def at(epoch: float | None) -> None:
+    """Backups named for this time (config.now) and audit records written at it (clock.stamp),
+    as the clock would; None: the clock's own time again."""
+    if epoch is None:
+        config_module.now, clock.stamp = REAL_NOW, REAL_STAMP
+        return
+    config_module.now = lambda: epoch
+    clock.stamp = lambda t=None: REAL_STAMP(epoch if t is None else t)
+
+
+# ---------------------------------------------------------------- differences
+def test_diff() -> None:
+    base = config(notifications={"smtp_password": "smtp-secret",
+                                 "webhook_url": "https://x/hook-secret"},
+                  pools=[{"name": "lab", "port": 45300}], secret_key="k" * 64,
+                  instance_id="0123456789abcdef")
+    old = changes.full(AppConfig.from_dict(json.loads(json.dumps(base))))
+    cfg = AppConfig.from_dict(json.loads(json.dumps(base)))
+    cfg.notifications.smtp_password = "smtp-secret2"
+    cfg.notifications.webhook_url = "https://x/hook-secret2"
+    cfg.pools[0].port = 45301
+    cfg.mappings[0].network.port = 45211
+    cfg.mappings[0].mqtt.password = "broker-secret2"
+    cfg.mappings[0].options.trace_until = time.time() + 600   # (capture state: no setting)
+    del cfg.mappings[1]
+    cfg.mappings.append(AppConfig.from_dict({"mappings": [mapping(C, "gamma", 45203)]})
+                        .mappings[0])
+    cfg.can_buses[0].bus.bitrate = 250000
+    cfg.ldap.bind_password = "bind-secret2"
+    cfg.users[2].role = "operator"
+    cfg.users[2].password_hash = hash_password("another-one-1")
+    new = changes.full(cfg)
+
+    d = changes.diff(old, new, "admin")
+    text = json.dumps(d.to_json())
+    assert not any(s in text for s in SECRETS), text
+    assert [(m.id, m.change) for m in d.mappings] == [(A, "changed"), (C, "added"),
+                                                       (B, "removed")], d.mappings
+    alpha = {f.path: f for f in d.mappings[0].fields}
+    assert set(alpha) == {"network.port", "mqtt.password"}, alpha
+    assert (alpha["network.port"].old, alpha["network.port"].new) == (45201, 45211)
+    assert alpha["mqtt.password"].secret and alpha["mqtt.password"].to_json() == {
+        "path": "mqtt.password", "from": "********", "to": "********", "secret": True}
+    gamma = {f.path: f.to_json() for f in d.mappings[1].fields}
+    # an added one: what is not a new one's default, on its side only
+    assert gamma["name"] == {"path": "name", "to": "gamma"} and \
+        gamma["network.port"] == {"path": "network.port", "to": 45203} and \
+        "network.mode" not in gamma and "id" not in gamma, gamma
+    beta = {f.path: f.to_json() for f in d.mappings[2].fields}
+    assert beta["serial.baudrate"] == {"path": "serial.baudrate", "from": 19200}, beta
+    assert [(b.id, b.change, [(f.path, f.old, f.new) for f in b.fields]) for b in d.can_buses] \
+        == [(BUS, "changed", [("bus.bitrate", 125000, 250000)])], d.can_buses
+    sections = {s.section: {f.path: f.to_json() for f in s.fields} for s in d.settings}
+    assert set(sections) == {"users", "ldap", "notifications", "pools"}, sections
+    assert sections["users"] == {
+        "users[view].password_hash": {"path": "users[view].password_hash", "from": "********",
+                                      "to": "********", "secret": True},
+        "users[view].role": {"path": "users[view].role", "from": "viewer",
+                             "to": "operator"}}, sections["users"]
+    assert sections["ldap"]["ldap.bind_password"]["secret"] and \
+        sections["notifications"]["notifications.webhook_url"]["to"] == "********"
+    assert sections["pools"] == {"pools[lab].port": {"path": "pools[lab].port",
+                                                     "from": 45300, "to": 45301}}
+    print("differences: per mapping (by id: changed, added and removed with what is not a "
+          "default), CAN bus and settings section (lists by username / name); a capture's "
+          "end is no setting; secrets only as ********  OK")
+
+    for role in ("viewer", "operator"):
+        d = changes.diff(old, new, role)
+        assert [s.section for s in d.settings] == ["pools"] and d.hidden == 3, (role, d)
+        assert len(d.mappings) == 3 and len(d.can_buses) == 1
+    d = changes.diff(old, new, "viewer", mapping=A)
+    assert [m.id for m in d.mappings] == [A] and not d.can_buses and not d.settings \
+        and not d.hidden
+    d = changes.diff(old, new, "admin", can_bus=BUS)
+    assert not d.mappings and [b.id for b in d.can_buses] == [BUS] and not d.settings
+    assert changes.diff(old, old).same and not changes.diff(old, new, "viewer").same
+    print("differences: viewers and operators see the mappings, CAN buses and port pools "
+          "(the other sections as a number), one item alone  OK")
+
+    for name in ("password", "client_key_password", "tls_key_password", "bind_password",
+                 "client_secret", "secret_key", "totp_secret", "password_hash",
+                 "api_token_hash", "key", "previous_key", "sha256", "token", "webhook_url",
+                 "smtp_password", "secret_access_key"):
+        assert changes.secret_field(name), name
+    for name in ("tls_key", "client_key", "tls_sha256", "api_token_role", "username",
+                 "personal_tokens_enabled", "bind_dn", "port", "tls_fingerprint"):
+        assert not changes.secret_field(name), name
+    found = changes.fields({"dest": {"credentials": {"user": "a", "key": "x"}}},
+                           {"dest": {"credentials": {"user": "b", "key": "y"}}})
+    assert [f.to_json() for f in found] == [{"path": "dest.credentials", "from": "********",
+                                            "to": "********", "secret": True}], found
+    # the secrets restore keeps are every secret field of a mapping and a CAN bus
+    from ser2netweb.can.config import CanBusConfig
+    for kind, item, kept in ((changes.MAPPING, AppConfig.from_dict(config()).mappings[0],
+                              changes.MAPPING_SECRETS),
+                             (changes.CAN_BUS, CanBusConfig(), changes.CAN_SECRETS)):
+        found = {f.path for f in changes.fields({}, item.to_dict()) if f.secret}
+        assert found == {f"{s}.{k}" for s, k in kept}, (kind, found)
+    print("secrets: what a field's name says; restore keeps every secret field of a mapping "
+          "and a CAN bus  OK")
+
+    # a backup an older release wrote: only real settings differ (fields it did not know
+    # read as their defaults); what loading makes up is no difference
+    raw = {"users": base["users"], "mappings": [
+        {"id": A, "name": "alpha", "serial": {"port": "/dev/s2n-a"},
+         "network": {"port": 45201}}]}
+    now = AppConfig.from_dict(json.loads(json.dumps(raw)))
+    now.mappings[0].serial.baudrate = 115200
+    d = changes.diff(changes.normalized(json.loads(json.dumps(raw))), changes.full(now))
+    assert [(m.id, [f.path for f in m.fields]) for m in d.mappings] == \
+        [(A, ["serial.baudrate"])], d.mappings
+    assert [s.section for s in d.settings] == ["general"] and \
+        {f.path for f in d.settings[0].fields} <= {"secret_key", "instance_id"}, d.settings
+    for bad in ([], "x", {"mappings": "x"}):
+        try:
+            changes.normalized(bad)
+        except changes.UnreadableVersion:
+            continue
+        raise AssertionError(bad)
+    print("differences: a backup of an older release compares as this one reads it; one "
+          "that is no configuration is unreadable  OK")
+
+
+def test_match_audit() -> None:
+    d = tempfile.mkdtemp(prefix="s2n-hist-")
+    path = os.path.join(d, "audit.log")
+    t0 = 1_800_000_000.0
+
+    def line(t: float, action: str, detail: str = "", user: str = "u") -> str:
+        return "\t".join([clock.stamp(t), "10.0.0.1", action, detail, user])
+
+    with open(path + ".1", "w", encoding="utf-8") as fh:   # an older file
+        fh.write(line(t0 - 1, "early") + "\n")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join([
+            line(t0 + 1, "first_save"),
+            line(t0 + 100, "kept_and_saved"),          # two backups in that second
+            line(t0 + 200, "mapping_save", "alpha (live)", "alice"),
+            line(t0 + 300, "far_from_any"),
+            line(t0 + 405, "late_record"),             # five seconds after one: still its
+            line(t0 + 500, "can_bus_update", "lab (live)", "bob"),
+            "garbage without tabs", ""]))
+    # newest first, as versions() hands them: two in the second t0 + 100
+    times = [t0 + 400, t0 + 100, t0 + 100, t0]
+    found, lives = changes.match_audit(path, times, live_since=t0 + 150)
+    acts = [[r["action"] for r in f] for f in found]
+    assert acts == [["late_record"], ["kept_and_saved"], [], ["first_save", "early"]], acts
+    assert [r["action"] for r in lives] == ["can_bus_update", "mapping_save"] and \
+        lives[0]["user"] == "bob", lives
+    assert changes.match_audit(path, [], live_since=None) == ([], [])
+    print("audit records: each to the nearest backup within its seconds (the newer of two "
+          "as near), older files read as far as needed; the live changes' records  OK")
+
+
+# ---------------------------------------------------------------- the core, REST and pages
+def test_versions_and_restore() -> None:
+    try:
+        with App(config()) as a:
+            t0 = time.time()
+            at(t0 - 7200)
+            run(a, a.state.write_config())          # the start's config.json: backup 1
+            view, op, admin = Client(a, VIEW_T), Client(a, OP_T), Client(a, ADMIN_T)
+            at(t0 - 3600)
+            first = a.state.store.backup_names()[0]
+            # A moves to another port and is saved; B is deleted and the deletion saved
+            st, out, _h = op.call("PATCH", f"/api/v1/mappings/{A}", {"network": {"port": 45211}})
+            assert st == 200 and out["live_change"] == "changed", out
+            st, out, _h = op.call("POST", f"/api/v1/mappings/{A}/save-default")
+            assert st == 200 and out["saved"], out
+            at(t0 - 1800)
+            st, out, _h = op.call("DELETE", f"/api/v1/mappings/{B}")
+            st, out, _h = op.call("POST", f"/api/v1/mappings/{B}/save-default")
+            assert st == 200 and out["saved"] and B not in json.dumps(on_disk(a)), out
+            at(None)
+            names = a.state.store.backup_names()
+            assert len(names) == 3 and names[-1] == first, names
+
+            st, out, _h = admin.call("GET", "/api/v1/config/versions")
+            assert st == 200, out
+            vs = out["versions"]
+            assert [v["kind"] for v in vs] == ["live", "default", "backup", "backup", "backup"]
+            assert [v["id"] for v in vs[2:]] == names and vs[2]["current"] and \
+                vs[1]["previous"] == names[0] and vs[2]["previous"] == names[1], vs
+            assert vs[0]["changes"]["mappings"] == [] and vs[1]["changes"] == {
+                "mappings": [], "can_buses": [], "settings": [], "settings_hidden": 0}, vs[:2]
+            assert vs[2]["changes"]["mappings"] == [{"id": B, "name": "beta",
+                                                     "change": "removed"}], vs[2]
+            assert vs[3]["changes"]["mappings"] == [{"id": A, "name": "alpha",
+                                                     "change": "changed"}], vs[3]
+            assert vs[4]["changes"] is None and vs[4]["previous"] is None
+            # (the live delete and its save as default, in the same seconds)
+            assert [r["action"] for r in vs[2]["who"]] == [
+                "api_mapping_save_default", "api_mapping_delete"] and \
+                vs[2]["who"][0]["user"] == "api-token:robot" and \
+                vs[2]["who"][0]["detail"] == "beta (removed)" and "ip" in vs[2]["who"][0], vs[2]
+            assert [r["action"] for r in vs[3]["who"]] == [
+                "api_mapping_save_default", "api_mapping_patch"], vs[3]
+            assert vs[4]["who"] == [], "nothing was audited at the start's save"
+            st, out, _h = op.call("GET", "/api/v1/config/versions")
+            assert set(out["versions"][2]["who"][0]) == {"time", "user", "action"}, out
+            st, out, _h = view.call("GET", "/api/v1/config/versions")
+            assert "who" not in out["versions"][2], out["versions"][2]
+            st, out, _h = view.call("GET", f"/api/v1/config/versions?mapping={A}")
+            assert [v["id"] for v in out["versions"]] == ["live", "default", names[1],
+                                                          names[2]], out
+            assert view.call("GET", "/api/v1/config/versions?mapping=../x")[0] == 400
+            print("versions: live, default, the backups newest first with what changed and "
+                  "who (an operator without detail and address, a viewer none); one "
+                  "mapping's  OK")
+
+            # the differences from the start's version to what runs
+            st, out, _h = view.call("GET", f"/api/v1/config/diff?from={first}")
+            assert st == 200 and out["from"] == first and out["to"] == "live", out
+            assert [(m["id"], m["change"]) for m in out["mappings"]] == [
+                (A, "changed"), (B, "removed")] and out["settings"] == [] and \
+                out["settings_hidden"] == 0, out
+            assert {f["path"] for f in out["mappings"][0]["fields"]} == {"network.port"}
+            assert not any(s in json.dumps(out) for s in SECRETS)
+            for bad, code in ((f"from={first}&to=config-20000101T000000Z.json", 404),
+                              ("from=nothing", 404), ("", 400),
+                              (f"from={first}&can_bus=a/b", 400)):
+                st, out, _h = view.call("GET", f"/api/v1/config/diff?{bad}")
+                assert st == code, (bad, st, out)
+            print("REST: GET /config/diff (to: live), secrets never; 404 and 400  OK")
+
+            # restore: B, deleted since, comes back as new (live); its password is none
+            disk_before = on_disk(a)
+            a.state.config.get_mapping(A).mqtt.password = "broker-secret-now"
+            for client, code in ((view, 403),):
+                st, out, _h = client.call("POST", "/api/v1/config/restore",
+                                          {"version": first, "mapping": B})
+                assert st == code, (st, out)
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": B})
+            assert st == 200 and out == {
+                "kind": "mapping", "id": B, "name": "beta", "version": first, "as_new": True,
+                "changed": True, "secrets_left": [], "databases_left": [], "saved": False,
+                "live_change": "added"}, out
+            assert [m.id for m in a.state.config.mappings] == [A, B]
+            assert a.state.config.get_mapping(B).serial.baudrate == 19200
+            assert on_disk(a) == disk_before, "a restore writes nothing"
+            assert f"\tapi_mapping_restore\tbeta from {changes.backup_time(first)} UTC as " \
+                   "new (live)\tapi-token:robot\n" in audit(a), audit(a)[-400:]
+            # A as it was: its port back, its current password kept
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["as_new"] is False and out["live_change"] == "changed"
+            m = a.state.config.get_mapping(A)
+            assert m.network.port == 45201 and m.mqtt.password == "broker-secret-now", m
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["changed"] is False, "the same again: nothing to do"
+            st, out, _h = view.call("GET", "/api/v1/config/versions")
+            assert out["versions"][0]["changes"]["mappings"] == [
+                {"id": A, "name": "alpha", "change": "changed"},
+                {"id": B, "name": "beta", "change": "added"}], out["versions"][0]
+            st, out, _h = op.call("GET", "/api/v1/config/versions")
+            assert [r["action"] for r in out["versions"][0]["who"]][:2] == [
+                "api_mapping_restore", "api_mapping_restore"], out["versions"][0]
+            print("restore: a mapping deleted since comes back as new, another as it was "
+                  "with its current password, live (config.json unchanged), audited; the "
+                  "live row lists them  OK")
+
+            # checked as an edit: A's old port is taken by another mapping now
+            st, out, _h = op.call("POST", f"/api/v1/mappings/{A}/revert")
+            st, made, _h = op.call("POST", "/api/v1/mappings", mapping("x", "taker", 45201))
+            assert st == 201, made
+            before = [m.to_dict() for m in a.state.config.mappings]
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 400 and out["error"] == "validation" and "45201" in out["detail"], out
+            assert [m.to_dict() for m in a.state.config.mappings] == before
+            # a mapping restored as new gets no password from the version
+            op.call("DELETE", f"/api/v1/mappings/{made['id']}")
+            op.call("DELETE", f"/api/v1/mappings/{A}")
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["as_new"] and out["secrets_left"] == ["mqtt.password"], out
+            assert a.state.config.get_mapping(A).mqtt.password == ""
+            assert [m.id for m in a.state.config.mappings][:2] == [A, B]
+            print("restore: refused as an edit is (nothing changed); one restored as new "
+                  "gets no password (secrets_left)  OK")
+
+            # a CAN bus: an admin's
+            a.state.config.can_buses[0].bus.bitrate = 500000
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "can_bus": BUS})
+            assert st == 403, out
+            st, out, _h = admin.call("POST", "/api/v1/config/restore",
+                                     {"version": first, "can_bus": BUS})
+            assert st == 200 and out["kind"] == "can_bus" and out["changed"], out
+            assert a.state.config.can_buses[0].bus.bitrate == 125000 and \
+                a.state.config.can_buses[0].mqtt.password == "bus-secret"
+            for body, code in (({"version": first, "mapping": C}, 404),
+                               ({"version": "config-20000101T000000Z.json", "mapping": A}, 404),
+                               ({"version": first}, 400),
+                               ({"version": first, "mapping": A, "can_bus": BUS}, 400),
+                               ({"version": first, "mapping": A, "x": 1}, 400),
+                               ({"version": first, "mapping": 5}, 400)):
+                st, out, _h = admin.call("POST", "/api/v1/config/restore", body)
+                assert st == code, (body, st, out)
+            print("restore: a CAN bus takes an admin token; 404 for an unknown version or id, "
+                  "400 for a bad body  OK")
+
+            # the REST API's description and features
+            spec = openapi_spec(None)
+            for path in ("/config/versions", "/config/diff", "/config/restore"):
+                assert path in spec["paths"], path
+            assert "change-history" in API_FEATURES
+            st, info, _h = view.call("GET", "/api/v1/info")
+            assert "change-history" in info["features"], info
+            print("REST: openapi.json describes the calls, /info has change-history  OK")
+    finally:
+        at(None)
+
+
+def test_pages() -> None:
+    try:
+        with App(config()) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            at(None)
+            # a saved change of B and of the LDAP settings
+            async def change() -> None:
+                async with a.state.edit_config():
+                    a.state.config.get_mapping(B).serial.baudrate = 38400
+                    a.state.config.ldap.bind_dn = "cn=other"
+                await asyncio.sleep(0)
+            run(a, change())
+            from ser2netweb import live
+            run(a, live.save_default(a.state, mappings=[B], user="op"))
+            admin, op, view = Client(a, user="admin"), Client(a, user="op"), Client(a, user="view")
+
+            st, page, _h = view.call("GET", "/changes")
+            assert st == 200 and "Change history" in page and "changes-versions" in page
+            assert "<th>Who</th>" not in page and "Only admins see the settings" in page
+            st, page, _h = view.call("GET", f"/changes?a={first}&b=live")
+            assert st == 200 and "beta" in page and "serial.baudrate" in page and \
+                "38400" in page and "ldap.bind_dn" not in page and \
+                "1 more settings section differs" in page and "/changes/restore" not in page
+            assert not any(s in page for s in SECRETS)
+            st, page, _h = op.call("GET", f"/changes?a={first}&b=live")
+            assert "<th>Who</th>" in page and 'value="mapping"' in page and \
+                'value="can_bus"' not in page and "ldap.bind_dn" not in page, page[-3000:]
+            st, page, _h = admin.call("GET", f"/changes?a={first}&b=live")
+            assert "ldap.bind_dn" in page and "cn=other" in page and "LDAP" in page
+            assert not any(s in page for s in SECRETS)
+            st, page, _h = admin.call("GET", "/changes?a=nothing")
+            assert st == 200 and "No such version" in page
+            print("page: every role sees its part (viewer: no who, no settings, no restore; "
+                  "operator: mappings' restore; admin: the settings)  OK")
+
+            # restore through the page: Post/Redirect/Get
+            st, out, h = op.call("POST", "/changes/restore", fields={
+                "_csrf": CSRF, "version": first, "kind": "mapping", "id": B, "a": first,
+                "b": "live"})
+            assert st == 303 and header(h, "location").endswith(
+                f"/changes?a={first}&b=live"), (st, h)
+            assert a.state.config.get_mapping(B).serial.baudrate == 19200
+            st, page, _h = op.call("GET", f"/changes?a={first}&b=live")
+            assert "Mapping “beta” is back as it was in the version of" in page and \
+                "This is a live change" in page, page[:3000]
+            assert f"\tmapping_restore\tbeta from {changes.backup_time(first)} UTC " \
+                   "(live)\top\n" in audit(a)
+            st, out, _h = op.call("POST", "/changes/restore", fields={
+                "_csrf": CSRF, "version": first, "kind": "can_bus", "id": BUS})
+            assert st == 403, (st, out)
+            st, out, _h = op.call("POST", "/changes/restore", fields={
+                "version": first, "kind": "mapping", "id": B})
+            assert st == 403 and "CSRF" in out, (st, out)
+            st, page, _h = op.call("POST", "/changes/restore", fields={
+                "_csrf": CSRF, "version": first, "kind": "mapping", "id": C})
+            assert st == 400 and "This version has no such mapping." in page
+            st, out, _h = view.call("POST", "/changes/restore", fields={
+                "_csrf": CSRF, "version": first, "kind": "mapping", "id": B})
+            assert st == 403, (st, out)
+            st, out, h = admin.call("POST", "/changes/restore", fields={
+                "_csrf": CSRF, "version": first, "kind": "can_bus", "id": BUS,
+                "can_bus": BUS})
+            assert st == 303 and header(h, "location").endswith(f"/changes?can_bus={BUS}"), h
+            print("page: restore by Post/Redirect/Get with its notice and audit record; a CAN "
+                  "bus an admin's; CSRF; an id the version lacks  OK")
+
+            # one item's history and the links to it
+            st, page, _h = op.call("GET", f"/changes?mapping={A}")
+            assert st == 200 and "mapping “alpha”" in page and first in page
+            st, page, _h = op.call("GET", "/settings")
+            assert 'id="change-history"' in page and "/changes" in page
+            st, page, _h = view.call("GET", "/settings")
+            assert 'id="change-history"' in page
+            st, form, _h = op.call("GET", f"/api/mappings/{A}/form")
+            assert st == 200 and f"/changes?mapping={A}" in form and 'id="form-history"' in form
+            st, page, _h = view.call("GET", f"/can/{BUS}")
+            assert st == 200 and f"/changes?can_bus={BUS}" in page
+            tr = Client(a, user="op", lang="tr")
+            st, page, _h = tr.call("GET", f"/changes?a={first}&b=live")
+            assert st == 200 and "Değişiklik geçmişi" in page and "Sürümler" in page, page[:2000]
+            print("page: one mapping's history; linked from Settings, the mapping form and a "
+                  "CAN bus's page; Turkish  OK")
+    finally:
+        at(None)
+
+
+def test_reload_keeps_a_version() -> None:
+    """A reload of config.json edited by hand keeps what it applied in backups/ (so the
+    change history has it, with the reload's audit record)."""
+    from ser2netweb import reload
+    try:
+        with App(config()) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            at(None)
+            doc = on_disk(a)
+            doc["mappings"][1]["name"] = "beta-by-hand"
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            ok, text = run(a, reload.reload_config(a.state, "test", user="admin"))
+            assert ok, text
+            names = a.state.store.backup_names()
+            assert len(names) == 2 and json.loads(a.state.store.read_backup(names[0]))[
+                "mappings"][1]["name"] == "beta-by-hand", names
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert vs[2].changes is not None and vs[2].changes.mappings == [
+                (B, "beta-by-hand", "changed")] and \
+                [r["action"] for r in vs[2].who] == ["config_reload"], vs[2]
+            # the same file again: no second copy
+            assert run(a, reload.reload_config(a.state, "test"))[0]
+            assert a.state.store.backup_names() == names
+            ConfigStore(a.state.store.path)   # (still a valid store)
+            print("reload: the file it applied is a version (once), with its audit record  OK")
+    finally:
+        at(None)
+
+
+def test_capture_keeps_the_version_time() -> None:
+    """A timed capture's end (a save without a backup of its own) updates the newest backup
+    under its time, so the version stays matched with the change that made it."""
+    try:
+        with App(config()) as a:
+            t0 = time.time()
+            at(t0 - 7200)
+            run(a, a.state.write_config())
+            at(t0 - 3600)
+
+            async def change() -> None:
+                async with a.state.edit_config():
+                    a.state.config.session_timeout_s = 3600
+                a.state.audit("127.0.0.1", "session_timeout", "3600", user="admin")
+            run(a, change())
+            changed = a.state.store.backup_names()[0]
+            at(t0 - 60)
+
+            async def capture() -> None:
+                async with a.state.edit_config(backup=False):
+                    for layer in (a.state.config, a.state.saved):
+                        layer.mappings[0].options.trace_until = t0 + 600
+                a.state.audit("127.0.0.1", "trace_capture_start", "alpha", user="op")
+            run(a, capture())
+            names = a.state.store.backup_names()
+            assert len(names) == 2 and names[0] == changed.replace(".json", "-2.json"), names
+            assert json.loads(a.state.store.read_backup(names[0]))["mappings"][0][
+                "options"]["trace_until"] == t0 + 600, "the newest is what config.json holds"
+            at(None)
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert [r["action"] for r in vs[2].who] == ["session_timeout"] and \
+                vs[2].changes is not None and vs[2].changes.settings == ["general"], vs[2]
+            print("a capture's end: the newest backup keeps its time, and its version the "
+                  "change that made it  OK")
+    finally:
+        at(None)
+
+
+def main() -> None:
+    test_diff()
+    test_match_audit()
+    test_versions_and_restore()
+    test_pages()
+    test_reload_keeps_a_version()
+    test_capture_keeps_the_version_time()
+    print("\nPASS: change history: versions, differences, restore")
+
+
+if __name__ == "__main__":
+    main()
