@@ -100,6 +100,15 @@ def profile(section: dict[str, Any], name: str) -> Optional[dict[str, Any]]:
     return (section.get("profiles") or {}).get(name)
 
 
+def normalized(item: dict[str, Any]) -> dict[str, Any]:
+    """A stored profile with every option filled in (a hand-written one may leave some
+    out), its secrets kept; as it is when it can't be read (problem() says why)."""
+    try:
+        return parse_profile(item, item)[0]
+    except SequenceError:
+        return item
+
+
 def users_of(section: dict[str, Any], name: str) -> list[str]:
     """The mappings whose default environment is this profile."""
     return [mid for mid, d in (section.get("mappings") or {}).items()

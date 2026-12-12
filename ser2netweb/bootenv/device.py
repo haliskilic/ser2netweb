@@ -33,11 +33,12 @@ import urllib.request
 from typing import Any, Callable, Optional
 
 from ..sequences import xmodem
-from ..sequences.engine import Session, StepFailed
+from ..sequences.engine import Session, StepFailed, regex_failed
+from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable
 from . import envtext
 from .envtext import EnvText
 from .plan import Plan, Probe, protected_lines
-from .profile import BOARD_TMP, substitute
+from .profile import AUTOBOOT_DEFAULT, BOARD_TMP, substitute
 
 # U-Boot's answers that mean a command did not do what it was asked
 ERRORS = re.compile(r"## Error|## Can't|Can't overwrite|Can't delete|Unknown command|"
@@ -50,6 +51,7 @@ _LOGIN = re.compile(r"(?i)login:\s*$")
 _PASSWORD = re.compile(r"(?i)password:\s*$")
 _CKSUM = re.compile(r"(?m)^(\d+)\s+(\d+)")
 _RC = re.compile(r"s2n-rc=(\d+)")
+_AUTOBOOT = re.compile(AUTOBOOT_DEFAULT)
 STOP_BYTES = {"space": b" ", "enter": b"\r", "ctrl-c": b"\x03"}
 QUIET_S = 0.4
 PROMPT_TRIES = 3
@@ -91,8 +93,37 @@ class Console:
         self.note = note or (lambda text: session.transcript.add("note", text))
 
     # ---------------- low level
-    def _prompt_re(self, prompt: Optional[str] = None) -> re.Pattern[str]:
-        return re.compile(r"(?:^|[\r\n])" + re.escape(prompt or self.prompt) + r"\Z")
+    def at_prompt(self, text: str, prompt: Optional[str] = None) -> bool:
+        """Does `text` end with the prompt at the start of a line?"""
+        prompt = prompt or self.prompt
+        return bool(prompt) and text.endswith(prompt) and \
+            text[-len(prompt) - 1:-len(prompt)] in ("", "\n", "\r")
+
+    async def wait_prompt(self, timeout: float, prompt: Optional[str] = None) -> None:
+        """Wait until the board's output ends with the prompt (or `prompt`) at the start
+        of a line, after the session's wait mark (a fixed text: looked for here, no
+        regular expression); the wait mark moves to the end."""
+        prompt = prompt or self.prompt
+        inbox = self.s.inbox
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        ev = inbox.subscribe()
+        try:
+            while True:
+                self.s.check()
+                ev.clear()
+                if self.at_prompt(inbox.text, prompt) and \
+                        inbox.end - len(prompt) >= self.s.wait_mark:
+                    self.s.wait_mark = inbox.end
+                    return
+                left = end - loop.time()
+                if left <= 0:
+                    raise StepFailed("timeout", f"the prompt “{prompt}” did not come within "
+                                                f"{timeout:g} s")
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await self.s.race(ev.wait(), timeout=left)
+        finally:
+            inbox.unsubscribe(ev)
 
     async def quiet(self, seconds: float = QUIET_S, limit: float = 3.0,
                     start: Optional[int] = None) -> str:
@@ -120,8 +151,7 @@ class Console:
         return inbox.since(start)
 
     async def cmd(self, line: str, timeout: Optional[float] = None, *, echo: Optional[bool] = None,
-                  errors: bool = True, secret: bool = False, until: Optional[re.Pattern[str]] = None
-                  ) -> str:
+                  errors: bool = True, secret: bool = False) -> str:
         """Send a command line and wait for the prompt; its output (the echo and the
         prompt left out). U-Boot's error texts fail it (StepFailed "device")."""
         self._cap = []
@@ -130,9 +160,7 @@ class Console:
                 echo = self.mode != "linux" and bool(self.o.get("echo", True))
             await self.s.send_line(line, self.eol, encoding=self.encoding, secret=secret,
                                    echo=echo)
-            if until is not None:
-                await self.s.wait(until, timeout or self.timeout)
-            await self.s.wait(self._prompt_re(), timeout or self.timeout)
+            await self.wait_prompt(timeout or self.timeout)
             text = "".join(self._cap)
         finally:
             self._cap = None
@@ -166,12 +194,11 @@ class Console:
             await self.s.send_line("", self.eol)
             got = _norm(await self.quiet(QUIET_S, 3.0, mark))
             if self.prompt:
-                if self._prompt_re().search(got):
+                if self.at_prompt(got):
                     return self.prompt
                 continue
             last = got.rsplit("\n", 1)[-1] if "\n" in got else ""
-            if last.strip() and len(last) <= 64 and not re.search(
-                    self.o.get("autoboot", {}).get("regex") or r"(?!x)x", last):
+            if last.strip() and len(last) <= 64 and "autoboot" not in last.lower():
                 mark = self.s.inbox.end
                 await self.s.send_line("", self.eol)
                 again = _norm(await self.quiet(QUIET_S, 3.0, mark))
@@ -215,6 +242,7 @@ class Console:
             raise StepFailed("prompt", "no prompt came (Ctrl-C and Enter were sent): the "
                                        "board may be booting, or its prompt is not known; "
                                        "set a reset in the profile to reach the bootloader")
+        await self.warm_up()
         await self.reset_board()
         await self.stop_autoboot()
         self.prompt = self.o.get("prompt") or (self.custom or {}).get("prompt", "") or ""
@@ -286,12 +314,48 @@ class Console:
             raise StepFailed("reset", f"the reset webhook answered HTTP {status}")
         return status
 
+    async def warm_up(self) -> None:
+        """Start the regex worker before a reset when the profile has its own autoboot
+        pattern: the board's countdown leaves no time for a process to start."""
+        pattern = (self.o.get("autoboot") or {}).get("regex") or AUTOBOOT_DEFAULT
+        if pattern != AUTOBOOT_DEFAULT:
+            with contextlib.suppress(Exception):
+                await self.s.race(self.s.regex.search(pattern, "", 0), timeout=20)
+
+    async def wait_fixed(self, regex: re.Pattern[str], timeout: float) -> None:
+        """Wait for one of this module's own expressions in what came after the wait mark
+        (matched here: a fixed, simple expression); the wait mark moves past it."""
+        inbox = self.s.inbox
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        ev = inbox.subscribe()
+        try:
+            while True:
+                self.s.check()
+                ev.clear()
+                start = max(0, self.s.wait_mark - inbox.base)
+                m = regex.search(inbox.text, start)
+                if m is not None:
+                    self.s.wait_mark = inbox.base + m.end()
+                    return
+                left = end - loop.time()
+                if left <= 0:
+                    raise StepFailed("timeout", f"“{regex.pattern}” did not come within "
+                                                f"{timeout:g} s")
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await self.s.race(ev.wait(), timeout=left)
+        finally:
+            inbox.unsubscribe(ev)
+
     async def stop_autoboot(self) -> None:
         """Wait for the autoboot text and stop it (the key, or the keyed stop string)."""
         a = self.o.get("autoboot") or {}
-        regex = re.compile(a.get("regex") or r"(?i)autoboot")
+        pattern = a.get("regex") or AUTOBOOT_DEFAULT
         try:
-            await self.s.wait(regex, float(a.get("timeout_s") or 30))
+            if pattern == AUTOBOOT_DEFAULT:   # (ours: matched here, at once)
+                await self.wait_fixed(_AUTOBOOT, float(a.get("timeout_s") or 30))
+            else:   # (an admin's: in the regex worker, warmed up before the reset)
+                await self.s.wait(re.compile(pattern), float(a.get("timeout_s") or 30))
         except StepFailed as e:
             if e.reason != "timeout":
                 raise
@@ -394,9 +458,17 @@ class Console:
         if self.custom is not None:
             out = await self.cmd(self.custom["read"], timeout=READ_TIMEOUT_S)
             env = EnvText()
-            rx = re.compile(self.custom["read_regex"], re.M)
-            for m in rx.finditer(out):
-                name, value = m.group("name"), m.group("value").rstrip("\r")
+            pattern = self.custom["read_regex"]
+            for line in out.split("\n"):   # (an admin's regex: in the regex worker)
+                if not line.strip():
+                    continue
+                try:
+                    m = await self.s.race(self.s.regex.search(pattern, line, 0))
+                except (RegexTimeout, RegexUnavailable, RegexInvalid) as e:
+                    raise regex_failed(pattern, e) from None
+                if m is None:
+                    continue
+                name, value = m[3].get("name") or "", (m[3].get("value") or "").rstrip("\r")
                 if envtext.valid_name(name):
                     env.vars[name] = value
             return env
@@ -439,7 +511,7 @@ class Console:
                                echo=bool(self.o.get("echo", True)))
         await xmodem.send(self.s, "ymodem" if ymodem else "xmodem",
                           [xmodem.BytesSource("s2n-env.txt", data)], progress=progress)
-        await self.s.wait(self._prompt_re(), 15)
+        await self.wait_prompt(15)
         if probe.has("crc32"):
             out = await self.cmd(f"crc32 {hex(addr)} {hex(size)}")
             m = _CRC.search(out)
@@ -466,14 +538,13 @@ class Console:
         path = f"{lx.get('tmp_dir') or BOARD_TMP}/s2n-env-{job_id[:8]}.txt"
         mark = "S2N_EOF_" + secrets.token_hex(4)
         self.note(f"method C: {len(script.splitlines())} lines to {path}, fw_setenv -s")
-        ps2 = re.compile(r"(?:^|[\r\n])> \Z")
         # (no echo check: a shell's line editor wraps a long line's echo; the file's
-        # cksum is checked instead)
+        # cksum is checked instead); the shell asks for each next line with "> "
         for line in [f"cat > {path} <<'{mark}'", *script.splitlines()]:
             await self.s.send_line(line, self.eol, encoding=self.encoding)
-            await self.s.wait(ps2, self.timeout)
+            await self.wait_prompt(self.timeout, "> ")
         await self.s.send_line(mark, self.eol, encoding=self.encoding)
-        await self.s.wait(self._prompt_re(), self.timeout)
+        await self.wait_prompt(self.timeout)
         out = await self.cmd(f"cksum {path}", errors=False)
         m = _CKSUM.search(out)
         want = envtext.posix_cksum(data)

@@ -43,9 +43,15 @@ from .envtext import matches
 from .escape import Unescapable, custom_value, setenv_line
 
 RAM_MARGIN = 1024 * 1024        # between the data and U-Boot's own memory
+# when the profile keeps the default ${loadaddr} and the board has none, these are tried
+# (distro boot's variables, set on most boards)
+ADDR_FALLBACKS = ("kernel_addr_r", "scriptaddr", "pxefile_addr_r")
 MALLOC_GUESS = 32 * 1024 * 1024  # below relocaddr when bdinfo has no stack pointer
 SIZE_MARGIN = 16                # bytes kept free in the environment
 LINUX_LINE_MAX = 4000           # a terminal's line (canonical mode takes 4095)
+# what U-Boot refuses to delete (its environment callbacks: "Baudrate may not be deleted",
+# "Can't delete stdin"): an exact apply leaves them
+UNDELETABLE = ("baudrate", "stdin", "stdout", "stderr", "ver")
 
 
 @dataclass
@@ -66,6 +72,8 @@ class Probe:
     relocaddr: Optional[int] = None
     sp: Optional[int] = None
     fw_tools: bool = False         # Linux: fw_printenv and fw_setenv
+    binary: bool = True            # the port's settings carry a binary transfer (8 bits,
+    #                                no XON/XOFF): method A
 
     def has(self, command: str) -> bool:
         return command in self.commands
@@ -200,7 +208,7 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
     if mode == "exact":
         for name in board:
             if name not in wanted and not matches(name, protected_pats) \
-                    and not matches(name, plan.volatile):
+                    and not matches(name, plan.volatile) and name not in UNDELETABLE:
                 plan.deletes.append(name)
     for name in plan.sets:
         if name in multiline:
@@ -327,14 +335,24 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
     bad = _lines(plan, probe, options, encoding, None)
     imported = {**plan.sets, **{k: "" for k in plan.deletes}}
     plan.import_data = envtext.import_text(imported, encoding)
-    why_a = ""
-    if not probe.env_import:
+    why_a = fallback = ""
+    if not probe.binary:
+        why_a = ("the serial port's settings lose bytes of a binary transfer (XON/XOFF flow "
+                 "control or fewer than 8 data bits)")
+    elif not probe.env_import:
         why_a = "this U-Boot has no `env import`"
     elif not (probe.has("loady") or probe.has("loadx")):
         why_a = "this U-Boot has neither loady nor loadx"
     else:
-        plan.ram_addr = resolve_addr(ram_addr or options.get("ram_addr") or "${loadaddr}",
-                                     board)
+        wanted_addr = ram_addr or options.get("ram_addr") or "${loadaddr}"
+        plan.ram_addr = resolve_addr(wanted_addr, board)
+        if plan.ram_addr is None and wanted_addr == "${loadaddr}":
+            for name in ADDR_FALLBACKS:
+                plan.ram_addr = resolve_addr("${%s}" % name, board)
+                if plan.ram_addr is not None:
+                    fallback = (f"the board has no ${{loadaddr}}: method A uses ${{{name}}} "
+                                f"({hex(plan.ram_addr)})")
+                    break
         why_a = ram_check(plan.ram_addr, len(plan.import_data), probe)
     if not imported:
         plan.method = "B"   # (nothing but protected variables, if any)
@@ -354,6 +372,8 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
             plan.warnings.append(f"method A can't be used: {why_a}")
             for name, why in bad.items():
                 plan.problem("unescapable", f"{name}: {why}")
+    if fallback and plan.method == "A":
+        plan.warnings.append(fallback)
 
 
 def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
@@ -367,6 +387,6 @@ def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
     if plan.mode == "exact":
         for name, have in after.items():
             if name not in plan.expected and not matches(name, plan.protected_names) \
-                    and not matches(name, plan.volatile):
+                    and not matches(name, plan.volatile) and name not in UNDELETABLE:
                 out.append({"name": name, "want": None, "have": have})
     return out

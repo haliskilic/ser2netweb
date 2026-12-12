@@ -33,13 +33,17 @@ from typing import TYPE_CHECKING, Any, Optional
 from ..config import console_encoding
 from ..sequences.engine import Options, Session, StepFailed
 from ..sequences.jobs import Bulk, Job, JobRefused, Who
-from ..sequences.model import Param, SequenceError, check_value
+from ..sequences.model import Param, Sequence, SequenceError, check_value
+from ..i18n import _
+from ..sequences.regexwork import LIMIT_S as REGEX_LIMIT_S
+from ..sequences.regexwork import POOL as REGEX_POOL
+from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable, check_params
 from . import envtext
 from . import section as sect
 from .device import Console
 from .plan import Plan, Probe, make_plan, verify
-from .profile import (default_options, parse_profile, placeholders, resolve_values,
-                      resolved_vars)
+from .profile import (default_options, params_of, parse_profile, placeholders,
+                      resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
 
 if TYPE_CHECKING:
@@ -108,7 +112,13 @@ class BootEnv:
         return (self.section.get("mappings") or {}).get(mid)
 
     def get_bulk(self, bid: str) -> Optional[Bulk]:
-        return self._bulks.get(bid)
+        """A bulk run (its finished jobs as their summaries: nothing else of them stays)."""
+        group = self._bulks.get(bid)
+        if group is not None:
+            for j in list(group.jobs):
+                if isinstance(j, Job) and not j.running:
+                    group.ended(j)
+        return group
 
     def listing(self, mapping_id: str = "") -> list[dict[str, Any]]:
         return [s for s in self.state.sequences.listing(mapping_id) if s.get("kind") == KIND]
@@ -123,7 +133,7 @@ class BootEnv:
         if item is None or sect.problem(item):
             return {"type": "uboot", "vars": {}, "params": [], "options": default_options(),
                     "credentials": {}}
-        return item
+        return sect.normalized(item)
 
     # ---------------- what an apply writes
     def resolve(self, mid: str, source: Source, values: Any, *, partial: bool = False
@@ -145,6 +155,7 @@ class BootEnv:
             why = sect.problem(item)
             if why:
                 raise SequenceError("profile", why)
+            item = sect.normalized(item)
             vals = resolve_values(item, values, partial=partial)
             return item, vals, resolved_vars(item, vals), extra
         base = self.connection_profile(mid, source.base)
@@ -201,18 +212,20 @@ class BootEnv:
 
         return self._start(mid, "Read the bootloader environment", who, body, item)
 
-    def start_apply(self, mid: str, who: Who, source: Source, *, values: Any = None,
-                    mode: str = "merge", method: str = "auto", reboot_verify: Optional[bool] = None,
-                    save: Optional[bool] = None, reset: bool = True, force: bool = False,
-                    ram_addr: str = "", expect: Optional[dict[str, str]] = None,
-                    bulk: str = "", by_serial: Optional[dict[str, dict[str, str]]] = None,
-                    title: str = "") -> Job:
+    async def start_apply(self, mid: str, who: Who, source: Source, *, values: Any = None,
+                          mode: str = "merge", method: str = "auto",
+                          reboot_verify: Optional[bool] = None, save: Optional[bool] = None,
+                          reset: bool = True, force: bool = False, ram_addr: str = "",
+                          expect: Optional[dict[str, str]] = None, bulk: str = "",
+                          by_serial: Optional[dict[str, dict[str, str]]] = None,
+                          title: str = "") -> Job:
         """Apply (module docstring). Raises JobRefused, SequenceError, LookupError."""
         self._mapping(mid)
         if by_serial is not None:   # (the values come with the board's serial#)
             item, vals, wanted, extra = self.resolve(mid, source, {}, partial=True)
         else:
             item, vals, wanted, extra = self.resolve(mid, source, values)
+            await check_patterns(item, vals)
         if source.kind == "default":
             mode = extra.get("mode") or "merge"
             ram_addr = ram_addr or extra.get("ram_addr") or ""
@@ -222,9 +235,10 @@ class BootEnv:
                                                                 f"“{source.name}”")
         title = title or ("Factory reset" + (f" and {what}" if wanted else "")
                           if mode == "factory" else f"Apply {what} ({mode})")
-        args: dict[str, Any] = {"mode": mode, "method": method, "reboot_verify": reboot_verify, "save": save,
-                "force": force, "ram_addr": ram_addr, "expect": expect,
-                "source": source, "by_serial": by_serial, "bulk": bulk}
+        args: dict[str, Any] = {"mode": mode, "method": method, "reboot_verify": reboot_verify,
+                                "save": save, "force": force, "ram_addr": ram_addr,
+                                "expect": expect, "source": source, "by_serial": by_serial,
+                                "bulk": bulk}
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
             run = _Run(self, session, job, item, vals, reset=reset)
@@ -259,7 +273,8 @@ class BootEnv:
                                                      save=save, force=force, single=True))
         return self._start(mid, title, who, body2, item)
 
-    def start_bulk(self, who: Who, source: Source, targets: list[Target], **kw: Any) -> Bulk:
+    async def start_bulk(self, who: Who, source: Source, targets: list[Target], **kw: Any
+                         ) -> Bulk:
         """One apply on many boards; every target checked first (a bad one refuses the
         whole run: JobRefused "invalid" with rows)."""
         if not targets:
@@ -278,10 +293,13 @@ class BootEnv:
                     if t.by_serial is not None:
                         item, _v, _w, _e = self.resolve(t.mapping, source, {}, partial=True)
                         for serial, vals in t.by_serial.items():
-                            resolve_values(item, vals, f"serial {serial}") \
-                                if source.kind == "profile" else None
+                            if source.kind == "profile":
+                                path = f"serial {serial}"
+                                await check_patterns(item, resolve_values(item, vals, path),
+                                                     path)
                     else:
-                        self.resolve(t.mapping, source, t.values)
+                        item, vals, _w, _e = self.resolve(t.mapping, source, t.values)
+                        await check_patterns(item, vals)
                 except (SequenceError, LookupError) as e:
                     problem = str(e)
             seen.add(t.mapping)
@@ -295,16 +313,18 @@ class BootEnv:
         group = Bulk(title, who)
         for t in targets:
             try:
-                job = self.start_apply(t.mapping, who, source, values=t.values, bulk=group.id,
-                                       by_serial=t.by_serial, **kw)
+                job: Job | dict[str, Any] = await self.start_apply(
+                    t.mapping, who, source, values=t.values, bulk=group.id,
+                    by_serial=t.by_serial, **kw)
             except (JobRefused, SequenceError, LookupError) as e:
                 m = self.state.config.get_mapping(t.mapping)
-                job = Job(self.state.sequences, KIND, t.mapping, m.name if m else t.mapping,
-                          title, who, bulk=group.id)
-                job.state = "failed"
-                job.result = {"state": "failed", "reason": getattr(e, "code", "invalid"),
-                              "detail": str(e), "step": None, "bytes_sent": 0}
-                job.ended = job.started
+                refused = Job(self.state.sequences, KIND, t.mapping, m.name if m else t.mapping,
+                              title, who, bulk=group.id)
+                refused.state = "failed"
+                refused.result = {"state": "failed", "reason": getattr(e, "code", "invalid"),
+                                  "detail": str(e), "step": None, "bytes_sent": 0}
+                refused.ended = refused.started
+                job = refused.status(steps=False)
             group.jobs.append(job)
         self._bulks[group.id] = group
         while len(self._bulks) > BULKS_KEEP:
@@ -318,9 +338,8 @@ class BootEnv:
         group = self._bulks.get(bid)
         if group is None:
             return None
-        for j in group.jobs:
-            if j.running:
-                self.state.sequences.stop(j.id, who)
+        for j in group.running_jobs():
+            self.state.sequences.stop(j.id, who)
         return group
 
     def gate(self) -> asyncio.Semaphore:
@@ -501,6 +520,7 @@ class _Run:
         reached = await self._reach({"A": "uboot", "B": "uboot", "C": "linux"}.get(req, "any"))
         self.step("probe")
         probe: Probe = await self.con.probe()
+        probe.binary = self._binary_ok()
         self.out["probe"] = probe.to_dict()
         self.step("backup")
         before = await self.con.read_env()
@@ -518,6 +538,7 @@ class _Run:
                                  if serial else "the board has no serial#: its row can't be "
                                                 "found")
             vals = resolve_values(self.item, row) if self.item.get("params") else {}
+            await check_patterns(self.item, vals)
             wanted = resolved_vars(self.item, vals)
             self.con.values = vals
             self.job.params = vals
@@ -606,6 +627,20 @@ class _Run:
         if todo:
             await self.con.write_protected(plan, probe, todo)
 
+    def _binary_ok(self) -> bool:
+        """Do the port's settings carry a binary transfer (method A)? Not with XON/XOFF
+        flow control or fewer than 8 data bits (as jobs.transfer_problem says)."""
+        runner = self.env.state.supervisor.get_runner(self.job.mapping_id)
+        mapping = self.env.state.config.get_mapping(self.job.mapping_id)
+        ser = getattr(runner, "serial_instance", None)
+        xonxoff = getattr(ser, "xonxoff", None) if ser is not None else None
+        bits = getattr(ser, "bytesize", None) if ser is not None else None
+        if xonxoff is None and mapping is not None:
+            xonxoff = mapping.serial.flowcontrol == "xonxoff"
+        if bits is None and mapping is not None:
+            bits = mapping.serial.bytesize
+        return not (xonxoff is True or (isinstance(bits, int) and bits < 8))
+
     def _progress(self, status: dict[str, Any]) -> None:
         self.job.progress = {"phase": "write", "method": "A", **status}
 
@@ -614,6 +649,7 @@ class _Run:
 
     async def _reboot_verify(self, plan: Plan) -> None:
         self.step("reboot")
+        await self.con.warm_up()
         r = self.options.get("reset") or {}
         if r.get("method") in (None, "none", "command"):
             self.con.note("reset: “reset”")
@@ -633,6 +669,43 @@ class _Run:
             raise StepFailed("verify", "after the reset the board does not hold what was "
                                        "stored (" + ", ".join(m["name"] for m in mismatch[:5])
                              + ")")
+
+
+async def check_patterns(item: dict[str, Any], values: dict[str, str],
+                         path: str = "values") -> None:
+    """The values against their parameters' patterns, in the regex worker (an admin's
+    expressions never run in the server process). Raises SequenceError."""
+    params = params_of(item)
+    if any(p.pattern for p in params):
+        await check_params(Sequence(name="profile", params=params), values, path)
+
+
+async def probe_profile(item: dict[str, Any]) -> None:
+    """A profile's regular expressions (the autoboot text, a custom profile's read regex,
+    the parameters' patterns) tried in the regex worker before it is saved: one that is
+    too slow is refused, as a console sequence's is. Raises SequenceError."""
+    found = [("options.autoboot.regex", (item.get("options") or {}).get("autoboot", {})
+              .get("regex") or "")]
+    if item.get("custom"):
+        found.append(("custom.read_regex", item["custom"].get("read_regex") or ""))
+    params = params_of(item)
+    found += [(f"params[{i}].pattern", p.pattern) for i, p in enumerate(params) if p.pattern]
+    for where, pattern in found:
+        if not pattern:
+            continue
+        try:
+            await REGEX_POOL.probe(pattern)
+        except RegexTimeout:
+            raise SequenceError(where, _("the regular expression {0} is too slow (it took more "
+                                         "than {1} ms on a test text): make it simpler").format(
+                pattern, f"{REGEX_LIMIT_S * 1000:g}")) from None
+        except RegexInvalid as e:
+            raise SequenceError(where, _("is not a valid regular expression: {0}").format(e)) \
+                from None
+        except RegexUnavailable as e:
+            raise SequenceError(where, _("regular expressions can't be checked now: {0}").format(
+                e)) from None
+    await check_patterns(item, {p.name: p.default for p in params if p.default}, "params")
 
 
 def bool_field(value: Any) -> Optional[bool]:
