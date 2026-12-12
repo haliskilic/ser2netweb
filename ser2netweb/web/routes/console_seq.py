@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ...config import ROLE_RANK, ConfigError, ConfigWriteError, PersonalToken
+from ... import storage
 from ...i18n import _
 from ...sequences import library as lib
 from ...sequences.jobs import WAIT_MAX_S, Job, JobRefused, Who, parse_targets_csv
@@ -540,6 +541,7 @@ class ConsoleCalls:
 
         try:
             await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
+            await asyncio.to_thread(storage.check_space, folder)
             ctype = request.headers.get("content-type", "")
             if ctype.startswith("multipart/form-data"):
                 form = await request.form(max_files=UPLOAD_FILES_MAX,
@@ -548,7 +550,7 @@ class ConsoleCalls:
                     for _field, part in form.multi_items():
                         if isinstance(part, str):
                             continue
-                        name = os.path.basename(part.filename or "file.bin")
+                        name = os.path.basename((part.filename or "file.bin").replace("\\", "/"))
                         path = os.path.join(folder, f"{secrets.token_hex(6)}-"
                                                     f"{_SAFE_NAME.sub('_', name)[-80:]}")
                         paths.append((path, name))
@@ -556,7 +558,7 @@ class ConsoleCalls:
                 finally:
                     await form.close()
             else:
-                name = os.path.basename(q.get("name", "") or "file.bin")
+                name = os.path.basename((q.get("name", "") or "file.bin").replace("\\", "/"))
                 path = os.path.join(folder, f"{secrets.token_hex(6)}-"
                                             f"{_SAFE_NAME.sub('_', name)[-80:]}")
                 paths.append((path, name))
@@ -570,12 +572,17 @@ class ConsoleCalls:
                 cleanup()
                 return _error(413, "too_large", f"at most {FILE_MAX_BYTES} bytes")
             sources: list[Source] = [FileSource(p, n) for p, n in paths]
-        except HTTPException:
+        except storage.LowSpace as e:
             cleanup()
-            raise
+            return _error(507, "low_space", str(e) if who.rest
+                          else _("The disk is almost full: {0}").format(e))
         except OSError as e:
             cleanup()
-            return _error(500, "save_failed", str(e))
+            return _error(500, "save_failed", str(e) if who.rest
+                          else _("The file can’t be kept on the server: {0}").format(e))
+        except BaseException:   # (over the size limit: 413; the client went away)
+            cleanup()
+            raise
         try:
             job = self.state.sequences.start_transfer(mid, protocol, sources, who,
                                                       cleanup=cleanup)
