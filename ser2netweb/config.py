@@ -28,6 +28,7 @@ import re
 import secrets
 import socket
 import tempfile
+import threading
 import time
 import typing
 import unicodedata
@@ -5535,6 +5536,10 @@ BACKUPS_KEPT = 50
 # never the newest BACKUPS_MIN_KEPT: a clock far ahead must not take every way back
 BACKUPS_MIN_KEPT = 5
 _BACKUP_NAME = re.compile(r"^config-\d{8}T\d{6}Z(-\d+)?\.json$")
+# in backups/: who wrote each backup, by its name ({"user", "via", "ip", "what", "time"}),
+# noted when it is written (ConfigStore.authors; the change history, changes.py). A release
+# before 3.6.0 leaves it as it is (it lists only the names above).
+AUTHORS_FILE = "authors.json"
 
 
 def now() -> float:
@@ -5567,8 +5572,10 @@ class ConfigStore:
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept. Starting and
     stopping mappings takes no backup of its own (save(backup=False)), so it doesn't push
     the backups of real changes out, and the newest keeps the time of the change that made
-    it (the change history matches it with its audit record by that time: changes.py). A
-    new name always sorts first, also when the clock
+    it. Who wrote each backup (the account, how: the web UI, the REST API, a cluster node,
+    the command line, ser2netweb itself) is noted next to it as it is written
+    (AUTHORS_FILE, authors(): the change history, changes.py). A new name always sorts
+    first, also when the clock
     went back (it then takes the newest name's time, with the next number). Backups are
     never read back on their own: restoring one is an explicit admin action (deleting
     config.json alone leaves them, and the next admin sees them in Settings). An admin can
@@ -5615,6 +5622,7 @@ class ConfigStore:
         self.backup_dir = os.path.join(directory, "backups")
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._authors_lock = threading.Lock()   # (saves run in worker threads)
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
@@ -5692,7 +5700,8 @@ class ConfigStore:
         mine.pop("written_by", None)
         return on_disk == mine
 
-    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True) -> bool:
+    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True,
+             author: Optional[dict[str, Any]] = None) -> bool:
         """Atomically persist config to a single file (validates first: what start-up
         accepted while broken may stay as it was, see AppConfig.validate_for_save).
 
@@ -5706,6 +5715,9 @@ class ConfigStore:
         capture's end. It takes no backup of its own: when the newest backup is the file it
         replaces, the new file takes its place (as the newest backup, under that one's time
         with the next number); otherwise it is kept as usual.
+        author: who writes it ({"user", "via", "ip", "what"}), noted with the backup of what
+        is written (authors()); the replaced file of an edit made outside ser2netweb is noted
+        as via "file". None: nothing is noted.
         Returns whether the configuration config.json held before is kept in backups/
         (False: that backup could not be written; logged)."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
@@ -5728,7 +5740,11 @@ class ConfigStore:
             if not backup and (newest := self._newest()) is not None and newest[1] == current:
                 replaces = newest[0]  # the newest backup is the file replaced: it goes
             else:
-                kept_as = self._add_backup(current)
+                edited = None
+                if outside and author is not None and current_seen is not None:
+                    edited = {"via": "file", "time": (current_seen.key[0] / 1e9
+                                                      if current_seen.key else 0.0)}
+                kept_as = self._add_backup(current, author=edited)
                 kept = bool(kept_as)
 
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".cfg.", suffix=".tmp")
@@ -5748,7 +5764,8 @@ class ConfigStore:
         # written: only now does a part this save fixed stop being accepted while broken
         config.tolerated = still_accepted
         _fsync_dir(directory)
-        if self._add_backup(data, prune=replaces is None, takes_place_of=replaces) \
+        if self._add_backup(data, prune=replaces is None, takes_place_of=replaces,
+                            author=author) \
                 and replaces is not None:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.backup_dir, replaces))
@@ -5782,13 +5799,15 @@ class ConfigStore:
         return None
 
     def _add_backup(self, current: str, *, prune: bool = True,
-                    takes_place_of: Optional[str] = None) -> str:
+                    takes_place_of: Optional[str] = None,
+                    author: Optional[dict[str, Any]] = None) -> str:
         """Make `current` (a config.json's text) the newest backup, unless it is that
         already; its name when it is now, "" when not. Best effort: a failing backup is
         logged, and never stops the save itself. The name sorts first: when the clock is
         behind the newest backup, the new one takes that one's time with the next number.
         `takes_place_of`: the newest backup, which the new one replaces (save(backup=False)):
-        it takes that one's time with the next number."""
+        it takes that one's time with the next number, and its author. `author`: who wrote
+        it, noted for the new backup (authors(); "time" is added when it has none)."""
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
             lock_down_dir(self.backup_dir)
@@ -5823,21 +5842,62 @@ class ConfigStore:
                 if old != name:  # (it sorts first; never the one just written)
                     with contextlib.suppress(OSError):
                         os.remove(os.path.join(self.backup_dir, old))
+            if takes_place_of is not None:   # (the same change: its author stays)
+                author = self.authors().get(takes_place_of)
+            if author is not None:
+                self._note_author(name, {**author, "time": author.get("time") or now()})
             return name
         except OSError as e:
             self.log(f"WARNING: could not keep a backup of config.json in {self.backup_dir}: "
                      f"{e}")
             return ""
 
-    def backup_current(self) -> str:
+    def backup_current(self, author: Optional[dict[str, Any]] = None) -> str:
         """Make config.json as it is on disk now the newest backup (before an update hands
-        over to another version); its name, "" when there is no config.json or the backup
-        could not be written (logged). Blocking."""
+        over to another version, after a reload); its name, "" when there is no
+        config.json or the backup could not be written (logged). `author`: as save()'s.
+        Blocking."""
         try:
             current, _seen = self.read_current()
         except OSError:
             return ""
-        return self._add_backup(current)
+        return self._add_backup(current, author=author)
+
+    def _authors_path(self) -> str:
+        return os.path.join(self.backup_dir, AUTHORS_FILE)
+
+    def _read_authors(self) -> dict[str, dict[str, Any]]:
+        try:
+            with open(self._authors_path(), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(doc, dict):
+            return {}
+        return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def authors(self) -> dict[str, dict[str, Any]]:
+        """Who wrote each backup there is ({"user", "via", "ip", "what", "time"}), by its
+        name; a backup written before 3.6.0, or by a call that names nobody, has none.
+        Blocking."""
+        names = set(self.backup_names())
+        return {k: v for k, v in self._read_authors().items() if k in names}
+
+    def _note_author(self, name: str, author: dict[str, Any]) -> None:
+        """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
+        are (as bounded as they are). Best effort: logged when it can't be written."""
+        entry: dict[str, Any] = {k: author[k] for k in ("user", "via", "ip", "what", "time")
+                                 if k in author}
+        with self._authors_lock:
+            try:
+                names = set(self.backup_names())
+                kept = {k: v for k, v in self._read_authors().items() if k in names}
+                kept[name] = entry
+                _replace_file(self.backup_dir, self._authors_path(),
+                              json.dumps(kept, indent=1, ensure_ascii=False))
+            except OSError as e:
+                self.log(f"WARNING: could not note who wrote the configuration backup {name}: "
+                         f"{e}")
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as

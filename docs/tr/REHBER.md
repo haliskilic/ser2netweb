@@ -1623,12 +1623,17 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
 
 - **Ne zaman, kim, ne:** her sürümün zamanı (UTC), onu yazan sürüm, bir önceki sürüme göre
   neyin değiştiği (eklenen, silinen ya da değişen her eşleme ve CAN hattı, her ayar bölümü)
-  ve değişikliği kimin yaptığı: sürümle aynı saniyeler içinde yazılan denetim kayıtları
-  (`mapping_save_default`, `config_backup_restore`, `ldap_settings`, …). Canlı satırı canlı
-  değişikliklerinin denetim kayıtlarını listeler. `config.json`'un yeniden yüklenmesi
-  (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da `config_reload`
-  kaydıyla bir sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi kendi sürümünü
-  almaz (en yeni sürümü günceller).
+  ve onu kimin yazdığı; bu, sürüm yazılırken not edilir (`backups/authors.json`): hesap ve
+  yol — web arayüzü (isteğiyle), bir REST API token'ı (adı), başka bir küme düğümü (ve orada
+  kimin işlem yaptığı), komut satırı, bir SIGHUP, ser2netweb'in kendisi (açılış, süresi dolan
+  bir hesap) ya da ser2netweb dışında düzenlenen `config.json` (bir kaydetme onun yerine
+  geçmeden önce saklanan). 3.6.0'dan önce yazılmış bir sürümün yazanı not edilmemiştir:
+  onun yerine sürümle aynı saniyeler içinde yazılan denetim kayıtlarını gösterir
+  (`mapping_save_default`, `config_backup_restore`, …). Canlı satırı canlı değişikliklerinin
+  denetim kayıtlarını listeler. `config.json`'un yeniden yüklenmesi (SIGHUP, `--reload`,
+  *config.json'u yeniden yükle*) uyguladığı dosyayı da bir sürüm olarak saklar. Zamanlı bir
+  kaydın başlaması ve bitmesi kendi sürümünü almaz (en yeni sürümü günceller; o sürüm
+  zamanını ve yazanını korur).
 - **Farklar:** *Ne değişti* bir sürümü bir öncekiyle, *Canlıyla karşılaştır* şu an
   çalışanla karşılaştırır; herhangi iki sürüm de seçilebilir. Eşleme, CAN hattı ve ayar
   bölümü başına farklı olan her ayar iki değeriyle gösterilir (yalnızca bir sürümde olan bir
@@ -1644,20 +1649,21 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   MQTT istemci kimlikleri ve konuları, bir CAN hattının portları; reddedilirse hiçbir şey
   değişmez), hemen uygulanır ve denetim kaydına yazılır (`mapping_restore`,
   `can_bus_restore`; REST API'ninkiler başında `api_` ile). O zamandan beri silinmiş bir
-  eşleme ya da hat yeni olarak, o sürümdeki komşusunun ardına geri gelir. **Parolalar,
-  hesaplar ve token'lar bu yolla asla geri yüklenmez:** eşleme ya da hat mevcut parolalarını
-  korur; yeni olarak geri gelen hiç parola almaz ve bildirim yeniden girilmesi gerekenleri
-  sayar. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
+  eşleme ya da hat yeni olarak, o sürümdeki komşusunun ardına geri gelir. **Gizli bilgiler,
+  hesaplar ve token'lar bu yolla asla geri yüklenmez:** gizli alanlar (MQTT ve TLS anahtar
+  parolaları) eski sürümden değil, mevcut eşlemeden ya da hattan alınır; yeni olarak geri
+  gelende boş kalırlar ve sayfa (geri yüklemeden önce ve sonra) ile REST yanıtı
+  (`secrets_missing`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
   (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
   → *Yapılandırma yedekleri*'ni kullan (adminler).
 - **Kim neyi görür:** her rol sayfayı açar. İzleyiciler sürümleri ve eşlemelerin, CAN
   hatlarının ve port havuzlarının farklarını görür (gizli bilgiler, bir izleyici token'ının
-  onları `GET` ile okuduğu gibi maskelenmiş); operatörler ayrıca her değişikliği kimin
-  yaptığını (kullanıcı ve işlem) görür ve eşlemeleri geri yükler; adminler diğer ayar
-  bölümlerini de (hesaplar, token'lar, giriş, küme, bildirimler, güncellemeler: farkları,
-  gizli bilgiler maskelenmiş; diğerleri yalnızca sayılarını görür), denetim kayıtlarının
-  ayrıntısını ve adresini görür ve CAN hatlarını geri yükler, çünkü hatların düzenlemeleri
-  admin ister.
+  onları `GET` ile okuduğu gibi maskelenmiş); operatörler ayrıca her sürümü kimin yazdığını
+  (hesap, yol, zaman) görür ve eşlemeleri geri yükler; adminler diğer ayar bölümlerini de
+  (hesaplar, token'lar, giriş, küme, bildirimler, güncellemeler: farkları, gizli bilgiler
+  maskelenmiş; diğerleri yalnızca sayılarını görür), her yazanın isteğini ve adresini (ve
+  denetim kayıtlarının ayrıntısını) görür ve CAN hatlarını geri yükler, çünkü hatların
+  düzenlemeleri admin ister.
 - **REST API** (`features` içinde `change-history`): `GET /api/v1/config/versions`,
   `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)).
@@ -1767,9 +1773,12 @@ Uç noktalar: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 [Değişiklik geçmişi](#değişiklik-geçmişi)): `GET /config/versions` (`?mapping=<id>` /
 `?can_bus=<id>`: onu değiştiren sürümler) `{"versions": [{"id", "kind", "time",
 "written_by", "current", "readable", "previous", "changes": {"mappings": [{"id", "name",
-"change"}], "can_buses": [...], "settings": [...], "settings_hidden"}, "who": [{"time",
-"user", "action"}], "who_more"}]}` döner (`id`: `live`, `default` ya da bir yedeğin dosya
-adı; `who` operatör ve admin token'ları için, admin token'ında `detail` ve `ip` ile).
+"change"}], "can_buses": [...], "settings": [...], "settings_hidden"}, "author": {"user",
+"via", "time"}, "who": [{"time", "user", "action"}], "who_more"}]}` döner (`id`: `live`,
+`default` ya da bir yedeğin dosya adı; `author` ve `who` operatör ve admin token'ları için:
+`via` `web`, `rest`, `cluster`, `cli`, `signal`, `system` ya da `file`, admin token'ında
+`ip` ve `what` (istek) ile; 3.6.0'dan önce yazılmış bir sürümde `author` `null`dır ve
+`who` zamanına yakın denetim kayıtlarıdır, admin token'ında `detail` ve `ip` ile).
 `GET /config/diff?from=<id>&to=<id>` (`to` verilmezse `live`; ayrıca `?mapping=` /
 `?can_bus=`) `{"from", "to", "same", "mappings": [{"id", "name", "change", "fields":
 [{"path", "from", "to", "secret"}]}], "can_buses": [...], "settings": [{"section",
@@ -1777,9 +1786,11 @@ adı; `who` operatör ve admin token'ları için, admin token'ında `detail` ve 
 bir ayar yok; gizli bilgi yalnızca `"********"`; `pools` dışındaki ayar bölümleri yalnızca
 admin token'ına). `POST /config/restore`, `{"version": "<yedek>", "mapping": "<id>"}` (ya da
 `"can_bus"`, admin token'ıyla) ile `{"kind", "id", "name", "version", "as_new", "changed",
-"secrets_left", "databases_left", "saved": false, "live_change"}` döner: canlı bir
+"secrets_missing", "databases_left", "saved": false, "live_change"}` döner: canlı bir
 değişiklik, bir düzenleme gibi denetlenir (`400`); bilinmeyen bir sürüm ya da sürümde
-olmayan bir kimlik için `404`, okunamayan bir yedek için `409`.
+olmayan bir kimlik için `404`, okunamayan bir yedek için `409`. Gizli bilgiler mevcut
+öğeninkiler olarak kalır; `secrets_missing`, sürümde ayarlı olup şu an boş olan (yeni olarak
+geri gelende hepsi) ve doldurulması gereken gizli alanları sayar (bir `PATCH` ile).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
@@ -3561,7 +3572,9 @@ klasörünü verin:
   denetim kaydına yazılır. Yedekler [değişiklik geçmişinin](#değişiklik-geçmişi) sürümleridir;
   orada karşılaştırılır ve birinden bir eşleme ya da CAN hattı geri yüklenir (operatörler
   de, gizli bilgiler olmadan); `config.json`'un yeniden yüklenmesi uyguladığı dosyayı da
-  oraya saklar.
+  oraya saklar. `backups/authors.json` her yedeği kimin yazdığını (hesap, yol, adres, zaman)
+  değişiklik geçmişi için not eder; yalnızca var olan yedekleri tutar, 3.6.0'dan önceki bir
+  sürüm onu olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
   `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün

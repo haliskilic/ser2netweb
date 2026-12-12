@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from ... import changes, live
+from ... import changes, clock, live
 from ...config import REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, valid_mapping_id
 from ...i18n import _
 from .. import auth, proxy
@@ -73,6 +73,27 @@ def change_label(change: str) -> str:
             changes.CHANGED: _("changed")}.get(change, change)
 
 
+def via_label(via: str) -> str:
+    """How a version was written (its author's "via"), for the page."""
+    return {changes.VIA_WEB: _("web UI"), changes.VIA_REST: _("REST API"),
+            changes.VIA_CLUSTER: _("another cluster node"),
+            changes.VIA_CLI: _("command line"), changes.VIA_SIGNAL: "SIGHUP",
+            changes.VIA_SYSTEM: _("ser2netweb itself"),
+            changes.VIA_FILE: _("config.json edited outside ser2netweb")}.get(via, via)
+
+
+def _author_row(author: Optional[dict[str, Any]], role: str) -> Optional[dict[str, Any]]:
+    """A version's author as the page shows it to `role` (changes.author_view)."""
+    if author is None or ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]:
+        return None
+    view = changes.author_view(author, role)
+    when = author.get("time")
+    view["via_label"] = via_label(view["via"])
+    view["time_text"] = (clock.utc_text(when) if isinstance(when, (int, float)) and when > 0
+                         else "")
+    return view
+
+
 def _shown(value: Any, secret: bool) -> str:
     """A setting's value in a difference: JSON, "—" when that version has none; a secret
     only as set (REDACTED) or not."""
@@ -83,14 +104,16 @@ def _shown(value: Any, secret: bool) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _field_rows(fields: list[changes.Field]) -> list[dict[str, str]]:
-    return [{"path": f.path, "old": _shown(f.old, f.secret), "new": _shown(f.new, f.secret)}
-            for f in fields]
+def _field_rows(fields: list[changes.Field]) -> list[dict[str, Any]]:
+    return [{"path": f.path, "old": _shown(f.old, f.secret), "new": _shown(f.new, f.secret),
+             "secret": f.secret} for f in fields]
 
 
 def _item_view(x: changes.ItemDiff) -> dict[str, Any]:
     return {"id": x.id, "name": x.name, "change": x.change, "label": change_label(x.change),
-            "rows": _field_rows(x.fields)}
+            "rows": _field_rows(x.fields),
+            # restored as new, these stay empty (secrets are never taken from a version)
+            "secrets": [f.path for f in x.fields if f.secret and f.old]}
 
 
 def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
@@ -186,6 +209,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "time": v.time_text(), "written_by": v.written_by, "current": v.current,
                  "readable": v.readable, "previous": v.previous,
                  "who": [changes.who_view(r, role) for r in v.who],
+                 "author": _author_row(v.author, role),
                  "more": v.more, "lines": _summary_lines(v.changes, role),
                  "summary": v.changes} for v in listed]
         return render(request, "changes.html", status_code=status_code, ok=ok, error=error,
@@ -264,9 +288,9 @@ def restored_text(done: changes.Restored) -> str:
                 if done.as_new else _("CAN bus “{0}” is back as it was in the version of {1}."))
     parts = [text.format(done.name, when),
              _("This is a live change: Save as default keeps it after ser2netweb restarts.")]
-    if done.secrets_left:
-        parts.append(_("Passwords are not restored from a version: enter them again ({0}).")
-                     .format(", ".join(done.secrets_left)))
+    if done.secrets_missing:
+        parts.append(_("Secrets are never taken from a version, and these are empty now: "
+                       "fill them in ({0}).").format(", ".join(done.secrets_missing)))
     if done.databases_left:
         parts.append(_("Database files it attached are no longer stored, attach them again: "
                        "{0}.").format(", ".join(done.databases_left)))
@@ -431,12 +455,37 @@ def openapi_schemas() -> dict[str, Any]:
                                                         "token's, the others' only "
                                                         "\"pools\""},
                             "settings_hidden": {"type": "integer"}}},
-            "who": {"type": "array", "description": "operator and admin tokens: the audit "
-                                                    "records of the change that saved it "
-                                                    "(written within seconds of it; live: "
-                                                    "those of its live changes), newest "
-                                                    "first, at most 5; detail and ip for an "
-                                                    "admin token",
+            "author": {"type": "object", "nullable": True,
+                       "description": "operator and admin tokens: who wrote the version, "
+                                      "noted when it was written (null: a backup from "
+                                      "before 3.6.0, see `who`); ip and what for an admin "
+                                      "token",
+                       "properties": {
+                           "user": {"type": "string",
+                                    "description": "the account, the token's audit name, "
+                                                   "or a cluster node's user"},
+                           "via": {"type": "string",
+                                   "enum": [changes.VIA_WEB, changes.VIA_REST,
+                                            changes.VIA_CLUSTER, changes.VIA_CLI,
+                                            changes.VIA_SIGNAL, changes.VIA_SYSTEM,
+                                            changes.VIA_FILE],
+                                   "description": "web: the web UI; rest: a REST API token; "
+                                                  "cluster: another cluster node; cli: the "
+                                                  "command line; signal: a reload by SIGHUP; "
+                                                  "system: ser2netweb itself (the start, a "
+                                                  "timed job); file: config.json edited "
+                                                  "outside ser2netweb, kept before a save "
+                                                  "replaced it"},
+                           "time": {"type": "string", "nullable": True},
+                           "ip": {"type": "string"},
+                           "what": {"type": "string",
+                                    "description": "the request (method and path)"}}},
+            "who": {"type": "array", "description": "operator and admin tokens, for a "
+                                                    "version without its author: the audit "
+                                                    "records written within seconds of it "
+                                                    "(live: those of its live changes), "
+                                                    "newest first, at most 5; detail and ip "
+                                                    "for an admin token",
                     "items": {"type": "object", "properties": {
                         "time": {"type": "string"}, "user": {"type": "string"},
                         "action": {"type": "string"}, "detail": {"type": "string"},
@@ -465,9 +514,12 @@ def openapi_schemas() -> dict[str, Any]:
                        "description": "it did not exist live: it came back as a new one"},
             "changed": {"type": "boolean",
                         "description": "false: it was as the version has it already"},
-            "secrets_left": {"type": "array", "items": {"type": "string"},
-                             "description": "passwords the version has that are not "
-                                            "restored (one restored as new gets none)"},
+            "secrets_missing": {"type": "array", "items": {"type": "string"},
+                                "description": "the secret fields (passwords, keys, tokens) "
+                                               "the version has set that are empty now and "
+                                               "must be filled in: secrets are never taken "
+                                               "from a version, the current item's stay (one "
+                                               "restored as new has none)"},
             "databases_left": {"type": "array", "items": {"type": "string"},
                                "description": "a CAN bus's database files that are no "
                                               "longer stored (left out)"},
@@ -492,8 +544,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             description="Every change saved to config.json keeps it as a configuration "
                         "backup (the newest 50; older ones go with log_max_age_days, never "
                         "the newest 5): each is a version, with what changed from the one "
-                        "before it and who made it (the audit records written within "
-                        "seconds of it: operator and admin tokens). With `mapping` or "
+                        "before it and who wrote it (`author`, noted then; for a backup from "
+                        "before 3.6.0 the audit records written within seconds of it: "
+                        "operator and admin tokens). With `mapping` or "
                         "`can_bus`: the versions that changed it (and live, default, the "
                         "oldest).")},
         DIFF_PATH: {"get": op(
@@ -526,8 +579,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         ".../save-default keeps it after a restart), checked as an edit is "
                         "(400 validation), applied at once and audited (mapping_restore, "
                         "can_bus_restore with api_ in front). A mapping or bus deleted "
-                        "since comes back as new. Passwords, accounts and tokens are never "
-                        "restored this way: the item keeps its current passwords. A "
+                        "since comes back as new. Secrets, accounts and tokens are never "
+                        "restored this way: the item keeps its current secrets, and "
+                        "`secrets_missing` names those that are empty and must be filled "
+                        "in (all of the version's for one restored as new). A "
                         "mapping takes an operator token, a CAN bus an admin token (403). "
                         "404 for an unknown version or an id the version doesn't have.")},
     }

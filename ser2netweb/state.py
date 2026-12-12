@@ -35,7 +35,7 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import accounts, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from . import accounts, changes, clock, clockwatch, envvars, logsetup, storage, tlsreload
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
@@ -1416,7 +1416,8 @@ class AppState:
             except accounts.AccountError as e:
                 return False, str(e)
             try:  # like the command itself: an unrelated bad setting must not block this
-                await self.write_config(validate=False)
+                with changes.acting(accounts.ACTOR, via=changes.VIA_CLI):
+                    await self.write_config(validate=False)
             except OSError as e:
                 change.undo()
                 return False, f"could not save config.json: {e}"
@@ -1446,9 +1447,12 @@ class AppState:
         configuration). The atomic write does blocking file I/O plus two fsyncs, so it runs
         off the event loop. validate, backup and the result: ConfigStore.save, which also
         notes what is still accepted while broken (AppConfig.tolerated), here for the live
-        configuration as well. Raises ConfigError (validate), OSError."""
+        configuration as well. Who writes it (changes.current_author: the request's account
+        and way, else ser2netweb itself) is noted with its backup. Raises ConfigError
+        (validate), OSError."""
         disk = self.disk_config()
-        kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup)
+        kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup,
+                                       author=changes.current_author())
         self.config.tolerated = disk.tolerated
         return kept
 

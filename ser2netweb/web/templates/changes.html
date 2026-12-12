@@ -28,6 +28,7 @@
   <summary><strong>{{ x.name|softbreak }}</strong> <span class="tag">{{ x.label }}</span></summary>
   {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
   {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
+  {% if diff.restorable and allowed and x.change == 'removed' and diff.b == 'live' and x.secrets %}<p class="muted">{{ _("Restored as new, its secret fields stay empty and must be filled in: %(fields)s.", fields=x.secrets|join(', ')) }}</p>{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' %}
   {% set question = _('Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) if kind == 'mapping' else _('Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) %}
   <form method="post" action="{{ base }}/changes/restore" class="inline" data-confirm="{{ question }}">
@@ -36,7 +37,7 @@
     <input type="hidden" name="kind" value="{{ kind }}">
     <input type="hidden" name="id" value="{{ x.id }}">
     {{ back_fields() }}
-    <button class="btn sm" type="submit">{% if x.change == 'removed' %}{{ _("Restore as it was (as new)") }}{% else %}{{ _("Restore as it was") }}{% endif %}</button>
+    <button class="btn sm" type="submit">{% if x.change == 'removed' and diff.b == 'live' %}{{ _("Restore as it was (as new)") }}{% else %}{{ _("Restore as it was") }}{% endif %}</button>
   </form>
   {% endif %}
 </details>
@@ -97,9 +98,13 @@
           {% elif v.kind == 'default' %}<br><span class="muted">{{ _("config.json: what a restart runs") }}</span>
           {% else %}{% if v.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=v.written_by) if v.written_by else _("written by 2.8.1 or older") }}</span>{% endif %}</td>
         {% if sees_who %}<td data-label="{{ _('Who') }}">
+          {% if v.author %}<div class="change-author"><span>{{ v.author.user or '—' }}</span> · <span>{{ v.author.via_label }}</span>{% if v.author.time_text and v.kind == 'backup' and v.author.time_text != v.time %} <span class="muted mono">{{ v.author.time_text }} UTC</span>{% endif %}</div>
+          {% if sees_detail and (v.author.what or v.author.ip) %}<div class="muted mono">{{ v.author.what|softbreak }}{% if v.author.ip %} · {{ v.author.ip }}{% endif %}</div>{% endif %}
+          {% else %}
           {% for r in v.who %}<div><span>{{ r.user or '—' }}</span> · <span class="mono">{{ r.action }}</span>{% if sees_detail and r.detail %} <span class="muted">{{ r.detail|softbreak }}</span>{% endif %}</div>{% endfor %}
           {% if v.more %}<div class="muted">{{ ngettext("and %(num)s more record", "and %(num)s more records", v.more) }}</div>{% endif %}
-          {% if not v.who %}<span class="muted">—</span>{% endif %}</td>{% endif %}
+          {% if v.who and v.kind == 'backup' %}<div class="muted">{{ _("(from the audit log: this version was written before its author was noted)") }}</div>{% endif %}
+          {% if not v.who %}<span class="muted">—</span>{% endif %}{% endif %}</td>{% endif %}
         <td data-label="{{ _('What changed') }}">
           {% if not v.readable %}<span class="muted">{{ _("This backup can’t be read as a configuration.") }}</span>
           {% elif v.lines %}{% for line in v.lines %}<div>{{ line }}</div>{% endfor %}

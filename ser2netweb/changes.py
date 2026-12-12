@@ -13,12 +13,22 @@ time it was saved. Two more stand next to them:
 
 ``await versions(state, role)`` lists them, live and default first, then the backups newest
 first, each with what changed against the version before it (Summary: which mappings and
-CAN buses were added, removed or changed, which settings sections changed) and who made it
-(``who``: the audit records written within WHO_BEFORE_S / WHO_AFTER_S of the backup's
-time, each given to the nearest backup; the live row: the audit records of live changes,
-"(live)" at the end of their detail, since the newest backup). A version is compared
-as AppConfig.from_dict reads it now (normalized), so a backup an older release wrote
-differs from a newer one only where a setting does.
+CAN buses were added, removed or changed, which settings sections changed) and who made it.
+
+**Who.** Each write of config.json notes its author next to the backup it makes
+(ConfigStore.authors): {"user", "via", "ip", "what", "time"}, `via` one of VIA_WEB (a
+signed-in page; "what": the request), VIA_REST (a REST API token, its audit name as
+"user"), VIA_CLUSTER (another cluster node, and who acted there when it says), VIA_CLI
+(the command line), VIA_SIGNAL (a reload by SIGHUP), VIA_SYSTEM (ser2netweb itself: the
+start, an account that expired, a timed job) and VIA_FILE (config.json edited outside
+ser2netweb, kept before a save replaced it). The web layer sets it for every request
+(set_author: GuardMiddleware), a handler that knows better narrows it (acting: a sign-in's
+account, a cluster node's user), and AppState.write_config hands it to the store. A backup
+written before 3.6.0 has none: its ``who`` falls back to the audit records written within
+WHO_BEFORE_S / WHO_AFTER_S of its time, each given to the nearest backup. The live row
+lists the audit records of its live changes ("(live)" at the end of their detail) since the
+newest backup. A version is compared as AppConfig.from_dict reads it now (normalized), so a
+backup an older release wrote differs from a newer one only where a setting does.
 
 **Differences.** ``await compare(state, a, b, role, mapping=..., can_bus=...)`` -> Diff:
 per mapping and CAN bus (by id: added, removed or changed, with each setting that differs;
@@ -41,8 +51,8 @@ of buses), applied to what runs at once (reload.apply_changes) and audited
 (``mapping_restore`` / ``can_bus_restore``, the REST API's with ``api_`` in front). One
 deleted since comes back as new, after its neighbour in the version. Never restored this
 way: accounts, tokens and secrets - an item keeps its current passwords (one restored as
-new gets none: Restored.secrets_left names them), and a timed capture's end stays as it
-is. A CAN bus's database files no longer stored are left out (Restored.databases_left).
+new gets none: Restored.secrets_missing names the ones to fill in), and a timed capture's
+end stays as it is. A CAN bus's database files no longer stored are left out (Restored.databases_left).
 Who may: operators a mapping, admins a CAN bus (as their edits).
 """
 from __future__ import annotations
@@ -50,6 +60,8 @@ from __future__ import annotations
 import asyncio
 import bisect
 import calendar
+import contextlib
+import contextvars
 import copy
 import dataclasses
 import json
@@ -96,6 +108,53 @@ _INTERNAL = frozenset({"load_notes", "ids_created", "tolerated", "unknown_keys",
 _SECRET_NAMES = frozenset({"key", "previous_key", "sha256", "webhook_url"})
 _SECRET_WORDS = frozenset({"password", "passwd", "secret", "passphrase", "hash",
                            "credentials"})
+
+
+# how a version was written (its author's "via")
+VIA_WEB, VIA_REST, VIA_CLUSTER, VIA_CLI = "web", "rest", "cluster", "cli"
+VIA_SIGNAL, VIA_SYSTEM, VIA_FILE = "signal", "system", "file"
+# who writes config.json now: set per request by the web layer (set_author), narrowed by
+# a handler that knows better (acting); without one, ser2netweb itself
+_AUTHOR: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "ser2netweb_config_author", default=None)
+
+
+def set_author(user: str = "", via: str = VIA_SYSTEM, ip: str = "",
+               what: str = "") -> contextvars.Token:
+    """The author of what this request (task) writes to config.json; reset_author(token)
+    ends it."""
+    return _AUTHOR.set({"user": user, "via": via, "ip": ip, "what": what})
+
+
+def reset_author(token: contextvars.Token) -> None:
+    _AUTHOR.reset(token)
+
+
+def current_author() -> dict[str, Any]:
+    """Who writes config.json now ({"user", "via", "ip", "what"}): ser2netweb itself unless
+    the request or the handler said otherwise."""
+    return dict(_AUTHOR.get() or {"user": "", "via": VIA_SYSTEM, "ip": "", "what": ""})
+
+
+def act_as(user: str) -> None:
+    """For the rest of this request (its handler's own context), `user` writes config.json
+    (a sign-in's account, a cluster node's user), the same way as before."""
+    _AUTHOR.set({**current_author(), "user": user})
+
+
+@contextlib.contextmanager
+def acting(user: str, via: Optional[str] = None) -> Iterator[None]:
+    """Within it, `user` (and `via`, when given) writes config.json: the account of a
+    sign-in, a cluster node's user, the command line."""
+    author = current_author()
+    author["user"] = user
+    if via is not None:
+        author["via"] = via
+    token = _AUTHOR.set(author)
+    try:
+        yield
+    finally:
+        _AUTHOR.reset(token)
 
 
 class _Missing:
@@ -493,6 +552,9 @@ class Version:
     who: list[dict[str, str]] = dataclasses.field(default_factory=list)
     more: int = 0
     previous: Optional[str] = None   # the id of the version before it
+    # who wrote it, noted then (ConfigStore.authors); None: a backup from before 3.6.0 (its
+    # `who` are the audit records near its time)
+    author: Optional[dict[str, Any]] = None
 
     def time_text(self) -> str:
         return clock.utc_text(self.time) if self.time is not None else ""
@@ -506,6 +568,7 @@ class Version:
             "readable": self.readable, "previous": self.previous,
             "changes": self.changes.to_json(role) if self.changes is not None else None}
         if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
+            out["author"] = author_view(self.author, role) if self.author else None
             out["who"] = [who_view(r, role) for r in self.who]
             out["who_more"] = self.more
         return out
@@ -517,6 +580,20 @@ def who_view(record: dict[str, str], role: str) -> dict[str, str]:
     keys = (("time", "user", "action", "detail", "ip")
             if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"] else ("time", "user", "action"))
     return {k: record.get(k, "") for k in keys}
+
+
+def author_view(author: dict[str, Any], role: str) -> dict[str, Any]:
+    """A version's author as `role` sees it: an operator who, how and when; an admin also
+    from where and the request."""
+    when = author.get("time")
+    out: dict[str, Any] = {
+        "user": str(author.get("user") or ""), "via": str(author.get("via") or ""),
+        "time": (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+                 if isinstance(when, (int, float)) and when > 0 else None)}
+    if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"]:
+        out["ip"] = str(author.get("ip") or "")
+        out["what"] = str(author.get("what") or "")
+    return out
 
 
 _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
@@ -662,6 +739,7 @@ def match_audit(audit_path: str, times: list[float],
 async def versions(state: AppState, role: str = "admin") -> list[Version]:
     """Live, default, then every backup newest first (see the module doc)."""
     infos = await asyncio.to_thread(state.store.backups)
+    authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
     summaries = await asyncio.to_thread(_summaries, state, names)
     disk = full(state.disk_config())
@@ -687,7 +765,8 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
         v = Version(info["name"], BACKUP, when, info.get("written_by"),
                     bool(info.get("current")), info.get("mappings") is not None,
                     summaries[i] if i < len(summaries) else None,
-                    previous=names[i + 1] if i + 1 < len(names) else None)
+                    previous=names[i + 1] if i + 1 < len(names) else None,
+                    author=authors.get(info["name"]))
         out.append(v)
         times.append(when if when is not None else 0.0)
     if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
@@ -696,8 +775,11 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
         # no live change any more)
         since = max([state.started_at, *times[:1]])
         found, lives = await asyncio.to_thread(match_audit, state.audit_path, times, since)
+        # (every backup takes part, so a record goes to its nearest; shown only for one
+        # without its author noted)
         for v, records in zip(out[2:], found, strict=True):
-            v.who, v.more = records[:WHO_SHOWN], max(0, len(records) - WHO_SHOWN)
+            if v.author is None:
+                v.who, v.more = records[:WHO_SHOWN], max(0, len(records) - WHO_SHOWN)
         if changes:
             out[0].who, out[0].more = lives[:WHO_SHOWN], max(0, len(lives) - WHO_SHOWN)
     return out
@@ -747,14 +829,14 @@ class Restored:
     version: str
     as_new: bool = False         # it did not exist live: it came back as a new one
     changed: bool = True         # False: live already had it as the version has it
-    secrets_left: list[str] = dataclasses.field(default_factory=list)
+    secrets_missing: list[str] = dataclasses.field(default_factory=list)
     databases_left: list[str] = dataclasses.field(default_factory=list)
     failed: list[str] = dataclasses.field(default_factory=list)   # "name: why not running"
 
     def to_json(self) -> dict[str, Any]:
         return {"kind": self.kind, "id": self.id, "name": self.name,
                 "version": self.version, "as_new": self.as_new, "changed": self.changed,
-                "secrets_left": self.secrets_left, "databases_left": self.databases_left}
+                "secrets_missing": self.secrets_missing, "databases_left": self.databases_left}
 
 
 def _secrets(kind: str) -> tuple[tuple[str, str], ...]:
@@ -769,8 +851,9 @@ def _keep_secrets(kind: str, item: Any, current: Any) -> None:
         setattr(getattr(item, section), key, now)
 
 
-def _secrets_left(kind: str, version: Any, item: Any) -> list[str]:
-    """The paths of the secrets `version` has set that `item` (restored from it) has not."""
+def _secrets_missing(kind: str, version: Any, item: Any) -> list[str]:
+    """The paths of the secrets `version` has set that `item` (restored from it) has not:
+    empty now (the current one had none, or there was none), to be filled in."""
     return [f"{section}.{key}" for section, key in _secrets(kind)
             if getattr(getattr(version, section), key)
             and not getattr(getattr(item, section), key)]
@@ -857,7 +940,7 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                 live_list.insert(live._position(source, live_list, item_id), item)
             if kind == MAPPING and (problem := live._edit_problem(state.config, item)):
                 raise ConfigError(problem)
-    out.secrets_left = _secrets_left(kind, found, item)
+    out.secrets_missing = _secrets_missing(kind, found, item)
     if before is None:
         return out
     # what runs follows, as a revert's (only this one changed: the others stay as they are)

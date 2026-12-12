@@ -1566,11 +1566,16 @@ restart runs):
 
 - **When, who, what:** each version's time (UTC), the release that wrote it, what changed
   from the version before it (each mapping and CAN bus added, deleted or changed, each
-  settings section) and who made the change: the audit records written within seconds of it
-  (`mapping_save_default`, `config_backup_restore`, `ldap_settings`, …). The Live row lists the
-  audit records of its live changes. A reload of `config.json` (SIGHUP, `--reload`, *Reload
-  config.json*) keeps the file it applied as a version too, with its `config_reload` record.
-  A timed capture's begin and end take no version of their own (they update the newest).
+  settings section) and who wrote it, noted as it is written (`backups/authors.json`): the
+  account and how — the web UI (with the request), a REST API token (its name), another
+  cluster node (and who acted there), the command line, a SIGHUP, ser2netweb itself (the
+  start, an account that expired), or `config.json` edited outside ser2netweb (kept before a
+  save replaced it). A version written before 3.6.0 has no author noted: it shows the audit
+  records written within seconds of it instead (`mapping_save_default`,
+  `config_backup_restore`, …). The Live row lists the audit records of its live changes. A
+  reload of `config.json` (SIGHUP, `--reload`, *Reload config.json*) keeps the file it applied
+  as a version too. A timed capture's begin and end take no version of their own (they update
+  the newest, which keeps its time and author).
 - **Differences:** *What changed* compares a version with the one before it, *Compare with
   live* with what runs now; any two can be picked. Per mapping, CAN bus and settings section
   each setting that differs is shown with its two values (a mapping or bus only one version
@@ -1584,18 +1589,20 @@ restart runs):
   mapping uses, MQTT client IDs and topics, a CAN bus's ports; refused, nothing changes),
   applied at once and audited (`mapping_restore`, `can_bus_restore`; the REST API's with
   `api_` in front). A mapping or bus deleted since comes back as new, after its neighbour in
-  that version. **Passwords, accounts and tokens are never restored this way:** the mapping
-  or bus keeps its current passwords; one restored as new gets none, and the notice names the
-  ones to enter again. A CAN bus's database files that are no longer stored are left out
+  that version. **Secrets, accounts and tokens are never restored this way:** the secret
+  fields (MQTT and TLS key passwords) are taken from the current mapping or bus, never from
+  the old version; one restored as new has them empty, and the page (before and after the
+  restore) and the REST answer (`secrets_missing`) name the fields to fill in. A CAN bus's
+  database files that are no longer stored are left out
   (the notice names them). To bring back a whole configuration with its accounts, use
   Settings → *Configuration backups* (admins).
 - **Who sees what:** every role opens the page. Viewers see the versions and the
   differences of the mappings, CAN buses and port pools (secrets masked, as a viewer token's
-  `GET` of them); operators also who made each change (user and action) and restore
+  `GET` of them); operators also who wrote each version (the account, how, when) and restore
   mappings; admins see the other settings sections too (accounts, tokens, sign-in, the
   cluster, notifications, updates: their differences, secrets masked; the others get their
-  number) and the audit records' detail and address, and restore CAN buses, as their edits
-  need an admin.
+  number), the request and address of each author (and the audit records' detail), and
+  restore CAN buses, as their edits need an admin.
 - **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
   `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)).
@@ -1700,18 +1707,23 @@ Endpoints: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `GET /config/versions` (`?mapping=<id>` / `?can_bus=<id>`: the versions that changed it)
 answers `{"versions": [{"id", "kind", "time", "written_by", "current", "readable",
 "previous", "changes": {"mappings": [{"id", "name", "change"}], "can_buses": [...],
-"settings": [...], "settings_hidden"}, "who": [{"time", "user", "action"}], "who_more"}]}`
-(`id`: `live`, `default` or a backup's file name; `who` for operator and admin tokens, with
-`detail` and `ip` for an admin's). `GET /config/diff?from=<id>&to=<id>` (`to`: `live` when
+"settings": [...], "settings_hidden"}, "author": {"user", "via", "time"}, "who": [{"time",
+"user", "action"}], "who_more"}]}` (`id`: `live`, `default` or a backup's file name;
+`author` and `who` for operator and admin tokens: `via` is `web`, `rest`, `cluster`, `cli`,
+`signal`, `system` or `file`, with `ip` and `what` (the request) for an admin token;
+`author` is `null` for a version written before 3.6.0, whose `who` are the audit records
+near its time, with `detail` and `ip` for an admin token). `GET /config/diff?from=<id>&to=<id>` (`to`: `live` when
 left out; also `?mapping=` / `?can_bus=`) answers `{"from", "to", "same", "mappings":
 [{"id", "name", "change", "fields": [{"path", "from", "to", "secret"}]}], "can_buses": [...],
 "settings": [{"section", "change", "fields"}], "settings_hidden"}` (a value left out: that
 version has no such setting; a secret only as `"********"`; the settings sections other
 than `pools` for an admin token only). `POST /config/restore` with `{"version": "<backup>",
 "mapping": "<id>"}` (or `"can_bus"`, an admin token) answers `{"kind", "id", "name",
-"version", "as_new", "changed", "secrets_left", "databases_left", "saved": false,
+"version", "as_new", "changed", "secrets_missing", "databases_left", "saved": false,
 "live_change"}`: a live change, checked as an edit (`400`), `404` for an unknown version
-or an id it doesn't have, `409` for a backup that can't be read.
+or an id it doesn't have, `409` for a backup that can't be read. The secrets stay the
+current item's; `secrets_missing` names the secret fields the version has set that are
+empty now (all of them for one restored as new) and must be filled in (a `PATCH`).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
@@ -3434,7 +3446,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   that has it (the rest of each backup stays as it was). All of it is audited. The
   backups are the versions of the [change history](#change-history), which compares them and
   restores one mapping or CAN bus from one (operators too, without the secrets); a reload of
-  `config.json` keeps the file it applied there as well.
+  `config.json` keeps the file it applied there as well. `backups/authors.json` notes who
+  wrote each backup (the account, how, from where, when), for the change history; it keeps
+  only the backups there are, and a release before 3.6.0 leaves it as it is.
 - `all.log` — global activity (size-rotated): also every REST API request but the
   successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
   token's name, and the warnings and errors of the web server and other libraries (an

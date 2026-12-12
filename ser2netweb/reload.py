@@ -30,7 +30,7 @@ import dataclasses
 import json
 from typing import Any, Optional
 
-from . import live, sdnotify, tlsreload
+from . import changes, live, sdnotify, tlsreload
 from .config import AppConfig, ConfigError, mqtt_clashes
 from .engine.access import server_ssl
 
@@ -243,7 +243,7 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     (applied, one line saying what happened or why nothing did)."""
     sdnotify.reloading()
     try:
-        ok, message = await _reload(state)
+        ok, message = await _reload(state, _author(source, user))
     except Exception as e:  # a bug: say so, and keep serving
         ok, message = False, f"reload failed: {type(e).__name__}: {e}"
         state.log(f"ERROR: config.json reload ({source}) failed: {e!r}")
@@ -264,7 +264,17 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     return ok, text
 
 
-async def _reload(state) -> tuple[bool, str]:
+def _author(source: str, user: str) -> dict[str, Any]:
+    """Who reloads (the version's author, changes.py): the page's account (Settings), the
+    command line, a SIGHUP."""
+    if source == "SIGHUP":
+        return {"user": "", "via": changes.VIA_SIGNAL, "ip": "", "what": "SIGHUP"}
+    if source == "command line":
+        return {"user": user, "via": changes.VIA_CLI, "ip": "", "what": "--reload"}
+    return changes.current_author()
+
+
+async def _reload(state, author: dict[str, Any]) -> tuple[bool, str]:
     cur = state.config
     async with state.config_lock:
         try:
@@ -323,7 +333,7 @@ async def _reload(state) -> tuple[bool, str]:
         state.store.replaced_edit = None
         # the defaults it set are a version of the configuration: kept in backups/ as a
         # save keeps what it writes, so the change history (changes.py) has it, at this time
-        await asyncio.to_thread(state.store.backup_current)
+        await asyncio.to_thread(state.store.backup_current, author)
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []

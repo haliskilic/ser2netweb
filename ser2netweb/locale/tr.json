@@ -3899,7 +3899,6 @@
   "Nothing to restore.": "Geri yüklenecek bir şey yok.",
   "Only admins see the settings sections other than the port pools.": "Port havuzları dışındaki ayar bölümlerini yalnızca yöneticiler görür.",
   "Open change history →": "Değişiklik geçmişini aç →",
-  "Passwords are not restored from a version: enter them again ({0}).": "Parolalar bir sürümden geri yüklenmez: onları yeniden gir ({0}).",
   "REST API tokens": "REST API token'ları",
   "Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.": "“%(name)s” CAN hattı %(time)s sürümündeki hâline geri yüklensin mi? Bu canlı bir değişiklik olur: Varsayılan olarak kaydet onu yeniden başlatmadan sonra da korur.",
   "Restore as it was": "O hâline geri yükle",
@@ -3932,5 +3931,13 @@
   "mapping “%(name)s”": "“%(name)s” eşlemesi",
   "what runs now": "şu an çalışan",
   "{0} UTC": "{0} UTC",
-  "← CAN bus": "← CAN hattı"
+  "← CAN bus": "← CAN hattı",
+  "(from the audit log: this version was written before its author was noted)": "(denetim kaydından: bu sürüm, yazanı not edilmeye başlanmadan önce yazıldı)",
+  "Restored as new, its secret fields stay empty and must be filled in: %(fields)s.": "Yeni olarak geri yüklenirse gizli alanları boş kalır ve doldurulmaları gerekir: %(fields)s.",
+  "Secrets are never taken from a version, and these are empty now: fill them in ({0}).": "Gizli bilgiler hiçbir zaman bir sürümden alınmaz ve bunlar şu an boş: onları doldur ({0}).",
+  "another cluster node": "başka bir küme düğümü",
+  "command line": "komut satırı",
+  "config.json edited outside ser2netweb": "ser2netweb dışında düzenlenen config.json",
+  "ser2netweb itself": "ser2netweb'in kendisi",
+  "web UI": "web arayüzü"
 }

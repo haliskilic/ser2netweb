@@ -314,18 +314,20 @@ def test_versions_and_restore() -> None:
             assert vs[3]["changes"]["mappings"] == [{"id": A, "name": "alpha",
                                                      "change": "changed"}], vs[3]
             assert vs[4]["changes"] is None and vs[4]["previous"] is None
-            # (the live delete and its save as default, in the same seconds)
-            assert [r["action"] for r in vs[2]["who"]] == [
-                "api_mapping_save_default", "api_mapping_delete"] and \
-                vs[2]["who"][0]["user"] == "api-token:robot" and \
-                vs[2]["who"][0]["detail"] == "beta (removed)" and "ip" in vs[2]["who"][0], vs[2]
-            assert [r["action"] for r in vs[3]["who"]] == [
-                "api_mapping_save_default", "api_mapping_patch"], vs[3]
-            assert vs[4]["who"] == [], "nothing was audited at the start's save"
+            # who wrote each, noted as it was written (not matched with the audit log)
+            iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(t0 - 1800)))
+            assert vs[2]["author"] == {
+                "user": "api-token:robot", "via": "rest", "time": iso, "ip": "127.0.0.1",
+                "what": f"POST /api/v1/mappings/{B}/save-default"} and vs[2]["who"] == [], vs[2]
+            assert vs[3]["author"]["what"] == f"POST /api/v1/mappings/{A}/save-default"
+            assert vs[4]["author"]["via"] == "system" and vs[4]["author"]["user"] == "", \
+                "the start's save: ser2netweb itself"
             st, out, _h = op.call("GET", "/api/v1/config/versions")
-            assert set(out["versions"][2]["who"][0]) == {"time", "user", "action"}, out
+            assert out["versions"][2]["author"] == {"user": "api-token:robot", "via": "rest",
+                                                    "time": iso}, out["versions"][2]
             st, out, _h = view.call("GET", "/api/v1/config/versions")
-            assert "who" not in out["versions"][2], out["versions"][2]
+            assert "who" not in out["versions"][2] and "author" not in out["versions"][2], \
+                out["versions"][2]
             st, out, _h = view.call("GET", f"/api/v1/config/versions?mapping={A}")
             assert [v["id"] for v in out["versions"]] == ["live", "default", names[1],
                                                           names[2]], out
@@ -360,7 +362,7 @@ def test_versions_and_restore() -> None:
                                   {"version": first, "mapping": B})
             assert st == 200 and out == {
                 "kind": "mapping", "id": B, "name": "beta", "version": first, "as_new": True,
-                "changed": True, "secrets_left": [], "databases_left": [], "saved": False,
+                "changed": True, "secrets_missing": [], "databases_left": [], "saved": False,
                 "live_change": "added"}, out
             assert [m.id for m in a.state.config.mappings] == [A, B]
             assert a.state.config.get_mapping(B).serial.baudrate == 19200
@@ -401,11 +403,11 @@ def test_versions_and_restore() -> None:
             op.call("DELETE", f"/api/v1/mappings/{A}")
             st, out, _h = op.call("POST", "/api/v1/config/restore",
                                   {"version": first, "mapping": A})
-            assert st == 200 and out["as_new"] and out["secrets_left"] == ["mqtt.password"], out
+            assert st == 200 and out["as_new"] and out["secrets_missing"] == ["mqtt.password"], out
             assert a.state.config.get_mapping(A).mqtt.password == ""
             assert [m.id for m in a.state.config.mappings][:2] == [A, B]
             print("restore: refused as an edit is (nothing changed); one restored as new "
-                  "gets no password (secrets_left)  OK")
+                  "gets no password (secrets_missing)  OK")
 
             # a CAN bus: an admin's
             a.state.config.can_buses[0].bus.bitrate = 500000
@@ -474,6 +476,18 @@ def test_pages() -> None:
             assert not any(s in page for s in SECRETS)
             st, page, _h = admin.call("GET", "/changes?a=nothing")
             assert st == 200 and "No such version" in page
+            # a change through the web UI: its author is the account, the way the web UI
+            st, _out, _h = admin.call("POST", "/settings/retention", fields={
+                "_csrf": CSRF, "trace_max_age_days": "6", "log_max_age_days": "0"})
+            assert st == 303, st
+            st, page, _h = admin.call("GET", "/changes")
+            assert "<span>admin</span> · <span>web UI</span>" in page and \
+                "POST /settings/retention" in page, page[-4000:]
+            st, page, _h = op.call("GET", "/changes")
+            assert "<span>admin</span> · <span>web UI</span>" in page and \
+                "POST /settings/retention" not in page
+            st, page, _h = view.call("GET", "/changes")
+            assert "web UI" not in page
             print("page: every role sees its part (viewer: no who, no settings, no restore; "
                   "operator: mappings' restore; admin: the settings)  OK")
 
@@ -541,20 +555,29 @@ def test_reload_keeps_a_version() -> None:
             doc["mappings"][1]["name"] = "beta-by-hand"
             with open(a.state.store.path, "w", encoding="utf-8") as fh:
                 json.dump(doc, fh)
-            ok, text = run(a, reload.reload_config(a.state, "test", user="admin"))
+            ok, text = run(a, reload.reload_config(a.state, "SIGHUP"))
             assert ok, text
             names = a.state.store.backup_names()
             assert len(names) == 2 and json.loads(a.state.store.read_backup(names[0]))[
                 "mappings"][1]["name"] == "beta-by-hand", names
             vs = run(a, changes.versions(a.state, "admin"))
             assert vs[2].changes is not None and vs[2].changes.mappings == [
-                (B, "beta-by-hand", "changed")] and \
-                [r["action"] for r in vs[2].who] == ["config_reload"], vs[2]
-            # the same file again: no second copy
-            assert run(a, reload.reload_config(a.state, "test"))[0]
+                (B, "beta-by-hand", "changed")] and vs[2].author is not None and \
+                vs[2].author["via"] == "signal" and vs[2].who == [], vs[2]
+            # the same file again: no second copy; the command line's reload is the CLI's
+            assert run(a, reload.reload_config(a.state, "command line", user="(command line)"))[0]
             assert a.state.store.backup_names() == names
+            doc["mappings"][1]["name"] = "beta-again"
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            assert run(a, reload.reload_config(a.state, "command line",
+                                               user="(command line)"))[0]
+            top = a.state.store.backup_names()[0]
+            assert a.state.store.authors()[top]["via"] == "cli" and \
+                a.state.store.authors()[top]["user"] == "(command line)"
             ConfigStore(a.state.store.path)   # (still a valid store)
-            print("reload: the file it applied is a version (once), with its audit record  OK")
+            print("reload: the file it applied is a version (once), its author SIGHUP or the "
+                  "command line  OK")
     finally:
         at(None)
 
@@ -589,17 +612,74 @@ def test_capture_keeps_the_version_time() -> None:
                 "options"]["trace_until"] == t0 + 600, "the newest is what config.json holds"
             at(None)
             vs = run(a, changes.versions(a.state, "admin"))
-            assert [r["action"] for r in vs[2].who] == ["session_timeout"] and \
+            assert vs[2].author is not None and vs[2].author["time"] == t0 - 3600 and \
+                vs[2].author["via"] == "system" and \
                 vs[2].changes is not None and vs[2].changes.settings == ["general"], vs[2]
-            print("a capture's end: the newest backup keeps its time, and its version the "
-                  "change that made it  OK")
+            # a version from before authors were noted: who it was, from the audit log
+            os.remove(os.path.join(a.state.store.backup_dir, config_module.AUTHORS_FILE))
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert vs[2].author is None and \
+                [r["action"] for r in vs[2].who] == ["session_timeout"], vs[2]
+            print("a capture's end: the newest backup keeps its time and author; without an "
+                  "author noted, the audit records near its time  OK")
     finally:
         at(None)
+
+
+def test_store_authors() -> None:
+    """ConfigStore notes who wrote each backup as it writes it (backups/authors.json): the
+    author given, the outside edit a save replaced as "file", the author kept when a save
+    without a backup of its own takes the newest one's place; only the backups there are."""
+    d = tempfile.mkdtemp(prefix="s2n-hist-store-")
+    try:
+        at(1_800_000_000.0)
+        store = ConfigStore(os.path.join(d, "config.json"))
+        cfg = AppConfig.from_dict({"mappings": [mapping(A, "alpha", 45201)]})
+        store.save(cfg, author={"user": "alice", "via": "web", "ip": "10.0.0.5",
+                                "what": "POST /settings/x", "extra": "dropped"})
+        first = store.backup_names()[0]
+        assert store.authors() == {first: {"user": "alice", "via": "web", "ip": "10.0.0.5",
+                                           "what": "POST /settings/x",
+                                           "time": 1_800_000_000.0}}, store.authors()
+        at(1_800_000_100.0)
+        with open(store.path, "r+", encoding="utf-8") as fh:   # edited by hand meanwhile
+            doc = json.load(fh)
+            doc["session_timeout_s"] = 7200
+            fh.seek(0)
+            fh.truncate()
+            json.dump(doc, fh)
+        cfg.session_timeout_s = 3600
+        store.save(cfg, author={"user": "bob", "via": "rest", "ip": "", "what": ""})
+        names = store.backup_names()
+        authors = store.authors()
+        assert len(names) == 3 and authors[names[1]]["via"] == "file" and \
+            authors[names[0]]["user"] == "bob", (names, authors)
+        at(1_800_000_200.0)
+        cfg.mappings[0].options.trace_until = 1_800_000_800.0
+        store.save(cfg, backup=False, author={"user": "carol", "via": "web"})
+        names = store.backup_names()
+        assert store.authors()[names[0]]["user"] == "bob", "the change it was stays its own"
+        store.save(cfg)   # (the same: nothing noted, nothing written)
+        store.delete_backup(names[-1])
+        cfg.session_timeout_s = 1800
+        store.save(cfg, author={"user": "dave", "via": "cli"})
+        with open(os.path.join(store.backup_dir, config_module.AUTHORS_FILE),
+                  encoding="utf-8") as fh:
+            kept = json.load(fh)
+        assert set(kept) == set(store.backup_names()), (kept, store.backup_names())
+        store.save(cfg, author=None)
+        print("store: each backup's author noted as it is written, an outside edit as "
+              "\"file\", kept through a capture's save, only for the backups there are  OK")
+    finally:
+        at(None)
+        import shutil
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def main() -> None:
     test_diff()
     test_match_audit()
+    test_store_authors()
     test_versions_and_restore()
     test_pages()
     test_reload_keeps_a_version()
