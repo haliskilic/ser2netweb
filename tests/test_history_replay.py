@@ -183,7 +183,7 @@ def run(a: App) -> None:
 
     want = b"BOOT\r\nA1A2aA2bA1-againA3"
     took = loop.run_until_complete(timed(job["port"], want, True))
-    assert took >= 0.35, took                 # (the two gaps of 0.2 s)
+    assert took >= 0.3, took                  # (the two gaps of 0.2 s; coarse clocks)
     st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
     assert st == 200 and one["served"] == 1 and one["sent"] == len(want) and \
         one["progress"] == 1.0, one
@@ -280,7 +280,10 @@ def run(a: App) -> None:
 
     async def refused(port: int) -> None:
         r, w = await asyncio.open_connection("127.0.0.1", port)
-        assert await asyncio.wait_for(r.read(), 5) == b""     # (127.0.0.1 is not allowed)
+        try:
+            assert await asyncio.wait_for(r.read(), 5) == b""  # (127.0.0.1 is not allowed)
+        except ConnectionError:  # (Windows: a reset)
+            pass
         w.close()
     loop.run_until_complete(refused(job.port))
     assert job.served == 0

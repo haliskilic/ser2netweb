@@ -102,6 +102,15 @@ async def read_exactly(reader, n: int, timeout: float = 5.0) -> bytes:
     return await asyncio.wait_for(reader.readexactly(n), timeout)
 
 
+async def until_closed(reader, timeout: float = 5.0) -> bytes:
+    """What comes until the connection closes (b"" for a close, also for a reset: an
+    aborted connection reads as a reset on Windows)."""
+    try:
+        return await asyncio.wait_for(reader.read(), timeout)
+    except ConnectionError:
+        return b""
+
+
 def port_of(runner) -> int:
     return runner._server.sockets[0].getsockname()[1]
 
@@ -204,7 +213,7 @@ async def t_refusals_kicks() -> None:
         async with running(m, device, hist) as runner:
             for _ in range(3):
                 r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
-                assert await asyncio.wait_for(r.read(), 5) == b""  # closed at once
+                assert await until_closed(r) == b""  # closed at once
                 w.close()
         evs = hist.events()
         refused = line_events(evs, "refused")
@@ -240,7 +249,7 @@ async def t_refusals_kicks() -> None:
             await until(lambda: runner.status.client_count == 1)
             first = next(iter(runner._clients)).sid
             r2, w2 = await asyncio.open_connection("127.0.0.1", port_of(runner))
-            assert await asyncio.wait_for(r1.read(), 5) == b""   # the first one is kicked
+            assert await until_closed(r1) == b""   # the first one is kicked (a reset on Windows)
             await until(lambda: runner.status.client_count == 1 and
                         next(iter(runner._clients)).sid != first)
             w2.close()
