@@ -520,12 +520,17 @@ async def _discard(reader: asyncio.StreamReader) -> None:
 def _free_port(hosts: list[str]) -> int:
     """A port free on IPv4 and IPv6 alike right now, for a listener on both wildcards (a
     port 0 there would give each its own)."""
-    family = socket.AF_INET6 if socket.has_ipv6 else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as s:
-        if family == socket.AF_INET6:
-            with contextlib.suppress(OSError, AttributeError):
-                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        s.bind(("::" if family == socket.AF_INET6 else "0.0.0.0", 0))
+    if socket.has_ipv6:
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+                with contextlib.suppress(OSError, AttributeError):
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+                s.bind(("::", 0))
+                return int(s.getsockname()[1])
+        except OSError:  # (IPv6 switched off on this host)
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("0.0.0.0", 0))  # (a probe for a free port, closed at once)
         return int(s.getsockname()[1])
 
 
