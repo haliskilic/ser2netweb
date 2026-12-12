@@ -1539,6 +1539,34 @@ def test_can_js_inserts_no_server_html():
     print("CAN scripts: server texts as textContent, no HTML sinks  OK")
 
 
+def test_console_commands_panel():
+    """The console's commands panel (issue #199): its script loads on the dashboard only,
+    puts server texts in as text (no HTML sinks), and its texts are on the page; the panel
+    is there for a console that types to the device only."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "console-commands.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    assert "textContent" in src
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/console-commands.js?v=" in head, "the dashboard loads the panel's script"
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=False, cmd_account=True)
+    assert 'id="console-cmds"' in out and 'id="cmds-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-console-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["run"] == "Run"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "console-cmds" not in console.render(mid="a", mapping_name="a", **flags)
+    print("console commands panel: its script on the dashboard, no HTML sinks, its texts on "
+          "the page, only on a console that types to the device  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -1580,6 +1608,7 @@ def main():
     test_can_form()
     test_can_recording()
     test_can_js_inserts_no_server_html()
+    test_console_commands_panel()
     print("\nPASS: UI markup contract")
 
 

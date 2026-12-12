@@ -1,0 +1,570 @@
+"""The console's sequences (ser2netweb/sequences/): the model, the step engine against a
+U-Boot-like device, and the exclusive-writer hold on a real runner.
+
+  * model: commands and sequences read from JSON with the part that is wrong named,
+    parameters ({name}: kinds, defaults, patterns, no control characters, regex-escaped
+    in a regex), compiled with the console encoding, the preview;
+  * engine against a U-Boot simulator: "Hit any key to stop autoboot" caught and a key
+    sent, setenv / printenv at "=> ", a verify, the echo check (a device that drops
+    characters: erased and sent once more, then the step fails), character pacing (a
+    device with a 4-byte input buffer loses characters without it; with it every one
+    arrives, the pauses measured), timeouts, error patterns, stopping, the transcript;
+  * the writer hold on a MappingRunner (tests/_device.py's device): a TCP client's bytes
+    are discarded and counted while a job writes alone, the client keeps receiving the
+    device's output; a BREAK is refused; an RFC 2217 SET-BAUDRATE is answered with the
+    baud rate as it is and not applied; MQTT writes are refused with an error result;
+    a second hold is refused (Busy).
+
+Run: python3 tests/test_console_sequences.py
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+import types
+from unittest import mock
+
+import _server  # noqa: F401  (puts the repo root on sys.path)
+from _device import FakeDevice, read_for, running, until
+from test_protocol_commands import pump, runner_with_port, sb
+
+from ser2netweb.config import MappingConfig
+from ser2netweb.engine import bridge
+from ser2netweb.sequences import engine, hold, jobs, library, model
+from ser2netweb.sequences.model import SequenceError
+from ser2netweb.sequences.port import Busy, attach, unsupported_code
+
+
+# ------------------------------------------------------------------ the model
+def test_model():
+    seq = model.parse_sequence({
+        "name": "ip", "params": [{"name": "ip", "kind": "ipv4"},
+                                 {"name": "n", "kind": "integer", "default": "3"},
+                                 {"name": "mode", "kind": "choice", "choices": ["a", "b"]},
+                                 {"name": "tag", "pattern": "[a-z]{2}\\d"}],
+        "steps": [{"type": "send", "text": "setenv ipaddr {ip}; echo {n} {mode} {tag}"},
+                  {"type": "wait", "regex": "ip={ip}\\s+\\d{2}"},
+                  {"type": "send", "hex": "1b {n}"},
+                  {"type": "send", "key": "ctrl-c"}, {"type": "send", "key": "break"},
+                  {"type": "delay", "seconds": 0.5}, {"type": "send", "text": ""}]})
+    values = model.resolve_params(seq, {"ip": "10.0.0.2", "mode": "b", "tag": "ab1"})
+    assert values == {"ip": "10.0.0.2", "n": "3", "mode": "b", "tag": "ab1"}, values
+    acts = model.compile_sequence(seq, {**values, "n": "33"})
+    assert acts[0].lines == [b"setenv ipaddr 10.0.0.2; echo 33 b ab1"] and acts[0].eol == b"\r"
+    # in a regex a value is literal ("." escaped); a quantifier {2} stays a quantifier
+    assert acts[1].regex.pattern == "ip=10\\.0\\.0\\.2\\s+\\d{2}", acts[1].regex.pattern
+    assert acts[2].data == b"\x1b\x33" and acts[3].data == b"\x03" and acts[4].brk
+    assert acts[6].lines == [b""] and acts[6].preview()["bytes"] == "0d"
+    for bad, where in ((({"ip": "10.0.0.300", "mode": "a", "tag": "ab1"}), "params.ip"),
+                       ({"ip": "1.2.3.4", "mode": "c", "tag": "ab1"}, "params.mode"),
+                       ({"ip": "1.2.3.4", "mode": "a", "tag": "abc"}, "params.tag"),
+                       ({"ip": "1.2.3.4\r\nreset", "mode": "a", "tag": "ab1"}, "params.ip"),
+                       ({"ip": "1.2.3.4", "mode": "a", "tag": "ab1", "x": "1"}, "params"),
+                       ({"mode": "a", "tag": "ab1"}, "params.ip")):
+        try:
+            model.resolve_params(seq, bad)
+            raise AssertionError(f"accepted {bad}")
+        except SequenceError as e:
+            assert e.path == where, (bad, e.path, e)
+    # the text value of a parameter can't carry a second command: no control characters
+    text = model.Param("v")
+    for value in ("a\nb", "a\rb", "a\x03"):
+        try:
+            model.check_value(text, value)
+            raise AssertionError(value)
+        except SequenceError:
+            pass
+    for raw, path in (({"name": "x", "steps": []}, "steps"),
+                      ({"name": "x", "steps": [{"type": "jump"}]}, "steps[0].type"),
+                      ({"name": "x", "steps": [{"type": "send", "text": "a", "hex": "01"}]},
+                       "steps[0]"),
+                      ({"name": "x", "steps": [{"type": "wait", "regex": "(", "timeout_s": 1}]},
+                       "steps[0].regex"),
+                      ({"name": "x", "steps": [{"type": "send", "text": "{nope}"}]},
+                       "steps[0].text"),
+                      ({"name": "x", "steps": [{"type": "wait", "text": "a",
+                                                "timeout_s": 0}]}, "steps[0].timeout_s"),
+                      ({"name": "x", "steps": [{"type": "send", "key": "ctrl-9"}]},
+                       "steps[0].key"),
+                      ({"name": "x", "bogus": 1, "steps": [{"type": "delay", "seconds": 1}]},
+                       "sequence")):
+        try:
+            model.parse_sequence(raw)
+            raise AssertionError(f"accepted {raw}")
+        except SequenceError as e:
+            assert e.path == path, (raw, e.path, str(e))
+    cmd = model.parse_command({"name": "reset", "text": "reset", "repeat_s": 2})
+    assert cmd.repeat_s == 2 and model.parse_item({"kind": "command", "name": "c",
+                                                   "key": "ctrl-c"}).key == "ctrl-c"
+    for raw in ({"name": "b", "key": "break", "repeat_s": 1}, {"name": "p", "text": "{x}"},
+                {"name": "r", "text": "x", "repeat_s": 0.01}):
+        try:
+            model.parse_command(raw)
+            raise AssertionError(raw)
+        except SequenceError:
+            pass
+    # the console encoding: a character it lacks can't be sent
+    tr = model.parse_sequence({"name": "t", "steps": [{"type": "send", "text": "şğ"}]})
+    assert model.compile_sequence(tr, {}, "cp1254")[0].lines == ["şğ".encode("cp1254")]
+    try:
+        model.compile_sequence(tr, {}, "cp437")
+        raise AssertionError("cp437 has no ş")
+    except SequenceError as e:
+        assert "cp437" in str(e)
+    # round trip: what to_dict gives reads back the same
+    assert model.parse_sequence(seq.to_dict()).to_dict() == seq.to_dict()
+    print("model: JSON read with the wrong part named, parameters (kinds, defaults, patterns, "
+          "no control characters, literal in a regex), encodings, round trip  OK")
+
+
+# ------------------------------------------------------------------ a U-Boot simulator
+class UBoot:
+    """An engine.Link to a simulated U-Boot: a banner, the autoboot countdown (a key stops
+    it, else "Starting kernel ..."), then "=> " with echo, setenv / printenv / saveenv /
+    version. `rx_buffer`: what one write may hold before the rest is lost (a UART without
+    flow control); `drop`: drop every n-th character; `drop_once`: drop only in the first
+    `drop_once` characters."""
+
+    def __init__(self, inbox, *, countdown=3, tick=0.05, rx_buffer=0, drop=0, drop_once=0):
+        self.inbox, self.countdown, self.tick = inbox, countdown, tick
+        self.rx_buffer, self.drop, self.drop_once = rx_buffer, drop, drop_once
+        self.prompt = False
+        self.line = b""
+        self.env = {"bootdelay": "3"}
+        self.n = 0
+        self.arrivals: list[float] = []
+        self.received = bytearray()
+        self.breaks = 0
+        self.task = None
+
+    def boot(self):
+        self.task = asyncio.ensure_future(self._boot())
+
+    async def _boot(self):
+        self.inbox.feed(b"\r\nU-Boot 2024.01 (Jan 08 2024 - 10:00:00 +0000)\r\n\r\nDRAM:  512 MiB\r\n")
+        await asyncio.sleep(self.tick)
+        self.inbox.feed(f"Hit any key to stop autoboot: {self.countdown} ".encode())
+        for n in range(self.countdown - 1, -1, -1):
+            await asyncio.sleep(self.tick * 4)
+            if self.prompt:
+                return
+            self.inbox.feed(f"\b\b{n} ".encode())
+        self.inbox.feed(b"\r\nStarting kernel ...\r\n")
+
+    def out(self, data: bytes):
+        self.inbox.feed(data)
+
+    async def write(self, data: bytes):
+        await asyncio.sleep(0)
+        if self.rx_buffer and len(data) > self.rx_buffer:
+            data = data[:self.rx_buffer]
+        for b in data:
+            self.n += 1
+            self.arrivals.append(time.monotonic())
+            if self.drop and self.n % self.drop == 0:
+                continue
+            if self.drop_once and self.n == self.drop_once:
+                continue
+            self.received.append(b)
+            c = bytes([b])
+            if not self.prompt:
+                self.prompt = True
+                self.out(b"\r\n=> ")
+                continue
+            if c == b"\r":
+                self.out(b"\r\n")
+                self.run(self.line.decode("utf-8", "replace"))
+                self.line = b""
+            elif c == b"\x03":
+                self.line = b""
+                self.out(b"<INTERRUPT>\r\n=> ")
+            elif c in (b"\b", b"\x7f"):
+                if self.line:
+                    self.line = self.line[:-1]
+                    self.out(b"\b \b")
+            else:
+                self.line += c
+                self.out(c)
+
+    def run(self, line: str):
+        parts = line.split()
+        if not parts:
+            pass
+        elif parts[0] == "setenv":
+            if len(parts) > 2:
+                self.env[parts[1]] = " ".join(parts[2:])
+            else:
+                self.env.pop(parts[1], None)
+        elif parts[0] == "printenv":
+            if parts[1] in self.env:
+                self.out(f"{parts[1]}={self.env[parts[1]]}\r\n".encode())
+            else:
+                self.out(f"## Error: \"{parts[1]}\" not defined\r\n".encode())
+        elif parts[0] == "saveenv":
+            self.out(b"Saving Environment to MMC... Writing to MMC(0)... OK\r\n")
+        elif parts[0] == "version":
+            self.out(b"U-Boot 2024.01 (Jan 08 2024 - 10:00:00 +0000)\r\n")
+        else:
+            self.out(f"Unknown command '{parts[0]}' - try 'help'\r\n".encode())
+        self.out(b"=> ")
+
+    async def send_break(self):
+        self.breaks += 1
+
+
+UBOOT_SEQ = {
+    "name": "Set the IP address", "echo": True,
+    "errors": [{"text": "Unknown command"}, {"regex": "## Error: .*"}],
+    "params": [{"name": "ipaddr", "label": "IP address", "kind": "ipv4"},
+               {"name": "serverip", "kind": "ipv4", "default": "10.0.0.1"}],
+    "steps": [
+        {"type": "wait", "text": "Hit any key to stop autoboot", "timeout_s": 5},
+        {"type": "send", "key": "space"},
+        {"type": "wait", "text": "=> ", "timeout_s": 2},
+        {"type": "send", "text": "setenv ipaddr {ipaddr}"},
+        {"type": "wait", "text": "=> "},
+        {"type": "send", "text": "setenv serverip {serverip}"},
+        {"type": "wait", "text": "=> "},
+        {"type": "send", "text": "printenv ipaddr"},
+        {"type": "verify", "regex": "^ipaddr={ipaddr}\\r?$".replace("^", "(?m)^"),
+         "timeout_s": 2},
+        {"type": "wait", "text": "=> "},
+        {"type": "send", "text": "saveenv"},
+        {"type": "verify", "text": "OK", "timeout_s": 2, "note": "saved"}]}
+
+
+def session_on(dev_factory, seq, **opts):
+    inbox = engine.Inbox()
+    dev = dev_factory(inbox)
+    transcript = engine.Transcript()
+    inbox.on_text = lambda text: transcript.add("received", text)
+    options = engine.Options(char_delay=seq.char_delay_ms / 1000,
+                             line_delay=seq.line_delay_ms / 1000,
+                             echo_timeout=opts.get("echo_timeout", seq.echo_timeout_s))
+    s = engine.Session(dev, inbox, options=options, errors=model.compile_errors(seq),
+                       transcript=transcript)
+    return dev, s
+
+
+async def run_seq(raw, values=None, dev_factory=None, boot=True, **opts):
+    seq = model.parse_sequence(raw)
+    acts = model.compile_sequence(seq, model.resolve_params(seq, values or {}))
+    dev, s = session_on(dev_factory or (lambda inbox: UBoot(inbox)), seq, **opts)
+    if boot:
+        dev.boot()
+    run = engine.SequenceRun(s, acts)
+    res = await asyncio.wait_for(run.run(), 30)
+    return dev, s, res
+
+
+async def _uboot():
+    dev, s, res = await run_seq(UBOOT_SEQ, {"ipaddr": "192.168.7.20"})
+    assert res.state == "done", (res.reason, res.detail, s.transcript.render())
+    assert dev.env["ipaddr"] == "192.168.7.20" and dev.env["serverip"] == "10.0.0.1", dev.env
+    assert [st.state for st in res.steps] == ["ok"] * len(res.steps)
+    text = s.transcript.render("# test")
+    assert "Hit any key to stop autoboot" in text and ">> setenv ipaddr 192.168.7.20⏎" in text
+    assert "-- step 12: verify “OK” (saved)" in text, text
+    # the autoboot ran out before the wait: the next wait times out at its step
+    dev, s, res = await run_seq({"name": "late", "steps": [
+        {"type": "wait", "text": "=> ", "timeout_s": 1.5}]})
+    assert res.state == "failed" and res.reason == "timeout" and res.step == 0, res.to_dict()
+    assert "“=> ” did not come within 1.5 s" in res.detail
+    print("engine: a U-Boot-like device: autoboot caught with a key, setenv / printenv / "
+          "verify / saveenv at its prompt, the transcript; a missed prompt times out  OK")
+
+
+async def _errors_and_verify():
+    # an error pattern ends the run at the step running when it comes
+    raw = dict(UBOOT_SEQ, steps=UBOOT_SEQ["steps"][:3] + [
+        {"type": "send", "text": "setenv_typo x"}, {"type": "wait", "text": "never",
+                                                    "timeout_s": 5}])
+    dev, s, res = await run_seq(raw, {"ipaddr": "10.0.0.5"})
+    assert res.state == "failed" and res.reason == "error_pattern", res.to_dict()
+    assert "Unknown command" in res.detail and res.step in (3, 4), res.to_dict()
+    assert [st.state for st in res.steps[res.step + 1:]] == ["skipped"] * (4 - res.step)
+    # a regex error pattern
+    raw = dict(UBOOT_SEQ, steps=UBOOT_SEQ["steps"][:3] + [
+        {"type": "send", "text": "printenv nothere"}, {"type": "wait", "text": "=> "},
+        {"type": "delay", "seconds": 3}])
+    dev, s, res = await run_seq(raw, {"ipaddr": "10.0.0.5"})
+    assert res.reason == "error_pattern" and "## Error: \"nothere\" not defined" in res.detail, \
+        res.to_dict()
+    # verify: the text must be in the output since the last send
+    raw = dict(UBOOT_SEQ, errors=[], steps=UBOOT_SEQ["steps"][:3] + [
+        {"type": "send", "text": "printenv bootdelay"},
+        {"type": "verify", "text": "bootdelay=5", "timeout_s": 0.5}])
+    dev, s, res = await run_seq(raw, {"ipaddr": "10.0.0.5"})
+    assert res.state == "failed" and res.reason == "verify" and res.step == 4, res.to_dict()
+    print("engine: error patterns (text and regex) end the run at the step running, the rest "
+          "skipped; a verify that does not find its text fails  OK")
+
+
+async def _echo_check():
+    base = UBOOT_SEQ["steps"][:3]
+    raw = {"name": "echo", "echo": True, "steps": base + [
+        {"type": "send", "text": "setenv bootcmd run distro"}, {"type": "wait", "text": "=> "}]}
+    # a character lost once: the line is erased, sent again, and runs as sent
+    dev, s, res = await run_seq(raw, dev_factory=lambda inbox: UBoot(inbox, drop_once=10),
+                                echo_timeout=0.3)
+    assert res.state == "done", (res.to_dict(), s.transcript.render())
+    assert dev.env.get("bootcmd") == "run distro", dev.env
+    assert "erased, sending it again" in s.transcript.render()
+    # characters lost every time: the step fails, and its line ending never went out
+    dev, s, res = await run_seq(raw, dev_factory=lambda inbox: UBoot(inbox, drop=7),
+                                echo_timeout=0.3)
+    assert res.state == "failed" and res.reason == "echo" and res.step == 3, res.to_dict()
+    assert "bootcmd" not in dev.env, "nothing ran: the line ending was not sent"
+    print("engine: echo check: a wrong echo is erased and the line sent once more; wrong "
+          "again, the step fails before the command runs  OK")
+
+
+async def _pacing():
+    steps = UBOOT_SEQ["steps"][:3] + [{"type": "send", "text": "setenv bootargs console=ttyS0"},
+                                      {"type": "wait", "text": "=> "}]
+    # a device with a 4-byte input buffer: one write of the line loses most of it
+    dev, s, res = await run_seq({"name": "fast", "steps": steps},
+                                dev_factory=lambda inbox: UBoot(inbox, rx_buffer=4))
+    assert dev.env.get("bootargs") != "console=ttyS0", dev.env
+    # paced a character at a time it all arrives; the pauses are kept
+    dev, s, res = await run_seq({"name": "paced", "char_delay_ms": 3, "line_delay_ms": 50,
+                                 "steps": steps},
+                                dev_factory=lambda inbox: UBoot(inbox, rx_buffer=4))
+    assert res.state == "done" and dev.env.get("bootargs") == "console=ttyS0", \
+        (res.to_dict(), dev.env)
+    line = dev.arrivals[-len("setenv bootargs console=ttyS0\r"):]
+    gaps = [b - a for a, b in zip(line, line[1:])]
+    assert min(gaps) >= 0.0025, min(gaps)
+    print(f"engine: character pacing: a 4-byte device buffer loses an unpaced line, a paced "
+          f"one arrives whole (smallest gap {min(gaps) * 1000:.1f} ms)  OK")
+
+
+async def _stop_and_closed():
+    raw = {"name": "long", "steps": [{"type": "wait", "text": "=> ", "timeout_s": 5},
+                                     {"type": "delay", "seconds": 30},
+                                     {"type": "send", "text": "never"}]}
+    seq = model.parse_sequence(raw)
+    acts = model.compile_sequence(seq, {})
+    dev, s = session_on(lambda inbox: UBoot(inbox), seq)
+    dev.boot()
+    run = engine.SequenceRun(s, acts)
+    task = asyncio.ensure_future(run.run())
+    await until(lambda: run.result.steps[0].state in ("running", "ok"))
+    dev.out(b"=> ")
+    await until(lambda: run.result.steps[1].state == "running")
+    t0 = time.monotonic()
+    s.stop("stopped", "stopped by a test")
+    res = await asyncio.wait_for(task, 5)
+    assert time.monotonic() - t0 < 1, "a stop ends a delay at once"
+    assert res.state == "stopped" and res.step == 1 and res.reason == "stopped", res.to_dict()
+    assert res.steps[2].state == "skipped" and b"never" not in dev.received
+    # the device goes away (the mapping stops): the run fails with mapping_stopped
+    dev, s = session_on(lambda inbox: UBoot(inbox), seq)
+    run = engine.SequenceRun(s, acts)
+    task = asyncio.ensure_future(run.run())
+    await asyncio.sleep(0.1)
+    s.inbox.close("the mapping stopped or restarted")
+    res = await asyncio.wait_for(task, 5)
+    assert res.state == "failed" and res.reason == "mapping_stopped", res.to_dict()
+    print("engine: a stop ends a delay at once (the rest skipped); a mapping that stops ends "
+          "the run (mapping_stopped)  OK")
+
+
+async def _session_api():
+    """The primitives a program uses (jobs.Jobs.start_custom): wait with groups, output."""
+    inbox = engine.Inbox()
+    dev = UBoot(inbox)
+    dev.prompt = True
+    s = engine.Session(dev, inbox)
+    s.start()
+    await s.send_line("version")
+    found = await s.wait(re.compile(r"U-Boot (\d{4})\.(\d{2})"), 2)
+    assert found.groups == ("2024", "01"), found
+    await s.wait("=> ", 2)
+    assert "U-Boot 2024.01" in s.output("send")
+    await s.send_line("setenv x 1", echo=True)
+    await s.wait("=> ", 2)
+    await s.send_line("secret-password", secret=True)
+    assert "secret-password" not in "".join(e[2] for e in s.transcript.entries
+                                            if e[1] == "sent")
+    await s.send_break()
+    assert dev.breaks == 1
+    await s.close()
+    print("session primitives: wait with regex groups, output since the send, a secret kept "
+          "out of the transcript, BREAK  OK")
+
+
+def test_engine():
+    for case in (_uboot, _errors_and_verify, _echo_check, _pacing, _stop_and_closed,
+                 _session_api):
+        asyncio.run(asyncio.wait_for(case(), 60))
+
+
+# ------------------------------------------------------------------ the writer hold
+def raw_mapping(**network):
+    return MappingConfig.from_dict({"name": "hold", "serial": {"port": "/dev/ttyHOLD"},
+                                    "network": {"bind_ip": "127.0.0.1", "port": 0,
+                                                **network}})
+
+
+async def _hold_on_runner():
+    device = await FakeDevice().start()
+    logs: list[str] = []
+    try:
+        async with running(raw_mapping(), device, logs) as runner:
+            port = runner._server.sockets[0].getsockname()[1]
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            await until(lambda: runner.status.client_count == 1)
+            assert runner.other_writers()[0]["kind"] == "client"
+            async with attach(runner, "sequence “t” (job 1, test)", job="1") as att:
+                s = engine.Session(att.link, att.inbox)
+                s.start()
+                w.write(b"from-client")
+                await w.drain()
+                await asyncio.sleep(0.2)
+                await s.send_line("from-job", b"\n")
+                device.say(b"device says hi\n")
+                got = b"".join(await read_for(r, 0.5))
+                assert b"device says hi" in got, got            # the client still receives
+                await s.wait("device says hi", 2)               # and so does the job
+                assert not await runner.send_break("client x"), "a BREAK is refused"
+                try:
+                    async with attach(runner, "another"):
+                        raise AssertionError("a second hold")
+                except Busy as e:
+                    assert "sequence “t”" in str(e)
+                report = att.hold.report()
+                await s.close()
+            await until(lambda: b"from-job" in device.heard)
+            assert b"from-client" not in device.heard, device.heard
+            src = report["sources"]
+            assert report["bytes"] == len(b"from-client"), report
+            client = next(x for x in src if x["source"].startswith("client 127.0.0.1"))
+            assert client["bytes"] == 11 and next(
+                x for x in src if x["source"] == "client x")["breaks"] == 1, src
+            assert runner.writer_hold is None and runner.status.bytes_dropped == 11
+            # released: the client writes again
+            w.write(b"after")
+            await w.drain()
+            await until(lambda: b"after" in device.heard)
+            w.close()
+            assert any("holds the serial port" in ln for ln in logs), logs
+    finally:
+        await device.close()
+    print("hold: a TCP client's bytes discarded and counted while a job writes alone, its "
+          "reading goes on; a BREAK refused; a second hold refused; released after  OK")
+
+
+async def _hold_rfc2217_and_mqtt():
+    events: list = []
+    runner, ser = runner_with_port("rfc2217", events)
+    h = hold.WriterHold("sequence “x” (job 2, test)", "2")
+    assert runner.hold_writers(h) is None
+    conn = await pump(runner, b"data" + sb(1, 0, 0, 0x4B, 0) + sb(5, 5))  # 19200 baud, BREAK on
+    assert ser.baudrate == 9600 and not any(e[0] == "baudrate" for e in events), events
+    assert not any(e[0] == "write" for e in events), "the client's data was discarded"
+    replies = b""
+    while not conn._out.empty():
+        replies += conn._out.get_nowait() or b""
+    # SET-BAUDRATE answered with the baud rate as it is (9600 = 0x2580)
+    assert bytes([255, 250, 44, 101, 0, 0, 0x25, 0x80, 255, 240]) in replies, replies
+    rep = h.report()["sources"][0]
+    assert rep["settings"] == 2 and rep["bytes"] == 4, rep
+    runner.release_writers(h)
+    await pump(runner, sb(1, 0, 0, 0x4B, 0))
+    assert ser.baudrate == 19200, "after the hold the change applies"
+    # an MQTT write during a hold: refused with an error result, counted
+    m = MappingConfig.from_dict({"name": "mq", "serial": {"port": "/dev/ttyQ"},
+                                 "network": {"bind_ip": "127.0.0.1", "port": 4002},
+                                 "mqtt": {"enabled": True, "host": "broker", "tx_enabled": True,
+                                          "base_topic": "lab/one"}})
+    runner = bridge.MappingRunner(m)
+    published = []
+    runner._mqtt = mock.Mock(publish_raw=lambda t, p: published.append((t, p)))
+    runner._tx_topic = "lab/one/tx"
+    h = hold.WriterHold("sequence “y” (job 3, test)", "3")
+    runner.hold_writers(h)
+    runner._on_mqtt_tx("lab/one/tx", b"reset\n")
+    assert published == [("lab/one/tx/result",
+                          b"error: sequence \xe2\x80\x9cy\xe2\x80\x9d (job 3, test) holds the "
+                          b"serial port")], published
+    assert not runner._tx_queue and h.report()["sources"][0]["messages"] == 1
+    print("hold: an RFC 2217 SET-BAUDRATE / BREAK answered with the setting as it is and not "
+          "applied (counted), applied after; an MQTT write refused with an error result  OK")
+
+
+def test_hold():
+    asyncio.run(asyncio.wait_for(_hold_on_runner(), 60))
+    asyncio.run(asyncio.wait_for(_hold_rfc2217_and_mqtt(), 60))
+
+
+def test_unsupported():
+    for raw, code in (({"kind": "serialbridge", "serial": {"port": "/dev/a"},
+                        "serial_b": {"port": "/dev/b"}}, "kind"),
+                      ({"network": {"protocol": "modbus"}}, "modbus"),
+                      ({"network": {"read_only": True}}, "read_only"),
+                      ({}, "stopped")):
+        m = MappingConfig.from_dict({"name": "u", "serial": {"port": "/dev/u"}, **raw})
+        assert unsupported_code(m, None)[0] == code, (raw, unsupported_code(m, None))
+    print("jobs refuse a serial-to-serial bridge, the Modbus gateway, a read-only or a "
+          "stopped mapping  OK")
+
+
+def test_retention_and_library():
+    js = jobs.Jobs(types.SimpleNamespace())
+    who = jobs.Who("u", "operator", "u", "192.0.2.1")
+
+    def finished(i, size):
+        j = jobs.Job(js, "command", "m", "m", f"c{i}", who)
+        j.state, j.ended = "done", 1000.0 + i
+        j.transcript.add("note", "x" * size)
+        js._jobs[j.id] = j
+        return j
+
+    with mock.patch.object(jobs, "FINISHED_KEEP", 5), \
+            mock.patch.object(jobs, "TRANSCRIPTS_BUDGET", 10_000):
+        for i in range(8):
+            finished(i, 100)
+        js._trim()
+        assert [j.title for j in js._jobs.values()] == [f"c{i}" for i in range(3, 8)]
+        for i in range(10, 13):
+            finished(i, 4000)          # 3 x 4000 + 500 > 10000: the oldest go first
+        js._trim()
+        assert [j.title for j in js._jobs.values()] == ["c11", "c12"], \
+            [j.title for j in js._jobs.values()]
+    assert (jobs.FINISHED_KEEP, jobs.TRANSCRIPTS_BUDGET, jobs.WAIT_MAX_S) == \
+        (500, 200 * 1024 * 1024, 60.0)
+    # the library: its shape fixed on load, with notes; pruned with accounts and mappings
+    notes: list[str] = []
+    lib = library.normalize({"shared": [{"id": "x", "name": "a", "text": "a"}, 5],
+                             "mappings": {"m1": [{"id": "0123456789abcdef", "name": "b",
+                                                  "kind": "sequence", "steps": []}],
+                                          "m2": "no"},
+                             "users": []}, notes)
+    assert len(notes) == 4 and len(lib["shared"][0]["id"]) == 16, notes
+    assert library.view(lib["mappings"]["m1"][0], "mapping", "m1")["problem"]
+    assert library.find(lib, "0123456789abcdef")[:2] == ("mapping", "m1")
+    assert library.normalize("bad", notes) == library.empty()
+    lib["users"] = {"gone": [{"id": "1" * 16, "name": "c", "text": "c"}],
+                    "kept": [{"id": "2" * 16, "name": "d", "text": "d"}]}
+    assert library.prune(lib, {"m9"}, {"kept"}) and list(lib["users"]) == ["kept"] \
+        and lib["mappings"] == {}
+    may = library.may_edit
+    assert may("shared", 3, "a") and not may("shared", 2, "a")
+    assert may("mapping", 2, "") and not may("mapping", 1, "a")
+    assert may("personal", 2, "a", "a") and not may("personal", 2, "a", "b") \
+        and not may("personal", 3, "") and not may("personal", 1, "a")
+    raw = library.to_raw(lib)
+    raw["users"]["kept"][0]["name"] = "changed"
+    assert lib["users"]["kept"][0]["name"] == "d", "to_raw gives a copy"
+    print("jobs kept: the last FINISHED_KEEP or TRANSCRIPTS_BUDGET of transcripts, the oldest "
+          "first; the library's shape fixed on load, pruned, who may edit what  OK")
+
+
+if __name__ == "__main__":
+    test_model()
+    test_engine()
+    test_hold()
+    test_unsupported()
+    test_retention_and_library()

@@ -58,6 +58,9 @@ PORTABLE = [
     "test_rbac.py",
     "test_route_access.py",   # every route and WebSocket against the access matrix
     "test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
