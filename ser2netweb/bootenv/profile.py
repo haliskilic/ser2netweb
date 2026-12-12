@@ -207,7 +207,7 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
     _keys(r, set(OPTIONS["reset"]), f"{p}reset")
     rp = f"{p}reset."
     o["reset"] = {"method": _choice(r, "method", rp, "none", RESETS),
-                  "command": _text(r, "command", rp, "reset", 200) or "reset",
+                  "command": _command(r, rp),
                   "active": _flag(r, "active", rp, True),
                   "pulse_ms": int(_num(r, "pulse_ms", rp, 200, 10, 10000)),
                   "webhook_method": _choice(r, "webhook_method", rp, "POST",
@@ -229,6 +229,17 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
         raise SequenceError(f"{lp}tmp_dir", _("must be an absolute path without blanks or "
                                               "quotes"))
     return o
+
+
+def _command(r: dict[str, Any], path: str) -> str:
+    """The reset command typed at the prompt: an admin's fixed text (no parameter: an
+    operator's value never becomes part of a command line)."""
+    command = _text(r, "command", path, "reset", 200) or "reset"
+    if placeholders(command) or any(c in command for c in "'\"`$;|&<>\\"):
+        raise SequenceError(f"{path}command", _("must be a plain command without parameters, "
+                                                "quotes or ; $ | & < > (such as reset or "
+                                                "reboot)"))
+    return command
 
 
 def parse_custom(raw: Any, path: str = "custom") -> dict[str, Any]:
@@ -274,10 +285,10 @@ def parse_vars(raw: Any, path: str = "vars") -> dict[str, str]:
         raise SequenceError(path, _("at most {0} are allowed").format(envtext.VARS_MAX))
     out: dict[str, str] = {}
     for name, value in items:
-        if not envtext.valid_name(name):
+        if not envtext.safe_name(name):
             raise SequenceError(f"{path}.{str(name)[:40]}", _(
-                "is no variable name (1 to {0} characters, no '=' or blanks)").format(
-                envtext.NAME_MAX))
+                "is no variable name that can be written: 1 to {0} letters, digits or "
+                "_ . : / + @ % , # -, not starting with - or #").format(envtext.NAME_MAX))
         if not isinstance(value, str):
             raise SequenceError(f"{path}.{name}", _("must be text"))
         if len(value) > envtext.VALUE_MAX:
@@ -287,6 +298,9 @@ def parse_vars(raw: Any, path: str = "vars") -> dict[str, str]:
             raise SequenceError(f"{path}.{name}", _("holds a line break: a value of several "
                                                     "lines can't be written through the "
                                                     "console"))
+        if envtext.has_control(value):
+            raise SequenceError(f"{path}.{name}", _("holds a control character (Ctrl-C, Esc, "
+                                                    "...), which is never sent to a board"))
         out[str(name)] = value
     return out
 

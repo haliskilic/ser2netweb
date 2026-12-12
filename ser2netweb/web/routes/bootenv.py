@@ -190,10 +190,14 @@ class BootenvCalls:
             snap = await self._snapshot(str(sid))
             if snap is None:
                 return None, [], self._no(who, "snapshot")
-            multiline = set(snap.get("multiline") or [])
+            # (what can't be written back stays out: values over several lines or with a
+            # control character, names a command line would read, U-Boot's runtime ones)
+            skip = set(snap.get("multiline") or []) | set(snap.get("unsafe") or [])
             volatile = (old or {}).get("options", {}).get("volatile") or DEFAULT_VOLATILE
             body["vars"] = {k: v for k, v in (snap.get("vars") or {}).items()
-                            if k not in multiline and not envtext.matches(k, volatile)}
+                            if k not in skip and envtext.safe_name(k)
+                            and not envtext.has_control(v)
+                            and not envtext.matches(k, volatile)}
         try:
             item, warnings = parse_profile(body, old)
             await probe_profile(item)
@@ -392,7 +396,8 @@ class BootenvCalls:
         store = self.state.bootenv.snapshots
         latest = await asyncio.to_thread(store.latest, m.id) if store is not None else None
         out: dict[str, Any] = {"mapping": m.id, "name": m.name, "default": d, "latest": None,
-                               "diff": None, "problem": self._default_problem(d) if d else ""}
+                               "diff": None, "problem": self._default_problem(d) if d else "",
+                               "dirty": self.state.bootenv.dirty_of(m.id)}
         if latest is not None:
             out["latest"] = {k: v for k, v in latest.items() if k != "vars"}
         if d is not None and latest is not None and not out["problem"]:
@@ -428,6 +433,15 @@ class BootenvCalls:
         self._audit(who, "bootenv_default_set", f"{m.name}: “{d['profile']}” ({d['mode']})")
         return JSONResponse({"mapping": m.id, "default": d})
 
+    async def dirty_clear(self, request: Request, who: Who) -> Response:
+        """An admin says the board was reset (or its RAM environment is as stored): the
+        mapping's dirty mark goes, and saveenv may run on it again."""
+        m = self._mapping(request)
+        if m is None:
+            return self._no(who, "mapping")
+        done = await self.state.bootenv.clear_dirty(m.id, "an admin cleared the mark", who)
+        return JSONResponse({"mapping": m.id, "dirty": None, "cleared": done})
+
     async def default_delete(self, request: Request, who: Who) -> Response:
         m = self._mapping(request)
         if m is None:
@@ -452,12 +466,29 @@ class BootenvCalls:
             reset = bool_field(q.get("reset"))
         except ValueError:
             return _error(400, "validation", "reset: true or false")
-        try:
+        bad = self._profile_param(who, m.id, q.get("profile", ""))
+        if bad is not None:
+            return bad
+        try:   # (a read resets the board only when asked to)
             job = self.state.bootenv.start_pull(m.id, who, profile=q.get("profile", ""),
-                                                reset=reset is not False)
+                                                reset=bool(reset))
         except JobRefused as e:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
+
+    def _profile_param(self, who: Who, mid: str, name: str) -> Optional[Response]:
+        """?profile= (whose connection settings a read or a single variable uses): an
+        admin names any profile, an operator only the mapping's default environment's (its
+        reset, webhook and login are the admin's choice for this board)."""
+        if not name or _admin(who):
+            return None
+        d = self.state.bootenv.default_of(mid)
+        if d is None or d.get("profile") != name:
+            return _error(403, "forbidden", "an operator uses the mapping's default "
+                          "environment's profile only" if who.rest else
+                          _("Operators use the profile of the mapping's default environment "
+                            "only."))
+        return None
 
     async def _apply_request(self, request: Request
                              ) -> tuple[dict[str, Any], Optional[str], Optional[Response]]:
@@ -552,16 +583,21 @@ class BootenvCalls:
         ram = str(fields.get("ram_addr") or "")
         expect = fields.get("expect") or None
         if expect is not None and (not isinstance(expect, dict) or not all(
-                isinstance(v, str) for v in expect.values())):
-            return {}, _error(400, "validation", "expect: an object of identity values",
-                              path="expect")
+                isinstance(v, str) for v in expect.values())
+                or set(expect) - set(sect.IDENTITY_KEYS)):
+            return {}, _error(400, "validation", "expect: an object of "
+                              + ", ".join(sect.IDENTITY_KEYS) + " values", path="expect")
+        try:
+            reset_first = bool(bool_field(fields.get("reset_first")))
+        except ValueError:
+            return {}, _error(400, "validation", "reset_first: true or false")
         needs_admin = force or bool(ram) or source.kind == "file" or (
             source.kind != "default" and mode != "merge")
         if needs_admin and not _admin(who):
             return {}, self._forbidden(who, "admin")
         return {"mode": mode, "method": method, "force": force, "save": save,
-                "reset": reset is not False, "reboot_verify": reboot, "ram_addr": ram,
-                "expect": expect}, None
+                "reset": reset, "reboot_verify": reboot, "ram_addr": ram,
+                "expect": expect, "reset_first": reset_first}, None
 
     async def apply(self, request: Request, who: Who) -> Response:
         m = self._mapping(request)
@@ -654,6 +690,11 @@ class BootenvCalls:
     async def var_get(self, request: Request, who: Who) -> Response:
         return await self._var(request, who, "get")
 
+    async def var_read(self, request: Request, who: Who) -> Response:
+        """The pages read a variable with a POST (a job is started: no side-effecting GET a
+        page of another site could make)."""
+        return await self._var(request, who, "get")
+
     async def var_put(self, request: Request, who: Who) -> Response:
         return await self._var(request, who, "set")
 
@@ -675,7 +716,7 @@ class BootenvCalls:
                 return bad
             if not isinstance(body.get("value"), str):
                 return _error(400, "validation", "value: text", path="value")
-        elif op == "delete":
+        elif request.method == "POST" or op == "delete":
             raw = await request.body()
             if raw.strip():
                 body, bad = await _json(request)
@@ -685,14 +726,19 @@ class BootenvCalls:
         try:
             save = bool_field(body.get("save", q.get("save")))
             force = bool(bool_field(body.get("force", q.get("force"))))
+            reset = bool_field(body.get("reset", q.get("reset")))
         except ValueError:
-            return _error(400, "validation", "save and force are true or false")
+            return _error(400, "validation", "save, force and reset are true or false")
         if force and not _admin(who):
             return self._forbidden(who, "admin")
+        profile = str(body.get("profile", q.get("profile", "")) or "")
+        bad = self._profile_param(who, m.id, profile)
+        if bad is not None:
+            return bad
         try:
             job = self.state.bootenv.start_var(m.id, who, name, body.get("value"), op=op,
                                                save=save is not False, force=force,
-                                               profile=q.get("profile", ""))
+                                               profile=profile, reset=reset)
         except JobRefused as e:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
@@ -718,7 +764,7 @@ class BootenvCalls:
         if bad is not None:
             return bad
         try:
-            targets = self._targets(body, src)
+            targets = await asyncio.to_thread(self._targets, body, src)   # (a CSV: off the loop)
         except SequenceError as e:
             return _invalid(e)
         try:
@@ -886,9 +932,10 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("GET", "/mappings/{mid}/bootenv/default", "operator", "default_get", 0),
     ("PUT", "/mappings/{mid}/bootenv/default", "config", "default_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/default", "config", "default_delete", 0),
+    ("DELETE", "/mappings/{mid}/bootenv/dirty", "config", "dirty_clear", 0),
     ("POST", "/mappings/{mid}/bootenv/apply", "operator", "apply", TEXT_MAX),
     ("POST", "/mappings/{mid}/bootenv/factory", "admin", "factory", TEXT_MAX),
-    ("GET", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_get", 0),
+    ("POST", "/mappings/{mid}/bootenv/vars/{name}/read", "operator", "var_read", JSON_MAX),
     ("PUT", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_delete", JSON_MAX),
 )
@@ -896,10 +943,18 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
 # token: no cross-site request can make it), .../bootenv/{name} a variable
 API_ONLY: tuple[tuple[str, str, str, str, int], ...] = (
     ("GET", "/mappings/{mid}/bootenv", "operator", "pull", 0),
+    ("GET", "/mappings/{mid}/bootenv/vars/{name}", "operator", "var_get", 0),
     ("GET", "/mappings/{mid}/bootenv/{name}", "operator", "var_get", 0),
     ("PUT", "/mappings/{mid}/bootenv/{name}", "operator", "var_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/{name}", "operator", "var_delete", JSON_MAX),
 )
+
+
+def scope_routes() -> list[tuple[str, str]]:
+    """(method, /api/v1 path template) a token with the scope bootenv-apply reaches: these
+    calls, but not the admins' profile, default and snapshot edits (auth.SCOPE_PATTERNS)."""
+    return [(method, API + path) for method, path, need, _n, _l in CALLS + API_ONLY
+            if need != "config"]
 
 
 def _allowed(who: Who, need: str) -> bool:

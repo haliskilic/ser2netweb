@@ -581,16 +581,20 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
                                    ("POST", "/api/v1/updates/install"),
                                    ("POST", "/api/v1/updates/approve")},
 }
-# ... and the scopes whose routes have path parameters: (methods, a regex of the path).
-# "bootenv-apply": a board's bootloader environment (web/routes/bootenv.py) and its jobs.
-SCOPE_PATTERNS: dict[str, tuple[tuple[frozenset[str], re.Pattern[str]], ...]] = {
-    "bootenv-apply": (
-        (frozenset({"GET", "POST", "PUT", "DELETE"}),
-         re.compile(r"/api/v1/bootenv/[^/]+(?:/[^/]+){0,2}")),
-        (frozenset({"GET", "POST", "PUT", "DELETE"}),
-         re.compile(r"/api/v1/mappings/[^/]+/bootenv(?:/[^/]+){0,2}")),
-    ),
-}
+# ... and the scopes whose routes have path parameters: their (method, path template)
+# list comes from the routes themselves (one regex each, a parameter one path segment).
+# "bootenv-apply": a board's bootloader environment (web/routes/bootenv.py
+# scope_routes(): its calls but the admins' profile and default edits) and its jobs.
+SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {}
+
+
+def _scope_patterns(scope: str) -> tuple[tuple[str, re.Pattern[str]], ...]:
+    if scope == "bootenv-apply" and scope not in SCOPE_PATTERNS:
+        from .routes.bootenv import scope_routes   # (here: the routes import this module)
+        SCOPE_PATTERNS[scope] = tuple(
+            (method, re.compile(re.sub(r"\\\{\w+\\\}", "[^/]+", re.escape(path))))
+            for method, path in scope_routes())
+    return SCOPE_PATTERNS.get(scope, ())
 # (the logs and the REST API's answers are English: the pages translate their own)
 SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update",
                 "bootenv-apply": "Bootloader: apply"}
@@ -610,8 +614,7 @@ def scope_allows(scope: str, method: str, path: str) -> bool:
     method = "GET" if method == "HEAD" else method
     if (method, path) in SCOPE_ROUTES.get(scope, frozenset()):
         return True
-    return any(method in methods and rx.fullmatch(path)
-               for methods, rx in SCOPE_PATTERNS.get(scope, ()))
+    return any(method == m and rx.fullmatch(path) for m, rx in _scope_patterns(scope))
 
 
 def scope_may_install(token: ApiToken | None) -> bool:

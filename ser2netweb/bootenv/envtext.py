@@ -22,24 +22,35 @@ import zlib
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
-# a variable's name: U-Boot takes anything but '=' and white space; kept short and
-# printable here (a name that is no such name is never written)
+# a variable's name as read from a board: U-Boot takes anything but '=' and white space
+# (valid_name); only a strict subset is ever written or named on a command line
+# (safe_name: letters, digits and _ . : / + @ % , # -, not starting with - or #, which
+# setenv would read as a flag and env import as a comment)
 NAME_MAX = 128
 VALUE_MAX = 64 * 1024
 TEXT_MAX_BYTES = 1024 * 1024        # an environment's text (a file, a pull)
 VARS_MAX = 4096
 _NAME = re.compile(r"[^=\s\x00-\x1f\x7f]{1,%d}" % NAME_MAX)
-_SIZE = re.compile(r"^\s*Environment size:\s*(\d+)\s*/\s*(\d+)\s*bytes", re.I)
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:/+@%%,#-]{0,%d}" % (NAME_MAX - 1))
+_SIZE = re.compile(r"^\s*Environment size:\s*(\d+)\s*/\s*(\d+)\s*bytes\s*$", re.I)
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")          # (all but a tab)
+_CONTROL_TAB = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def valid_name(name: Any) -> bool:
+    """A name as a board may print it (never written back unless safe_name)."""
     return isinstance(name, str) and bool(_NAME.fullmatch(name))
 
 
-def has_control(value: str) -> bool:
-    """A character no console line can carry (a line break, a tab is fine)."""
-    return bool(_CONTROL.search(value)) or "\n" in value or "\r" in value
+def safe_name(name: Any) -> bool:
+    """A name that may be written to a board or named on its command line."""
+    return isinstance(name, str) and bool(_SAFE_NAME.fullmatch(name))
+
+
+def has_control(value: str, tab: bool = True) -> bool:
+    """A control character in a value (a line break, Ctrl-C, Esc, ...); `tab`: a tab is
+    allowed (False: it counts too)."""
+    return bool((_CONTROL if tab else _CONTROL_TAB).search(value))
 
 
 @dataclass
@@ -47,7 +58,15 @@ class EnvText:
     vars: dict[str, str] = field(default_factory=dict)   # in the order printed
     size: Optional[tuple[int, int]] = None              # (used, limit) bytes, U-Boot's
     multiline: set[str] = field(default_factory=set)    # values that spanned lines
+    # names that can't be written back (a name safe_name refuses, a value with a control
+    # character): kept as read, never written, left out of a profile made from it
+    unsafe: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)      # lines left out, names doubled
+    default_shown: bool = False   # fw_printenv: "Bad CRC, using default environment"
+
+    @property
+    def unwritable(self) -> set[str]:
+        return self.multiline | self.unsafe
 
 
 def normalize_text(text: str) -> str:
@@ -61,16 +80,18 @@ def parse(text: str, fmt: str = "printenv") -> EnvText:
     lines, blank lines and "#" comment lines are left out."""
     out = EnvText()
     lines = normalize_text(text).split("\n")
+    # U-Boot prints the size once, after every variable: only a last such line counts (one
+    # inside a value of several lines is part of that value)
+    size_at = next((n for n in range(len(lines) - 1, -1, -1) if lines[n].strip()), -1)
+    m = _SIZE.match(lines[size_at]) if size_at >= 0 else None
+    if m:
+        out.size = (int(m.group(1)), int(m.group(2)))
+        lines = lines[:size_at]
     last: Optional[str] = None
     i = 0
     while i < len(lines):
         line = lines[i]
         i += 1
-        m = _SIZE.match(line)
-        if m:
-            out.size = (int(m.group(1)), int(m.group(2)))
-            last = None
-            continue
         if not line.strip():
             last = None
             continue
@@ -90,6 +111,8 @@ def parse(text: str, fmt: str = "printenv") -> EnvText:
                 out.notes.append(f"more than {VARS_MAX} variables: the rest left out")
                 break
             out.vars[name] = value
+            if not safe_name(name) or has_control(value):
+                out.unsafe.add(name)
             last = name
         elif last is not None and fmt != "export":
             # a value with a line break goes on here (printenv prints it as it is)

@@ -257,6 +257,8 @@ ROUTES = {
     ("DELETE", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/apply"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/factory"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/vars/{name}/read"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/dirty"): (TOKEN_ADMIN, NONE),
     ("GET", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_OPERATOR, NONE),
     ("PUT", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
@@ -523,7 +525,8 @@ ROUTES = {
     ("DELETE", "/api/mappings/{mid}/bootenv/default"): (ADMIN, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/apply"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/factory"): (ADMIN, HEADER),
-    ("GET", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, NONE),
+    ("POST", "/api/mappings/{mid}/bootenv/vars/{name}/read"): (OPERATOR, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/dirty"): (ADMIN, HEADER),
     ("PUT", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----

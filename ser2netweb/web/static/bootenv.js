@@ -257,6 +257,13 @@
       if (!r.ok) { P.info.appendChild(el("p", "err", why(r))); return; }
       var d = r.data;
       P.def = d.default;
+      if (d.dirty) {
+        var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
+        P.info.appendChild(warn);
+        if (P.admin) P.info.appendChild(row(btn(t("dirty_clear"), "", function () {
+          api("DELETE", "/mappings/" + enc(P.mid) + "/bootenv/dirty").then(function () { showDefault(withDiff); });
+        })));
+      }
       if (!d.default) { P.info.appendChild(el("p", "muted", t("default_none"))); return; }
       P.info.appendChild(el("p", "", t("default_is", "", d.default.profile, d.default.mode)));
       if (d.problem) P.info.appendChild(el("p", "err", d.problem));
@@ -305,6 +312,7 @@
       var method = select([["auto", t("method_auto")], ["A", t("method_A")], ["B", t("method_B")],
                            ["C", t("method_C")]], "auto");
       var reboot = check(t("reboot_verify")), nosave = check(t("no_save")), force = check(t("force"));
+      var first = check(t("reset_first"));
       var paramsBox = el("div");
       var params = null;
       function load() {
@@ -317,7 +325,7 @@
       pick.addEventListener("change", load);
       box.appendChild(row(field(t("profile"), pick), field(t("mode"), mode), field(t("method"), method)));
       box.appendChild(paramsBox);
-      box.appendChild(row(reboot.label, nosave.label, P.admin ? force.label : null));
+      box.appendChild(row(reboot.label, first.label, nosave.label, P.admin ? force.label : null));
       load();
       var go = btn(t("start"), "primary", function () {
         go.disabled = true;
@@ -325,6 +333,7 @@
         if (reboot.box.checked) body.verify = "reboot";
         if (nosave.box.checked) body.save = false;
         if (force.box.checked) body.force = true;
+        if (first.box.checked) body.reset_first = true;
         var res = el("div");
         box.appendChild(res);
         api("POST", "/mappings/" + enc(P.mid) + "/bootenv/" + (mode.value === "factory" ? "factory" : "apply"), body)
@@ -340,14 +349,14 @@
     var force = check(t("force"));
     box.appendChild(el("p", "muted", t("var_hint")));
     var res = el("div");
-    function run(method, body) {
+    function run(method, body, suffix) {
       if (!name.value) return;
       res.innerHTML = "";
-      api(method, "/mappings/" + enc(P.mid) + "/bootenv/vars/" + enc(name.value), body)
+      api(method, "/mappings/" + enc(P.mid) + "/bootenv/vars/" + enc(name.value) + (suffix || ""), body)
         .then(function (r) { started(res, r); });
     }
     box.appendChild(row(field(t("name"), name), field(t("value"), value)));
-    box.appendChild(row(btn(t("get"), "", function () { run("GET"); }),
+    box.appendChild(row(btn(t("get"), "", function () { run("POST", {}, "/read"); }),
                         btn(t("set"), "primary", function () { run("PUT", {value: value.value, force: force.box.checked || undefined}); }),
                         btn(t("delete"), "danger", function () { run("DELETE", force.box.checked ? {force: true} : undefined); }),
                         P.admin ? force.label : null));

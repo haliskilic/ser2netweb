@@ -19,7 +19,12 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
   * single variables (GET / PUT / DELETE, also serial# and .../vars/{name});
   * a reset by DTR pulse on a board that booted past its bootloader;
   * bulk with targets; jobs, transcript, stop; the audit records;
-  * the Bootloader page and the console's button.
+  * the Bootloader page and the console's button;
+  * the review's regressions: a name with ; $ never makes a job (400); an operator's
+    `expect` can't replace the admin's identity keys, and only identity keys are taken;
+    an operator names only the mapping's default profile (?profile=); the pages read a
+    variable with a POST; the scope reaches only its routes (not a POST to
+    .../bootenv); the dirty mark is an admin's to clear.
 
 Run: python3 tests/test_bootenv_rest.py
 """
@@ -102,6 +107,10 @@ class Client:
             return st, json.loads(text)
         except ValueError:
             return st, text
+
+
+def r_jobs(a):
+    return a.state.bootenv.listing()
 
 
 def done(st, out):
@@ -250,6 +259,13 @@ def _checks(a, sims):
     for path in ("/api/v1/status", "/api/v1/console/jobs", f"/api/v1/mappings/{A}"):
         st, h, text = a.call("GET", path, headers=scoped.headers)
         assert st == 403 and "Bootloader: apply" in text, (path, st, text)
+    st, h, text = a.call("POST", f"/api/v1/mappings/{A}/bootenv", headers=scoped.headers)
+    assert st == 403 and "Bootloader: apply" in text, (st, text)
+    # the dirty mark: an admin's to clear
+    st, out = op.call("DELETE", f"/mappings/{A}/bootenv/dirty")
+    assert st == 403
+    st, out = admin.call("DELETE", f"/mappings/{A}/bootenv/dirty")
+    assert st == 200 and out["cleared"] is False, out
 
     # ---- one-shot apply from a text file (multipart; text/plain with values.*)
     boundary = "s2nboundary"
@@ -285,6 +301,16 @@ def _checks(a, sims):
     assert st == 409 and out["mappings"] == [B]
     st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
     assert st == 200 and out["default"]["profile"] == "exact1" and out["diff"], out
+    # an operator's expect can't replace the admin's identity keys
+    st, out = op.call("POST", f"/mappings/{B}/bootenv/apply", {"expect": {"bootdelay": "2"}})
+    assert st == 400 and "expect" in out["detail"], out
+    st, out = admin.call("PUT", f"/mappings/{C}/bootenv/default",
+                         {"profile": "exact1", "mode": "exact", "expect": {"serial#": "SX"}})
+    assert st == 200
+    st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60",
+                      {"expect": {"serial#": "SC"}})
+    assert out["status"]["result"]["reason"] == "identity", out
+    st, out = admin.call("DELETE", f"/mappings/{C}/bootenv/default")
     st, out = op.call("POST", f"/mappings/{B}/bootenv/apply?wait=60")
     res = done(st, out)
     assert res["mode"] == "exact" and "hostname" not in sims[B].stored, sims[B].stored
@@ -309,6 +335,27 @@ def _checks(a, sims):
     assert "default" not in sims[A].stored
     st, out = op.call("PUT", f"/mappings/{A}/bootenv/serial%23", {"value": "x", "force": True})
     assert st == 403
+    # names a command line would read: refused, no job
+    jobs_before = len(r_jobs(a))
+    for path in ("x;$evil", "x;saveenv", "-f"):
+        st, out = op.call("GET", f"/mappings/{A}/bootenv/{path}?wait=5")
+        assert st == 400 and out["error"] == "invalid", (path, st, out)
+        st, out = op.call("PUT", f"/mappings/{A}/bootenv/vars/{path}", {"value": "ethaddr"})
+        assert st == 400, (path, st, out)
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/vars/x", {"value": "a\x03reboot"})
+    assert st == 400, (st, out)
+    assert len(r_jobs(a)) == jobs_before
+    # the pages read a variable with a POST (no GET that starts a job)
+    st, out = ui_op.call("POST", f"/mappings/{A}/bootenv/vars/bootcmd/read?wait=60", {})
+    assert done(st, out)["value"] == "run a; bootm ${loadaddr}"
+    st, h, text = a.call("GET", f"/api/mappings/{A}/bootenv/vars/bootcmd",
+                         headers=ui_op.headers)
+    assert st in (404, 405), st
+    # an operator names only the mapping's default profile
+    st, out = op.call("GET", f"/mappings/{A}/bootenv?profile=base")
+    assert st == 403, (st, out)
+    st, out = admin.call("GET", f"/mappings/{A}/bootenv?profile=nope")
+    assert st == 400, (st, out)
 
     # ---- a reset by DTR pulse (the board booted past its bootloader)
     sims[C].state = "kernel"

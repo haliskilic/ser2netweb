@@ -46,7 +46,7 @@ RAM_MARGIN = 1024 * 1024        # between the data and U-Boot's own memory
 # when the profile keeps the default ${loadaddr} and the board has none, these are tried
 # (distro boot's variables, set on most boards)
 ADDR_FALLBACKS = ("kernel_addr_r", "scriptaddr", "pxefile_addr_r")
-MALLOC_GUESS = 32 * 1024 * 1024  # below relocaddr when bdinfo has no stack pointer
+MALLOC_GUESS = 64 * 1024 * 1024  # below relocaddr when bdinfo has no stack pointer
 SIZE_MARGIN = 16                # bytes kept free in the environment
 LINUX_LINE_MAX = 4000           # a terminal's line (canonical mode takes 4095)
 # what U-Boot refuses to delete (its environment callbacks: "Baudrate may not be deleted",
@@ -114,6 +114,16 @@ class Plan:
     force: bool = False
     volatile: list[str] = field(default_factory=list)
     protected_names: list[str] = field(default_factory=list)
+    # the protected variables written after the write (a factory reset's write-back of all
+    # of them, first sets, forced changes): by setenv lines, or (what a line can't carry)
+    # by an import
+    restore: dict[str, str] = field(default_factory=dict)
+    restore_lines: list[tuple[str, str]] = field(default_factory=list)
+    restore_import: dict[str, str] = field(default_factory=dict)
+    # the whole environment wanted after (merge, exact; None for factory: its defaults are
+    # not known before): what the read-back before saveenv must find, every variable
+    intended: Optional[dict[str, str]] = None
+    unwritable: set[str] = field(default_factory=set)
 
     def problem(self, code: str, text: str) -> None:
         self.problems.append((code, text))
@@ -152,7 +162,8 @@ def ram_check(addr: Optional[int], size: int, probe: Probe) -> str:
         banks = ", ".join(f"{hex(s)}-{hex(s + n - 1)}" for s, n in probe.dram)
         return f"the RAM address {hex(addr)} is not inside the board's DRAM ({banks})"
     top = probe.sp if probe.sp is not None else (
-        probe.relocaddr - MALLOC_GUESS if probe.relocaddr is not None else None)
+        probe.relocaddr - MALLOC_GUESS - (probe.size[1] if probe.size else 0)
+        if probe.relocaddr is not None else None)
     if top is not None and end + RAM_MARGIN > top:
         return (f"the RAM address {hex(addr)} is too close to U-Boot's own memory (below "
                 f"{hex(top)} with a 1 MiB margin)")
@@ -163,11 +174,13 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
               options: dict[str, Any], *, method: str = "auto", ram_addr: str = "",
               force: bool = False, expect: Optional[dict[str, str]] = None,
               multiline: frozenset[str] | set[str] = frozenset(), encoding: str = "utf-8",
-              custom: Optional[dict[str, Any]] = None) -> Plan:
+              custom: Optional[dict[str, Any]] = None, default_shown: bool = False) -> Plan:
     """The plan (module docstring). `wanted`: the variables with their values filled in;
-    `board`: the environment read before; `multiline`: the board's variables whose value
-    spans lines (never written back); `custom`: a custom profile's templates."""
-    plan = Plan(mode=mode, force=force, wanted=dict(wanted))
+    `board`: the environment read before; `multiline`: the board's variables that can't be
+    written back (a value over several lines or with a control character, a name a command
+    line would read); `custom`: a custom profile's templates; `default_shown`: Linux's
+    fw_printenv showed its default environment (bad CRC, a wrong fw_env.config)."""
+    plan = Plan(mode=mode, force=force, wanted=dict(wanted), unwritable=set(multiline))
     protected_pats = list(options.get("protected") or [])
     plan.protected_names = protected_pats
     plan.volatile = list(options.get("volatile") or [])
@@ -179,11 +192,16 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
                                      "another board is connected")
     # ---- values
     for name, value in wanted.items():
-        if not envtext.valid_name(name):
-            plan.problem("invalid", f"{name!r} is no variable name")
+        if not envtext.safe_name(name):
+            plan.problem("invalid", f"{name!r} is no variable name that can be written (only "
+                                    "letters, digits and _ . : / + @ % , # -, not a - or # "
+                                    "first)")
         elif "\n" in value or "\r" in value:
             plan.problem("multiline", f"{name}: the value spans several lines, which can't "
                                       "be written through the console")
+        elif envtext.has_control(value):
+            plan.problem("invalid", f"{name}: the value holds a control character (Ctrl-C, "
+                                    "Esc, ...), which is never sent to a board")
     plan.protected = {k: v for k, v in board.items() if matches(k, protected_pats)}
     for name, value in wanted.items():
         if matches(name, protected_pats):
@@ -209,7 +227,20 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
         for name in board:
             if name not in wanted and not matches(name, protected_pats) \
                     and not matches(name, plan.volatile) and name not in UNDELETABLE:
-                plan.deletes.append(name)
+                if envtext.safe_name(name):
+                    plan.deletes.append(name)
+                else:
+                    plan.warnings.append(f"{name!r} is left: its name can't be named on a "
+                                         "command line")
+    if "baudrate" in plan.sets or "baudrate" in plan.deletes:
+        if not force:
+            plan.problem("baudrate", "the profile changes baudrate: U-Boot switches its "
+                                     "console's speed at once and the job loses the board "
+                                     "(an admin can force it, then change the mapping's baud "
+                                     "rate)")
+    elif mode == "factory":
+        plan.warnings.append("a factory reset sets the default baudrate: if it differs from "
+                             "the mapping's, the board stops answering")
     for name in plan.sets:
         if name in multiline:
             plan.warnings.append(f"{name}: the board's value spans lines; it is replaced")
@@ -223,13 +254,14 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
         plan.expected[name] = plan.protected_sets.get(name, value)
     for name, value in plan.protected_sets.items():
         plan.expected[name] = value
-    # ---- the environment's size
+    # ---- the environment's size, and all of it as wanted after
     if mode != "factory":
         after = dict(board)
         for name in plan.deletes:
             after.pop(name, None)
         after.update(plan.sets)
         after.update(plan.protected_sets)
+        plan.intended = after
         plan.size_after = envtext.env_bytes(after, encoding)
         if probe.size is not None and plan.size_after > probe.size[1] - SIZE_MARGIN:
             plan.problem("overflow", f"the environment would take {plan.size_after} bytes; "
@@ -239,7 +271,49 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
         plan.warnings.append("the size of the default environment is not known before")
     # ---- the method
     _method(plan, probe, options, method, ram_addr, board, encoding, custom)
+    if default_shown and plan.method == "C" and not force:
+        plan.problem("default_env", "fw_printenv shows a default environment (bad CRC, or "
+                                    "fw_env.config points elsewhere): fw_setenv would replace "
+                                    "the board's real environment with it (an admin can "
+                                    "force it)")
+    _restore(plan, probe, options, encoding, custom)
     return plan
+
+
+def _restore(plan: Plan, probe: Probe, options: dict[str, Any], encoding: str,
+             custom: Optional[dict[str, Any]]) -> None:
+    """What is written back after the write (Plan.restore), checked before anything is
+    written: a value a setenv line can't carry goes by an import when method A can be
+    used, else the plan is refused."""
+    plan.restore = dict(plan.protected) if plan.mode == "factory" else {}
+    plan.restore.update(plan.protected_sets)
+    if probe.mode == "linux" or not plan.restore:
+        return   # (C writes them with the script)
+    parser = probe.parser if probe.parser in ("hush", "simple") else "simple"
+    line_max = max(int(options.get("line_max") or 256), 64)
+    for name, value in plan.restore.items():
+        if name in plan.unwritable:
+            plan.problem("unescapable", f"{name} (protected): the board's value can't be "
+                                        "written back (several lines or a control "
+                                        "character)")
+            continue
+        try:
+            if custom is not None:
+                template = custom["set"]
+                line = template.replace("{name}", name).replace(
+                    "{value}", custom_value(value, custom.get("quote", "none")))
+            else:
+                line = setenv_line(name, value, parser, force=plan.force and probe.setenv_force,
+                                   line_max=line_max, max_args=int(options.get("max_args") or 16),
+                                   encoding=encoding)
+            plan.restore_lines.append((name, line))
+        except Unescapable as e:
+            if custom is None and plan.ram_addr is not None and probe.env_import and \
+                    probe.binary and (probe.has("loady") or probe.has("loadx")):
+                plan.restore_import[name] = value
+            else:
+                plan.problem("unescapable", f"{name} (protected) could not be written back: "
+                                            f"{e}")
 
 
 def _lines(plan: Plan, probe: Probe, options: dict[str, Any], encoding: str,
@@ -271,21 +345,6 @@ def _lines(plan: Plan, probe: Probe, options: dict[str, Any], encoding: str,
     return bad
 
 
-def protected_lines(plan: Plan, probe: Probe, options: dict[str, Any], values: dict[str, str],
-                    encoding: str = "utf-8") -> list[tuple[str, str]]:
-    """setenv lines that write protected variables (a first set, a forced change, the
-    write-back after a factory reset): `values` name -> value."""
-    parser = probe.parser if probe.parser in ("hush", "simple") else "simple"
-    out = []
-    for name, value in values.items():
-        out.append((name, setenv_line(name, value, parser, force=plan.force and
-                                      probe.setenv_force, line_max=max(
-                                          int(options.get("line_max") or 256), 64),
-                                      max_args=int(options.get("max_args") or 16),
-                                      encoding=encoding)))
-    return out
-
-
 def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_addr: str,
             board: dict[str, str], encoding: str, custom: Optional[dict[str, Any]]) -> None:
     wanted_method = method if method and method != "auto" else (options.get("method") or "auto")
@@ -313,6 +372,9 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
                                         "fw_setenv (u-boot-tools / libubootenv)")
         plan.method = "C"
         for name, value in {**plan.sets, **plan.protected_sets}.items():
+            if "\t" in value:
+                plan.problem("unescapable", f"{name}: fw_setenv's script reads a tab as the "
+                                            "end of the name")
             if value != value.lstrip(" \t"):
                 plan.problem("unescapable", f"{name}: fw_setenv drops a value's leading "
                                             "blanks")
@@ -345,6 +407,7 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
         why_a = "this U-Boot has neither loady nor loadx"
     else:
         wanted_addr = ram_addr or options.get("ram_addr") or "${loadaddr}"
+        literal = bool(re.fullmatch(r"(0x)?[0-9A-Fa-f]+", wanted_addr.strip()))
         plan.ram_addr = resolve_addr(wanted_addr, board)
         if plan.ram_addr is None and wanted_addr == "${loadaddr}":
             for name in ADDR_FALLBACKS:
@@ -354,6 +417,11 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
                                 f"({hex(plan.ram_addr)})")
                     break
         why_a = ram_check(plan.ram_addr, len(plan.import_data), probe)
+        if not why_a and not probe.dram and not literal:
+            why_a = ("the board's DRAM is not known (no bdinfo) and the RAM address comes "
+                     "from its own variables: an admin sets an address in the profile")
+        if why_a:
+            plan.ram_addr = None
     if not imported:
         plan.method = "B"   # (nothing but protected variables, if any)
     elif wanted_method == "A":

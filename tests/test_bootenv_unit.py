@@ -4,9 +4,12 @@
     line, values over several lines, CRLF, comments, a name given twice, the export
     escapes), the text `env import -t` reads (backslashes escaped), CRC32 and POSIX
     cksum, differences;
-  * escape: setenv lines for hush (single quotes keep $ ; and blanks) and the simple
-    parser (blanks in a row, a trailing backslash, more than 16 words refused), a single
-    quote refused for both, the console's line limit, odd names, -f;
+  * names (strict: no ; $ quotes blanks, not starting with - or #) and values (no control
+    character) everywhere a name or value reaches a command line;
+  * escape: setenv lines for hush (single quotes keep $ ; and blanks; the name quoted too)
+    and the simple parser (blanks in a row, a trailing backslash, more than 16 words
+    refused), a single quote refused for both, the console's line limit, odd names, -f,
+    custom quoting (none passes plain values only);
   * profile: validation with the wrong part named, ${loadaddr} is no parameter, values
     filled in, the credentials (REDACTED keeps, "" clears, views never show them), the
     custom templates, an environment's text read into a profile;
@@ -16,7 +19,11 @@
     board's identity, the RAM address outside DRAM or too close to U-Boot), protected and
     write-once variables (kept with a warning, a first set, forced), exact (the others
     deleted, protected and volatile kept), factory (env default -a, -f only forced), the
-    read-back's comparison;
+    read-back's comparison, the whole environment intended after, the protected write-back
+    checked before anything is written (a value a setenv line can't carry goes by import
+    when A can be used, else refused), baudrate, the board's DRAM unknown, fw_printenv's
+    default environment;
+  * the bulk CSV: bounded, no sniffing (a crafted header is read at once);
   * section: config.json's bootenv section normalized, pruned, a default environment
     checked.
 
@@ -74,17 +81,41 @@ def test_envtext():
     print("envtext: printenv / export parsed, import text escaped, CRC32, cksum, diff  OK")
 
 
+def test_names_values():
+    for name in ("bootdelay", "serial#", "eth1addr", "a.b:c/d+e@f%g,h-i", "_x"):
+        assert envtext.safe_name(name), name
+    for name in ("-f", "#x", "x;$evil", "x;saveenv", "a b", "a=b", "", "x'y", 'x"y', "x\\y",
+                 "x$y", "x\x03", "x\ty", "x" * 129):
+        assert not envtext.safe_name(name), name
+        raises(profile.parse_vars, {name: "1"}, exc=SequenceError)
+        raises(escape.setenv_line, name, "1", "hush", exc=Unescapable)
+    for value in ("a\x03b", "a\x1bb", "a\x00", "a\x7f", "a\nb", "a\rb"):
+        assert envtext.has_control(value), value
+        raises(profile.parse_vars, {"x": value}, exc=SequenceError)
+        raises(escape.setenv_line, "x", value, "hush", exc=Unescapable)
+        raises(escape.custom_value, value, "single", exc=Unescapable)
+    assert not envtext.has_control("a\tb") and envtext.has_control("a\tb", tab=False)
+    env = envtext.parse("-f=x\nok=1\nbad=a\x1b[31mb\n")
+    assert env.unsafe == {"-f", "bad"} and "ok" not in env.unsafe, env.unsafe
+    # a reset command holds no parameter and nothing a command line would read
+    for command in ("reset; saveenv", "reset {x}", "reboot $(x)", "a`b`"):
+        raises(profile.parse_profile, {"options": {"reset": {"method": "command",
+                                                              "command": command}}},
+               contains="reset.command", exc=SequenceError)
+    print("names and values: strict names, no control characters, plain reset commands  OK")
+
+
 def test_escape():
     line = escape.setenv_line
     assert line("bootargs", "console=ttyS0 root=/dev/mmcblk0p2 rw", "hush") == \
-        "setenv bootargs 'console=ttyS0 root=/dev/mmcblk0p2 rw'"
+        "setenv 'bootargs' 'console=ttyS0 root=/dev/mmcblk0p2 rw'"
     assert line("bootcmd", "run a; bootm ${loadaddr}", "hush") == \
-        "setenv bootcmd 'run a; bootm ${loadaddr}'"
-    assert line("x", "a  b\tc ", "hush") == "setenv x 'a  b\tc '"
-    assert line("x", "", "hush") == "setenv x"
+        "setenv 'bootcmd' 'run a; bootm ${loadaddr}'"
+    assert line("x", "a  b\tc ", "hush") == "setenv 'x' 'a  b\tc '"
+    assert line("x", "", "hush") == "setenv 'x'"
     assert line("ethaddr", "00:11:22:33:44:55", "hush", force=True) == \
-        "setenv -f ethaddr '00:11:22:33:44:55'"
-    assert line("serial#", "A1", "simple") == "setenv serial# 'A1'"
+        "setenv -f 'ethaddr' '00:11:22:33:44:55'"
+    assert line("serial#", "A1", "simple") == "setenv 'serial#' 'A1'"
     raises(line, "x", "it's", "hush", contains="single quote", exc=Unescapable)
     raises(line, "x", "it's", "simple", contains="single quote", exc=Unescapable)
     raises(line, "x", "a  b", "simple", contains="blanks", exc=Unescapable)
@@ -92,6 +123,7 @@ def test_escape():
     raises(line, "x", "a\\", "simple", contains="backslash", exc=Unescapable)
     raises(line, "x", " ".join(["w"] * 15), "simple", contains="words", exc=Unescapable)
     assert line("x", " ".join(["w"] * 14), "simple")
+    raises(line, "-f", "ethaddr", "hush", contains="name", exc=Unescapable)
     # an unknown parser gets the simple parser's (stricter) rules
     raises(line, "x", "a  b", "unknown", exc=Unescapable)
     raises(line, "x", "v" * 300, "hush", contains="more than the console takes", exc=Unescapable)
@@ -101,7 +133,9 @@ def test_escape():
     assert escape.custom_value("a b", "double") == '"a b"'
     assert escape.custom_value('say "hi"', "double") == '"say \\"hi\\""'
     assert escape.custom_value("a b", "backslash") == "a\\ b"
+    assert escape.custom_value("a;b$c", "backslash") == "a\\;b\\$c"
     assert escape.custom_value("a b", "none") == "a b"
+    raises(escape.custom_value, "a;reboot", "none", contains="unquoted", exc=Unescapable)
     print("escape: hush and simple parser lines, refusals, line limit, custom quoting  OK")
 
 
@@ -132,7 +166,8 @@ def test_profile():
     p3, _w = profile.parse_profile({"vars": {}, "credentials": {"stop_string": ""}}, p)
     assert p3["credentials"]["stop_string"] == ""
     # errors name the part
-    for raw, part in (({"vars": {"a b": "1"}}, "vars."),
+    for raw, part in (({"vars": {"a b": "1"}}, "vars."), ({"vars": {"-f": "1"}}, "vars."),
+                      ({"vars": {"a": "x\x03reboot"}}, "control character"),
                       ({"vars": {"a": "x\ny"}}, "line break"),
                       ({"type": "x"}, "type"),
                       ({"options": {"ram_addr": "nowhere"}}, "ram_addr"),
@@ -188,7 +223,7 @@ def test_plan():
     assert not pl.sets and pl.method == "B"
     # no env import / no loady: B; a value B can't write is then refused
     pl = make_plan({"x": "a b"}, "merge", BOARD, probe(env_import=False), opts())
-    assert pl.method == "B" and pl.lines == [("x", "setenv x 'a b'")] and not pl.problems
+    assert pl.method == "B" and pl.lines == [("x", "setenv 'x' 'a b'")] and not pl.problems
     pl = make_plan({"x": "it's"}, "merge", BOARD, probe(env_import=False), opts())
     assert pl.problems and pl.problems[0][0] == "unescapable", pl.problems
     pl = make_plan({"x": "it's"}, "merge", BOARD, probe(), opts())
@@ -219,6 +254,16 @@ def test_plan():
     assert "no RAM address" in pl.problems[0][1]
     pl = make_plan({"x": "1"}, "merge", {"kernel_addr_r": "0x40400000"}, probe(), opts())
     assert pl.method == "A" and pl.ram_addr == 0x40400000 and "kernel_addr_r" in pl.warnings[0]
+    # the board's DRAM unknown (no bdinfo): A only with an admin's literal address
+    pl = make_plan({"x": "1"}, "merge", BOARD, probe(dram=[], sp=None, relocaddr=None), opts())
+    assert pl.method == "B" and pl.ram_addr is None, pl.to_dict()
+    pl = make_plan({"x": "1"}, "merge", BOARD, probe(dram=[], sp=None, relocaddr=None),
+                   opts(ram_addr="0x40200000"))
+    assert pl.method == "A" and pl.ram_addr == 0x40200000
+    # no stack pointer: 64 MiB below relocaddr (and the environment's size) is U-Boot's
+    pl = make_plan({"x": "1"}, "merge", BOARD, probe(sp=None), opts(), ram_addr="0x5BF00000",
+                   method="A")
+    assert "too close" in pl.problems[0][1], pl.problems
     assert plan.resolve_addr("${loadaddr}", BOARD) == 0x40200000
     assert plan.resolve_addr("82000000", {}) == 0x82000000
     # overflow: refused before anything is written
@@ -237,11 +282,11 @@ def test_plan():
     assert pl.protected_sets == {"eth1addr": "66:55:44:33:22:11"}
     pl = make_plan({"ethaddr": "66:55:44:33:22:11"}, "merge", BOARD, probe(), opts(), force=True)
     assert pl.protected_sets == {"ethaddr": "66:55:44:33:22:11"} and not pl.problems
+    assert pl.restore_lines == [("ethaddr", "setenv -f 'ethaddr' '66:55:44:33:22:11'")], \
+        pl.restore_lines
     pl = make_plan({"ethaddr": "66:55:44:33:22:11"}, "merge", BOARD,
                    probe(setenv_force=False), opts(), force=True)
     assert pl.problems and "-f" in pl.problems[0][1]
-    lines = plan.protected_lines(pl, probe(), opts(), {"ethaddr": "66:55:44:33:22:11"})
-    assert lines == [("ethaddr", "setenv -f ethaddr '66:55:44:33:22:11'")], lines
     # exact: the others deleted, protected and volatile kept
     pl = make_plan({"bootdelay": "2", "loadaddr": "0x40200000"}, "exact", BOARD, probe(),
                    opts())
@@ -250,9 +295,39 @@ def test_plan():
     assert plan.verify(pl, {k: v for k, v in BOARD.items() if k != "old"}) == []
     assert plan.verify(pl, {**{k: v for k, v in BOARD.items() if k != "old"}, "extra": "1"}) \
         == [{"name": "extra", "want": None, "have": "1"}]
+    assert pl.intended == {k: v for k, v in BOARD.items() if k != "old"}
+    # exact leaves names it can't name (and U-Boot's undeletable ones)
+    pl = make_plan({}, "exact", {**BOARD, "-f": "x", "baudrate": "115200"}, probe(), opts())
+    assert "-f" not in pl.deletes and "baudrate" not in pl.deletes and "old" in pl.deletes
+    assert any("'-f' is left" in w for w in pl.warnings), pl.warnings
+    # control characters and odd names in what is wanted: refused
+    pl = make_plan({"x": "a\x03reboot"}, "merge", BOARD, probe(), opts())
+    assert pl.problems[0][0] == "invalid", pl.problems
+    pl = make_plan({"-f": "ethaddr"}, "merge", BOARD, probe(), opts())
+    assert pl.problems[0][0] == "invalid", pl.problems
+    # baudrate: the console's speed would change under the job
+    pl = make_plan({"baudrate": "9600"}, "merge", BOARD, probe(), opts())
+    assert pl.problems[0][0] == "baudrate"
+    assert not make_plan({"baudrate": "9600"}, "merge", BOARD, probe(), opts(),
+                         force=True).problems
     # factory: env default -a; only -f: forced only
     pl = make_plan({"x": "1"}, "factory", BOARD, probe(), opts())
-    assert not pl.problems and pl.sets == {"x": "1"}
+    assert not pl.problems and pl.sets == {"x": "1"} and pl.intended is None
+    # factory: every protected value written back, checked first: a line it can't take
+    # goes by import (A), else the plan is refused before env default runs
+    board = {**BOARD, "keep": "it's", "big": "y" * 400}
+    pl = make_plan({}, "factory", board, probe(), opts(protected=["ethaddr", "serial#", "keep",
+                                                                   "big"]))
+    assert not pl.problems, pl.problems
+    assert set(pl.restore) == {"ethaddr", "serial#", "keep", "big"}
+    assert set(pl.restore_import) == {"keep", "big"} and \
+        {n for n, _l in pl.restore_lines} == {"ethaddr", "serial#"}
+    pl = make_plan({}, "factory", board, probe(env_import=False),
+                   opts(protected=["ethaddr", "keep"]))
+    assert pl.problems and "keep (protected) could not be written back" in pl.problems[0][1]
+    pl = make_plan({}, "factory", {**BOARD, "ml": "a\nb"}, probe(), opts(protected=["ml"]),
+                   multiline={"ml"})
+    assert pl.problems and "ml (protected)" in pl.problems[0][1]
     pl = make_plan({}, "factory", BOARD, probe(env_default="-f"), opts())
     assert "env default -f" in pl.problems[0][1]
     pl = make_plan({}, "factory", BOARD, probe(env_default="-f"), opts(), force=True)
@@ -269,6 +344,14 @@ def test_plan():
     assert "runs Linux" in pl.problems[0][1]
     pl = make_plan({"x": "1"}, "factory", BOARD, probe(mode="linux", fw_tools=True), opts())
     assert "fw_setenv has no default" in pl.problems[0][1]
+    # fw_printenv showed its default environment (bad CRC): C refused unless forced
+    pl = make_plan({"x": "1"}, "merge", BOARD, probe(mode="linux", fw_tools=True), opts(),
+                   default_shown=True)
+    assert pl.problems[0][0] == "default_env"
+    assert not make_plan({"x": "1"}, "merge", BOARD, probe(mode="linux", fw_tools=True), opts(),
+                         default_shown=True, force=True).problems
+    pl = make_plan({"x": "a\tb"}, "merge", BOARD, probe(mode="linux", fw_tools=True), opts())
+    assert "tab" in pl.problems[0][1]
     # custom: B with its templates; a delete without a delete template refused
     custom = dict(profile.CUSTOM, set="config set {name} {value}", delete="", quote="double")
     pl = make_plan({"x": "a b", "old": ""}, "merge", BOARD, probe(mode="custom"), opts(),
@@ -279,6 +362,25 @@ def test_plan():
     pl = make_plan({"x": "a\nb"}, "merge", BOARD, probe(), opts())
     assert pl.problems[0][0] == "multiline"
     print("plan: methods from the probe, pre-checks, protected, exact, factory, verify  OK")
+
+
+def test_csv():
+    import time
+    from ser2netweb.bootenv.service import parse_rows_csv
+    targets, key = parse_rows_csv("serial#;ip\nA1;10.0.0.1\nB2;10.0.0.2\n", {"ip"},
+                                  lambda ref: None)
+    assert key == "serial#" and targets[0].by_serial == {"A1": {"ip": "10.0.0.1"},
+                                                         "B2": {"ip": "10.0.0.2"}}
+    targets, key = parse_rows_csv("mapping\tip\nm1\t10.0.0.1\n", {"ip"}, lambda r: r)
+    assert key == "mapping" and targets[0].mapping == "m1"
+    t0 = time.perf_counter()   # (csv.Sniffer took minutes on this; now refused at once)
+    raises(parse_rows_csv, ',"' * 20000, set(), lambda r: r, exc=SequenceError)
+    raises(parse_rows_csv, "mapping\n" + "x\n" * 10001, set(), lambda r: r,
+           contains="rows", exc=SequenceError)
+    raises(parse_rows_csv, "mapping,ip\nm1," + "1" * 2000 + "\n", {"ip"}, lambda r: r,
+           contains="field", exc=SequenceError)
+    assert time.perf_counter() - t0 < 2.0
+    print("bulk CSV: separator from the header, bounded rows / lines / fields, fast  OK")
 
 
 def test_section():
@@ -320,9 +422,11 @@ def test_section():
 
 def main():
     test_envtext()
+    test_names_values()
     test_escape()
     test_profile()
     test_plan()
+    test_csv()
     test_section()
 
 

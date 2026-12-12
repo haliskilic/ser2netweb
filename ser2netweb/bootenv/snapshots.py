@@ -23,6 +23,7 @@ import time
 from typing import Any, Optional
 
 KEEP_PER_MAPPING = 100
+DIRTY = "dirty.json"
 KINDS = ("pull", "backup", "after")
 IDENTITY = ("serial#", "ethaddr", "board", "board_name")
 _FILE = re.compile(r"(\d+)-([0-9a-f]{12})\.json")
@@ -69,7 +70,7 @@ class Snapshots:
     def save(self, mapping: str, mapping_name: str, kind: str, vars: dict[str, str], *,
              by: str = "", job: str = "", version: str = "",
              size: Optional[tuple[int, int]] = None, multiline: Any = (),
-             notes: Any = ()) -> dict[str, Any]:
+             notes: Any = (), unsafe: Any = ()) -> dict[str, Any]:
         """Keep a snapshot; it (with its id)."""
         sid = secrets.token_hex(6)
         taken = time.time()
@@ -77,6 +78,7 @@ class Snapshots:
                 "taken": round(taken, 3), "by": by, "job": job,
                 "identity": identity_of(vars, version), "vars": dict(vars),
                 "size": list(size) if size else None, "multiline": sorted(multiline),
+                "unsafe": sorted(unsafe),
                 "notes": list(notes)[:20]}
         folder = self._dir(mapping)
         with self._lock:
@@ -143,12 +145,40 @@ class Snapshots:
             return True
         return False
 
+    # a mapping marked dirty (service.BootEnv: its board's RAM environment changed and not
+    # stored): <mapping>/dirty.json
+    def mark(self, mid: str, info: dict[str, Any]) -> None:
+        folder = self._dir(mid)
+        with self._lock:
+            os.makedirs(folder, exist_ok=True)
+            tmp = os.path.join(folder, DIRTY + ".tmp")
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(info, fh)
+            os.replace(tmp, os.path.join(folder, DIRTY))
+
+    def unmark(self, mid: str) -> None:
+        with self._lock, contextlib.suppress(FileNotFoundError):
+            os.remove(os.path.join(self._dir(mid), DIRTY))
+
+    def marks(self) -> dict[str, dict[str, Any]]:
+        out = {}
+        for mid in self._mappings():
+            try:
+                with open(os.path.join(self._dir(mid), DIRTY), encoding="utf-8") as fh:
+                    info = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            out[mid] = info if isinstance(info, dict) else {}
+        return out
+
     def prune(self, mapping_ids: set[str]) -> int:
         """The folders of mappings that are gone; how many."""
         gone = 0
         for mid in self._mappings():
             if mid in mapping_ids:
                 continue
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(self._dir(mid), DIRTY))
             for _ms, _sid, path in self._files(mid):
                 with contextlib.suppress(OSError):
                     os.remove(path)

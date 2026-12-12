@@ -45,7 +45,8 @@ class UBootSim:
                  env_size=8192, keyed="", bootdelay=2, linux=False, cbsize=1024,
                  rx_buffer=0, write_once=("ethaddr", "serial#"), env_default="-a",
                  setenv_force=True, tick=0.05, prompt="=> ", defaults=None,
-                 login=("root", "secret"), saveenv_text=None):
+                 login=("root", "secret"), saveenv_text=None, save_fails=0,
+                 bad_crc=False, tool_defaults=None, printing=False):
         self.version, self.parser = version, parser
         base = {"bootdelay": str(bootdelay), "baudrate": "115200",
                 "loadaddr": "0x40200000", "bootcmd": "run distro_bootcmd",
@@ -60,6 +61,13 @@ class UBootSim:
         self.env_default, self.setenv_force = env_default, setenv_force
         self.tick, self.prompt, self.login_pw = tick, prompt, login
         self.saveenv_text = saveenv_text
+        # saveenv erases the (single) copy, then fails this many times ("Flash buffer write
+        # timeout", as QEMU 8.2's pflash does)
+        self.save_fails = save_fails
+        # Linux: fw_printenv shows the tools' compiled-in default (u-boot-tools on a board
+        # whose environment was never saved); fw_setenv -s writes onto that default
+        self.bad_crc, self.tool_defaults = bad_crc, dict(tool_defaults or {})
+        self.printing = printing   # keeps printing (a boot, a flash write) until stopped
         self.out = lambda data: None   # set by the transport
         self.state = "off"             # off, autoboot, prompt, rx, kernel, login, password, shell
         self.line = ""
@@ -81,6 +89,17 @@ class UBootSim:
         self.out(text.encode("utf-8") if isinstance(text, str) else text)
 
     # ---------------- boot
+    async def _print(self) -> None:
+        n = 0
+        while self.printing:
+            n += 1
+            self.say(f"Writing block {n} ...\r\n")
+            await asyncio.sleep(0.1)
+
+    def start_printing(self) -> None:
+        self.printing = True
+        asyncio.ensure_future(self._print())
+
     def power_on(self) -> None:
         """Boot (again) from the stored environment."""
         if self._task is not None:
@@ -212,7 +231,12 @@ class UBootSim:
         elif st == "heredoc":
             path, mark, lines = self.heredoc   # type: ignore[misc]
             if line == mark:
-                self.files[path] = "".join(x + "\n" for x in lines)
+                if path.startswith("b64:"):
+                    import base64
+                    path = path[4:]
+                    self.files[path] = base64.b64decode("".join(lines)).decode("utf-8")
+                else:
+                    self.files[path] = "".join(x + "\n" for x in lines)
                 self.heredoc = None
                 self.state = "shell"
                 self.say("# ")
@@ -417,6 +441,13 @@ class UBootSim:
             if self.saveenv_text is not None:
                 self.say(self.saveenv_text)
                 return
+            if self.save_fails:
+                self.save_fails -= 1
+                self.stored = {}   # (erased, then the write failed: bad CRC at the next boot)
+                self.say("Saving Environment to Flash... Erasing Flash...\r\n. done\r\n"
+                         "Erased 1 sectors\r\nWriting to Flash... Flash buffer write timeout"
+                         "\r\nFailed (1)\r\n")
+                return
             self.say("Saving Environment to Flash... Erasing Flash...\r\n. done\r\n"
                      "Writing to Flash... done\r\nOK\r\n")
             self.stored = dict(self.env)
@@ -483,8 +514,8 @@ class UBootSim:
                 raise _Usage("Usage:\r\nenv default [-f] -a\r\n")
             if self.env_default == "-f" and not force:
                 raise _Usage("Usage:\r\nenv default -f\r\n")
-            keep = {} if force else {k: v for k, v in self.env.items() if k in self.write_once}
-            self.env = {**self.defaults, **keep}
+            # (as U-Boot 2025.01 does: write-once variables go too, with or without -f)
+            self.env = dict(self.defaults)
             self.say("## Resetting to default environment\r\n")
         elif sub == "delete":
             for name in [a for a in args[1:] if not a.startswith("-")]:
@@ -505,8 +536,10 @@ class UBootSim:
     def _shell(self, line: str) -> None:
         self.commands_run.append(line)
         m = re.match(r"cat > (\S+) <<'(\S+)'$", line)
-        if m:
-            self.heredoc = (m.group(1), m.group(2), [])
+        b = re.match(r"umask 077; base64 -d > (\S+) <<'(\S+)'$", line)
+        if m or b:
+            self.heredoc = (m.group(1) if m else "b64:" + b.group(1),
+                            (m or b).group(2), [])
             self.state = "heredoc"
             self.say("> ")
             return
@@ -527,16 +560,22 @@ class UBootSim:
         if name == "echo":
             return " ".join(argv[1:]) + "\r\n"
         if name == "command" and argv[1:2] == ["-v"]:
-            found = [a for a in argv[2:] if a in ("fw_printenv", "fw_setenv")]
+            found = [a for a in argv[2:] if a in ("fw_printenv", "fw_setenv", "base64",
+                                                  "cksum")]
             self.rc = 0 if len(found) == len(argv[2:]) else 1
             return "".join(f"/usr/bin/{a}\r\n" for a in found)
         if name == "fw_printenv":
+            if self.bad_crc:
+                return "Warning: Bad CRC, using default environment\r\n" + "".join(
+                    f"{k}={v}\r\n" for k, v in sorted(self.tool_defaults.items()))
             return "".join(f"{k}={v}\r\n" for k, v in sorted(self.stored.items()))
         if name == "fw_setenv" and argv[1:2] == ["-s"]:
             text = self.files.get(argv[2])
             if text is None:
                 self.rc = 1
                 return f"fw_setenv: {argv[2]}: No such file\r\n"
+            if self.bad_crc:   # (writes onto the tools' default)
+                self.stored, self.bad_crc = dict(self.tool_defaults), False
             for ln in text.splitlines():
                 k, _sp, v = ln.partition(" ")
                 if v.strip() == "":
@@ -556,6 +595,10 @@ class UBootSim:
             return f"{posix_cksum(data)} {len(data)} {argv[1]}\r\n"
         if name == "rm":
             self.files.pop(argv[-1], None)
+            return ""
+        if name == "exit":
+            self.state = "login"
+            self.say("\r\nboard login: ")
             return ""
         if name == "reboot":
             self.say("reboot: Restarting system\r\n")

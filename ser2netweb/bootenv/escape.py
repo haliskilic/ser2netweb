@@ -24,11 +24,15 @@ from __future__ import annotations
 
 import re
 
+from . import envtext
+
 PARSERS = ("hush", "simple", "unknown")
 QUOTES = ("none", "single", "double", "backslash")
 LINE_MAX_DEFAULT = 256      # CONFIG_SYS_CBSIZE of older boards (newer ones: 1024 or more)
 MAX_ARGS_DEFAULT = 16       # CONFIG_SYS_MAXARGS
-_NAME_PLAIN = re.compile(r"[A-Za-z0-9_.#:/+@%,-]+")
+# what the "none" quoting of a custom profile passes as it is (anything else is refused:
+# a device's command line might read it)
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9_.:/+@%,=\- ]*")
 
 
 class Unescapable(ValueError):
@@ -47,12 +51,15 @@ def setenv_line(name: str, value: str, parser: str, *, force: bool = False,
                 command: str = "setenv", encoding: str = "utf-8") -> str:
     """The command that sets `name` to `value` (an empty value deletes it) for `parser`
     (PARSERS). Raises Unescapable."""
-    if not _NAME_PLAIN.fullmatch(name):
+    if not envtext.safe_name(name):
         raise Unescapable("the name holds characters a command line would read (only "
-                          "letters, digits and _ . # : / + @ % , - are written)")
-    head = f"{command} -f {name}" if force else f"{command} {name}"
-    if "\n" in value or "\r" in value:
-        raise Unescapable("the value holds a line break")
+                          "letters, digits and _ . # : / + @ % , - are written, and not a "
+                          "- or # first)")
+    # (the name quoted too, for both parsers: never a word U-Boot could read otherwise)
+    head = f"{command} -f '{name}'" if force else f"{command} '{name}'"
+    if envtext.has_control(value):
+        raise Unescapable("the value holds a control character (a line break, Ctrl-C, Esc, "
+                          "...), which is never sent to a board")
     if value == "":
         line = head
     elif parser == "hush":
@@ -81,12 +88,16 @@ def custom_value(value: str, quote: str) -> str:
     """A value for a custom profile's set template (QUOTES): as it is, in single quotes
     (no single quote inside), in double quotes (\\" and \\\\ escaped) or with blanks and
     quotes backslash-escaped. Raises Unescapable."""
-    if "\n" in value or "\r" in value:
-        raise Unescapable("the value holds a line break")
+    if envtext.has_control(value, tab=False):
+        raise Unescapable("the value holds a control character, which is never sent to a "
+                          "board")
     if quote == "single":
         return _quoted_single(value)
     if quote == "double":
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     if quote == "backslash":
-        return re.sub(r"([\\\s'\"$;&|<>()`])", r"\\\1", value)
+        return re.sub(r"([\\\s'\"$;&|<>()`{}#*?~!])", r"\\\1", value)
+    if not _PLAIN_VALUE.fullmatch(value):
+        raise Unescapable("the profile passes values unquoted, so only letters, digits, "
+                          "blanks and _ . : / + @ % , = - are written")
     return value

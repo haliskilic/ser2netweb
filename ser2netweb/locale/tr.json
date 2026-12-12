@@ -4086,7 +4086,6 @@
   "exact: the others are deleted (protected ones kept)": "tam: diğerleri silinir (korunanlar kalır)",
   "factory: the default environment, then the profile on top": "fabrika: önce varsayılan ortam, sonra üzerine profil",
   "holds a line break: a value of several lines can't be written through the console": "satır sonu içeriyor: birkaç satırlık bir değer konsoldan yazılamaz",
-  "is no variable name (1 to {0} characters, no '=' or blanks)": "bir değişken adı değil (1-{0} karakter, '=' ya da boşluk olmadan)",
   "merge: only the listed variables change": "birleştir: yalnızca listelenen değişkenler değişir",
   "must be a header line such as “Authorization: Bearer …”": "“Authorization: Bearer …” gibi bir başlık satırı olmalı",
   "must be a hex address (such as 0x82000000) or a variable (such as ${loadaddr})": "onaltılık bir adres (0x82000000 gibi) ya da bir değişken (${loadaddr} gibi) olmalı",
@@ -4132,5 +4131,13 @@
   "{0} is not set": "{0} tanımlı değil",
   "{0} variables": "{0} değişken",
   "{0} variables read": "{0} değişken okundu",
-  "“Bootloader: apply” reaches only the bootloader environment’s calls (/api/v1/bootenv/…, /api/v1/mappings/{id}/bootenv…) and applies there as an admin does, in every mode: for provisioning scripts.": "“Önyükleyici: uygula” yalnızca önyükleyici ortamı çağrılarına (/api/v1/bootenv/…, /api/v1/mappings/{id}/bootenv…) ulaşır ve orada her kipte bir yöneticinin yaptığı gibi uygular: hazırlık (provisioning) betikleri için."
+  "“Bootloader: apply” reaches only the bootloader environment’s calls (/api/v1/bootenv/…, /api/v1/mappings/{id}/bootenv…) and applies there as an admin does, in every mode: for provisioning scripts.": "“Önyükleyici: uygula” yalnızca önyükleyici ortamı çağrılarına (/api/v1/bootenv/…, /api/v1/mappings/{id}/bootenv…) ulaşır ve orada her kipte bir yöneticinin yaptığı gibi uygular: hazırlık (provisioning) betikleri için.",
+  "An earlier job left this board’s RAM environment changed and not stored: no job saves it until the board is reset (ask for a reset first). {0}": "Önceki bir iş bu kartın RAM'deki ortamını değiştirip kalıcı yapmadan bıraktı: kart sıfırlanana kadar hiçbir iş onu kaydetmez (önce sıfırlama isteyin). {0}",
+  "Operators use the profile of the mapping's default environment only.": "Operatörler yalnızca eşlemenin varsayılan ortamının profilini kullanır.",
+  "Reset the board first": "Önce kartı sıfırla",
+  "The board was reset: clear the mark": "Kart sıfırlandı: işareti kaldır",
+  "holds a control character (Ctrl-C, Esc, ...), which is never sent to a board": "bir denetim karakteri (Ctrl-C, Esc, ...) içeriyor; bu bir karta asla gönderilmez",
+  "is no variable name that can be written: 1 to {0} letters, digits or _ . : / + @ % , # -, not starting with - or #": "yazılabilecek bir değişken adı değil: 1-{0} harf, rakam ya da _ . : / + @ % , # - olmalı; - ya da # ile başlamamalı",
+  "must be a plain command without parameters, quotes or ; $ | & < > (such as reset or reboot)": "parametre, tırnak ya da ; $ | & < > içermeyen düz bir komut olmalı (reset ya da reboot gibi)",
+  "the board kept printing: nothing was sent to it": "kart yazdırmayı sürdürdü: ona hiçbir şey gönderilmedi"
 }
