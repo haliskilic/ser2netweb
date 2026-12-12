@@ -488,12 +488,15 @@ class UsbLending:
     def release(self, busid: str, reason: str, stray: bool = False,
                 seen: Optional[Export] = None) -> dict[str, Any]:
         """End an export (or, `stray`, give back a device bound to usbip-host that no export
-        has: nothing happens when it was lent out in the meantime). `seen`: the export the
-        watcher found ended; nothing happens when it is gone by now (given back in the
-        meantime, while the watcher looked: its steps make the status look ended too)."""
+        has: nothing happens when it was lent out in the meantime, or is no longer bound to
+        usbip-host: a usb.release that ran while the watcher looked has popped its export
+        before giving it back, so the watcher saw it bound with no export). `seen`: the
+        export the watcher found ended; nothing happens when it is gone by now (given back
+        in the meantime, while the watcher looked: its steps make the status look ended
+        too)."""
         with self.helper.lock:
-            if stray and busid in self.exports:
-                return {"released": False, "driver": USBIP_HOST}
+            if stray and (busid in self.exports or self.sysfs.driver(busid) != USBIP_HOST):
+                return {"released": False, "driver": self.sysfs.driver(busid)}
             if seen is not None and self.exports.get(busid) is not seen:
                 return {"released": False, "driver": self.sysfs.driver(busid)}
             exp = self.exports.pop(busid, None)

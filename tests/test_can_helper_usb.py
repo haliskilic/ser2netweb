@@ -19,7 +19,8 @@ drivers/base/bus.c), through a helper serving on a Unix socket and the real clie
     ser2netweb asks (a wrong lease refused), when the time is over, when the client went
     away (usbip_status back to 1), on a stub error (3), on unplugging (no rebind; plugged in
     again it goes to its own driver and can be lent again); usb.renew moves the end; what
-    usb.release gives back while the watcher looks is not given back (or ended) once more;
+    usb.release gives back while the watcher looks is not given back (or ended) once more,
+    nor taken for a device bound to usbip-host with no lending;
   * at the start: an allow-listed device left bound to usbip-host is given back, one of
     another kind is left alone; rebind is never written for a device usbip-host did not
     take since it was plugged in (the stand-in kernel fails the test then).
@@ -713,11 +714,29 @@ def test_watcher():
         assert k.writes == [("bus/usb/devices/1-2/usbip_sockfd", "-1"), *GIVE_BACK], k.writes
         assert back_to_its_driver(k) and len(lent.ended) == 6, list(lent.ended)[6:]
         conn.close()
+        # usb.release pops the export before it gives the device back: a watcher looking
+        # in between sees it bound to usbip-host with no lending. Once it may act, the
+        # device is back with its driver: no stray to give back, nothing written or ended
+        conn = lend(lease="L7")
+        waiting.clear()
+        done.clear()
+        try:
+            with lock:
+                r.helper.lock = Watched()
+                exp = lent.exports.pop("1-2")                   # (as usb.release: first
+                assert waiting.wait(5), "the watcher takes it for a stray"
+                lent.give_back("1-2", exp.driver)               # the export, then the device)
+            assert done.wait(5)
+        finally:
+            r.helper.lock = lock
+        assert k.writes == [("bus/usb/devices/1-2/usbip_sockfd", "-1"), *GIVE_BACK], k.writes
+        assert back_to_its_driver(k) and len(lent.ended) == 6, list(lent.ended)[6:]
+        conn.close()
         lent.stop()
     print("watcher: gives back when the client goes away (1), on a stub error (3), at the "
           "end of the time (-1 first), on unplugging (no rebind; plugged in again it is its "
           "driver's and can be lent again), and an allow-listed device bound by hand; not "
-          "once more what ser2netweb gave back while it looked  OK")
+          "once more, nor as a stray, what ser2netweb gave back while it looked  OK")
 
 
 def test_recovery():
