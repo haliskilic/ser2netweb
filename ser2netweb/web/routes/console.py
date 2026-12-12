@@ -207,6 +207,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes were typed to the device (never what)
+        # who types here: a command sequence's start dialog lists it (bridge.other_writers),
+        # and while one holds the port what is typed is discarded and counted under it
+        source = f"web console {ctx.actor(websocket)} ({v.peer})"
+        if interactive:
+            mon.writer_label = source
 
         async def sender() -> None:
             while True:
@@ -228,7 +233,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
                 if data and interactive:
-                    await v.runner.serial_write(data)
+                    await v.runner.serial_write(data, source)
                     written[0] += len(data)
 
         try:
@@ -240,6 +245,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         finally:
             v.runner.discard_monitor(mon)
             await _end(websocket, "console", v, code, reason, written[0])
+            # the repeating commands this user started from the console of this mapping end
+            # with its last console or hex view of it, unless one opens again within a few
+            # seconds (switching views; ser2netweb/sequences/jobs.py)
+            if not viewers.open_for(v.who, v.mapping.id):
+                who, mid = v.who, v.mapping.id
+                state.sequences.console_closed(ctx.actor(websocket), mid,
+                                               lambda: viewers.open_for(who, mid) > 0)
             if written[0]:  # who wrote to the device, and how much (bounded: console_writes)
                 state.console_writes.add(client_ip(websocket), ctx.actor(websocket),
                                          "console_close",
@@ -370,6 +382,10 @@ class _Viewers:
         self._open.update(self._keys(who, mid))
         return ""
 
+    def open_for(self, who: tuple, mid: str) -> int:
+        """The consoles and hex views of `mid` open for `who`."""
+        return self._open.get(("user", who, mid), 0)
+
     def leave(self, who: tuple, mid: str) -> None:
         for k in self._keys(who, mid):
             self._open[k] -= 1
@@ -444,7 +460,10 @@ class _Feed:
 
 
 class _Monitor(_Feed):
-    """A browser console observer: what the device sends (runner.add_monitor)."""
+    """A browser console observer: what the device sends (runner.add_monitor).
+    `writer_label`: who types to the device through it ("" for a read-only console)."""
+
+    writer_label = ""
 
     def feed(self, data: bytes) -> None:
         if data:

@@ -12,6 +12,7 @@ One module per area; each exposes ``routes(ctx)``:
   settings   the Settings page and its forms, mappings export/import
   mappings   dashboard, mapping table/form/actions, log and console panels
   console    the console and hex-view WebSockets, the console's serial BREAK
+  console_seq the console's command library, sequences, jobs, file transfers (and REST)
   cluster    LAN cluster view, remote control and remote edit
   fleet      the Fleet updates page: the updates of this node, the cluster's and remote ones
   system     /healthz, /metrics, serial port list
@@ -28,7 +29,7 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import (can, can_pages, can_record, cluster, console, fleet, login, mappings,
+from . import (can, can_pages, can_record, cluster, console, console_seq, fleet, login, mappings,
                settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
@@ -76,6 +77,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *build_api_routes(state),
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break
         *console.routes(ctx),
+        # the console's commands panel: library, runs, jobs, file transfers (/api/console)
+        *console_seq.routes(ctx),
         *mappings.routes(ctx),
         # the CAN buses' calls for the pages (/api/can) and their stream
         *can.routes(ctx),

@@ -26,6 +26,7 @@ from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import console_seq as console_routes
 from .routes import fleet as fleet_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
@@ -45,11 +46,11 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.9.0"
+API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet")
+                "fleet", "console-sequences")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -794,6 +795,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # the console's command library, sequences, jobs and file transfers
+        *console_routes.api_routes(state),
     ]
 
 
@@ -1067,6 +1070,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(console_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1410,7 +1414,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "state waiting-ring, `fleet` (1.9.0): the Fleet "
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
-                                            "`name`, `id` and `caller` here).")},
+                                            "`name`, `id` and `caller` here, "
+                                            "`console-sequences` (1.10.0): the console's "
+                                            "command library, sequences, jobs and "
+                                            "XMODEM/YMODEM transfers under /console/...).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1632,5 +1639,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **console_routes.openapi_paths(op),
         },
     }

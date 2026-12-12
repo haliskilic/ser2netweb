@@ -26,8 +26,8 @@ from ...i18n import _, ngettext
 from ...notify import no_data_for
 from . import ops, updates
 from .common import (
-    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, notice, read_form,
-    reason, sees_to_device, start_failed,
+    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, has_role, notice,
+    read_form, reason, sees_to_device, start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -495,8 +495,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not m:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         me = current_user(request)  # what the console WebSockets will allow this user
+        interactive = console_interactive(me, m)
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
-                      interactive=console_interactive(me, m), to_device=sees_to_device(me, m),
+                      interactive=interactive, to_device=sees_to_device(me, m),
+                      # the commands panel (routes/console_seq.py): whoever types here
+                      commands=interactive, cmd_admin=has_role(me, "admin"),
+                      cmd_account=me is not None and me.source != "anonymous",
                       bridge=m.kind == "serialbridge",
                       # a Modbus gateway's text view is binary noise: its frames in hex
                       hex_first=m.kind == "net" and m.network.protocol == "modbus",
