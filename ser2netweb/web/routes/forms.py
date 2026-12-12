@@ -562,10 +562,10 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
 
 def _content_rules_from_form(form: Form, strict: bool) -> list:
     """The content rules of a mapping form: the rows it shows (opt_content_rules_shown says
-    how many; row N's fields are opt_crN_name, _match, _pattern, _direction, _interval_s
-    and _enabled). A row with neither a name nor a pattern is left out. `strict` (a save):
-    a time between notifications that is no number is refused; else it reads as the
-    default."""
+    how many; row N's fields are opt_crN_name, _match, _pattern, _direction, _interval_s,
+    _enabled and _reason, why ser2netweb switched it off: kept while it is off). A row with
+    neither a name nor a pattern is left out. `strict` (a save): a time between
+    notifications that is no number is refused; else it reads as the default."""
     try:
         rows = int(form.get("opt_content_rules_shown") or 0)
     except ValueError:
@@ -577,11 +577,13 @@ def _content_rules_from_form(form: Form, strict: bool) -> list:
         name, pattern = form.get(key + "name", "").strip(), form.get(key + "pattern", "")
         if not name and not pattern:
             continue
+        enabled = _checkbox(form, key + "enabled")
         out.append({"name": name, "match": form.get(key + "match", "text"), "pattern": pattern,
                     "direction": form.get(key + "direction", "from_device"),
                     "min_interval_s": _num(form, key + "interval_s", CONTENT_INTERVAL_DEFAULT_S,
                                            strict=strict),
-                    "enabled": _checkbox(form, key + "enabled")})
+                    "enabled": enabled,
+                    "disabled_reason": "" if enabled else form.get(key + "reason", "")})
     return out
 
 

@@ -3,7 +3,9 @@
 A running TCP mapping with content rules: what the device sends (a text split over two
 writes, hex bytes split over two reads) and what a TCP client sends to the device are
 matched by the real bridge's traffic monitor, logged and delivered as content_match with
-the JSON payload; a restart of the mapping (a new runner) is followed.
+the JSON payload; a restart of the mapping (a new runner) is followed; a catastrophic
+regular expression ((a+)+$, stored by hand) on a long line is stopped in the worker process
+and switched off while the bridge, the event loop and the other rules go on.
 
 Run: python3 tests/test_content_alerts_e2e.py
 """
@@ -17,8 +19,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from _server import free_port
 
+from test_content_alerts import LoopLag
+
 from ser2netweb import contentwatch, notify
-from ser2netweb.config import AppConfig, MappingConfig, NotificationSettings
+from ser2netweb.config import AppConfig, ContentRule, MappingConfig, NotificationSettings
 from ser2netweb.contentwatch import ContentWatch
 from ser2netweb.engine.supervisor import Supervisor
 
@@ -145,6 +149,34 @@ async def main():
         assert await wait_for(lambda: len(sent) >= 4, 6), (sent, state.logs)
         assert sent[3][3]["excerpt"] == "ALARM 7", sent[3]
         print("after a restart of the mapping (a new runner): still matched  OK")
+
+        # a catastrophic regular expression (stored by hand: an edit refuses it) on a long
+        # line: the worker stops it, the rule is switched off, the bridge and the event loop
+        # go on, and the other rules keep matching
+        m.options.content_rules.insert(0, ContentRule(name="Bad", match="regex",
+                                                      pattern="(a+)+$", min_interval_s=1))
+        await asyncio.sleep(1.5)   # (CHECK_S, and the rules' interval)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.sleep(0.2)
+        lag = LoopLag()
+        before = len(sent)
+        line = b"a" * 3000 + b"b\r\nALARM 8\r\n"
+        await asyncio.to_thread(device.write, line)
+        got = await asyncio.wait_for(reader.readexactly(len(line)), 5)
+        assert got == line, "the bridge passed the traffic on"
+        assert await wait_for(lambda: m.options.content_rules[0].enabled is False, 10), \
+            state.logs
+        assert await wait_for(lambda: any(s[3]["rule"] == "Alarm" for s in sent[before:]),
+                              6), sent
+        worst = lag.stop()
+        assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
+        assert any(ln.startswith("[boiler] content rule 1 (Bad) was switched off: one search")
+                   for ln in state.logs), state.logs
+        assert "one search took" in m.options.content_rules[0].disabled_reason
+        writer.close()
+        print(f"(a+)+$ on a 3000-character line: switched off by the worker, the TCP client "
+              f"got the traffic, ALARM still matched, the event loop was held up "
+              f"{worst * 1000:.0f} ms at most  OK")
     finally:
         await cw.stop()
         await n.stop()

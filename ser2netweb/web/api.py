@@ -911,10 +911,15 @@ _NOTES = {
                              "\"\" = its pattern.",
     ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
                               "syntax; one whose search can take very long, such as (a+)+ or "
-                              ".*a.*b, or that matches an empty text is refused); hex: bytes "
-                              "such as \"02 FF 10\". Text and regex are matched line by line "
-                              "(CR or LF ends a line; up to 4096 characters) in the mapping's "
+                              ".*a.*b, or that matches an empty text is refused; it runs in a "
+                              "process of its own, and one whose search takes more than "
+                              "100 ms of processor time is switched off); hex: bytes such as "
+                              "\"02 FF 10\". Text and regex are matched line by line (CR or LF "
+                              "ends a line; up to 4096 characters) in the mapping's "
                               "console_encoding, hex in the raw bytes.",
+    ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
+                                        "(enabled false; notification content_rule_off). "
+                                        "Cleared when the rule is enabled again.",
     ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes).",
     ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
                                   "sent to it (a serialbridge mapping: what port A / port B "

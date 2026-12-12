@@ -24,7 +24,8 @@ a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can
 send can_alert / can_alert_cleared through emit(), the bus's name in the mapping's place.
 A mapping's content rules (ser2netweb/contentwatch.py) send content_match, with the rule's
 own interval instead of ``repeat_s`` and what the generic JSON webhook gets besides
-(``extra``: the rule, the direction, the time of the match, an excerpt).
+(``extra``: the rule, the direction, the time of the match, an excerpt), and
+content_rule_off when one was switched off because its regular expression took too long.
 The same event for the same mapping (client events: and client address; failed sign-ins:
 per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
 out per minute.
@@ -97,6 +98,7 @@ def title(event: str) -> str:
         "can_alert": _("CAN bus alert"),
         "can_alert_cleared": _("CAN bus alert over"),
         "content_match": _("traffic content matched"),
+        "content_rule_off": _("content rule switched off"),
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),
@@ -805,10 +807,10 @@ class Notifier:
             c for c in configured_channels(s) if c in channels]
         if "webhook" in use:
             try:
+                more: dict[str, Any] = {"extra": extra} if extra else {}   # (only then)
                 if warning := await asyncio.to_thread(send_webhook, s, event, mapping, detail,
                                                       url, name=name,
-                                                      instance_id=cfg.instance_id,
-                                                      extra=extra):
+                                                      instance_id=cfg.instance_id, **more):
                     warnings.append(warning)
             except Exception as e:
                 errors.append(Failure("webhook", s.webhook_format, e, s.webhook_url.strip()))

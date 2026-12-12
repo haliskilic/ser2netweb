@@ -723,6 +723,9 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
     if argv[:1] == ["--change-history-worker"]:  # a frozen build's change history process
         from . import changes
         return changes.worker_main()
+    if argv[:1] == ["--content-regex-worker"]:  # a frozen build's content rules process
+        from . import contentworker
+        return contentworker.worker_main()
     if argv[:1] == ["helper"]:
         return run_helper(argv[1:])
     args = parse_args(argv)

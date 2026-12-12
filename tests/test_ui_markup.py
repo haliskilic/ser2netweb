@@ -587,7 +587,9 @@ def test_number_fields_required():
                 # (blank: packing off, the default linger, no return to the first target)
                 "opt_pack_gap_ms", "opt_pack_max_bytes", "network_port_linger_s",
                 "network_failover_return_s"}
-    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"]
+    # (a <template>'s fields have no name until app.js puts a copy into the form)
+    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"
+               and n.attrs.get("name")]
     bad = [n.attrs["name"] for n in numbers if ("required" in n.attrs) == (n.attrs["name"] in blank_ok)]
     assert numbers and not bad, bad
     assert {"serial_custom_baud", "network_port", "opt_trace_keep"} <= {n.attrs["name"] for n in numbers}

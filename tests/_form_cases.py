@@ -128,7 +128,8 @@ _OPTIONS = {
         {"name": "Overheat", "match": "regex", "pattern": "TEMP=(\\d+) ALARM",
          "direction": "both", "min_interval_s": 300, "enabled": True},
         {"name": "", "match": "hex", "pattern": "02 FF 10", "direction": "to_device",
-         "min_interval_s": 5, "enabled": False},
+         "min_interval_s": 5, "enabled": False,
+         "disabled_reason": "2026-12-13 10:00 one search took 0.10 s of processor time"},
         {"name": "Prompt <&>", "match": "text", "pattern": ' "login:" ',
          "direction": "from_device", "min_interval_s": 60, "enabled": True}]}
 _MQTT = {

@@ -1857,7 +1857,7 @@ def main():
             page.click("#form-panel [data-cr-add]")
             count, names, _full = page.evaluate(rows)
             new = [x for x in names if x.startswith(f"opt_cr{n_rows}_")]
-            if count != str(n_rows + 1) or len(new) != 6:
+            if count != str(n_rows + 1) or len(new) != 7:
                 problems.append(f"content rules: Add a rule gave {count} rows, {names}")
             last = "#form-panel [data-cr-rows] [data-cr-row]:last-child "
             page.select_option(last + "[data-cr=match]", "hex")
@@ -1869,7 +1869,8 @@ def main():
             page.click("#form-panel [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
             count, names, _full = page.evaluate(rows)
             want = [f"opt_cr{i}_{k}" for i in range(n_rows)
-                    for k in ("name", "match", "enabled", "pattern", "direction", "interval_s")]
+                    for k in ("name", "match", "enabled", "pattern", "direction", "interval_s",
+                              "reason")]
             if count != str(n_rows) or names != want:
                 problems.append(f"content rules: after Remove {count} rows, {names}")
             page.evaluate("() => document.querySelector('#form-panel form')"

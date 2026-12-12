@@ -51,7 +51,7 @@ from types import SimpleNamespace
 from _server import ROOT, Browser, Server, free_port
 from test_notifications import MAILS, RECEIVED, Hook, Smtp, serve
 
-from ser2netweb import contentrules, contentwatch, live, notify
+from ser2netweb import contentrules, contentwatch, contentworker, live, notify
 from ser2netweb.config import (
     NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, AdminUI, AppConfig, ConfigError, ConfigStore,
     ContentRule, MappingConfig, NotificationSettings,
@@ -68,34 +68,35 @@ TOKEN = "s2n_content-alerts-operator-token"
 
 
 def line_matcher(pattern: str, sides=(FROM_DEVICE,), regex=True) -> LineMatcher:
-    return LineMatcher(re.compile(pattern if regex else re.escape(pattern)), sides)
+    return LineMatcher(contentrules.regex_spans(re.compile(pattern)) if regex
+                       else contentrules.literal_spans(pattern), sides)
 
 
 # ------------------------------------------------------------------------------ matching
 def test_split_reads():
     m = line_matcher("ALARM", regex=False)
-    hits = [m.feed(FROM_DEVICE, part)[0] for part in ("temp 41 AL", "AR", "M 3")]
+    hits = [m.feed(FROM_DEVICE, part) for part in ("temp 41 AL", "AR", "M 3")]
     assert hits[:2] == [None, None] and hits[2] == contentrules.Hit("temp 41 ALARM 3", 1), hits
-    assert m.feed(FROM_DEVICE, " still the same line")[0] is None, "a match is reported once"
-    hit = m.feed(FROM_DEVICE, "\r\nALARM again\nok\rALARM")[0]
+    assert m.feed(FROM_DEVICE, " still the same line") is None, "a match is reported once"
+    hit = m.feed(FROM_DEVICE, "\r\nALARM again\nok\rALARM")
     assert hit == contentrules.Hit("ALARM again", 2), hit
     r = line_matcher(r"^TEMP=(\d+)C$")
-    assert r.feed(FROM_DEVICE, "xTEMP=1C\nTEM")[0] is None, "^ is the line's start"
-    assert r.feed(FROM_DEVICE, "P=99C\r\n")[0] == contentrules.Hit("TEMP=99C", 1)
+    assert r.feed(FROM_DEVICE, "xTEMP=1C\nTEM") is None, "^ is the line's start"
+    assert r.feed(FROM_DEVICE, "P=99C\r\n") == contentrules.Hit("TEMP=99C", 1)
     # the console encoding decodes the text (a decoder per direction, split characters too)
     dec = contentrules.decoder("cp857")
     t = line_matcher("SICAKLIK YÜKSEK", regex=False)
     data = "SICAKLIK YÜKSEK\n".encode("cp857")
-    assert t.feed(FROM_DEVICE, dec.decode(data[:11]))[0] is None
-    assert t.feed(FROM_DEVICE, dec.decode(data[11:]))[0].excerpt == "SICAKLIK YÜKSEK"
+    assert t.feed(FROM_DEVICE, dec.decode(data[:11])) is None
+    assert t.feed(FROM_DEVICE, dec.decode(data[11:])).excerpt == "SICAKLIK YÜKSEK"
     u = line_matcher("çalışma", regex=False)
     dec = contentrules.decoder("utf-8")
     raw = "durum: çalışma\n".encode()
     parts = [dec.decode(raw[i:i + 1]) for i in range(len(raw))]   # one byte a read
-    assert sum(1 for p in parts if u.feed(FROM_DEVICE, p)[0]) == 1
+    assert sum(1 for p in parts if u.feed(FROM_DEVICE, p)) == 1
     # an excerpt: printable, at most EXCERPT_CHARS of the line around the match
     long = "x" * 500 + "\x1bALARM" + "y" * 500
-    ex = line_matcher("ALARM", regex=False).feed(FROM_DEVICE, long)[0].excerpt
+    ex = line_matcher("ALARM", regex=False).feed(FROM_DEVICE, long).excerpt
     assert ex.startswith("…") and ex.endswith("…") and "\\x1bALARM" in ex and "\x1b" not in ex
     assert len(ex) <= contentrules.EXCERPT_CHARS + 6, len(ex)
     print("text and regex: split over reads found once per line, again on a new line (CR / LF), "
@@ -103,15 +104,15 @@ def test_split_reads():
 
 
 class Spy:
-    """A compiled pattern that remembers how long the texts it searched were."""
+    """A regular expression's spans that remember how long the texts searched were."""
 
     def __init__(self, pattern: str) -> None:
-        self.regex = re.compile(pattern)
+        self.spans = contentrules.regex_spans(re.compile(pattern))
         self.lengths: list[int] = []
 
-    def finditer(self, subject: str, pos: int = 0):
+    def __call__(self, subject: str, pos: int = 0):
         self.lengths.append(len(subject) - pos)
-        return self.regex.finditer(subject, pos)
+        return self.spans(subject, pos)
 
 
 def test_line_cap():
@@ -120,7 +121,7 @@ def test_line_cap():
     found = []
     stream = ("a" * 6000 + "NEEDLE-1" + "b" * 5000 + "NEEDLE-2" + "c" * 9000)
     for i in range(0, len(stream), 700):   # a stream without line ends, 700 characters a read
-        hit, _t = m.feed(FROM_DEVICE, stream[i:i + 700])
+        hit = m.feed(FROM_DEVICE, stream[i:i + 700])
         if hit:
             found.append(hit.excerpt)
     assert len(found) == 2 and "NEEDLE-1" in found[0] and "NEEDLE-2" in found[1], found
@@ -128,31 +129,46 @@ def test_line_cap():
     # one large read: searched in windows STEP apart, none longer than LINE_MAX
     spy2 = Spy(r"NEEDLE-\d+")
     m2 = LineMatcher(spy2, (FROM_DEVICE,))
-    hit, _t = m2.feed(FROM_DEVICE, stream)
+    hit = m2.feed(FROM_DEVICE, stream)
     assert hit is not None and hit.matches == 2, hit
     assert max(spy2.lengths) <= contentrules.LINE_MAX + 1, max(spy2.lengths)
     assert len(spy2.lengths) <= len(stream) // contentrules.STEP + 2, len(spy2.lengths)
     # a match across a window's edge (up to LINE_MAX - STEP characters) is found
     edge = "z" * (contentrules.STEP - 3) + "NEEDLE-77" + "z" * 9000
-    hit, _t = LineMatcher(re.compile(r"NEEDLE-\d+"), (FROM_DEVICE,)).feed(FROM_DEVICE, edge)
-    assert hit is not None and "NEEDLE-77" in hit.excerpt, hit
+    for m3 in (line_matcher(r"NEEDLE-\d+"), line_matcher("NEEDLE-77", regex=False)):
+        hit = m3.feed(FROM_DEVICE, edge)
+        assert hit is not None and "NEEDLE-77" in hit.excerpt, hit
+    # text and hex rules (in the server process) take time in proportion to the traffic:
+    # four times the traffic, at most about four times the time, also with the worst
+    # input for the search (a near miss at every position)
+    for make, unit in ((lambda: line_matcher("a" * 255 + "b", regex=False), "a" * 4000),
+                       (lambda: BytesMatcher(b"\x00" * 63 + b"\x01", (FROM_DEVICE,)),
+                        b"\x00" * 4000)):
+        took = []
+        for times in (8, 32):
+            m4 = make()
+            begun = time.perf_counter()
+            for _ in range(times):
+                m4.feed(FROM_DEVICE, unit)
+            took.append(time.perf_counter() - begun)
+        assert took[1] < took[0] * 8 + 0.05, took
     # where a long line was cut, ^ is no line start
     a = line_matcher("^START")
-    assert a.feed(FROM_DEVICE, "q" * (contentrules.LINE_MAX + 10))[0] is None
-    assert a.feed(FROM_DEVICE, "START")[0] is None, "^ matched where the line was cut"
-    assert a.feed(FROM_DEVICE, "\nSTART")[0] is not None
+    assert a.feed(FROM_DEVICE, "q" * (contentrules.LINE_MAX + 10)) is None
+    assert a.feed(FROM_DEVICE, "START") is None, "^ matched where the line was cut"
+    assert a.feed(FROM_DEVICE, "\nSTART") is not None
     print(f"a line longer than {contentrules.LINE_MAX}: searched in windows of at most that "
           "many characters, every match found, ^ not where it was cut  OK")
 
 
 def test_hex():
     h = BytesMatcher(contentrules.parse_hex("02 FF 10"), (FROM_DEVICE,))
-    assert h.feed(FROM_DEVICE, b"\x00\x01\x02")[0] is None
-    hit = h.feed(FROM_DEVICE, b"\xff\x10\x03")[0]
+    assert h.feed(FROM_DEVICE, b"\x00\x01\x02") is None
+    hit = h.feed(FROM_DEVICE, b"\xff\x10\x03")
     assert hit == contentrules.Hit("00 01 [02 FF 10] 03", 1), hit
-    assert h.feed(FROM_DEVICE, b"\x02\xff\x10\x02\xff\x10")[0].matches == 2
+    assert h.feed(FROM_DEVICE, b"\x02\xff\x10\x02\xff\x10").matches == 2
     aa = BytesMatcher(b"AA", (FROM_DEVICE,))
-    counts = [(aa.feed(FROM_DEVICE, part)[0] or contentrules.Hit("", 0)).matches
+    counts = [(aa.feed(FROM_DEVICE, part) or contentrules.Hit("", 0)).matches
               for part in (b"AA", b"A", b"A", b"xAAA")]
     assert counts == [1, 0, 1, 1], f"each occurrence once, none overlapping: {counts}"
     for text, want in (("02 FF 10", b"\x02\xff\x10"), ("02:ff:10", b"\x02\xff\x10"),
@@ -166,7 +182,7 @@ def test_hex():
             continue
         raise AssertionError(f"parsed {bad!r}")
     long = bytes(range(40)) + b"\xde\xad" + bytes(range(40))
-    ex = BytesMatcher(b"\xde\xad", (FROM_DEVICE,)).feed(FROM_DEVICE, long)[0].excerpt
+    ex = BytesMatcher(b"\xde\xad", (FROM_DEVICE,)).feed(FROM_DEVICE, long).excerpt
     assert ex.startswith("… 18 19") and "[DE AD] 00 01" in ex and ex.endswith("0F"), ex
     print("hex: found split over reads, each occurrence once, \"02 FF 10\" / 02:ff:10 / 0x02 / "
           "02ff10, an excerpt with the bytes around it  OK")
@@ -176,11 +192,11 @@ def test_directions():
     rx = contentrules.matcher("text", "BOOT", "from_device")
     tx = contentrules.matcher("text", "BOOT", "to_device")
     both = contentrules.matcher("hex", "42 4F 4F 54", "both")
-    assert rx.feed(TO_DEVICE, "BOOT\n")[0] is None and rx.feed(FROM_DEVICE, "BOOT\n")[0]
-    assert tx.feed(FROM_DEVICE, "BOOT\n")[0] is None and tx.feed(TO_DEVICE, "BOOT\n")[0]
-    assert both.feed(FROM_DEVICE, b"BOOT")[0] and both.feed(TO_DEVICE, b"BOOT")[0]
+    assert rx.feed(TO_DEVICE, "BOOT\n") is None and rx.feed(FROM_DEVICE, "BOOT\n")
+    assert tx.feed(FROM_DEVICE, "BOOT\n") is None and tx.feed(TO_DEVICE, "BOOT\n")
+    assert both.feed(FROM_DEVICE, b"BOOT") and both.feed(TO_DEVICE, b"BOOT")
     # a pattern split between the directions is no match
-    assert both.feed(FROM_DEVICE, b"BO")[0] is None and both.feed(TO_DEVICE, b"OT")[0] is None
+    assert both.feed(FROM_DEVICE, b"BO") is None and both.feed(TO_DEVICE, b"OT") is None
     print("direction: from the device, to the device, both (each direction on its own)  OK")
 
 
@@ -192,6 +208,10 @@ def test_regex_problems():
             r"\bERR\d{3}\b", r"(?=foo)\w+bar", r"Sıcaklık=(\d+)"]
     for p in fine:
         assert contentrules.regex_problem(p) is None, (p, contentrules.regex_problem(p))
+    # running a stored rule asks only what can't run at all
+    assert contentrules.regex_problem(r"(a+)+$", strict=False) is None
+    assert contentrules.regex_problem(r"(", strict=False) and \
+        contentrules.regex_problem(r"a*", strict=False)
     refused = {r"(a+)+$": "repeat inside", r"(\w+\s)*x": "repeat inside",
                r".*a.*c": "same characters", r"\w+\d+x": "same characters",
                r"a.*b.*c.*d": "same characters", r"(.*)(.*)x": "same characters",
@@ -215,6 +235,7 @@ def test_regex_problems():
 
 # ------------------------------------------------------------------------------ config
 BASE = {"name": "line", "serial": {"port": "/dev/s2n-content-1"},
+        # fixed port: never listened on (the tests' runners are stand-ins)
         "network": {"bind_ip": "127.0.0.1", "port": 4801}}
 
 
@@ -243,6 +264,15 @@ def test_config():
     assert "content_rules" not in MappingConfig.from_dict(BASE).to_dict()["options"], \
         "a mapping without rules is written without the key"
     assert ContentRule().min_interval_s == 60 and ContentRule().enabled is True
+    # disabled_reason: kept while the rule is off, gone once it is on (a client that
+    # switches it on needs not clear it), bounded
+    rules = mapping([{"pattern": "a", "enabled": False, "disabled_reason": "too slow"},
+                     {"pattern": "b", "enabled": True, "disabled_reason": "stale"}]
+                    ).options.content_rules
+    assert [r.disabled_reason for r in rules] == ["too slow", ""], rules
+    assert refused(mapping([{"pattern": "a", "enabled": False,
+                             "disabled_reason": "x" * 301}])).startswith(
+        "Content rule 1: disabled_reason is text of at most 300 characters.")
     cases = [
         ("x", 'options.content_rules: "x" is not a JSON list.'),
         ([1], "options.content_rules[0]: 1 is not a JSON object."),
@@ -355,7 +385,7 @@ async def watcher_checks():
                  {"match": "hex", "pattern": "1B 5B", "direction": "to_device",
                   "min_interval_s": 1},
                  {"name": "off", "pattern": "ALARM", "enabled": False},
-                 {"name": "broken", "match": "regex", "pattern": "(a+)+"}], id="cw0000000001")
+                 {"name": "broken", "match": "regex", "pattern": "("}], id="cw0000000001")
     st = FakeState([m])
     now = [1000.0]
     cw = ContentWatch(st, clock=lambda: now[0])
@@ -366,7 +396,7 @@ async def watcher_checks():
     try:
         runner = st.runners[m.id]
         assert len(runner.monitors) == 1, "a monitor on the mapping's runner"
-        assert any("content rule 4 (broken) is not used: a repeated group" in ln
+        assert any("content rule 4 (broken) is not used: not a valid regular expression" in ln
                    for ln in st.logs), st.logs
         runner.send(FROM_DEVICE, b"boot ok\r\nALARM ")
         runner.send(FROM_DEVICE, b"17 high\r\n")
@@ -443,32 +473,97 @@ async def watcher_checks():
           "unusable rule (logged), a recorder that fails or is taken off  OK")
 
 
+class LoopLag:
+    """The longest the event loop took to run a 20 ms sleep's wake-up late (a blocked loop
+    shows here)."""
+
+    def __init__(self) -> None:
+        self.worst = 0.0
+        self._task = asyncio.ensure_future(self._run())
+
+    async def _run(self) -> None:
+        while True:
+            begun = time.monotonic()
+            await asyncio.sleep(0.02)
+            self.worst = max(self.worst, time.monotonic() - begun - 0.02)
+
+    def stop(self) -> float:
+        self._task.cancel()
+        return self.worst
+
+
+CATASTROPHIC = b"a" * 40 + b"b\n"   # (a+)+$ tries every way of splitting the run of a's
+
+
 async def watcher_limits():
-    m = mapping([{"name": "slow", "match": "regex", "pattern": "x+y", "min_interval_s": 1},
+    # (a+)+$ is refused by an edit; one stored in config.json runs all the same, in the
+    # worker process, under its time limit
+    m = mapping([{"name": "slow", "match": "regex", "pattern": "(a+)+$", "min_interval_s": 1},
+                 {"name": "alarm", "match": "regex", "pattern": r"ALARM (\d+)",
+                  "min_interval_s": 1},
                  {"name": "fast", "pattern": "OK", "min_interval_s": 1}], id="cw0000000002")
+    assert "a repeated group" in refused(m), "an edit refuses it"
     st = FakeState([m])
     cw = ContentWatch(st)
     seen: list[ContentMatch] = []
     cw.add_recorder(seen.append)
-    slow, tap_bytes = contentrules.SLOW_S, contentwatch.TAP_BYTES
-    contentrules.SLOW_S = -1.0          # every search is "too slow"
+    tap_bytes, kill_s = contentwatch.TAP_BYTES, contentworker.KILL_S
     try:
         await cw.start()
         runner = st.runners[m.id]
-        runner.send(FROM_DEVICE, b"xxy\n")
-        assert await until(lambda: any("content rule 1 (slow) is switched off" in ln
-                                       for ln in st.logs)), st.logs
-        contentrules.SLOW_S = slow
-        await asyncio.sleep(0.3)
+        lag = LoopLag()
+        begun = time.monotonic()
+        runner.send(FROM_DEVICE, CATASTROPHIC + b"ALARM 1 OK\n")
+        assert await until(lambda: any("content rule 1 (slow) was switched off: one search "
+                                       "took" in ln for ln in st.logs), 10), st.logs
+        took = time.monotonic() - begun
+        assert await until(lambda: {s.rule for s in seen} >= {"alarm", "fast"}), seen
+        worst = lag.stop()
+        assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
+        rule = m.options.content_rules[0]
+        assert rule.enabled is False and "one search took" in rule.disabled_reason, rule
+        assert re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d ", rule.disabled_reason), rule
+        off = [e for e in st.notifier.emitted if e[0] == "content_rule_off"]
+        assert len(off) == 1 and off[0][4]["extra"]["rule"] == "slow" and \
+            off[0][4]["extra"]["pattern"] == "(a+)+$" and "100 ms" in off[0][3], off
+        assert cw.worker.starts == 1, "the CPU timer stopped the search: no restart"
+        print(f"watcher: (a+)+$ stopped by the worker's CPU timer in {took:.2f} s, written "
+              f"disabled with the reason, notified (content_rule_off); the other rules "
+              f"matched; the event loop was held up {worst * 1000:.0f} ms at most  OK")
+        # where the timer can't stop it (Windows): no answer within KILL_S ends the process,
+        # it is started afresh, and the rules after the stuck one run there
+        cw.worker.interrupt = False
+        contentworker.KILL_S = 0.5
+        m.options.content_rules.insert(0, ContentRule(name="stuck", match="regex",
+                                                      pattern="(x+)+$", min_interval_s=1))
+        cw.check()
+        await asyncio.sleep(1.1)   # (the rules' interval since their last report)
         n = len(seen)
-        runner.send(FROM_DEVICE, b"xxy OK\n")
-        assert await until(lambda: len(seen) > n)
-        assert {s.rule for s in seen[n:]} == {"fast"}, "the switched-off rule stays off"
+        lag = LoopLag()
+        runner.send(FROM_DEVICE, b"x" * 40 + b"y\nALARM 2 OK\n")
+        assert await until(lambda: any("content rule 1 (stuck) was switched off: one search "
+                                       "gave no answer within 0.5 s" in ln
+                                       for ln in st.logs), 10), st.logs
+        assert await until(lambda: {s.rule for s in seen[n:]} >= {"alarm", "fast"}), seen[n:]
+        worst = lag.stop()
+        assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
+        assert cw.worker.starts == 2 and m.options.content_rules[0].enabled is False
+        assert [s.excerpt for s in seen[n:] if s.rule == "alarm"] == ["ALARM 2 OK"]
+        print("watcher: a search the timer can't stop: the process is ended after KILL_S and "
+              "started afresh, the stuck rule is written disabled, the rules after it in the "
+              "batch matched  OK")
+        cw.worker.interrupt = True
+        # the rules that are off stay off; the others go on
+        await asyncio.sleep(1.1)
+        n = len(seen)
+        runner.send(FROM_DEVICE, CATASTROPHIC + b"ALARM 3 OK\n")
+        assert await until(lambda: {s.rule for s in seen[n:]} >= {"alarm", "fast"})
+        assert {s.rule for s in seen[n:]} == {"alarm", "fast"}
         # more traffic than the thread may hold: left out, counted, logged, and no match
         # made of the bytes on either side of the gap
         contentwatch.TAP_BYTES = 8
         cw._ready.clear()
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(1.2)
         n = len(seen)
         runner.send(FROM_DEVICE, b"O")
         runner.send(FROM_DEVICE, b"0123456789")
@@ -477,11 +572,31 @@ async def watcher_limits():
                                        for ln in st.logs)), st.logs
         await asyncio.sleep(0.3)
         assert len(seen) == n, "a match across a gap"
+        # no regular expression rule left: the worker's process ends
+        m.options.content_rules = [ContentRule(pattern="OK")]
+        cw.check()
+        assert await until(lambda: not cw.worker.running), "the worker still runs"
     finally:
-        contentrules.SLOW_S, contentwatch.TAP_BYTES = slow, tap_bytes
+        contentwatch.TAP_BYTES, contentworker.KILL_S = tap_bytes, kill_s
         await cw.stop()
-    print("watcher: a regular expression that takes too long is switched off (logged), a gap "
-          "in the traffic is logged and nothing is matched across it  OK")
+    assert not cw.worker.running
+    print("watcher: rules that are off stay off; a gap in the traffic is logged and nothing "
+          "is matched across it; the worker's process ends with the last regex rule  OK")
+
+
+def test_frozen_worker_entry():
+    """A frozen build starts the worker as `<executable> --content-regex-worker`: the
+    command line hands that to worker_main() before argparse sees it."""
+    from ser2netweb import cli
+    called = []
+    saved = contentworker.worker_main
+    contentworker.worker_main = lambda: called.append(True) or 7
+    try:
+        assert cli.main([contentworker.WORKER_ARG]) == 7 and called == [True]
+    finally:
+        contentworker.worker_main = saved
+    assert contentworker.worker_command()[-1] == "ser2netweb.contentworker:worker_main"
+    print("a frozen build's regex process reaches worker_main  OK")
 
 
 def test_watcher():
@@ -598,7 +713,7 @@ def test_upgrade():
         on_disk = json.load(open(store.path, encoding="utf-8"))
         assert on_disk["mappings"][0]["options"]["content_rules"][0] == {
             "name": "Boot", "match": "text", "pattern": "U-Boot", "direction": "both",
-            "min_interval_s": 600, "enabled": True}, on_disk["mappings"][0]["options"]
+            "min_interval_s": 600, "enabled": True, "disabled_reason": ""}, on_disk["mappings"][0]["options"]
         assert all("content_rules" not in m["options"] for m in on_disk["mappings"][1:])
     finally:
         import shutil
@@ -667,11 +782,30 @@ async def live_checks(d: str):
         assert state.config.mappings[0].options.content_rules[0].name == "Panic"
         cw.check()
         assert len(runner.monitors) == 1, "back to default: its rules run again"
+        # a regular expression switched off by the worker: disabled with the reason in the
+        # live rules and in the default (config.json), so it stays off after a restart;
+        # nothing shows as a live change
+        slow = ContentRule(name="Slow", match="regex", pattern="(a+)+$", min_interval_s=1)
+        async with state.edit_config():
+            state.config.mappings[0].options.content_rules.append(slow)
+        await live.save_default(state, mappings=["live00000001"])
+        emitted: list[tuple] = []
+        state.notifier.emit = lambda *a, **k: emitted.append((a, k)) or True
+        cw.check()
+        runner.send(FROM_DEVICE, CATASTROPHIC)
+        assert await until(lambda: on_disk()[1]["enabled"] is False, 10), on_disk()
+        assert "one search took" in on_disk()[1]["disabled_reason"], on_disk()
+        assert state.config.mappings[0].options.content_rules[1].enabled is False
+        assert live.mapping_change(state, "live00000001") is None, "the default is off too"
+        assert [a[0] for a, _k in emitted] == ["content_rule_off"], emitted
+        assert AppConfig.from_dict(json.load(open(store.path, encoding="utf-8"))).mappings[
+            0].options.content_rules[1].disabled_reason == on_disk()[1]["disabled_reason"]
     finally:
         await cw.stop()
     print("live and default: a change of the rules is live (config.json keeps the default), "
           "the watcher runs the live rules, save-default writes them, revert brings them "
-          "back  OK")
+          "back; a rule the worker switched off is written disabled in both, with its "
+          "reason  OK")
 
 
 def test_live():
@@ -721,7 +855,7 @@ def test_rest_and_form():
         mid = doc["id"]
         assert doc["options"]["content_rules"] == [
             {"name": "Boot", "match": "text", "pattern": "U-Boot", "direction": "from_device",
-             "min_interval_s": 60, "enabled": True}], doc["options"]
+             "min_interval_s": 60, "enabled": True, "disabled_reason": ""}], doc["options"]
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "regex", "pattern": ".*a.*b"}]}})
         assert st == 400 and "Content rule 1: two repeats" in json.dumps(doc), (st, doc)
@@ -751,17 +885,21 @@ def test_rest_and_form():
                   "opt_cr0_name": "Panic", "opt_cr0_match": "text",
                   "opt_cr0_pattern": "Kernel panic", "opt_cr0_direction": "both",
                   "opt_cr0_interval_s": "120", "opt_cr0_enabled": "on",
+                  "opt_cr0_reason": "stale",   # (switched on: the reason goes)
                   "opt_cr1_name": "", "opt_cr1_pattern": "",   # an empty row: left out
                   "opt_cr2_name": "Esc", "opt_cr2_match": "hex", "opt_cr2_pattern": "1b 5b",
-                  "opt_cr2_direction": "to_device", "opt_cr2_interval_s": "5"}
+                  "opt_cr2_direction": "to_device", "opt_cr2_interval_s": "5",
+                  "opt_cr2_reason": "too slow"}   # (off: the reason stays)
         st, _h, out = b.post("/api/mappings/save", fields, htmx=True)
         assert st == 200 and "banner error" not in out, out[:2000]
+        st, _h, form = b.get(f"/api/mappings/{mid}/form")
+        assert "Switched off by ser2netweb: too slow." in form, form
         saved = next(m for m in srv.live_config(b)["mappings"] if m["id"] == mid)
         assert saved["options"]["content_rules"] == [
             {"name": "Panic", "match": "text", "pattern": "Kernel panic", "direction": "both",
-             "min_interval_s": 120, "enabled": True},
+             "min_interval_s": 120, "enabled": True, "disabled_reason": ""},
             {"name": "Esc", "match": "hex", "pattern": "1b 5b", "direction": "to_device",
-             "min_interval_s": 5, "enabled": False}], saved["options"]
+             "min_interval_s": 5, "enabled": False, "disabled_reason": "too slow"}], saved["options"]
         fields.update(opt_cr0_match="regex", opt_cr0_pattern="(a|a)*b")
         st, _h, out = b.post("/api/mappings/save", fields, htmx=True)
         assert st == 400 and "Content rule 1 (Panic): alternatives" in out and \
@@ -783,6 +921,7 @@ def main():
     test_regex_problems()
     test_config()
     test_watcher()
+    test_frozen_worker_entry()
     test_payloads()
     hook = serve(HTTPServer, Hook)
     smtp = serve(socketserver.ThreadingTCPServer, Smtp)

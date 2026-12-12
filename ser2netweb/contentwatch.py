@@ -9,12 +9,18 @@ runner (runner.add_traffic_monitor; read only), attached in the event loop and a
 again, every CHECK_S, to a runner that replaced the one it watched or let go of it (a
 restart, a stop, a live change of the mapping). Nothing of the serial engine changes: the
 monitor's feed_traffic() only queues (at most TAP_BYTES per mapping; more is dropped,
-counted and logged, and the rules start afresh after such a gap), and the rules run in
-this module's thread, which takes what came at most every TICK_S, so a regular
-expression never runs in the event loop and a line that grows read by read is searched
-at most that often. The rules are read from the live configuration (state.config) every
-CHECK_S, so a change applies at once, a live one too; one that can't be used (stored by
-hand, see config.content_rule_problem) is skipped with a line in the mapping's log.
+counted and logged, and the rules start afresh after such a gap), and the rules run off
+the event loop: this module's thread takes what came at most every TICK_S (a line that
+grows read by read is searched at most that often) and runs the text and hex rules
+(linear: str.find / bytes.find); it hands each mapping's direction of traffic, as one
+batch, to the process that runs the regular expressions (contentworker.RegexWorker),
+where a search that takes longer than contentrules.LIMIT_S can't hold up anything else.
+Such a rule is switched off: it is written disabled, with the reason
+(ContentRule.disabled_reason), in the live configuration and in its default (config.json),
+and that is logged and sent as the notification content_rule_off. The rules are read from
+the live configuration (state.config) every CHECK_S, so a change applies at once, a live
+one too; one that can't be used (stored by hand, see config.content_rule_problem) is
+skipped with a line in the mapping's log.
 
 A rule reports at most once per its min_interval_s: the matches in between are counted
 and the next report says how many there were (more_matches). The Notifier's own repeat
@@ -25,18 +31,20 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import datetime
+import json
 import math
 import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple, Optional
 
-from . import contentrules
+from . import contentrules, contentworker
 from .config import ContentRule, MappingConfig, console_encoding, content_rule_problem
 from .config import node_name as configured_name
 from .contentrules import FROM_DEVICE, TO_DEVICE
 
 EVENT = "content_match"
+EVENT_OFF = "content_rule_off"
 CHECK_S = 1.0               # the rules read again, the monitors attached again
 TICK_S = 0.1                # the thread takes what came at most this often
 TAP_BYTES = 1024 * 1024     # what may wait for the thread per mapping
@@ -160,13 +168,18 @@ class _Tap:
 
 
 class _Rule:
-    """A usable rule of a watched mapping, with its matcher and its rate limit."""
+    """A usable rule of a watched mapping, with its matcher (text, hex: in this process; a
+    regular expression: in contentworker's, under `wkey`) and its rate limit."""
 
-    def __init__(self, index: int, rule: ContentRule) -> None:
+    def __init__(self, mapping_id: str, index: int, rule: ContentRule) -> None:
         self.index = index
         self.rule = rule
         self.text = rule.match != "hex"
-        self.matcher = contentrules.matcher(rule.match, rule.pattern, rule.direction)
+        self.regex = rule.match == "regex"
+        self.matcher = (None if self.regex else
+                        contentrules.matcher(rule.match, rule.pattern, rule.direction))
+        self.sides = contentrules.SIDES.get(rule.direction, ())
+        self.wkey = json.dumps([mapping_id, index, rule.pattern, rule.direction])
         self.label = contentrules.label(rule.name, rule.pattern)
         self.key = (rule.match, rule.pattern, rule.direction)
         self.last = -math.inf       # when it was last reported (the clock)
@@ -189,11 +202,14 @@ class _Watched:
         self.decoders = {d: contentrules.decoder(self.encoding) for d in (FROM_DEVICE, TO_DEVICE)}
         self.dropped = 0            # the tap's dropped count the rules last saw
         self.gap_logged = -math.inf
+        self.regex_reset = False    # the worker's lines of its rules start afresh
 
     def reset(self) -> None:
         """The traffic is not continuous (a gap, another runner): start afresh."""
         for r in self.rules:
-            r.matcher.reset()
+            if r.matcher is not None:
+                r.matcher.reset()
+        self.regex_reset = True
         self.decoders = {d: contentrules.decoder(self.encoding) for d in (FROM_DEVICE, TO_DEVICE)}
 
 
@@ -213,6 +229,9 @@ class ContentWatch:
         self._task: Optional[asyncio.Task] = None
         self._recorders: list[Recorder] = []
         self.reported = 0
+        # the regular expressions' process (the thread's alone; started when a batch needs it)
+        self.worker = contentworker.RegexWorker(lambda msg: self._call(self.state.log, msg))
+        self._offs: set[asyncio.Task] = set()   # switch-offs being written
 
     # ------------------------------------------------------------------ the hook
     def add_recorder(self, fn: Recorder) -> Callable[[], None]:
@@ -250,8 +269,10 @@ class ContentWatch:
         self._watched.clear()
         self._view = ()
         thread, self._thread = self._thread, None
-        if thread is not None:
-            await asyncio.to_thread(thread.join, 2.0)
+        if thread is not None:   # (it ends the worker's process as it ends)
+            await asyncio.to_thread(thread.join, contentworker.KILL_S + 2.0)
+        if self._offs:
+            await asyncio.wait(list(self._offs), timeout=5.0)
 
     async def _checks(self) -> None:
         while True:
@@ -292,7 +313,7 @@ class ContentWatch:
     def _build(self, m: MappingConfig, rules: list[tuple[int, ContentRule]], sig: tuple,
                old: Optional[_Watched]) -> _Watched:
         """The watched mapping for its rules now; a rule that did not change keeps its
-        rate limit, and the monitor stays on its runner."""
+        rate limit and its line, and the monitor stays on its runner."""
         before = {r.key: r for r in old.rules} if old is not None else {}
         usable: list[_Rule] = []
         log = self._logger(m.id, m.name)
@@ -301,14 +322,15 @@ class ContentWatch:
                 log(f"content rule {i + 1} and later are not used: a mapping has at most "
                     f"{contentrules.RULES_MAX}")
                 break
-            problem = content_rule_problem(rule)
+            problem = content_rule_problem(rule, strict=False)
             if problem:
                 log(f"content rule {i + 1} ({contentrules.label(rule.name, str(rule.pattern))})"
                     f" is not used: {problem}")
                 continue
-            r = _Rule(i, rule)
+            r = _Rule(m.id, i, rule)
             if (was := before.get(r.key)) is not None:
                 r.last, r.held = was.last, was.held
+                r.matcher = was.matcher if was.matcher is not None else r.matcher
             usable.append(r)
         w = _Watched(m, usable, sig, self._ready)
         if old is not None:   # (the same monitor: what it queued is not lost)
@@ -324,17 +346,23 @@ class ContentWatch:
 
     # ------------------------------------------------------------------ the thread
     def _run(self) -> None:
-        while not self._quit.is_set():
-            self._ready.wait(1.0)
-            if self._quit.is_set():
-                break
-            self._ready.clear()
-            for w in self._view:
-                try:
-                    self._scan(w)
-                except Exception as e:  # (a bug must not end the thread)
-                    self._call(self.state.log, f"content rules of {w.name!r}: {e!r}")
-            self._quit.wait(TICK_S)
+        try:
+            while not self._quit.is_set():
+                self._ready.wait(1.0)
+                if self._quit.is_set():
+                    break
+                self._ready.clear()
+                view = self._view
+                for w in view:
+                    try:
+                        self._scan(w)
+                    except Exception as e:  # (a bug must not end the thread)
+                        self._call(self.state.log, f"content rules of {w.name!r}: {e!r}")
+                if self.worker.running and not any(r.regex for w in view for r in w.rules):
+                    self.worker.stop()   # (no regular expression to run any more)
+                self._quit.wait(TICK_S)
+        finally:
+            self.worker.stop()
 
     def _scan(self, w: _Watched) -> None:
         items, dropped = w.tap.take()
@@ -369,17 +397,28 @@ class ContentWatch:
 
     def _feed(self, w: _Watched, direction: int, raw: bytes, ts: int) -> None:
         text = w.decoders[direction].decode(raw) if any(r.text for r in w.rules) else ""
+        regex: list[_Rule] = []
         for r in w.rules:
-            if r.off:
+            if r.off or direction not in r.sides:
                 continue
-            hit, took = r.matcher.feed(direction, text if r.text else raw, time.perf_counter)
-            if took > contentrules.SLOW_S and r.rule.match == "regex":
-                r.off = (f"content rule {r.index + 1} ({r.label}) is switched off until it "
-                         f"is changed: one search took {took:.2f} s; make the regular "
-                         "expression simpler")
-                self._call(self._log, w.id, w.name, r.off)
+            if r.regex or r.matcher is None:
+                regex.append(r)
+                continue
+            hit = r.matcher.feed(direction, text if r.text else raw)
             if hit is not None:
                 self._hit(w, r, direction, hit, ts)
+        if not regex or not text:
+            return
+        results = self.worker.run(direction, text, [
+            contentworker.Rule(r.wkey, r.rule.pattern, r.rule.direction) for r in regex],
+            reset=w.regex_reset)
+        w.regex_reset = False
+        for r, res in zip(regex, results, strict=True):
+            if res.off and not r.off:
+                r.off = res.off
+                self._call(self.switched_off, w.id, w.name, r.index, r.key, r.label, res.off)
+            if res.hit is not None:
+                self._hit(w, r, direction, res.hit, ts)
 
     def _hit(self, w: _Watched, r: _Rule, direction: int, hit: contentrules.Hit,
              ts: int) -> None:
@@ -412,6 +451,55 @@ class ContentWatch:
     # ------------------------------------------------------------------ in the event loop
     def _log(self, mapping_id: str, name: str, text: str) -> None:
         self._logger(mapping_id, name)(text)
+
+    def switched_off(self, mapping_id: str, name: str, index: int,
+                     key: tuple[str, str, str], label: str, why: str) -> None:
+        """A rule the worker switched off (its search took too long): logged, sent as
+        content_rule_off, and written disabled with the reason (_write_off)."""
+        match, pattern, direction = key
+        text = (f"content rule {index + 1} ({label}) was switched off: {why}; it stays off "
+                "until it is switched on again in the mapping's form")
+        self._log(mapping_id, name, text)
+        notifier = getattr(self.state, "notifier", None)
+        if notifier is not None:
+            notifier.emit(EVENT_OFF, f"content-off:{mapping_id}:{index}", name,
+                          f"rule {label!r} ({match}): {why}. It stays off until it is "
+                          "switched on again in the mapping's form.",
+                          extra={"mapping_id": mapping_id, "rule": label, "rule_index": index,
+                                 "match": match, "pattern": pattern, "direction": direction,
+                                 "reason": why}, repeat_s=0)
+        task = asyncio.ensure_future(self._write_off(mapping_id, index, key, why))
+        self._offs.add(task)
+        task.add_done_callback(self._offs.discard)
+
+    async def _write_off(self, mapping_id: str, index: int, key: tuple[str, str, str],
+                         why: str) -> None:
+        """The rule disabled, with when and why, in the live configuration and in the
+        mapping's default when that has the same rule (config.json: it stays off after a
+        restart). A rule changed meanwhile is left alone."""
+        reason = (time.strftime("%Y-%m-%d %H:%M ") + why)[:contentrules.REASON_MAX]
+
+        def off(m: Optional[MappingConfig]) -> None:
+            if m is None:
+                return
+            rules = m.options.content_rules
+            same = [r for r in rules if (r.match, r.pattern, r.direction) == key
+                    and r.enabled is True]
+            at = [r for r in same if index < len(rules) and r is rules[index]]
+            for r in at or same[:1]:
+                r.enabled, r.disabled_reason = False, reason
+        edit = getattr(self.state, "edit_config", None)
+        try:
+            if edit is None:   # (a test's stand-in: the live configuration only)
+                off(self.state.config.get_mapping(mapping_id))
+                return
+            async with edit(backup=False):
+                off(self.state.config.get_mapping(mapping_id))
+                layer = getattr(self.state, "saved", None)
+                off(layer.get_mapping(mapping_id) if layer is not None else None)
+        except Exception as e:  # (config.json can't be written: it is off until a restart)
+            self.state.log(f"content rules: rule {index + 1} could not be written as "
+                           f"switched off: {e}")
 
     def report(self, match: ContentMatch) -> None:
         """A match: logged, notified (content_match), recorded."""

@@ -1338,19 +1338,23 @@ class ContentRule:
     sends (from_device), what is sent to it (to_device; a serial-to-serial bridge: port A
     sends, port B sends) or both. A match is written to the mapping's log and sent as the
     notification content_match, at most once per min_interval_s (the matches in between
-    are counted in the next one)."""
+    are counted in the next one). A regular expression whose search took too long is
+    switched off by ser2netweb (enabled false), disabled_reason saying when and why; it is
+    cleared when the rule is switched on again."""
     name: str = ""                 # what the notification calls it ("" = its pattern)
     match: str = "text"            # CONTENT_MATCH_TYPES
     pattern: str = ""
     direction: str = "from_device"  # CONTENT_DIRECTIONS
     min_interval_s: int = contentrules.INTERVAL_DEFAULT_S
     enabled: bool = True
+    disabled_reason: str = ""
 
 
-def content_rule_problem(rule: ContentRule) -> Optional[str]:
+def content_rule_problem(rule: ContentRule, strict: bool = True) -> Optional[str]:
     """Why `rule` can't be used (in the UI's language), None when it can. An edit refuses
     such a rule (MappingConfig.validate_input); one stored in config.json is not used, with
-    a line in the mapping's log (contentwatch)."""
+    a line in the mapping's log (contentwatch, which asks with `strict` false: a regular
+    expression that can take long runs all the same, under contentworker's time limit)."""
     low, high = contentrules.INTERVAL_RANGE_S
     if not isinstance(rule.name, str) or len(rule.name) > contentrules.NAME_MAX \
             or _CONTROL_CHARS.search(rule.name):
@@ -1364,13 +1368,19 @@ def content_rule_problem(rule: ContentRule) -> Optional[str]:
         return _("the time between notifications must be {0} to {1} seconds").format(low, high)
     if not isinstance(rule.enabled, bool):
         return _("enabled must be true or false")
-    return contentrules.pattern_problem(rule.match, rule.pattern)
+    if not isinstance(rule.disabled_reason, str) or \
+            len(rule.disabled_reason) > contentrules.REASON_MAX:
+        return _("disabled_reason is text of at most {0} characters").format(
+            contentrules.REASON_MAX)
+    return contentrules.pattern_problem(rule.match, rule.pattern, strict)
 
 
 def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[ContentRule]:
     """options.content_rules as stored: a list of rule objects. Anything else is no list
     of rules (a note: loading goes on without them, an edit refuses it), an entry that is
-    no object is left out (a note); each rule's values are read as its fields' types."""
+    no object is left out (a note); each rule's values are read as its fields' types. A
+    rule that is on has no disabled_reason (a REST client that switches one on again needs
+    not clear it)."""
     if value is None or value == []:
         return []
     if not isinstance(value, list):
@@ -1381,7 +1391,10 @@ def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[Conten
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
             continue
-        out.append(ContentRule(**_read_fields(ContentRule, item, notes, f"{path}[{i}].")))
+        rule = ContentRule(**_read_fields(ContentRule, item, notes, f"{path}[{i}]."))
+        if rule.enabled is True:
+            rule.disabled_reason = ""
+        out.append(rule)
     return out
 
 
@@ -3490,8 +3503,9 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "can_alert", "can_alert_cleared",
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
                  "update_available", "update_installed", "update_failed",
-                 # a mapping's content rule matched its traffic (ser2netweb/contentwatch.py)
-                 "content_match")
+                 # a mapping's content rule matched its traffic, or was switched off because
+                 # its regular expression took too long (ser2netweb/contentwatch.py)
+                 "content_match", "content_rule_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")

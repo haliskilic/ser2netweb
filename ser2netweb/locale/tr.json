@@ -3983,5 +3983,9 @@
   "A match is written to the mapping’s log and sent with a short excerpt to the notifications that have “Traffic content matched” ticked (Settings → Notifications). Text and regular expressions are matched line by line, up to 4096 characters, in the console text encoding; hex bytes in the raw bytes. On a serial-to-serial bridge, the device is port A.": "Bir eşleşme eşlemenin günlüğüne yazılır ve kısa bir alıntıyla, “Trafik içeriği eşleşti” işaretli bildirimlere gönderilir (Ayarlar → Bildirimler). Metin ve düzenli ifadeler satır satır, en fazla 4096 karakter, konsol metin kodlamasıyla eşleştirilir; hex baytlar ham baytlarda. Seriden seriye bir köprüde cihaz A portudur.",
   "The excerpt goes to the notification services: make no rule that matches passwords or other secrets typed to the device.": "Alıntı bildirim servislerine gider: cihaza yazılan parolalarla ya da başka gizli bilgilerle eşleşen bir kural yapma.",
   "Traffic content matched (a mapping’s content rules, set in its form: a text, regular expression or hex bytes in what the device sends or is sent)": "Trafik içeriği eşleşti (bir eşlemenin formunda ayarlanan içerik kuralları: cihazın gönderdiklerinde ya da ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar)",
-  "sends an excerpt of the traffic": "trafikten bir alıntı gönderir"
+  "sends an excerpt of the traffic": "trafikten bir alıntı gönderir",
+  "content rule switched off": "içerik kuralı kapatıldı",
+  "Content rule switched off (a search of its regular expression took longer than 100 ms; it stays off until it is switched on again in the mapping’s form)": "İçerik kuralı kapatıldı (düzenli ifadesinin bir araması 100 ms'den uzun sürdü; eşlemenin formunda yeniden açılana kadar kapalı kalır)",
+  "disabled_reason is text of at most {0} characters": "disabled_reason en fazla {0} karakterlik bir metindir",
+  "Switched off by ser2netweb: %(why)s. Tick On to run it again.": "ser2netweb tarafından kapatıldı: %(why)s. Yeniden çalıştırmak için Açık'ı işaretle."
 }

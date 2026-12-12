@@ -87,6 +87,11 @@
     <label>{{ _("Notify at most every (s)") }} <input type="number"{{ cr_field(i, named, 'interval_s') }} min="1" max="86400" value="{{ r.min_interval_s if r else 60 }}"{% if r is not none %} required{% endif %}></label>
     <div class="row-actions start chk-pad"><button type="button" class="btn sm danger" data-cr-remove>{{ _("Remove") }}</button></div>
   </div>
+  {#- why ser2netweb switched it off (its search took too long): kept while it is off #}
+  {%- if r and r.disabled_reason and r.enabled is not sameas true %}
+  <p class="muted mb-sm">{{ _("Switched off by ser2netweb: %(why)s. Tick On to run it again.", why=r.disabled_reason) }}</p>
+  {%- endif %}
+  <input type="hidden"{{ cr_field(i, named, 'reason') }} value="{{ r.disabled_reason if r else '' }}">
 </div>
 {%- endmacro %}
 
@@ -404,14 +409,15 @@
 
   {% if 'content_rules' not in hide %}
   {% set rules = mapping.options.content_rules %}
-  <fieldset data-content-rules data-max="{{ content_rules_max }}">
+  {%- set cr_max = content_rules_max|default(20) %}
+  <fieldset data-content-rules data-max="{{ cr_max }}">
     <legend>{{ _("Content alerts") }} <span class="muted">({{ _("a text, regular expression or hex bytes in the traffic: log line and notification") }})</span></legend>
     <p class="muted mb-sm">{{ _("A match is written to the mapping’s log and sent with a short excerpt to the notifications that have “Traffic content matched” ticked (Settings → Notifications). Text and regular expressions are matched line by line, up to 4096 characters, in the console text encoding; hex bytes in the raw bytes. On a serial-to-serial bridge, the device is port A.") }}</p>
     <p class="muted mb-sm">{{ _("The excerpt goes to the notification services: make no rule that matches passwords or other secrets typed to the device.") }}</p>
     <input type="hidden" name="opt_content_rules_shown" value="{{ rules|length }}" data-cr-count>
     <div data-cr-rows>{% for r in rules %}{{ content_rule_row(loop.index0, r) }}{% endfor %}</div>
     <template data-cr-template>{{ content_rule_row(0, none) }}</template>
-    <button type="button" class="btn sm" data-cr-add{% if rules|length >= content_rules_max %} disabled{% endif %}>{{ _("Add a rule") }}</button>
+    <button type="button" class="btn sm" data-cr-add{% if rules|length >= cr_max %} disabled{% endif %}>{{ _("Add a rule") }}</button>
   </fieldset>
   {% endif %}
 

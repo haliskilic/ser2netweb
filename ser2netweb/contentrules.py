@@ -11,22 +11,26 @@ up to LINE_MAX - STEP characters is found wherever it is, and no search reads mo
 LINE_MAX characters. Hex bytes are found in the raw bytes. Patterns split over several
 reads are found either way (what came before is kept: the line, or the last bytes).
 
-The cost of a regular expression is bounded by that window and by what an edit refuses
-(regex_problem): a group repeated without bound around another unbounded repeat ("(a+)+"),
-alternatives inside such a repeat that can begin alike ("(a|a)*"), a
-back reference, two unbounded repeats of the same characters that something must still
-follow (".*a.*b", "\\w+\\d+x": the time they take grows with a power of the line's length),
-and an expression that matches an empty text (it would match every line). The search
-itself runs in contentwatch's thread, never in the event loop, and a rule whose search
-still takes longer than SLOW_S is switched off there.
+Text and hex rules are searched with str.find / bytes.find (CPython's fastsearch: linear in
+the text for a pattern of bounded length, PATTERN_MAX characters or HEX_MAX bytes), in
+contentwatch's thread. Regular expressions have no such bound, and Python's re has no
+timeout and holds the GIL while it searches: they run in a process of their own
+(contentworker.py), where each search has LIMIT_S of processor time and a rule over it is
+switched off. An edit also refuses the expressions known to take time out of proportion to
+the line (regex_problem): a group repeated without bound around another unbounded repeat
+("(a+)+"), alternatives inside such a repeat that can begin alike ("(a|a)*"), a back
+reference, two unbounded repeats of the same characters that something must still follow
+(".*a.*b", "\\w+\\d+x"), and an expression that matches an empty text (it would match every
+line). One stored in config.json all the same runs in that process like any other.
 """
 from __future__ import annotations
 
 import codecs
+import contextlib
 import importlib
 import re
 import string
-from typing import Any, NamedTuple, Optional
+from typing import Any, Callable, ContextManager, Iterator, NamedTuple, Optional
 
 from .i18n import _
 
@@ -40,7 +44,8 @@ INTERVAL_DEFAULT_S = 60    # at most one notification of a rule per this many se
 INTERVAL_RANGE_S = (1, 86400)
 LINE_MAX = 4096            # characters of a line a search reads at most
 STEP = LINE_MAX // 2       # ... and how far apart the windows of a longer one are
-SLOW_S = 0.25              # a search that takes longer switches its rule off
+LIMIT_S = 0.1              # a regex search taking more processor time switches its rule off
+REASON_MAX = 300           # characters of why a rule was switched off (disabled_reason)
 EXCERPT_CHARS = 200        # text: what an excerpt shows of the line at most
 EXCERPT_CONTEXT = 16       # hex: bytes shown before and after the match
 FROM_DEVICE, TO_DEVICE = 0, 1   # engine/bridge.py's directions
@@ -68,9 +73,11 @@ def parse_hex(text: str) -> bytes:
     return bytes(out)
 
 
-def pattern_problem(match: str, pattern: Any) -> Optional[str]:
+def pattern_problem(match: str, pattern: Any, strict: bool = True) -> Optional[str]:
     """Why `pattern` can't be a rule's pattern of the match type `match` (in the UI's
-    language), None when it can."""
+    language), None when it can. `strict` (an edit): also the regular expressions whose
+    search can take very long (regex_problem); not strict (running a stored rule): only
+    what can't run at all."""
     if not isinstance(pattern, str) or not pattern:
         return _("it needs a pattern")
     if match == "hex":
@@ -88,16 +95,8 @@ def pattern_problem(match: str, pattern: Any) -> Optional[str]:
     if "\r" in pattern or "\n" in pattern or "\0" in pattern:
         return _("a pattern can't hold a line break or NUL: lines are matched one by one")
     if match == "regex":
-        return regex_problem(pattern)
+        return regex_problem(pattern, strict)
     return None
-
-
-def compile_pattern(match: str, pattern: str) -> Any:
-    """What a rule searches with: a compiled regular expression (text: the text as it is)
-    or the bytes of a hex pattern."""
-    if match == "hex":
-        return parse_hex(pattern)
-    return re.compile(pattern if match == "regex" else re.escape(pattern))
 
 
 # ---------------------------------------------------------------- regular expressions
@@ -105,16 +104,18 @@ class _Refused(Exception):
     pass
 
 
-def regex_problem(pattern: str) -> Optional[str]:
+def regex_problem(pattern: str, strict: bool = True) -> Optional[str]:
     """Why the regular expression `pattern` is refused (in the UI's language): it doesn't
-    compile, it matches an empty text, or its search can take time out of proportion to
-    the line (see the module docstring). None when it is fine."""
+    compile, it matches an empty text, or (`strict`) its search can take time out of
+    proportion to the line (see the module docstring). None when it is fine."""
     try:
         compiled = re.compile(pattern)
     except (re.error, OverflowError, RecursionError) as e:
         return _("not a valid regular expression: {0}").format(str(e))
     if compiled.search("") is not None:
         return _("it matches an empty text, so it would match every line")
+    if not strict:
+        return None
     try:
         _Analysis(pattern).check()
     except _Refused as e:
@@ -399,24 +400,50 @@ class _Line:
         self.cut = False   # the line's beginning was dropped (it is longer than LINE_MAX)
 
 
-class LineMatcher:
-    """A text or regular expression in the decoded traffic of the directions `sides`
-    (see the module docstring). feed() returns what it found (or None) and the time its
-    longest search took."""
+def literal_spans(text: str) -> Callable[[str, int], Iterator[tuple[int, int]]]:
+    """The non-overlapping occurrences of `text` from a position on, by str.find (linear in
+    what is searched: CPython's fastsearch, with a pattern of at most PATTERN_MAX
+    characters)."""
+    n = len(text)
 
-    def __init__(self, regex: Any, sides: tuple[int, ...]) -> None:
-        self.regex = regex
+    def spans(subject: str, pos: int) -> Iterator[tuple[int, int]]:
+        i = subject.find(text, pos)
+        while i != -1:
+            yield i, i + n
+            i = subject.find(text, i + n)
+    return spans
+
+
+def regex_spans(regex: Any) -> Callable[[str, int], Iterator[tuple[int, int]]]:
+    """The matches of a compiled regular expression from a position on (no bound on what a
+    search may cost: run it in contentworker's process)."""
+    def spans(subject: str, pos: int) -> Iterator[tuple[int, int]]:
+        for m in regex.finditer(subject, pos):
+            yield m.start(), m.end()
+    return spans
+
+
+class LineMatcher:
+    """A text or regular expression in the decoded traffic of the directions `sides` (see
+    the module docstring); `spans(subject, pos)` finds it (literal_spans, regex_spans).
+    feed() returns what it found, or None; `guard`: a context manager made for each search
+    (contentworker: its time limit)."""
+
+    def __init__(self, spans: Callable[[str, int], Iterator[tuple[int, int]]],
+                 sides: tuple[int, ...]) -> None:
+        self.spans = spans
         self.sides = {d: _Line() for d in sides}
 
     def reset(self) -> None:
         for d in self.sides:
             self.sides[d] = _Line()
 
-    def feed(self, direction: int, text: str, clock: Any = None) -> tuple[Optional[Hit], float]:
+    def feed(self, direction: int, text: str,
+             guard: Optional[Callable[[], ContextManager[Any]]] = None) -> Optional[Hit]:
         side = self.sides.get(direction)
         if side is None or not text:
-            return None, 0.0
-        first, count, slowest = "", 0, 0.0
+            return None
+        first, count = "", 0
         parts = _LINE_END.split(text)
         for i, part in enumerate(parts):
             for k in range(0, len(part), STEP):
@@ -426,24 +453,22 @@ class LineMatcher:
                     side.line = side.line[drop:]
                     side.pos = max(0, side.pos - drop)
                     side.cut = True
-                begun = clock() if clock is not None else 0.0
-                excerpt, n = self._search(side)
-                if clock is not None:
-                    slowest = max(slowest, clock() - begun)
+                with guard() if guard is not None else contextlib.nullcontext():
+                    excerpt, n = self._search(side)
                 if n:
                     first = first or excerpt
                     count += n
             if i < len(parts) - 1:   # the line ended
                 side.line, side.pos, side.cut = "", 0, False
-        return (Hit(first, count) if count else None), slowest
+        return Hit(first, count) if count else None
 
     def _search(self, side: _Line) -> tuple[str, int]:
         # a line whose beginning was dropped is searched behind a character that is no
         # line start, so ^ doesn't match where it was cut
         subject, offset = ("\0" + side.line, 1) if side.cut else (side.line, 0)
         first, count = "", 0
-        for m in self.regex.finditer(subject, side.pos + offset):
-            start, end = m.start() - offset, m.end() - offset
+        for start, end in self.spans(subject, side.pos + offset):
+            start, end = start - offset, end - offset
             if end == start:   # (an empty match: an edit refuses such an expression)
                 continue
             count += 1
@@ -462,8 +487,8 @@ class _Bytes:
 
 
 class BytesMatcher:
-    """Hex bytes in the raw traffic of the directions `sides`; each occurrence once (they
-    don't overlap)."""
+    """Hex bytes in the raw traffic of the directions `sides`, by bytes.find (linear, as
+    literal_spans); each occurrence once (they don't overlap)."""
 
     def __init__(self, needle: bytes, sides: tuple[int, ...]) -> None:
         self.needle = needle
@@ -473,10 +498,10 @@ class BytesMatcher:
         for d in self.sides:
             self.sides[d] = _Bytes()
 
-    def feed(self, direction: int, data: bytes, clock: Any = None) -> tuple[Optional[Hit], float]:
+    def feed(self, direction: int, data: bytes) -> Optional[Hit]:
         side = self.sides.get(direction)
         if side is None or not data:
-            return None, 0.0
+            return None
         n = len(self.needle)
         buf = side.tail + data
         start = max(side.free, len(side.tail) - (n - 1))
@@ -491,14 +516,18 @@ class BytesMatcher:
         keep = buf[-max(n - 1, EXCERPT_CONTEXT):]
         cut = len(buf) - len(keep)
         side.tail, side.free = keep, max(0, after - cut)
-        return (Hit(first, count) if count else None), 0.0
+        return Hit(first, count) if count else None
 
 
 def matcher(match: str, pattern: str, direction: str) -> Any:
-    """The matcher of a rule (its pattern checked: pattern_problem)."""
+    """The matcher of a rule (its pattern checked: pattern_problem): text and hex for this
+    process, regex for contentworker's."""
     sides = SIDES.get(direction, SIDES["from_device"])
-    compiled = compile_pattern(match, pattern)
-    return BytesMatcher(compiled, sides) if match == "hex" else LineMatcher(compiled, sides)
+    if match == "hex":
+        return BytesMatcher(parse_hex(pattern), sides)
+    if match == "regex":
+        return LineMatcher(regex_spans(re.compile(pattern)), sides)
+    return LineMatcher(literal_spans(pattern), sides)
 
 
 def decoder(encoding: str) -> Any:
