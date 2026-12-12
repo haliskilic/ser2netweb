@@ -397,7 +397,10 @@ def test_pages_and_notice(a, sessions):
     assert 'data-content="1"' in page and 'name="q"' in page and "data-h-delete" not in page
     st, page, _ = ui(a, admin, "GET", f"/api/mappings/{data.GATEWAY_ID}/history")
     assert 'data-modbus="always"' in page and "data-h-delete" in page
-    assert 'data-history-slot="replay"' in page
+    assert 'data-history-slot="replay"' in page and "data-h-replay-range" in page
+    assert "data-h-cover-hint" in page and "data-h-resize" in page, "an admin's size link"
+    st, page, _ = ui(a, sessions["op"], "GET", f"/api/mappings/{data.GATEWAY_ID}/history")
+    assert "data-h-cover-hint" in page and "data-h-resize" not in page
     st, page, _ = ui(a, view, "GET", f"/can/{data.BUS_ID}")
     assert st == 200 and 'id="tab-history"' in page and 'data-key="c-b00000000001"' in page
     assert "history.js" in page
@@ -504,6 +507,30 @@ def test_metrics_and_notifications(a):
           "history_gap, history_broken (the daily check), not in a saved list  OK")
 
 
+def test_replay_slot():
+    """The replay lanes' templates plug into the History tab's slot when they exist."""
+    import jinja2
+
+    from ser2netweb.web.server import TEMPLATES_DIR
+
+    env = jinja2.Environment(loader=jinja2.ChoiceLoader([
+        jinja2.FileSystemLoader(TEMPLATES_DIR),
+        jinja2.DictLoader({"_history_replay_mapping.html":
+                           '<div id="plugged" data-key="{{ history.key }}"></div>'})]),
+        autoescape=True)
+    env.globals["_"] = lambda s, **kw: s % kw if kw else s
+    ctx = {"key": data.MAPPING_KEY, "label": "PLC-1", "kind": "mapping", "content": True,
+           "is_admin": False, "modbus": "option", "encoding": "utf-8", "formats": [],
+           "default_mb": 100, "max_mb": 100000, "page": 500}
+    page = env.get_template("_history.html").render(history=ctx, base="")
+    slot = page.split('data-history-slot="replay">', 1)[1]
+    assert slot.lstrip().startswith(f'<div id="plugged" data-key="{data.MAPPING_KEY}">'), slot[:200]
+    page = env.get_template("_history.html").render(history={**ctx, "kind": "can",
+                                                             "key": data.BUS_KEY}, base="")
+    assert 'id="plugged"' not in page, "no CAN plug-in: an empty slot"
+    print("replay slot: _history_replay_<kind>.html is included when it exists  OK")
+
+
 def test_openapi(a):
     st, spec, _ = api(a, "GET", "/api/v1/openapi.json")
     paths = spec["paths"]
@@ -515,6 +542,7 @@ def test_openapi(a):
 
 if __name__ == "__main__":
     test_searches_one_per_user()
+    test_replay_slot()
     with App(config()) as a:
         fill(a)
         sessions = {u: sign_in(a, u) for u in ("admin", "op", "view")}

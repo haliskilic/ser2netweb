@@ -50,7 +50,10 @@
        'mb_unit': _('unit'), 'mb_fc': _('FC'), 'mb_addr': _('address'), 'mb_count': _('count'),
        'mb_values': _('values'), 'mb_value': _('value'), 'mb_exception': _('exception'),
        'mb_crc_bad': _('CRC bad'), 'mb_rtt': _('answered in %(ms)s ms', ms='{0}'),
-       'mb_request': _('request'), 'mb_response': _('response'), 'mb_tid': _('transaction')
+       'mb_request': _('request'), 'mb_response': _('response'), 'mb_tid': _('transaction'),
+       'replay': _('Replay…'),
+       'cover_hint': _('At the rate written so far this size covers about %(span)s; an admin can make it larger.', span='{0}'),
+       'cover_hint_admin': _('At the rate written so far this size covers about %(span)s.', span='{0}')
      }|tojson|forceescape }}">
   <div class="history-head">
     <dl class="history-facts">
@@ -64,6 +67,8 @@
       <button type="button" class="btn sm primary" data-h-download-toggle aria-expanded="false" aria-controls="h-download-{{ h.key }}">{{ _("⤓ Download") }}</button>
     </div>
   </div>
+  {#- a line whose size covers little at the rate written so far (CAN buses fill fast) #}
+  <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
   <p class="banner warn" data-h-notice hidden></p>
 
   <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
@@ -165,11 +170,13 @@
       {% if h.modbus == 'option' %}<label class="chk" title="{{ _('Show the bytes decoded as Modbus RTU / TCP (display only: the history keeps the bytes as they are)') }}"><input type="checkbox" data-h-modbus> {{ _("Decode Modbus") }}</label>
       {% elif h.modbus == 'always' %}<span class="tag" title="{{ _('A Modbus gateway: its frames are shown decoded') }}">{{ _("Modbus decoded") }}</span>{% endif %}
       {% endif %}
+      {#- (shown when a replay plug-in is on the page: see the slot below) #}
+      <button type="button" class="btn sm" data-history-replay data-h-replay-range hidden>{{ _("Replay this range…") }}</button>
       <span class="muted" data-h-status role="status" aria-live="polite"></span>
     </div>
     <div class="history-continue" data-h-continue hidden><span class="muted" data-h-continue-text></span> <button type="button" class="btn sm" data-h-continue-go>{{ _("Search on") }}</button></div>
     <div class="table-scroll history-scroll" data-h-scroll>
-      <table class="grid history-events{% if not h.content %} no-content{% endif %}">
+      <table class="grid stackable history-events{% if not h.content %} no-content{% endif %}">
         <thead><tr><th>{{ _("Time") }}</th><th>{{ _("Session") }}</th><th>{{ _("Dir.") }}</th><th>{{ _("Length") }}</th>{% if h.content %}<th>{{ _("Content") }}</th>{% else %}<th>{{ _("Event") }}</th>{% endif %}</tr></thead>
         <tbody data-h-events><tr class="empty"><td colspan="5" class="muted">{{ _("Loading…") }}</td></tr></tbody>
       </table>
@@ -178,10 +185,17 @@
   </div>
 
   {#- ======================== REPLAY SLOT ========================
-      The capture / replay lanes plug their partial in here: a template named
-      _history_replay_mapping.html (a serial / network line: the virtual device) or
-      _history_replay_can.html (a CAN bus: replay to the bus), included when it exists,
-      with this template's context (`history` above). Nothing shows while there is none. #}
+      The replay lanes plug in here: a template named _history_replay_mapping.html (a
+      serial / network line: the virtual device's box, e.g. <div hx-get=".../api/history/
+      {{ history.key }}/replay" hx-trigger="load" hx-swap="outerHTML">) or
+      _history_replay_can.html, included when it exists, with this template's context
+      (`history` above). Nothing shows while there is none.
+      Once a replay is there (a mapping: an element in this slot; a CAN bus: the page's
+      [data-history-replay-dialog], _can_history_replay.html), static/history.js shows
+      buttons with data-history-replay: one per session row (data-session) and "Replay this
+      range" (data-from / data-to: ns since the epoch as text, the events shown). A CAN bus's
+      dialog script opens on them; for a mapping history.js reloads the box in this slot
+      with ?session= or ?from=&to=. #}
   <div class="history-replay" data-history-slot="replay">
     {% include ["_history_replay_" ~ h.kind ~ ".html"] ignore missing %}
   </div>

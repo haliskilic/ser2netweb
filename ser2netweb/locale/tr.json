@@ -3944,5 +3944,10 @@
   "chain empty": "zincir boş",
   "chain not checked yet": "zincir henüz denetlenmedi",
   "chain verified": "zincir doğrulandı",
-  "since %(time)s UTC": "%(time)s UTC'den beri"
+  "since %(time)s UTC": "%(time)s UTC'den beri",
+  "Replay…": "Yeniden oynat…",
+  "Replay this range…": "Bu aralığı yeniden oynat…",
+  "Change the size…": "Boyutu değiştir…",
+  "At the rate written so far this size covers about %(span)s; an admin can make it larger.": "Şimdiye kadarki yazma hızıyla bu boyut yaklaşık %(span)s kapsar; bir admin onu büyütebilir.",
+  "At the rate written so far this size covers about %(span)s.": "Şimdiye kadarki yazma hızıyla bu boyut yaklaşık %(span)s kapsar."
 }

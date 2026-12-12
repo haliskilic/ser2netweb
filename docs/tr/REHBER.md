@@ -1702,7 +1702,9 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 
 - **Başlık:** sınırının ne kadarının kullanıldığı, kapsam ("son 2 g 6 sa": en eski kaydından
   en yenisine), **Doğrula** ile özet zincirinin durumu, kaydedip kaydetmediği (ya da neden
-  kaydetmediği) ve **İndir**.
+  kaydetmediği) ve **İndir**. Boyut şimdiye kadarki yazma hızıyla bir saatten azını
+  kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
+  boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
   giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir.
 - **Olaylar:** ms hassasiyetinde zaman (bu tarayıcının saat diliminde ya da UTC), oturum, yön
@@ -1720,6 +1722,10 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
   görüntüdür: geçmiş baytları olduğu gibi tutar.
 - **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
   geçmişi sil** düğmesini bulur.
+- **Yeniden oynatma:** geçmişin yeniden oynatılması varsa (bir eşleme: *Sanal cihaz olarak
+  yeniden oynat*; bir CAN hattı: *Trafik geçmişinden yeniden oynat*, operatörler), her oturum
+  satırında **Yeniden oynat…**, Olaylar görünümünde **Bu aralığı yeniden oynat…** (gösterilen
+  olaylar) bulunur ve yeniden oynatmayı doldurur.
 
 ### İndirmeler
 

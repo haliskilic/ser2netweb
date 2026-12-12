@@ -23,6 +23,18 @@
     return e;
   }
   function pad(n, w) { n = String(n); while (n.length < (w || 2)) n = "0" + n; return n; }
+  // a row's cells get their column's heading as data-label (the cards a narrow window
+  // shows the table as: app.css table.stackable), all but the first, which heads the card
+  function headings(body) {
+    var table = body.closest ? body.closest("table") : null;
+    return table ? Array.prototype.map.call(table.querySelectorAll("thead th"), function (th) { return th.textContent; }) : [];
+  }
+  function label(tr, heads) {
+    Array.prototype.forEach.call(tr.children, function (td, i) {
+      if (i && heads[i]) td.setAttribute("data-label", heads[i].textContent);
+      else if (!i) td.classList.add("col-name");
+    });
+  }
 
   // a ns time (a JSON number: exact to well under a µs) as "2026-12-12 19:52:07.123"
   function timeText(ns, utc) {
@@ -76,6 +88,31 @@
     return s;
   };
   History.prototype.q = function (sel) { return this.root.querySelector(sel); };
+  // Is there a replay to hand a session or a range to? A CAN bus: the page's replay dialog
+  // (_can_history_replay.html, operators), whose script opens on any [data-history-replay]
+  // with data-from / data-to (ns) or data-session. A mapping: the replay box in the slot
+  // (loaded there by _history_replay_mapping.html), which this script reloads with the choice.
+  History.prototype.replayable = function () {
+    if (!this.content) return false;
+    if (this.kind === "can") return !!document.querySelector("[data-history-replay-dialog]");
+    return !!this.q('[data-history-slot="replay"] > *');
+  };
+  History.prototype.replayInSlot = function (opener) {
+    var box = this.q('[data-history-slot="replay"] [data-replay]') || this.q('[data-history-slot="replay"] > *');
+    if (!box || !window.htmx) return;
+    var parts = [], sid = opener.getAttribute("data-session");
+    if (sid) parts.push("session=" + encodeURIComponent(sid));
+    else {
+      if (opener.getAttribute("data-from")) parts.push("from=" + encodeURIComponent(opener.getAttribute("data-from")));
+      if (opener.getAttribute("data-to")) parts.push("to=" + encodeURIComponent(opener.getAttribute("data-to")));
+    }
+    var self = this;
+    window.htmx.ajax("GET", base() + "/api/history/" + encodeURIComponent(this.key) + "/replay?" + parts.join("&"),
+                     {target: box, swap: "outerHTML"}).then(function () {
+      var now = self.q('[data-history-slot="replay"] > *');
+      if (now && now.scrollIntoView) now.scrollIntoView({block: "nearest"});
+    });
+  };
   History.prototype.visible = function () { return this.root.offsetParent !== null; };
 
   History.prototype.api = function (method, path, body) {
@@ -171,6 +208,21 @@
     var limit = this.q("[data-h-limit]");
     if (limit) limit.addEventListener("submit", function (e) { e.preventDefault(); self.saveLimit(); });
     on("[data-h-delete]", function () { self.remove(); });
+    on("[data-h-resize]", function () {
+      var admin = self.q(".history-admin");
+      if (!admin) return;
+      admin.open = true;
+      var mb = admin.querySelector('input[name="mb"]');
+      if (mb) mb.focus();
+    });
+    // a mapping's replay buttons go to the replay box in the slot (a CAN bus's dialog has
+    // its own script, which takes the same buttons)
+    this.root.addEventListener("click", function (e) {
+      var opener = e.target.closest ? e.target.closest("[data-history-replay]") : null;
+      if (!opener || self.kind === "can" || !self.root.contains(opener)) return;
+      e.preventDefault();
+      self.replayInSlot(opener);
+    });
   };
 
   History.prototype.show = function (view) {
@@ -220,6 +272,17 @@
         }
       }
       self.drawChain(l.chain, l.broken_at);
+      // how far back the limit reaches at the rate written so far: short -> a hint (an
+      // admin gets the size form next to it)
+      var hint = self.q("[data-h-cover-hint]");
+      if (hint) {
+        var full = l.limit && l.used && l.coverage_s >= 60 ? l.limit * l.coverage_s / l.used : null;
+        hint.hidden = !(full !== null && full < 3600 && !l.off);
+        if (!hint.hidden) {
+          var text = self.q("[data-h-cover-text]");
+          if (text) text.textContent = self.t(self.admin ? "cover_hint_admin" : "cover_hint", self.span(full));
+        }
+      }
       var st = self.q("[data-h-state]");
       if (st) {
         st.className = l.paused ? "tag-warn" : "";
@@ -267,7 +330,7 @@
   History.prototype.drawSessions = function () {
     var body = this.q("[data-h-sessions]"), self = this;
     if (!body) return;
-    var rows = this.sessionRows || [];
+    var rows = this.sessionRows || [], heads = headings(body);
     body.textContent = "";
     if (!rows.length) {
       var tr = el("tr", "empty"), td = el("td", "muted", this.t("none_sessions"));
@@ -283,13 +346,27 @@
         ["mono nowrap", s.opened ? timeText(s.opened, utc) : self.t("not_kept")],
         ["mono nowrap", s.open ? self.t("open") : s.closed ? timeText(s.closed, utc) : "—"],
         ["nowrap", s.duration_s !== null && s.duration_s !== undefined ? self.span(s.duration_s) : "—"],
-        ["mono nowrap", (s.bytes_in !== undefined || s.bytes_out !== undefined)
-          ? self.size(s.bytes_in || 0) + " / " + self.size(s.bytes_out || 0)
-          : (s.frames_in !== undefined || s.frames_out !== undefined ? (s.frames_in || 0) + " / " + (s.frames_out || 0) : "—")],
+        // (a CAN bus counts frames, a mapping bytes)
+        ["mono nowrap", self.kind === "can" || (s.bytes_in === undefined && s.bytes_out === undefined)
+          ? (s.frames_in !== undefined || s.frames_out !== undefined ? (s.frames_in || 0) + " / " + (s.frames_out || 0) : "—")
+          : self.size(s.bytes_in || 0) + " / " + self.size(s.bytes_out || 0)],
         ["", s.reason || ""]
       ];
       cells.forEach(function (c) { tr.appendChild(el("td", c[0], c[1])); });
-      var go = function () { self.sessionEvents(s.sid); };
+      if (self.replayable()) {
+        var rb = el("button", "btn sm h-replay", self.t("replay"));
+        rb.type = "button";
+        rb.setAttribute("data-history-replay", "");
+        rb.setAttribute("data-session", String(s.sid));
+        rb.addEventListener("keydown", function (e) { e.stopPropagation(); });
+        tr.lastChild.appendChild(document.createTextNode(" "));
+        tr.lastChild.appendChild(rb);
+      }
+      label(tr, heads);
+      var go = function (e) {
+        if (e && e.target && e.target.closest && e.target.closest("[data-history-replay]")) return;
+        self.sessionEvents(s.sid);
+      };
       tr.addEventListener("click", go);
       tr.addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
       body.appendChild(tr);
@@ -363,7 +440,7 @@
           self.newerCursor = String(hi);
         }
         self.followCursor = d.next || (d.last !== null && d.last !== undefined ? String(d.last) : self.followCursor);
-        if (evs.length) self.render(true);
+        if (evs.length) { self.render(true); self.rangeButton(); }
         return;
       }
       self.events = evs;
@@ -387,8 +464,23 @@
         }
       }
       if (status) status.textContent = self.t("shown", evs.length);
+      self.rangeButton();
       self.render(mode === "newest");
     });
+  };
+
+  // "Replay this range": the times of the events shown (ms, as ns text: a JSON number
+  // can't hold every ns, so the range is widened to whole ms)
+  History.prototype.rangeButton = function () {
+    var b = this.q("[data-h-replay-range]");
+    if (!b) return;
+    var evs = this.events || [];
+    b.hidden = !(evs.length && this.replayable());
+    if (b.hidden) return;
+    var lo = Math.min.apply(null, evs.map(function (e) { return e.ts; }));
+    var hi = Math.max.apply(null, evs.map(function (e) { return e.ts; }));
+    b.setAttribute("data-from", String(Math.floor(lo / 1e6)) + "000000");
+    b.setAttribute("data-to", String(Math.floor(hi / 1e6) + 1) + "000000");
   };
 
   History.prototype.dirText = function (e) {
@@ -444,7 +536,7 @@
       td0.colSpan = cols; tr0.appendChild(td0); body.appendChild(tr0);
       return;
     }
-    var frag = document.createDocumentFragment();
+    var frag = document.createDocumentFragment(), heads = headings(body);
     this.events.forEach(function (e) {
       var data = e.dir !== undefined, tr = el("tr", "h-ev h-" + e.type);
       tr.appendChild(el("td", "mono nowrap", timeText(e.ts, utc)));
@@ -477,6 +569,7 @@
         if (rest) c.appendChild(el("span", "muted", " " + rest));
       }
       tr.appendChild(c);
+      label(tr, heads);
       frag.appendChild(tr);
     });
     body.appendChild(frag);

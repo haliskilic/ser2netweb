@@ -1641,7 +1641,8 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 
 - **The header:** size used of its limit, coverage ("last 2 d 6 h": from its oldest to its
   newest record), the hash chain's state with **Verify**, whether it records (or why not), and
-  **Download**.
+  **Download**. When the size covers less than an hour at the rate written so far (a busy
+  CAN bus), a hint says how long it covers, with the size form for admins.
 - **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
   (frames) in and out, close reason. A click shows that session's events.
 - **Events:** time in ms (this browser's time zone, or UTC), session, direction (▶ to the
@@ -1659,6 +1660,9 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
   keeps the bytes as they are.
 - **Admins** also find the line's size (the default, a size of its own, or off) and **Delete
   this history** on the tab.
+- **Replay:** with the replay of the history there (a mapping: *Replay as a virtual device*;
+  a CAN bus: *Replay from the traffic history*, operators), each session row has **Replay…**
+  and the Events view **Replay this range…** (the events shown), which fill the replay in.
 
 ### Downloads
 
