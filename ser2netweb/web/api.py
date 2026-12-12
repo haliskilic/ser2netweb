@@ -51,7 +51,7 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "console-sequences", "change-history")
+                "fleet", "console-sequences", "change-history", "content-alerts")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -812,6 +812,7 @@ _MAPPING_CLASSES = {
     "SerialAdvanced": config.SerialAdvanced, "NetworkSettings": config.NetworkSettings,
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
+    "ContentRule": config.ContentRule,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -832,6 +833,8 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
+    ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
 _NOTES = {
     ("MappingConfig", "id"): "Assigned by the server (1-64 letters, digits or _); "
@@ -899,6 +902,26 @@ _NOTES = {
     ("NetworkSettings", "tls_key_password"): "The password of an encrypted tls_key. Masked as "
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
+    ("MappingOptions", "content_rules"): "Content alerts (at most 20, API feature "
+                                         "content-alerts): a match is written to the "
+                                         "mapping's log and sent as the notification "
+                                         "content_match. Left out of an answer when there "
+                                         "are none.",
+    ("ContentRule", "name"): "What the notification calls the rule (at most 64 characters); "
+                             "\"\" = its pattern.",
+    ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
+                              "syntax; one whose search can take very long, such as (a+)+ or "
+                              ".*a.*b, or that matches an empty text is refused); hex: bytes "
+                              "such as \"02 FF 10\". Text and regex are matched line by line "
+                              "(CR or LF ends a line; up to 4096 characters) in the mapping's "
+                              "console_encoding, hex in the raw bytes.",
+    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes).",
+    ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
+                                  "sent to it (a serialbridge mapping: what port A / port B "
+                                  "sends); both.",
+    ("ContentRule", "min_interval_s"): "At most one notification of the rule per this many "
+                                       "seconds (1-86400); the matches in between are counted "
+                                       "in the next one (more_matches).",
 }
 # what the save-default and revert calls do (a mapping's; the CAN bus's alike)
 LIVE_SAVE_TEXT = (

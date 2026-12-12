@@ -16,8 +16,9 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, TypeAlias
 
 from ...config import (
-    MODBUS_TIMEOUT_DEFAULT_S, REDACTED, ConfigError, LdapSettings, MappingConfig, ModbusPoint,
-    OidcSettings, SerialSettings, mapping_revision, unstorable_text, valid_mapping_id,
+    CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, REDACTED,
+    ConfigError, LdapSettings, MappingConfig, ModbusPoint, OidcSettings, SerialSettings,
+    mapping_revision, unstorable_text, valid_mapping_id,
 )
 from ...engine import netinfo, portlist
 from ...i18n import _
@@ -116,6 +117,8 @@ def _split(s: str) -> list:
 
 def _field_label(name: str) -> str:
     """The mapping form's label of the number field `name`, for a message that names it."""
+    if rule := re.fullmatch(r"opt_cr(\d+)_interval_s", name):
+        return _("Content rule {0}: notify at most every (s)").format(int(rule.group(1)) + 1)
     side_b = name.startswith("serial_b_")
     key = name[len("serial_b_"):] if side_b else name.removeprefix("serial_")
     label = {
@@ -232,6 +235,8 @@ _OPTIONAL_FORM_FIELDS = {
     "opt_trace_max_mb": ("options", ("trace_max_mb", "trace_keep")),
     # forms before 2.9 don't have it
     "opt_console_encoding": ("options", ("console_encoding",)),
+    # forms before 3.6.0 don't have the content rules (the marker's value: how many rows)
+    "opt_content_rules_shown": ("options", ("content_rules",)),
     "mqtt_payload_format": ("mqtt", ("payload_format", "sparkplug_group_id", "sparkplug_node_id")),
     # every node since 2.3.0 reads it, but forms before 2.9.0 have no input for it
     "mqtt_client_id": ("mqtt", ("client_id",)),
@@ -483,6 +488,8 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
             pack_delimiter=form.get("opt_pack_delimiter", ""),
             pack_max_bytes=(_num(form, "opt_pack_max_bytes", 0, strict=strict)
                             if form.get("opt_pack_max_bytes") else 0))
+    if "opt_content_rules_shown" in form:
+        options["content_rules"] = _content_rules_from_form(form, strict)
     if "opt_modbus_unit_map" in form:
         options["modbus_unit_map"] = _parse_unit_map(form.get("opt_modbus_unit_map", ""), strict)
     if "opt_modbus_response_timeout_s" in form:  # blank: the default
@@ -551,6 +558,31 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
                if "modbus_block_reads_shown" in form else {}),
         },
     }
+
+
+def _content_rules_from_form(form: Form, strict: bool) -> list:
+    """The content rules of a mapping form: the rows it shows (opt_content_rules_shown says
+    how many; row N's fields are opt_crN_name, _match, _pattern, _direction, _interval_s
+    and _enabled). A row with neither a name nor a pattern is left out. `strict` (a save):
+    a time between notifications that is no number is refused; else it reads as the
+    default."""
+    try:
+        rows = int(form.get("opt_content_rules_shown") or 0)
+    except ValueError:
+        rows = 0
+    out = []
+    # (one row more than a mapping may have: the save then says there are too many)
+    for i in range(max(0, min(rows, CONTENT_RULES_MAX + 1))):
+        key = f"opt_cr{i}_"
+        name, pattern = form.get(key + "name", "").strip(), form.get(key + "pattern", "")
+        if not name and not pattern:
+            continue
+        out.append({"name": name, "match": form.get(key + "match", "text"), "pattern": pattern,
+                    "direction": form.get(key + "direction", "from_device"),
+                    "min_interval_s": _num(form, key + "interval_s", CONTENT_INTERVAL_DEFAULT_S,
+                                           strict=strict),
+                    "enabled": _checkbox(form, key + "enabled")})
+    return out
 
 
 def _modbus_points_json(mapping: MappingConfig) -> str:
@@ -801,6 +833,7 @@ FORM_BLOCKS_SINCE = {
     "open_on_connect": (3, 1, 0),   # the port only while a client is connected, linger
     "pool": (3, 1, 0),              # port pool
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
+    "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
 }
 
 
@@ -832,7 +865,7 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
     the node that saves it has live and default settings (this one; a peer with the cap
     live-settings): the form offers "Apply and save as default"."""
     out = {"mapping": mapping, "is_new": is_new, "live": live,
-           "live_settings": live_settings,
+           "live_settings": live_settings, "content_rules_max": CONTENT_RULES_MAX,
            "modbus_points_json": (_reshown_points(form, mapping) if form is not None
                                   else _modbus_points_json(mapping)),
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,

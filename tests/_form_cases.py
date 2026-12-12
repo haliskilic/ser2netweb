@@ -122,7 +122,15 @@ _OPTIONS = {
     "console_encoding": "iso-8859-9", "rfc2217_signature": "ser2net kitchen sink",
     "poll_string": "P\\r\\n", "poll_interval_s": 0.5, "poll_with_clients": True,
     "pack_gap_ms": 25, "pack_delimiter": "\\r\\x0a", "pack_max_bytes": 1400,
-    "modbus_unit_map": {"255": 1, "0": 2}}
+    "modbus_unit_map": {"255": 1, "0": 2},
+    # (3.6.0; a release before it drops them)
+    "content_rules": [
+        {"name": "Overheat", "match": "regex", "pattern": "TEMP=(\\d+) ALARM",
+         "direction": "both", "min_interval_s": 300, "enabled": True},
+        {"name": "", "match": "hex", "pattern": "02 FF 10", "direction": "to_device",
+         "min_interval_s": 5, "enabled": False},
+        {"name": "Prompt <&>", "match": "text", "pattern": ' "login:" ',
+         "direction": "from_device", "min_interval_s": 60, "enabled": True}]}
 _MQTT = {
     "enabled": True, "host": "broker.example", "port": 8883, "base_topic": "ser2net/plc1",
     "qos": 2, "tls": True, "username": "plc", "password": "p@ss w'rd\"<&>",

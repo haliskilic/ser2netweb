@@ -22,6 +22,9 @@ Each enabled event is sent to the configured webhook (generic JSON, Slack, Micro
 Teams Workflows, Discord or Telegram) and/or by e-mail (SMTP), from a worker task so
 a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can/alerts.py)
 send can_alert / can_alert_cleared through emit(), the bus's name in the mapping's place.
+A mapping's content rules (ser2netweb/contentwatch.py) send content_match, with the rule's
+own interval instead of ``repeat_s`` and what the generic JSON webhook gets besides
+(``extra``: the rule, the direction, the time of the match, an excerpt).
 The same event for the same mapping (client events: and client address; failed sign-ins:
 per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
 out per minute.
@@ -47,7 +50,7 @@ import urllib.request
 from collections import deque
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from . import __version__, certwatch, i18n, storage, user_agent
 from .config import node_name as configured_name
@@ -93,6 +96,7 @@ def title(event: str) -> str:
         "safe_values": _("safe values written"),
         "can_alert": _("CAN bus alert"),
         "can_alert_cleared": _("CAN bus alert over"),
+        "content_match": _("traffic content matched"),
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),
@@ -363,11 +367,22 @@ def message(event: str, mapping: str, detail: str, url: str = "",
     return head, head + (f"\n{detail}" if detail else "") + (f"\n{url}" if url else "")
 
 
+def slack_text(text: str) -> str:
+    """`text` as Slack shows it as written: &, < and > escaped (Slack reads <!channel>,
+    <@user> and <url|link> in a message). For content_match, whose excerpt is what a
+    device or a client sent: it must not ping anyone or become a link."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def webhook_body(fmt: str, event: str, mapping: str, detail: str, chat_id: str = "",
-                 url: str = "", name: str = "", instance_id: str = "") -> dict:
+                 url: str = "", name: str = "", instance_id: str = "",
+                 extra: Optional[dict] = None) -> dict:
+    """The webhook's message in format `fmt`. `extra`: more fields for the generic JSON
+    format (content_match: the rule, the direction, the excerpt ...); the other formats
+    have them in the text (the detail)."""
     head, text = message(event, mapping, detail, url, name)
     if fmt == "slack":
-        return {"text": text}
+        return {"text": slack_text(text) if event == "content_match" else text}
     if fmt == "discord":  # shown as written: an @everyone or a mention in it pings no one
         return {"content": text[:2000], "allowed_mentions": {"parse": []}}
     if fmt == "telegram":
@@ -389,6 +404,8 @@ def webhook_body(fmt: str, event: str, mapping: str, detail: str, chat_id: str =
         body["instance_id"] = instance_id
     if url:  # only with a public URL (Settings -> Reverse proxy)
         body["url"] = url
+    for key, value in (extra or {}).items():
+        body.setdefault(key, value)   # (never in place of one of the fields above)
     return body
 
 
@@ -423,7 +440,7 @@ def ascii_url(url: str) -> str:
 
 
 def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
-                 name: str = "", instance_id: str = "") -> str:
+                 name: str = "", instance_id: str = "", extra: Optional[dict] = None) -> str:
     """POST the message to the webhook. Returns a warning, or "". A redirect (301/302/303)
     is followed, as a GET without the message: some receivers answer a POST they handled
     that way, others moved (http:// to https://, a new path) and never got the message, so
@@ -436,7 +453,7 @@ def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
         raise OSError("the webhook URL must start with https:// (or http://)")
     body = json.dumps(webhook_body(settings.webhook_format, event, mapping, detail,
                                    str(settings.telegram_chat_id), url, name,
-                                   instance_id)).encode()
+                                   instance_id, extra)).encode()
     req = urllib.request.Request(  # noqa: S310 (http(s) only)
         ascii_url(target), data=body, method="POST",
         headers={"Content-Type": "application/json", "User-Agent": user_agent()})
@@ -581,19 +598,22 @@ class Notifier:
 
     def emit(self, event: str, key: str, mapping: str, detail: str = "",
              sent: Optional[Callable[[list[str], list[str]], Awaitable[None]]] = None,
-             channels: Optional[list[str]] = None) -> bool:
+             channels: Optional[list[str]] = None, extra: Optional[dict] = None,
+             repeat_s: Optional[float] = None) -> bool:
         """Queue an event if it is enabled and not a repeat; True when queued. A client
         event's address is masked here (mask_personal_data); its repeat key stays the
         address itself. `channels`: send it only to those of CHANNELS (None: to every one
         configured). `sent(tried, failed)` is awaited once the worker has tried it: the
         channels it was sent to and those that did not take it (all of them when the rate
-        limit held it back)."""
+        limit held it back). `extra`: more fields for the generic JSON webhook (see
+        webhook_body); `repeat_s`: this event's repeat interval instead of the settings'
+        (content_match: its rule limits it itself, 0)."""
         s = self.settings
         if not s.enabled or event not in s.events:
             return False
         now = time.monotonic()
         last = self._last.get((event, key))
-        if last is not None and now - last < s.repeat_s:
+        if last is not None and now - last < (s.repeat_s if repeat_s is None else repeat_s):
             return False
         self._last.pop((event, key), None)  # added at the end: in the order of their times
         self._last[(event, key)] = now
@@ -603,7 +623,8 @@ class Notifier:
             detail = mask_address(detail)
         try:
             self._queue.put_nowait((event, mapping, detail)
-                                   + ((sent, channels) if sent or channels else ()))
+                                   + ((sent, channels, extra) if sent or channels or extra
+                                      else ()))
         except asyncio.QueueFull:
             return False
         return True
@@ -709,11 +730,11 @@ class Notifier:
 
     async def _worker(self) -> None:
         while True:
-            # (event, mapping, detail[, sent, channels]): see emit
+            # (event, mapping, detail[, sent, channels, extra]): see emit
             event, mapping, detail, *after = await self._queue.get()
-            sent, channels = (after + [None, None])[:2]
+            sent, channels, extra = (after + [None, None, None])[:3]
             try:
-                tried, failed = await self._send(event, mapping, detail, channels)
+                tried, failed = await self._send(event, mapping, detail, channels, extra)
                 if sent is not None:
                     try:
                         await sent(tried, failed)
@@ -723,7 +744,8 @@ class Notifier:
                 self._queue.task_done()
 
     async def _send(self, event: str, mapping: str, detail: str,
-                    channels: Optional[list[str]] = None) -> tuple[list[str], list[str]]:
+                    channels: Optional[list[str]] = None,
+                    extra: Optional[dict] = None) -> tuple[list[str], list[str]]:
         """Send one event now, to `channels` (None: every one configured); the channels
         it was sent to and those that did not take it (each failure is logged)."""
         tried = [c for c in configured_channels(self.settings)
@@ -737,10 +759,14 @@ class Notifier:
             return tried, tried
         self._sent.append(now)
         warnings: list[str] = []
-        # (channels only when some are asked for: a deliver of its own, a test's, need
-        # not know them)
-        errors = await self.deliver(event, mapping, detail, warnings=warnings,
-                                    **({} if channels is None else {"channels": channels}))
+        # (channels and extra only when there are some: a deliver of its own, a test's,
+        # need not know them)
+        more: dict[str, Any] = {}
+        if channels is not None:
+            more["channels"] = channels
+        if extra:
+            more["extra"] = extra
+        errors = await self.deliver(event, mapping, detail, warnings=warnings, **more)
         what = f"{event}, mapping {mapping!r}" if mapping else event
         for err in [str(e) for e in errors] + warnings:
             self.state.log(f"notifications: {err} ({what})")
@@ -748,7 +774,8 @@ class Notifier:
 
     async def deliver(self, event: str, mapping: str, detail: str,
                       settings=None, warnings: Optional[list] = None,
-                      channels: Optional[list[str]] = None) -> list["Failure"]:
+                      channels: Optional[list[str]] = None,
+                      extra: Optional[dict] = None) -> list["Failure"]:
         """Send to every configured channel now; returns the channels that failed (empty
         = all sent), and adds to *warnings* what was sent but may not have arrived (a
         redirected webhook). Messages are in the UI's default language (Settings -> Web UI
@@ -756,19 +783,20 @@ class Notifier:
         detail gives its text in that language), name the instance by its name (Settings ->
         Admin interface) or else the host name, and end with the UI's public URL when one is
         set (Settings -> Reverse proxy). `channels`: only those of CHANNELS (None: every
-        one)."""
+        one); `extra`: more fields for the generic JSON webhook."""
         s = settings or self.settings
         token = i18n.set_language(self.state.config.admin_ui.language)
         try:
             if event == "test" and not detail:
                 detail = _("If you can read this, ser2netweb can reach you.")
             return await self._deliver(s, event, mapping, detail,
-                                       [] if warnings is None else warnings, channels)
+                                       [] if warnings is None else warnings, channels, extra)
         finally:
             i18n.reset(token)
 
     async def _deliver(self, s, event: str, mapping: str, detail: str,
-                       warnings: list, channels: Optional[list[str]] = None) -> list["Failure"]:
+                       warnings: list, channels: Optional[list[str]] = None,
+                       extra: Optional[dict] = None) -> list["Failure"]:
         errors = []
         cfg = self.state.config
         url = proxy.public_url(cfg.admin_ui)
@@ -779,7 +807,8 @@ class Notifier:
             try:
                 if warning := await asyncio.to_thread(send_webhook, s, event, mapping, detail,
                                                       url, name=name,
-                                                      instance_id=cfg.instance_id):
+                                                      instance_id=cfg.instance_id,
+                                                      extra=extra):
                     warnings.append(warning)
             except Exception as e:
                 errors.append(Failure("webhook", s.webhook_format, e, s.webhook_url.strip()))
