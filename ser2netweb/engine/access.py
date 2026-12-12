@@ -156,13 +156,14 @@ class AccessPolicy:
         return ip_in_nets(ip, self._priority)
 
     def admit(self, ip: str, label: str, clients: Collection[Client],
-              log: Callable[[str], None], kick: bool = True) -> Admission:
+              log: Callable[[str], None], kick: bool = True,
+              kicked: Optional[Callable[[Client, str], None]] = None) -> Admission:
         """Let a new connection from ``ip`` (``label``: ip:port, for the log) in or not,
         given the ``clients`` listed now. Kicks one of them to make room when the policy
         says so (never with ``kick`` False: a port pool's client); logs each refusal and
-        kick. The caller closes a refused connection, and adds an admitted one to
-        ``clients`` before it awaits anything (so the next connection is decided with this
-        one counted)."""
+        kick, and tells ``kicked`` (the client, why) of a kick. The caller closes a refused
+        connection, and adds an admitted one to ``clients`` before it awaits anything (so
+        the next connection is decided with this one counted)."""
         if not self.allowed(ip):
             log(f"rejected {label}: not in allowed list")
             return Admission(False)
@@ -189,6 +190,8 @@ class AccessPolicy:
             why = "priority client" if priority else "new client"
             log(f"kicking {victim.peer} for {why} {label}")
             victim.kick(f"kicked for {why} {label}")
+            if kicked is not None:
+                kicked(victim, f"{why} {label}")
         return Admission(True, priority)
 
 
