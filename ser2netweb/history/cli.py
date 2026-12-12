@@ -1,0 +1,94 @@
+"""`ser2netweb history ...`: the traffic history on the command line (standard library only:
+it runs before any dependency is loaded, also beside a running ser2netweb).
+
+    ser2netweb history verify <folder|zip> [--json]
+
+checks the hash chain of a line's history folder (data/history/<key>), of every line in
+data/history, or of a raw archive (.zip) downloaded from a History tab: exit status 0 when
+it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import zipfile
+from typing import Any, Optional
+
+from .reader import verify_path
+from .segment import MANIFEST, list_segments
+
+
+def _lines(folder: str) -> list[str]:
+    """The line folders in data/history (a folder that is none itself)."""
+    if os.path.isfile(os.path.join(folder, MANIFEST)) or list_segments(folder):
+        return []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return []
+    return [os.path.join(folder, n) for n in names
+            if n[:2] in ("m-", "c-") and os.path.isdir(os.path.join(folder, n))]
+
+
+def _size(n: int) -> str:
+    return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{n / 1024:.0f} KB"
+
+
+def _text(path: str, r: dict[str, Any]) -> str:
+    name = r.get("key") or os.path.basename(os.path.normpath(path))
+    if r["status"] == "empty":
+        return f"{name}: empty (nothing recorded)"
+    if not r["ok"]:
+        return f"{name}: BROKEN at segment {r['broken_at']}: {r['problem']}"
+    span = (f"segment {r['first_seq']}" if r["first_seq"] == r["last_seq"]
+            else f"segments {r['first_seq']} to {r['last_seq']}")
+    tail = "; the newest is still being written" if r.get("open") else ""
+    return f"{name}: verified, {span} ({_size(r['bytes'])}){tail}"
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    p = argparse.ArgumentParser(
+        prog="ser2netweb history",
+        description="The traffic history of ser2netweb's mappings and CAN buses.")
+    sub = p.add_subparsers(dest="command", metavar="COMMAND")
+    v = sub.add_parser(
+        "verify", help="check the hash chain of a history folder or raw archive",
+        description="Check the hash chain and the checksums of a line's traffic history: "
+                    "its folder (data/history/<key>), data/history itself (every line), or "
+                    "a raw archive (.zip). It finds segments changed, removed or put in "
+                    "from elsewhere, also in the middle; it is no protection against "
+                    "whoever can rewrite the whole folder (root). Exit status: 0 intact, "
+                    "1 broken, 2 unreadable.")
+    v.add_argument("path", help="a line's history folder, data/history, or a .zip")
+    v.add_argument("--json", action="store_true", help="print the result as JSON")
+    args = p.parse_args(argv)
+    if args.command != "verify":
+        p.print_help()
+        return 2
+    path = args.path
+    if not os.path.exists(path):
+        print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
+        return 2
+    paths = _lines(path) if os.path.isdir(path) else []
+    paths = paths or [path]
+    results = []
+    for one in paths:
+        try:
+            results.append((one, verify_path(one)))
+        except (OSError, zipfile.BadZipFile, ValueError) as e:
+            print(f"ser2netweb history: {one}: can't be read: {e}", file=sys.stderr)
+            return 2
+    if args.json:
+        doc: Any = results[0][1] if len(results) == 1 and paths == [path] else \
+            {os.path.basename(os.path.normpath(p)): r for p, r in results}
+        print(json.dumps(doc, indent=2, sort_keys=True))
+    else:
+        for one, r in results:
+            print(_text(one, r))
+    return 0 if all(r["ok"] for _p, r in results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

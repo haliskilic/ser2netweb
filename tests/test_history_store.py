@@ -1,0 +1,906 @@
+"""The traffic history's storage engine (ser2netweb/history/: records, store, reader, CLI).
+
+Checked, on files in a temporary folder (no sockets, no event loop):
+  * every record type goes in through the store's API and comes back from the reader with
+    its fields (META merged into its record, CAN ids with their flags, CAN_TX results);
+    the block encoding round trips at the varint edges and refuses a cut-off block;
+  * time ranges and every filter (session with its device-side records, direction, types,
+    text, hex, CAN id/mask) across many segments give what a plain filter of all events
+    gives; cursors page through the events both ways without loss or repetition and stay
+    the same while new records come in; a search that finds little stops at its time
+    budget with a cursor to go on from;
+  * sessions: the list with a time window and paging; a session still open after the
+    segments with its opening were dropped comes from the next SNAPSHOT;
+  * the limit: the oldest segments go first (the segments always fit), a MARK says so,
+    manifest.json's anchor moves, verify still says verified; clear() deletes everything
+    and goes on (MARK and LINE_EVENT by the user, session ids and the chain go on);
+  * tampering: a byte changed in a middle segment, a middle or the oldest segment removed,
+    a segment renamed, one from another line put in, the anchor edited: verify (and the
+    CLI's exit status) says broken at that segment;
+  * a crash: the newest segment without a footer and a torn block at its end is cut back
+    at the next start, a GAP record says how many bytes went, the sessions it left open
+    are closed "unclean-stop", and verify is fine; restarts go on with the session ids,
+    the record numbers and the chain (a small newest segment is written on, a larger one
+    is followed by a new one);
+  * a step of the wall clock writes a CLOCK record; a queue with no room counts what it
+    drops and a GAP record says how much (session records are never dropped); below the
+    free-space floor the store pauses (traffic counted, who-did-what held) and goes on
+    with a new segment and a GAP record;
+  * Windows: a segment a reader holds open is not deleted under it (its delete is tried
+    again later; the manifest leaves it out at once);
+  * the raw archive (.zip) of all or a time range verifies on its own and reads like the
+    folder; `ser2netweb history verify` on a folder, data/history and a zip.
+
+Run: python3 tests/test_history_store.py
+"""
+import contextlib
+import io
+import itertools
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import zipfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from ser2netweb import storage
+from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
+from ser2netweb.history import cli as history_cli
+from ser2netweb.history import records as R
+from ser2netweb.history.reader import HistoryReader, verify_path, write_archive
+from ser2netweb.history.segment import list_segments, read_manifest
+from ser2netweb.history.store import HistoryStore
+
+KEY = "m-a00000000001"
+
+
+class Clock:
+    """A wall clock that moves 1 ms at each reading, and the steady clock with it (a jump
+    moves the wall clock only)."""
+
+    def __init__(self, start: int = 1_800_000_000 * 10**9, tick: int = 1_000_000) -> None:
+        self.start, self.tick, self.jump = start, tick, 0
+        self._n = itertools.count()
+        self.last = 0
+
+    def wall(self) -> int:
+        n = next(self._n)
+        self.last = n
+        return self.start + n * self.tick + self.jump
+
+    def ref(self) -> int:
+        return self.start + self.last * self.tick
+
+
+class Small(HistoryStore):
+    """Small blocks and segments, so a test makes many."""
+    BLOCK_RAW_MAX = 2048
+    SEGMENT_MIN = 4096
+    RETRY_S = 0.1
+
+
+def wait_for(pred, timeout: float = 10.0, what: str = "") -> None:
+    end = time.monotonic() + timeout
+    while not pred():
+        if time.monotonic() > end:
+            raise AssertionError(f"timed out waiting for {what or pred}")
+        time.sleep(0.01)
+
+
+def tmpdir() -> str:
+    return tempfile.mkdtemp(prefix="s2n_hist_")
+
+
+def store(folder: str, cls=Small, clock: Clock | None = None, key: str = KEY,
+          **kw) -> HistoryStore:
+    kw.setdefault("limit", 50 * 1024 * 1024)
+    kw.setdefault("segment_bytes", 8192)
+    if clock is not None:
+        kw.update(wall_ns=clock.wall, ref_ns=clock.ref)
+    return cls(folder, key, label="PLC-1", kind="mapping", **kw)
+
+
+def all_events(folder: str, **kw) -> list:
+    with HistoryReader(folder) as r:
+        return list(r.iter_events(types=list(R.NAMES.values()), **kw))
+
+
+def noise(rng: random.Random, n: int) -> bytes:
+    return bytes(rng.getrandbits(8) for _ in range(n))
+
+
+# ---------------------------------------------------------------------------- records
+def test_encoding():
+    recs = [(R.TO_DEVICE, 10, 0, b""), (R.FROM_DEVICE, 10 + 127, 127, b"x" * 127),
+            (R.PAIR, 10 + 128, 128, b"y" * 128), (R.GAP, 10 + 2**40, 2**33, b"z" * 300),
+            (R.CAN_RX, 10 + 2**62, 5, b"\x00" * 3)]
+    raw = R.encode_records(recs, 10)
+    assert R.decode_records(raw, 10) == recs
+    for cut in (1, 2, 5, len(raw) - 1):
+        try:
+            R.decode_records(raw[:cut], 10)
+        except R.FormatError:
+            continue
+        raise AssertionError(f"a block cut at {cut} decoded")
+    for n in (0, 1, 127, 128, 16383, 16384, 2**35, 2**63):
+        out = bytearray()
+        R.put_uvarint(out, n)
+        assert R.get_uvarint(bytes(out), 0) == (n, len(out)), n
+    print("records: the block encoding round trips at the varint edges, a cut block is "
+          "refused  OK")
+
+
+def test_every_record_type():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, clock=clock, settings={"baud": 9600})
+        a = st.open_session("raw", "10.0.0.5:51234", "bob", "operator", may_write=True)
+        b = st.open_session("modbus-tcp", "10.0.0.6:502", "api:collector", "viewer")
+        assert (a, b) == (1, 2)
+        st.to_device(a, b"\x01\x03\x00\x00\x00\x02")
+        st.to_device(b, b"\x01\x04", unit=1, tid=77)
+        st.from_device(b"\x01\x03\x04\x00\x01\x00\x02")
+        st.from_device(b"\x01\x04\x00", sid=b, unit=1, tid=77)
+        st.pair("A>B", b"ping")
+        st.pair("B>A", b"pong")
+        frames = [Frame(1, clock.wall(), 0, 0x123, 0, 2, b"\x11\x22", 0),
+                  Frame(2, clock.wall(), 0, 0x18DAF110 | CAN_EFF_FLAG, F_FD | F_BRS, 12,
+                        bytes(range(12)), 0),
+                  Frame(3, clock.wall(), 0, 0x7FF | CAN_RTR_FLAG, 0, 0, b"", 0),
+                  Frame(4, clock.wall(), 0, CAN_ERR_FLAG | 0x4, 0, 8, b"\x00" * 8, 0)]
+        st.can_rx(frames)
+        for result in R.CAN_RESULTS:
+            st.can_tx(a, Frame(0, clock.wall(), 0, 0x321, 0, 1, b"\x05", a), result)
+        st.event("baud", user="bob", sid=a, baud=19200, was=9600)
+        st.lost(42, "bytes", "the client's queue overflowed", sid=a)
+        st.close_session(a, "client closed", bytes_in=7, bytes_out=6)
+        st.flush().result(10)
+        evs = all_events(f)
+        names = [e.name for e in evs]
+        assert names[0] == "snapshot" and evs[0].attrs["settings"] == {"baud": 9600}
+        assert evs[0].attrs["line"] == KEY and evs[0].attrs["label"] == "PLC-1"
+        assert "meta" not in names, names   # (merged into the record after it)
+        by = {}
+        for e in evs:
+            by.setdefault(e.name, []).append(e)
+        o = by["session_open"][0]
+        assert (o.sid, o.attrs) == (a, {"kind": "raw", "peer": "10.0.0.5:51234", "user": "bob",
+                                         "role": "operator", "may_write": True}), o.attrs
+        td = by["to_device"]
+        assert [(e.sid, e.data, e.meta, e.direction) for e in td] == [
+            (a, b"\x01\x03\x00\x00\x00\x02", None, "to"), (b, b"\x01\x04", {"unit": 1, "tid": 77},
+                                                            "to")]
+        fd = by["from_device"]
+        assert [(e.sid, e.data, e.meta) for e in fd] == [
+            (0, b"\x01\x03\x04\x00\x01\x00\x02", None), (b, b"\x01\x04\x00", {"unit": 1, "tid": 77})]
+        assert [(e.direction, e.data) for e in by["pair"]] == [("A>B", b"ping"), ("B>A", b"pong")]
+        rx = by["can_rx"]
+        assert [(e.ts, e.can_id, e.can_flags, e.data) for e in rx] == [
+            (f.ts, f.can_id, f.flags, f.data) for f in frames]
+        assert [(e.sid, e.can_result, e.can_id, e.data) for e in by["can_tx"]] == [
+            (a, r, 0x321, b"\x05") for r in R.CAN_RESULTS]
+        ev = by["line_event"][0]
+        assert (ev.sid, ev.attrs) == (a, {"what": "baud", "user": "bob", "baud": 19200,
+                                          "was": 9600})
+        gap = by["gap"][0]
+        assert gap.attrs == {"why": "the client's queue overflowed", "bytes": 42} and gap.sid == a
+        c = by["session_close"][0]
+        assert c.attrs == {"reason": "client closed", "bytes_in": 7, "bytes_out": 6}
+        # the REST form: a viewer gets no traffic bytes (nor CAN ids)
+        assert by["to_device"][1].to_dict(content=False) == {
+            "no": td[1].no, "ts": td[1].ts, "type": "to_device", "sid": b, "dir": "to",
+            "len": 2, "meta": {"unit": 1, "tid": 77}}
+        assert by["can_rx"][1].to_dict()["can_id"] == 0x18DAF110 | CAN_EFF_FLAG
+        assert "can_id" not in by["can_rx"][1].to_dict(content=False)
+        assert by["can_tx"][2].to_dict(content=False)["result"] == "expired"
+        # numbers: one per record (the META records have theirs too)
+        nos = [e.no for e in evs]
+        assert nos == sorted(nos) and len(set(nos)) == len(nos)
+        st.close()
+        # close: the session still open is closed "shutdown", then the footer
+        tail = all_events(f)[-1]
+        assert (tail.name, tail.sid, tail.attrs) == ("session_close", b, {"reason": "shutdown"})
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("every record type goes in and comes back (META merged, CAN flags and results, "
+          "the viewer's form without bytes)  OK")
+
+
+# ---------------------------------------------------------------------------- queries
+def _filled(f: str, clock: Clock) -> tuple[HistoryStore, list[int]]:
+    """A store with three sessions, traffic of every kind and CAN frames over many
+    segments."""
+    st = store(f, clock=clock, segment_bytes=4096)
+    rng = random.Random(7)
+    sids = []
+    for round_ in range(30):
+        sid = st.open_session("raw", f"10.0.0.{round_}:1", f"user{round_ % 3}", "operator")
+        sids.append(sid)
+        for i in range(8):
+            st.to_device(sid, b"REQ %d " % i + noise(rng, 40))
+            st.from_device(b"ANS %d " % i + noise(rng, 60))
+            if i == 3:
+                st.from_device(b"\x01\x03\xbe\xef" + noise(rng, 8), sid=sid, unit=1, tid=i)
+        st.can_rx([Frame(i, clock.wall(), 0, (0x100 + i) | (CAN_EFF_FLAG if i % 2 else 0), 0, 4,
+                         noise(rng, 4), 0) for i in range(20)])
+        st.event("modem", user=f"user{round_ % 3}", sid=sid, dtr=bool(round_ % 2))
+        if round_ % 5 != 4:
+            st.close_session(sid, "done", bytes_in=100, bytes_out=80)
+    st.flush().result(10)
+    return st, sids
+
+
+def test_queries_across_segments():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st, sids = _filled(f, clock)
+        assert len(list_segments(f)) > 5, list_segments(f)
+        every = all_events(f)
+        plain = [e for e in every if e.type != R.SNAPSHOT]
+        r = HistoryReader(f)
+        lo, hi = every[len(every) // 3].ts, every[2 * len(every) // 3].ts
+
+        def same(got, want, what):
+            assert [e.no for e in got] == [e.no for e in want], \
+                (what, len(got), len(want))
+
+        same(list(r.iter_events()), plain, "no filter")
+        same(list(r.iter_events(lo, hi)), [e for e in plain if lo <= e.ts <= hi], "range")
+        same(list(r.iter_events(lo, hi, order="desc")),
+             list(reversed([e for e in plain if lo <= e.ts <= hi])), "range desc")
+        s = sids[7]
+        rows = r.session_table()[s]
+        want = [e for e in plain if e.sid == s or (
+            e.sid == 0 and e.type in (R.FROM_DEVICE, R.CAN_RX, R.LINE_EVENT, R.GAP, R.CLOCK,
+                                      R.MARK) and rows["open_no"] <= e.no <= rows["close_no"])]
+        same(list(r.iter_events(session=s)), want, "session")
+        assert any(e.sid == 0 for e in want) and any(e.sid == s for e in want)
+        same(list(r.iter_events(direction="to")),
+             [e for e in plain if not e.is_data or e.direction == "to"], "direction")
+        same(list(r.iter_events(types=["line_event", "session_open"])),
+             [e for e in plain if e.type in (R.LINE_EVENT, R.SESSION_OPEN)], "types")
+        same(list(r.iter_events(text="req 3")),
+             [e for e in plain if b"req 3" in (e.data if e.is_data else e.payload).lower()],
+             "text")
+        same(list(r.iter_events(text="user2")),
+             [e for e in plain if b"user2" in (e.data if e.is_data else e.payload).lower()],
+             "text in a JSON record")
+        same(list(r.iter_events(hex="01 03 be ef")),
+             [e for e in plain if e.is_data and b"\x01\x03\xbe\xef" in e.data], "hex")
+        assert len(list(r.iter_events(hex="01 03 be ef"))) == 30
+        same(list(r.iter_events(can_id=0x103 | CAN_EFF_FLAG)),
+             [e for e in plain if e.can_id == 0x103 | CAN_EFF_FLAG], "can id")
+        same(list(r.iter_events(can_id=0x100, can_mask=0x7F0)),
+             [e for e in plain if e.can_id is not None and e.can_id & 0x7F0 == 0x100], "mask")
+        same(list(r.iter_events(lo, hi, session=s, direction="from", text="ans")),
+             [e for e in want if lo <= e.ts <= hi and e.is_data and e.direction == "from"
+              and b"ans" in e.data.lower()], "together")
+        for bad in ({"direction": "up"}, {"types": ["nope"]}, {"hex": "zz"}):
+            try:
+                list(r.iter_events(**bad))
+            except ValueError:
+                continue
+            raise AssertionError(f"{bad} accepted")
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("time ranges and every filter across segments: what a plain filter of all events "
+          "gives  OK")
+
+
+def test_cursor_paging():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st, _sids = _filled(f, clock)
+        r = HistoryReader(f)
+        plain = [e.no for e in r.iter_events()]
+        for order in ("asc", "desc"):
+            got, cursor = [], None
+            while True:
+                page = r.events(cursor=cursor, limit=97, order=order)
+                got += [e.no for e in page["events"]]
+                cursor = page["next"]
+                if cursor is None:
+                    assert page["complete"]
+                    break
+            assert got == (plain if order == "asc" else plain[::-1]), order
+        first = r.events(limit=50)
+        nxt = r.events(cursor=first["next"], limit=50)
+        # new records come in: the same cursor gives the same page
+        for i in range(200):
+            st.to_device(1, b"later %d" % i)
+        st.flush().result(10)
+        again = r.events(cursor=first["next"], limit=50)
+        assert [e.no for e in again["events"]] == [e.no for e in nxt["events"]]
+        older = r.events(cursor=str(plain[100]), limit=10, order="desc")
+        assert [e.no for e in older["events"]] == plain[90:100][::-1]
+        # a tail: asc after the last record seen gives the new ones only
+        tail = r.events(cursor=str(plain[-1]), limit=1000)
+        assert [e.data for e in tail["events"]] == [b"later %d" % i for i in range(200)]
+        assert tail["last"] == tail["events"][-1].no
+        # a search that finds little stops at its budget, with a cursor to go on from
+        cut = r.events(hex="ffeeddccbbaa", budget_s=1e-9)
+        assert not cut["complete"] and cut["events"] == [] and cut["next"] is not None
+        rest = r.events(hex="ffeeddccbbaa", cursor=cut["next"])
+        assert rest["complete"] and rest["next"] is None
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("cursors: pages both ways without loss or repetition, the same while new records "
+          "come in; a tail; a search stops at its time budget with a cursor  OK")
+
+
+def test_sessions():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, clock=clock, limit=60 * 1024)
+        keep = st.open_session("telnet", "10.1.1.1:23", "alice", "admin", tls_subject="CN=x")
+        opened_at = clock.ref()
+        times = []
+        for i in range(25):
+            s = st.open_session("raw", f"10.0.0.{i}:9", "", "")
+            times.append(clock.ref())
+            st.to_device(s, b"%d" % i)
+            st.close_session(s, "done", bytes_in=1, bytes_out=i)
+        st.flush().result(10)
+        r = HistoryReader(f)
+        pages, cursor = [], None
+        while True:
+            page = r.sessions(cursor=cursor, limit=10)
+            pages.append([s["sid"] for s in page["sessions"]])
+            cursor = page["next"]
+            if cursor is None:
+                break
+        assert pages == [list(range(26, 16, -1)), list(range(16, 6, -1)), list(range(6, 0, -1))]
+        one = r.session_table()[5]
+        assert (one["kind"], one["peer"], one["reason"], one["bytes_out"], one["open"]) == \
+            ("raw", "10.0.0.3:9", "done", 3, False) and one["closed"] >= one["opened"]
+        mid = r.sessions(from_ns=times[10] + 1, to_ns=times[12] - 1)
+        assert [s["sid"] for s in mid["sessions"]] == [13, 12, 1], mid
+        # the opening of session 1 is dropped by the limit; it is still open: from SNAPSHOT
+        rng = random.Random(1)
+        for _ in range(60):
+            st.from_device(noise(rng, 1500))
+        st.flush().result(10)
+        wait_for(lambda: read_manifest(f)["anchor_seq"] > 1, what="a drop")
+        t = r.session_table()
+        assert 2 not in t, sorted(t)
+        assert t[keep]["open"] and t[keep]["open_no"] is None and t[keep]["user"] == "alice" \
+            and t[keep]["opened"] is not None and t[keep]["tls_subject"] == "CN=x", t[keep]
+        assert opened_at - 10**9 < t[keep]["opened"] <= opened_at + 10**9
+        st.close()
+        t = HistoryReader(f).session_table()
+        assert not t[keep]["open"] and t[keep]["reason"] == "shutdown"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("sessions: newest first in pages, a time window; one whose opening was dropped "
+          "comes from the next SNAPSHOT  OK")
+
+
+# ---------------------------------------------------------------------------- limit
+def _segment_bytes(f: str) -> int:
+    return sum(os.path.getsize(p) for _s, p in list_segments(f))
+
+
+def test_limit_and_clear():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        limit = 64 * 1024
+        st = store(f, limit=limit)
+        rng = random.Random(3)
+        sid = st.open_session("raw", "1.2.3.4:5", "", "")
+        for i in range(120):
+            st.to_device(sid, noise(rng, 1000))
+            if i % 10 == 0:
+                st.flush().result(10)
+                assert _segment_bytes(f) <= limit, (i, _segment_bytes(f))
+        st.flush().result(10)
+        man = read_manifest(f)
+        segs = list_segments(f)
+        assert man["anchor_seq"] > 1 and segs[0][0] == man["anchor_seq"], (man, segs)
+        assert _segment_bytes(f) <= limit
+        marks = [e for e in all_events(f) if e.type == R.MARK]
+        assert marks and all(m.attrs["why"] == "limit" for m in marks)
+        assert marks[-1].attrs["anchor_seq"] == man["anchor_seq"]
+        dropped = [s for m in marks for s in m.attrs["dropped"]]
+        assert dropped == list(range(dropped[0], man["anchor_seq"])), dropped  # (the MARKs kept)
+        v = verify_path(f)
+        assert v["ok"] and v["first_seq"] == man["anchor_seq"], v
+        u = st.usage()
+        assert u["used"] <= limit + 1024 and u["limit"] == limit and u["oldest"] is not None
+        # lowered: down to what fits now, a LINE_EVENT by the user, verified
+        st.set_limit(20 * 1024, user="admin").result(10)
+        st.flush().result(10)
+        assert _segment_bytes(f) <= 20 * 1024
+        evs = all_events(f)
+        assert any(e.type == R.LINE_EVENT and e.attrs == {
+            "what": "history-limit", "user": "admin", "limit": 20 * 1024, "was": limit}
+            for e in evs)
+        assert any(e.type == R.MARK and e.attrs["user"] == "admin" for e in evs)
+        assert verify_path(f)["ok"]
+        last_no = evs[-1].no
+        # clear: everything recorded goes, the ids, numbers and chain go on
+        st.clear(user="admin").result(10)
+        evs = all_events(f)
+        assert [e.name for e in evs[:3]] == ["snapshot", "mark", "line_event"], \
+            [e.name for e in evs]
+        assert evs[1].attrs["why"] == "cleared" and evs[1].attrs["user"] == "admin"
+        assert evs[2].attrs == {"what": "history-cleared", "user": "admin"}
+        assert evs[0].no > last_no and evs[0].attrs["sessions"] == {
+            str(sid): {"ts": evs[0].attrs["sessions"][str(sid)]["ts"], "kind": "raw",
+                       "peer": "1.2.3.4:5", "user": "", "role": ""}}
+        assert len(list_segments(f)) == 1 and verify_path(f)["ok"]
+        assert st.open_session("raw") == sid + 1
+        st.close()
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("the limit: the oldest segments go (always within it), MARK, the anchor moves, "
+          "verified; lowered by a user; clear() goes on with the ids and the chain  OK")
+
+
+# ---------------------------------------------------------------------------- tampering
+def _closed_history(d: str) -> str:
+    f = os.path.join(d, KEY)
+    st = store(f)
+    rng = random.Random(5)
+    for _ in range(80):
+        st.from_device(noise(rng, 600))
+    st.close()
+    assert len(list_segments(f)) >= 6
+    return f
+
+
+def _cli(*args: str) -> tuple[int, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        rc = history_cli.main(list(args))
+    return rc, out.getvalue()
+
+
+def test_tampering():
+    d = tmpdir()
+    try:
+        f = _closed_history(d)
+        assert verify_path(f)["ok"]
+        rc, text = _cli("verify", f)
+        assert rc == 0 and "verified, segments 1 to" in text, text
+        segs = list_segments(f)
+        seq, path = segs[3]
+
+        def broken(what):
+            v = verify_path(f)
+            assert not v["ok"] and v["status"] == "broken", (what, v)
+            return v
+
+        # one byte of a middle segment's data
+        with open(path, "rb") as fh:
+            original = fh.read()
+        changed = bytearray(original)
+        changed[len(changed) // 2] ^= 0x01
+        with open(path, "wb") as fh:
+            fh.write(changed)
+        v = broken("a byte changed")
+        assert v["broken_at"] == seq, v
+        rc, text = _cli("verify", f)
+        assert rc == 1 and f"BROKEN at segment {seq}" in text, text
+        with open(path, "wb") as fh:
+            fh.write(original)
+        assert verify_path(f)["ok"]
+        # a middle segment removed
+        os.rename(path, path + ".away")
+        v = broken("removed")
+        assert v["broken_at"] == seq and "missing" in v["problem"], v
+        # ... and the next ones renumbered to hide it
+        renamed = os.path.join(f, os.path.basename(path))
+        os.rename(segs[4][1], renamed)
+        v = broken("renamed")
+        assert v["broken_at"] == seq and "renamed" in v["problem"], v
+        os.rename(renamed, segs[4][1])
+        os.rename(path + ".away", path)
+        assert verify_path(f)["ok"]
+        # the oldest segment removed
+        first = segs[0][1]
+        os.rename(first, first + ".away")
+        v = broken("the oldest removed")
+        assert v["broken_at"] == segs[0][0], v
+        os.rename(first + ".away", first)
+        # a segment of another line put in its place
+        other = _closed_history(os.path.join(d, "other"))
+        shutil.copy(list_segments(other)[3][1], path)
+        v = broken("from elsewhere")
+        assert v["broken_at"] == seq, v
+        with open(path, "wb") as fh:
+            fh.write(original)
+        # the anchor edited
+        man_path = os.path.join(f, "manifest.json")
+        with open(man_path, encoding="utf-8") as fh:
+            man = json.load(fh)
+        with open(man_path, "w", encoding="utf-8") as fh:
+            json.dump({**man, "anchor": "11" * 32}, fh)
+        v = broken("anchor")
+        assert v["broken_at"] == segs[0][0] and "anchor" in v["problem"], v
+        os.remove(man_path)
+        v = broken("no manifest")
+        assert "manifest.json" in v["problem"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("tampering: a changed byte, a removed or renamed segment, the oldest removed, one "
+          "from another line, the anchor edited: broken at that segment (CLI exit 1)  OK")
+
+
+# ---------------------------------------------------------------------------- crash, restart
+def test_torn_tail_after_a_crash():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f)
+        a = st.open_session("raw", "10.0.0.1:1", "bob", "operator")
+        b = st.open_session("rfc2217", "10.0.0.2:2", "", "")
+        st.to_device(a, b"before the crash")
+        st.close_session(b, "done")
+        st.flush().result(10)
+        # what a crash leaves: the segment as it is now, no footer, half a block at its end
+        crashed = os.path.join(d, "crashed")
+        shutil.copytree(f, crashed)
+        st.close()
+        newest = list_segments(crashed)[-1][1]
+        with open(newest, "ab") as fh:
+            fh.write(b"S2NB" + bytes(30))
+        st2 = store(crashed)
+        st2.flush().result(10)
+        evs = all_events(crashed)
+        names = [e.name for e in evs]
+        gap = next(e for e in evs if e.type == R.GAP)
+        assert gap.attrs["why"] == "torn-tail" and gap.attrs["bytes_on_disk"] == 34, gap.attrs
+        closes = [(e.sid, e.attrs["reason"]) for e in evs if e.type == R.SESSION_CLOSE]
+        assert closes == [(b, "done"), (a, "unclean-stop")], closes
+        assert names.index("gap") < len(names) and b"before the crash" in [e.data for e in evs]
+        assert st2.open_session("raw") == b + 1, "the ids go on"
+        st2.close()
+        assert verify_path(crashed)["ok"], verify_path(crashed)
+        # a whole block whose checksum is wrong at the end: cut too
+        st3 = store(crashed)
+        st3.from_device(b"x" * 100)
+        st3.flush().result(10)
+        again = os.path.join(d, "again")
+        shutil.copytree(crashed, again)
+        st3.close()
+        newest = list_segments(again)[-1][1]
+        with open(newest, "rb") as fh:
+            data = bytearray(fh.read())
+        data[-3] ^= 0xFF  # (inside its last block)
+        with open(newest, "wb") as fh:
+            fh.write(data)
+        st4 = store(again)
+        st4.close()
+        gaps = [e.attrs for e in all_events(again) if e.type == R.GAP]
+        assert gaps[-1]["why"] == "torn-tail" and "checksum" in gaps[-1]["error"], gaps
+        assert verify_path(again)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a crash: the torn tail is cut at the next start (GAP), the sessions left open "
+          "are closed unclean-stop, the ids go on, verified  OK")
+
+
+def test_restart_continuity():
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        sids, nos = [], []
+        for _ in range(3):  # small: the newest segment is written on
+            st = store(f)
+            sids.append(st.open_session("raw"))
+            st.to_device(sids[-1], b"hello")
+            st.close()
+            nos.append(all_events(f)[-1].no)
+        assert sids == [1, 2, 3] and nos == sorted(nos)
+        assert len(list_segments(f)) == 1, list_segments(f)
+
+        class Fresh(Small):
+            REOPEN_MAX = 0
+
+        for _ in range(3):  # a new segment at every start
+            st = store(f, cls=Fresh)
+            sids.append(st.open_session("raw"))
+            st.close()
+        assert sids == [1, 2, 3, 4, 5, 6] and len(list_segments(f)) == 4
+        evs = all_events(f)
+        nos = [e.no for e in evs]
+        assert nos == sorted(nos) and len(set(nos)) == len(nos)
+        assert [e.attrs["seq"] for e in evs if e.type == R.SNAPSHOT] == [1, 2, 3, 4]
+        v = verify_path(f)
+        assert v["ok"] and v["segments"] == 4 and not v["open"], v
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("restarts: session ids, record numbers and the chain go on (a small newest "
+          "segment is written on, else a new one)  OK")
+
+
+# ---------------------------------------------------------------------------- clock, queue, disk
+def test_clock_step():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, clock=clock)
+        st.from_device(b"before")
+        st.flush().result(10)
+        clock.jump = 3600 * 10**9
+        st.from_device(b"after")
+        st.flush().result(10)
+        evs = all_events(f)
+        steps = [e for e in evs if e.type == R.CLOCK]
+        assert len(steps) == 1 and steps[0].attrs["step_ns"] == 3600 * 10**9, steps
+        after = next(e for e in evs if e.data == b"after")
+        assert after.ts > steps[0].ts - 10**9 and after.ts > evs[0].ts + 3600 * 10**9
+        with HistoryReader(f) as r:
+            hits = [e.data for e in r.iter_events(after.ts - 1, after.ts + 1)]
+        assert hits == [b"after"], hits
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a wall-clock step: a CLOCK record with the step  OK")
+
+
+def test_queue_overflow():
+    class Tight(Small):
+        QUEUE_MAX_BYTES = 64 * 1024
+
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, cls=Tight)
+        gate = threading.Event()
+        st._job(lambda: gate.wait(10))   # (the writer waits: nothing is taken meanwhile)
+        sid = st.open_session("raw")
+        sent = 0
+        for _ in range(200):
+            st.to_device(sid, b"x" * 1000)
+            sent += 1000
+        st.event("kick", user="admin", sid=sid)
+        st.can_rx([Frame(1, time.time_ns(), 0, 1, 0, 1, b"\x01", 0)] * 1000)
+        lost = dict(st._lost)
+        assert lost["bytes"] > 0 and lost["frames"] == 1000, lost
+        gate.set()
+        st.close_session(sid, "done")
+        st.flush().result(10)
+        evs = all_events(f)
+        gap = next(e for e in evs if e.type == R.GAP)
+        assert gap.attrs == {"why": "queue-full", "bytes": lost["bytes"], "frames": 1000}, gap.attrs
+        written = sum(len(e.data) for e in evs if e.type == R.TO_DEVICE)
+        assert written + lost["bytes"] == sent, (written, lost)
+        assert [e.name for e in evs if e.type in (R.SESSION_OPEN, R.LINE_EVENT,
+                                                  R.SESSION_CLOSE)] == [
+            "session_open", "line_event", "session_close"]
+        assert st._queued == 0
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a full queue: what it drops is counted, a GAP says so; session records and line "
+          "events are never dropped  OK")
+
+
+def test_disk_floor_pause():
+    class Checked(Small):
+        SPACE_CHECK_BYTES = 1
+
+    d = tmpdir()
+    real = storage.check_space
+    full = threading.Event()
+
+    def check(path, resuming=False):
+        if full.is_set():
+            raise storage.LowSpace(28, "the disk is almost full (test)")
+        return real(path, resuming)
+
+    storage.check_space = check
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, cls=Checked)
+        sid = st.open_session("raw", "1.1.1.1:1", "bob", "operator")
+        st.to_device(sid, b"a" * 100)
+        st.flush().result(10)
+        segs_before = len(list_segments(f))
+        full.set()
+        st.to_device(sid, b"b" * 300)
+        try:
+            st.flush().result(10)
+        except storage.LowSpace:
+            pass
+        wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause")
+        assert "almost full" in st.usage()["error"]
+        st.to_device(sid, b"c" * 500)                 # counted
+        st.event("baud", user="bob", sid=sid, baud=9600)   # held
+        other = st.open_session("telnet", "2.2.2.2:2", "carol", "admin")   # held
+        st.close_session(other, "done")
+        st.flush().result(10)
+        time.sleep(0.3)
+        full.clear()
+        wait_for(lambda: st.usage()["paused"] == "", what="going on")
+        st.to_device(sid, b"d" * 10)
+        st.flush().result(10)
+        evs = all_events(f)
+        gap = next(e for e in evs if e.type == R.GAP)
+        assert gap.attrs["why"] == "disk-low" and gap.attrs["bytes"] == 800, gap.attrs
+        after = [e.name for e in evs[evs.index(gap):]]
+        assert after[:5] == ["gap", "line_event", "session_open", "session_close", "to_device"], after
+        assert [e.data for e in evs if e.type == R.TO_DEVICE] == [b"a" * 100, b"d" * 10]
+        assert len(list_segments(f)) == segs_before + 1, "a new segment after the pause"
+        st.close()
+        assert verify_path(f)["ok"], verify_path(f)
+    finally:
+        storage.check_space = real
+        shutil.rmtree(d, ignore_errors=True)
+    print("the free-space floor: the store pauses (traffic counted, who-did-what held) and "
+          "goes on with a new segment and a GAP  OK")
+
+
+def test_low_space_at_the_start_after_a_crash():
+    d = tmpdir()
+    real = storage.check_space
+    full = threading.Event()
+
+    def check(path, resuming=False):
+        if full.is_set():
+            raise storage.LowSpace(28, "the disk is almost full (test)")
+        return real(path, resuming)
+
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f)
+        a = st.open_session("raw", "10.0.0.1:1", "bob", "operator")
+        st.to_device(a, b"before the crash")
+        st.flush().result(10)
+        crashed = os.path.join(d, "crashed")
+        shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
+        st.close()
+        full.set()
+        storage.check_space = check
+        st2 = store(crashed)
+        wait_for(lambda: st2.usage()["paused"] == "disk-low", what="the pause at the start")
+        st2.event("while-low", user="carol")
+        full.clear()
+        wait_for(lambda: st2.usage()["paused"] == "", what="going on")
+        st2.to_device(a, b"after")
+        st2.close()
+        v = verify_path(crashed)
+        assert v["ok"] and v["segments"] == 2, v
+        evs = all_events(crashed)
+        names = [e.name for e in evs]
+        assert names.count("snapshot") == 2 and "gap" in names, names
+        assert [(e.sid, e.attrs["reason"]) for e in evs if e.type == R.SESSION_CLOSE] == [
+            (a, "unclean-stop")]
+        assert any(e.type == R.LINE_EVENT and e.attrs["what"] == "while-low" for e in evs)
+        assert [e.data for e in evs if e.type == R.TO_DEVICE] == [b"before the crash", b"after"]
+    finally:
+        storage.check_space = real
+        shutil.rmtree(d, ignore_errors=True)
+    print("a crash, then too little free space at the next start: the recovered segment is "
+          "closed once there is room, nothing said is lost, verified  OK")
+
+
+def test_open_segment_not_deleted_under_a_reader():
+    class Retry(Small):
+        RETRY_S = 0.05
+
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, cls=Retry, limit=48 * 1024)
+        rng = random.Random(9)
+        st.from_device(noise(rng, 3000))
+        st.flush().result(10)
+        oldest = list_segments(f)[0][1]
+        holder = open(oldest, "rb")
+        try:
+            for _ in range(40):
+                st.from_device(noise(rng, 1500))
+            st.flush().result(10)
+            man = read_manifest(f)
+            assert man["anchor_seq"] > 1
+            v = verify_path(f)
+            assert v["ok"] and v["first_seq"] == man["anchor_seq"], v
+            assert holder.read(4) == b"S2NH"
+            if sys.platform == "win32":  # (open: its delete waits)
+                assert os.path.exists(oldest)
+        finally:
+            holder.close()
+        wait_for(lambda: not os.path.exists(oldest), what="the delete tried again")
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a segment a reader holds open is deleted once it is closed (Windows), the "
+          "manifest leaves it out at once  OK")
+
+
+# ---------------------------------------------------------------------------- archive, CLI
+def test_archive_and_cli():
+    d = tmpdir()
+    clock = Clock()
+    try:
+        f = os.path.join(d, "history", KEY)
+        st, _sids = _filled(f, clock)
+        whole = os.path.join(d, "whole.zip")
+        info = write_archive(f, whole)
+        assert info["segments"] == len(list_segments(f))
+        assert verify_path(whole)["ok"]
+        with zipfile.ZipFile(whole) as zf:
+            names = zf.namelist()
+            assert names[0] == "manifest.json" and all(
+                i.compress_type == zipfile.ZIP_STORED for i in zf.infolist())
+        with HistoryReader(f) as live, HistoryReader(whole) as packed:
+            want = [e.no for e in live.iter_events()]
+            assert [e.no for e in packed.iter_events()] == want
+            assert packed.session_table() == live.session_table()
+            evs = list(live.iter_events())
+        lo, hi = evs[len(evs) // 2].ts, evs[len(evs) // 2 + 20].ts
+        part = os.path.join(d, "part.zip")
+        info = write_archive(f, part, lo, hi)
+        assert 1 <= info["segments"] < len(list_segments(f)), info
+        v = verify_path(part)
+        assert v["ok"] and v["first_seq"] == info["first_seq"], v
+        with HistoryReader(part) as packed:
+            assert [e.no for e in packed.iter_events(lo, hi)] == [
+                e.no for e in evs if lo <= e.ts <= hi]
+        rc, text = _cli("verify", part)
+        assert rc == 0 and "verified" in text, text
+        st.close()
+        # data/history: every line
+        other = os.path.join(d, "history", "c-lab")
+        st2 = store(other, key="c-lab")
+        st2.close()
+        rc, text = _cli("verify", os.path.join(d, "history"))
+        assert rc == 0 and f"{KEY}: verified" in text and "c-lab" in text, text
+        rc, text = _cli("verify", "--json", f)
+        assert rc == 0 and json.loads(text)["ok"] is True
+        # a zip changed inside
+        bad = os.path.join(d, "bad.zip")
+        with zipfile.ZipFile(whole) as src, zipfile.ZipFile(bad, "w") as dst:
+            for item in src.infolist():
+                data = src.read(item)
+                if item.filename.endswith("00000003.s2h"):
+                    data = data[:200] + bytes([data[200] ^ 1]) + data[201:]
+                dst.writestr(item, data)
+        rc, text = _cli("verify", bad)
+        assert rc == 1 and "BROKEN at segment 3" in text, text
+        assert _cli("verify", os.path.join(d, "nothing.zip"))[0] == 2
+        assert _cli()[0] == 2
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("the raw archive (all, a time range) verifies alone and reads like the folder; "
+          "`history verify` on a folder, data/history, a zip (0 / 1 / 2)  OK")
+
+
+if __name__ == "__main__":
+    test_encoding()
+    test_every_record_type()
+    test_queries_across_segments()
+    test_cursor_paging()
+    test_sessions()
+    test_limit_and_clear()
+    test_tampering()
+    test_torn_tail_after_a_crash()
+    test_restart_continuity()
+    test_clock_step()
+    test_queue_overflow()
+    test_disk_floor_pause()
+    test_low_space_at_the_start_after_a_crash()
+    test_open_segment_not_deleted_under_a_reader()
+    test_archive_and_cli()
+    print("\nPASS: the traffic history's storage engine")

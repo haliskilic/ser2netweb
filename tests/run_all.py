@@ -282,6 +282,7 @@ PORTABLE = [
     "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
     "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

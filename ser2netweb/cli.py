@@ -718,6 +718,10 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         return dbc.worker_main()
     if argv[:1] == ["helper"]:
         return run_helper(argv[1:])
+    if argv[:1] == ["history"]:  # stdlib only: no bootstrap needed
+        from ser2netweb.history import cli as history_cli
+
+        return history_cli.main(argv[1:])
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:
