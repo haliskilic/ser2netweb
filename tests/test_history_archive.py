@@ -309,7 +309,7 @@ def config(**more):
     return {"instance_id": "4157000000000002",
             "admin_ui": {"node_name": "node-a"},
             "mappings": [{"id": MID, "name": "PLC 1", "enabled": False,
-                          "serial": {"port": "/dev/ttyS-arch"}, "network": {"port": 47201}}],
+                          "serial": {"port": "/dev/ttyS-arch"}, "network": {"port": 47201}}],  # fixed port: never started (disabled)
             "can_buses": [{"id": BID, "name": "bench", "enabled": False,
                            "adapter": {"backend": "sim", "channel": "arch0"}}],
             **more}

@@ -96,15 +96,22 @@ class HostKeyChanged(HostKeyUnknown):
     """An SFTP server that showed another host key than the pinned one."""
 
 
+_LOADED: dict[tuple[str, str], Optional[Any]] = {}
+
+
 def unavailable(protocol: str) -> Optional[Any]:
-    """optional.Problem when the protocol's package can't be used (None: it can)."""
+    """optional.Problem when the protocol's package can't be used (None: it can). Asked
+    once per package (a package installed later is used after a restart, as its hint
+    says)."""
     p = PROTOCOLS.get(protocol)
     if p is None or not p.dist:
         return None
-    from ... import optional
+    key = (p.dist, p.module)
+    if key not in _LOADED:
+        from ... import optional
 
-    _mod, problem = optional.load(p.module, p.dist, p.module)
-    return problem
+        _mod, _LOADED[key] = optional.load(p.module, p.dist, p.module)
+    return _LOADED[key]
 
 
 def default_port(protocol: str) -> int:

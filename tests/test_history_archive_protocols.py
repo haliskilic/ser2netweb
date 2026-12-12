@@ -42,7 +42,7 @@ MKEY = f"m-{MID}"
 def config():
     return {"instance_id": "4157000000000003", "admin_ui": {"node_name": "node-p"},
             "mappings": [{"id": MID, "name": "PLC", "enabled": False,
-                          "serial": {"port": "/dev/ttyS-p"}, "network": {"port": 47301}}]}
+                          "serial": {"port": "/dev/ttyS-p"}, "network": {"port": 47301}}]}  # fixed port: never started (disabled)
 
 
 def _traffic(a, n=40, seed=1):

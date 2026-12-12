@@ -387,11 +387,15 @@ class _Changes:
                 dests.append(dest)
             else:
                 dests[[d.id for d in dests].index(dest.id)] = dest
+        from .protocols import fingerprint
+
         what = "archive_add" if base is None else "archive_change"
-        changed = sorted(k for k in ("credentials",) if base is not None and
-                         base.credentials != dest.credentials)
-        self._audit(what, f"{dest.name} ({dest.protocol}, {describe(dest)})"
-                    + (" credentials changed" if changed else ""), user, ip)
+        detail = f"{dest.name} ({dest.protocol}, {describe(dest)})"
+        if base is not None and base.credentials != dest.credentials:
+            detail += " credentials changed"   # (never which, never their value)
+        if dest.host_key and dest.host_key != (base.host_key if base is not None else ""):
+            detail += f" host key {fingerprint(dest.host_key)}"
+        self._audit(what, detail, user, ip)
         self.changed(dest.id)
         return dest
 
@@ -993,8 +997,8 @@ class ArchiveManager(_Changes):
                 with open(path, "wb") as out:
                     if fmt == "text" and p.missed is not None:
                         out.write(f"# NOT ARCHIVED: records {p.missed[0]}-{p.missed[1]} "
-                                  f"({p.missed[1] - p.missed[0] + 1}) were dropped by the "
-                                  "line's size limit before this destination got them\n"
+                                  f"({p.missed[1] - p.missed[0] + 1}) were dropped from the "
+                                  "line's history before this destination got them\n"
                                   .encode("utf-8"))
                     for chunk in hx.iter_export(rng, fmt, key=key, label=label, encoding=enc,
                                                 node=node):
@@ -1031,8 +1035,8 @@ class ArchiveManager(_Changes):
                                      "not record now)")]
         if p.missed is not None:
             lines.append(f"# not archived: records {p.missed[0]}-{p.missed[1]} "
-                         f"({p.missed[1] - p.missed[0] + 1}) were dropped by the line's size "
-                         "limit before this destination got them")
+                         f"({p.missed[1] - p.missed[0] + 1}) were dropped from the line's "
+                         "history before this destination got them")
         return "\n".join(lines) + "\n"
 
     async def _send_backup(self, dest: Any, conn: Any) -> None:
@@ -1098,13 +1102,16 @@ class ArchiveManager(_Changes):
             values = {"node": node_label(self.state.config.admin_ui),
                       "host": socket.gethostname(), "seq": 1, "ext": crypto.EXTENSION}
             return template.preview(template.BACKUP_DEFAULT, values, now, now)
-        keys = list(self.state.history.present())
-        key = key if key else (keys[0] if keys else "m-000000000000")
+        present = self.state.history.present()
+        key = key if key in present else next(iter(present), "")
         info = hx.FORMATS.get(fmt) or hx.FORMATS["text"]
         ext = info.extension.lstrip(".") + (".gz" if gz and fmt != "raw" else "")
-        values = self.values(key, 1, ext)
-        if history_key_kind(key) is None or key not in self.state.history.present():
-            values["line"] = values["line"] or "line"
+        if key:
+            values = self.values(key, 1, ext)
+        else:   # (no line yet: an example)
+            values = {"node": node_label(self.state.config.admin_ui),
+                      "host": socket.gethostname(), "line": "line", "line_id": "000000000000",
+                      "kind": "mapping", "port": "ttyUSB0", "tcp": 4001, "seq": 1, "ext": ext}
         out = template.preview(tmpl, values, now - 3600 * 10**9, now)
         out["line"] = key
         return out
