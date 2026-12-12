@@ -45,6 +45,7 @@ import signal
 import socketserver
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 from http.server import HTTPServer
 from types import SimpleNamespace
@@ -209,29 +210,65 @@ def test_regex_problems():
             r"\bERR\d{3}\b", r"(?=foo)\w+bar", r"Sıcaklık=(\d+)"]
     for p in fine:
         assert contentrules.regex_problem(p) is None, (p, contentrules.regex_problem(p))
-    # running a stored rule asks only what can't run at all
-    assert contentrules.regex_problem(r"(a+)+$", strict=False) is None
-    assert contentrules.regex_problem(r"(", strict=False) and \
-        contentrules.regex_problem(r"a*", strict=False)
-    refused = {r"(a+)+$": "repeat inside", r"(\w+\s)*x": "repeat inside",
-               r".*a.*c": "same characters", r"\w+\d+x": "same characters",
-               r"a.*b.*c.*d": "same characters", r"(.*)(.*)x": "same characters",
-               r"(a|a)*b": "begin alike", r"(a?)*b": "can be empty",
-               r"(x)\1": "back reference", r"(?P<a>x)(?P=a)": "back reference",
-               r"a*": "empty text", r"^$": "empty text", r"(": "not a valid"}
+        assert contentrules.regex_warning(p) is None, (p, contentrules.regex_warning(p))
+    # refused: what can't be a rule at all
+    refused = {r"a*": "empty text", r"^$": "empty text", r"(": "not a valid"}
     for p, why in refused.items():
         problem = contentrules.regex_problem(p)
         assert problem and why in problem, (p, problem)
-    # what the refused shapes cost on a line of LINE_MAX characters, measured: the search of
-    # one that is allowed takes little time
+    # warned about (the worker's time limit is the guard): the shapes that can take long
+    warned = {r"(a+)+$": "repeat inside", r"(\w+\s)*x": "repeat inside",
+              r".*a.*c": "same characters", r"\w+\d+x": "same characters",
+              r"a.*b.*c.*d": "same characters", r"(.*)(.*)x": "same characters",
+              r"(a|a)*b": "begin alike", r"(a?)*b": "can be empty",
+              r"(x)\1": "back reference", r"(?P<a>x)(?P=a)": "back reference"}
+    for p, why in warned.items():
+        warning = contentrules.regex_warning(p)
+        assert contentrules.regex_problem(p) is None and warning and why in warning, (p, warning)
+    # what the allowed shapes cost on a line of LINE_MAX characters, measured
     for p, text in ((r".*ERROR.*", "x" * contentrules.LINE_MAX),
                     (r"ERROR: .* at line \d+ col \d+", "ERROR: " + "at line 1 " * 400),
                     (r"(\d+)-(\d+)-(\d+)x", "1-2-3" * 800)):
         begun = time.perf_counter()
         re.compile(p).search(text)
         assert time.perf_counter() - begun < 1.0, p
-    print(f"regular expressions: {len(refused)} costly or unusable shapes refused with the "
-          f"reason, {len(fine)} usual ones allowed  OK")
+    print(f"regular expressions: {len(refused)} unusable ones refused, {len(warned)} costly "
+          f"shapes warned about, {len(fine)} usual ones neither  OK")
+
+
+def test_probe():
+    """An edit runs each new pattern over test texts in a worker of its own: one that takes
+    longer than the limit there is refused, a warned-about shape that doesn't is taken."""
+    prober = contentworker.Prober()
+    pats = [r"(a+)+$", r".*a.*b", r"^(\w+\s)*\w+$", r"TEMP=(\d+)"]
+    begun = time.monotonic()
+    slow = prober.slow(pats)
+    took = time.monotonic() - begun
+    assert set(slow) == {r"(a+)+$", r".*a.*b"}, slow
+    assert contentrules.regex_warning(r"^(\w+\s)*\w+$"), "warned about, but not slow"
+    begun = time.monotonic()
+    assert prober.slow(pats) == slow and time.monotonic() - begun < 0.05, "kept per pattern"
+    m = mapping([{"match": "regex", "pattern": r"(a+)+$"},
+                 {"name": "Words", "match": "regex", "pattern": r"^(\w+\s)*\w+$"},
+                 {"match": "regex", "pattern": r"(a|a)*b", "enabled": False}])
+    assert refused(m) == "", "the edit's own rules refuse none of them"
+    warnings = m.input_warnings()
+    assert len(warnings) == 2 and warnings[0].startswith("Content rule 1: a repeated group") \
+        and warnings[1].startswith("Content rule 2 (Words): a repeated group") and \
+        "the rule is switched off)." in warnings[1], warnings
+    from ser2netweb.web.routes import ops
+    try:
+        asyncio.run(ops.check_content_rules(m))
+    except ConfigError as e:
+        assert str(e).startswith("Content rule 1: its search took longer than 100 ms on a "
+                                 "test text"), str(e)
+    else:
+        raise AssertionError("(a+)+$ taken")
+    del m.options.content_rules[0]
+    asyncio.run(ops.check_content_rules(m))   # (the disabled (a|a)*b is not tried)
+    print(f"edit-time probe: (a+)+$ and .*a.*b took too long on the test texts ({took:.1f} s "
+          "for four patterns) and are refused, ^(\\w+\\s)*\\w+$ is only warned about; a "
+          "disabled rule is not tried; the answers are kept per pattern  OK")
 
 
 # ------------------------------------------------------------------------------ config
@@ -296,7 +333,6 @@ def test_config():
         ([{"pattern": "a\nb"}],
          "Content rule 1: a pattern can't hold a line break or NUL: lines are matched one "
          "by one."),
-        ([{"pattern": "(a+)+", "match": "regex"}], "Content rule 1: a repeated group"),
         ([{"pattern": "x", "name": "n" * 65}],
          f"Content rule 1 ({'n' * 39}…): the name is text of at most 64 characters, without "
          "control characters."),
@@ -507,7 +543,8 @@ async def watcher_limits():
                  {"name": "alarm", "match": "regex", "pattern": r"ALARM (\d+)",
                   "min_interval_s": 1},
                  {"name": "fast", "pattern": "OK", "min_interval_s": 1}], id="cw0000000002")
-    assert "a repeated group" in refused(m), "an edit refuses it"
+    assert refused(m) == "" and any("a repeated group" in w for w in m.input_warnings()), \
+        "an edit warns about it"
     st = FakeState([m])
     cw = ContentWatch(st)
     seen: list[ContentMatch] = []
@@ -649,8 +686,37 @@ def test_frozen_worker_entry():
           "worker exits through its stdin, a stuck one is killed  OK")
 
 
+async def watcher_masked():
+    """With Settings -> Notifications -> "leave out personal data", content_match carries no
+    excerpt (rule, direction, time, mapping only); the mapping's log and the recorders still
+    get it."""
+    m = mapping([{"name": "Pw", "pattern": "password", "direction": "to_device",
+                  "min_interval_s": 1}], id="cw0000000003")
+    st = FakeState([m])
+    st.config.notifications.mask_personal_data = True
+    cw = ContentWatch(st)
+    seen: list[ContentMatch] = []
+    cw.add_recorder(seen.append)
+    await cw.start()
+    try:
+        st.runners[m.id].send(TO_DEVICE, b"set password hunter2\n")
+        assert await until(lambda: st.notifier.emitted), st.logs
+        _event, _key, _name, detail, kw = st.notifier.emitted[0]
+        assert "hunter2" not in detail and "excerpt is left out" in detail, detail
+        assert "excerpt" not in kw["extra"] and "excerpt_format" not in kw["extra"] and \
+            kw["extra"]["rule"] == "Pw" and kw["extra"]["direction"] == "to_device" and \
+            kw["extra"]["matched_at"], kw["extra"]
+        assert seen[0].excerpt == "set password hunter2"
+        assert any("hunter2" in ln for ln in st.logs), "the mapping's own log keeps it"
+    finally:
+        await cw.stop()
+    print("leave out personal data: content_match without the excerpt (rule, direction, "
+          "time, mapping); the log and the recorders keep it  OK")
+
+
 def test_watcher():
     asyncio.run(watcher_checks())
+    asyncio.run(watcher_masked())
     asyncio.run(watcher_limits())
 
 
@@ -908,7 +974,12 @@ def test_rest_and_form():
              "min_interval_s": 60, "enabled": True, "disabled_reason": ""}], doc["options"]
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "regex", "pattern": ".*a.*b"}]}})
-        assert st == 400 and "Content rule 1: two repeats" in json.dumps(doc), (st, doc)
+        assert st == 400 and "Content rule 1: its search took longer than 100 ms on a test " \
+            "text" in json.dumps(doc), (st, doc)
+        st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
+            "content_rules": [{"match": "regex", "pattern": r"^(\w+\s)*\w+$"}]}})
+        assert st == 200 and any(w.startswith("Content rule 1: a repeated group")
+                                 for w in doc.get("warnings", [])), (st, doc)
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "hex", "pattern": "1B 5B", "direction": "both",
                                "min_interval_s": 5}]}})
@@ -952,8 +1023,13 @@ def test_rest_and_form():
              "min_interval_s": 5, "enabled": False, "disabled_reason": "too slow"}], saved["options"]
         fields.update(opt_cr0_match="regex", opt_cr0_pattern="(a|a)*b")
         st, _h, out = b.post("/api/mappings/save", fields, htmx=True)
-        assert st == 400 and "Content rule 1 (Panic): alternatives" in out and \
-            'value="(a|a)*b"' in out, out[:3000]
+        assert st == 400 and "Content rule 1 (Panic): its search took longer than 100 ms" \
+            in out and 'value="(a|a)*b"' in out, out[:3000]
+        fields.update(opt_cr0_pattern=r"^(\w+\s)*\w+$")   # warned about, taken
+        st, h, out = b.post("/api/mappings/save", fields, htmx=True)
+        notice = urllib.parse.unquote(h.get("X-Notice", ""))
+        assert st == 200 and "a repeated group" in notice and '"kind": "warn"' in notice, \
+            (st, notice)
         fields.update(opt_cr0_pattern="ok", opt_cr0_interval_s="soon")
         st, _h, out = b.post("/api/mappings/save", fields, htmx=True)
         assert st == 400 and "Content rule 1: notify at most every (s): enter a whole number" \
@@ -969,6 +1045,7 @@ def main():
     test_hex()
     test_directions()
     test_regex_problems()
+    test_probe()
     test_config()
     test_watcher()
     test_frozen_worker_entry()

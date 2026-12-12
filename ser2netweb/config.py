@@ -1350,11 +1350,11 @@ class ContentRule:
     disabled_reason: str = ""
 
 
-def content_rule_problem(rule: ContentRule, strict: bool = True) -> Optional[str]:
+def content_rule_problem(rule: ContentRule) -> Optional[str]:
     """Why `rule` can't be used (in the UI's language), None when it can. An edit refuses
     such a rule (MappingConfig.validate_input); one stored in config.json is not used, with
-    a line in the mapping's log (contentwatch, which asks with `strict` false: a regular
-    expression that can take long runs all the same, under contentworker's time limit)."""
+    a line in the mapping's log (contentwatch). A regular expression that may take long is
+    no problem here (content_rule_warnings; contentworker's time limit guards it)."""
     low, high = contentrules.INTERVAL_RANGE_S
     if not isinstance(rule.name, str) or len(rule.name) > contentrules.NAME_MAX \
             or _CONTROL_CHARS.search(rule.name):
@@ -1372,7 +1372,30 @@ def content_rule_problem(rule: ContentRule, strict: bool = True) -> Optional[str
             len(rule.disabled_reason) > contentrules.REASON_MAX:
         return _("disabled_reason is text of at most {0} characters").format(
             contentrules.REASON_MAX)
-    return contentrules.pattern_problem(rule.match, rule.pattern, strict)
+    return contentrules.pattern_problem(rule.match, rule.pattern)
+
+
+def content_rule_text(index: int, rule: ContentRule, text: str) -> str:
+    """"Content rule 2 (Boot): <text>." for a rule's problem or warning (`index`: 0-based;
+    the name, when it has one, at most 40 characters)."""
+    name = contentrules.label(rule.name, "") if isinstance(rule.name, str) else ""
+    which = f"{index + 1} ({name[:39] + '…' if len(name) > 40 else name})" if name \
+        else str(index + 1)
+    return _("Content rule {0}: {1}.").format(which, text)
+
+
+def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
+    """What an edit is told about its regular expression rules whose search may take very
+    long (contentrules.regex_warning; in the UI's language): they are taken, and a search
+    that does take longer than contentrules.LIMIT_S switches the rule off."""
+    out = []
+    for i, rule in enumerate(rules):
+        if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
+            if warning := contentrules.regex_warning(rule.pattern):
+                out.append(content_rule_text(i, rule, warning + _(
+                    " (if a search takes longer than {0} ms, the rule is switched off)").format(
+                        f"{contentrules.LIMIT_S * 1000:g}")))
+    return out
 
 
 def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[ContentRule]:
@@ -2119,12 +2142,14 @@ class MappingConfig:
 
     def input_warnings(self) -> list[str]:
         """What an edit (REST API, import) is told about the data it sent: keys that are no
-        setting, settings replaced by supported ones (in the request's language; the REST
+        setting, settings replaced by supported ones, content rules whose regular expression
+        may take very long (content_rule_warnings) (in the request's language; the REST
         API's is English)."""
         unknown = [n.path for n in self.input_notes if n.kind == "unknown"]
         out = ([_("Not settings of this version, so they are ignored: {0}.").format(
             ", ".join(unknown))] if unknown else [])
-        return out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+        return (out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+                + content_rule_warnings(self.options.content_rules))
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -2488,11 +2513,9 @@ class MappingConfig:
         if len(rules) > CONTENT_RULES_MAX:
             raise ConfigError(_("A mapping has at most {0} content rules.").format(
                 CONTENT_RULES_MAX))
-        for i, rule in enumerate(rules, 1):
+        for i, rule in enumerate(rules):
             if problem := content_rule_problem(rule):
-                name = contentrules.label(rule.name, "") if isinstance(rule.name, str) else ""
-                which = f"{i} ({name[:39] + '…' if len(name) > 40 else name})" if name else str(i)
-                raise ConfigError(_("Content rule {0}: {1}.").format(which, problem))
+                raise ConfigError(content_rule_text(i, rule, problem))
 
     def _validate_udp_peer(self) -> None:
         """A UDP mapping's reply address and peer timeout (an edit's rules: a stored

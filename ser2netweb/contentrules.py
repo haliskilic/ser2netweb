@@ -16,12 +16,13 @@ the text for a pattern of bounded length, PATTERN_MAX characters or HEX_MAX byte
 contentwatch's thread. Regular expressions have no such bound, and Python's re has no
 timeout and holds the GIL while it searches: they run in a process of their own
 (contentworker.py), where each search has LIMIT_S of processor time and a rule over it is
-switched off. An edit also refuses the expressions known to take time out of proportion to
-the line (regex_problem): a group repeated without bound around another unbounded repeat
-("(a+)+"), alternatives inside such a repeat that can begin alike ("(a|a)*"), a back
-reference, two unbounded repeats of the same characters that something must still follow
-(".*a.*b", "\\w+\\d+x"), and an expression that matches an empty text (it would match every
-line). One stored in config.json all the same runs in that process like any other.
+switched off. An edit refuses an expression that doesn't compile or matches an empty text
+(regex_problem: it would match every line), and one whose search takes longer than that on
+a test text (contentworker.probe); it warns about the shapes known to take time out of
+proportion to the line (regex_warning): a group repeated without bound around another
+unbounded repeat ("(a+)+"), alternatives inside such a repeat that can begin alike
+("(a|a)*"), a back reference, two unbounded repeats of the same characters that something
+must still follow (".*a.*b", "\\w+\\d+x").
 """
 from __future__ import annotations
 
@@ -73,11 +74,9 @@ def parse_hex(text: str) -> bytes:
     return bytes(out)
 
 
-def pattern_problem(match: str, pattern: Any, strict: bool = True) -> Optional[str]:
+def pattern_problem(match: str, pattern: Any) -> Optional[str]:
     """Why `pattern` can't be a rule's pattern of the match type `match` (in the UI's
-    language), None when it can. `strict` (an edit): also the regular expressions whose
-    search can take very long (regex_problem); not strict (running a stored rule): only
-    what can't run at all."""
+    language), None when it can."""
     if not isinstance(pattern, str) or not pattern:
         return _("it needs a pattern")
     if match == "hex":
@@ -95,7 +94,7 @@ def pattern_problem(match: str, pattern: Any, strict: bool = True) -> Optional[s
     if "\r" in pattern or "\n" in pattern or "\0" in pattern:
         return _("a pattern can't hold a line break or NUL: lines are matched one by one")
     if match == "regex":
-        return regex_problem(pattern, strict)
+        return regex_problem(pattern)
     return None
 
 
@@ -104,23 +103,27 @@ class _Refused(Exception):
     pass
 
 
-def regex_problem(pattern: str, strict: bool = True) -> Optional[str]:
-    """Why the regular expression `pattern` is refused (in the UI's language): it doesn't
-    compile, it matches an empty text, or (`strict`) its search can take time out of
-    proportion to the line (see the module docstring). None when it is fine."""
+def regex_problem(pattern: str) -> Optional[str]:
+    """Why the regular expression `pattern` can't be a rule's (in the UI's language): it
+    doesn't compile, or it matches an empty text. None when it can."""
     try:
         compiled = re.compile(pattern)
     except (re.error, OverflowError, RecursionError) as e:
         return _("not a valid regular expression: {0}").format(str(e))
     if compiled.search("") is not None:
         return _("it matches an empty text, so it would match every line")
-    if not strict:
-        return None
+    return None
+
+
+def regex_warning(pattern: str) -> Optional[str]:
+    """What an edit warns about the regular expression `pattern` (in the UI's language):
+    a shape whose search can take time out of proportion to the line (see the module
+    docstring), which the worker's time limit would switch off. None when there is none."""
     try:
         _Analysis(pattern).check()
     except _Refused as e:
         return str(e)
-    except Exception:  # (the parser's internals changed: compiled is still bounded by the window)
+    except Exception:  # (it doesn't compile, or the parser's internals changed)
         return None
     return None
 
@@ -186,8 +189,8 @@ class _Item(NamedTuple):
 
 
 class _Analysis:
-    """The items of a parsed regular expression, checked for the shapes regex_problem
-    refuses."""
+    """The items of a parsed regular expression, checked for the shapes regex_warning
+    warns about."""
 
     def __init__(self, pattern: str) -> None:
         self.parser, self.c = _sre()
@@ -268,8 +271,8 @@ class _Analysis:
             elif name == "AT":
                 out.append(_Item(0, False, False, zero=True))
             elif name in _BACKREFS:
-                raise _Refused(_("a back reference (\\1, (?P=name)) is not allowed: it can "
-                                 "make a search take very long"))
+                raise _Refused(_("a back reference (\\1, (?P=name)) can make a search take "
+                                 "very long"))
             else:  # (something new: as wide as it gets)
                 out.append(_Item(_ALL, False, True))
         return out
@@ -279,11 +282,11 @@ class _Analysis:
         inner = self._items(body, icase, in_repeat or unbounded)
         if unbounded and any(i.unbounded for i in inner):
             raise _Refused(_("a repeated group with a repeat inside, such as (a+)+ or "
-                             "(\\w+\\s)*, is not allowed: it can make a search take very "
-                             "long; write it as one repeat, such as [\\w\\s]+"))
+                             "(\\w+\\s)*, can make a search take very long; write it as one "
+                             "repeat, such as [\\w\\s]+"))
         if unbounded and not _takes(inner):
-            raise _Refused(_("a repeat of something that can be empty, such as (a?)*, is "
-                             "not allowed: it can make a search take very long"))
+            raise _Refused(_("a repeat of something that can be empty, such as (a?)*, can "
+                             "make a search take very long"))
         self._sequence(inner)
         return _Item(self._union(inner), lo > 0 and _takes(inner),
                      unbounded or any(i.unbounded for i in inner))
@@ -299,8 +302,7 @@ class _Analysis:
             for i, a in enumerate(firsts):
                 if empty > 1 or any(a & b for b in firsts[i + 1:]):
                     raise _Refused(_("alternatives inside a repeat that can begin alike, "
-                                     "such as (a|a)*, are not allowed: they can make a "
-                                     "search take very long"))
+                                     "such as (a|a)*, can make a search take very long"))
         return _Item(self._union([i for seq in items for i in seq]),
                      all(_takes(seq) for seq in items),
                      any(i.unbounded for seq in items for i in seq))
@@ -333,9 +335,9 @@ class _Analysis:
                     continue     # `b` can't take what lies between them
                 if any(m.required or m.zero for m in items[j + 1:]):
                     raise _Refused(_("two repeats that can take the same characters, such "
-                                     "as .*a.*b or \\w+\\d+x, are not allowed: a search can "
-                                     "take very long; a rule matches anywhere in a line, so "
-                                     "a leading .* is not needed"))
+                                     "as .*a.*b or \\w+\\d+x, can make a search take very "
+                                     "long; a rule matches anywhere in a line, so a leading "
+                                     ".* is not needed"))
 
 
 def _takes(items: list[_Item]) -> bool:

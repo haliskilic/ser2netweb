@@ -75,13 +75,17 @@ class ContentMatch(NamedTuple):
                                              datetime.timezone.utc).astimezone()
         return at.isoformat(timespec="milliseconds")
 
-    def payload(self) -> dict[str, Any]:
-        """What the generic JSON webhook gets besides its usual fields."""
-        return {"mapping_id": self.mapping_id, "rule": self.rule,
-                "rule_index": self.rule_index, "match": self.match, "pattern": self.pattern,
-                "direction": self.direction, "matched_at": self.when(),
-                "excerpt": self.excerpt, "excerpt_format": self.excerpt_format,
-                "more_matches": self.more_matches}
+    def payload(self, excerpt: bool = True) -> dict[str, Any]:
+        """What the generic JSON webhook gets besides its usual fields (`excerpt` false:
+        without the excerpt, for notifications that leave out personal data)."""
+        out = {"mapping_id": self.mapping_id, "rule": self.rule,
+               "rule_index": self.rule_index, "match": self.match, "pattern": self.pattern,
+               "direction": self.direction, "matched_at": self.when(),
+               "excerpt": self.excerpt, "excerpt_format": self.excerpt_format,
+               "more_matches": self.more_matches}
+        if not excerpt:
+            del out["excerpt"], out["excerpt_format"]
+        return out
 
     def where(self) -> str:
         """The direction in words (English, as the notifications' details)."""
@@ -90,12 +94,13 @@ class ContentMatch(NamedTuple):
         return ("what the device sent" if self.direction == "from_device"
                 else "what was sent to the device")
 
-    def detail(self) -> str:
-        """The notification's text (English, as the other events' details)."""
+    def detail(self, excerpt: bool = True) -> str:
+        """The notification's text (English, as the other events' details; `excerpt` false:
+        without the excerpt)."""
         lt = time.localtime(self.time_ns / 1e9)
         when = time.strftime("%Y-%m-%d %H:%M:%S", lt) + f".{self.time_ns // 1_000_000 % 1000:03d}"
-        text = (f"rule {self.rule!r} ({self.match}) matched {self.where()} at {when}:\n"
-                f"{self.excerpt}")
+        text = f"rule {self.rule!r} ({self.match}) matched {self.where()} at {when}"
+        text += f":\n{self.excerpt}" if excerpt else " (the excerpt is left out: personal data)"
         if self.more_matches:
             text += (f"\n({self.more_matches} more match{'' if self.more_matches == 1 else 'es'}"
                      " since the last notification)")
@@ -328,7 +333,7 @@ class ContentWatch:
                 log(f"content rule {i + 1} and later are not used: a mapping has at most "
                     f"{contentrules.RULES_MAX}")
                 break
-            problem = content_rule_problem(rule, strict=False)
+            problem = content_rule_problem(rule)
             if problem:
                 log(f"content rule {i + 1} ({contentrules.label(rule.name, str(rule.pattern))})"
                     f" is not used: {problem}")
@@ -516,8 +521,13 @@ class ContentWatch:
                   f"content rule {match.rule!r} matched {match.where()}: {match.excerpt}{more}")
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
+            # with "leave out personal data" the excerpt (traffic) stays here: the rule, the
+            # direction, the time and the mapping only
+            settings = getattr(self.state.config, "notifications", None)
+            shown = getattr(settings, "mask_personal_data", False) is not True
             notifier.emit(EVENT, f"content:{match.mapping_id}:{match.rule_index}",
-                          match.mapping, match.detail(), extra=match.payload(), repeat_s=0)
+                          match.mapping, match.detail(shown), extra=match.payload(shown),
+                          repeat_s=0)
         for fn in list(self._recorders):
             try:
                 fn(match)

@@ -13,10 +13,10 @@ import json
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from ... import i18n, importer, live
+from ... import contentrules, contentworker, i18n, importer, live
 from ...config import (
-    ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
-    sparkplug_identity, valid_mapping_id,
+    ConfigError, MappingConfig, _ip_overlaps, content_rule_text, mapping_revision, mqtt_clashes,
+    serial_conflict, sparkplug_identity, valid_mapping_id,
 )
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
@@ -86,6 +86,7 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
         mapping.validate_input()
         await asyncio.to_thread(mapping.check_tls_files)  # (reads the files)
         await asyncio.to_thread(mapping.check_mqtt_tls_files)
+        await check_content_rules(mapping)
     # ConfigError is a ValueError; values of the wrong type are read as the right one
     # (config._read_fields), so the others only guard a check that still trips over one
     except (ValueError, TypeError, AttributeError, OverflowError) as e:
@@ -113,6 +114,24 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
+
+
+async def check_content_rules(m: MappingConfig) -> None:
+    """An edit's test of the mapping's enabled regular expression rules
+    (contentworker.PROBE): one whose search takes longer than the worker's limit on a test
+    text is refused with ConfigError (it would be switched off at once). The shapes that may
+    take long but did not are warned about (MappingConfig.input_warnings). The form, a
+    cluster peer's save, the REST API (POST, PUT, PATCH)."""
+    rules = [(i, r) for i, r in enumerate(m.options.content_rules)
+             if r.match == "regex" and r.enabled is True and isinstance(r.pattern, str)
+             and contentrules.regex_problem(r.pattern) is None]
+    slow = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    for i, r in rules:
+        if r.pattern in slow:
+            raise ConfigError(content_rule_text(i, r, _(
+                "its search took longer than {0} ms on a test text, so the rule would be "
+                "switched off at once; make the regular expression simpler").format(
+                    f"{contentrules.LIMIT_S * 1000:g}")))
 
 
 def edit_conflict(config: AppConfig, m: MappingConfig) -> str:

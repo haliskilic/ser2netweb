@@ -20,7 +20,7 @@ from ..starlette_compat import Route as LimitedRoute
 
 from ... import capture, clock, live
 from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
-                       console_encoding, mapping_revision)
+                       console_encoding, content_rule_warnings, mapping_revision)
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
@@ -540,7 +540,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         focus = f"m-{saved.id}-edit"
         stored = state.config.get_mapping(saved.id)
         warnings = " ".join(filter(None, [
-            not_default, *(ops.pool_warnings(state, stored) if stored is not None else [])]))
+            not_default, *(ops.pool_warnings(state, stored) if stored is not None else []),
+            *(content_rule_warnings(stored.options.content_rules) if stored is not None
+              else [])]))
         as_default = form.get("save_default") == "1" and not not_default
         done = (_("“{0}” applied and saved as default.") if as_default
                 else _("“{0}” applied.")).format(msg)

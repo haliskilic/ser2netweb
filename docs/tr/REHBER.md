@@ -698,8 +698,8 @@ düzenlemeye gerek yok.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
   (ya da `(unknown user)`) ve IP adresini gönderir; *Kişisel verileri gönderme* seçeneği
-  adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48) gönderir, hesap adlarını hiç
-  göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
+  adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48) gönderir, hesap adlarını ve trafik
+  alıntılarını hiç göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
   altında seçilen varsayılan dilde yazılır (o ayar tarayıcının dili iken İngilizce). SMTP kullanıcı adı ve parolasında ya da webhook
   adresinde Türkçe (ASCII dışı) harfler olabilir: kimlik bilgileri UTF-8 olarak (SMTP AUTH
   PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir.
@@ -1746,12 +1746,16 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. Düzenli ifade kuralı
   kalmadığında (ya da ser2netweb durduğunda) süreç kendiliğinden kapanır; standalone bir
   sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
-  kuralı yeniden açın (*Açık*'ı işaretleyin). Bir düzenleme, bu kadar uzun sürdüğü bilinen
-  ifadeleri de reddeder: içinde tekrar olan tekrarlı bir grup (`(a+)+`, `(\w+\s)*`:
-  `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen seçenekler (`(a|a)*`),
-  aynı karakterleri alabilen ve ardından başka bir şey gelen iki tekrar (`.*a.*b`,
-  `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*` gerekmez), bir geri
-  başvuru (`\1`) ve boş metinle eşleşen bir ifade (her satırla eşleşirdi).
+  kuralı yeniden açın (*Açık*'ı işaretleyin). Bir kural kaydedilirken (form, REST API, bir
+  küme düğümünün düzenlemesi) her yeni düzenli ifade önce kendi işçisinde birkaç deneme
+  metni üzerinde çalıştırılır: orada araması 100 ms'den uzun süren ifade **reddedilir**
+  (hemen kapatılırdı); derlenmeyen ya da boş metinle eşleşen ifade de (her satırla
+  eşleşirdi). Uzun sürdüğü bilinen biçimler için **uyarılır** ama kabul edilir (kaydın
+  bildirimi, REST yanıtının `warnings` alanı): içinde tekrar olan tekrarlı bir grup
+  (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen
+  seçenekler (`(a|a)*`), aynı karakterleri alabilen ve ardından başka bir şey gelen iki
+  tekrar (`.*a.*b`, `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*`
+  gerekmez), bir geri başvuru (`\1`).
 - **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
   sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). Tüm bildirimler
   birlikte yine dakikada 20 ile sınırlıdır.
@@ -1771,9 +1775,11 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
 
   Slack metni `&`, `<` ve `>` kaçışlı, Discord ise bahsetmeler kapalı alır; bir alıntı
   kimseyi çağıramaz.
-- **Gizlilik:** alıntı trafiğin kendisidir: bildirim servislerine olduğu gibi gider. Parola ya
-  da başka gizli bilgilerin yazıldığı yerle eşleşen bir kural yapmayın (bir konsola
-  `Password:`'ten sonra gönderilenler gibi).
+- **Gizlilik:** alıntı trafiğin kendisidir: Ayarlar → *Bildirimler* → *Kişisel verileri
+  gönderme* açık değilse bildirim servislerine olduğu gibi gider; açıksa `content_match`
+  alıntı taşımaz (yalnızca kural, yön, zaman ve eşleme; eşlemenin log'u alıntıyı tutar).
+  Parola ya da başka gizli bilgilerin yazıldığı yerle eşleşen bir kural yapmayın (bir
+  konsola `Password:`'ten sonra gönderilenler gibi).
 - **Canlı ve varsayılan:** kurallar eşleme ayarlarıdır, diğerleri gibi varsayılan olarak
   kaydedilene kadar canlıdır ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar));
   çalışan kurallar canlı olanlardır ve her saniye yeniden okunur. `config.json`'da saklanan
@@ -2045,7 +2051,8 @@ Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match
 "direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
 `content-alerts`; hiç yoksa
 yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
-two repeats that can take the same characters, ...`); bkz.
+its search took longer than 100 ms on a test text, ...`), düzenli ifadesi uzun sürebilecek
+bir kural bir `warnings` girdisiyle kabul edilir; bkz.
 [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları).
 Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğrulanmıyorsa — örneğin
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya

@@ -29,6 +29,7 @@ pipes closed (as ser2netweb/workerproc.py of #207 does; it replaces this code at
 integration)."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -41,7 +42,7 @@ import threading
 import time
 from typing import Any, Callable, Iterator, NamedTuple, Optional
 
-from .contentrules import LIMIT_S, SIDES, Hit, LineMatcher, regex_spans
+from .contentrules import FROM_DEVICE, LIMIT_S, LINE_MAX, SIDES, Hit, LineMatcher, regex_spans
 
 WORKER_ARG = "--content-regex-worker"
 _WORKER = "ser2netweb.contentworker:worker_main"
@@ -264,6 +265,63 @@ class RegexWorker:
             todo = todo[stuck + 1:]
             reset = True
         return out
+
+
+# ---------------------------------------------------------------------- the edit's probe
+# texts a costly expression takes long on: runs of one character class, two that alternate,
+# words, without what would end a match; short ones for what grows exponentially with the
+# line, a whole window (LINE_MAX) for what grows with a power of it
+PROBES = tuple(s for n in (48, LINE_MAX) for s in (
+    "a" * n + "!", "0" * n + "!", " " * n + "!", "ab" * (n // 2) + "!", "a1" * (n // 2) + "!",
+    "word " * (n // 5) + "!", "a=" * (n // 2) + "\t", "x," * (n // 2) + "y"))
+_PROBED_MAX = 512
+
+
+class Prober:
+    """An edit's test of its regular expressions (ops.check_content_rules): each new pattern
+    is run over PROBES in a worker process of its own (started for the test and ended
+    after it) under the same LIMIT_S; one that takes longer is refused, since it would be
+    switched off at once. On one thread of its own (never the event loop's default
+    executor); the answers are kept per pattern. A worker that can't be started refuses
+    nothing (the running rule is still under the limit)."""
+
+    def __init__(self, target: str = _WORKER) -> None:
+        self.target = target
+        self._lock = threading.Lock()
+        self._known: dict[str, str] = {}        # pattern -> why it is too slow ("": it isn't)
+        self._pool: Optional[Any] = None
+
+    def slow(self, patterns: list[str]) -> dict[str, str]:
+        """The patterns of `patterns` that took longer than LIMIT_S on a probe, with the
+        worker's reason (blocking: probe() runs it off the event loop)."""
+        with self._lock:
+            todo = list(dict.fromkeys(p for p in patterns if p not in self._known))
+            if todo:
+                worker = RegexWorker(lambda msg: None, self.target)
+                try:
+                    results = worker.run(FROM_DEVICE, "\n".join(PROBES) + "\n",
+                                         [Rule(f"p{i}", p, "from_device")
+                                          for i, p in enumerate(todo)])
+                finally:
+                    worker.stop()
+                if worker.starts:
+                    for pattern, res in zip(todo, results, strict=True):
+                        self._known[pattern] = res.off
+                    while len(self._known) > _PROBED_MAX:
+                        del self._known[next(iter(self._known))]
+            return {p: self._known[p] for p in patterns if self._known.get(p)}
+
+    async def probe(self, patterns: list[str]) -> dict[str, str]:
+        if not patterns:
+            return {}
+        if self._pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="content-probe")
+        return await asyncio.get_running_loop().run_in_executor(self._pool, self.slow,
+                                                                list(patterns))
+
+
+PROBE = Prober()
 
 
 def _read(proc: subprocess.Popen[str], lines: queue.Queue[Optional[str]]) -> None:

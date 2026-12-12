@@ -683,7 +683,8 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
   format has a `url` field. The client events send the client's IP address, a failed
   sign-in the account name (or `(unknown user)`) and the IP address; *Leave out personal
-  data* sends addresses only as their network (`10.0.5.x`, IPv6 /48) and no account names,
+  data* sends addresses only as their network (`10.0.5.x`, IPv6 /48), no account names and no
+  traffic excerpts,
   and e-mail can go to each recipient separately. Messages are in the default language set
   under *Web UI access* (English while that is the browser's language). SMTP user names and passwords and webhook URLs may contain Turkish
   (any non-ASCII) letters: the credentials are sent UTF-8 encoded (SMTP AUTH PLAIN / LOGIN /
@@ -1684,13 +1685,16 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   process ends by itself when no regular expression rule is left (or ser2netweb stops); a
   standalone build's process runs from the files the program unpacked, without unpacking them
   again.
-  Switch the rule on again (tick *On*) once its expression is fixed. An edit also refuses
-  the expressions known to take that long: a repeated group with a repeat inside (`(a+)+`,
-  `(\w+\s)*`: write `[\w\s]+`), alternatives inside a repeat that can begin alike
-  (`(a|a)*`), two repeats that can take the same characters and something after them
-  (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a leading `.*` is not
-  needed), a back reference (`\1`), and an expression that matches an empty text (it would
-  match every line).
+  Switch the rule on again (tick *On*) once its expression is fixed. When a rule is saved
+  (the form, the REST API, a cluster node's edit), each new regular expression is first run
+  over a few test texts in a worker of its own: one whose search takes longer than 100 ms
+  there is **refused** (it would be switched off at once), as is one that doesn't compile
+  or matches an empty text (it would match every line). The shapes known to take long are
+  **warned about** but taken (the save's notice, the REST answer's `warnings`): a repeated
+  group with a repeat inside (`(a+)+`, `(\w+\s)*`: write `[\w\s]+`), alternatives inside a
+  repeat that can begin alike (`(a|a)*`), two repeats that can take the same characters and
+  something after them (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a
+  leading `.*` is not needed), a back reference (`\1`).
 - **How often:** a rule notifies at most once per its interval; the matches in between are
   counted, and the next notification says how many there were (`more_matches`). All
   notifications together are still limited to 20 a minute.
@@ -1710,9 +1714,11 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
 
   Slack gets the text with `&`, `<` and `>` escaped and Discord with mentions switched off,
   so an excerpt can't ping anyone.
-- **Privacy:** the excerpt is traffic: it goes to the notification services as it is. Make no
-  rule that matches where passwords or other secrets are typed (what is sent to a console
-  after `Password:`).
+- **Privacy:** the excerpt is traffic: it goes to the notification services as it is,
+  unless Settings → *Notifications* → *Leave out personal data* is on — then
+  `content_match` has no excerpt (the rule, the direction, the time and the mapping only;
+  the mapping's log keeps it). Make no rule that matches where passwords or other secrets
+  are typed (what is sent to a console after `Password:`).
 - **Live and default:** the rules are mapping settings, live until saved as default like
   the others ([Live and default settings](#live-and-default-settings)); the rules that run
   are the live ones, read again every second. A rule stored in `config.json` that can't be
@@ -1966,7 +1972,8 @@ A mapping's content rules are `options.content_rules` (a list of `{"name", "matc
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left
 out of an answer when there are none): one that can't be used is refused with `400` and
-the reason (`Content rule 1: two repeats that can take the same characters, ...`); see
+the reason (`Content rule 1: its search took longer than 100 ms on a test text, ...`), one
+whose regular expression may take long is taken with a `warnings` entry; see
 [Content alerts](#content-alerts).
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
 would not validate — a start that would share a serial port, an MQTT client ID, a

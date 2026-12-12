@@ -251,6 +251,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         try:
@@ -294,6 +295,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         existing = None
@@ -371,6 +373,7 @@ def build_api_routes(state: AppState) -> list[Route]:
                     mapping.validate()
                     mapping.validate_input()
                     await _check_tls_files(mapping)
+                    await ops.check_content_rules(mapping)
                 except _BAD_INPUT as e:  # ConfigError is a ValueError
                     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
                 same = existing.to_dict() == mapping.to_dict()
@@ -910,10 +913,11 @@ _NOTES = {
     ("ContentRule", "name"): "What the notification calls the rule (at most 64 characters); "
                              "\"\" = its pattern.",
     ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
-                              "syntax; one whose search can take very long, such as (a+)+ or "
-                              ".*a.*b, or that matches an empty text is refused; it runs in a "
-                              "process of its own, and one whose search takes more than "
-                              "100 ms of processor time is switched off); hex: bytes such as "
+                              "syntax; refused when it doesn't compile, matches an empty text "
+                              "or takes more than 100 ms on a test text; a shape that can take "
+                              "very long, such as (a+)+ or .*a.*b, gets a `warnings` entry; it "
+                              "runs in a process of its own, and one whose search takes more "
+                              "than 100 ms of processor time is switched off); hex: bytes such as "
                               "\"02 FF 10\". Text and regex are matched line by line (CR or LF "
                               "ends a line; up to 4096 characters) in the mapping's "
                               "console_encoding, hex in the raw bytes.",

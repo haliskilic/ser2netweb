@@ -47,8 +47,11 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   reason (`disabled_reason`, live and in `config.json`), logged and sent as the new
   notification *Content rule switched off* (`content_rule_off`) — and a search that can't be
   stopped ends the process, which starts afresh, so the other rules, the data and the web UI
-  go on; an edit also refuses the expressions known to take that long (`(a+)+`, `.*a.*b`, a
-  back reference). The rules are mapping settings, live until saved as default. REST API
+  go on. A save runs each new regular expression over test texts first and refuses one that
+  takes longer there; the shapes known to take long (`(a+)+`, `.*a.*b`, a back reference)
+  are warned about. With *Leave out personal data* on, `content_match` carries no excerpt
+  (the rule, the direction, the time and the mapping only). The rules are mapping settings,
+  live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
 
