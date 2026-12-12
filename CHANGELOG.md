@@ -6,6 +6,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Fixed
+- The CAN bus form's script refuses a field key that would reach an object's prototype
+  (`__proto__`, `constructor`, `prototype`); the keys come from the form itself, so nothing
+  could set one, but the guard keeps it that way (code scanning alert 37).
+- `ser2netweb-can attach --vcan` refuses an empty or blank interface name, which would have
+  bound the CAN socket to every CAN interface of the host, with a message instead of a
+  traceback (code scanning alert 36).
+
 ## [3.5.0] — 2026-12-11
 **Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main
 ring: the main ring installs a release by itself only once the early ring has run it

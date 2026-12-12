@@ -78,6 +78,9 @@ class VcanPort:
     """A SocketCAN interface as the local side of a bridge."""
 
     def __init__(self, interface: str) -> None:
+        # an empty name would bind the socket to every CAN interface of the host
+        if not interface or not interface.strip() or "/" in interface:
+            raise BridgeError(f"not a network interface name: {interface!r} (e.g. vcan0)")
         self.name = interface
         self.fd_ok = False
         self._sock: Any = None
