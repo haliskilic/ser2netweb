@@ -85,10 +85,12 @@ BOOT_SKEW_S = 300.0              # a new run of a node may be dated this much be
 NOTE_TTL = 30.0                  # how long a node seen with another key / this node's id is shown
 LEGACY_SEEN_S = 600.0            # how long a node that sent the raw key counts as using it
 # A peer's answer streamed through (3.6.0: a download of its traffic history): frames of
-# kind (1 byte) + length (4 bytes, big-endian) + payload - H the head (JSON), D data, K a
-# keep-alive while the answering node works on, E the end: the signature (stream_mac) over
-# every byte before it, which the caller checks before it ends the download it passes on;
-# an answer cut off, altered or unsigned ends that download as broken, never as complete.
+# kind (1 byte) + length (4 bytes, big-endian) + payload + signature (64 hex digits) - H the
+# head (JSON), D data, K a keep-alive while the answering node works on, E the end. Each
+# frame's signature (stream_mac) covers every byte of the answer up to its own payload, so
+# the caller checks a frame before it passes its data on: an altered frame is never passed
+# on, one out of order or dropped breaks every signature after it, and an answer without
+# its E frame (cut off) is not whole - the caller ends the download it passes on as broken.
 STREAM_TYPE = "application/x-ser2netweb-stream"
 FRAME_HEAD, FRAME_DATA, FRAME_KEEP, FRAME_END = b"H", b"D", b"K", b"E"
 STREAM_FRAME_MAX = 1 << 20       # a frame's payload, at most
@@ -198,19 +200,24 @@ def reply_mac(key: str, nonce: str, status: int, body: bytes | None, responder: 
 
 
 def stream_mac(key: str, nonce: str, digest: str, responder: str) -> str:
-    """The signature of a streamed answer (STREAM_TYPE) to the signed request *nonce*:
-    *digest* is the SHA-256 (hex) of every byte of the answer before its end frame."""
+    """The signature of a frame of a streamed answer (STREAM_TYPE) to the signed request
+    *nonce*: *digest* is the SHA-256 (hex) of every byte of the answer up to that frame's
+    payload (its signature left out, the earlier frames' signatures in)."""
     return _mac(key, "ser2net-cluster-stream", nonce, digest, responder)
 
 
+_STREAM_MAC_LEN = 64            # a frame's signature: hex digits
+
+
 def frame(kind: bytes, payload: bytes = b"") -> bytes:
-    """One frame of a streamed answer (STREAM_TYPE)."""
+    """The head and payload of one frame of a streamed answer (STREAM_TYPE), without its
+    signature (StreamSigner.frame adds it)."""
     return kind + len(payload).to_bytes(4, "big") + payload
 
 
 class StreamSigner:
-    """The answering node's side of a streamed answer: frame() each part (they go into the
-    digest), end() the end frame with the signature for the request it answers."""
+    """The answering node's side of a streamed answer: frame() each part, signed (see
+    STREAM_TYPE), end() the signed end frame."""
 
     def __init__(self, key: str, nonce: str, responder: str) -> None:
         self.key, self.nonce, self.responder = key, nonce, responder
@@ -219,19 +226,21 @@ class StreamSigner:
     def frame(self, kind: bytes, payload: bytes = b"") -> bytes:
         out = frame(kind, payload)
         self._digest.update(out)
-        return out
+        mac = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
+        mac_bytes = mac.encode("ascii")
+        self._digest.update(mac_bytes)
+        return out + mac_bytes
 
     def end(self) -> bytes:
-        mac = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
-        return frame(FRAME_END, mac.encode("ascii"))
+        return self.frame(FRAME_END)
 
 
 class PeerStream:
     """The caller's side of a streamed answer (ClusterDiscovery.open_stream): its head (the
     JSON of the H frame) and its data, read a frame at a time in a worker thread (read()),
-    so nothing more than a frame is held. A frame that is too large, a cut-off answer, a
-    wrong end signature: OSError - the data passed on so far is then not to be taken as
-    the whole."""
+    so nothing more than a frame is held, and each frame's signature checked before its data
+    is given out. A frame that is too large or wrongly signed, an answer cut off before its
+    end frame: OSError - the data passed on so far is then not to be taken as the whole."""
 
     def __init__(self, resp, key: str, nonce: str, responder: str) -> None:
         self._resp = resp
@@ -259,8 +268,12 @@ class PeerStream:
         if kind not in (FRAME_HEAD, FRAME_DATA, FRAME_KEEP, FRAME_END) or size > STREAM_FRAME_MAX:
             raise OSError("not a streamed answer of a ser2netweb node")
         payload = self._exact(size) if size else b""
-        if kind != FRAME_END:
-            self._digest.update(head + payload)
+        got = self._exact(_STREAM_MAC_LEN)
+        self._digest.update(head + payload)
+        want = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
+        if not hmac.compare_digest(got, want.encode("ascii")):
+            raise OSError("the streamed answer is not signed for this request (altered?)")
+        self._digest.update(got)
         return kind, payload
 
     def read_head(self) -> dict:
@@ -278,22 +291,20 @@ class PeerStream:
         return head
 
     def read(self) -> bytes | None:
-        """The next data (blocking), None at its end once the signature is right. Raises
-        OSError."""
+        """The next frame's data (blocking; b"" for a keep-alive, so a reader in a worker
+        thread is never held longer than the answering node's keep-alive time), None at the
+        end frame. Raises OSError."""
         if self.done:
             return None
-        while True:
-            kind, payload = self._frame()
-            if kind == FRAME_DATA:
-                return payload
-            if kind == FRAME_END:
-                want = stream_mac(self.key, self.nonce, self._digest.hexdigest(), self.responder)
-                if not hmac.compare_digest(payload, want.encode("ascii")):
-                    raise OSError("the streamed answer is not signed for this request")
-                self.done = True
-                return None
-            if kind == FRAME_HEAD:
-                raise OSError("a streamed answer with a second head")
+        kind, payload = self._frame()
+        if kind == FRAME_DATA:
+            return payload
+        if kind == FRAME_KEEP:
+            return b""
+        if kind == FRAME_END:
+            self.done = True
+            return None
+        raise OSError("a streamed answer with a second head")
 
     def close(self) -> None:
         """Ends it (from any thread): its socket is shut down first, so a read under way in

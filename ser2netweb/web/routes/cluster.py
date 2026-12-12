@@ -334,10 +334,10 @@ def _peer_actor(a: PeerAuth | None, form: Form) -> str:
     that node says (it signed the request with the cluster key, so no one else could
     have), never an account of this node. Only a signed request's name is taken: a node
     running 2.8.0 or older sends the raw key, unsigned, and never a name."""
-    user = str(form.get(ACTOR_FIELD) or "").strip()[:ACTOR_MAX]
+    user = _CONTROL.sub("", str(form.get(ACTOR_FIELD) or "")).strip()[:ACTOR_MAX]
     if a is None or a.legacy or not user:
         return "cluster-peer"
-    node = re.sub(r"[\s/]+", "", str(form.get(ACTOR_NODE_FIELD) or ""))[:64]
+    node = re.sub(r"[\s/]+", "", _CONTROL.sub("", str(form.get(ACTOR_NODE_FIELD) or "")))[:64]
     return f"cluster-peer:{node or a.sender[:16] or '?'}/{user}"
 
 

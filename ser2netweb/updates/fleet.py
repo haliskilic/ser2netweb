@@ -168,26 +168,28 @@ class Fleet:
         return self._gate
 
     async def _call(self, node: Any, method: str, path: str,
-                    body: Optional[dict] = None, limit: int = fleetnet.REPLY_MAX
-                    ) -> fleetnet.Reply:
+                    body: Optional[dict] = None, limit: int = fleetnet.REPLY_MAX,
+                    headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
         """One REST call to a remote node (fleetnet.call, in a worker thread)."""
         async with self._limit():
             return await self.offload(fleetnet.call, node.url, method, path, token=node.token,
                                       pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                      body=body, limit=limit)
+                                      body=body, limit=limit, headers=headers)
 
-    async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX
-                  ) -> fleetnet.Reply:
+    async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX,
+                  headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
         """GET a path of a remote node's REST API with its token (3.6.0: its traffic
-        history, web/routes/history_nodes.py): its answer, read up to `limit`. Raises
-        NodeError."""
-        return await self._call(node, "GET", path, limit=limit)
+        history, web/routes/history_nodes.py): its answer, read up to `limit`; `headers`:
+        X-Ser2net-* ones (fleetnet._extra). Raises NodeError."""
+        return await self._call(node, "GET", path, limit=limit, headers=headers)
 
-    async def stream(self, node: Any, path: str) -> fleetnet.Stream:
+    async def stream(self, node: Any, path: str,
+                     headers: Optional[dict[str, str]] = None) -> fleetnet.Stream:
         """GET a path of a remote node's REST API whose answer is a download, read as it
         comes (fleetnet.open_stream; the caller closes it). Raises NodeError."""
         return await self.offload(fleetnet.open_stream, node.url, path, token=node.token,
-                                  pin=node.tls_sha256, plain_ok=node.plain_http_trusted)
+                                  pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
+                                  headers=headers)
 
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its
@@ -250,8 +252,8 @@ class Fleet:
                            before: dict[str, Any]) -> dict[str, Any]:
         """What the node's token may do there: {"role", "scope", "scopes" (every scope it
         has: 3.6.0 says them, an older node its one scope), "install" (check, approve and
-        install updates), "history" (read the traffic history there: the scope "History:
-        read", or a token without scopes - its role then decides what of it), "full" (an
+        install updates), "history" (read the traffic history there: only with the scope
+        "History: read" - not a token without scopes, whatever its role), "full" (an
         admin's token: more than the page needs)}. A node of 3.5.0 or later says it in
         /api/v1/info ("caller"); an older one is asked GET /api/v1/updates/rollout, which
         only an admin's token may read (once, until the token changes)."""
@@ -265,7 +267,7 @@ class Fleet:
                 if isinstance(raw, list) else ([scope] if scope else [])
             return {"role": role, "scope": scope, "scopes": scopes,
                     "install": "fleet-update" in scopes or (role == "admin" and not scopes),
-                    "history": "history-read" in scopes or not scopes,
+                    "history": "history-read" in scopes,
                     "full": role == "admin" and not scopes}
         which = hashlib.sha256(node.token.encode()).hexdigest()[:16]   # (not the token)
         kept = before.get("token")
@@ -274,7 +276,7 @@ class Fleet:
         r = await self._call(node, "GET", "/api/v1/updates/rollout")
         admin = r.status == 200
         return {"role": "admin" if admin else "viewer", "scope": "", "scopes": [],
-                "install": admin, "history": True, "full": admin, "for": which}
+                "install": admin, "history": False, "full": admin, "for": which}
 
     def can_install(self, node: Any, seen: Optional[dict[str, Any]]) -> bool:
         """May this node check, approve and install there? (Added "may install", and its

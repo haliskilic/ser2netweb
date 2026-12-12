@@ -60,7 +60,7 @@
       <p class="muted">{{ _("History: read lets this node show that node’s traffic history (the History overview, its lines’ History tabs); what each user here sees of it still goes by their role here. That node needs 3.6.0 or later for it.") }}</p>
     </fieldset>
   </fieldset>
-  <p class="muted">{{ _("A pasted token reads the traffic history there when it has the scope History: read (or no scope); its scopes can be changed there later (Settings → REST API token), without a new token.") }}</p>
+  <p class="muted">{{ _("A pasted token reads the traffic history there only when it has the scope History: read (a token without scopes, whatever its role, does not); its scopes can be changed there later (Settings → REST API token), without a new token.") }}</p>
   <div class="actions">
     <button type="submit" class="btn primary" id="fleet-add-submit">{{ _("Add the node") }}</button>
   </div>

@@ -20,8 +20,8 @@ made from another site:
                         make, refused by its handler) / no token at all (token-none: a
                         change only an admin's web session makes, under /api/...: the
                         traffic history's sizes and deletions, its archive destinations'
-                        changes, tests and uploads; refused by its handler for every token,
-                        an admin's too); never a session cookie
+                        changes, tests and uploads, a token's scopes; refused by its
+                        handler for every token, an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -231,7 +231,7 @@ ROUTES = {
     ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
     # this node's tokens with scopes, their scopes changed in place (an admin's token)
     ("GET", "/api/v1/scoped-tokens"): (TOKEN_ADMIN_READ, NONE),
-    ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_ADMIN, NONE),
+    ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_NONE, NONE),   # (credentials: a session)
     # ---- routes/history_nodes.py: the traffic history of every node through this one
     #      (each node's rules and the token's role decide what of it, by the handler)
     ("GET", "/api/v1/history/overview"): (TOKEN_READ, NONE),
@@ -564,6 +564,7 @@ ROUTES = {
     ("POST", "/api/fleet/remove"): (ADMIN, HEADER),
     ("POST", "/api/fleet/confirm"): (ADMIN, HEADER),
     ("POST", "/api/fleet/scan"): (ADMIN, HEADER),
+    ("PATCH", "/api/scoped-tokens/{tid}"): (ADMIN, HEADER),   # a token's scopes (3.6.0)
     ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),

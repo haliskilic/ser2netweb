@@ -917,7 +917,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return await _failed(request, "api-token", _(
                     "Tick one or more scopes for a token with scopes."), new_token=shown)
             scopes = normalize_scopes(ticked)
-        elif ticked and role in API_TOKEN_ROLES:
+        elif ticked:   # (a role, or one scope as the role, and boxes ticked: which?)
             return await _failed(request, "api-token", _(
                 "A token has a role or scopes: choose “Scopes” as its role, or untick the "
                 "scopes."), new_token=shown)

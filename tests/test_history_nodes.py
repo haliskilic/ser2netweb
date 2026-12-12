@@ -69,6 +69,7 @@ ADMIN = "s2n_history_nodes_admin_token"
 TOKENS = {"viewer": "s2n_hn_viewer_token", "operator": "s2n_hn_operator_token",
           "reader": "s2n_hn_history_read_token"}
 C_READER = "s2n_c_token_for_a_monitor_history"
+C_ROLE = {"viewer": "s2n_c_pasted_viewer_token", "operator": "s2n_c_pasted_operator_token"}
 IDS = {"a": "a1a1a1a1a1a1a1a1", "b": "b2b2b2b2b2b2b2b2", "c": "c3c3c3c3c3c3c3c3",
        "d": "d4d4d4d4d4d4d4d4"}
 K = data.MAPPING_KEY
@@ -105,6 +106,9 @@ class Node:
                "api_token_role": "admin", **(more or {})}
         self.state = AppState(ConfigStore(os.path.join(self.tmp, "config.json")),
                               AppConfig.from_dict(cfg))
+        self.lines: list[str] = []   # (what it logged)
+        log = self.state.log
+        self.state.log = lambda msg: (self.lines.append(msg), log(msg))[1]
         if fill:
             folder = self.state.history.folder
             data.build_all(folder)
@@ -280,41 +284,55 @@ class OldRemote:
 
 # ---------------------------------------------------------------------------- unit checks
 def test_signed_stream():
-    """StreamSigner / PeerStream: the data as sent; an answer cut off, altered or signed
-    for another request is refused."""
+    """StreamSigner / PeerStream: the data as sent; every frame's signature is checked
+    before its data is given out (an altered frame never is); an answer cut off, or signed
+    for another request, node or key, is refused."""
     import io
 
-    def stream(parts, key=KEY, nonce="ab" * 16, responder="node-b", cut=0, flip=None,
-               end=True):
+    def frames(parts, key=KEY, nonce="ab" * 16, responder="node-b"):
         s = cl.StreamSigner(key, nonce, responder)
-        raw = s.frame(cl.FRAME_HEAD, b'{"media_type": "text/csv"}')
+        out = [s.frame(cl.FRAME_HEAD, b'{"media_type": "text/csv"}')]
         for p in parts:
-            raw += s.frame(cl.FRAME_DATA, p)
-        raw += s.frame(cl.FRAME_KEEP)
-        if end:
-            raw += s.end()
-        raw = bytearray(raw[:len(raw) - cut] if cut else raw)
-        if flip is not None:
-            raw[flip] ^= 0x01
-        return cl.PeerStream(io.BytesIO(bytes(raw)), KEY, "ab" * 16, "node-b")
-
-    def read_all(ps):
-        ps.read_head()
-        out = []
-        while (piece := ps.read()) is not None:
-            out.append(piece)
+            out.append(s.frame(cl.FRAME_DATA, p))
+            out.append(s.frame(cl.FRAME_KEEP))
+        out.append(s.end())
         return out
 
-    assert read_all(stream([b"one", b"two"])) == [b"one", b"two"]
-    for broken in (stream([b"one", b"two"], cut=3), stream([b"one", b"two"], end=False),
-                   stream([b"one", b"two"], flip=40), stream([b"one"], nonce="cd" * 16),
-                   stream([b"one"], key="another key"), stream([b"one"], responder="x")):
+    def stream(raw):
+        return cl.PeerStream(io.BytesIO(bytes(raw)), KEY, "ab" * 16, "node-b")
+
+    def read_all(ps, out=None):
+        out = [] if out is None else out
+        ps.read_head()
+        while (piece := ps.read()) is not None:
+            if piece:
+                out.append(piece)
+        return out
+
+    good = frames([b"one", b"two", b"three"])
+    assert read_all(stream(b"".join(good))) == [b"one", b"two", b"three"]
+    # a byte of the second data frame altered: the first comes, the second never does
+    altered = bytearray(b"".join(good))
+    at = len(b"".join(good[:3])) + 6          # (frames: H, D one, K, D two ...)
+    altered[at] ^= 0x01
+    got: list = []
+    try:
+        read_all(stream(altered), got)
+        raise AssertionError("an altered frame was taken")
+    except OSError:
+        assert got == [b"one"], got
+    for broken in (b"".join(good)[:-3], b"".join(good[:-1]),        # cut, no end frame
+                   b"".join(frames([b"one"], nonce="cd" * 16)),
+                   b"".join(frames([b"one"], key="another key")),
+                   b"".join(frames([b"one"], responder="x")),
+                   b"".join(good[:1] + good[3:])):                  # a frame left out
         try:
-            read_all(broken)
+            read_all(stream(broken))
             raise AssertionError("a broken stream was taken")
         except OSError:
             pass
-    print("signed streams: the data as sent; cut off, altered, or signed for another "
+    print("signed streams: the data as sent; each frame checked before its data is given "
+          "out (an altered one never is); cut off, a frame left out, or signed for another "
           "request, node or key: refused  OK")
 
 
@@ -371,7 +389,14 @@ def start_nodes():
         "scoped_api_tokens": [{"id": "00000000000000e1", "name": "for-a",
                                "sha256": auth.hash_token(C_READER),
                                "scopes": ["fleet-monitor", "history-read"],
-                               "created": 1, "expires": 0}], **line_configs()})
+                               "created": 1, "expires": 0}],
+        # tokens without scopes, as 3.5 pasted them (monitor only / with install)
+        "api_tokens": [{"id": "00000000000000e2", "name": "fleet-viewer", "role": "viewer",
+                        "sha256": auth.hash_token(C_ROLE["viewer"]), "created": 1,
+                        "expires": 0},
+                       {"id": "00000000000000e3", "name": "fleet-operator",
+                        "role": "operator", "sha256": auth.hash_token(C_ROLE["operator"]),
+                        "created": 1, "expires": 0}], **line_configs()})
     a = Node("node-a", free_port(), iid=IDS["a"], more={
         "cluster": {"enabled": True, "key": KEY, "discovery": False,
                     "peers": [f"127.0.0.1:{b.port}", f"127.0.0.1:{d.port}"]},
@@ -578,16 +603,18 @@ def test_remote(n, browsers):
         "As a viewer you see the sessions" in page, page[:300]
     st, _h, page = browsers["op"].get(base)
     assert st == 200 and "on node-c" in page and 'data-content="1"' in page
-    # ---- C's token loses History: read (changed in place on C): A answers forbidden
-    st, doc = rest(c, "PATCH", "/scoped-tokens/00000000000000e1",
-                   body={"scopes": ["fleet-monitor"]})
-    assert st == 200 and doc["scopes"] == ["fleet-monitor"], (st, doc)
+    # ---- C's token loses History: read (changed in place on C, as its admin's session or
+    # Settings form does; no token may): A answers forbidden
+    from ser2netweb.web.routes.common import set_token_scopes
+    assert rest(c, "PATCH", "/scoped-tokens/00000000000000e1",
+                body={"scopes": ["fleet-monitor"]})[0] == 403
+    t, _before = c.run(set_token_scopes(c.state, "00000000000000e1", ["fleet-monitor"]))
+    assert t.scopes == ("fleet-monitor",)
     node = a.state.config.fleet.nodes[0]
     a.run(a.state.fleet.look(node, fresh=True))
     st, doc = rest(a, "GET", f"{base}/events", TOKENS["operator"])
     assert st == 403 and "History: read" in doc["detail"], (st, doc)
-    st, doc = rest(c, "PATCH", "/scoped-tokens/00000000000000e1",
-                   body={"scopes": ["fleet-monitor", "history-read"]})
+    c.run(set_token_scopes(c.state, "00000000000000e1", ["fleet-monitor", "history-read"]))
     a.run(a.state.fleet.look(node, fresh=True))
     assert rest(a, "GET", f"{base}/events", TOKENS["operator"])[0] == 200
     print("a remote node: with History: read on its token operators here see the traffic, "
@@ -597,7 +624,7 @@ def test_remote(n, browsers):
 
 def test_overview_and_search(n, browsers):
     a = n["a"]
-    st, doc = rest(a, "GET", "/history/overview", TOKENS["viewer"])
+    st, doc = rest(a, "GET", "/history/overview", ADMIN)   # (an admin: with the details)
     assert st == 200, (st, doc)
     nodes = {x["node"]: x for x in doc["nodes"]}
     assert set(nodes) == {IDS["a"], IDS["b"], IDS["d"], n["c_key"], n["f_key"]}, nodes
@@ -655,17 +682,238 @@ def test_open_access(n):
     print("open access: this node's history only  OK")
 
 
+def _pure_asgi() -> bool:
+    """Does an exception in a response's body reach the client as a broken download? Not
+    while GuardMiddleware is a BaseHTTPMiddleware, which ends the body as complete and
+    raises after (Starlette); history/ui makes it a pure ASGI middleware (#211)."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+
+    from ser2netweb.web import server as web_server
+    return not issubclass(web_server.GuardMiddleware, BaseHTTPMiddleware)
+
+
+def _fetch(node, path, token):
+    """A download as its client sees it: (status, the bytes received, how it ended: None
+    when it came whole, else the error - an incomplete answer, a broken connection)."""
+    conn = http.client.HTTPConnection("127.0.0.1", node.port, timeout=30)
+    conn.request("GET", "/api/v1" + path, headers={"Authorization": f"Bearer {token}"})
+    resp = conn.getresponse()
+    try:
+        body, err = resp.read(), None
+    except http.client.IncompleteRead as e:
+        body, err = e.partial, "IncompleteRead"
+    except (OSError, http.client.HTTPException) as e:
+        body, err = b"", type(e).__name__
+    conn.close()
+    return resp.status, body, err
+
+
+@contextlib.contextmanager
+def _export_pieces(fail=False):
+    """Every node's JSON Lines download is three pieces (PIECE-1..3) - or fails after the
+    first (the owning node's disk went away)."""
+    from ser2netweb.history import export as hx
+    real = hx.iter_export
+
+    def fake(reader, fmt, *args, **kwargs):
+        if fmt != "jsonl":
+            return real(reader, fmt, *args, **kwargs)
+
+        def gen():
+            yield b"PIECE-1\n"
+            if fail:
+                raise OSError("the disk went away")
+            yield b"PIECE-2\n"
+            yield b"PIECE-3\n"
+        return gen()
+    hx.iter_export = fake
+    try:
+        yield
+    finally:
+        hx.iter_export = real
+
+
+@contextlib.contextmanager
+def _owner_frames(change):
+    """The owning node's signed stream with change(frames) applied after it signed them:
+    what a man in the middle of a plain-HTTP cluster link can do."""
+    from ser2netweb.web.routes import history_nodes as hn
+    real = hn._framed
+
+    async def framed(resp, signer):
+        out = [f async for f in real(resp, signer)]
+        for f in change(out):
+            yield f
+    hn._framed = framed
+    try:
+        yield
+    finally:
+        hn._framed = real
+
+
+def _flip_second_data(frames):
+    out, seen = [], 0
+    for f in frames:
+        if f[:1] == cl.FRAME_DATA:
+            seen += 1
+            if seen == 2:
+                f = f[:6] + bytes([f[6] ^ 0x01]) + f[7:]
+        out.append(f)
+    return out
+
+
+def test_broken_downloads(n):
+    """A download through this node that breaks - a frame of the owning node altered on the
+    way, the answer cut off before its end, the owning node failing half-way (cluster and
+    remote) - never passes on altered bytes, and its client sees an incomplete download,
+    never a complete one."""
+    a = n["a"]
+    tok = TOKENS["operator"]
+    path_b = f"/history/nodes/{IDS['b']}/{K}/export?format=jsonl"
+    path_c = f"/history/nodes/{n['c_key']}/{K}/export?format=jsonl"
+    aborts = _pure_asgi()
+    with _export_pieces():
+        for path in (path_b, path_c):
+            st, body, err = _fetch(a, path, tok)
+            assert st == 200 and body == b"PIECE-1\nPIECE-2\nPIECE-3\n" and err is None, \
+                (path, st, body, err)
+        with _owner_frames(_flip_second_data):
+            st, body, err = _fetch(a, path_b, tok)
+            assert st == 200 and b"PIECE-1" in body and b"PIECE-2" not in body and \
+                b"PIECE-3" not in body, body          # (the altered frame never passed on)
+            assert err or not aborts, "an altered download ended as complete"
+        with _owner_frames(lambda frames: frames[:-1]):      # (no end frame: cut off)
+            st, body, err = _fetch(a, path_b, tok)
+            assert st == 200 and (err or not aborts), "a cut-off download ended as complete"
+    with _export_pieces(fail=True):
+        for path in (path_b, path_c):
+            st, body, err = _fetch(a, path, tok)
+            assert st == 200 and b"PIECE-1" in body and b"PIECE-2" not in body, (path, body)
+            assert err or not aborts, f"{path}: a failed download ended as complete"
+    assert any("history download from node-b broke off" in ln and "not signed" in ln
+               for ln in a.lines), "the altered frame was not noticed"
+    print("broken downloads through this node: an altered frame is never passed on; "
+          + ("the client sees every broken download (altered, cut off, the owning node "
+             "failing: cluster and remote) as incomplete  OK" if aborts else
+             "(SKIPPED: the client's view of the abort waits for GuardMiddleware as a pure "
+             "ASGI middleware, history/ui #211)  OK"))
+
+
+def test_token_rules(n):
+    """A remote node's history is read only with the scope History: read on its token: a
+    token without scopes (3.5's pasted viewer, operator or admin token) reads none of it;
+    the inventory (addresses, versions, errors) is for admins only."""
+    a = n["a"]
+    node = a.state.config.fleet.nodes[0]
+    base = f"/history/nodes/{n['c_key']}/{K}"
+    kept = node.token
+    try:
+        for which, token in (("viewer", C_ROLE["viewer"]), ("operator", C_ROLE["operator"]),
+                             ("admin", ADMIN)):
+            node.token = token
+            seen = a.run(a.state.fleet.look(node, fresh=True))
+            assert seen["status"] == "ok" and seen["token"]["history"] is False, \
+                (which, seen["token"])
+            for tok in (TOKENS["viewer"], TOKENS["operator"], TOKENS["reader"], ADMIN):
+                st, doc = rest(a, "GET", f"{base}/sessions", tok)
+                assert st == 403 and "re-enrol" in doc["detail"], (which, st, doc)
+                st, _d = rest(a, "GET", f"{base}/export?format=sessions-csv", tok)
+                assert st == 403, (which, st)
+            st, doc = rest(a, "GET", "/history/overview", ADMIN)
+            row = next(x for x in doc["nodes"] if x["node"] == n["c_key"])
+            assert row["status"] == "forbidden" and row["lines"] == [], row
+    finally:
+        node.token = kept
+        a.run(a.state.fleet.look(node, fresh=True))
+    assert rest(a, "GET", f"{base}/sessions", TOKENS["operator"])[0] == 200
+    # ---- the inventory: admins only (as GET /api/v1/fleet/nodes)
+    for tok in (TOKENS["viewer"], TOKENS["operator"], TOKENS["reader"]):
+        st, doc = rest(a, "GET", "/history/overview", tok)
+        assert st == 200, (st, doc)
+        for x in doc["nodes"]:
+            if x["kind"] != "self":
+                assert x["addr"] == x["url"] == x["version"] == x["detail"] == "", x
+        st, doc = rest(a, "GET", "/history/search?address=10.0.0.5", tok)
+        assert all(x["url"] == x["addr"] == "" for x in doc["nodes"] if x["kind"] != "self")
+    st, doc = rest(a, "GET", "/history/overview", ADMIN)
+    rows = {x["node"]: x for x in doc["nodes"]}
+    assert rows[n["c_key"]]["url"] == n["c"].url and rows[n["c_key"]]["version"], rows
+    assert rows[n["f_key"]]["detail"] == "history needs 3.6 on old-f", rows
+    st, _h, page = n["browsers"]["op"].get(f"/history/nodes/{n['c_key']}/{K}")
+    assert st == 200 and n["c"].url not in page, "an operator saw the node's address"
+    st, _h, page = n["browsers"]["admin"].get(f"/history/nodes/{n['c_key']}/{K}")
+    assert st == 200 and n["c"].url in page
+    print("a remote node's history only with History: read on its token (3.5's viewer, "
+          "operator and admin tokens: 403, \"re-enrol\"); the other nodes' addresses, "
+          "versions and errors for admins only  OK")
+
+
+def test_limits_and_nits(n):
+    """The relays and searches are bounded; a cluster node's answer too large for the asker
+    is refused there; the claimed user is in the remote node's audit log; viewers' events
+    are an allow list; peer user names lose control characters."""
+    from ser2netweb.engine.cluster import PeerAuth
+    from ser2netweb.web.routes import cluster as cluster_routes
+    from ser2netweb.web.routes import history as hroutes
+    from ser2netweb.web.routes import history_nodes as hn
+
+    a, b, c = n["a"], n["b"], n["c"]
+    tok = TOKENS["operator"]
+    # ---- the remote node names who read, as this node says (its audit log)
+    st, _body, _h = rest(a, "GET", f"/history/nodes/{n['c_key']}/{K}/export?format=csv", tok,
+                         raw=True)
+    assert st == 200
+    rec = [r for r in c.state.read_audit() if r["action"] == "api_history_export"]
+    assert rec and rec[0]["user"] == "api-token:for-a" and \
+        "(for node-a/api-token:operator, as the calling node says)" in rec[0]["detail"], rec[:1]
+    # ---- RELAY_MAX downloads at a time; a search reads SEARCH_BUDGET_S at most
+    kept = hn.RELAY_MAX, hn.SEARCH_BUDGET_S, hn.PEER_REPLY_MAX
+    try:
+        hn.RELAY_MAX = 0
+        st, doc = rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/export?format=csv", tok)
+        assert st == 429 and doc["error"] == "busy", (st, doc)
+        hn.RELAY_MAX = kept[0]
+        hn.SEARCH_BUDGET_S = 0.0
+        st, doc = rest(b, "GET", "/history/search?nodes=local", ADMIN)
+        assert st == 200 and doc["truncated"] and doc["nodes"][0]["complete"] is False, doc
+        hn.SEARCH_BUDGET_S = kept[1]
+        hn.PEER_REPLY_MAX = 200
+        st, doc = rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/events?limit=500", tok)
+        assert st == 413 and doc["error"] == "too_large", (st, doc)
+    finally:
+        hn.RELAY_MAX, hn.SEARCH_BUDGET_S, hn.PEER_REPLY_MAX = kept
+    assert rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/events?limit=5", tok)[0] == 200
+    # ---- a viewer's events: only what Event.to_dict(content=False) has
+    viewer = hroutes.Who("v", "viewer", "v", "127.0.0.1", True)
+    got = hn.strip_content("events", {"events": [
+        {"no": 1, "ts": 2, "type": "to_device", "sid": 3, "dir": "to", "len": 4, "hex": "aa",
+         "text": "x", "secret_from_a_later_release": 1, "meta": {"unit": 1}}]}, viewer)
+    assert got["events"] == [{"no": 1, "ts": 2, "type": "to_device", "sid": 3, "dir": "to",
+                              "len": 4, "meta": {"unit": 1}}] and got["content"] is False, got
+    # ---- a peer's user name and node name without control characters (audit lines)
+    who = cluster_routes._peer_actor(PeerAuth(ok=True, sender="x"),
+                                     {"_actor": "al\r\ni\x1b", "_actor_node": "no\x00de\n"})
+    assert who == "cluster-peer:node/ali", who
+    print("bounded: RELAY_MAX downloads (429), a search's time budget (complete: false), a "
+          "cluster answer too large refused on its node (413); the remote node audits who "
+          "read as this node's claim; viewers' events an allow list; no control characters "
+          "in a peer's user name  OK")
+
+
 def main():
     test_signed_stream()
     test_openapi_and_scope()
     nodes = start_nodes()
     try:
-        browsers = sessions_of(nodes["a"])
+        browsers = nodes["browsers"] = sessions_of(nodes["a"])
         test_cluster(nodes, browsers)
         test_downloads(nodes, browsers)
+        test_broken_downloads(nodes)
         test_old_nodes(nodes, browsers)
         test_remote(nodes, browsers)
+        test_token_rules(nodes)
         test_overview_and_search(nodes, browsers)
+        test_limits_and_nits(nodes)
         test_open_access(nodes)
     finally:
         stop_nodes(nodes)

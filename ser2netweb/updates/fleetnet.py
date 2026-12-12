@@ -213,9 +213,19 @@ def _reason(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
+def _extra(headers: Optional[dict[str, str]]) -> dict[str, str]:
+    """The caller's own headers a request may carry: X-Ser2net-* ones (3.6.0: who acts on
+    this node, X-Ser2net-Acting-User), printable ASCII only; nothing that could stand for
+    the request's authentication or framing."""
+    return {k: v for k, v in (headers or {}).items()
+            if k.lower().startswith("x-ser2net-") and k.isascii() and isinstance(v, str)
+            and v.isascii() and v.isprintable() and len(v) <= 600}
+
+
 def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
          plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
-         limit: int = REPLY_MAX, deadline: float = DEADLINE_S) -> Reply:
+         limit: int = REPLY_MAX, deadline: float = DEADLINE_S,
+         headers: Optional[dict[str, str]] = None) -> Reply:
     """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
     says, done within `deadline` seconds as a whole. A 401 is NodeError("token-refused");
     any other status is the Reply's (the caller reads its JSON). Raises NodeError."""
@@ -225,7 +235,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
                         "trusted network")
     end = _Deadline(deadline)
     try:
-        return _call(w, method, path, token, pin, body, timeout, limit, end)
+        return _call(w, method, path, token, pin, body, timeout, limit, end, headers)
     except NodeError:
         if end.fired:
             raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
@@ -235,14 +245,15 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
 
 
 def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional[dict],
-          timeout: float, limit: int, end: _Deadline) -> Reply:
+          timeout: float, limit: int, end: _Deadline,
+          extra: Optional[dict[str, str]] = None) -> Reply:
     if w.https:
         conn, seen, tls = _connect(w, pin, min(timeout, max(0.1, end.left())))
     else:
         conn = http.client.HTTPConnection(w.host, w.port, timeout=timeout)
         seen, tls = "", ""
     end.watch(conn)
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    headers = {**_extra(extra), "User-Agent": USER_AGENT, "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     raw = None
@@ -335,7 +346,8 @@ class Stream:
 
 
 def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: bool = False,
-                timeout: float = TIMEOUT_S, read_timeout: float = STREAM_READ_S) -> Stream:
+                timeout: float = TIMEOUT_S, read_timeout: float = STREAM_READ_S,
+                headers: Optional[dict[str, str]] = None) -> Stream:
     """GET `path` of a node's REST API with its token, as call() does (the certificate
     confirmed, plain HTTP only when trusted, no redirect), but not read whole: a 200's
     body is read as it comes (Stream.read), so a large download passes through without
@@ -349,7 +361,8 @@ def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: boo
         conn, seen, _tls = _connect(w, pin, timeout)
     else:
         conn, seen = http.client.HTTPConnection(w.host, w.port, timeout=timeout), ""
-    headers = {"User-Agent": USER_AGENT, "Accept": "*/*", "Authorization": f"Bearer {token}"}
+    headers = {**_extra(headers), "User-Agent": USER_AGENT, "Accept": "*/*",
+               "Authorization": f"Bearer {token}"}
     try:
         conn.request("GET", w.base + path, headers=headers)
         resp = conn.getresponse()

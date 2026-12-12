@@ -39,10 +39,12 @@ import asyncio
 import inspect
 import json
 import os
+import re
 import threading
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+import urllib.parse
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
 
@@ -87,6 +89,11 @@ SLOW_WINDOW_S = 60.0      # ... for this long (the time spent waiting on it) is 
 SLOT_WAIT_S = 3.0         # how long a call waits for a place before it answers 429
 PAGE_BYTES = 8 * 1024 * 1024   # an events page's answer at most, about (then cut: "next")
 FLUSH_EVERY_S = 5.0       # a download writes the block its line collects at most this often
+# (3.6.0) who reads through another node that holds a token for this one (its History
+# overview, routes/history_nodes.py): "<node>/<user>", percent-encoded - that node's claim,
+# recorded with a download as such (the token is what this node checks)
+ACTING_HEADER = "X-Ser2net-Acting-User"
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": False,
          "no": False, "off": False, "": False}
 
@@ -140,6 +147,13 @@ def who_of_session(request: Request) -> Optional[Who]:
     name = u.username if u.source != "anonymous" else f"(no login) {client_ip(request)}"
     label = u.username if u.source != "anonymous" else "(no login)"
     return Who(name, u.role, label, client_ip(request), False)
+
+
+def claimed_actor(request: Request) -> str:
+    """The user another node says it reads for (ACTING_HEADER), made safe for the audit log
+    ("" when it names none)."""
+    raw = urllib.parse.unquote((request.headers.get(ACTING_HEADER) or "")[:600])
+    return _CONTROL_CHARS.sub("", raw)[:160].strip()
 
 
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -869,9 +883,11 @@ class HistoryCalls:
             pieces = await self.work.run(kind, made, head)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
             shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
+            claimed = claimed_actor(request) if who.rest else ""
             self._audit(who, "history_export",
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
-                        + (f" [{shown}]" if shown else ""))
+                        + (f" [{shown}]" if shown else "")
+                        + (f" (for {claimed}, as the calling node says)" if claimed else ""))
             pull = _Pull(pieces, cancel, self.work.pools["download"])
             handed = True
             return _Download(pull, self.work, lambda: self.work.leave(kind, who.user),

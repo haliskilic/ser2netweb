@@ -610,13 +610,20 @@ def token_scope(token: ApiToken | None) -> str:
     return scope if isinstance(scope, str) else ""
 
 
+# what a token with scopes has when none of them is one this release knows: a scope no
+# route has, so it reaches nothing (never read as a token without scopes, whose role decides)
+NO_SCOPE = "<none>"
+
+
 def token_scopes(token: ApiToken | None) -> tuple[str, ...]:
-    """Every scope of a token (() for one without: its role decides)."""
+    """Every scope of a token (() for one without: its role decides; a token with scopes
+    but none known: (NO_SCOPE,), which reaches nothing)."""
     if token is None:
         return ()
     scopes = getattr(token, "scopes", None)
     if isinstance(scopes, (tuple, list)):
-        return tuple(s for s in scopes if isinstance(s, str))
+        known = tuple(s for s in scopes if isinstance(s, str) and s)
+        return known or (NO_SCOPE,)
     scope = token_scope(token)
     return (scope,) if scope else ()
 

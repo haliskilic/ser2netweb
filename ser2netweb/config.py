@@ -4697,7 +4697,24 @@ def _token_scopes(item: dict, i: int, notes: list[str]) -> tuple[str, ...]:
         notes.append(f"REST API: scoped_api_tokens entry #{i} has scopes this release does "
                      f"not know ({', '.join(repr(s[:40]) for s in unknown[:5])}): the token "
                      "works with its other scopes only")
+    # "scope" is what 3.5 reads: one that says less than "scopes" (an entry edited by hand,
+    # as 3.5's docs describe) limits it - the token gets what both readings give it
+    legacy = item.get("scope")
+    if known and isinstance(legacy, str) and legacy in API_TOKEN_SCOPES \
+            and legacy != legacy_scope(known):
+        both = normalize_scopes(s if _scope_covers(legacy, s) else legacy
+                                for s in known if _scope_covers(legacy, s)
+                                or _scope_covers(s, legacy))
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has the scope {legacy!r} and the "
+                     f"scopes {list(known)}, which say different things: it keeps what both "
+                     f"give it ({', '.join(both) or 'nothing: it is ignored'})")
+        known = both
     return known
+
+
+def _scope_covers(a: str, b: str) -> bool:
+    """Does the scope `a` reach everything the scope `b` reaches?"""
+    return a == b or (a == "fleet-update" and b == "fleet-monitor")
 
 
 def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:

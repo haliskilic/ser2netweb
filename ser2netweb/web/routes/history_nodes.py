@@ -12,18 +12,24 @@ read over its own transport, and where it is read decides who sees what:
     the acting user, their role and a token's History: read scope (the audit log's
     "cluster-peer:NODE/USER"); that node applies its role rules to them (a viewer: no
     content) and audits the downloads; its answers are signed, and a download comes as a
-    signed stream (engine/cluster.py STREAM_TYPE) that this node passes on as it comes and
-    ends as broken when its end signature is wrong or missing;
+    signed stream (engine/cluster.py STREAM_TYPE: each frame signed) that this node passes
+    on a frame at a time once its signature is right; a frame wrongly signed, an answer cut
+    off before its end frame or a broken connection ends the download passed on by raising
+    (the response is aborted, never ended as complete);
   * a remote node: its REST API with the token Fleet updates keeps for it, over its pinned
-    certificate (updates/fleetnet.py); its history is read only with a token that may
-    read it there (the scope History: read; a token without scopes as its role allows),
-    and a download is passed on as it comes.
+    certificate (updates/fleetnet.py); its history is read only with a token that has the
+    scope History: read there (a token without scopes, of 3.5 or pasted, does not), and a
+    download is passed on as it comes (a broken connection aborts it the same way). The
+    acting user goes with each request as X-Ser2net-Acting-User (that node's audit log
+    names them as this node's claim).
 
 Either way this node applies its own user's role too: a viewer here gets no content (an
 event's bytes, a search in them, a download that holds them) even where the token could
 read it; a node older than 3.6.0 answers "history needs 3.6 on <node>"; open-access
-visitors (no login) see this node's history only. A download through this node is in its
-audit log too (history_export / api_history_export, with the node).
+visitors (no login) see this node's history only; only admins see the other nodes'
+addresses, versions and errors (the Fleet updates page's inventory). A download through
+this node is in its audit log too (history_export / api_history_export, with the node);
+at most RELAY_MAX run through it at a time, on threads of their own.
 
 Calls (each twice, as routes/history.py's: REST /api/v1/history/..., web UI /api/history/...):
   GET .../overview         every node: its state and lines (used, limit, coverage, chain,
@@ -39,9 +45,12 @@ Pages: GET /history (the overview), GET /history/nodes/{node}/{key} (a line's Hi
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import re
+import threading
+import time
 import urllib.parse
 import weakref
 from dataclasses import dataclass
@@ -51,7 +60,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
-from ...config import ROLES, history_key_kind, node_label
+from ...config import ROLE_RANK, ROLES, history_key_kind, node_label
 from ...engine import cluster as _cluster
 from ...history import export as hx
 from ...i18n import _
@@ -69,9 +78,19 @@ ROLE_FIELD, SCOPE_FIELD = "_actor_role", "_actor_scope"
 PEER_TIMEOUT_S = 15.0                  # a cluster node's answer (a search reads <= 3 s)
 QUERY_MAX = 4096                       # the query passed on, at most
 REMOTE_REPLY_MAX = 8 * 1024 * 1024     # a remote node's history answer, at most
+# a JSON answer to a cluster node, at most (what it takes: engine/cluster.py
+# MAX_REPLY_BYTES, less the envelope); a larger one is refused here (413), not sent
+PEER_REPLY_MAX = _cluster.MAX_REPLY_BYTES - 1024
 SEARCH_DEFAULT, SEARCH_MAX = 100, 1000
-CONTENT_KEYS = ("hex", "text", "modbus", "can_id", "can_flags")
+SEARCH_BUDGET_S = 3.0                  # a node's session search reads this long, at most
+RELAY_MAX = 8                          # downloads of other nodes through this one at a time
+ACTING_HEADER = "X-Ser2net-Acting-User"   # who reads a remote node's history (a claim)
+ACTING_MAX = 160
+# what of an event a viewer sees (Event.to_dict(content=False)): all else is the traffic
+EVENT_KEYS_NO_CONTENT = frozenset({"no", "ts", "type", "sid", "dir", "len", "result",
+                                   "attrs", "meta"})
 _NODE = re.compile(r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
 # ---------------------------------------------------------------------------- the nodes
@@ -89,10 +108,16 @@ class Node:
     target: Optional[dict] = None    # a cluster node: its fetch target
     fleet: Any = None                # a remote node: its config.FleetNode
 
-    def view(self) -> dict[str, Any]:
-        return {"node": self.id, "name": self.name, "kind": self.kind, "addr": self.addr,
-                "url": self.url, "version": self.version, "status": self.status,
-                "detail": self.detail}
+    def view(self, full: bool = True) -> dict[str, Any]:
+        """The node as the overview and the search answer it: `full` for an admin (its
+        address, web UI, version and why it can't be read: the inventory the Fleet updates
+        page shows admins only); else its id, name, kind and state (this node's in full)."""
+        out = {"node": self.id, "name": self.name, "kind": self.kind, "addr": self.addr,
+               "url": self.url, "version": self.version, "status": self.status,
+               "detail": self.detail}
+        if not full and self.kind != "self":
+            out.update(addr="", url="", version="", detail="")
+        return out
 
 
 def old_text(name: str) -> str:
@@ -175,11 +200,20 @@ def _remote_node(fn: Any, seen: dict[str, Any]) -> Node:
         node.detail = str(seen.get("detail") or seen.get("status") or "")
     elif FEATURE not in (info.get("features") or []):
         node.status, node.detail = "old", old_text(node.name)
-    elif token.get("history") is False:
+    elif not token.get("history"):
+        # (only a token with the scope History: read reads it: not one without scopes, of
+        # 3.5 or pasted, whatever its role)
         node.status = "forbidden"
-        node.detail = ("its token may not read the traffic history there: give it the scope "
-                       "History: read on that node (Settings -> REST API token)")
+        node.detail = (f"this node's token for {fn.name} can't read its traffic history: give "
+                       "it the scope History: read there (Settings -> REST API token -> "
+                       "Scopes...) or re-enrol the node")
     return node
+
+
+def who_admin(who: H.Who) -> bool:
+    """May `who` see the other nodes' inventory (addresses, versions, errors), as the Fleet
+    updates page shows it: an admin's session or an admin's token without scopes."""
+    return who.rank >= ROLE_RANK["admin"] and not who.scope and not who.scopes
 
 
 async def find_node(state: AppState, who: H.Who, node_id: str) -> Optional[Node]:
@@ -236,7 +270,7 @@ async def local_call(state: AppState, request: Request, who: H.Who, op: str, key
     """One of routes/history.py's reading calls on this node, as `who`."""
     calls = calls_of(state)
     if op == "search":
-        return JSONResponse(await local_search(state, query))
+        return JSONResponse(await local_search(state, query, user=who.user))
     if op == "lines":
         return JSONResponse({"lines": await overview_lines(state)})
     method = {"line": calls.line, "sessions": calls.sessions, "events": calls.events,
@@ -309,19 +343,29 @@ _SESSION_FIELDS = ("sid", "kind", "user", "peer", "role", "tls_subject", "opened
                    "open", "reason", "bytes_in", "bytes_out", "frames_in", "frames_out")
 
 
-async def local_search(state: AppState, query: str) -> dict[str, Any]:
+async def local_search(state: AppState, query: str, user: str = "") -> dict[str, Any]:
     """The sessions of this node's lines that match (search_query; metadata only), newest
     first: {"sessions": [{key, label, line_kind, deleted, the session's fields,
-    duration_s}], "truncated": more matched than the limit}. Raises ValueError."""
+    duration_s}], "truncated": more matched than the limit, or not every line was read,
+    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S, and `user` has
+    one at a time (a newer one ends the one before, as routes/history.py's searches in the
+    traffic). Raises ValueError."""
     f = search_query(query)
     items = await state.history.lines()
+    searches, who = calls_of(state).searches, "session-search:" + user
+    cancel = searches.begin(who) if user else threading.Event()
+    deadline = time.monotonic() + SEARCH_BUDGET_S
 
     def run() -> dict[str, Any]:
         found: list[dict[str, Any]] = []
+        complete = True
         for item in items:
             key = item["key"]
             if f["line"] and key != f["line"]:
                 continue
+            if cancel.is_set() or time.monotonic() > deadline:
+                complete = False
+                break
             try:
                 table = state.history.reader(key).session_table()
             except (OSError, ValueError):
@@ -337,13 +381,20 @@ async def local_search(state: AppState, query: str) -> dict[str, Any]:
                                      if opened is not None and closed is not None else None)
                 found.append(row)
         found.sort(key=lambda r: (r.get("opened") or 0, r.get("sid") or 0), reverse=True)
-        return {"sessions": found[:f["limit"]], "truncated": len(found) > f["limit"]}
-    return await asyncio.to_thread(run)
+        return {"sessions": found[:f["limit"]],
+                "truncated": len(found) > f["limit"] or not complete, "complete": complete}
+    try:
+        return await asyncio.to_thread(run)
+    finally:
+        if user:
+            searches.end(who, cancel)
 
 
 # ---------------------------------------------------------------------------- remote calls
 def _strip(event: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in event.items() if k not in CONTENT_KEYS}
+    """An event without the traffic: what a viewer's own events have (an allow list, so a
+    field added later is not shown to viewers by mistake)."""
+    return {k: v for k, v in event.items() if k in EVENT_KEYS_NO_CONTENT}
 
 
 def strip_content(op: str, body: Any, who: H.Who) -> Any:
@@ -396,6 +447,14 @@ def actor_of(who: H.Who) -> str:
     return who.label or who.user or "?"
 
 
+def acting_header(state: AppState, who: H.Who) -> dict[str, str]:
+    """X-Ser2net-Acting-User for a remote node: "<this node>/<user>", percent-encoded (an
+    HTTP header is Latin-1; user names need not be) - that node's audit log names them as
+    this node's claim (it acts with the token alone)."""
+    raw = _CONTROL.sub("", f"{node_label(state.config.admin_ui)}/{actor_of(who)}")[:ACTING_MAX]
+    return {H.ACTING_HEADER: urllib.parse.quote(raw, safe=" /:()@._-")}
+
+
 async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
                     query: str) -> tuple[int, Any]:
     """A reading call (not a download) on another node: (status, its JSON answer as `who`
@@ -420,7 +479,8 @@ async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
 
         try:
             r = await state.fleet.get(node.fleet, _remote_path(op, key, query),
-                                      limit=REMOTE_REPLY_MAX)
+                                      limit=REMOTE_REPLY_MAX,
+                                      headers=acting_header(state, who))
         except NodeError as e:
             return 502, {"error": "unreachable", "detail": str(e)}
         status, body = r.status, r.data
@@ -435,12 +495,29 @@ async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
     return status, strip_content(op, body, who)
 
 
+# downloads of other nodes running through each app (RELAY_MAX at most), and the threads
+# that read them: a pool of their own, so slow nodes never hold the default one
+_RELAYING: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
+_relay_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
+
+def _relay_threads() -> concurrent.futures.ThreadPoolExecutor:
+    global _relay_pool
+    if _relay_pool is None:
+        _relay_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=RELAY_MAX + 2, thread_name_prefix="history-relay")
+    return _relay_pool
+
+
 async def node_export(state: AppState, node: Node, who: H.Who, key: str,
                       query: str) -> Response:
     """A download of another node's line, passed on as it comes."""
     if node.status != "ok":
         status, body = await node_json(state, node, who, "export", key, query)
         return JSONResponse(body, status_code=status)
+    if _RELAYING.get(state, 0) >= RELAY_MAX:
+        return H._error(429, "busy", f"{RELAY_MAX} downloads of other nodes run through this "
+                        "node already: try again in a moment")
     if node.kind == "peer" and node.target is not None:
         status, data, stream = await state.cluster.open_stream(
             node.target, PEER_PATH, _peer_fields("export", key, query, who),
@@ -458,19 +535,20 @@ async def node_export(state: AppState, node: Node, who: H.Who, key: str,
         from ...updates.fleetnet import NodeError
 
         try:
-            remote = await state.fleet.stream(node.fleet, _remote_path("export", key, query))
+            remote = await state.fleet.stream(node.fleet, _remote_path("export", key, query),
+                                              headers=acting_header(state, who))
         except NodeError as e:
             return H._error(502, "unreachable", str(e))
         if remote.status != 200:
             body = remote.data if isinstance(remote.data, dict) else {
                 "error": "failed", "detail": f"HTTP {remote.status}"}
             return JSONResponse(body, status_code=remote.status if remote.status in (
-                400, 403, 404, 501) else 502)
+                400, 403, 404, 429, 501) else 502)
         media = remote.headers.get("content-type") or "application/octet-stream"
         disposition = remote.headers.get("content-disposition") or ""
 
         def read() -> Optional[bytes]:
-            return remote.read() or None
+            return remote.read() or None   # (b"": its end - one cut off raises OSError)
         close = remote.close
     name = _filename(disposition) or hx.filename(key, "text", None, None, False)
     state.audit(who.ip, ("api_" if who.rest else "") + "history_export",
@@ -483,18 +561,25 @@ async def node_export(state: AppState, node: Node, who: H.Who, key: str,
 
 async def _relay(state: AppState, node: Node, read: Callable[[], Optional[bytes]],
                  close: Callable[[], None]) -> AsyncIterator[bytes]:
-    """The pieces of another node's download as they come (each read in a worker thread);
-    one that breaks (cut off, its signature wrong) ends this one as broken too."""
+    """The pieces of another node's download as they come, each read on a thread of the
+    relay pool (b"": nothing yet - a keep-alive -, None: the whole answer came). One that
+    breaks - a frame not signed for the request (altered), the answer cut off before its
+    end, the connection broken - raises here, so the response passed on is aborted and the
+    client sees an incomplete download, never a complete one."""
+    loop = asyncio.get_running_loop()
+    _RELAYING[state] = _RELAYING.get(state, 0) + 1
     try:
         while True:
-            piece = await asyncio.to_thread(read)
-            if not piece:
+            piece = await loop.run_in_executor(_relay_threads(), read)
+            if piece is None:
                 break
-            yield piece
+            if piece:
+                yield piece
     except OSError as e:
         state.log(f"WARNING: history download from {node.name} broke off: {e}")
         raise
     finally:
+        _RELAYING[state] = max(0, _RELAYING.get(state, 1) - 1)
         # (at once, also when the client went away: closing the connection ends the read
         # under way in its thread and the download on the other node)
         with contextlib.suppress(Exception):
@@ -543,9 +628,10 @@ class NodeCalls:
     async def overview(self, request: Request, who: H.Who) -> Response:
         local = request.query_params.get("nodes") == "local"
         nodes = [_self_node(self.state)] if local else await all_nodes(self.state, who)
+        full = who_admin(who)
 
         async def one(node: Node) -> dict[str, Any]:
-            out = node.view()
+            out = node.view(full)
             if node.kind == "self":
                 out["lines"] = await overview_lines(self.state)
                 return out
@@ -556,8 +642,9 @@ class NodeCalls:
                 out["lines"] = []
                 if node.status == "ok":
                     out["status"] = "forbidden" if status == 403 else "error"
-                    out["detail"] = str((body or {}).get("detail") or f"HTTP {status}") \
-                        if isinstance(body, dict) else f"HTTP {status}"
+                    out["detail"] = (str((body or {}).get("detail") or f"HTTP {status}")
+                                     if isinstance(body, dict) else f"HTTP {status}") \
+                        if full else ""
             return out
         return JSONResponse({"nodes": list(await asyncio.gather(*[one(n) for n in nodes])),
                              "content": who.content})
@@ -578,22 +665,26 @@ class NodeCalls:
                 nodes = [n for n in nodes if n.id in wanted
                          or (n.kind == "self" and wanted & {"self", "local"})]
 
+        full = who_admin(who)
+
         async def one(node: Node) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-            view = node.view()
+            view = node.view(full)
             if node.kind == "self":
-                body: Any = await local_search(self.state, query)
+                body: Any = await local_search(self.state, query, user=who.user)
                 status = 200
             else:
                 status, body = await node_json(self.state, node, who, "search", "", query)
             if status != 200 or not isinstance(body, dict):
                 if view["status"] == "ok":
                     view["status"] = "forbidden" if status == 403 else "error"
-                    view["detail"] = str(body.get("detail") or f"HTTP {status}") \
-                        if isinstance(body, dict) else f"HTTP {status}"
+                    view["detail"] = (str(body.get("detail") or f"HTTP {status}")
+                                      if isinstance(body, dict) else f"HTTP {status}") \
+                        if full else ""
                 return view, []
             rows = [dict(r, node=node.id, node_name=node.name, node_kind=node.kind)
                     for r in body.get("sessions") or [] if isinstance(r, dict)]
             view["count"], view["truncated"] = len(rows), bool(body.get("truncated"))
+            view["complete"] = body.get("complete", True) is not False
             return view, rows
         results = await asyncio.gather(*[one(n) for n in nodes])
         rows = [r for _v, part in results for r in part]
@@ -677,17 +768,22 @@ async def peer_answer(state: AppState, request: Request, auth: Any, form: Any, a
                                                         "detail": "signed requests only"}})
         return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE,
                                  headers={_cluster.AUTH_HEADER: _cluster.AUTH_SCHEME})
-    try:
-        body = json.loads(bytes(resp.body).decode("utf-8")) if resp.body else None
-    except (ValueError, UnicodeDecodeError):
-        body = None
-    return reply(auth, {"status": resp.status_code, "body": body})
+    raw = bytes(resp.body or b"null")
+    if len(raw) > PEER_REPLY_MAX:   # (more than the asking node takes: not built at all)
+        return reply(auth, {"status": 413, "body": {
+            "error": "too_large", "detail": f"the answer is larger than {PEER_REPLY_MAX} "
+                                            "bytes: ask for fewer records (limit)"}})
+    # the call's own JSON put in the envelope as it is (no decoding and encoding again)
+    out = b'{"status": %d, "body": ' % resp.status_code + raw + b"}"
+    answer = Response(out, media_type="application/json")
+    answer.headers[_cluster.AUTH_HEADER] = state.cluster.reply_auth(auth, 200, out)
+    return answer
 
 
 async def _framed(resp: StreamingResponse, signer: Any) -> AsyncIterator[bytes]:
     """A download of this node as a signed stream for the cluster node that asked: its
     head, its pieces as they come (a keep-alive frame while there is nothing for a
-    while), the end signature."""
+    while), the end frame; every frame signed (engine/cluster.py STREAM_TYPE)."""
     head = {"media_type": resp.media_type or "application/octet-stream",
             "disposition": resp.headers.get("content-disposition", "")}
     yield signer.frame(_cluster.FRAME_HEAD, json.dumps(head).encode("utf-8"))
@@ -792,11 +888,13 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
         if node.status == "old":
             problem = _("History needs 3.6 on {0}.").format(node.name)
         elif node.status == "forbidden":
-            problem = _("This node’s token for {0} may not read its traffic history: give it "
-                        "the scope History: read there (Settings → REST API token).").format(
-                            node.name)
+            problem = _("This node’s token for {0} can’t read its traffic history: give it the "
+                        "scope History: read there (Settings → REST API token → Scopes…) or "
+                        "re-enrol the node.").format(node.name)
         elif node.status != "ok":
-            problem = _("{0} does not answer: {1}").format(node.name, node.detail)
+            # (why: for admins, as the Fleet updates page says it)
+            problem = _("{0} does not answer: {1}").format(
+                node.name, node.detail if who_admin(who) else node.status)
         else:
             status, body = await node_json(state, node, who, "line", key, "")
             if status == 200 and isinstance(body, dict):
@@ -807,7 +905,7 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
             else:
                 problem = _("{0} did not answer for the history: {1}").format(
                     node.name, (body or {}).get("detail") if isinstance(body, dict)
-                    else f"HTTP {status}")
+                    and who_admin(who) else f"HTTP {status}")
         label = str((line or {}).get("label") or kind[1])
         content = who.content and (line or {}).get("content", True) is not False
         line_kind = "can" if key.startswith("c-") else "mapping"
@@ -825,7 +923,7 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
         shown = {"key": key, "label": label, "kind": line_kind,
                  "deleted": bool((line or {}).get("deleted")), "id": kind[1]}
         return ctx.render(request, "history.html", line=shown, history=history,
-                          remote=node.view(), problem=problem,
+                          remote=node.view(who_admin(who)), problem=problem,
                           status_code=200)
 
     return [
@@ -900,11 +998,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
            "description": "m-<mapping id> or c-<CAN bus id>"}
     how = (" A cluster node is asked with signed cluster requests that carry the calling "
            "token's name, role and History: read scope (it applies its own rules to them); a "
-           "remote node of Fleet updates with the token kept for it, which must be able to "
-           "read the history there (History: read). This node applies the calling token's "
-           "role too: a viewer token gets no traffic. A node before 3.6.0: 501 old_node "
-           "(\"history needs 3.6 on <node>\"); one that does not answer: 502. Feature "
-           "`history-fleet`.")
+           "remote node of Fleet updates with the token kept for it, which must have the "
+           "scope History: read there (else 403; a token without scopes never reads it), with "
+           "X-Ser2net-Acting-User naming the caller. This node applies the calling token's "
+           "role too: a viewer token gets no traffic, and only an admin's token gets the other "
+           "nodes' addr, url, version and detail. A node before 3.6.0: 501 old_node "
+           "(\"history needs 3.6 on <node>\"); one that does not answer: 502; a cluster "
+           "node's answer larger than this node takes: 413. Feature `history-fleet`.")
     same = " As the same call of this node's lines (/history/{key}/...)."
     return {
         "/history/overview": {"get": op(
@@ -941,9 +1041,12 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "Download a node's line (streamed through this node)",
             ("200", "HistoryLines", "the file"), "BadRequest", "NotFound", operator=True,
             parameters=[node, key],
-            description=same + " Passed on as it comes, never held whole; one from a cluster "
-                               "node that is cut off or not signed ends broken. Audited here "
-                               "and there." + how),
+            description=same + " Passed on as it comes, never held whole; a cluster node's "
+                               "is signed piece by piece and a piece wrongly signed is never "
+                               "passed on. One that breaks on the way (altered, cut off, the "
+                               "owning node failing) ends as an aborted response, never as a "
+                               "complete one. At most 8 at a time through a node (429). "
+                               "Audited here and there." + how),
             "responses": {"200": {"description": "the file", "content": {
                 "application/octet-stream": {"schema": {"type": "string",
                                                         "format": "binary"}}}},
