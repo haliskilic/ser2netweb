@@ -33,8 +33,8 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 | Known vulnerabilities | `pip install pip-audit && pip-audit -r requirements.txt` |
 | Workflow lint | `pip install zizmor && zizmor --offline .` (settings in `.github/zizmor.yml`) |
 
-The `ci-ok` job passes only when every other CI job passed (the not-required newest-Python
-leg and "minimum dependencies" aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
+The `ci-ok` job passes only when every other CI job passed ("minimum dependencies"
+aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
 `needs` (`tests/test_ci_gate.py` checks that). A draft pull request runs a reduced suite
 for quick feedback: ruff, mypy, the workflow lint and the tests on Linux and Windows with
 Python 3.13, gated by the check `ci-ok (draft: reduced suite)`; the required `ci-ok` comes
@@ -317,8 +317,8 @@ workflow denetimi (`zizmor`). `tests/offline_first_start.sh python3`, `lib/`'i o
 bir checkout'ta çevrimdışı ilk açılışı dener (CI'da her test leg'inde, ayrıca Linux arm64,
 macOS ve QEMU altında armv7).
 
-`ci-ok` işi ancak diğer bütün CI işleri geçince geçer (zorunlu olmayan en yeni Python leg'i
-ve "minimum dependencies" hariç); birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
+`ci-ok` işi ancak diğer bütün CI işleri geçince geçer ("minimum dependencies" hariç);
+birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
 de girer (`tests/test_ci_gate.py` bunu denetler). Taslak (draft) bir pull request hızlı geri
 bildirim için kısaltılmış bir set çalıştırır: ruff, mypy, workflow denetimi ve Linux ile
 Windows'ta Python 3.13 ile testler; bunların kapısı `ci-ok (draft: reduced suite)`
