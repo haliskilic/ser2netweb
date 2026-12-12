@@ -59,9 +59,9 @@ OUTCOME_FILE = "outcome.json"
 LOCK_FILE = "update.lock"          # one update at a time
 ROLLOUT_FILE = "rollout.json"      # a fleet rollout this node coordinates (rollout.py)
 JSON_MAX_BYTES = 64 * 1024
-# Windows: a file another handle has open can be neither removed nor replaced (a sharing
-# violation); the processes and threads of an update read these files only for a moment,
-# so that is tried again this long
+# Windows: a file another handle has open can be neither removed nor replaced, and one
+# being replaced or removed can't be opened (a sharing violation); the processes and
+# threads of an update hold these files only for a moment, so that is tried again this long
 BUSY_RETRY_S = 2.0
 HEALTH_TIMEOUT_S = 120.0           # the installer waits this long for result.json after a restart
 SELF_CHECK_S = 90.0                # the new version's check of itself takes at most this
@@ -113,8 +113,12 @@ def read_json(path: str) -> Optional[dict[str, Any]]:
     the file holds."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) \
         | getattr(os, "O_BINARY", 0)
+    if os.path.isdir(path):
+        return None
     try:
-        fd = os.open(path, flags)
+        # (Windows: while another handle replaces or removes the file, opening it is a
+        # sharing violation for a moment, as write_json's rename meets one: tried again)
+        fd = _while_busy(os.open, path, flags)
     except OSError:
         return None
     try:
