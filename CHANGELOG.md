@@ -77,9 +77,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   a DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the
   board, keeps a backup, checks size, identity, write-once and protected variables and the
   RAM address first, writes with **loady + crc32 + env import**, **setenv** lines escaped
-  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux, reads it
-  back and only then runs `saveenv`: nothing is stored before. `ethaddr`, `serial#` and the
-  profile's protected variables are written back in every mode; forcing is an admin's flag.
+  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux (base64
+  through the console), reads it all back and only then runs `saveenv`: nothing is stored
+  before, a failed or stopped write is rolled back (a reset, or the values put back; else the
+  mapping is marked so that no job saves its environment until the board is reset), and a
+  `saveenv` that does not answer OK is tried again and reported as "storage unknown" with how
+  to recover. `ethaddr`, `serial#` and the profile's protected variables are written back in
+  every mode; forcing is an admin's flag. Names and values that a command line would read
+  (`;`, `$`, a leading `-`, control characters) never reach a board.
   Operators read, compare, apply saved profiles in merge mode and return a board to its
   default; exact / factory mode, profiles and defaults are an admin's, and a new API token
   scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
