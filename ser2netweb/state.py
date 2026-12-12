@@ -51,6 +51,8 @@ from .engine.portlist import PortWatcher
 from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
+from .sequences import library as console_library
+from .sequences.jobs import Jobs
 from .signins import SignIns
 from .updates.fleet import Fleet
 from .updates.rollout import Rollout
@@ -768,6 +770,8 @@ class AppState:
         self.fleet = Fleet(self)
         # steps of the system clock while this runs (ser2netweb/clockwatch.py)
         self.clockwatch = clockwatch.ClockWatch(clockwatch.Reporter(self))
+        # the console's commands, sequences and file transfers (ser2netweb/sequences/)
+        self.sequences = Jobs(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -1497,8 +1501,13 @@ class AppState:
             try:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
-                # with it, in the same save
+                # with it, in the same save; so do its saved console commands, and those of
+                # a mapping that is gone from the live and the saved configuration
                 self.config.prune_personal_tokens()
+                console_library.prune(
+                    self.config.console_library,
+                    {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings},
+                    {u.username for u in self.config.users})
             except BaseException:
                 undo()
                 raise
@@ -1550,6 +1559,7 @@ class AppState:
         self.prune_mapping_logs()
         self.prune_orphan_traces()
         self.can.prune_files()
+        self.sequences.prune_transfers()  # (uploads a file transfer did not get to send)
         await self.captures.end_overdue()  # (before any of them is traced again)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
@@ -1578,6 +1588,7 @@ class AppState:
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
+        await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()

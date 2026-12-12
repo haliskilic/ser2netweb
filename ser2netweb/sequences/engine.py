@@ -1,0 +1,641 @@
+"""The step engine: runs commands, sequences and programs against a device on the event
+loop, never blocking it.
+
+The engine knows the device through two objects, so it runs on a mapping (port.py: the
+runner's serial port under an exclusive-writer hold) or anything else (a test's pair of
+queues):
+  - a ``Link``: ``await write(data)`` and ``await send_break()``, raising LinkError when
+    nothing was written (the port is not open, the mapping stopped);
+  - an ``Inbox`` the device's output is fed into (``feed(data)``, synchronously, from the
+    reader; ``close(why)`` when no more comes). It keeps the output decoded in the
+    mapping's console encoding (at most TEXT_KEEP characters, the oldest dropped) and the
+    raw bytes a file transfer reads (xmodem.py).
+
+A ``Session`` on them has the primitives — send (paced, with the echo check), send_line,
+send_break, wait, verify, delay, output — and the error patterns; a ``SequenceRun`` runs
+a compiled sequence (model.compile_sequence) on a session, step by step, into a
+RunResult. A program that drives a device itself (a bootloader's environment) calls the
+session's primitives directly in a job (jobs.Jobs.start_custom).
+
+Where a wait looks: a send moves two marks to the end of what came so far; a wait looks
+from the wait mark (after the last send or the last match) and moves it past its match; a
+verify looks at everything since the last send (also what a wait matched). With the echo
+check, the device must echo each text line as sent before its line ending goes out (the
+command does not run otherwise): a wrong echo is erased with backspaces and the line sent
+once more, then the step fails; the wait mark then starts after the echo. The error
+patterns are looked for in everything the device sends during the session: one that comes
+fails the step running then. Regular expressions are matched in a small worker pool
+(REGEX_WORKERS), never on the event loop, so a costly pattern can't hold up the bridges.
+
+    session = Session(link, inbox, options=Options(...), errors=compile_errors(seq))
+    result = await SequenceRun(session, actions).run()   # session.stop() ends it early
+"""
+from __future__ import annotations
+
+import asyncio
+import codecs
+import concurrent.futures
+import contextlib
+import re
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any, Optional, Protocol, TypeVar
+
+from .model import Action
+
+T = TypeVar("T")
+
+TEXT_KEEP = 64 * 1024        # characters of the device's output kept for the waits
+RAW_KEEP = 256 * 1024        # raw bytes kept for a transfer to read
+TRANSCRIPT_MAX = 512 * 1024  # characters of a transcript kept (the oldest dropped first)
+TRANSCRIPT_TAIL = 200        # entries a job's status shows
+ERROR_OVERLAP = 1024         # characters an error regex looks back across two reads
+ECHO_SETTLE_S = 0.2          # after erasing a wrong echo, before the line goes again
+REGEX_WORKERS = 4
+
+_REGEX_POOL: Optional[concurrent.futures.ThreadPoolExecutor] = None
+
+# why a run ended other than done (RunResult.reason)
+REASONS = ("timeout", "verify", "echo", "error_pattern", "port", "mapping_stopped",
+           "stopped", "busy", "invalid", "failed", "cancelled", "transfer")
+
+
+def _pool() -> concurrent.futures.ThreadPoolExecutor:
+    global _REGEX_POOL
+    if _REGEX_POOL is None:
+        _REGEX_POOL = concurrent.futures.ThreadPoolExecutor(
+            max_workers=REGEX_WORKERS, thread_name_prefix="seq-regex")
+    return _REGEX_POOL
+
+
+async def regex_search(regex: re.Pattern[str], text: str, pos: int) -> Optional[re.Match[str]]:
+    """regex.search(text, pos) in the worker pool."""
+    return await asyncio.get_running_loop().run_in_executor(_pool(), regex.search, text, pos)
+
+
+class LinkError(Exception):
+    """Nothing was written: `reason` ("port": the port is not open; "mapping_stopped")."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+class StepFailed(Exception):
+    """A step, a primitive or a transfer failed: `reason` (REASONS) and `detail` (English)."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+class Link(Protocol):
+    async def write(self, data: bytes) -> None: ...
+
+    async def send_break(self) -> None: ...
+
+
+class Inbox:
+    """What the device sends, for a running job (module docstring)."""
+
+    def __init__(self, encoding: str = "utf-8", keep: int = TEXT_KEEP,
+                 raw_keep: int = RAW_KEEP) -> None:
+        try:
+            self._decoder = codecs.getincrementaldecoder(encoding)(errors="replace")
+        except LookupError:
+            self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self.keep, self.raw_keep = keep, raw_keep
+        self.text = ""            # the decoded output kept
+        self.base = 0             # the absolute position of text[0]
+        self.raw = bytearray()    # raw bytes not read yet (xmodem.py)
+        self.raw_lost = 0         # raw bytes dropped (nobody read them in time)
+        self.closed = ""          # why no more comes ("" while it does)
+        self.received = 0         # bytes in all
+        self._waiters: list[asyncio.Event] = []
+        self.on_text: Optional[Callable[[str], None]] = None   # (a transcript)
+
+    @property
+    def end(self) -> int:
+        """The absolute position after the last character received."""
+        return self.base + len(self.text)
+
+    def subscribe(self) -> asyncio.Event:
+        """An event set whenever something comes (or the inbox closes); the caller clears it."""
+        ev = asyncio.Event()
+        self._waiters.append(ev)
+        return ev
+
+    def unsubscribe(self, ev: asyncio.Event) -> None:
+        with contextlib.suppress(ValueError):
+            self._waiters.remove(ev)
+
+    def _wake(self) -> None:
+        for ev in self._waiters:
+            ev.set()
+
+    def feed(self, data: bytes) -> None:
+        """The device sent `data` (synchronously, from its reader)."""
+        if not data or self.closed:
+            return
+        self.received += len(data)
+        self.raw += data
+        if len(self.raw) > self.raw_keep:
+            drop = len(self.raw) - self.raw_keep
+            del self.raw[:drop]
+            self.raw_lost += drop
+        chunk = self._decoder.decode(bytes(data))
+        if chunk:
+            self.text += chunk
+            if len(self.text) > self.keep:
+                cut = len(self.text) - self.keep // 2
+                self.text = self.text[cut:]
+                self.base += cut
+            if self.on_text is not None:
+                self.on_text(chunk)
+        self._wake()
+
+    def close(self, why: str) -> None:
+        if not self.closed:
+            self.closed = why or "closed"
+            self._wake()
+
+    def since(self, pos: int) -> str:
+        return self.text[max(0, pos - self.base):]
+
+    def take_raw(self) -> bytes:
+        out = bytes(self.raw)
+        self.raw.clear()
+        return out
+
+
+# ------------------------------------------------------------------ transcript
+class Transcript:
+    """What a run sent and received, with times, bounded (TRANSCRIPT_MAX characters: the
+    oldest entries are dropped and counted). Kinds: sent, received, step, note, error."""
+
+    def __init__(self, limit: int = TRANSCRIPT_MAX) -> None:
+        self.limit = limit
+        self.entries: deque[tuple[float, str, str]] = deque()
+        self.size = 0
+        self.dropped = 0
+
+    def add(self, kind: str, text: str) -> None:
+        if not text:
+            return
+        if kind == "received" and self.entries and self.entries[-1][1] == "received" \
+                and len(self.entries[-1][2]) < 4096:
+            ts, _k, old = self.entries.pop()
+            self.size -= len(old)
+            text = old + text
+        else:
+            ts = time.time()
+        self.entries.append((ts, kind, text))
+        self.size += len(text)
+        while self.size > self.limit and len(self.entries) > 1:
+            _ts, _k, old = self.entries.popleft()
+            self.size -= len(old)
+            self.dropped += len(old)
+
+    def tail(self, n: int = TRANSCRIPT_TAIL) -> list[dict[str, Any]]:
+        items = list(self.entries)[-n:]
+        return [{"t": round(ts, 3), "kind": kind, "text": text} for ts, kind, text in items]
+
+    def render(self, header: str = "") -> str:
+        """As a text file: the received text as it came (control characters shown as
+        \\xNN, line breaks kept), the rest one line each."""
+        out = [header] if header else []
+        if self.dropped:
+            out.append(f"[... {self.dropped} characters of the beginning left out]")
+        marks = {"sent": ">>", "step": "--", "note": "--", "error": "!!"}
+        for ts, kind, text in self.entries:
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)) + \
+                f".{int(ts * 1000) % 1000:03d}"
+            if kind == "received":
+                lines = _printable(text).split("\n")
+                out.extend(f"{stamp} << {line}" for line in lines if line or len(lines) == 1)
+            else:
+                out.append(f"{stamp} {marks.get(kind, '--')} {_printable(text)}")
+        return "\n".join(out) + "\n"
+
+
+_UNPRINTABLE = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
+
+
+def _printable(text: str) -> str:
+    text = text.replace("\r\n", "\n")
+    return _UNPRINTABLE.sub(lambda m: {"\r": "\\r", "\t": "\\t"}.get(
+        m.group(0), f"\\x{ord(m.group(0)):02x}"), text)
+
+
+# ------------------------------------------------------------------ results
+@dataclass
+class StepResult:
+    index: int
+    type: str
+    shown: str
+    note: str = ""
+    state: str = "pending"     # pending, running, ok, failed, stopped, skipped
+    detail: str = ""
+    started: Optional[float] = None
+    ms: Optional[int] = None
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {"index": self.index, "type": self.type, "shown": self.shown,
+                             "state": self.state}
+        if self.note:
+            d["note"] = self.note
+        if self.detail:
+            d["detail"] = self.detail
+        if self.started is not None:
+            d["started"] = round(self.started, 3)
+        if self.ms is not None:
+            d["ms"] = self.ms
+        return d
+
+
+@dataclass
+class RunResult:
+    state: str = "running"     # running, done, failed, stopped
+    reason: str = ""           # REASONS, when not done
+    detail: str = ""
+    step: Optional[int] = None  # the step it ended at (failed / stopped)
+    steps: list[StepResult] = field(default_factory=list)
+    bytes_sent: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"state": self.state, "reason": self.reason, "detail": self.detail,
+                "step": self.step, "bytes_sent": self.bytes_sent,
+                "steps": [s.to_dict() for s in self.steps]}
+
+
+@dataclass
+class Options:
+    char_delay: float = 0.0     # seconds after each character
+    line_delay: float = 0.0     # seconds after each line
+    echo_timeout: float = 2.0
+
+
+# ------------------------------------------------------------------ the session
+@dataclass
+class Found:
+    """What a wait or verify found: the matched text, where (absolute positions) and the
+    regex's groups."""
+    text: str
+    start: int
+    end: int
+    groups: tuple = ()
+    named: dict = field(default_factory=dict)
+
+
+class Session:
+    """The primitives every job is made of, on one device (module docstring). Every call
+    raises StepFailed(reason, detail) when it fails, when the session was stopped (reason
+    "stopped"), when an error pattern came ("error_pattern") or when its device went away
+    ("mapping_stopped")."""
+
+    def __init__(self, link: Link, inbox: Inbox, *, options: Optional[Options] = None,
+                 errors: Any = (), transcript: Optional[Transcript] = None,
+                 on_sent: Optional[Callable[[bytes], None]] = None) -> None:
+        self.link, self.inbox = link, inbox
+        self.options = options or Options()
+        self.errors: list[tuple[str, Optional[re.Pattern[str]]]] = list(errors)
+        self.transcript = transcript if transcript is not None else Transcript()
+        self.on_sent = on_sent
+        self.bytes_sent = 0
+        self._stop = asyncio.Event()
+        self._failure: Optional[StepFailed] = None
+        self.send_mark = inbox.end   # where a verify looks from (the last send)
+        self.wait_mark = inbox.end   # where a wait looks from (the last send or match)
+        self._err_mark = inbox.end
+        self._changed = inbox.subscribe()
+        self._watcher: Optional[asyncio.Future] = None
+
+    # ---------------- life
+    def start(self) -> None:
+        """Begin watching for the error patterns and the device going away."""
+        if self._watcher is None:
+            self._watcher = asyncio.ensure_future(self._watch())
+
+    async def close(self) -> None:
+        if self._watcher is not None:
+            self._watcher.cancel()
+            with contextlib.suppress(BaseException):
+                await self._watcher
+            self._watcher = None
+        self.inbox.unsubscribe(self._changed)
+
+    def stop(self, reason: str = "stopped", detail: str = "") -> None:
+        """End what runs now and every call after it with StepFailed(`reason`)."""
+        if not self._stop.is_set():
+            self._failure = StepFailed(reason, detail or "stopped by a user")
+            self._stop.set()
+
+    @property
+    def failure(self) -> Optional[StepFailed]:
+        """Why the session ended (None while it runs)."""
+        return self._failure
+
+    def check(self) -> None:
+        """Raise the session's failure, if it has one."""
+        if self._stop.is_set():
+            raise self._failure or StepFailed("stopped", "stopped")
+
+    def _fail(self, reason: str, detail: str) -> None:
+        if not self._stop.is_set():
+            self._failure = StepFailed(reason, detail)
+            self._stop.set()
+
+    async def race(self, aw: Awaitable[T], timeout: Optional[float] = None) -> T:
+        """`aw`, unless the session ends first (its StepFailed) or `timeout` passes
+        (asyncio.TimeoutError)."""
+        if self._stop.is_set():
+            if asyncio.iscoroutine(aw):
+                aw.close()
+            self.check()
+        task = asyncio.ensure_future(aw)
+        stopper = asyncio.ensure_future(self._stop.wait())
+        try:
+            done, _ = await asyncio.wait({task, stopper}, timeout=timeout,
+                                         return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            task.cancel()
+            raise
+        finally:
+            stopper.cancel()
+        if task in done:
+            return task.result()
+        task.cancel()
+        with contextlib.suppress(BaseException):
+            await task
+        self.check()
+        raise asyncio.TimeoutError
+
+    async def delay(self, seconds: float) -> None:
+        self.check()
+        if seconds > 0:
+            with contextlib.suppress(asyncio.TimeoutError):
+                await self.race(asyncio.sleep(seconds + 1), timeout=seconds)
+
+    # ---------------- the device's output
+    async def _watch(self) -> None:
+        """Ends the session when an error pattern comes or the inbox closes."""
+        ev = self.inbox.subscribe()
+        try:
+            while not self._stop.is_set():
+                if self.inbox.closed:
+                    self._fail("mapping_stopped", self.inbox.closed)
+                    return
+                if self.errors and self.inbox.end > self._err_mark:
+                    hit = await self._error_in_new()
+                    if hit is not None:
+                        self._fail("error_pattern", f"the device sent “{hit}”")
+                        return
+                ev.clear()
+                if self.inbox.closed or (self.errors and self.inbox.end > self._err_mark):
+                    continue
+                await ev.wait()
+        finally:
+            self.inbox.unsubscribe(ev)
+
+    async def _error_in_new(self) -> Optional[str]:
+        inbox = self.inbox
+        text, base, end = inbox.text, inbox.base, inbox.end
+        mark = max(self._err_mark, base)
+        for literal, regex in self.errors:
+            if regex is None:
+                start = max(base, mark - len(literal) + 1) - base
+                if text.find(literal, start) >= 0:
+                    self._err_mark = end
+                    return literal
+            else:
+                m = await regex_search(regex, text, max(0, mark - ERROR_OVERLAP - base))
+                while m is not None and base + m.end() <= mark and m.end() > m.start():
+                    m = await regex_search(regex, text, m.end())
+                if m is not None and base + m.end() > mark:
+                    self._err_mark = end
+                    return m.group(0)
+        self._err_mark = end
+        return None
+
+    async def _find(self, pattern: str | re.Pattern[str], start: int) -> Optional[Found]:
+        inbox = self.inbox
+        text, base = inbox.text, inbox.base
+        pos = max(0, start - base)
+        if isinstance(pattern, re.Pattern):
+            m = await regex_search(pattern, text, pos)
+            if m is None:
+                return None
+            return Found(m.group(0), base + m.start(), base + m.end(), m.groups(),
+                         m.groupdict())
+        at = text.find(pattern, pos)
+        return Found(pattern, base + at, base + at + len(pattern)) if at >= 0 else None
+
+    async def _await(self, pattern: str | re.Pattern[str], start: int,
+                     timeout: float) -> Optional[Found]:
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while True:
+            self.check()
+            self._changed.clear()
+            found = await self._find(pattern, start)
+            if found is not None:
+                return found
+            left = end - loop.time()
+            if left <= 0:
+                return None
+            try:
+                await self.race(self._changed.wait(), timeout=left)
+            except asyncio.TimeoutError:
+                return await self._find(pattern, start)
+
+    async def wait(self, pattern: str | re.Pattern[str], timeout: float) -> Found:
+        """Wait for `pattern` (a literal text or a compiled regex) from the wait mark;
+        the mark moves past it. StepFailed("timeout") when it does not come in time."""
+        found = await self._await(pattern, self.wait_mark, timeout)
+        if found is None:
+            shown = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+            raise StepFailed("timeout", f"“{shown}” did not come within {timeout:g} s")
+        self.wait_mark = found.end
+        return found
+
+    async def verify(self, pattern: str | re.Pattern[str], timeout: float) -> Found:
+        """`pattern` must be in what came since the last send (StepFailed("verify"))."""
+        found = await self._await(pattern, self.send_mark, timeout)
+        if found is None:
+            shown = pattern.pattern if isinstance(pattern, re.Pattern) else pattern
+            raise StepFailed("verify", f"“{shown}” was not in the output within "
+                                       f"{timeout:g} s")
+        return found
+
+    def output(self, since: str = "send") -> str:
+        """What the device sent since the last send ("send") or the wait mark ("wait")."""
+        return self.inbox.since(self.send_mark if since == "send" else self.wait_mark)
+
+    # ---------------- writing
+    async def write(self, data: bytes) -> None:
+        """Write `data` as it is (no pacing, nothing in the transcript)."""
+        if not data:
+            return
+        try:
+            await self.race(self.link.write(data))
+        except LinkError as e:
+            raise StepFailed(e.reason, str(e)) from None
+        self.bytes_sent += len(data)
+        if self.on_sent is not None:
+            self.on_sent(data)
+
+    async def write_paced(self, data: bytes) -> None:
+        """Write `data` a character at a time when the session paces characters."""
+        delay = self.options.char_delay
+        if delay <= 0 or len(data) <= 1:
+            await self.write(data)
+            if delay > 0 and data:
+                await self.delay(delay)
+            return
+        for i in range(len(data)):
+            await self.write(data[i:i + 1])
+            await self.delay(delay)
+
+    def _marks(self) -> None:
+        self.send_mark = self.wait_mark = self.inbox.end
+
+    async def send(self, data: bytes, shown: str = "", secret: bool = False) -> None:
+        """Send bytes (paced), as a send step: the marks move to here first."""
+        self.check()
+        self._marks()
+        self.transcript.add("sent", "******" if secret else (shown or data.hex(" ")))
+        await self.write_paced(data)
+        await self.delay(self.options.line_delay)
+
+    async def send_line(self, text: str, eol: bytes = b"\r", *, echo: bool = False,
+                        encoding: str = "utf-8", secret: bool = False,
+                        data: Optional[bytes] = None, keep_marks: bool = False) -> None:
+        """Send one line of text and its ending (paced), with the echo check when asked
+        (module docstring; never for a `secret`, which the transcript shows as ******).
+        `data`: the text already encoded; `keep_marks`: a later line of the same step
+        (verify still looks from the step's first line)."""
+        self.check()
+        send_mark = self.send_mark
+        self._marks()
+        if keep_marks:
+            self.send_mark = send_mark
+        line = data if data is not None else text.encode(encoding)
+        self.transcript.add("sent", ("******" if secret else text) + {
+            b"\r": "⏎", b"\n": "↵", b"\r\n": "⏎↵"}.get(eol, ""))
+        if echo and line and not secret:
+            await self._echoed(line, text)
+        else:
+            await self.write_paced(line)
+        await self.write_paced(eol)
+        await self.delay(self.options.line_delay)
+
+    async def send_break(self) -> None:
+        self.check()
+        self._marks()
+        self.transcript.add("sent", "BREAK")
+        try:
+            await self.race(self.link.send_break())
+        except LinkError as e:
+            raise StepFailed(e.reason, str(e)) from None
+
+    async def _echoed(self, line: bytes, text: str) -> None:
+        got = ""
+        loop = asyncio.get_running_loop()
+        for attempt in (1, 2):
+            start = self.inbox.end
+            await self.write_paced(line)
+            end = loop.time() + self.options.echo_timeout
+            while True:
+                self._changed.clear()
+                got = self.inbox.since(start)
+                if len(got) >= len(text) or loop.time() >= end:
+                    break
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await self.race(self._changed.wait(), timeout=end - loop.time())
+            if got[:len(text)] == text:
+                self.wait_mark = start + len(text)
+                return
+            self.transcript.add("note", f"echo {got[:len(text)]!r} is not {text!r}"
+                                + (": erased, sending it again" if attempt == 1 else ""))
+            await self.write_paced(b"\b" * max(len(text), len(got)))
+            await self.delay(ECHO_SETTLE_S)
+        raise StepFailed("echo", f"the device echoed {got[:len(text) + 20]!r} instead of "
+                                 f"{text!r}")
+
+
+# ------------------------------------------------------------------ a sequence
+class SequenceRun:
+    """One run of compiled actions (model.compile_sequence) on a Session.
+    `on_step(index)` is called as each step begins."""
+
+    def __init__(self, session: Session, actions: list[Action],
+                 on_step: Optional[Callable[[int], None]] = None) -> None:
+        self.session, self.actions, self.on_step = session, actions, on_step
+        self.result = RunResult(steps=[StepResult(a.index, a.type, a.shown, a.note)
+                                       for a in actions])
+
+    def stop(self, reason: str = "stopped", detail: str = "") -> None:
+        self.session.stop(reason, detail)
+
+    async def _step(self, a: Action) -> None:
+        s = self.session
+        if a.type == "send":
+            if a.brk:
+                await s.send_break()
+            elif not a.lines:
+                await s.send(a.data, a.shown)
+            else:
+                for i, (text, line) in enumerate(zip(a.texts, a.lines, strict=True)):
+                    await s.send_line(text, a.eol, echo=a.echo, data=line, keep_marks=i > 0)
+        elif a.type == "wait":
+            await s.wait(a.regex if a.regex is not None else a.pattern, a.timeout)
+        elif a.type == "verify":
+            await s.verify(a.regex if a.regex is not None else a.pattern, a.timeout)
+        else:
+            await s.delay(a.seconds)
+
+    async def run(self) -> RunResult:
+        """Run every step (or until one fails or the run is stopped); the result."""
+        res, s = self.result, self.session
+        current: Optional[StepResult] = None
+        s.start()
+        try:
+            for a, sr in zip(self.actions, res.steps, strict=True):
+                current = sr
+                sr.state, sr.started = "running", time.time()
+                if self.on_step is not None:
+                    self.on_step(a.index)
+                s.transcript.add("step", f"step {a.index + 1}: {a.shown}"
+                                         + (f" ({a.note})" if a.note else ""))
+                t0 = time.monotonic()
+                try:
+                    await self._step(a)
+                    s.check()   # (an error pattern that came during the step)
+                finally:
+                    sr.ms = int((time.monotonic() - t0) * 1000)
+                sr.state = "ok"
+            res.state = "done"
+        except StepFailed as e:
+            # what ended the session (an error pattern, the mapping stopping, a user's
+            # stop) is why, rather than the timeout or write error it caused
+            failure = s.failure or e
+            stopped = failure.reason == "stopped"
+            res.state = "stopped" if stopped else "failed"
+            res.reason, res.detail = failure.reason, failure.detail
+            if current is not None:
+                current.state = "stopped" if stopped else "failed"
+                current.detail = failure.detail
+                res.step = current.index
+            s.transcript.add("error", ("stopped" if stopped else "failed")
+                             + (f" at step {res.step + 1}" if res.step is not None else "")
+                             + f": {failure.detail}")
+        finally:
+            await s.close()
+            res.bytes_sent = s.bytes_sent
+        for sr in res.steps:
+            if sr.state == "pending":
+                sr.state = "skipped"
+        return res
