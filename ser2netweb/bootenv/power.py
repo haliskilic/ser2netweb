@@ -55,8 +55,9 @@ saveenv answers, the jobs, the mappings and ports), with the admin's gap when th
 stop's budget (else less); what is not answered once the rest has stopped gets a tail at
 the very end of the stop (wait_all), scaled to how many are left — per PDU a request and the
 gap each, at most STOP_MAX_S — and added to the engine's limit (runtime), so it never cuts
-the steps before it short. Docker's 30 s are met by that order: a kill during the tail
-leaves the records not answered yet on disk, sent first at the next start.
+the steps before it short (docker-compose.yml's and the systemd units' 180 s cover it); a
+service manager that kills the stop sooner leaves the records not answered yet on disk,
+sent first at the next start — the ones that went first are done by then.
 A store that can't be parsed or read is an alarm (resetq.PowerOnStore: moved aside, or
 read again; persistent until acknowledged): jobs that can reset by webhook are refused,
 it is notified, and the records read from a bad file wait for an admin's review.

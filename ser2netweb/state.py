@@ -1625,6 +1625,6 @@ class AppState:
         await changes.stop_background(self)   # (halted above: its thread is done by now)
         # (last: the power-on requests not answered yet get their tail — scaled to how many
         # are left and the admin's gap, at most bootenv.power.STOP_MAX_S; runtime adds it
-        # to the engine's limit, so nothing above is cut short for it. Docker's 30 s may
-        # end it: the ones not answered then are sent first at the next start)
+        # to the engine's limit, so nothing above is cut short for it. A service manager
+        # that kills the stop sooner leaves the ones not answered for the next start)
         await self.bootenv.wait_power_on()

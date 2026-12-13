@@ -112,6 +112,9 @@ in
         StateDirectoryMode = "0700";
         Restart = "on-failure";
         RestartSec = 3;
+        # a stop may wait up to 3 minutes for a bootloader job's saveenv answer and for the
+        # power-on requests of two-step webhook resets (no board left powered off)
+        TimeoutStopSec = 180;
         # about three per running mapping (port, listener, log) and one per client
         LimitNOFILE = 65536;
 

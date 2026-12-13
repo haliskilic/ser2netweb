@@ -9,14 +9,20 @@
     large trace download, can't hold up the stop);
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
-    process: the admin UI is not started, the mappings are stopped, it exits with 0.
+    process: the admin UI is not started, the mappings are stopped, it exits with 0;
+  - the service managers wait for the longest stop before they kill it: docker-compose.yml's
+    stop_grace_period (and DOCKER.md's --stop-timeout), every server unit's TimeoutStopSec,
+    the snap's stop-timeout (the HTTP stop, the engine, a saveenv answer and the power-on
+    requests' tail of the bootloader environment).
 The servers run in child processes on 127.0.0.1.
 
 Run: python3 tests/test_shutdown.py
 """
 import asyncio
+import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -192,6 +198,38 @@ def _run_child(mode):
     return out, took, log
 
 
+def test_service_managers_wait_long_enough():
+    from ser2netweb.bootenv import power, service
+    longest = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
+               + service.STOP_SAVE_S + power.STOP_MAX_S)
+
+    def read(*parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+    grace = re.search(r"(?m)^\s*stop_grace_period:\s*(\d+)s\s*$", read("docker-compose.yml"))
+    assert grace and int(grace.group(1)) >= longest, (grace, longest)
+    docker = read("docs", "DOCKER.md")
+    for said in re.findall(r"--stop-timeout (\d+)", docker) + re.findall(r"stop -t (\d+)",
+                                                                         docker):
+        assert int(said) >= longest, (said, longest)
+    units = [u for u in glob.glob(os.path.join(ROOT, "systemd", "ser2netweb*.service"))
+             if not re.search(r"-(helper|update)", os.path.basename(u))]
+    # (not the AUR's: make_pkgbuild.py makes it from the last release's unit at a release)
+    units += [u for u in glob.glob(os.path.join(ROOT, "packaging", "**", "ser2netweb.service"),
+                                   recursive=True)
+              if os.sep + "aur" + os.sep not in u]
+    assert len(units) >= 8, units
+    for unit in units:
+        found = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(unit))
+        assert found and int(found[-1]) >= longest, (unit, found, longest)
+    nix = re.search(r"TimeoutStopSec = (\d+);", read("packaging", "nix", "module.nix"))
+    assert nix and int(nix.group(1)) >= longest
+    snap = re.search(r"(?m)^\s*stop-timeout:\s*(\d+)s\b", read("snap", "snapcraft.yaml"))
+    assert snap and int(snap.group(1)) >= longest, snap
+    print(f"docker-compose.yml, DOCKER.md, {len(units)} systemd units, the NixOS module and "
+          f"the snap wait at least {longest:g} s before they kill a stop  OK")
+
+
 def test_uvicorn_graceful_timeout():
     out, _took, _log = _run_child("config")
     assert out.returncode == 0, out.stdout + out.stderr
@@ -219,6 +257,7 @@ def test_sigterm_while_starting():
 if __name__ == "__main__":
     test_stop_all()
     test_engine_budget()
+    test_service_managers_wait_long_enough()
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")

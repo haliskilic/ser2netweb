@@ -466,8 +466,10 @@ _as_service = False  # set by service_main so _serve can log the service-only wa
 _service_name = ""   # (and the service's name, for the Settings page's hints)
 
 # The most a stop takes (only a device, broker or client that stops answering makes it
-# take long): the admin UI's responses still under way, then everything else. The Docker
-# compose file gives the container 30 s (stop_grace_period) before it is killed.
+# take long): the admin UI's responses still under way, then everything else — and on top
+# of that the bootloader environment's waits (bootenv.save_wait_budget: up to 30 s for a
+# saveenv answer, up to 120 s for power-on requests). docker-compose.yml's
+# stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it.
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
 # The admin UI's address can't be used at start-up (another program has the port, or the

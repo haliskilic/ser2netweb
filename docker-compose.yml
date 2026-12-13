@@ -18,11 +18,12 @@ services:
     # hostname: line-1
     restart: unless-stopped
     # a small init as PID 1 passes the stop signal on (and reaps child processes); a
-    # stop then gets 30 s, which ser2netweb's own shutdown budget stays within (only the
-    # power-on requests of two-step webhook resets still unanswered at its very end may
-    # be cut off: they stay on disk and go first at the next start)
+    # stop then gets up to 180 s before Docker kills the container: usually it is done in
+    # seconds (25 s at most), but a bootloader job's saveenv answer (up to 30 s) and the
+    # power-on requests of two-step webhook resets still unanswered (up to 120 s, at the
+    # very end) are waited for — boards are never left powered off
     init: true
-    stop_grace_period: 30s
+    stop_grace_period: 180s
     ports:
       - "8080:8080"   # web UI
       # Each mapping listens on the port you give it in the UI: publish every one
