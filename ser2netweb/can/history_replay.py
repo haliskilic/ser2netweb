@@ -208,7 +208,7 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
         can_id = ev.can_id
         if can_id is None:
             continue
-        mono = getattr(ev, "mono_ns", None)
+        mono = ev.mono_ns
         if mono is not None:
             if k is None:
                 k, d = (ev.ts if last is None else last) - mono, None

@@ -286,9 +286,9 @@ def test_rx_and_tx_records_with_results():
 
 # ---------------------------------------------------------------------------- loss
 class GatedLine:
-    """A Line whose first offer_can_rx waits until `gate` is set (a writer far behind),
-    which refuses offers bigger than `most` frames (a crowded memory budget), and refuses
-    the first `refuse_tx` offer_can_tx calls."""
+    """A Line whose first offer_can waits until `gate` is set (a writer far behind), which
+    refuses offers bigger than `most` items (a crowded memory budget), and refuses the first
+    `refuse_tx` offers that hold transmit results."""
 
     def __init__(self, line, most=1 << 30, refuse_tx=0):
         self.inner = line
@@ -302,26 +302,20 @@ class GatedLine:
     def __getattr__(self, name):
         return getattr(self.inner, name)
 
-    def offer_can_rx(self, frames):
-        self.offers.append(len(frames))
+    def offer_can(self, items, mono_ns=None, *, offset_ns=None):
+        items = list(items)
+        if any(len(x) == 3 for x in items):   # (a transmit result: (sid, frame, result))
+            self.tx_offers += 1
+            if self.tx_offers <= self.refuse_tx:
+                return False
+        else:
+            self.offers.append(len(items))
         if not self.gate.is_set():
             self.waiting.set()
             self.gate.wait(10)
-        if len(frames) > self.most:
+        if len(items) > self.most:
             return False
-        return self.inner.offer_can_rx(frames)
-
-    def offer_can_tx(self, sid, frame, result):
-        self.tx_offers += 1
-        if self.tx_offers <= self.refuse_tx:
-            return False
-        return self.inner.offer_can_tx(sid, frame, result)
-
-    def offer_can_tx_many(self, items):
-        self.tx_offers += 1
-        if self.tx_offers <= self.refuse_tx:
-            return False
-        return self.inner.offer_can_tx_many(items)
+        return self.inner.offer_can(items, mono_ns, offset_ns=offset_ns)
 
 
 def _raws(start, count, can_id=0x100):
@@ -596,7 +590,8 @@ def test_replay_from_history_equals_recorded():
         ends = [e for e in bus.rec.line_events("replay-end") if e["job"] == starts[0]["job"]]
         assert ends and ends[0]["sent"] == 32, ends
         table = bus.rec.reader().session_table()
-        jobs = [r for r in table.values() if r["kind"] == "job" and r["user"] == "op"]
+        jobs = sorted((r for r in table.values() if r["kind"] == "job" and r["user"] == "op"),
+                      key=lambda r: r["sid"])
         assert len(jobs) == 3 and jobs[0]["frames_out"] == 32, jobs
     finally:
         peer.close()
@@ -1062,14 +1057,11 @@ class _TakeAll:
     def __init__(self):
         self.rx = self.tx = self.calls = 0
 
-    def offer_can_rx(self, frames):
+    def offer_can(self, items, mono_ns=None, *, offset_ns=None):
         self.calls += 1
-        self.rx += len(frames)
-        return True
-
-    def offer_can_tx_many(self, items):
-        self.calls += 1
-        self.tx += len(items)
+        tx = sum(1 for x in items if len(x) == 3)
+        self.tx += tx
+        self.rx += len(items) - tx
         return True
 
 
@@ -1082,28 +1074,20 @@ def test_transmit_results_handed_over_in_runs():
         line = _TakeAll()
         feed = BusHistory(_NoHub(), line)
         pending = feed._pending
-        runs = 0
-        prev = None
         for i in range(n):
             f = Frame(i + 1, i, 0, 0x100, 0, 1, b"\x01", 0)
-            item = ("tx", 1, f, "ok", 1) if i % every == 0 else f
-            pending.append(item)
-            kind = type(item) is tuple
-            runs += kind is not prev
-            prev = kind
+            pending.append(("tx", 1, f, "ok", 1) if i % every == 0 else f)
         t0 = time.perf_counter()
         feed._offer()
         took = time.perf_counter() - t0
         tx = n // every + (1 if n % every else 0)
         assert (line.tx, line.rx, len(pending)) == (tx, n - tx, 0), (line.tx, line.rx)
-        if every == 1:   # (one call per OFFER_TX transmit results)
-            assert line.calls == -(-n // 128), line.calls
-        else:            # (one call per run: never one per transmit result in a run)
-            assert line.calls == runs, (line.calls, runs)
+        # (frames and results together: one call per OFFER_FRAMES items, mixed or not)
+        assert line.calls == -(-n // 512), line.calls
         print(f"  {tx} transmit results among {n} items: {line.calls} hand-overs "
-              f"({tx / took:.0f} results/s here, for information)")
-    print("transmit results go to the line in runs: one hand-over per run (at most 128 "
-          "results), whatever the timer's resolution  OK")
+              f"({n / took:.0f} items/s here, for information)")
+    print("frames and transmit results go to the line together: one hand-over per 512 "
+          "items, whatever the timer's resolution  OK")
 
 class _BigSink:
     def __init__(self):
@@ -1175,12 +1159,8 @@ class _StampLine:
     def __init__(self):
         self.got = []
 
-    def offer_can_rx(self, frames, *, offset_ns=None):
-        self.got.append(("rx", list(frames), offset_ns))
-        return True
-
-    def offer_can_tx_many(self, items, *, offset_ns=None):
-        self.got.append(("tx", [f for _sid, f, _r in items], offset_ns))
+    def offer_can(self, items, mono_ns=None, *, offset_ns=None):
+        self.got.append(("can", list(items), offset_ns))
         return True
 
     def event(self, what, user="", sid=0, *, ts=None, **details):
@@ -1232,16 +1212,18 @@ def test_feed_hands_over_steady_stamps():
     feed.event("flush", user="op")
     event_at = (clock["steady"] + clock["off"], clock["steady"])
     feed._drain()                     # (everything handed over after the last step)
-    rx = [g for g in line.got if g[0] == "rx"]
-    assert [len(g[1]) for g in rx] == [3, 3, 2, 4], [len(g[1]) for g in rx]
+    runs = [g for g in line.got if g[0] == "can"]
+    # (the last run: 2 + 2 frames across the 30 ms slew, and the result after them)
+    assert [len(g[1]) for g in runs] == [3, 3, 2, 5], [len(g[1]) for g in runs]
     steady_of = {f.seq: t for f, t in taken}
-    for _k, frames, offset in rx:   # (exact, but for the 30 ms slew inside the last run)
-        for f in frames:
-            assert 0 <= f.ts - offset - steady_of[f.seq] <= 30_000_000, (f, offset)
-    for _k, frames, offset in rx[:3]:
-        assert [f.ts - offset for f in frames] == [steady_of[f.seq] for f in frames]
-    tx = [g for g in line.got if g[0] == "tx"]
-    assert len(tx) == 1 and 0 <= tx[0][1][0].ts - tx[0][2] - taken_tx <= 30_000_000, tx
+    for _k, items, offset in runs[:3]:
+        assert [f.ts - offset for f in items] == [steady_of[f.seq] for f in items]
+    *frames, result = runs[3][1]
+    offset = runs[3][2]
+    for f in frames:   # (exact, but for the 30 ms slew inside the run)
+        assert 0 <= f.ts - offset - steady_of[f.seq] <= 30_000_000, (f, offset)
+    sid, f, what = result
+    assert what == "expired" and 0 <= f.ts - offset - taken_tx <= 30_000_000, result
     ev = [g for g in line.got if g[0] == "event"]
     assert ev == [("event", "flush", event_at[0], event_at[1])], ev
     print("the feed hands frames and results over with wall - steady of when the hub got "
@@ -1378,6 +1360,66 @@ def test_close_waiting_when_the_store_is_replaced():
         rec.close()
     print("a close waiting for frames is not written into a store that replaced the "
           "session's  OK")
+
+
+def test_replay_across_clock_steps_through_the_store():
+    from ser2netweb.can.history import _steady_ns
+    year, hour = 365 * 86400 * 10**9, 3600 * 10**9
+    clock = {"steady": _steady_ns(), "off": time.time_ns() - _steady_ns()}
+
+    def wall():
+        return clock["steady"] + clock["off"]
+
+    d = tempfile.mkdtemp(prefix="s2n_can_steps_")
+    pool = WriterPool(threads=1)
+    store = HistoryStore(os.path.join(d, "c-x"), "c-x", limit=64 << 20, kind="can", pool=pool,
+                         wall_ns=wall, ref_ns=lambda: clock["steady"])
+    line = Line("c-x")
+    line.store = store
+    feed = BusHistory(_NoHub(), line, wall_ns=wall, steady_ns=lambda: clock["steady"])
+    taken = {}
+    seq = [0]
+
+    def batch(n):
+        out = []
+        for _ in range(n):
+            seq[0] += 1
+            clock["steady"] += 10_000_000
+            out.append(Frame(seq[0], wall(), 0, 0x100 + seq[0], 0, 1, bytes([seq[0]]), 0))
+            taken[seq[0]] = clock["steady"]
+        feed.frames(out)
+
+    def hand_over():
+        feed._drain()
+        store.flush().result(10)
+
+    try:
+        batch(3)
+        hand_over()
+        clock["off"] += 5 * year     # the first clock sync of a board without a clock
+        batch(3)
+        hand_over()
+        clock["off"] -= 2 * hour     # a wrong step back ...
+        batch(2)
+        hand_over()
+        batch(2)                     # (taken before the next step, handed over after it)
+        clock["off"] += 2 * hour     # ... corrected minutes later
+        batch(1)
+        hand_over()
+        store.close()
+        reader = HistoryReader(os.path.join(d, "c-x"))
+        evs = list(reader.iter_events(types=["can_rx"]))
+        assert [e.mono_ns for e in evs] == [taken[e.can_id - 0x100] for e in evs], \
+            [(e.can_id, e.mono_ns, e.ts) for e in evs]
+        got = list(history_frames(reader, HistoryReplaySpec.from_dict({"from": 1}),
+                                  until_no=10**9, to_ns=None))
+        times = [f.ts - got[0][1].ts for _k, f in got]
+        assert times == [i * 10_000_000 for i in range(11)], times
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("replay through the store: timed by the steady stamps the feed hands over (a jump "
+          "of 5 years, -2 h and +2 h again, frames taken before a step written after it)  OK")
 
 
 def test_close_counts_results_on_their_way():
@@ -1577,6 +1619,7 @@ def main():
     test_refusal_after_the_close_is_not_its_frame()
     test_feed_hands_over_steady_stamps()
     test_replay_timed_by_steady_stamps()
+    test_replay_across_clock_steps_through_the_store()
     test_loop_cache_is_bounded()
     test_job_limit_before_the_history_is_read()
     test_link_reading_without_change_keeps_gathering()

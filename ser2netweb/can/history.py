@@ -55,16 +55,17 @@ dropped before the hub saw them are a GAP record "adapter-dropped". When the his
 memory budget has no room (its writers are behind), the thread holds the frames and the
 transmit results and offers them again (smaller parts first, then every RETRY_S), so its
 own queue fills up first and the ring covers what it then drops. Frames and transmit
-results are handed over in runs (offer_can_rx, offer_can_tx_many), and the thread lets the
-GIL go after BREATHE_EVERY_S of its own CPU time (not while it is behind).
+results are handed over together, in the order they happened, up to OFFER_FRAMES at a time
+(line.offer_can), and the thread lets the GIL go after BREATHE_EVERY_S of its own CPU time
+(not while it is behind).
 
 Steady stamps: where a record is placed in time across a step of the wall clock is the
 history engine's (one mechanism for every line). The feed gives it what it needs: with
-every hand-over of frames or transmit results the difference between the wall clock and the
-steady clock (clockwatch.steady) when the hub got them (offset_ns: a frame's steady stamp is
-its ts - offset_ns; a run never mixes frames from both sides of a step), and with every
-session and event the steady clock when it happened (mono_ns, next to ts). A line without
-offset_ns in its signature gets the frames without it.
+every hand-over of frames and transmit results the difference between the wall clock and
+the steady clock (clockwatch.steady) when the hub got them (offset_ns: a frame's steady stamp
+is its ts - offset_ns, Event.mono_ns when read; a hand-over never mixes frames from both
+sides of a step), and with every session and event the steady clock when it happened
+(mono_ns, next to ts).
 
 A line whose history is off (or not open yet) takes nothing. A session already open when
 the history comes on is opened in it when it next does something (SESSION_OPEN with
@@ -73,7 +74,6 @@ when the line's store is replaced (history switched off and on again).
 """
 from __future__ import annotations
 
-import inspect
 import logging
 import threading
 import time
@@ -81,6 +81,7 @@ from collections import OrderedDict, deque
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
 from .. import clockwatch
+from ..history.records import SID_UNATTRIBUTED
 from .frame import F_TX, fmt_id
 
 if TYPE_CHECKING:
@@ -91,10 +92,8 @@ if TYPE_CHECKING:
 LOG = logging.getLogger("ser2net.can.history")
 
 QUEUE_FRAMES = 100_000   # frames queued and held for the line, at most (then dropped, counted)
-OFFER_FRAMES = 512       # frames handed to the line at a time (the writer packs one at a go)
+OFFER_FRAMES = 512       # frames and transmit results handed to the line at a time
 OFFER_MIN = 64           # ... at least, when the history's memory budget is short of room
-OFFER_TX = 128           # transmit results at a time (their records are built in this thread:
-                         # about 0.3 ms of CPU for 128, so the thread yields that often)
 RING_CHUNK = 5000        # frames taken from the ring at a time to fill a gap
 RETRY_S = 0.05           # how often frames the history had no room for are offered again
 TICK_S = 0.5             # the thread looks for frames dropped at the end of a burst this often
@@ -119,22 +118,6 @@ _QUIET_STATES = frozenset({"starting", "stopped"})
 def _steady_ns() -> int:
     """The steady clock the history engine stamps with (clockwatch.steady), in ns."""
     return int(clockwatch.steady() * 1e9)
-
-
-_TAKES: dict[tuple[Any, str], bool] = {}
-
-
-def _takes(fn: Any, name: str) -> bool:
-    """Whether a line's method has the keyword parameter `name` (cached per function)."""
-    key = (getattr(fn, "__func__", fn), name)
-    known = _TAKES.get(key)
-    if known is None:
-        try:
-            known = name in inspect.signature(fn).parameters
-        except (TypeError, ValueError):
-            known = False
-        _TAKES[key] = known
-    return known
 
 
 class _Offset:
@@ -582,59 +565,53 @@ class BusHistory:
         self._pending.append(("tx", self._sid(hub_sid), frame, result, hub_sid))
 
     def _offer(self) -> None:
-        """Hands what waits to the line, in order, in runs: up to OFFER_FRAMES frames
-        (offer_can_rx), up to OFFER_TX transmit results (offer_can_tx_many; one at a time
-        through offer_can_tx on a line without it). While the line's memory budget has no room,
-        tries smaller runs, then again every RETRY_S (stopping: until stop()'s time is up,
-        then what is left is a GAP record). The handed-over head is removed once."""
+        """Hands what waits to the line, in order, frames and transmit results together
+        (line.offer_can), up to OFFER_FRAMES at a time and never across a step of the wall
+        clock (_Offset). While the line's memory budget has no room, tries smaller parts,
+        then again every RETRY_S (stopping: until stop()'s time is up, then what is left is
+        a GAP record). The handed-over head is removed once."""
         pending = self._pending
         if not pending:
             return
-        line = self.line
-        offer_rx = getattr(line, "offer_can_rx", None)
-        rx_off = offer_rx is not None and _takes(offer_rx, "offset_ns")
+        offer = self.line.offer_can
         size = OFFER_FRAMES
         n_all = len(pending)
         i = 0
         marks = self._marks   # (those left behind i, at the end)
         try:
             while i < n_all:
-                first = type(pending[i])
-                if first is _Offset:
+                if type(pending[i]) is _Offset:
                     self._off_out = pending[i].ns
                     i += 1
                     marks -= 1
                     continue
-                is_tx = first is tuple
-                j = i + 1
-                end = min(n_all, i + (min(size, OFFER_TX) if is_tx else size))
+                j = i
+                end = min(n_all, i + size)
+                tx = False
                 while j < end:
                     kind = type(pending[j])
-                    if kind is _Offset or (kind is tuple) is not is_tx:
+                    if kind is _Offset:
                         break
+                    if kind is tuple:
+                        tx = True
                     j += 1
                 run = pending[i:j]
-                if is_tx:
-                    taken = self._offer_tx(run)
-                elif offer_rx is None:
-                    line.can_rx(run)
-                    taken = len(run)
-                elif rx_off and self._off_out is not None:
-                    taken = len(run) if offer_rx(run, offset_ns=self._off_out) else 0
-                else:
-                    taken = len(run) if offer_rx(run) else 0
-                if taken:
+                # (a transmit result: the line's (sid, frame, result); a frame as it is)
+                items = [(x[1], x[2], x[3]) if type(x) is tuple else x for x in run] if tx \
+                    else run
+                if offer(items, offset_ns=self._off_out):
                     if self.recording:
-                        self.recorded += taken
-                    if is_tx:   # (a close these frames complete is written right after them)
-                        for item in run[:taken]:
-                            self._tx_done(item[4], item[3])
-                    i += taken
+                        self.recorded += len(run)
+                    if tx and self._closing:   # (a close these complete: right after them)
+                        for x in run:
+                            if type(x) is tuple:
+                                self._tx_done(x[4], x[3])
+                    i = j
                     self._held = n_all - i - marks
                     self._breathe()
                     continue
                 if size > OFFER_MIN:
-                    size = max(OFFER_MIN, size // 4)   # (a smaller run may fit)
+                    size = max(OFFER_MIN, size // 4)   # (a smaller part may fit)
                     continue
                 if self._closed and time.monotonic() >= self._give_up:
                     rest = [x for x in pending[i:] if type(x) is not _Offset]
@@ -651,28 +628,6 @@ class BusHistory:
             del pending[:i]
             self._marks = marks
             self._held = len(pending) - marks
-
-    def _offer_tx(self, run: list[Any]) -> int:
-        """A run of CAN_TX items to the line: how many it took (all or none in one call;
-        one by one on a line without offer_can_tx_many)."""
-        items = [(it[1], it[2], it[3]) for it in run]
-        line = self.line
-        many = getattr(line, "offer_can_tx_many", None)
-        if many is not None:
-            if self._off_out is not None and _takes(many, "offset_ns"):
-                return len(items) if many(items, offset_ns=self._off_out) else 0
-            return len(items) if many(items) else 0
-        one = getattr(line, "offer_can_tx", None)
-        if one is None:
-            for sid, frame, result in items:
-                line.can_tx(sid, frame, result)
-            return len(items)
-        k = 0
-        for sid, frame, result in items:
-            if not one(sid, frame, result):
-                break
-            k += 1
-        return k
 
     def _breathe(self) -> None:
         """After BREATHE_EVERY_S of the thread's own CPU time (time spent waiting for the
@@ -778,7 +733,7 @@ class BusHistory:
         # (closed before the history came on, or in a store replaced since: its frame that
         # ends now still is its own)
         hsid = self._open_in_line(s, late=True, keep=False)
-        if hsid:
+        if hsid and hsid != SID_UNATTRIBUTED:
             self.line.close_session(hsid, "closed", after_close=True)
             gone[1], gone[2] = hsid, self._gen
         return hsid
@@ -788,10 +743,10 @@ class BusHistory:
         attrs: dict[str, Any] = {"may_tx": s.may_tx, "hub_session": s.id}
         if late:
             attrs.update(late=True, since=int(s.opened * 1e9))
-        if mono is not None:
-            attrs["mono_ns"] = mono   # (the steady clock when it opened: see the docstring)
-        hsid = int(self.line.open_session(s.kind, s.peer, s.user, s.role, ts=ts, **attrs)
-                   or 0)
+        hsid = int(self.line.open_session(s.kind, s.peer, s.user, s.role, ts=ts, mono_ns=mono,
+                                          **attrs) or 0)
+        if hsid == SID_UNATTRIBUTED:
+            return hsid   # (the store was closing: not its number, opened again later)
         if hsid and keep:
             self._sids[s.id] = hsid
             s.history_sid = hsid
@@ -806,7 +761,7 @@ class BusHistory:
         self._closed_sessions[s.id] = [who, hsid, self._gen]
         while len(self._closed_sessions) > CLOSED_KEPT:
             self._closed_sessions.popitem(last=False)
-        if not hsid:
+        if not hsid or hsid == SID_UNATTRIBUTED:
             return
         close = {"hsid": hsid, "reason": reason, "counters": counters, "ts": ts,
                  "mono": mono, "left": in_flight, "ok": 0, "failed": 0, "gen": self._gen,
@@ -837,9 +792,8 @@ class BusHistory:
             counters["in_flight"] = close["left"]   # (still in the adapter at the grace end)
         if offer:
             self._offer()
-        if close["mono"] is not None:
-            counters["mono_ns"] = close["mono"]
-        self.line.close_session(close["hsid"], close["reason"], ts=close["ts"], **counters)
+        self.line.close_session(close["hsid"], close["reason"], ts=close["ts"],
+                                mono_ns=close["mono"], **counters)
 
     def _expire(self) -> None:
         """Closes whose frames did not come within CLOSE_GRACE_S, and refusal windows
