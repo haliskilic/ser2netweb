@@ -1387,9 +1387,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                               "NotFound", parameters=[key],
                       description="Recomputes the chain from the manifest's anchor through "
                                   "every segment and checks the newest chain head in "
-                                  "data/history/anchors.log (its SHA-256 is in the audit "
-                                  "log): edits and removals, also of the newest segments, "
-                                  "and a line whose files are all gone are found "
+                                  "data/history/anchors.log (a hash chain whose end the audit "
+                                  "log names; anchors_log: changed / unconfirmed when it "
+                                  "doesn't hold): edits and removals, also of the newest "
+                                  "segments, and a line whose files are all gone are found "
                                   "(broken). It is no protection against root."))},
     }
 

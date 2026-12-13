@@ -1685,8 +1685,9 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   kaydı olur. Veri diskinin taban sınırının altında (iz dosyalarının da durakladığı yer) yer
   açmak için önce tüm hatların en eski segmentleri silinir, her hattın en yenisi kalır.
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
-  ve her saat her hattın zincir başı `data/history/anchors.log` dosyasına, bu dosyanın
-  uzunluğu ve SHA-256'sı denetim kaydına yazılır (`history_anchors`). Bir
+  ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
+  `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
+  (`history_anchors`). Bir
   denetim (Geçmiş sekmesinde **Doğrula**, kendiliğinden her gün,
   `GET /api/v1/history/<hat>/verify`, `ser2netweb history verify`) değiştirilmiş, araya
   konmuş ya da çıkarılmış bir segmenti — ortadakileri ve en yenileri de — bulur: sekme
