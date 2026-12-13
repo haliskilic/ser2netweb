@@ -9,7 +9,10 @@ Checks (stand-in snapshot and signature; nothing is enumerated for real):
     for the engine (portlist.recent);
   * current(max_age) takes the list when it is older than that, once for any number of
     callers at once, and not when it is fresh; on_change is called when the set of ports
-    changes (what wakes the mappings waiting for a port).
+    changes (what wakes the mappings waiting for a port);
+  * a list still being taken WAIT_S after it was begun is not waited for by current() (the
+    last one is answered, as a fleet view's 3 s read needs; a caller that comes later does
+    not wait again), and is kept when it comes; one that fails still raises from current().
 
 Run: python3 tests/test_port_watcher.py
 """
@@ -222,11 +225,67 @@ def test_watcher_stopped_mid_scan():
           "the scan ends while it stops or after  OK")
 
 
+async def _slow_scan():
+    slow, release = {"on": False}, threading.Event()
+    calls = []
+
+    def snapshot():
+        calls.append(1)
+        if slow["on"] == "fail":
+            raise OSError("sysfs read failed")
+        if slow["on"]:
+            release.wait(10)
+            return [{"device": "/dev/ttyS0"}, {"device": "/dev/ttyUSB0"}]
+        return [{"device": "/dev/ttyS0"}]
+
+    loop = asyncio.get_running_loop()
+    with mock.patch.object(portlist, "snapshot", snapshot):
+        w = portlist.PortWatcher(interval=3600, full_interval=3600, signature=lambda: ("a",))
+        w.WAIT_S = 0.3
+        await w.start()
+        try:
+            slow["on"] = True   # (the kernel prints its log in the reader's time)
+            t0 = loop.time()
+            got = await asyncio.gather(*(w.current(max_age=0.0) for _ in range(3)))
+            took = loop.time() - t0
+            assert all(g == [{"device": "/dev/ttyS0"}] for g in got), got
+            assert 0.25 <= took < 2.0, took
+            assert len(calls) == 2, f"one scan for the callers, {len(calls)} in all"
+            scan = w._scanning
+            assert scan is not None and not scan.done(), "the scan goes on"
+            t0 = loop.time()
+            again = await w.current(max_age=0.0)   # (the scan under way is WAIT_S old)
+            assert again == [{"device": "/dev/ttyS0"}] and len(calls) == 2, (again, calls)
+            assert loop.time() - t0 < 0.25, "not waited for again"
+            release.set()
+            await asyncio.wait_for(asyncio.shield(scan), 10)
+            assert [p["device"] for p in w.get()] == ["/dev/ttyS0", "/dev/ttyUSB0"]
+            assert w.version == 2, "the list that came late is kept (a port came)"
+            slow["on"] = "fail"
+            try:
+                await w.current(max_age=0.0)
+            except OSError:
+                pass
+            else:
+                raise AssertionError("a scan that fails within WAIT_S raises from current()")
+        finally:
+            release.set()
+            await w.stop()
+
+
+def test_current_does_not_wait_long():
+    asyncio.run(_slow_scan())
+    print("PortWatcher.current: a list that takes longer than WAIT_S is not waited for (the "
+          "last one is answered, one scan for all callers) and is kept when it comes; a "
+          "failing scan still raises  OK")
+
+
 def main():
     test_signature_linux_tree()
     test_signature_windows_registry()
     test_watcher_scans_on_change_and_demand()
     test_watcher_stopped_mid_scan()
+    test_current_does_not_wait_long()
     print("\nPASS: the port list is enumerated when it may have changed")
 
 
