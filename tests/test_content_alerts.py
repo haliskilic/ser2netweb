@@ -310,8 +310,10 @@ def test_line_cap():
     assert s.count == 0, "a lookahead saw the next line"
     s = search(SpyRegex(r"(?<=FATAL\n)x"), Lines().feed([("FATAL\nx\n", 1)]))
     assert s.count == 0, "a lookbehind saw the line before"
-    s = search(SpyRegex(r"FAIL\z"), Lines().feed([("FAIL\nok FAIL\n", 1)]))
-    assert s.count == 2, "\\z is a line's end"
+    import sys as _sys
+    for end in ("Z", "z") if _sys.version_info >= (3, 14) else ("Z",):   # (\z: Python 3.14)
+        s = search(SpyRegex("FAIL\\" + end), Lines().feed([("FAIL\nok FAIL\n", 1)]))
+        assert s.count == 2, f"\\{end} is a line's end"
     # L8: an expression with a lookaround: each line its own subject, one time limit for a
     # group of them (not a guarded search per line)
     spy = SpyRegex(r"ERROR(?= \d)")
