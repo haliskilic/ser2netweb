@@ -1839,7 +1839,10 @@ def test_upgrade():
         store = ConfigStore(os.path.join(d, "config.json"))
         store.save(cfg)
         again = store.load()
-        assert again.load_notes == [], again.load_notes
+        # (a Linux fixture's update folder is another system's folder on Windows: kept, not
+        # used, and noted — not this test's concern)
+        notes = [n for n in again.load_notes if "a folder of another system" not in n]
+        assert notes == [], again.load_notes
         assert again.mappings[0].options.content_rules == cfg.mappings[0].options.content_rules
         on_disk = json.load(open(store.path, encoding="utf-8"))
         assert on_disk["mappings"][0]["options"]["content_rules"][0] == {
