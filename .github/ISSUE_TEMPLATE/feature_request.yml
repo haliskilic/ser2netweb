@@ -19,3 +19,10 @@ body:
     attributes:
       label: Ortam ve cihazlar / Environment and devices
       description: Örneğin seri cihaz, protokol, ağ yapısı. / E.g. serial device, protocol, network layout.
+  - type: checkboxes
+    id: coc
+    attributes:
+      label: Davranış Kuralları / Code of Conduct
+      options:
+        - label: Bu projenin [Davranış Kuralları](https://github.com/haliskilic/ser2netweb/blob/main/CODE_OF_CONDUCT.md)'na uyacağımı kabul ediyorum. / I agree to follow this project's [Code of Conduct](https://github.com/haliskilic/ser2netweb/blob/main/CODE_OF_CONDUCT.md).
+          required: true

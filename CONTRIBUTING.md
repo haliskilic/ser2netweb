@@ -10,6 +10,9 @@ Thanks for helping! Bug reports and feature requests go to
 small fix, then a pull request that links it (`Fixes #123`). Your first pull request asks
 you to sign the one-time [Contributor License Agreement](https://gist.github.com/haliskilic/7a7fdcd355f54d1db6943959d7b76823)
 (you keep the copyright; it lets the project stay dual-licensed — see `NOTICE`).
+Everyone taking part in issues, pull requests and Discussions follows the
+[Code of Conduct](CODE_OF_CONDUCT.md); questions and ideas are welcome in
+[Discussions](https://github.com/haliskilic/ser2netweb/discussions).
 
 ### Development setup
 ```bash
@@ -300,6 +303,9 @@ sonra onu bağlayan (`Fixes #123`) bir pull request gönderin. İlk pull request
 seferlik [Katkıcı Lisans Sözleşmesi](https://gist.github.com/haliskilic/7a7fdcd355f54d1db6943959d7b76823)
 imzalamanız istenir (telif hakkı sizde kalır; projenin çift lisanslı kalabilmesini sağlar —
 bkz. `NOTICE`).
+Issue'larda, pull request'lerde ve Discussions'ta herkes
+[Davranış Kuralları](CODE_OF_CONDUCT.md)'na uyar; sorular ve fikirler için
+[Discussions](https://github.com/haliskilic/ser2netweb/discussions) açık.
 
 ### Geliştirme ortamı
 ```bash
