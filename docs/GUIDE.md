@@ -1810,8 +1810,8 @@ default environments and the recent jobs.
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
 is U-Boot's own variable reference and stays as it is; `{{name}}` is the text `{name}`. A
 profile is written by hand, imported from a text (`fw_printenv` output as it is; U-Boot's
-`printenv` and `env export -t` escape a backslash as `\\`: give those with the export
-format) or saved from a snapshot or a text — then its values mean exactly what they say
+`printenv` — recognised by its last line, "Environment size" — and `env export -t` escape a
+backslash as `\\`: the latter needs the export format) or saved from a snapshot or a text — then its values mean exactly what they say
 (their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how the board is reached and written: the method, the RAM address
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
 protected variables, the prompt (learnt when empty), pauses per character and line, the echo
@@ -1837,17 +1837,28 @@ the bytes as they were sent.
    is left alone and nothing is sent — then **Ctrl-U** (what someone left typed at the
    console is dropped, not run) and a **blank line** (an empty command). Never a bare
    Enter, which U-Boot reads as "repeat the last command" (`run`, `sf`, `nand`, `env`,
-   `tftpboot` … repeat), except at a login prompt; never Ctrl-C, which would stop a command
-   that runs quietly. If nothing answers, or the board runs Linux and method A or B was
-   chosen, reset it the profile's way, catch the autoboot text and send the stop key or
-   string. A read resets a board only when asked to (`reset=true`); an apply does unless
-   someone else uses the board — a network client or a web console that types to it — or
-   `reset` is false.
+   `tftpboot` … repeat), except at a login prompt. Ctrl-C only where nothing can be
+   running: at a hush continuation prompt (`> `, an open quote someone left; its half line
+   is dropped, not run) and after the job's own line was cut off (before a rollback types
+   anything). **A board that does not answer is not reset:** it may be running someone's
+   command (`sf erase`, `mmc write` poll only for Ctrl-C), so the job stops ("the board
+   does not answer"), unless it was asked to reset (`reset: true`), nobody is connected
+   and nobody sent the board anything for 60 seconds — also through a session that has
+   ended — and then it says so before it resets. A board whose prompt answers but runs
+   Linux while method A or B was chosen is reset the profile's way (a read only when asked
+   to; an apply unless someone else uses the board or sent it something in the last 60
+   seconds, or `reset` is false); then the autoboot text is caught, the stop key or string
+   sent, and the boot text read: "bad CRC, using default environment" means the stored
+   environment was not loaded — no job saves over it (the mapping is marked) unless an
+   admin forces it; restore a snapshot.
 2. **Probe:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
    the parser (hush or the simple one), the environment's size and limit, `bdinfo` (DRAM,
    relocaddr, the stack).
-3. **Backup:** `printenv`, kept as a **snapshot** with the board's identity (serial#,
-   ethaddr, board, version); restoring it is an exact apply of that snapshot. U-Boot
+3. **Backup:** `printenv -a` (variables whose name starts with "." too — `.flags`,
+   `.callbacks`; plain `printenv` where -a is missing, with a warning), kept as a
+   **snapshot** with the board's identity (serial#, ethaddr, board, version); restoring it
+   is an exact apply of that snapshot. Such hidden variables are never written or deleted
+   (an exact apply leaves them, a factory reset deletes them: they are in the backup). U-Boot
    prints its environment escaped (a backslash as `\\`, a line break as a backslash at the
    end of the line) and ends it with "Environment size": both are read so, and a printenv
    without that line (cut short) stops the job before anything is written.
@@ -1869,22 +1880,32 @@ the bytes as they were sent.
    address, else B; a board found in Linux takes C.
 6. **Read it all back** and compare with what was meant — every variable, not only the
    profile's: a difference stops here, before `saveenv`.
-7. **`saveenv`**: its answer is read as U-Boot's sources print it for each medium and
-   version (2018.03 and later end with OK or `Failed (n)`; older ones end with the
-   medium's own lines — NOR flash's "Protected 1 sectors", a redundant SPI flash's "Valid
-   environment: 2", nothing at all for an EEPROM; a NAND's "Skipping bad block" is no
-   error). Only an explicit failure fails it, and it is tried once more after another
-   read-back; an answer that is neither is taken as stored with a warning once the
-   read-back matched (a reset checks it: *verify after a reset*). A board without stored
-   environment shows "applied, not persistent". Optionally **reset and check again**: when
-   that check fails, the job says the environment was stored (by saveenv) and the check
-   after it failed. While a job waits for saveenv's answer, the mapping is not restarted
-   (closing the port drops DTR and RTS, which reset a board wired for it).
+7. **`saveenv`**: on hush it is sent as `saveenv && echo s2n-saved-<nonce>` and counts as
+   stored only when the nonce comes back — saveenv's own return code (every failed save
+   returns failure, also those that print nothing). Its answer is read too, as U-Boot's
+   sources print it for each medium and version (2018.03 and later end with OK or
+   `Failed (n)`; older ones with the medium's own lines — NOR flash's "Protected 1
+   sectors", a redundant SPI flash's "Valid environment: 2", nothing for an EEPROM; "No MMC
+   card found", "** Bad device" are failures; a NAND's "Skipping bad block" is not). On the
+   simple parser (no `&&`) the answer alone decides, and one that is neither a known success
+   nor a failure means the stored environment is **unknown** (never "stored"). A failure is
+   tried once more after another read-back — not when saveenv's answer says U-Boot fell
+   back to its default environment (a failed SPI flash probe: then never save, reset).
+   A board without stored environment shows "applied, not persistent". Optionally **reset
+   and check again** (the stored copy read back after a reset; when U-Boot then says "bad
+   CRC", the stored copy is damaged). A stop while saveenv runs does not cut it off: its
+   answer is waited for. While a job waits for it, the mapping is not restarted, a server
+   stop waits (at most 30 seconds, before it stops the jobs) and an update waits for every
+   running bootloader job (closing the port drops DTR and RTS, which reset a board wired for
+   it).
 
 **Nothing is stored before `saveenv`, and a failure is rolled back:** before a job first
-changes the board's RAM environment, the mapping is marked on disk as having **unsaved
-changes** (shown on the console's pane); the mark goes when `saveenv` stored them or the
-job rolled them back. When a job fails or is stopped after its first change, the board is
+changes the board's RAM environment, the board on that mapping is marked on disk as having
+**unsaved changes** (shown on the console's pane; the mark holds the board's serial# and
+ethaddr, so a board that moved to another port — USB adapters that came back in another
+order — is still known, and a different board on the marked mapping is not held back); the
+mark goes when `saveenv` stored them or the job rolled them back. A mark file that can't be
+read counts as a mark. When a job fails or is stopped after its first change, the board is
 reset (when the profile has a way to and the job may) or what changed is put back from the
 backup (a variable is deleted only when the backup proves it was not there), and checked.
 When that can't be done — or ser2netweb stops, crashes or loses power in the middle — the
@@ -1907,7 +1928,8 @@ import) only — U-Boot's parsers read a backslash even inside single quotes; a 
 profile's quoting is for the command line its templates drive — `single` (no single quote
 or backslash), `double` (`\ " $` and backticks escaped, no `!`), `backslash`, `none` (plain
 values only) — and its values never start with `-` (an option to the template's command);
-the reset command is a fixed command without parameters; a reset webhook's redirect is not
+a `none` value has no word starting with `-` either; the reset command is a fixed command
+without parameters; a reset webhook's redirect is not
 followed.
 
 **Modes:** **merge** (only the listed variables change), **exact** (the others are deleted,

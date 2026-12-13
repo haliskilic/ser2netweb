@@ -82,10 +82,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   before, a failed or stopped write is rolled back (a reset, or the values put back; else the
   mapping is marked — on disk before the first change, so also when the server stops or
   crashes mid-way — and no job saves its environment until the board is reset), and
-  `saveenv`'s answer is read as each medium and U-Boot version prints it (an explicit
-  failure is tried again and reported as "storage unknown" with how to recover). A job
-  never starts with a bare Enter (U-Boot would repeat the last command): Ctrl-U and a blank
-  line. `ethaddr`, `serial#` and the profile's protected variables are written back in
+  `saveenv` counts as stored only on its return code (`saveenv && echo <nonce>` on hush;
+  on the simple parser a known answer, else "storage unknown"), a failure is tried again
+  and reported as "storage unknown" with how to recover, and a server stop, a restart or an
+  update waits for its answer. A job never starts with a bare Enter (U-Boot would repeat
+  the last command): Ctrl-U and a blank line; it never resets a board that does not answer
+  (it may run someone's command) unless asked to and nobody used the console for a minute;
+  after a reset that shows "bad CRC, using default environment" nothing is saved over the
+  stored environment. Hidden variables (".name") are read with `printenv -a`. `ethaddr`, `serial#` and the profile's protected variables are written back in
   every mode; forcing is an admin's flag. Names and values that a command line would read
   (`;`, `$`, a leading `-`, control characters, backslashes on a setenv line) never reach a
   board; the reset webhook takes an admin's values only.

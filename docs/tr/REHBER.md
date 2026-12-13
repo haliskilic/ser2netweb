@@ -1869,8 +1869,9 @@ ve son işleri tutar.
 denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`
 değişkeni siler). `${loadaddr}` U-Boot'un kendi değişken başvurusudur ve olduğu gibi kalır;
 `{{ad}}`, `{ad}` metninin kendisidir. Bir profil elle yazılır, bir metinden içe aktarılır
-(`fw_printenv` çıktısı olduğu gibi; U-Boot'un `printenv`'i ve `env export -t` ters eğik
-çizgiyi `\\` olarak kaçışlar: bunları export biçimiyle verin) ya da bir anlık görüntüden veya
+(`fw_printenv` çıktısı olduğu gibi; U-Boot'un `printenv`'i — son satırından,
+"Environment size"dan tanınır — ve `env export -t` ters eğik çizgiyi `\\` olarak kaçışlar:
+ikincisi export biçimini ister) ya da bir anlık görüntüden veya
 bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlatır (süslü
 parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
 parametresi yoktur. Seçenekleri karta nasıl
@@ -1899,18 +1900,28 @@ gönderildiği gibi kaydeder.
    yazımı) rahat bırakılır ve ona hiçbir şey gönderilmez — sonra **Ctrl-U** (birinin konsolda
    yazıp bıraktığı satır silinir, çalıştırılmaz) ve bir **boşluk satırı** (boş bir komut).
    Asla tek başına Enter gönderilmez: U-Boot onu "son komutu yinele" diye okur (`run`, `sf`,
-   `nand`, `env`, `tftpboot` … yinelenir) — bir oturum açma isteminde hariç —; asla Ctrl-C
-   de gönderilmez: sessizce çalışan bir komutu durdururdu. Bir okuma kartı yalnızca istenirse
-   (`reset=true`) sıfırlar; bir uygulama, kartı başka biri kullanmıyorsa — bir ağ istemcisi
-   ya da ona yazan bir web konsolu — sıfırlar (`reset: false` ile hiç, `reset: true` ile her
-   durumda). Hiçbir şey yanıt vermezse ya da kart Linux çalıştırıyorsa ve yöntem A ya da B
-   seçildiyse, kartı profilin yoluyla sıfırlar, otomatik açılış metnini yakalar ve durdurma
-   tuşunu ya da metnini gönderir.
+   `nand`, `env`, `tftpboot` … yinelenir) — bir oturum açma isteminde hariç. Ctrl-C yalnızca
+   hiçbir şeyin çalışamayacağı yerde gönderilir: bir hush devam isteminde (`> `, birinin
+   bıraktığı açık bir tırnak; yarım satır silinir, çalıştırılmaz) ve işin kendi satırı yarıda
+   kesildikten sonra (bir geri alma bir şey yazmadan önce). **Yanıt vermeyen bir kart
+   sıfırlanmaz:** birinin komutunu çalıştırıyor olabilir (`sf erase`, `mmc write` yalnızca
+   Ctrl-C'yi yoklar), bu yüzden iş durur ("kart yanıt vermiyor"); ancak sıfırlaması istenmişse
+   (`reset: true`), kimse bağlı değilse ve 60 saniyedir — bitmiş bir oturumdan da — karta
+   kimse bir şey göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
+   ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart profilin yoluyla sıfırlanır
+   (bir okuma yalnızca istenirse; bir uygulama, kartı başka biri kullanmıyorsa ya da son 60
+   saniyede ona bir şey göndermemişse, `reset: false` değilse); sonra otomatik açılış metni
+   yakalanır, durdurma tuşu ya da metni gönderilir ve açılış metni okunur: "bad CRC, using
+   default environment", kayıtlı ortamın yüklenmediğini söyler — bir yönetici zorlamadıkça
+   hiçbir iş onun üzerine kaydetmez (eşleme işaretlenir); bir anlık görüntüyü geri yükleyin.
 2. **Yoklama:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
    ayrıştırıcı (hush ya da basit olanı), ortamın boyutu ve sınırı, `bdinfo` (DRAM, relocaddr,
    yığın).
-3. **Yedek:** `printenv`, kartın kimliğiyle (serial#, ethaddr, board, sürüm) bir **anlık
-   görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam kipte uygulanmasıdır.
+3. **Yedek:** `printenv -a` (adı "." ile başlayan değişkenler de — `.flags`, `.callbacks`;
+   -a yoksa bir uyarıyla düz `printenv`), kartın kimliğiyle (serial#, ethaddr, board, sürüm)
+   bir **anlık görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam kipte
+   uygulanmasıdır. Bu gizli değişkenler asla yazılmaz ya da silinmez (tam kip onları bırakır,
+   fabrika sıfırlaması siler: yedekte vardırlar).
    U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
    bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
    satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur.
@@ -1934,23 +1945,32 @@ gönderildiği gibi kaydeder.
    bir kart C alır.
 6. **Hepsinin geri okunması** ve amaçlananla karşılaştırma — yalnızca profilinkiler değil,
    her değişken: bir fark burada, `saveenv`'den önce durdurur.
-7. **`saveenv`**: yanıtı, U-Boot'un kaynaklarının her ortam ve sürüm için yazdırdığı gibi
-   okunur (2018.03 ve sonrası OK ya da `Failed (n)` ile biter; eskileri ortamın kendi
-   satırlarıyla — NOR flash'ın "Protected 1 sectors"ı, yedekli bir SPI flash'ın "Valid
-   environment: 2"si, bir EEPROM için hiçbir şey; bir NAND'ın "Skipping bad block"u hata
-   değildir). Yalnızca açık bir başarısızlık işi başarısız sayar ve bir geri okumanın
-   ardından bir kez daha denenir; ikisi de olmayan bir yanıt, geri okuma tuttuktan sonra bir
-   uyarıyla kaydedilmiş sayılır (bir sıfırlama denetler: *sıfırladıktan sonra denetle*).
-   Kalıcı ortamı olmayan bir kart "uygulandı, kalıcı değil" gösterir. İstenirse
-   **sıfırlayıp yeniden denetleme**: bu denetim başarısız olursa iş, ortamın (saveenv ile)
-   kaydedildiğini ve ardından gelen denetimin başarısız olduğunu söyler. Bir iş saveenv'in
-   yanıtını beklerken eşleme yeniden başlatılmaz (bağlantı noktasını kapatmak DTR ve RTS'yi
-   düşürür; buna göre kablolanmış bir kartı sıfırlar).
+7. **`saveenv`**: hush'ta `saveenv && echo s2n-saved-<nonce>` olarak gönderilir ve
+   yalnızca nonce geri gelince kaydedilmiş sayılır — saveenv'in kendi dönüş kodu (başarısız
+   her kaydetme, hiçbir şey yazdırmayanlar da, başarısızlık döner). Yanıtı da U-Boot'un
+   kaynaklarının her ortam ve sürüm için yazdırdığı gibi okunur (2018.03 ve sonrası OK ya da
+   `Failed (n)` ile biter; eskileri ortamın kendi satırlarıyla — NOR flash'ın "Protected 1
+   sectors"ı, yedekli bir SPI flash'ın "Valid environment: 2"si, bir EEPROM için hiçbir şey;
+   "No MMC card found", "** Bad device" başarısızlıktır; bir NAND'ın "Skipping bad block"u
+   değildir). Basit ayrıştırıcıda (`&&` yok) yalnızca yanıt karar verir; bilinen bir başarı
+   ya da başarısızlık olmayan bir yanıt kayıtlı ortamın **bilinmediği** anlamına gelir (asla
+   "kaydedildi" değil). Bir başarısızlık bir geri okumanın ardından bir kez daha denenir —
+   saveenv'in yanıtı U-Boot'un varsayılan ortamına düştüğünü söylüyorsa değil (başarısız bir
+   SPI flash yoklaması: o zaman asla kaydetmeyin, sıfırlayın). Kalıcı ortamı olmayan bir kart
+   "uygulandı, kalıcı değil" gösterir. İstenirse **sıfırlayıp yeniden denetleme** (kayıtlı
+   kopya bir sıfırlamadan sonra geri okunur; U-Boot o zaman "bad CRC" derse kayıtlı kopya
+   bozuktur). saveenv çalışırken gelen bir durdurma onu kesmez: yanıtı beklenir. Bir iş onu
+   beklerken eşleme yeniden başlatılmaz, bir sunucu durdurması (işleri durdurmadan önce, en
+   çok 30 saniye) bekler ve bir güncelleme çalışan her önyükleyici işini bekler (bağlantı
+   noktasını kapatmak DTR ve RTS'yi düşürür; buna göre kablolanmış bir kartı sıfırlar).
 
 **`saveenv`'den önce hiçbir şey kalıcı olmaz ve bir başarısızlık geri alınır:** bir iş
-kartın RAM'deki ortamını ilk kez değiştirmeden önce eşleme diskte **kaydedilmemiş
-değişiklikleri var** diye işaretlenir (konsolun bölmesinde görünür); işaret, `saveenv`
-onları kaydettiğinde ya da iş onları geri aldığında gider. Bir iş ilk değişikliğinden sonra
+kartın RAM'deki ortamını ilk kez değiştirmeden önce o eşlemedeki kart diskte
+**kaydedilmemiş değişiklikleri var** diye işaretlenir (konsolun bölmesinde görünür; işaret
+kartın serial# ve ethaddr'ını tutar, böylece başka bir bağlantı noktasına geçmiş bir kart —
+başka sırayla geri gelen USB adaptörleri — yine tanınır, işaretli eşlemedeki başka bir kart
+da engellenmez); işaret, `saveenv` onları kaydettiğinde ya da iş onları geri aldığında
+gider. Okunamayan bir işaret dosyası da işaret sayılır. Bir iş ilk değişikliğinden sonra
 başarısız olursa ya da durdurulursa kart sıfırlanır (profilin bir yolu varsa ve iş buna
 izinliyse) ya da değişenler yedekten geri konur (bir değişken yalnızca yedek onun olmadığını
 kanıtlıyorsa silinir) ve denetlenir. Bu yapılamazsa — ya da ser2netweb arada durur, çöker
@@ -1975,7 +1995,8 @@ yazar — U-Boot'un ayrıştırıcıları ters eğik çizgiyi tek tırnak içind
 profilin tırnaklaması, şablonlarının sürdüğü komut satırı içindir — `single` (tek tırnak ya
 da ters eğik çizgi yok), `double` (`\ " $` ve ters tırnak kaçışlanır, `!` yok),
 `backslash`, `none` (yalnızca düz değerler) — ve değerleri asla `-` ile başlamaz (şablonun
-komutuna bir seçenek olurdu); sıfırlama komutu parametresiz sabit bir komuttur; bir
+komutuna bir seçenek olurdu), bir `none` değerinin hiçbir sözcüğü de `-` ile başlamaz;
+sıfırlama komutu parametresiz sabit bir komuttur; bir
 sıfırlama webhook'unun yönlendirmesi izlenmez.
 
 **Kipler:** **birleştir** (yalnızca listelenen değişkenler değişir), **tam** (diğerleri
