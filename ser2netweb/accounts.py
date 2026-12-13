@@ -345,7 +345,9 @@ def apply_here(request: dict, config_path: str) -> str:
         raise AccountError(f"cannot read {config_path}: {e}") from None
     change = apply(config, request)
     try:
-        store.save(config, validate=False)  # an unrelated bad setting must not block this
+        # (an unrelated bad setting must not block this; its author: changes.VIA_CLI)
+        store.save(config, validate=False, author={
+            "user": ACTOR, "via": "cli", "ip": "", "what": str(request.get("action") or "")})
     except OSError as e:
         raise AccountError(f"cannot write {config_path}: {e}") from None
     write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",

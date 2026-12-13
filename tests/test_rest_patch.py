@@ -91,20 +91,24 @@ def test_spec():
                 assert o["security"] == [], rel
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
-            # (the trace files, the CAN timelines and the preview of a CAN bus's history
-            # replay are the GETs a viewer token may not make, a fleet rollout's status, the
-            # Fleet updates page's GETs and the history's archive destinations the ones only
-            # an admin token may; a search in a line's traffic history and a download that
-            # holds the traffic are refused to a viewer token)
+            # (the trace files, the CAN timelines, the preview of a CAN bus's history replay
+            # and the console's commands and jobs are the GETs a viewer token may not make, a
+            # fleet rollout's status, the Fleet updates page's GETs and the history's archive
+            # destinations the ones only an admin token may, the bootloader environment's GETs
+            # an operator's; a search in a line's traffic history and a download that holds
+            # the traffic are refused to a viewer token)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
                                         or rel == "/can/buses/{bid}/replays/history/preview"
                                         or rel in ("/history/{key}/events",
                                                    "/history/{key}/export")
+                                        or rel.startswith("/console")
                                         or rel == "/updates/rollout"
                                         or rel in ("/fleet/nodes", "/fleet/actions")
-                                        or rel.startswith("/history/archive")),\
+                                        or rel.startswith("/history/archive")
+                                        # (the bootloader environment's GETs: operators)
+                                        or "/bootenv" in rel),\
                 (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":

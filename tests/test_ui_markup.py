@@ -588,7 +588,9 @@ def test_number_fields_required():
                 # (blank: packing off, the default linger, no return to the first target)
                 "opt_pack_gap_ms", "opt_pack_max_bytes", "network_port_linger_s",
                 "network_failover_return_s"}
-    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"]
+    # (a <template>'s fields have no name until app.js puts a copy into the form)
+    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"
+               and n.attrs.get("name")]
     bad = [n.attrs["name"] for n in numbers if ("required" in n.attrs) == (n.attrs["name"] in blank_ok)]
     assert numbers and not bad, bad
     assert {"serial_custom_baud", "network_port", "opt_trace_keep"} <= {n.attrs["name"] for n in numbers}
@@ -1559,6 +1561,73 @@ def test_can_js_inserts_no_server_html():
     print("CAN scripts: server texts as textContent, no HTML sinks  OK")
 
 
+def test_console_commands_panel():
+    """The console's commands panel (issue #199): its script loads on the dashboard only,
+    puts server texts in as text (no HTML sinks), and its texts are on the page; the panel
+    is there for a console that types to the device only."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "console-commands.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    assert "textContent" in src
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/console-commands.js?v=" in head, "the dashboard loads the panel's script"
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=False, cmd_account=True)
+    assert 'id="console-cmds"' in out and 'id="cmds-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-console-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["run"] == "Run"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "console-cmds" not in console.render(mid="a", mapping_name="a", **flags)
+    print("console commands panel: its script on the dashboard, no HTML sinks, its texts on "
+          "the page, only on a console that types to the device  OK")
+
+
+def test_bootenv_pane():
+    """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
+    the Bootloader page, puts server texts in as text (no HTML sinks); the console's button
+    and pane come with the commands panel only; the page has its texts."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert writes and all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=True, cmd_account=True)
+    assert "data-bootenv-open" in out and 'id="bootenv-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-bootenv-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
+    page = env.get_template("bootenv.html")
+    head = "".join(page.blocks["head"](page.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    # a preview (3.6.0): the page and the pane carry the badge and the note to the guide
+    texts = json.loads(html.unescape(texts.group(1)))
+    assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
+        "/docs/GUIDE.md#bootloader-environment"), texts
+    assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
+    assert "data-be-preview" in env.loader.get_source(env, "bootenv.html")[0]
+    assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
+    tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
+    assert tr["Preview"] == "Önizleme"
+    print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
+          "the console's button and pane with the commands panel only  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -1600,6 +1669,8 @@ def main():
     test_can_form()
     test_can_recording()
     test_can_js_inserts_no_server_html()
+    test_console_commands_panel()
+    test_bootenv_pane()
     print("\nPASS: UI markup contract")
 
 

@@ -301,6 +301,52 @@ document.addEventListener("DOMContentLoaded", function () {
   syncPortPaths(document);
 });
 
+// 2b') The mapping form's content rules ([data-content-rules]): "Add a rule" puts a copy
+//      of the row template at the end, Remove takes its row out. Then the rows' fields are
+//      numbered (opt_cr<N>_<key>, from their data-cr) and opt_content_rules_shown says how
+//      many rows there are, so the save reads exactly the rows shown. The pattern's
+//      example follows the match type.
+function numberContentRules(box) {
+  var rows = box.querySelectorAll("[data-cr-rows] > [data-cr-row]");
+  rows.forEach(function (row, i) {
+    row.querySelectorAll("[data-cr]").forEach(function (f) {
+      f.name = "opt_cr" + i + "_" + f.getAttribute("data-cr");
+    });
+  });
+  var count = box.querySelector("[data-cr-count]");
+  if (count) count.value = String(rows.length);
+  var add = box.querySelector("[data-cr-add]");
+  if (add) add.disabled = rows.length >= Number(box.getAttribute("data-max") || 20);
+}
+document.addEventListener("click", function (e) {
+  var add = e.target.closest ? e.target.closest("[data-cr-add]") : null;
+  var remove = e.target.closest ? e.target.closest("[data-cr-remove]") : null;
+  var box = (add || remove) ? (add || remove).closest("[data-content-rules]") : null;
+  if (!box) return;
+  if (add) {
+    var tpl = box.querySelector("template[data-cr-template]");
+    var row = tpl.content.firstElementChild.cloneNode(true);
+    row.querySelectorAll('[data-cr="pattern"], [data-cr="interval_s"]').forEach(function (f) {
+      f.required = true;
+    });
+    box.querySelector("[data-cr-rows]").appendChild(row);
+    numberContentRules(box);
+    var first = row.querySelector('[data-cr="pattern"]');
+    if (first) first.focus();
+  } else {
+    var gone = remove.closest("[data-cr-row]");
+    if (gone) gone.parentNode.removeChild(gone);
+    numberContentRules(box);
+  }
+  var form = box.closest("form.mform");
+  if (form) form.setAttribute("data-dirty", "1");
+});
+document.addEventListener("change", function (e) {
+  if (!(e.target.matches && e.target.matches('[data-cr="match"]'))) return;
+  var pattern = e.target.closest("[data-cr-row]").querySelector('[data-cr="pattern"]');
+  if (pattern) pattern.placeholder = pattern.getAttribute("data-ph-" + e.target.value) || "";
+});
+
 // 2c) <form data-confirm="question">, or a <button data-confirm> that submits it: ask
 //     before submitting (plain forms; htmx elements use hx-confirm). Delegated, so no
 //     inline JS is needed (CSP). The button's question is asked when it submits.

@@ -172,7 +172,7 @@ def make_state(tmp, **updates):
     st.audit = lambda ip, action, detail="", user="": st.audits.append((ip, action, detail, user))
     # (the backup of config.json: noted with whether the hand-over was still to come)
     st.store = types.SimpleNamespace(
-        backup_current=lambda: st.backups.append(install.read_pending(tmp) is None)
+        backup_current=lambda **_kw: st.backups.append(install.read_pending(tmp) is None)
         or "config-20261204T000000Z.json")
     return st
 

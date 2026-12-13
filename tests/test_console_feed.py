@@ -188,7 +188,9 @@ class Harness:
         self.state = types.SimpleNamespace(
             config=self.cfg, revoked_sessions=None, log=self.logs.append,
             supervisor=types.SimpleNamespace(get_runner=self.runners.get),
-            view_records=types.SimpleNamespace(open=lambda *a, **k: True))
+            view_records=types.SimpleNamespace(open=lambda *a, **k: True),
+            # a console's end tells the console jobs (their repeating commands)
+            sequences=types.SimpleNamespace(console_closed=lambda *a: None))
         handlers = {r.path.rsplit("/", 1)[1]: r.endpoint
                     for r in console.routes(Ctx(None, self.state))}
         self.console, self.traffic = handlers["console"], handlers["traffic"]

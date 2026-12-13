@@ -19,7 +19,7 @@ from fakeserver import ADMIN, OPERATOR, FakeServer
 from support import PACKAGE_ROOT, skip, until
 
 from ser2netweb_can import SyncCanClient, outgoing
-from ser2netweb_can.bridge import Bridge
+from ser2netweb_can.bridge import Bridge, BridgeError
 from ser2netweb_can.bridge_vcan import CAN_RAW_ERR_FILTER, CAN_RAW_FD_FRAMES, SOL_CAN_RAW, VcanPort
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_RTR_FLAG, F_BRS,
                                    F_FD, F_TX)
@@ -64,6 +64,19 @@ def write_classic(sock: Any, can_id: int, data: bytes, length: Optional[int] = N
 
 def write_fd(sock: Any, can_id: int, data: bytes, flags: int = 0) -> None:
     sock.send(FD.pack(can_id, len(data), flags | 0x04, 0, 0, data))
+
+
+class VcanName(unittest.TestCase):
+    """An empty name would bind the CAN socket to every CAN interface of the host: refused
+    before any socket is made (no vcan needed)."""
+
+    def test_empty_or_odd_names_are_refused(self) -> None:
+        for name in ("", "  ", "vcan0/../x"):
+            with self.assertRaises(BridgeError):
+                VcanPort(name)
+
+    def test_a_name_is_kept(self) -> None:
+        self.assertEqual(VcanPort("vcan0").name, "vcan0")
 
 
 class VcanBridge(unittest.TestCase):

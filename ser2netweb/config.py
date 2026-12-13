@@ -28,6 +28,7 @@ import re
 import secrets
 import socket
 import tempfile
+import threading
 import time
 import typing
 import unicodedata
@@ -35,8 +36,10 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
-from . import __version__, envvars, i18n
+from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
+from .bootenv import section as _bootenv
+from .sequences import library as _library
 from .textfold import fold  # how names compare; still importable as ser2netweb.config.fold
 
 # ---------------------------------------------------------------------------
@@ -278,6 +281,9 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "history",            # (ser2netweb/history/)
+                       "transfers",          # (ser2netweb/sequences/jobs.py: uploads)
+                       "jobs",               # (ser2netweb/sequences/store.py)
+                       "bootenv",            # (ser2netweb/bootenv/snapshots.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
@@ -1367,6 +1373,115 @@ def console_charset(encoding: str) -> str:
     return "".join("." if "\x80" <= c <= "\x9f" else c for c in chars)
 
 
+# A mapping's content rules (MappingOptions.content_rules; ser2netweb/contentrules.py says
+# what they match, ser2netweb/contentwatch.py runs them)
+CONTENT_RULES_MAX = contentrules.RULES_MAX
+CONTENT_MATCH_TYPES = contentrules.MATCH_TYPES
+CONTENT_DIRECTIONS = contentrules.DIRECTIONS
+CONTENT_INTERVAL_DEFAULT_S = contentrules.INTERVAL_DEFAULT_S
+
+
+@dataclass
+class ContentRule:
+    """A text, regular expression or hex pattern in a mapping's traffic: what the device
+    sends (from_device), what is sent to it (to_device; a serial-to-serial bridge: port A
+    sends, port B sends) or both. A match is written to the mapping's log and sent as the
+    notification content_match, at most once per min_interval_s (the matches in between
+    are counted in the next one). A regular expression whose search took too long is
+    switched off by ser2netweb (enabled false), disabled_reason saying when and why; it is
+    cleared when the rule is switched on again."""
+    name: str = ""                 # what the notification calls it ("" = its pattern)
+    match: str = "text"            # CONTENT_MATCH_TYPES
+    pattern: str = ""
+    direction: str = "from_device"  # CONTENT_DIRECTIONS
+    min_interval_s: int = contentrules.INTERVAL_DEFAULT_S
+    enabled: bool = True
+    disabled_reason: str = ""
+
+
+def content_rule_problem(rule: ContentRule) -> Optional[str]:
+    """Why `rule` can't be used (in the UI's language), None when it can. An edit refuses
+    such a rule (MappingConfig.validate_input); one stored in config.json is not used, with
+    a line in the mapping's log (contentwatch). A regular expression that may take long is
+    no problem here (content_rule_warnings; contentworker's time limit guards it)."""
+    low, high = contentrules.INTERVAL_RANGE_S
+    if not isinstance(rule.name, str) or len(rule.name) > contentrules.NAME_MAX \
+            or _CONTROL_CHARS.search(rule.name):
+        return _("the name is text of at most {0} characters, without control "
+                 "characters").format(contentrules.NAME_MAX)
+    if rule.match not in CONTENT_MATCH_TYPES:
+        return _("the match type must be one of {0}").format(_choices(CONTENT_MATCH_TYPES))
+    if rule.direction not in CONTENT_DIRECTIONS:
+        return _("the direction must be one of {0}").format(_choices(CONTENT_DIRECTIONS))
+    if not _is_int(rule.min_interval_s) or not low <= rule.min_interval_s <= high:
+        return _("the time between notifications must be {0} to {1} seconds").format(low, high)
+    if not isinstance(rule.enabled, bool):
+        return _("enabled must be true or false")
+    if not isinstance(rule.disabled_reason, str) or \
+            len(rule.disabled_reason) > contentrules.REASON_MAX:
+        return _("disabled_reason is text of at most {0} characters").format(
+            contentrules.REASON_MAX)
+    return contentrules.pattern_problem(rule.match, rule.pattern)
+
+
+def content_rule_text(index: int, rule: ContentRule, text: str) -> str:
+    """"Content rule 2 (Boot): <text>." for a rule's problem or warning (`index`: 0-based;
+    the name, when it has one, at most 40 characters)."""
+    name = contentrules.label(rule.name, "") if isinstance(rule.name, str) else ""
+    which = f"{index + 1} ({name[:39] + '…' if len(name) > 40 else name})" if name \
+        else str(index + 1)
+    return _("Content rule {0}: {1}.").format(which, text)
+
+
+def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
+    """What an edit is told about its regular expression rules whose search may take very
+    long (contentrules.regex_warning; in the UI's language): they are taken, and a search
+    that does take longer than contentrules.LIMIT_S switches the rule off."""
+    out = []
+    limit = f"{contentrules.LIMIT_S * 1000:g}"
+    for i, rule in enumerate(rules):
+        if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
+            took = contentrules.PROBED.get(rule.pattern, 0.0)   # (the edit's probe)
+            if took >= contentrules.LIMIT_S:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms on this machine, more than the {1} "
+                    "ms a search may take: traffic like it would switch the rule off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif took > contentrules.LIMIT_S * contentrules.WARN_PART:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms, near the {1} ms a search may take: "
+                    "on a slower or busier machine the rule may be switched off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif warning := contentrules.regex_warning(rule.pattern):
+                out.append(content_rule_text(i, rule, warning + _(
+                    " (if a search takes longer than {0} ms, the rule is switched off)").format(
+                        limit)))
+    return out
+
+
+def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[ContentRule]:
+    """options.content_rules as stored: a list of rule objects. Anything else is no list
+    of rules (a note: loading goes on without them, an edit refuses it), an entry that is
+    no object is left out (a note); each rule's values are read as its fields' types. A
+    rule that is on has no disabled_reason (a REST client that switches one on again needs
+    not clear it)."""
+    if value is None or value == []:
+        return []
+    if not isinstance(value, list):
+        notes.append(FieldNote(path, "invalid", value, [], "list"))
+        return []
+    out = []
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        rule = ContentRule(**_read_fields(ContentRule, item, notes, f"{path}[{i}]."))
+        if rule.enabled is True:
+            rule.disabled_reason = ""
+        out.append(rule)
+    return out
+
+
 @dataclass
 class MappingOptions:
     banner: str = ""
@@ -1436,13 +1551,20 @@ class MappingOptions:
     # sent to it gets no answer (a device that speaks when asked, e.g. Modbus RTU).
     no_data_alarm_s: int = 0
     no_data_reply_only: bool = False
+    # Content rules (ContentRule, at most CONTENT_RULES_MAX): a text, regular expression or
+    # hex pattern in the traffic is logged and notified (contentwatch.py). Written to
+    # config.json only when there are any (a release before 3.6.0 drops the key).
+    content_rules: list[ContentRule] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
                   path: str = "") -> "MappingOptions":
         d = dict(d or {})
         notes = [] if notes is None else notes
-        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path))
+        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path,
+                                             skip=("content_rules",)),
+                              content_rules=_content_rules(d.get("content_rules"), notes,
+                                                           path + "content_rules"))
         opts.idle_timeout_s = _legacy_seconds(opts.idle_timeout_s)
         opts.trace_both = trace_file_name(opts.trace_both)
         if not (_is_number(opts.trace_until) and math.isfinite(opts.trace_until)
@@ -2074,16 +2196,21 @@ class MappingConfig:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("input_notes", None)
+        if not d["options"]["content_rules"]:
+            # only when there are any: a config.json without them stays as it was
+            del d["options"]["content_rules"]
         return d
 
     def input_warnings(self) -> list[str]:
         """What an edit (REST API, import) is told about the data it sent: keys that are no
-        setting, settings replaced by supported ones (in the request's language; the REST
+        setting, settings replaced by supported ones, content rules whose regular expression
+        may take very long (content_rule_warnings) (in the request's language; the REST
         API's is English)."""
         unknown = [n.path for n in self.input_notes if n.kind == "unknown"]
         out = ([_("Not settings of this version, so they are ignored: {0}.").format(
             ", ".join(unknown))] if unknown else [])
-        return out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+        return (out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+                + content_rule_warnings(self.options.content_rules))
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -2244,6 +2371,7 @@ class MappingConfig:
         if self.options.console_encoding not in CONSOLE_ENCODINGS:
             raise ConfigError(_("Unknown console text encoding {0}: use one of {1}.").format(
                 repr(self.options.console_encoding), ", ".join(CONSOLE_ENCODINGS)))
+        self._validate_content_rules()
         if self.kind == "net" and self.network.protocol == "modbus":
             low, high = MODBUS_TIMEOUT_RANGE_S
             timeout = self.options.modbus_response_timeout_s
@@ -2437,6 +2565,18 @@ class MappingConfig:
                                    "certificate's key?"),
             }[e.kind]
             raise ConfigError(text.format(e.path, e.detail)) from None
+
+    def _validate_content_rules(self) -> None:
+        """The content rules an edit may set (content_rule_problem), at most
+        CONTENT_RULES_MAX; validate() leaves them alone (one stored that can't be used is
+        not used, with a line in the mapping's log)."""
+        rules = self.options.content_rules
+        if len(rules) > CONTENT_RULES_MAX:
+            raise ConfigError(_("A mapping has at most {0} content rules.").format(
+                CONTENT_RULES_MAX))
+        for i, rule in enumerate(rules):
+            if problem := content_rule_problem(rule):
+                raise ConfigError(content_rule_text(i, rule, problem))
 
     def _validate_udp_peer(self) -> None:
         """A UDP mapping's reply address and peer timeout (an edit's rules: a stored
@@ -3057,9 +3197,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "fleet", "healthz",
-                            "history", "lang", "licenses", "login", "logout", "metrics",
-                            "settings", "setup", "static"})
+RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
+                            "fleet", "healthz", "history", "lang", "licenses", "login",
+                            "logout", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3451,9 +3591,17 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "history_paused", "history_gap", "history_broken",
                  # its archive destinations (#197): one that fails, a line about to drop
                  # data a destination has not got yet
-                 "archive_failing", "archive_behind")
+                 "archive_failing", "archive_behind",
+                 # a mapping's content rule matched its traffic, or was switched off because
+                 # its regular expression took too long (ser2netweb/contentwatch.py)
+                 "content_match", "content_rule_off",
+                 # a two-step reset's power-on request failed: a board may be powered off
+                 # (ser2netweb/bootenv/power.py)
+                 "board_power_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
-NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
+NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back",
+                         # (a safety one: also sent where device_lost is ticked, notify.py)
+                         "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
 
@@ -4645,9 +4793,12 @@ class PersonalToken(ApiToken):
 
 # the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
 # "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
-# installs updates; and for a collector of the traffic history (3.6.0): "history-read"
-# reads every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES)
-API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update", "history-read")
+# installs updates; for a collector of the traffic history (3.6.0): "history-read" reads
+# every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES); and
+# (3.6.0) "bootenv-apply": the bootloader environment's calls only, as an admin applies
+# (web/routes/bootenv.py)
+FLEET_SCOPES = ("fleet-monitor", "fleet-update")
+API_TOKEN_SCOPES = (*FLEET_SCOPES, "history-read", "bootenv-apply")
 
 
 @dataclass
@@ -4968,6 +5119,12 @@ class AppConfig:
     fleet: FleetSettings = field(default_factory=FleetSettings)
     # the traffic history's sizes (3.6.0; written only when they differ from the default)
     history: HistorySettings = field(default_factory=HistorySettings)
+    # the console's saved commands and sequences: shared, per mapping, per account
+    # (3.6.0; ser2netweb/sequences/library.py; written only when it has some)
+    console_library: dict[str, Any] = field(default_factory=_library.empty)
+    # the bootloader environment profiles and the mappings' default environments (3.6.0;
+    # ser2netweb/bootenv/section.py; admins edit it; written only when it has some)
+    bootenv: dict[str, Any] = field(default_factory=_bootenv.empty)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -5004,6 +5161,7 @@ class AppConfig:
                "scoped_api_tokens", "fleet", "history", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
+               "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
@@ -5030,6 +5188,9 @@ class AppConfig:
         history = HistorySettings.from_dict(d.get("history"), history_notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
+        library_notes: list[str] = []
+        console_library = _library.normalize(d.get("console_library"), library_notes)
+        bootenv = _bootenv.normalize(d.get("bootenv"), library_notes)
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
@@ -5048,6 +5209,8 @@ class AppConfig:
             updates=updates,
             fleet=fleet,
             history=history,
+            console_library=console_library,
+            bootenv=bootenv,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -5124,6 +5287,7 @@ class AppConfig:
         cfg.load_notes += update_notes
         cfg.load_notes += fleet_notes
         cfg.load_notes += history_notes
+        cfg.load_notes += library_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
                 "LDAP: the directory server's certificate is now checked (LDAPS / StartTLS): "
@@ -5292,6 +5456,12 @@ class AppConfig:
             # only when it is not the default (a release before 3.6.0 drops the key; every
             # line keeps 100 MB of traffic history when there is none)
             **({"history": self.history.to_dict()} if self.history != HistorySettings() else {}),
+            # only when it has something (a release before 3.6.0 drops the key, with the
+            # saved commands)
+            **({"console_library": raw} if (raw := _library.to_raw(self.console_library))
+               else {}),
+            # the same for the bootloader environment's profiles and defaults
+            **({"bootenv": raw_env} if (raw_env := _bootenv.to_raw(self.bootenv)) else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
@@ -5999,6 +6169,10 @@ BACKUPS_KEPT = 50
 # never the newest BACKUPS_MIN_KEPT: a clock far ahead must not take every way back
 BACKUPS_MIN_KEPT = 5
 _BACKUP_NAME = re.compile(r"^config-\d{8}T\d{6}Z(-\d+)?\.json$")
+# in backups/: who wrote each backup, by its name ({"user", "via", "ip", "what", "time"}),
+# noted when it is written (ConfigStore.authors; the change history, changes.py). A release
+# before 3.6.0 leaves it as it is (it lists only the names above).
+AUTHORS_FILE = "authors.json"
 
 
 def now() -> float:
@@ -6030,7 +6204,11 @@ class ConfigStore:
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept. Starting and
     stopping mappings takes no backup of its own (save(backup=False)), so it doesn't push
-    the backups of real changes out. A new name always sorts first, also when the clock
+    the backups of real changes out, and the newest keeps the time of the change that made
+    it. Who wrote each backup (the account, how: the web UI, the REST API, a cluster node,
+    the command line, ser2netweb itself) is noted next to it as it is written
+    (AUTHORS_FILE, authors(): the change history, changes.py). A new name always sorts
+    first, also when the clock
     went back (it then takes the newest name's time, with the next number). Backups are
     never read back on their own: restoring one is an explicit admin action (deleting
     config.json alone leaves them, and the next admin sees them in Settings). An admin can
@@ -6077,6 +6255,7 @@ class ConfigStore:
         self.backup_dir = os.path.join(directory, "backups")
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._authors_lock = threading.Lock()   # (saves run in worker threads)
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
@@ -6096,7 +6275,10 @@ class ConfigStore:
             config = AppConfig()
         else:
             text, seen = self.read_current()
-            config = AppConfig.from_dict(json.loads(text))
+            doc = json.loads(text)
+            filled = fill_missing_ids(doc)
+            config = AppConfig.from_dict(doc)
+            config.ids_created = config.ids_created or filled
             self.note_read(seen)
         config.load_notes.extend(self.notes)
         return config
@@ -6154,7 +6336,8 @@ class ConfigStore:
         mine.pop("written_by", None)
         return on_disk == mine
 
-    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True) -> bool:
+    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True,
+             author: Optional[dict[str, Any]] = None) -> bool:
         """Atomically persist config to a single file (validates first: what start-up
         accepted while broken may stay as it was, see AppConfig.validate_for_save).
 
@@ -6164,9 +6347,15 @@ class ConfigStore:
         validate=False is for a change the caller checked itself and that must not
         fail on an unrelated setting (account recovery, ser2netweb/accounts.py; start-up right
         after tolerate_problems(), runtime.prepare_config).
-        backup=False: a change only of which mappings run (start / stop). It takes no backup
-        of its own: when the newest backup is the file it replaces, the new file takes its
-        place (as the newest backup, under a new name); otherwise it is kept as usual.
+        backup=False: a change only of which mappings run (start / stop), or of a timed
+        capture's end. It takes no backup of its own: when the newest backup is the file it
+        replaces and the new file differs from it only there (_only_run_state), the new
+        file takes its place (as the newest backup, under that one's time with the next
+        number, and its author); otherwise it is kept as usual (with `author`: something
+        else that was kept in memory only goes in too, under its own version).
+        author: who writes it ({"user", "via", "ip", "what"}), noted with the backup of what
+        is written (authors()); the replaced file of an edit made outside ser2netweb is noted
+        as via "file". None: nothing is noted.
         Returns whether the configuration config.json held before is kept in backups/
         (False: that backup could not be written; logged)."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
@@ -6178,7 +6367,7 @@ class ConfigStore:
             current, current_seen = None, None  # first save: nothing to keep
         if current == data:  # config.json holds this already: nothing to write
             config.tolerated = still_accepted
-            self._add_backup(data)  # (newest already, unless backups/ was emptied)
+            self._add_backup(data, author=author)  # (newest already, unless backups/ was emptied)
             self._seen = current_seen
             return True
         # an edit made outside ser2netweb, which this save replaces (kept, and reported)
@@ -6186,10 +6375,15 @@ class ConfigStore:
                    and current_seen.digest != self._seen.digest)
         kept, replaces, kept_as = True, None, ""
         if current is not None:
-            if not backup and (newest := self._newest()) is not None and newest[1] == current:
+            if not backup and (newest := self._newest()) is not None and newest[1] == current \
+                    and _only_run_state(current, data):
                 replaces = newest[0]  # the newest backup is the file replaced: it goes
             else:
-                kept_as = self._add_backup(current)
+                edited = None
+                if outside and author is not None and current_seen is not None:
+                    edited = {"via": "file", "time": (current_seen.key[0] / 1e9
+                                                      if current_seen.key else 0.0)}
+                kept_as = self._add_backup(current, author=edited)
                 kept = bool(kept_as)
 
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".cfg.", suffix=".tmp")
@@ -6209,7 +6403,9 @@ class ConfigStore:
         # written: only now does a part this save fixed stop being accepted while broken
         config.tolerated = still_accepted
         _fsync_dir(directory)
-        if self._add_backup(data, prune=replaces is None) and replaces is not None:
+        if self._add_backup(data, prune=replaces is None, takes_place_of=replaces,
+                            author=author) \
+                and replaces is not None:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.backup_dir, replaces))
         if outside and current_seen is not None:
@@ -6241,11 +6437,16 @@ class ConfigStore:
                 return None
         return None
 
-    def _add_backup(self, current: str, *, prune: bool = True) -> str:
+    def _add_backup(self, current: str, *, prune: bool = True,
+                    takes_place_of: Optional[str] = None,
+                    author: Optional[dict[str, Any]] = None) -> str:
         """Make `current` (a config.json's text) the newest backup, unless it is that
         already; its name when it is now, "" when not. Best effort: a failing backup is
         logged, and never stops the save itself. The name sorts first: when the clock is
-        behind the newest backup, the new one takes that one's time with the next number."""
+        behind the newest backup, the new one takes that one's time with the next number.
+        `takes_place_of`: the newest backup, which the new one replaces (save(backup=False)):
+        it takes that one's time with the next number, and its author. `author`: who wrote
+        it, noted for the new backup (authors(); "time" is added when it has none)."""
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
             lock_down_dir(self.backup_dir)
@@ -6254,7 +6455,9 @@ class ConfigStore:
                 return newest[0]  # this version is already the newest backup
             clock = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now()))
             stamp = clock
-            if newest is not None and (top := _backup_order(newest[0])[0]) > clock:
+            if takes_place_of is not None and _backup_order(takes_place_of)[0]:
+                stamp = _backup_order(takes_place_of)[0]
+            elif newest is not None and (top := _backup_order(newest[0])[0]) > clock:
                 stamp = top
                 if not self._clock_noted:
                     self._clock_noted = True
@@ -6278,21 +6481,106 @@ class ConfigStore:
                 if old != name:  # (it sorts first; never the one just written)
                     with contextlib.suppress(OSError):
                         os.remove(os.path.join(self.backup_dir, old))
+            if takes_place_of is not None:   # (the same change: its author stays)
+                author = self.authors().get(takes_place_of)
+            if author is not None:
+                self._note_author(name, {**author, "time": author.get("time") or now()})
             return name
         except OSError as e:
             self.log(f"WARNING: could not keep a backup of config.json in {self.backup_dir}: "
                      f"{e}")
             return ""
 
-    def backup_current(self) -> str:
-        """Make config.json as it is on disk now the newest backup (before an update hands
-        over to another version); its name, "" when there is no config.json or the backup
-        could not be written (logged). Blocking."""
+    def backup_current(self, author: Optional[dict[str, Any]] = None,
+                       text: Optional[str] = None) -> str:
+        """Make config.json as it is on disk now (`text`: this text of it, which a reload
+        applied) the newest backup (before an update hands over to another version, after a
+        reload); its name, "" when there is no config.json or the backup could not be
+        written (logged). `author`: as save()'s. Blocking."""
+        if text is None:
+            try:
+                text, _seen = self.read_current()
+            except OSError:
+                return ""
+        return self._add_backup(text, author=author)
+
+    def _authors_path(self) -> str:
+        return os.path.join(self.backup_dir, AUTHORS_FILE)
+
+    def _read_authors(self) -> dict[str, dict[str, Any]]:
         try:
-            current, _seen = self.read_current()
-        except OSError:
-            return ""
-        return self._add_backup(current)
+            with open(self._authors_path(), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(doc, dict):
+            return {}
+        return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def authors(self) -> dict[str, dict[str, Any]]:
+        """Who wrote each backup there is ({"user", "via", "ip", "what", "time"}), by its
+        name; a backup written before 3.6.0, or by a call that names nobody, has none.
+        Blocking."""
+        names = set(self.backup_names())
+        return {k: v for k, v in self._read_authors().items() if k in names}
+
+    def _note_author(self, name: str, author: dict[str, Any]) -> None:
+        """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
+        are (as bounded as they are). Best effort: logged when it can't be written."""
+        entry: dict[str, Any] = {k: author[k] for k in ("user", "via", "ip", "what", "time")
+                                 if k in author}
+        self._rewrite_authors(lambda kept: {**kept, name: entry}, f"backup {name}")
+
+    def _rewrite_authors(self, change: Any, what: str) -> int:
+        """AUTHORS_FILE with `change` applied ({name: author} -> {name: author}), keeping only
+        the backups there are; how many entries it took out. Written only when it differs.
+        Best effort: logged when it can't be written."""
+        with self._authors_lock:
+            try:
+                names = set(self.backup_names())
+                before = self._read_authors()
+                kept = {k: v for k, v in change(before).items() if k in names}
+                if kept == before:
+                    return 0
+                if kept:
+                    _replace_file(self.backup_dir, self._authors_path(),
+                                  json.dumps(kept, indent=1, ensure_ascii=False))
+                else:
+                    remove_when_free(self._authors_path())
+                return len(set(before) - set(kept))
+            except OSError as e:
+                self.log(f"WARNING: could not update who wrote the configuration backups "
+                         f"({what}) in {self._authors_path()}: {e}")
+                return 0
+
+    def remove_author(self, username: str) -> int:
+        """Take the notes of what the account named `username` wrote out of AUTHORS_FILE: as
+        itself, with one of its access tokens ("NAME (token:…)") or through another cluster
+        node ("cluster-peer:NODE/NAME"), in any letter case (an LDAP name is matched so: the
+        spelling typed at a sign-in is noted; an OIDC account that differs from another only
+        in letter case loses that one's notes too - more erased, never less); and the name
+        out of the requests the others' notes keep ("POST /settings/users/NAME/delete" -> ".../…/delete"). Returns
+        how many notes went. Blocking."""
+        name = username.casefold()
+
+        def mine(author: dict[str, Any]) -> bool:
+            user = str(author.get("user") or "").casefold()
+            return (user == name or user.startswith(f"{name} (")
+                    # (NODE has no "/": the user after the first one, which may have more)
+                    or (user.startswith("cluster-peer:") and user.partition("/")[2] == name))
+
+        def redacted(author: dict[str, Any]) -> dict[str, Any]:
+            what = str(author.get("what") or "")
+            method, _sp, path = what.partition(" ")
+            parts = path.split("/")
+            if not any(urllib.parse.unquote(p).casefold() == name for p in parts):
+                return author
+            path = "/".join("…" if urllib.parse.unquote(p).casefold() == name else p
+                            for p in parts)
+            return {**author, "what": f"{method} {path}"}
+        return self._rewrite_authors(
+            lambda kept: {k: redacted(v) for k, v in kept.items() if not mine(v)},
+            f"account {username}")
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
@@ -6309,6 +6597,8 @@ class ConfigStore:
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.backup_dir, name))
                     gone.append(name)
+        if gone:   # (who wrote them goes with them)
+            self._rewrite_authors(lambda kept: kept, "pruned backups")
         return gone
 
     def backup_names(self) -> list[str]:
@@ -6372,24 +6662,33 @@ class ConfigStore:
         return os.path.join(self.backup_dir, name)
 
     def delete_backup(self, name: str) -> None:
-        """Delete one backup (ConfigError for an unknown name)."""
+        """Delete one backup, and who wrote it (ConfigError for an unknown name)."""
         os.remove(self._known_backup(name))
+        self._rewrite_authors(lambda kept: kept, f"backup {name}")
 
     def delete_backups(self) -> int:
-        """Delete every backup; how many were deleted."""
+        """Delete every backup, and who wrote them (AUTHORS_FILE); how many were deleted."""
         gone = 0
         for name in self.backup_names():
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.backup_dir, name))
                 gone += 1
+        with self._authors_lock:
+            try:
+                remove_when_free(self._authors_path())
+            except FileNotFoundError:
+                pass
+            except OSError as e:   # (Windows: another handle has it open; the backups are gone)
+                self.log(f"WARNING: could not delete {self._authors_path()}: {e}")
         return gone
 
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
         account), rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back. Returns how many
-        backups were changed."""
+        it was: restoring those backups can't bring the account back; and the notes of what
+        it wrote out of AUTHORS_FILE (remove_author). Returns how many backups were
+        changed."""
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
@@ -6401,6 +6700,7 @@ class ConfigStore:
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
                 _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
                 changed += 1
+        self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
         return changed
 
     def read_backup(self, name: str) -> str:
@@ -6408,6 +6708,80 @@ class ConfigStore:
         (only names this store generated are accepted: no path tricks)."""
         with open(self._known_backup(name), encoding="utf-8") as fh:
             return fh.read()
+
+
+def _item_identity(key: str, item: dict) -> str:
+    """What names a mapping (CAN bus) of a config.json that has no id, as fill_missing_ids
+    derives its id from: a mapping's kind, name, serial port(s) and network port; a CAN
+    bus's name and adapter (backend, channel, USB identity). Two items alike in all of these
+    would clash on their ports anyway; the order only tells such twins apart."""
+    def part(section: str, name: str) -> Any:
+        value = item.get(section)
+        return value.get(name) if isinstance(value, dict) else None
+    if key == "mappings":
+        what = [item.get("kind") or "net", item.get("name"), part("serial", "port"),
+                part("serial_b", "port"), part("network", "port")]
+    else:
+        what = [item.get("name"), part("adapter", "backend"), part("adapter", "channel"),
+                part("adapter", "match")]
+    return json.dumps([key, *what], sort_keys=True, default=str)
+
+
+def fill_missing_ids(doc: Any) -> bool:
+    """Give each mapping and CAN bus of a config.json's JSON (`doc`) that has no id one
+    derived from itself, in place (_item_identity: a mapping's kind, name, serial ports and
+    network port; a CAN bus's name and adapter), and among items alike in all of these from
+    their order. So every reading of a file names it alike (the start, a reload, a whole
+    backup restored, the change history reading a version), also after edits of other items
+    or settings; a change of one of those settings gives it another. Else from_dict makes a
+    random one each time. (A CAN bus's periodic frames and alert rules without an id get one
+    from their content: can/config.py.) Returns whether it gave any."""
+    if not isinstance(doc, dict):
+        return False
+    filled = False
+    for key in ("mappings", "can_buses"):
+        listed = doc.get(key)
+        items = [x for x in (listed if isinstance(listed, list) else ()) if isinstance(x, dict)]
+        # (an id of another type, even a list: from_dict derives one from it, _mapping_id_from)
+        taken = {x["id"] for x in items if isinstance(x.get("id"), str) and x["id"]}
+        seen: dict[str, int] = {}
+        for item in items:
+            if item.get("id"):
+                continue
+            identity = _item_identity(key, item)
+            n = seen.get(identity, 0)
+            while True:   # (the n-th alike; never an id another item has)
+                derived = hashlib.sha256(f"{identity}|{n}".encode()).hexdigest()[:12]
+                n += 1
+                if derived not in taken:
+                    break
+            seen[identity] = n
+            item["id"] = derived
+            taken.add(derived)
+            filled = True
+    return filled
+
+
+def _only_run_state(old: str, new: str) -> bool:
+    """Whether config.json text `new` differs from `old` only in what runs (a mapping's or
+    a CAN bus's `enabled`) or a timed capture's end (a mapping's options.trace_until):
+    what save(backup=False) may write under the newest backup's name and author."""
+    def strip(text: str) -> Any:
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        for key in ("mappings", "can_buses"):
+            items = doc.get(key) if isinstance(doc, dict) else None
+            for item in items if isinstance(items, list) else ():
+                if isinstance(item, dict):
+                    item.pop("enabled", None)
+                    opts = item.get("options")
+                    if isinstance(opts, dict):
+                        opts.pop("trace_until", None)
+        return doc
+    a = strip(old)
+    return a is not None and a == strip(new)
 
 
 def _backup_summary(path: str) -> dict[str, Any] | None:
@@ -6532,6 +6906,22 @@ def replace_when_free(src: str, dst: str,
         except PermissionError:
             if done is not None and done():
                 return
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
+def remove_when_free(path: str) -> None:
+    """os.remove(path), tried again while the file is in use (REPLACE_WAIT_S: Windows refuses
+    while a reader has it open); one that is gone already is fine."""
+    end = time.monotonic() + REPLACE_WAIT_S
+    while True:
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
             if time.monotonic() >= end:
                 raise
             time.sleep(0.05)

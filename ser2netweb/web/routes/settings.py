@@ -33,7 +33,7 @@ from ...config import (
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
     NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
-    clean_login_notice, data_path, host_port, update_source_from_line,
+    clean_login_notice, data_path, fill_missing_ids, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
     node_name_from_env, node_name_problem, normalize_public_url, parse_cluster_peer,
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
@@ -325,8 +325,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if name is None or require_role(request, "admin"):
             return await settings_get(request)
         try:
-            backup = AppConfig.from_dict(json.loads(
-                await asyncio.to_thread(state.store.read_backup, name)))
+            doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
+            fill_missing_ids(doc)   # (as the start and the change history name them)
+            backup = AppConfig.from_dict(doc)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
             return await settings_get(request, section="backups",
                                       error=_("Could not read the backup: {0}").format(_unreadable(e)))
@@ -937,7 +938,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # shown once, on the page the redirect leads to (from the flash: never in a URL)
         shown_role = {"fleet-monitor": _("Fleet: monitor"),
                       "fleet-update": _("Fleet: monitor and update"),
-                      "history-read": _("History: read")}.get(role, role)
+                      "history-read": _("History: read"),
+                      "bootenv-apply": _("Bootloader: apply")}.get(role, role)
         return _done(request, "api-token", new_api_token=token, ok=_(
             "New API token '{0}' (role: {1}). Copy it now — it is not shown again.").format(
                 name, shown_role))
@@ -2124,7 +2126,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         with_accounts = _checkbox(form, "accounts")
         with_history = _checkbox(form, "history")
         try:
-            restored = AppConfig.from_dict(json.loads(await asyncio.to_thread(state.store.read_backup, name)))
+            doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
+            fill_missing_ids(doc)   # (as the start and the change history name them)
+            restored = AppConfig.from_dict(doc)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         if with_accounts and not restored.users:

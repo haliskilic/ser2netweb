@@ -1,7 +1,7 @@
 """pyproject.toml (the PyPI package ser2netweb) agrees with the pins and the package.
 
   * its dependencies are ranges the pins of requirements.txt fall into on every supported
-    Python (3.10 to 3.14) and OS, each package ser2netweb imports has one: a floor (the
+    Python (3.10 to 3.15) and OS, each package ser2netweb imports has one: a floor (the
     oldest release ser2netweb works with, docs/PACKAGING.md) at or below the pin, and an
     upper bound only where a release is known to break it; the extras bring
     requirements-optional.txt's packages (mqtt, ldap, oidc, tls, can, dbc, all), as the hints of
@@ -170,7 +170,7 @@ def test_metadata():
     with open(path, encoding="utf-8") as fh:
         assert re.search(r'(?m)^__version__ = "[^"]+"$', fh.read()), "a plain assignment"
     assert os.path.isfile(os.path.join(ROOT, proj["readme"])), proj["readme"]
-    for py in ("3.10", "3.11", "3.12", "3.13", "3.14"):
+    for py in ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15"):
         assert f"Programming Language :: Python :: {py}" in proj["classifiers"], py
     print("name ser2netweb, version from ser2netweb/__init__.py, the command ser2netweb, "
           "Python 3.10+, AGPL-3.0-only  OK")

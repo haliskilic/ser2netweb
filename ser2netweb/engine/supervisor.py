@@ -33,7 +33,7 @@ import asyncio
 import contextlib
 import functools
 import time
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Awaitable, Callable, Optional, Protocol
 
 from .. import tlsreload
 from ..config import (
@@ -75,9 +75,9 @@ class Runner(Protocol):
 
     def discard_traffic_monitor(self, mon: Any) -> None: ...
 
-    # the browser console typing to the device (`sid`: its traffic history session);
-    # False when nothing was written
-    async def serial_write(self, data: bytes, sid: int = 0) -> bool: ...
+    # the browser console typing to the device (`source`: who, for a writer hold's count;
+    # `sid`: its traffic history session); False when nothing was written
+    async def serial_write(self, data: bytes, source: str = "", *, sid: int = 0) -> bool: ...
 
 
 def make_runner(mapping: MappingConfig, logger, trace_dir: Optional[str] = None,
@@ -122,7 +122,7 @@ class _Unbuildable:
     add_traffic_monitor = add_monitor
     discard_traffic_monitor = discard_monitor
 
-    async def serial_write(self, data: bytes, sid: int = 0) -> bool:
+    async def serial_write(self, data: bytes, source: str = "", *, sid: int = 0) -> bool:
         return False
 
 
@@ -184,6 +184,9 @@ class Supervisor:
         self._ports: Optional[set[str]] = None  # the serial ports last seen (ports_changed)
         # the port pools that run (engine/pool.py): each hands its clients to its members
         self.pools = PoolManager(self._pool_members, self.log)
+        # awaited (mapping id) before a runner stops: a feature that must not lose the port
+        # mid-way holds the stop a little (bootenv: a job waiting for saveenv's answer)
+        self.before_stop: Optional[Callable[[str], Awaitable[None]]] = None
 
     def _pool_members(self, name: str) -> list[MappingRunner]:
         """A pool's member runners, in the order of the mappings: the transparent bridge's
@@ -306,6 +309,12 @@ class Supervisor:
     async def _stop_runner(self, runner: Runner) -> None:
         """Stop a runner to its end. A failure is logged (that runner may still hold its
         port or device), not raised: the operation goes on."""
+        mapping = getattr(runner, "mapping", None)
+        if self.before_stop is not None and mapping is not None:
+            try:
+                await self.before_stop(mapping.id)
+            except Exception as e:   # (never keeps the runner from stopping)
+                self.log(f"before stopping {mapping.id}: {e!r}")
         try:
             await runner.stop()
         except Exception as e:
@@ -338,6 +347,10 @@ class Supervisor:
         log = self._logger_factory(mapping)
         runner = _build_runner(mapping, log, self.trace_dir, self.state_dir,
                                **self._line(mapping))
+        if old is not None and isinstance(getattr(runner, "inputs", None), dict):
+            # (who wrote to the device last outlives a restart of the mapping: a feature
+            # that resets boards waits a quiet while after someone's input)
+            runner.inputs.update(getattr(old, "inputs", None) or {})
         if mapping.id not in self._order:
             self._order.append(mapping.id)
         self._runners[mapping.id] = runner

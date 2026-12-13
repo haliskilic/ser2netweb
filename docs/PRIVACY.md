@@ -26,7 +26,8 @@ it is encrypted: use full-disk encryption where the host needs it.
 | Where | Personal data in it | Kept | Who can see it |
 |---|---|---|---|
 | `config.json` | the accounts: user names (an LDAP or SSO name is often an e-mail address or a UPN), roles, local password hashes (scrypt), the two-factor sign-in key of an account that uses it; the LDAP bind DN; the SMTP user name, the sender address, the notification e-mail recipients and Telegram chat id; the names of the REST API tokens; the client address lists of mappings; the remote nodes of *Fleet updates* (their names, addresses and the REST API tokens this node uses there, in plain text) | until changed | admins in Settings (no hashes, secrets masked); operators see the mappings and can export them |
-| `backups/` | the `config.json` each change wrote and earlier copies, so also the accounts that were deleted since | the newest 50 (by count: on a busy node hours, on a quiet one for good); with a period under Settings → *Retention*, older ones are deleted, but never the newest 5 | admins: Settings → *Configuration backups* (list with each backup's accounts, download, restore, delete) |
+| `backups/` | the `config.json` each change wrote and earlier copies, so also the accounts that were deleted since | the newest 50 (by count: on a busy node hours, on a quiet one for good); with a period under Settings → *Retention*, older ones are deleted, but never the newest 5 | admins: Settings → *Configuration backups* (list with each backup's accounts, download, restore, delete); in *Change history* (passwords, keys and tokens masked): viewers and up the mappings', CAN buses' and port pools' differences (the web page shows viewers which settings differ, not their values; a viewer REST token gets the values, as its `GET` of a mapping does), admins the other settings sections |
+| `backups/authors.json` | who wrote each backup: the account name (a REST API token's name, a cluster node's `cluster-peer:NODE/USER`), how (web UI, REST API, cluster, command line, …), the client IP address, the request (method and path) and the time | as long as its backup: an entry goes when its backup is deleted or pruned by *Retention* | operators and up: account, way and time in *Change history*; admins also the IP address and the request |
 | `all.log`, `all.log.1`–`.5` | sign-ins (account name, role, IP address), failed sign-ins (the account name, or `(unknown user)` for a name that is no account, and the IP address), one line per web UI request (IP address, method, path, status) and per REST API request but the monitoring polls (the same, and the token's name), client connects and disconnects (IP address and port; a TLS client certificate's subject), a copy of each audit record, LDAP / SSO refusals (the name) | rotated at 10 MB, 5 old files kept (about 60 MB): how long that is depends on the traffic; with a period under Settings → *Retention* (off by default), no record older than that many days | the account ser2netweb runs as (not shown in the UI) |
 | `audit.log`, `audit.log.1` | time, client IP address, account, action and detail of sign-ins, sign-outs and failed sign-ins (also SSO sign-ins that failed and wrong two-factor codes), failed password changes, refused cluster requests, directory accounts removed for not signing in, configuration changes (a LAN cluster node's change as `cluster-peer:NODE/USER`) (through the REST API: the token's name as the account), console / hex view opens, console sessions that wrote to a device (how many bytes), trace and backup downloads, trace deletions, configuration and audit log exports, REST API requests refused for their token | rotated at 5 MB, 1 old file kept; with a period under Settings → *Retention*, up to 5 old files and no record older than that many days | admins: Settings → *Audit log* (search, filter by user, CSV) |
 | `logs/<id>.log` | a mapping's events: client connects and disconnects (IP address and port; a TLS client certificate's subject), errors | 15 days or 100 MB, trimmed hourly (the last 1000 lines stay, a file over the size is cut to 90 MB); with a shorter period under Settings → *Retention*, no line older than that; deleted with the mapping | viewers and up (the mapping's log panel) |
@@ -123,8 +124,10 @@ itself.
   names the host, the instance and the mapping. *Client connected / disconnected* add the
   client's IP address and port; *Failed sign-in to this UI* adds the account name (or
   `(unknown user)`) and the IP address; *Serial device lost* and *Mapping failed to start*
-  the error. *Leave out personal data* sends addresses only as their network (`10.0.5.x`,
-  IPv6 /48) and no account names; *Send each recipient a message of their own* keeps the
+  the error; *Traffic content matched* (a mapping's content rules, none by default) an
+  excerpt of the traffic around the match, as it is. *Leave out personal data* sends
+  addresses only as their network (`10.0.5.x`, IPv6 /48), no account names and no traffic
+  excerpts; *Send each recipient a message of their own* keeps the
   e-mail recipients from seeing each other. Where the data goes (and whether abroad) is up
   to the service you choose.
 - **LDAP sign-in:** the user name and password go to the directory server you set; its
@@ -192,7 +195,7 @@ itself.
 |---|---|---|
 | Settings → *Audit log* → *Web UI requests in all.log* | only changes and refused requests, or none | every page and change |
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: a commented line in `ser2netweb.service` and `ser2netweb@.service`; add it to `ser2netweb-standalone.service` with `systemctl edit`) | the log lines only in `all.log`, no journal / Docker copy | on |
-| Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names | off |
+| Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names, no traffic excerpts | off |
 | Settings → *Notifications* → *Send each recipient a message of their own* | one e-mail per recipient | off |
 | Settings → *Retention* | no log record, backup or trace older than that many days | off |
 | Settings → *Traffic history* → a line's size, or *off* (also on its History tab; admins) | a smaller history, or none, of that line's sessions and traffic (what it has stays until deleted there) | 100 MB per line, on |
@@ -214,7 +217,13 @@ or `docker logs`.
 1. Settings → *Users* → *Delete*. An LDAP / SSO account comes back at the next sign-in while
    the directory still gives it a role: remove it there too.
 2. Settings → *Configuration backups* → *Remove it from the backups* (the backups made
-   before the deletion still hold the account and its password hash).
+   before the deletion still hold the account and its password hash). This also takes the
+   account's entries out of `backups/authors.json`, which names who wrote each backup: as
+   itself, with its access tokens or through another cluster node (`cluster-peer:NODE/NAME`),
+   in any letter case; and its name out of the requests the other entries keep. Those
+   versions then show the audit records near their time instead (step 3). A name that was
+   never an account in a backup (such as a user on another cluster node) is not offered
+   there: *Delete all backups* removes authors.json with them.
 3. Logs: ser2netweb doesn't edit its logs; the records go as they rotate (above). To remove them
    sooner, stop ser2netweb and delete or edit `audit.log*` and `all.log*` (that also removes the
    records of everyone else in them: decide by your own rules), and the journal
@@ -275,7 +284,8 @@ olay günlüğüne yazılan kayıttır. Dizini yalnızca ser2netweb'in çalışt
 | Nerede | İçindeki kişisel veri | Saklama | Kim görebilir |
 |---|---|---|---|
 | `config.json` | hesaplar: kullanıcı adları (LDAP ya da SSO adı çoğu zaman bir e-posta adresi ya da UPN'dir), roller, yerel parola hash'leri (scrypt), iki adımlı giriş kullanan bir hesabın anahtarı; LDAP bind DN; SMTP kullanıcı adı, gönderen adresi, bildirim e-posta alıcıları ve Telegram chat id; REST API token'larının adları; eşlemelerin istemci adres listeleri; *Filo güncellemeleri*'nin uzak düğümleri (adları, adresleri ve bu düğümün orada kullandığı REST API token'ları, açık metin olarak) | değiştirilene kadar | Ayarlar'da admin'ler (hash'ler gösterilmez, gizli değerler maskelenir); operator'lar eşlemeleri görür ve dışa aktarabilir |
-| `backups/` | her değişikliğin yazdığı `config.json` ve önceki kopyaları; dolayısıyla sonradan silinen hesaplar da | en yeni 50 (sayıya göre: yoğun bir düğümde saatler, sakin birinde süresiz); Ayarlar → *Saklama süresi*'nde bir süre belirlenince daha eskileri silinir, en yeni 5 hiçbir zaman | admin'ler: Ayarlar → *Yapılandırma yedekleri* (her yedeğin hesaplarıyla liste, indirme, geri yükleme, silme) |
+| `backups/` | her değişikliğin yazdığı `config.json` ve önceki kopyaları; dolayısıyla sonradan silinen hesaplar da | en yeni 50 (sayıya göre: yoğun bir düğümde saatler, sakin birinde süresiz); Ayarlar → *Saklama süresi*'nde bir süre belirlenince daha eskileri silinir, en yeni 5 hiçbir zaman | admin'ler: Ayarlar → *Yapılandırma yedekleri* (her yedeğin hesaplarıyla liste, indirme, geri yükleme, silme); *Değişiklik geçmişi*'nde (parolalar, anahtarlar ve token'lar maskelenmiş): viewer ve üstü eşlemelerin, CAN hatlarının ve port havuzlarının farklarını (web sayfası viewer'lara hangi ayarların farklı olduğunu gösterir, değerlerini değil; bir viewer REST token'ı, bir eşlemeyi `GET` ile okuduğu gibi değerleri alır), admin'ler diğer ayar bölümlerini |
+| `backups/authors.json` | her yedeği kimin yazdığı: hesap adı (bir REST API token'ının adı, bir küme düğümünün `cluster-peer:DÜĞÜM/KULLANICI`), yol (web arayüzü, REST API, küme, komut satırı, …), istemci IP adresi, istek (yöntem ve yol) ve zaman | yedeği kadar: bir kayıt, yedeği silinince ya da *Saklama süresi* ile budanınca gider | operator ve üstü: *Değişiklik geçmişi*'nde hesap, yol ve zaman; admin'ler IP adresini ve isteği de |
 | `all.log`, `all.log.1`–`.5` | girişler (hesap adı, rol, IP adresi), başarısız girişler (hesap adı ya da hesap olmayan bir ad için `(unknown user)` ve IP adresi), her web arayüzü isteği ve izleme sorguları dışında her REST API isteği için bir satır (IP adresi, yöntem, yol, durum; REST API'de token'ın adı da), istemci bağlanma ve kopmaları (IP adresi ve port; TLS istemci sertifikasının konusu), her denetim kaydının bir kopyası, LDAP / SSO retleri (ad) | 10 MB'ta döner, 5 eski dosya tutulur (yaklaşık 60 MB): bunun ne kadar süre olduğu trafiğe bağlıdır; Ayarlar → *Saklama süresi*'nde bir süre belirlenince (varsayılan kapalı) o kadar günden eski kayıt kalmaz | ser2netweb'in çalıştığı hesap (arayüzde gösterilmez) |
 | `audit.log`, `audit.log.1` | girişlerin, çıkışların ve başarısız girişlerin (başarısız SSO girişleri ve yanlış iki adımlı giriş kodları da), başarısız parola değişikliklerinin, reddedilen küme isteklerinin, giriş yapmadığı için kaldırılan dizin hesaplarının, yapılandırma değişikliklerinin (bir LAN cluster düğümünün değişikliği `cluster-peer:DÜĞÜM/KULLANICI` olarak) (REST API üzerinden: hesap olarak token'ın adı), konsol / hex görünümü açılışlarının, cihaza yazan konsol oturumlarının (kaç bayt), trace ve yedek indirmelerinin, trace silmelerinin, yapılandırma ve denetim kaydı dışa aktarmalarının, token'ı yüzünden reddedilen REST API isteklerinin zamanı, istemci IP adresi, hesabı, işlemi ve ayrıntısı | 5 MB'ta döner, 1 eski dosya tutulur; Ayarlar → *Saklama süresi*'nde bir süre belirlenince en fazla 5 eski dosya ve o kadar günden eski kayıt kalmaz | admin'ler: Ayarlar → *Denetim kaydı* (arama, kullanıcıya göre filtre, CSV) |
 | `logs/<id>.log` | bir eşlemenin olayları: istemci bağlanma ve kopmaları (IP adresi ve port; TLS istemci sertifikasının konusu), hatalar | 15 gün ya da 100 MB, saatte bir kırpılır (son 1000 satır kalır, boyutu aşan dosya 90 MB'a kısaltılır); Ayarlar → *Saklama süresi*'nde daha kısa bir süre belirlenince ondan eski satır kalmaz; eşlemeyle birlikte silinir | viewer ve üstü (eşlemenin log paneli) |
@@ -372,9 +382,10 @@ başka hiçbiri varsayılan olarak açık değildir.
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
   kurulumu ve eşlemeyi adlandırır. *İstemci bağlandı / bağlantısı kesildi* istemcinin IP
   adresini ve portunu; *Bu arayüzde başarısız giriş denemesi* hesap adını (ya da
-  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı
-  ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
-  gönderir, hesap adlarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
+  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı;
+  *Trafik içeriği eşleşti* (bir eşlemenin içerik kuralları, varsayılan olarak hiç yok)
+  trafikten eşleşmenin çevresindeki bir alıntıyı olduğu gibi ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
+  gönderir, hesap adlarını ve trafik alıntılarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
   alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.
 - **LDAP girişi:** kullanıcı adı ve parola ayarladığınız dizin sunucusuna gider; rolü seçmek
@@ -443,7 +454,7 @@ başka hiçbiri varsayılan olarak açık değildir.
 |---|---|---|
 | Ayarlar → *Denetim kaydı* → *all.log'daki web arayüzü istekleri* | yalnızca değişiklikler ve reddedilen istekler, ya da hiçbiri | her sayfa ve değişiklik |
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: `ser2netweb.service` ve `ser2netweb@.service`'te yorum satırı olarak; `ser2netweb-standalone.service`'e `systemctl edit` ile ekleyin) | log satırları yalnızca `all.log`'da, journal / Docker kopyası yok | açık |
-| Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları yok | kapalı |
+| Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları ve trafik alıntıları yok | kapalı |
 | Ayarlar → *Bildirimler* → *Her alıcıya ayrı bir mesaj gönder* | her alıcıya ayrı e-posta | kapalı |
 | Ayarlar → *Saklama süresi* | o kadar günden eski log kaydı, yedek ya da trace kalmaz | kapalı |
 | Ayarlar → *Trafik geçmişi* → bir hattın boyutu ya da *kapalı* (Geçmiş sekmesinde de; admin'ler) | o hattın oturumlarının ve trafiğinin daha küçük bir geçmişi ya da hiç geçmişi (kaydettikleri orada silinene kadar kalır) | hat başına 100 MB, açık |
@@ -465,7 +476,13 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
 1. Ayarlar → *Kullanıcılar* → *Sil*. Bir LDAP / SSO hesabı, dizin ona hâlâ bir rol veriyorsa
    bir sonraki girişte geri gelir: onu orada da kaldırın.
 2. Ayarlar → *Yapılandırma yedekleri* → *Yedeklerden çıkar* (silmeden önce alınan yedekler
-   hesabı ve parola hash'ini hâlâ içerir).
+   hesabı ve parola hash'ini hâlâ içerir). Bu, hesabın kayıtlarını her yedeği kimin yazdığını
+   tutan `backups/authors.json`'dan da çıkarır: kendisi olarak, erişim token'larıyla ya da
+   başka bir küme düğümü üzerinden (`cluster-peer:DÜĞÜM/AD`), harf büyüklüğüne bakmadan; adını
+   da diğer kayıtların tuttuğu isteklerden çıkarır. O sürümler bundan sonra zamanlarına yakın
+   denetim kayıtlarını gösterir (3. adım). Hiçbir yedekte hesap olmamış bir ad (başka bir küme
+   düğümündeki bir kullanıcı gibi) orada sunulmaz: *Tüm yedekleri sil* authors.json'u da
+   onlarla birlikte siler.
 3. Log'lar: ser2netweb log'larını düzenlemez; kayıtlar döndükçe gider (yukarıda). Daha erken
    kaldırmak için ser2netweb'i durdurun ve `audit.log*` ile `all.log*` dosyalarını silin ya da
    düzenleyin (bu, içlerindeki herkesin kayıtlarını da kaldırır: kendi kurallarınıza göre

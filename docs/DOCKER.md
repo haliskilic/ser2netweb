@@ -137,7 +137,7 @@ The project was called ser2net up to 2.9.x. For Docker that changes names, not t
 ## Plain docker run
 
 ```bash
-docker run -d --name ser2netweb --restart unless-stopped --init --stop-timeout 30 \
+docker run -d --name ser2netweb --restart unless-stopped --init --stop-timeout 180 \
   -p 8080:8080 -p 4001:4001 \
   --device /dev/serial/by-id/usb-FTDI_...-if00-port0:/dev/ttyUSB0 \
   --log-opt max-size=10m --log-opt max-file=3 \
@@ -152,13 +152,19 @@ container with this command finds its data.)
   cut. A container started without it stays down until someone starts it by hand; add
   the policy to an existing one with `docker update --restart unless-stopped ser2netweb`.
 - `--init` (compose: `init: true`) runs a small init as the container's first process,
-  which passes `docker stop` on to ser2netweb; `--stop-timeout 30` (compose:
-  `stop_grace_period: 30s`) gives the stop 30 s before Docker kills the container.
-  ser2netweb finishes within that even when a device, an MQTT broker or a client stops
-  answering: an admin UI response under way gets 5 s, the mappings stop side by side in
-  at most 15 s, and output a serial device has not taken 2 s after its port closes is
-  dropped. (Docker's default is 10 s, after which unsent trace data and the last log
-  lines may be lost.)
+  which passes `docker stop` on to ser2netweb; `--stop-timeout 180` (compose:
+  `stop_grace_period: 180s`) gives the stop up to 180 s before Docker kills the container
+  (a `docker stop` of its own, `docker stop -t 180`; Docker's default is 10 s, after which
+  unsent trace data and the last log lines may be lost). A stop is usually done in
+  seconds, and in at most 25 s even when a device, an MQTT broker or a client stops
+  answering: an admin UI response under way gets 5 s, the mappings stop side by side in at
+  most 15 s, and output a serial device has not taken 2 s after its port closes is dropped.
+  Two waits of the [bootloader environment](GUIDE.md#bootloader-environment) come on top:
+  a job waiting for saveenv's answer gets it first (up to 30 s: closing the port mid-write
+  could leave a board with a damaged environment), and the power-on requests of two-step
+  webhook resets still unanswered are waited for at the very end (up to 2 minutes, per PDU
+  about 3 s and the queue's gap each). A container killed sooner keeps those power-on
+  requests on disk and sends them first at its next start.
 - To build the image yourself, run `docker build -t ser2netweb .` in a checkout and use
   `ser2netweb` as the image name.
 

@@ -58,6 +58,17 @@ PORTABLE = [
     "test_rbac.py",
     "test_route_access.py",   # every route and WebSocket against the access matrix
     "test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "test_console_regex.py",  # the console's regexes in a killable worker process, time limits
+    "test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
+    "test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
+    "test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
+    "test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
+    "test_bootenv_sim3.py",   # ... the final check's findings and the preview's defaults
+    "test_bootenv_resetq.py",  # ... webhook resets: one/two steps, the queue per PDU (#221)
+    "test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
+    "test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
@@ -229,6 +240,7 @@ PORTABLE = [
     "test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
     "test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
+    "test_change_history.py",  # change history: versions, differences, restore of one item
     "test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
     "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
@@ -300,6 +312,7 @@ PORTABLE = [
     "test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
     "test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
     "test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
+    "test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
@@ -319,6 +332,7 @@ SOCAT = [
     "test_web_e2e.py",
     "test_serial_reconnect.py",
     "test_no_data_alarm.py",
+    "test_content_alerts_e2e.py",  # content rules on a running mapping's traffic
 ]
 
 

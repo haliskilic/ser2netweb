@@ -43,6 +43,10 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Seri ve ağ hatlarının trafik geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi):
   [neler kaydedilir](#neler-kaydedilir) ·
   [sanal cihaz olarak oynatma](#sanal-cihaz-olarak-oynatma)
+- [Konsol komutları ve diziler](#konsol-komutları-ve-diziler)
+- [Değişiklik geçmişi](#değişiklik-geçmişi)
+- [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
+- [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
 - [Trafik geçmişi](#trafik-geçmişi)
 - [REST API](#rest-api)
@@ -635,6 +639,11 @@ düzenlemeye gerek yok.
   ya da tıklama kaybolmaz. Çizim, köprüleri yürüten olay döngüsünün dışında yapılır.
   Gelen / Giden B / KB / MB / GB olarak gösterilir (kesin sayılar REST API'de ve
   `/metrics`'te).
+- **Değişiklik geçmişi:** yapılandırmanın sürümleri; ne zaman, kimin, neyi değiştirdiğiyle
+  birlikte. Herhangi iki sürüm (ya da bir sürümle şu an çalışan) arasındaki farklar eşleme,
+  CAN hattı ve ayar bölümü başına, gizli bilgiler maskelenmiş olarak; bir eşleme ya da CAN
+  hattı bir sürümden canlı değişiklik olarak geri yüklenir
+  ([Değişiklik geçmişi](#değişiklik-geçmişi)).
 - **Türkçe / İngilizce arayüz:** üst menüdeki **TR / EN** ile seçilir (tarayıcıda hatırlanır);
   seçilmemişse tarayıcının dili ya da admin'in **Ayarlar → Web arayüzü erişimi**'nde seçtiği
   varsayılan dil.
@@ -659,6 +668,11 @@ düzenlemeye gerek yok.
   indirme ([Trafik geçmişi](#trafik-geçmişi)); geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
   da S3 uyumlu depolamaya dosya dosya gönderilmesi ve şifrelenmiş yapılandırma yedekleri
   ([Arşiv hedefleri](#arşiv-hedefleri)).
+- **Konsol komutları ve diziler** (3.6.0): kayıtlı komutlar (ortak, eşlemeye özel, hesaba
+  özel), bekleme, doğrulama, hız ayarı, yankı denetimi ve parametreler içeren adım adım
+  diziler; sunucuda bir ya da birçok eşlemede, her birinin kendi değerleriyle (tablo ya da
+  CSV) çalışır, çalışırken portu tek başına tutar, döküm tutar; XMODEM / YMODEM ile dosya
+  gönderme; hepsi REST API'de de ([ayrıntı](#konsol-komutları-ve-diziler)).
 
 ### Bildirimler
 
@@ -687,13 +701,17 @@ düzenlemeye gerek yok.
   senkronizasyonu*) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
   `safe_value` değerini yazdı: broker ya da Sparkplug primary host, `safe_after_s` süresince
   yoktu), **yeni bir ser2netweb sürümü** (her sürüm için bir kez), **ser2netweb güncellendi**
-  (daha yeni bir sürümün ilk açılışı) ve **güncelleme başarısız** (bkz. *Güncellemeler*).
+  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. *Güncellemeler*),
+  **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
+  ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
+  [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)) ve **içerik kuralı kapatıldı**
+  (düzenli ifadesi çok uzun sürdü).
   Tekrarlar bastırılır, test mesajı gönderilebilir. Bu olaylar gönderilsin ya da gönderilmesin all.log'a yazılır.
   Genel URL ayarlıysa (Ayarlar → Reverse proxy) her mesaj onunla biter, JSON biçiminde de
   bir `url` alanı olur. İstemci olayları istemcinin IP adresini, hatalı giriş hesap adını
   (ya da `(unknown user)`) ve IP adresini gönderir; *Kişisel verileri gönderme* seçeneği
-  adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48) gönderir, hesap adlarını hiç
-  göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
+  adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48) gönderir, hesap adlarını ve trafik
+  alıntılarını hiç göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
   altında seçilen varsayılan dilde yazılır (o ayar tarayıcının dili iken İngilizce). SMTP kullanıcı adı ve parolasında ya da webhook
   adresinde Türkçe (ASCII dışı) harfler olabilir: kimlik bilgileri UTF-8 olarak (SMTP AUTH
   PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir.
@@ -758,7 +776,7 @@ düzenlemeye gerek yok.
 ### Paketler ve platformlar
 
 - **Dağıtım:** resmi **Docker** imajı + `docker-compose`; **systemd** birimi;
-  Linux+Windows × Python 3.10–3.14 **CI** (GitHub Actions).
+  Linux+Windows × Python 3.10–3.15 **CI** (GitHub Actions).
 - **Tamamen offline:** gerekli bağımlılıklar wheel olarak birlikte gelir, internet gerekmez
   (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
 
@@ -772,7 +790,7 @@ düzenlemeye gerek yok.
   sisteminde ve işlemcide. Daha eski bir `python3` (RHEL / AlmaLinux / Rocky 8 ve 9) bir
   mesajla reddedilir: daha yenisini kurun (`sudo dnf install python3.11`; `./start.sh` onu
   bulur) ya da standalone binary'yi kullanın.
-  CI 3.10–3.14'ü dener; ömrünü doldurmuş bir Python (3.10), onun için sabitlenmiş bir
+  CI 3.10–3.15'i dener; ömrünü doldurmuş bir Python (3.10), onun için sabitlenmiş bir
   bağımlılıkta onu destekleyen hiçbir sürümün düzeltmediği bilinen bir açık çıkana kadar
   desteklenir ve bırakılması bir ara sürüm önceden duyurulur
   ([CONTRIBUTING → Python sürümleri](../../CONTRIBUTING.md#python-sürümleri)).
@@ -1031,7 +1049,7 @@ unit'i yoktur.
 
 ### Homebrew (macOS, Linux)
 `haliskilic/tap` tap'indeki formül ser2netweb'i sürümün kaynağından, Homebrew'un Python
-3.14'ünün bir sanal ortamına derler; binary'lerin taşıdığı her bileşen de içindedir (MQTT,
+3.15'inin bir sanal ortamına derler; binary'lerin taşıdığı her bileşen de içindedir (MQTT,
 LDAP, OIDC; `cryptography` Homebrew'un kendi formülünden gelir):
 ```bash
 brew trust haliskilic/tap                 # bir kez: Homebrew başka bir tap'in formüllerini ancak güvenilince yükler
@@ -1153,7 +1171,7 @@ boş bir değer verilmiş olsa bile.
 ### Offline kurulum (internetsiz makine)
 Bağımlılıklar `vendor/wheels/` içinde bulunur; `ser2netweb.py` ilk açılışta bunları
 `./lib`'e kurar (`pip install --no-index`). İnternet gerektirmez. Set, her işletim
-sisteminde ve işlemcide Python 3.10–3.14'ü kapsar: psutil dışında her şey saf Python'dur,
+sisteminde ve işlemcide Python 3.10–3.15'i kapsar: psutil dışında her şey saf Python'dur,
 psutil (ağ arayüzü listesi) ise Linux x86_64 ve Windows x64 için pakette vardır. Başka
 yerlerde — ARM Linux (32 ve 64-bit Raspberry Pi OS), macOS, Alpine/musl, ARM üzerinde Windows
 ya da 32-bit bir Windows Python'u — ilk açılış seti psutil olmadan kurar ve bunu söyler; arayüz
@@ -1290,7 +1308,10 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   eşlemenin *Konsol metin kodlaması* ayarını seç (varsayılan UTF-8; ISO-8859-9,
   Windows-1254, CP857, ISO-8859-1, Windows-1252, CP437): konsol cihazın metnini bununla
   gösterir, yazılanı bununla gönderir; hex görünümünün metin sütunu da. Köprü baytları her
-  durumda değiştirmeden iletir.
+  durumda değiştirmeden iletir. Operator konsolunun yanındaki **Komutlar** paneli kayıtlı
+  komutları ve dizileri tutar, onları sunucuda çalıştırır (birden çok eşlemede birden de)
+  ve XMODEM / YMODEM ile dosya gönderir: bkz.
+  [Konsol komutları ve diziler](#konsol-komutları-ve-diziler).
 - **Trace** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve silinir (tek
   dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı bir eşlemede
   *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
@@ -1601,6 +1622,745 @@ paylaşır.
   `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
   geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
   `replay-end` (geçmişi izleyiciler de okur; istemcilerin adresleri uygulama günlüğündedir).
+
+## Konsol komutları ve diziler
+
+Bir eşlemenin konsolunun (**İzle**) yanındaki **Komutlar** paneli, tarayıcıda değil
+**sunucuda** çalışan komutları ve dizileri tutar: sayfayı kapatmak bir diziyi durdurmaz, REST
+API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yazan bir konsolda
+(salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
+yazamadığı için komutları yoktur.
+
+**Üç liste** `config.json`'da tutulur (`console_library`; hemen yazılır, canlı bir ayar
+değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir komutu geri almaz):
+
+| Liste | Kim görür | Kim düzenler |
+|---|---|---|
+| **Ortak** | her operator ve admin | admin'ler |
+| **Bu eşleme** | her operator ve admin | operator ve admin'ler |
+| **Benim** | yalnızca o hesap, her tarayıcıdan (ve kişisel erişim token'ları) | o hesap |
+
+Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
+listesini siler; panodaki **Kopyala** bir eşlemenin listesini kopyasına da kopyalar (ortak ve
+kişisel listeler olduğu gibi kalır) — kitaplık bununla 5 MB'ı aşacaksa eşleme komutları
+olmadan kopyalanır ve bir uyarı bunu söyler.
+
+**Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
+tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
+(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası), başlarken
+seçilen süre boyunca gönderilir — söylenmezse 1 saat, en fazla 24 saat, isteğe bağlı olarak en
+fazla belli bir sayıda; iş ne zaman biteceğini gösterir — ya da düğmesine yeniden tıklanınca,
+iş durdurulunca, eşleme durunca ya da kullanıcısının o eşlemedeki son konsolu kapandıktan
+birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
+
+**Dizi** seçenekleri olan bir adım listesidir:
+- **gönder**: metin (her satırından sonra satır sonu), hex baytlar ya da bir tuş;
+- **bekle**: bir metin ya da düzenli ifade, zaman aşımı içinde (varsayılanı *Bekleme zaman
+  aşımı*); bekleme, cihazın son gönderimden ya da son eşleşmeden sonra gönderdiğine bakar;
+- **doğrula**: bir metin ya da düzenli ifade, zaman aşımı içinde cihazın son gönderimden beri
+  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir);
+- **bekle (süre)**: N saniye;
+- **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
+  ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
+- **hız ayarı**: her karakterden ve her satırdan sonra bir bekleme; tam hızda karakter
+  kaçıran cihazlar için;
+- **yankı denetimi**: bir satırın sonu gitmeden önce cihaz satırı gönderildiği gibi
+  yankılamış olmalı; yanlış yankı backspace'lerle silinir ve satır bir kez daha gönderilir,
+  yine yanlışsa adım başarısız olur (komut hiç çalışmamıştır);
+- **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
+  sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
+  değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
+  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+
+Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
+(başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:
+
+```json
+{"kind": "sequence", "name": "IP adresini ayarla", "echo": true,
+ "errors": [{"text": "Unknown command"}, {"regex": "## Error.*"}],
+ "params": [{"name": "ipaddr", "kind": "ipv4"}],
+ "steps": [{"type": "wait", "text": "Hit any key to stop autoboot", "timeout_s": 30},
+           {"type": "send", "key": "space"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "setenv ipaddr {ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "printenv ipaddr"},
+           {"type": "verify", "text": "ipaddr={ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "saveenv"},
+           {"type": "verify", "text": "OK", "timeout_s": 10}]}
+```
+
+Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
+mesajla reddedilir (413). Kitaplığı küçülten bir değişiklik her zaman kaydedilir (elle bir
+düzenlemeden ya da geri yüklenen bir yedekten gelen 5 MB'tan büyük bir kitaplık
+temizlenebilir).
+
+**Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
+ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte derlenir ve çalışır: birinin
+derlenmesi 250 ms, her eşleştirme 100 ms işlemci zamanı alabilir ve bir dizinin ifadeleri
+toplamda en fazla 64 KB olabilir. Bir öğe kaydedilirken ifadeleri deneme metinlerinde denenir
+ve geçerli olmayan ya da çok yavaş olan (`(a+)+b`, `(\w+\s?)+=> $` …) bir mesajla reddedilir;
+önizleme ya da çalıştırma geçerli olmayan bir ifadeyi ve deseni çok uzun süren bir parametre
+değerini reddeder, cihazın çıktısında çok uzun süren bir bekleme, doğrulama ya da hata deseni
+de adımını başarısız kılar (*bir düzenli ifade cihazın çıktısında çok yavaş kaldı ya da
+geçerli değil*). İşçi süreç sona erer ya da başlatılamazsa adım *düzenli ifadeler
+çalıştırılamadı* ile başarısız olur. Cihazın çıktısı büyüdükçe bir bekleme, son baktığı yerin
+8 KB öncesinden yeniden bakar; süresi dolunca başladığı yerden beri gelen her şeye bir kez
+daha bakar, böylece parça parça gelen 8 KB'tan uzun bir eşleşme o zaman, zaman aşımının
+sonunda bulunur.
+
+**Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
+başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
+konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
+`…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
+ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
+uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), bir port havuzu yeni istemcilerini
+diğer eşlemelere verir ve bu arada başlatılan bir komut ya da dizi reddedilir (REST: işin
+kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şeyler — bir RFC 2217
+istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir BREAK — ve
+eşlemenin kendi kapanış metni (son istemci ayrıldı) ile açılış metni (port yeniden açıldı) iş
+bitene ve son baytları porttan çıkana kadar bekler, sonra geldikleri sırayla gider (kapanış
+metni yalnızca bu arada bir istemci geri gelmediyse); böylece iş hattı başladığı gibi tutar;
+hemen ardından başlatılan bir iş de bunu bekler.
+Cihazın gönderdiğini herkes almayı sürdürür. İşin sonucu atılanı ya da reddedileni kaynağına
+göre sayar. (Sparkplug
+yazmaları olan tek eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
+
+**İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
+durduruldu, yarıda kaldı), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız
+oldu: zaman aşımı, hiçbir şey bulamayan bir doğrulama, yanlış yankı, bir hata metni, açık
+olmayan port, duran eşleme) ve **Döküm**'ü gösterir: gönderilen ve alınanlar, zamanlarıyla,
+bir metin dosyası olarak. Çalışan bir iş dökümünün son 1 MB'ını bellekte tutar; bitince
+sonucu ve dökümü veri klasöründeki `jobs/` altına (gzip) yazılır ve yeniden başlatmalardan
+sonra da tutulur: son 500 iş ya da 200 MB, hangisi önce dolarsa, en eskiler önce gider.
+ser2netweb durduğunda (çökme, elektrik kesintisi) çalışmakta olan bir iş sonraki açılışta
+*yarıda kaldı* olarak listelenir (dökümü kaybolur). Duran ya da yeniden başlayan bir eşleme
+işlerini bitirir; tekrarlanan bir komut, onu başlatan artık yazamadığında da biter (hesap
+silindi ya da viewer yapıldı, REST token'ı silindi ya da süresi doldu, başlatıldığı kişisel
+erişim token'ı silindi, süresi doldu ya da tümüyle kapatıldı, açık erişim kapatıldı).
+Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin yazdığı parola da dahil
+hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi: onları okuyabilen
+(operator ve admin'ler) görür. İş listesi her işi her operatöre gösterir, birinin kişisel
+listesindeki bir dizinin adımlarını da (hex görünümü onlara gönderileni zaten gösterir):
+kişisel liste tanımı o hesaba saklar, bir çalıştırmanın gönderdiğini değil.
+
+**Birden çok eşlemede:** *Birden çok eşleme…* kayıtlı bir diziyi seçilen eşlemelerde aynı anda
+(aynı anda 32, en fazla 256) her birinin kendi değerleriyle çalıştırır: değerleri tabloya yaz
+ya da tabloyu dolduran bir CSV yapıştır ya da yükle (`mapping` — eşlemenin kimliği ya da adı —
+ve parametrelerle bir başlık satırı, her eşleme için bir satır; UTF-8: bir tablonun CSV'sini
+*CSV UTF-8* olarak kaydet, yoksa adlardaki Türkçe harfler bozulur). Her satır önce denetlenir;
+yanlış bir satır bütün çalıştırmayı reddeder. Sonuçta her eşleme için bir satır vardır:
+bitti, ya da durduğu adım ve nedeni.
+
+**Dosya gönder:** *Dosya gönder…* en fazla 64 MB'lık bir dosyayı **XMODEM** (128 baytlık
+bloklar, alıcının istediği gibi sağlama toplamı ya da CRC-16), **XMODEM-1K** (1024 baytlık
+bloklar, CRC-16) ya da **YMODEM** (önce dosyanın adı ve boyutu; bir toplu gönderimde birden
+çok dosya) ile gönderir. Önce cihazda alıcıyı başlat (U-Boot: `loadx`, `loady`; sonra dosyayı
+bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadığı bir blok yeniden
+gönderilir (en çok 10 kez) — yalnızca bir NAK ya da yanıt gelmemesi yeniden gönderir, başka
+her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır, iki kez giden
+bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir başlangıç NAK'ı, zaman
+aşımının hemen ardından gelen bir onay) — bloğun hattaki süresi artı 0,25 sn — beklenip atılır,
+böylece hiçbir yanıt sonraki bloğun yanıtı sanılmaz (bu, elindeki bir bloğa hemen yanıt veren
+bir alıcı varsayar: U-Boot'un `loadx` / `loady`'si, `rx` / `rb` ve yaygın önyükleyiciler
+öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
+CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
+akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
+yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir
+dosya doğrudan oraya gider, bir YMODEM toplu gönderiminin dosyaları önce sistemin geçici
+klasöründen geçer).
+
+**Denetim kaydı:** her çalıştırma ve aktarım başlarken ve biterken kim, eşleme, komut ya da
+dizi, değerler ve sonuçla kaydedilir (`console_run`, `console_run_end`, `console_repeat`,
+`console_transfer`, `console_bulk`, `console_job_stop`, `console_library_add` / `_update` /
+`_delete`; REST API'ninkiler başında `api_` ile); bir işin portu tuttuğunu eşlemenin logu
+söyler. Özellik geliştirenler için: `ser2netweb/sequences/`, adım motorunu, işleri ve yazma
+kilidini yeniden kullanılabilir bir API olarak belgeler.
+
+## Değişiklik geçmişi
+
+`config.json`'a kaydedilen her değişiklik dosyayı bir yapılandırma yedeği olarak saklar (en
+yeni 50 tanesi; *Saklama süresi* ayarlıysa daha eskileri silinir, en yeni 5'i hiçbir zaman):
+her biri varsayılanların bir **sürümüdür**. **Değişiklik geçmişi** (Ayarlar → *Değişiklik
+geçmişi*, bir eşlemenin formu, bir CAN hattının sayfası) onları en yeniden eskiye listeler;
+yanlarında **Canlı** (şu an çalışan, [canlı değişikliklerle](#canlı-ve-varsayılan-ayarlar)
+birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalıştıracağı) bulunur:
+
+- **Ne zaman, kim, ne:** her sürümün zamanı (UTC), onu yazan sürüm, bir önceki sürüme göre
+  neyin değiştiği (eklenen, silinen ya da değişen her eşleme ve CAN hattı, her ayar bölümü)
+  ve onu kimin yazdığı; bu, sürüm yazılırken not edilir (`backups/authors.json`): hesap ve
+  yol — web arayüzü (isteğiyle), bir REST API token'ı (adı), başka bir küme düğümü (ve orada
+  kimin işlem yaptığı), komut satırı, bir SIGHUP, ser2netweb'in kendisi (açılış, süresi dolan
+  bir hesap) ya da ser2netweb dışında düzenlenen `config.json` (bir kaydetme onun yerine
+  geçmeden önce saklanan). 3.6.0'dan önce yazılmış bir sürümün yazanı not edilmemiştir:
+  onun yerine sürümle aynı saniyeler içinde yazılan denetim kayıtlarını gösterir
+  (`mapping_save_default`, `config_backup_restore`, …; giriş, okuma ya da indirme değil).
+  Canlı satırı canlı değişikliklerinin denetim kayıtlarını listeler. `config.json`'un yeniden
+  yüklenmesi (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da bir
+  sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi, başka bir şey değişmediyse
+  kendi sürümünü almaz (en yeni sürümü günceller; o sürüm zamanını ve yazanını korur). Elle
+  `id`'siz yazılmış bir eşleme türünden, adından, seri port(lar)ından ve ağ portundan
+  türetilen bir kimlik alır (bir CAN hattı adından ve adaptöründen; periyodik bir çerçeve
+  ya da alarm kuralı içeriğinden): açılışta, yeniden yüklemede, geri yüklenen bir yedekte
+  ve geçmişte aynıdır, diğer öğeler düzenlense ya da silinse de; böylece sürümleri aynı
+  şekilde karşılaştırılır ve geri yüklenir; bu ayarlardan birini değiştirmek ona başka bir
+  kimlik verir. Burada kaydedilen her değişiklik kimlikleri `config.json`'a yazar. Her
+  sürümde neyin değiştiği bir kez, arka planda, kısa ömürlü ayrı bir süreçte hesaplanır:
+  açılıştan hemen sonra büyük bir yapılandırmanın eski sürümleri birkaç saniye
+  *Hesaplanıyor* gösterir. Bu düğümün kimliği
+  (`instance_id`) ve oturum anahtarı ayar değildir, fark olarak hiç görünmez.
+- **Farklar:** *Ne değişti* bir sürümü bir öncekiyle, *Canlıyla karşılaştır* şu an
+  çalışanla karşılaştırır; herhangi iki sürüm de seçilebilir. Eşleme, CAN hattı ve ayar
+  bölümü başına farklı olan her ayar iki değeriyle gösterilir (yalnızca bir sürümde olan bir
+  eşleme ya da hat için yeni bir eşlemeninkinden farklı olan ayarları). Nesne listeleri
+  kimlikleri, kullanıcı adları ya da adlarıyla eşleştirilir (`users[alice].role`,
+  `pools[lab].port`), yoksa sırasıyla. Parola, gizli anahtar, anahtar, token, hash ya da
+  webhook URL'si hiçbir zaman gösterilmez; ayarlıysa yalnızca `********`. Zamanlı bir kaydın
+  bitiş zamanı bir ayar sayılmaz.
+- **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
+  sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
+  (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi
+  denetlenir (ser2netweb'in kendi portları, başka bir açık eşlemenin kullandığı seri port,
+  MQTT istemci kimlikleri ve konuları, bir CAN hattının portları; reddedilirse hiçbir şey
+  değişmez), hemen uygulanır ve denetim kaydına yazılır (`mapping_restore`,
+  `can_bus_restore`; REST API'ninkiler başında `api_` ile). O zamandan beri silinmiş bir
+  eşleme ya da hat yeni olarak, o sürümdeki komşusunun ardına geri gelir. Çalışıp
+  çalışmadığı şu anki gibi kalır (başlatma ve durdurma, bir kaydın bitiş zamanı gibi
+  canlıdır); geri gelen biri o sürümdeki gibi çalışır. **Gizli bilgiler, hesaplar ve
+  token'lar bu yolla asla geri yüklenmez:** gizli alanlar (MQTT ve TLS anahtar parolaları)
+  eski sürümden değil, mevcut eşlemeden ya da hattan — canlı olandan, yoksa varsayılandan
+  (yalnızca canlıda silinmişse) — alınır, o da yalnızca sürüm aynı uç noktayı kullanıyorsa
+  (MQTT broker'ının adresi, portu, kullanıcısı, TLS'i, ad denetimi ve CA dosyası; istemci
+  anahtarı; TLS anahtar dosyası): başka bir broker'a bağlanan ya da onu daha az denetleyen
+  bir sürümü geri yüklemek, mevcut parolayı oraya göndermek yerine parolayı boş bırakır. Geri
+  yüklenen bir CAN hattı şu an göndermediği hiçbir şeyi kendiliğinden göndermez; buna
+  yalnızca ayarlarına değil, hattın şu an ne yaptığına bakılarak karar verilir: şu an açık
+  olan listen-only ve loopback açık kalır; sürümde açık olup hattın şu an tam öyle
+  (aynı tanımlayıcı, veri ve aralıkla) göndermediği periyodik bir çerçeve (elle durdurulmuş
+  biri ya da aynı kimlikli başka bir çerçeve) kapalı gelir — hat şu an kendi çerçevelerinden
+  hiçbirini göndermiyorsa (durmuş, listen-only, gönderim kapalı), canlı ayarlarda tam öyle
+  açık olan olduğu gibi kalır; rest-bus simülasyonunun hatla birlikte başlaması, simülasyon
+  şu an çalışmıyorsa ve geri yükleme onu başlatacaksa kapalı gelir; gönderimin kendisi şu an
+  kapalıysa kapalı kalır. Biri onları sayfasında yeniden başlatır; sayfa hangilerinin
+  olduğunu geri yüklemeden önce ve sonra söyler (REST yanıtında `transmit_off`). Yeni olarak
+  geri gelende boş kalırlar. Sayfa (geri
+  yüklemeden önce ve sonra) ile REST yanıtı (`secrets_missing`: alan ve neden: `none` ya da
+  farklı ayarlarla `endpoint`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
+  (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
+  → *Yapılandırma yedekleri*'ni kullan (adminler).
+- **Kim neyi görür:** her rol sayfayı açar. İzleyiciler sürümleri ve eşlemelerin, CAN
+  hatlarının ve port havuzlarının hangi ayarlarının farklı olduğunu görür — web sayfasında
+  değerler olmadan, çünkü bir eşlemenin formunu yalnızca operatörler açar; bir izleyici REST
+  token'ı, bir eşlemeyi `GET` ile okuduğu gibi değerleri gizli bilgiler maskelenmiş olarak
+  alır; operatörler ayrıca değerleri ve her sürümü kimin yazdığını
+  (hesap, yol, zaman) görür ve eşlemeleri geri yükler; adminler diğer ayar bölümlerini de
+  (hesaplar, token'lar, giriş, küme, bildirimler, güncellemeler: farkları, gizli bilgiler
+  maskelenmiş; diğerleri yalnızca sayılarını görür), her yazanın isteğini ve adresini (ve
+  denetim kayıtlarının ayrıntısını) görür ve CAN hatlarını geri yükler, çünkü hatların
+  düzenlemeleri admin ister.
+- **REST API** (`features` içinde `change-history`): `GET /api/v1/config/versions`,
+  `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
+  ([REST API](#rest-api)).
+
+## Trafik içeriği uyarıları
+
+Bir eşleme kendi trafiğinde bir metni, bir düzenli ifadeyi ya da hex baytları izleyebilir:
+eşleme formundaki **İçerik uyarıları** (en fazla 20 kural; REST API'de
+`options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve o olay
+Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeriği eşleşti**
+(`content_match`) bildirimi olarak gönderilir. CAN hatlarının kendi alarmları vardır
+([CAN hatları](#can-hatları)).
+
+- **Bir kural:** bir ad (boşsa bildirim onu deseniyle adlandırır), eşleşme türü — **Metin**
+  (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
+  `(?i)` büyük/küçük harfi yok sayar) ya da **Hex baytlar** (`02 FF 10`, `02:ff:10`,
+  `0x02 0xFF`, `02ff10`; en fazla 64 bayt) —, nereye bakılacağı (**Cihazın gönderdikleri**,
+  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT ya da sorgu dizesi — veya
+  **İki yön**; seriden seriye bir köprüde cihaz A portudur: A portunun ve B portunun
+  gönderdikleri), **En sık bildirim aralığı** (1–86400 saniye, varsayılan 60) ve bir
+  **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir (bir hex desen en
+  fazla 320).
+- **Nasıl eşleşir:** metin ve düzenli ifadeler, eşlemenin *Konsol metin kodlaması* ile
+  çözülen trafikte (çözülemeyen baytlar `�` olarak okunur) satır satır eşleştirilir: bir CR
+  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur ve hiçbir eşleşme iki
+  satıra yayılmaz. Bir satır tamamlandığında, yani satır sonu geldiğinde aranır. Cihazın
+  gönderdikleri ayrıca bir saniye yeni trafik gelmezse de aranır (satır sonu olmayan bir
+  istem, `login:` gibi, böyle bulunur); cihaza gönderilenler 5 saniye yeni trafik gelmezse
+  (yazarken verilen bir aranın ötesinde: yazılan bir komut Enter'da aranır, ama MQTT ya da
+  sorgu dizesiyle satır sonu olmadan gönderilen bir komut da bulunur; seriden seriye bir
+  köprüde iki port da cihazdır ve 1 saniyelik bakışı alır). Aralar monoton saatle ölçülür:
+  sistem saatinin bir sıçraması hiçbir şeyi değiştirmez. Yazılan bir komutu en iyi *Cihaza
+  gönderilenler* kuralı yakalar: cihazın yankısı cihazın gönderdiğidir ve bir *İki yön*
+  kuralı onu yazarken verilen bir arada görebilir. Bir satır hâlâ gelirken asla aranmaz;
+  yani `OK$`, `status OK, but degraded` satırının `status OK` kısmıyla eşleşmez ve
+  `TEMP=(\d+)` `TEMP=1` değil `TEMP=123` bildirir. Cihazın ortasında bir saniyeden uzun
+  duraklayan bir satırı duraklamada aranır: duraklamaya kadar uzanan bir eşleşme o zaman
+  sayılır (alıntısı satırı duraklamaya kadar gösterir) ve satır sürünce yeniden sayılmaz;
+  her geçiş bir kez sayılır. 4096 karakteri aşan bir satır gelirken parça parça aranır. Bir
+  düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir satır 512 karakter
+  arayla 1024 karakterlik pencerelerde aranır, her pencere satırın çevresindeki birkaç
+  karakteri de görür (böylece `\b` ve geriye bakış pencere kenarında da çalışır) ve 512
+  karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda
+  eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur.
+  Eşleştirme kendi iş parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin
+  ve hex kuralları her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı
+  bir desen için trafikle orantılı), böylece iş parçacığı ser2netweb'in geri kalanına
+  işlemcideki payını bırakır (testlerde 1 MB'lık bir birikim üzerindeki 20 metin kuralı olay
+  döngüsünün ağ gidiş-dönüşlerini olağan sürelerinin yaklaşık 1,5 katı içinde tuttu).
+  Yetişemezse (bir eşleme için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u
+  kaç baytın bakılmadan geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme
+  çıkmaz (iki yönün de yarım kalan satırları önce aranır; eşleme yeniden başlarken de).
+- **Düzenli ifadeler kendi süreçlerinde çalışır:** Python'un düzenli ifadelerinin süre sınırı
+  yoktur ve biri satırla hiç orantısız uzun sürebilir. Bu yüzden ser2netweb'in, bir
+  eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte çalışırlar;
+  süreci kendi iş parçacığı parça parça besler, eşlemeler sırayla: bir eşlemenin
+  birikimindeki yavaş bir ifade ne metin ve hex kurallarını ne de, bir parçadan fazla,
+  diğer eşlemelerin düzenli ifadelerini bekletir (bir eşlemenin düzenli ifadelerini 1 MB'tan
+  fazlası beklerse o kısım onlarca aranmaz ve log'u ne kadar olduğunu söyler); kuyruktaki bir
+  parça o anda eşlemenin sahip olduğu kurallarla aranır (eşleme kapatılmışsa hiçbiriyle).
+  Oradaki her arama (1024 karaktere kadar satırlar birlikte ya da daha uzun bir satırın 1024
+  karakteri) 100 ms işlemci süresi alabilir. Birlikte aranıp daha uzun süren satırlar tek
+  tek yeniden aranır; kendi araması daha uzun süren bir satır (ya da pencere) durdurulur ve
+  atlanır, kuralın diğer satırları aranır ve eşlemenin log'u bunu söyler; bir toplu işte
+  böyle üç aramadan sonra toplu işin geri kalanı o kural için aranmaz (log ne kadar olduğunu
+  söyler). Bir satıra daha önceki bir bakışın aradığı yer yeniden aranmaz. Böyle bir arama
+  olan toplu iş bir ihlaldir, ama bir satır, kaç kez bakılırsa bakılsın tek bir ihlal verir;
+  10 dakika içinde üç ihlali olan bir kural **kapatılır**: eşlemede devre dışı olarak
+  yazılır (canlıda ve `config.json`'daki varsayılanında, yani yeniden başlatmadan sonra da
+  kapalı kalır), ne zaman ve neden kapatıldığıyla birlikte (`disabled_reason`, formda
+  gösterilir: *ser2netweb tarafından kapatıldı: …*); eşlemenin log'u bunu söyler ve
+  **İçerik kuralı kapatıldı** (`content_rule_off`; *Trafik içeriği eşleşti* işaretli olan
+  yerlere de gönderilir) bildirimi kuralı ve nedeni verir. Linux ve macOS'ta bir işlemci
+  süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur ve yalnızca bu sayılır: meşgul
+  ya da uyku kipine geçmiş bir makinenin beklettiği süreç kuralın suçu değildir (toplu işi
+  yeni bir süreçte bir kez daha denenir, sonra atlanır ve log bunu söyler). Böyle bir
+  zamanlayıcının olmadığı yerde (Windows) 5 saniye boyunca yanıt vermeyen bir arama süreci
+  sonlandırır; kural yeni bir süreçte bir kez daha denenir ve süreç işlemciyi meşgul ederken
+  yine takılırsa bu üç kezden biri sayılır (makinenin beklettiği bir süreç yukarıdaki gibi
+  atlanır). Toplu işin diğer kuralları yeni bir süreçte, başlaması ne kadar sürerse
+  beklenerek, çalışır ve içindekini bulur.
+  Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. Düzenli ifade kuralı
+  kalmadığında (ya da ser2netweb durduğunda) süreç kendiliğinden kapanır; standalone bir
+  sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
+  kuralı yeniden açın (*Açık*'ı işaretleyin). Bir kural kaydedilirken (form, REST API, bir
+  küme düğümünün düzenlemesi) yeni (ya da değişmiş ya da yeniden açılmış) her düzenli ifade
+  önce kendi işçisinde 1024 karaktere kadar (bir aramanın en fazla okuduğu; desenin kendi
+  karakterlerinden diziler de) deneme metinleri üzerinde çalıştırılır: orada bir araması iki
+  kez bir saniyeden uzun süren ifade **reddedilir** (sınırın on katı: hemen kapatılırdı);
+  işçinin denemesini bitiremediği (iki kez bekletildiği) ifade de, derlenmeyen ya da boş
+  metinle eşleşen ifade de (her satırla eşleşirdi). Orada 100 ms'den ya da 25 ms'den uzun
+  süren için uyarılır (deneme metni gibi bir trafik onu kapatır ya da daha yavaş veya daha
+  yoğun bir makinede kapatabilir). Bu süreler bu makinenindir: aynı desen bir Raspberry
+  Pi'de bir PC'dekinin birkaç katı sürer. Bir düzenlemenin denemesi en fazla 5 saniye sürer
+  ve düzenleme yapılandırmanın kilidini almadan önce çalışır, yani başka hiçbir değişiklik
+  onu beklemez; bu sürede sıra gelmeyen bir düzenli ifade reddedilir (bir kerede daha az
+  yeni ifade kaydedin). Saklı bir kural yeniden denenmez, yani başka bir şeyin
+  düzenlenmesini bekletmez; bir içe aktarma ya da geri yüklenen bir yedek de denenmez (yavaş
+  bir kuralı çalışırken alınan ihlaller kapatır). Uzun sürdüğü bilinen
+  biçimler için **uyarılır** ama kabul edilir (kaydın
+  bildirimi, REST yanıtının `warnings` alanı): içinde tekrar olan tekrarlı bir grup
+  (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen
+  seçenekler (`(a|a)*`), aynı karakterleri alabilen ve ardından başka bir şey gelen iki
+  tekrar (`.*a.*b`, `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*`
+  gerekmez), bir geri başvuru (`\1`).
+- **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
+  sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). İçerik
+  bildirimlerinin kendi kuyruğu ve kendi sınırı vardır, düğüm için dakikada 10, adilce
+  paylaşılır: son 10 dakikada bildirim göndermiş kurallar 10'un 6'sını paylaşır, her biri en
+  fazla kendi payını (ve dakikada 3), göndermemiş bir kural (seyrek bir uyarı, bir `PANIC`
+  kuralı gibi) 10'un hepsini kullanabilir. Sınırın beklettiği bir bildirim bekler; eşleşmesi
+  hemen eşlemenin log'una yazılır. Bekleyenler saniyenin onda biri kadar arayla yeniden
+  denenir, son bildirimi en eski olan kural önce, ve yer açılır açılmaz gider, aradaki
+  eşleşmeler içinde sayılır: seyrek bir uyarı en fazla dakikanın ilk bildirimleri eskiyene
+  kadar bekler (aynı anda sınırdan fazla seyrek uyarı gelirse daha uzun) ve geveze kurallar
+  düzenli bir kuralı aç bırakmaz. Kuyruğa alınamayan bir bildirim de böyle bekler. Diğer
+  olaylar kendi
+  sınırlarını korur, dakikada 20, ve *İçerik kuralı kapatıldı* onlarla gider: kaç kural
+  eşleşirse eşleşsin, kaybolan bir cihaz, kopan bir bağlantı ya da kapatılan bir kural onlar
+  yüzünden ne bekler ne atlanır.
+- **Ne gönderilir:** başlık *ser2netweb `<düğüm>`: `<eşleme>` — trafik içeriği eşleşti*; metin
+  kuralı, türünü, yönü, zamanı (milisaniyesiyle) ve alıntıyı verir — eşleşmenin çevresindeki
+  satır (en fazla 200 karakter, kesildiği yerde `…`; kontrol karakterleri `\x1b` gibi) ya da
+  hex için köşeli
+  parantez içinde eşleşen baytlar ve her iki yanında 16 bayta kadar. Genel JSON webhook şu
+  alanları da alır:
+
+  ```json
+  {"event": "content_match", "mapping": "PLC-1", "node": "hat-3", "detail": "...",
+   "mapping_id": "a1b2c3d4e5f6", "rule": "Aşırı ısınma", "rule_index": 0, "match": "regex",
+   "pattern": "TEMP=(\\d+) ALARM", "direction": "from_device",
+   "matched_at": "2026-12-12T19:52:07.123+03:00", "excerpt": "TEMP=98 ALARM",
+   "excerpt_format": "text", "more_matches": 3}
+  ```
+
+  Alıntı bir cihazın ya da istemcinin gönderdiğidir, bu yüzden sohbet servisleri onu düz
+  metin olarak alır: Slack `&`, `<` ve `>` kaçışlı, Discord her Markdown işareti kaçışlı ve
+  bahsetmeler kapalı, Microsoft Teams Markdown'sız bir kart öğesinde; bir alıntı kimseyi
+  çağıramaz, başka bir metnin altında bağlantı gösteremez, kendini biçimlendiremez. Telegram
+  ve e-posta zaten düz metin alır.
+- **Gizlilik:** alıntı trafiğin kendisidir: Ayarlar → *Bildirimler* → *Kişisel verileri
+  gönderme* açık değilse bildirim servislerine olduğu gibi gider; açıksa `content_match`
+  alıntı taşımaz (yalnızca kural, yön, zaman ve eşleme; eşlemenin log'u alıntıyı tutar).
+  Parola ya da başka gizli bilgilerin yazıldığı yerle eşleşen bir kural yapmayın (bir
+  konsola `Password:`'ten sonra gönderilenler gibi).
+- **Canlı ve varsayılan:** kurallar eşleme ayarlarıdır, diğerleri gibi varsayılan olarak
+  kaydedilene kadar canlıdır ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar));
+  çalışan kurallar canlı olanlardır ve her saniye yeniden okunur. `config.json`'da saklanan
+  ve kullanılamayan bir kural (elle yazılmış) kullanılmaz, eşlemenin log'u nedenini söyler;
+  form ve REST API onu nedeniyle reddeder. 3.6.0'dan önceki bir sürüm `config.json`'u
+  kaydederken kuralları atar; kuralı olmayan bir eşleme eskisi gibi yazılır.
+
+## Önyükleyici ortamı
+
+> **Önizleme (3.6.0).** Çalışır ve sınanmıştır, yine de değişebilir. **Sınananlar:**
+> Debian'ın U-Boot 2019.07, 2021.01, 2023.01, 2024.01 ve 2025.01 sürümleri QEMU'da (CI'da:
+> okuma, üç yazma yöntemi, saveenv'in başarısı ve başarısızlığı, durdurmalar, bozuk bir
+> kayıtlı kopya) ve bir U-Boot benzetimi (hush ve basit ayrıştırıcı, ortam ve sürüm başına
+> saveenv yanıtları, Linux ve `fw_setenv`, özel profiller, meşgul kartlar, yer değiştirmiş
+> adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
+> ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
+> ayarlayana kadar profilin sıfırlaması *yok*tur. Gördüklerinizi bildirin — işin dökümü
+> (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
+> bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
+> `bootloader-env` özelliği `preview` altında da listelenir.
+
+Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
+CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
+ya da REST API'den. [Konsol dizilerinin](#konsol-komutları-ve-diziler) üzerine kuruludur: her
+işlem, çalışırken portu tek başına tutan, denetim kaydına geçen ve dökümü saklanan bir iştir.
+
+**Nerede:** bir eşlemenin konsolunda **Önyükleyici…** düğmesi (operatörler ve yöneticiler,
+cihaza yazan bir konsol) bir bölme açar: **Karttan oku**, **Varsayılanla karşılaştır**,
+**Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…** ve **Birkaç kart…**.
+**Önyükleyici** sayfası (üst çubuk) profilleri, kartlardan okunan anlık görüntüleri
+(görüntüle, ikisini karşılaştır, profil olarak kaydet), eşlemelerin varsayılan ortamlarını
+ve son işleri tutar.
+
+**Profiller**, `{ipaddr}` ya da `{serial}` gibi parametreler içerebilen (türleri ve
+denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`
+değişkeni siler). `${loadaddr}` U-Boot'un kendi değişken başvurusudur ve olduğu gibi kalır;
+`{{ad}}`, `{ad}` metninin kendisidir. Bir profil elle yazılır, bir metinden içe aktarılır
+(`fw_printenv` çıktısı olduğu gibi; U-Boot'un `printenv`'i — son satırından,
+"Environment size"dan tanınır — ve `env export -t` ters eğik çizgiyi `\\` olarak kaçışlar:
+ikincisi export biçimini ister) ya da bir anlık görüntüden veya
+bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlatır (süslü
+parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
+parametresi yoktur. Seçenekleri karta nasıl
+ulaşılacağını ve nasıl yazılacağını söyler: yöntem, yöntem A için RAM adresi (varsayılan
+`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, komut
+istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
+`setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama
+(**yok — varsayılan: hiçbir iş kartı sıfırlamaz**; ya da bir yöneticinin ayarladığı kartın
+sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya da bir
+**webhook** — açılıp kapatılabilen bir priz; *Önce kartı sıfırla*, `reset: true` ve
+sıfırlamadan sonraki denetim bunlardan birini ister), otomatik açılış metni ve nasıl durdurulacağı
+(bir tuş ya da `AUTOBOOT_KEYED`'in durdurma metni) ve Linux çalıştıran bir kart için oturum
+açma ile `fw_printenv` / `fw_setenv` komutları. **Gizli alanlar** — otomatik açılışı durduran
+metin, Linux parolası, webhook'ların URL'leri ve başlık satırı — diğer parolalar gibi
+`config.json`'da (`bootenv.profiles.<ad>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
+REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
+Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
+başlık satırına ya da URL'ye koyun. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
+asla şemasında ya da ana bilgisayarında) ve gövdesindeki parametreler **eşlemenin varsayılan
+ortamının değerleridir** — bir yöneticinin; asla bir operatörün değil, o hangi prizin
+açılıp kapanacağını seçerdi —; URL'de URL kodlu, bir JSON gövdede JSON metni olarak
+(parametreleri metinlerinin içinde olmalı), başka bir gövdede URL kodlu yazılır. İşin
+dökümü durdurma metnini ve parolayı `******` olarak gösterir; trafik geçmişi baytları
+gönderildiği gibi kaydeder.
+
+**Tek ya da iki adımlı webhook sıfırlamaları, PDU başına bir kuyruktan.** Bir webhook
+sıfırlaması (`options.reset.method` `"webhook"`) ya **tek bir istektir** (`webhook_mode`
+`"single"`, varsayılan: bir PDU'nun güç döngüsü çağrısı — *Sıfırlama webhook URL'si*,
+`webhook_method`, `webhook_body`) ya da **iki istek** (`"two_step"`: bir güç kapatma isteği
+— *Güç kapatma webhook URL'si*, `off_method`, `off_body` —, ardından `off_s` saniye güçsüz
+(0–300, varsayılan 5), ardından bir güç açma isteği — *Güç açma webhook URL'si*,
+`on_method`, `on_body`); iki adım da profilin başlık satırını ve yukarıdaki parametre
+kurallarını kullanır; URL'leri olmayan bir webhook sıfırlaması profil kaydedilirken
+reddedilir. `off_s`, PDU'nun kendi eklediği her gecikmeden ("gecikmeli kapatma" ya da
+sıralama ayarı) uzun olmalıdır, yoksa güç açma isteği önce gelebilir.
+
+Her istek hedefinin (şema, ana bilgisayar ve port, yazıldığı gibi: adıyla ve adresiyle ya da
+http ve https üzerinden aynı PDU iki hedeftir) **sıfırlama kuyruğundan** geçer: PDU başına
+aynı anda bir istek ve önceki istekten (başlangıcından ve bitişinden) en az bir saniye
+sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir PDU'ya on isteği birlikte
+göndermez; farklı PDU'lara giden istekler yan yana gider. Bir yönetici ikisini de
+Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT /api/v1/bootenv/settings`,
+`config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı bir ayar değildir; bir
+değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
+(varsayılan 300 sn): daha uzun bekleyen istek sıfırlama adımını başarısız kılar ("…
+sıfırlama kuyruğunda … bekledi ve gönderilmedi"). İşin ilerlemesi kuyruktaki yerini
+gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerini ayrı ayrı kuyruğa
+koyar — kartın beklemesi kuyruğun dışındadır, böylece arada başka kartların istekleri
+gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı: iki konsollu tek bir
+kart) iki eşleme birbirine karışmaz: profili — ya da varsayılan ortamının profili — webhook
+ile sıfırlayan bir eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
+eşlemedeki iş o bitene kadar bekler ("aynı prizi açıp kapatan bir eşlemedeki başka bir iş
+çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Profilleri hiç webhook ile
+sıfırlamayan bir konsol hiçbir şey tutmaz: iki konsolun eşlemesine de PDU'lu profili verin, en
+azından varsayılan ortamları olarak.)
+
+**Bir kart asla güçsüz bırakılmaz.** Güç kapatma isteği gitmeden önce veri klasörüne bir
+kayıt yazılır (`bootenv/power-on.json`, atomik olarak, olay döngüsünün dışında, yalnızca
+ser2netweb'in hesabının okuyabildiği bir klasörde — Windows'ta da; aynı anda birçok sıfırlama
+birbirinin kaydını kaybettirmez ve bir okuyucu asla bir disk yazımını beklemez).
+Eşlemeyi, işin uyguladığı profili ve parametre değerlerini, ayrıca güç açma isteğini
+çözüldüğü gibi **sabitlenmiş** olarak tutar — yöntem, URL, gövde ve başlık satırı
+(`config.json`'daki gizli bilgilerle aynı güven) —; böylece gücü kapatılan priz açılır. Her
+deneme onu profilin şimdi çözüldüğü istekle karşılaştırır: yalnızca başlık satırının değeri
+farklıysa (yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka her fark — başka bir
+URL, gövde ya da yöntem, başka bir başlık adı ya da isteği başka yere yönlendirebilecek bir
+başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş ya da artık iki adımlı olmayan bir
+profil — sabitlenmiş isteği tutar ve bunu bölmede ve sayfada söyler (PDU'nun adresi yalnızca
+yöneticilere; karşılaştırma bir sayfa her açıldığında yeniden yapılır, böylece son denemeden
+beri düzenlenmiş bir profil hemen görülür); bir yönetici açıkça **profilin şimdiki isteğini
+kullanabilir**: pencere iki isteği gösterir — yöntem, PDU (şema, ana makine ve port), URL'nin
+parmak izi (`#…`, aynı URL için aynı; profil sayfalarında olduğu gibi bir webhook URL'sinin
+yolu ve sorgusu asla gösterilmez: anahtarlar oralarda da durur, Home Assistant'ın
+`/api/webhook/<id>`'si gibi) ve gövde —, yönetici onaylar ve kayıt ya da profil sayfa onları
+gösterdiğinden beri değiştiyse sunucu reddeder (409, "yeniden bakın", kaydın şimdiki
+hâliyle; böylece yeniden onaylamak başarılı olabilir) (`{"use_current": true, "token": …,
+"expect": …}` ile — bir yöneticinin `GET`'inin verdiği gibi; istekler ve özet yalnızca bir
+yeniden hedefleme önerilirken vardır — `POST /api/v1/mappings/<id>/bootenv/power-on`; iki
+hedefle denetim kaydına geçer). Eski isteğin o sırada süren bir denemesi yeniden hedeflenen
+kaydı asla silmez: yeni istek ardından gönderilir ve yöneticinin aldığı yanıt onun yanıtıdır.
+
+Güç açma isteği, kartın kendi güç kapatma isteği *bittikten* sonra gider — aynı anda iki
+isteğe izin verilse de —, ne olursa olsun: kapatma başarısız oldu (bir ret, 4xx, kartın büyük
+olasılıkla kapatılmadığı anlamına gelir — bu söylenir —, ama açma yine de gider), iş
+beklerken durduruldu ya da başarısız oldu (o zaman hemen, kuyruğun aralığından sonra) ya da
+ser2netweb duruyor. Güç açma istekleri kuyrukta diğerlerinin **önüne** geçer ve orada
+**asla zaman aşımına uğramaz**. Sıfırlamanın işi beklemesindeyken kayıt **onun işinindir**:
+bölme ve sayfa "iki adımlı bir sıfırlama sürüyor" der ve bir yönetici onu ne yeniden
+gönderebilir ne iptal edebilir (işi durdurmak da onu gönderir). Başarısız olan bir deneme —
+2xx dışında her yanıt, hiç yanıt olmaması ya da HTTP olmayan her şey (SSH'a ulaşan yanlış
+yazılmış bir port, bir TLS hatası) — **arka planda yeniden denenir**: 5 sn sonra, sonra 10,
+20 … 5 dakikada bire kadar, sonsuza dek, yanıtlanana ya da bir yönetici iptal edene kadar;
+yeniden deneme döngüsü izlenir ve bir hatayla biterse yeniden başlatılır. Her başarısızlık
+günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Önyükleyici sayfasında gösterilir ve
+*Kartın gücü kapalı olabilir* (`board_power_off`: PDU başına bir tane, kartlarını adlarıyla
+verir; varsayılan olarak açık, *Seri cihaz kayboldu* işaretli olan yerlere de gönderilir)
+bildirimi olarak gönderilir; orada bir yönetici onu hemen **yeniden gönderebilir** ya da kartın
+gücünü denetledikten sonra **iptal edebilir** (`POST` / `DELETE
+/api/v1/mappings/<id>/bootenv/power-on`, iptal gösterilen `token`'ı ister; ikisi de
+yöneticinin adı ve sonucuyla denetim kaydına geçer). O zamana kadar o eşlemedeki (ya da onun
+prizindeki) bir sonraki iş onu önce gönderir ve yanıtlanana kadar başka bir şey yapmaz — bir
+durdurma işin beklemesini bitirir, isteği değil — ve güç geri geldiyse iş kartın açılışını
+bir sıfırlamadan sonraki gibi yakalar; işin reddi nedenini, kaydın kimin olduğunu (belki aynı
+prizdeki başka bir eşlemenin) ve nasıl temizleneceğini söyler. Bir arka plan denemesi, çalışan
+bir işin tuttuğu bir prizi en fazla bir dakika bekler (sonra başarısız bir denemedir, yeniden
+denenir).
+Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Önyükleyici sayfasında
+listelenir, yeniden denenir).
+
+Bir **sunucu durdurmasında** güç açma istekleri önce gider: `off_s` beklemesindeki bir
+sıfırlama onu hemen bitirir ve güç açma isteğini gönderir (güçsüz kalınan sürenin kısalması,
+güçsüz bırakılan bir karttan iyidir), saklananlar gönderilir ve yeni bir güç kapatma gitmez
+(bir kartı kapatmak üzere olan bir sıfırlama temiz biçimde başarısız olur: "ser2netweb
+duruyor"). Durdurmanın geri kalanıyla yan yana sürerler — saveenv yanıtını bekleyen işler
+önce onu alır (en fazla 30 sn; o zamana kadar yanıt vermeyen bir saveenv işiyle birlikte
+kesilir ve kartı işaretli kalır), sonra işler, eşlemeler ve portlar durur — ve o zamana kadar
+yanıtlanmayanlar en sonda son bir bekleme alır: PDU başına her biri için yaklaşık 3 sn ve
+yöneticinin aralığı, artı 10 sn, en fazla 2 dakika. Buna sığıyorlarsa yöneticinin aralığını,
+sığmıyorlarsa daha kısasını (en az 0,5 sn) kullanırlar. İki bekleme de durdurmanın geri
+kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), böylece hiçbiri onu
+kısaltmaz; bu, birkaç düzine kart için yeterli süredir. Gelen systemd unit'leri
+`TimeoutStopSec=180`, `docker-compose.yml` ise `stop_grace_period: 180s` (`docker run
+--stop-timeout 180`) ayarlar ve iki beklemeyi de karşılar; Windows, durdurma ilerlediğini
+bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi (systemd'nin
+varsayılan 90 sn'si, Docker'ın 10 sn'si) kalanları diskte bırakır. Yanıtlanmayan her şey
+diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce
+gönderilir.
+**Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara taşınır
+(`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
+içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
+denetledikten sonra gönderilir ya da iptal edilir — yeniden başlatmalarda kalırlar, işlenmiş
+olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici
+sayfası, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır, başlık satırları
+boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
+sonra da. **Okunamayan** biri (izinleri, bir G/Ç hatası)
+asla taşınmaz ve üzerine yazılmaz: alarm bunu söyler ve 30 sn'de bir yeniden okunur. Her
+webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef, HTTP durumu
+ve kimin adına). Komut ve DTR / RTS sıfırlamaları kuyruğu kullanmaz; webhook istekleri asla
+bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
+
+**Bir uygulama sırasıyla şunları yapar** (her adım işin ilerlemesinde görünür):
+1. **Komut istemine ulaşma:** önce dinlenir — yazdırmayı sürdüren bir kart (açılış, flash
+   yazımı) rahat bırakılır ve ona hiçbir şey gönderilmez — sonra **Ctrl-U** (birinin konsolda
+   yazıp bıraktığı satır silinir, çalıştırılmaz) ve bir **boşluk satırı** (boş bir komut).
+   Asla tek başına Enter gönderilmez: U-Boot onu "son komutu yinele" diye okur (`run`, `sf`,
+   `nand`, `env`, `tftpboot` … yinelenir) — bir oturum açma isteminde hariç. Ctrl-C yalnızca
+   hiçbir şeyin çalışamayacağı yerde gönderilir: bir hush devam isteminde (`> `, birinin
+   bıraktığı açık bir tırnak; yarım satır silinir, çalıştırılmaz) ve işin kendi satırı yarıda
+   kesildikten sonra (bir geri alma bir şey yazmadan önce). **Yanıt vermeyen bir kart
+   sıfırlanmaz:** birinin komutunu çalıştırıyor olabilir (`sf erase`, `mmc write` yalnızca
+   Ctrl-C'yi yoklar), bu yüzden iş durur ("kart yanıt vermiyor"); ancak sıfırlaması istenmişse
+   (`reset: true`), profilin bir sıfırlaması varsa, kimse bağlı değilse ve 60 saniyedir —
+   bitmiş bir oturumdan da, eşleme yeniden başlatılmadan önce de — karta kimse bir şey
+   göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
+   ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart profilin yoluyla sıfırlanır
+   (bir okuma yalnızca istenirse; bir uygulama, kartı başka biri kullanmıyorsa ya da son 60
+   saniyede ona bir şey göndermemişse, `reset: false` değilse); sonra otomatik açılış metni
+   yakalanır, durdurma tuşu ya da metni gönderilir ve açılış metni okunur: "bad CRC, using
+   default environment", kayıtlı ortamın yüklenmediğini söyler — bir yönetici zorlamadıkça
+   hiçbir iş onun üzerine kaydetmez (eşleme işaretlenir); bir anlık görüntüyü geri yükleyin.
+2. **Yoklama:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
+   ayrıştırıcı (hush ya da basit olanı), ortamın boyutu ve sınırı, `bdinfo` (DRAM, relocaddr,
+   yığın).
+3. **Yedek:** `printenv -a` (adı "." ile başlayan değişkenler de — `.flags`, `.callbacks`;
+   -a yoksa bir uyarıyla düz `printenv`), kartın kimliğiyle (serial#, ethaddr, board, sürüm)
+   bir **anlık görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam kipte
+   uygulanmasıdır. Bu gizli değişkenler asla yazılmaz ya da silinmez (tam kip onları bırakır,
+   fabrika sıfırlaması siler: yedekte vardırlar).
+   U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
+   bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
+   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur.
+4. **Denetimler**, hiçbir şey yazılmadan önce: uygulamadan sonraki ortam boyutu, kartın
+   kimliği (beklenen bir `serial#`), korunan ve bir kez yazılabilen değişkenler, RAM adresinin
+   DRAM içinde ve U-Boot'un kendi belleğinin altında olması (yöntem A yalnızca DRAM biliniyorsa
+   ya da yöneticinin verdiği sabit bir adresle), bir `setenv` satırının taşıyabileceği değerler
+   (tek tırnak, basit ayrıştırıcıda art arda boşluklar, satır uzunluğu), geri yazılması gereken
+   her korunan değer (fabrika sıfırlaması `ethaddr` ve `serial#` dahil hepsini siler),
+   `baudrate` (değiştirmek konsolu kaybettirir: yalnızca zorlanarak) ve Linux'ta varsayılan
+   ortamını gösteren bir `fw_printenv` ("bad CRC": zorlanmadıkça reddedilir). Başarısız bir
+   denetim hiçbir şey yazmaz.
+5. **Yazma**, kendiliğinden seçilen ya da sabitlenen yöntemle: **A** — metnin RAM adresine
+   `loady` ile (YMODEM; yoksa `loadx` = XMODEM) gönderilmesi, `crc32`'nin bizimkiyle
+   karşılaştırılması, gerçek boyutla `env import -t`; **B** — her değişken için bir `setenv`
+   satırı, ayrıştırıcıya göre kaçışlanmış, hızı ayarlı ve yansıması her zaman denetlenmiş;
+   **C** — kart Linux çalıştırıyor ve otomatik açılışı durdurulmuyor: betik konsoldan base64
+   kodlu bir here-document ile gider (hiçbir değer baytı kabuğa ulaşmaz), `cksum`'u denetlenir,
+   ardından `fw_setenv -s`; geçici dosya silinir ve işin açtığı oturum kapatılır. Kendiliğinden seçimde kartta
+   `env import`, loady ve güvenli bir RAM adresi varsa A, yoksa B alınır; Linux'ta bulunan
+   bir kart C alır.
+6. **Hepsinin geri okunması** ve amaçlananla karşılaştırma — yalnızca profilinkiler değil,
+   her değişken: bir fark burada, `saveenv`'den önce durdurur.
+7. **`saveenv`**: hush'ta `saveenv && echo s2n-saved-<nonce>` olarak gönderilir ve
+   yalnızca nonce geri gelince kaydedilmiş sayılır — saveenv'in kendi dönüş kodu (başarısız
+   her kaydetme, hiçbir şey yazdırmayanlar da, başarısızlık döner). Yanıtı da U-Boot'un
+   kaynaklarının her ortam ve sürüm için yazdırdığı gibi okunur (2018.03 ve sonrası OK ya da
+   `Failed (n)` ile biter; eskileri ortamın kendi satırlarıyla — NOR flash'ın "Protected 1
+   sectors"ı, yedekli bir SPI flash'ın "Valid environment: 2"si; "No MMC card found", "**
+   Bad device" başarısızlıktır — nonce geri gelse de; bir NAND'ın "Skipping bad block"u
+   değildir). Basit ayrıştırıcıda (`&&` yok) yalnızca yanıt karar verir; bilinen bir başarı
+   ya da başarısızlık olmayan bir yanıt kayıtlı ortamın **bilinmediği** anlamına gelir (asla
+   "kaydedildi" değil) — "Saving Environment to …"dan sonra hiçbir şey gelmemesi de (bir
+   EEPROM, NVRAM ya da DataFlash başarısızlıkta da bir şey yazdırmaz). Bir başarısızlık,
+   bütün ortamın yeniden okunmasının (yalnızca profilinkiler değil, her değişken amaçlandığı
+   gibi mi) ardından bir kez daha denenir — saveenv'in yanıtı U-Boot'un varsayılan ortamına
+   düştüğünü söylüyorsa değil (başarısız bir SPI flash yoklaması: o zaman asla kaydetmeyin,
+   sıfırlayın), RAM'deki ortam değişmişse de değil. Kalıcı ortamı olmayan bir kart
+   "uygulandı, kalıcı değil" gösterir. İstenirse **sıfırlayıp yeniden denetleme** (kayıtlı
+   kopya bir sıfırlamadan sonra geri okunur; U-Boot o zaman "bad CRC" derse kayıtlı kopya
+   bozuktur). saveenv çalışırken gelen bir durdurma onu kesmez: yanıtı beklenir; satırı
+   daha yazılırken gelen bir durdurma satırı siler (Ctrl-U) ve geri alır — saveenv hiç
+   çalışmadı, hiçbir şey beklenmez. Bir iş onu beklerken eşleme yeniden başlatılmaz, bir
+   sunucu durdurması (işleri durdurmadan önce, en çok 30 saniye; kendi 20 saniyelik sınırı
+   bu bekleme kadar uzar) bekler ve bir güncelleme çalışan her önyükleyici işini bekler
+   (bağlantı noktasını kapatmak DTR ve RTS'yi düşürür; buna göre kablolanmış bir kartı
+   sıfırlar).
+
+**`saveenv`'den önce hiçbir şey kalıcı olmaz ve bir başarısızlık geri alınır:** bir iş
+kartın RAM'deki ortamını ilk kez değiştirmeden önce o eşlemedeki kart diskte
+**kaydedilmemiş değişiklikleri var** diye işaretlenir (konsolun bölmesinde görünür; işaret
+kartın serial# ve ethaddr'ını tutar, böylece başka bir bağlantı noktasına geçmiş bir kart —
+başka sırayla geri gelen USB adaptörleri — yine tanınır, işaretli eşlemedeki başka bir kart
+da engellenmez); işaret, `saveenv` onları kaydettiğinde ya da iş onları geri aldığında
+gider. Okunamayan bir işaret dosyası da işaret sayılır. Bir iş ilk değişikliğinden sonra
+başarısız olursa ya da durdurulursa kart sıfırlanır (profilin bir yolu varsa ve iş buna
+izinliyse) ya da değişenler yedekten geri konur (bir değişken yalnızca yedek onun olmadığını
+kanıtlıyorsa silinir) ve denetlenir. Bu yapılamazsa — ya da ser2netweb arada durur, çöker
+ya da elektriği kesilirse — işaret kalır, yeniden başlatmadan sonra da: kart sıfırlanana
+kadar orada hiçbir iş `saveenv` çalıştırmaz — o değişiklikleri de kaydederdi —; işaret,
+kartı sıfırlayan bir işle (*Önce kartı sıfırla*, `"reset_first": true`), kart Linux
+çalışırken bulunduğunda ya da bir yönetici kartı sıfırladıktan sonra kaldırdığında gider.
+Bir işareti yalnızca **aynı kart** hakkındaki kanıt kaldırır: serial# ya da ethaddr'ı (ikisi
+de olmayan bir kart için eşlemesi). Başka bir kartın sıfırlanması, geri alınması ya da
+Linux'ta okunması — işaretli eşlemede ya da başka yerde — onu bırakır.
+
+`saveenv` gönderilmiş ve başarı bildirilmemişse (bir flash hatası, bir zaman aşımı, bir
+durdurma, hiçbir şey kanıtlamayan bir yanıt) kayıtlı ortam **bilinmez** ve doğru olduğu
+bilinen tek kopya kartın RAM'indedir. İş, o karttaki sonraki her iş ve her ret bunu söyler:
+**kartı sıfırlamayın ya da kapatmayın — bir okuma (pull) yapın ya da `saveenv`'i yineleyin**
+(yeniden uygulayın: önce geri okuma denetlenir; ya da konsoldan `saveenv`). Kaydedilene
+kadar hiçbir iş o kartı sıfırlamaz — ne önce sıfırlama, ne istenen bir sıfırlama, ne bir
+geri almanınki — biri kaybı kabul etmedikçe: *Bir sıfırlama, saveenv'in saklayamadan
+RAM'de bıraktığını kaybettirebilir*, `"ack_unsaved": true`. Kaydetmek (başarılı olan
+herhangi bir işin saveenv'i) işareti kaldırır; bir yönetici de kaldırabilir. Tek ortam
+kopyası olan bir kartta `saveenv` *sırasında* elektrik kesilirse U-Boot varsayılan
+ortamıyla açılır ("bad CRC"): yedek anlık görüntüyü geri yükleyin; yedekli (redundant)
+ortamlar güvenlidir.
+
+Ortamı hiç kaydedilmemiş **yeni bir kart** "bad CRC, using default environment" ile açılır
+— bozuk bir kopyayla aynı metin, bu yüzden iş orada durur. Yeni bir kart olduğunu bilen bir
+yönetici *Yeni kart*ı işaretler (`"new_board": true`): iş o zaman profili U-Boot'un
+varsayılan ortamının üzerine kaydeder (bir uyarı bunu söyler).
+
+**Karta ne ulaşır:** değişken adları harf, rakam ve `_ . : / + @ % , # -` karakterlerinden
+oluşur (`setenv`'in bayrak, `env import`'un yorum diye okuyacağı `-` ya da `#` ile başlamaz)
+ve her komut satırında tırnak içinde yazılır; tek bir değişken bütün `printenv`'den okunur,
+asla bir komutta adlandırılmaz; değerler hiçbir denetim karakteri (Ctrl-C, Esc, satır sonu)
+içermez; ters eğik çizgi ya da tek tırnak içeren bir değeri yalnızca yöntem A (env import)
+yazar — U-Boot'un ayrıştırıcıları ters eğik çizgiyi tek tırnak içinde de okur —; özel bir
+profilin tırnaklaması, şablonlarının sürdüğü komut satırı içindir — `single` (tek tırnak ya
+da ters eğik çizgi yok), `double` (`\ " $` ve ters tırnak kaçışlanır, `!` yok),
+`backslash`, `none` (yalnızca düz değerler) — ve değerleri asla `-` ile başlamaz (şablonun
+komutuna bir seçenek olurdu), bir `none` değerinin hiçbir sözcüğü de `-` ile başlamaz;
+sıfırlama komutu parametresiz sabit bir komuttur; bir
+sıfırlama webhook'unun yönlendirmesi izlenmez.
+
+**Kipler:** **birleştir** (yalnızca listelenen değişkenler değişir), **tam** (diğerleri
+silinir; korunanlar ve U-Boot'un çalışırken ayarladıkları — `ver`, `stdout`, `filesize`,
+`baudrate` … — hariç), **fabrika** (`env default -a`, ardından üzerine profil). **Korunan
+değişkenler** — `ethaddr`, `eth*addr`, `serial#` ve profilin kendi listesindekiler — fabrika
+dahil her kipte önce okunur ve sonra geri yazılır; kartta zaten olan birine profilin verdiği
+değer yazılmaz (bir uyarı bunu söyler), bir yönetici işi **zorlamadıkça**; zorlama fabrika
+sıfırlamasını da `env default -f -a` yapar. Değişkeni olmayan bir kart onu alır (yeni bir
+kartın `{mac}` ile MAC adresi gibi).
+
+**Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye bir profil, o kartın
+parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam), RAM adresini ve
+beklenen `serial#`'ı atar (Önyükleyici sayfası → *Varsayılan ortamlar*). **Varsayılan ortama
+dön** onu uygular; operatörler bunu yöneticinin seçtiği kiple çalıştırabilir.
+*Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını gösterir.
+
+**Birkaç kart:** tek bir profil (ya da her kartın varsayılan ortamı) birçok eşlemede birden;
+kart başına değerler bir tablodan ya da satırları **eşlemeye** (kimlik ya da ad) veya kartın
+**serial#**'ına göre anahtarlanan bir CSV'den — bu durumda her kart bildirdiği serial#'ın
+satırını alır, satırı olmayan kart yazmadan önce durur; kartların hiçbiri yazmadan önce
+hepsi serial#'larını okur (en çok 10 dakika; işi başlamadan biten bir kart beklenmez) ve
+aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
+
+**Kim ne yapabilir:**
+
+| | izleyici | operatör | yönetici |
+|---|---|---|---|
+| Profilleri (gizli alanlar olmadan) ve anlık görüntüleri görmek | – | evet | evet |
+| Bir kartı okumak, karşılaştırmak | – | evet | evet |
+| Kayıtlı bir profili birleştir kipinde, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
+| Tam ya da fabrika kipi, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
+| Profiller, varsayılan ortamlar, anlık görüntü silmek | – | – | evet |
+
+**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
+yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her kipte bir yöneticinin yaptığı
+gibi uygular — hazırlık (provisioning) betikleri için; profilleri ya da varsayılanları
+düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan ortama verdiği kimliğe eklenir,
+onun yerine geçmez; bir operatör yalnızca eşlemenin varsayılan ortamının bağlantı
+ayarlarını (sıfırlama, webhook, oturum açma) kullanır.
+
+**Saklanan:** profiller ve varsayılan ortamlar `config.json`'ın `bootenv` bölümünde (hemen
+yazılır, canlı bir ayar değildir; 3.6.0'dan eski bir sürüm onu ilk kaydında düşürür), anlık
+görüntüler veri klasörünün `bootenv/<eşleme>/` klasöründe (eşleme başına son 100), işler
+konsolunkilerle birlikte (`jobs/`). Denetim kayıtları: her iş için `bootenv_job` /
+`bootenv_job_end`, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
+`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (REST API'den `api_` ile).
+
+**Denendiği yerler:** tuhaf durumlar için bir U-Boot benzetimi (env import yok, basit
+ayrıştırıcı, crc32 yok, saveenv yok, bir kez yazılabilen değişkenler, anahtarlı otomatik
+açılış, taşma, kaybolan karakterler) ve CI'da QEMU'nun 32 ve 64 bit Arm makineleri için
+Debian'ın 2019.07, 2021.01, 2023.01, 2024.01 ve 2025.01 U-Boot derlemeleri
+(`.github/workflows/bootenv-qemu.yml`).
 
 ## CAN hatları
 
@@ -2067,6 +2827,41 @@ Uç noktalar: `GET/POST /mappings`, `GET/PUT/PATCH/DELETE /mappings/{id}`,
 `{"pools": [{"name": "lab", "port": 3000}]}`, ayrıca `bind_ip`, `enabled`, `rotate`),
 `GET /metrics`, `GET /info` (ser2netweb'in sürümü, API'nin sürümü ve sunduğu `features`),
 `GET /health` ve `GET /openapi.json` (ikisi de kimlik doğrulamasız).
+**Değişiklik geçmişi** (`features` içinde `change-history`,
+[Değişiklik geçmişi](#değişiklik-geçmişi)): `GET /config/versions` (`?mapping=<id>` /
+`?can_bus=<id>`: onu değiştiren sürümler) `{"versions": [{"id", "kind", "time",
+"written_by", "current", "readable", "previous", "changes": {"mappings": [{"id", "name",
+"change"}], "can_buses": [...], "settings": [...], "settings_hidden"}, "author": {"user",
+"via", "time"}, "who": [{"time", "user", "action"}], "who_more"}]}` döner (`id`: `live`,
+`default` ya da bir yedeğin dosya adı; `author` ve `who` operatör ve admin token'ları için:
+`via` `web`, `rest`, `cluster`, `cli`, `signal`, `system` ya da `file`, admin token'ında
+`ip` ve `what` (istek) ile; 3.6.0'dan önce yazılmış bir sürümde `author` `null`dır ve
+`who` zamanına yakın denetim kayıtlarıdır, admin token'ında `detail` ve `ip` ile).
+`GET /config/diff?from=<id>&to=<id>` (`to` verilmezse `live`; ayrıca `?mapping=` /
+`?can_bus=`) `{"from", "to", "same", "mappings": [{"id", "name", "change", "fields":
+[{"path", "from", "to", "secret"}]}], "can_buses": [...], "settings": [{"section",
+"change", "fields"}], "settings_hidden"}` döner (dışarıda kalan bir değer: o sürümde böyle
+bir ayar yok; gizli bilgi yalnızca `"********"`; `pools` dışındaki ayar bölümleri yalnızca
+admin token'ına). `POST /config/restore`, `{"version": "<yedek>", "mapping": "<id>"}` (ya da
+`"can_bus"`, admin token'ıyla) ile `{"kind", "id", "name", "version", "as_new", "changed",
+"secrets_missing", "databases_left", "saved": false, "live_change"}` döner: canlı bir
+değişiklik, bir düzenleme gibi denetlenir (`400`); bilinmeyen bir sürüm ya da sürümde
+olmayan bir kimlik için `404`, okunamayan bir yedek için `409`. Gizli bilgiler, sürüm aynı
+uç noktayı kullanıyorsa mevcut öğeninkiler olarak kalır; `secrets_missing`, sürümde ayarlı
+olup şu an boş olan ve doldurulması gereken alanları sayar (bir `PATCH` ile): `{"field",
+"reason": "none" | "endpoint", "differs": [...]}`; `transmit_off` bir CAN hattının
+gönderiminden neyin kapalı geldiğini (`bus.listen_only`, `bus.loopback`,
+`tx.periodic[<id>] (0x<tanımlayıcı>)`, `signals.autostart`, `tx.enabled`). `GET /config/versions`'ta
+`"pending": true`, `changes`'i henüz hesaplanmamış bir sürümü işaretler (sonraki bir çağrı
+onu getirir).
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
+curl -H "Authorization: Bearer $TOKEN" \
+  "http://HOST:8080/api/v1/config/diff?from=config-20261212T101500Z.json&mapping=<id>"
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
+  http://HOST:8080/api/v1/config/restore
+```
 **CAN hatları** (`features` içinde `can`): `GET /can/adapters`, `GET/POST /can/buses` (bir
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
 /can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
@@ -2191,6 +2986,13 @@ reddeder; elle düzenlenmiş bir `config.json`'da metin onları kapalı bırakı
 düşülür. Ayar olmayan anahtarlar yok sayılır ve yanıttaki `warnings` listesinde
 adlandırılır. Beklenmeyen bir sunucu hatası da JSON bir `500`
 döner.
+Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
+"direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
+`content-alerts`; hiç yoksa
+yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
+its search took longer than 100 ms on a test text, ...`), düzenli ifadesi uzun sürebilecek
+bir kural bir `warnings` girdisiyle kabul edilir; bkz.
+[Trafik içeriği uyarıları](#trafik-içeriği-uyarıları).
 Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğrulanmıyorsa — örneğin
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya
 da komut topic'ini kullanacak bir başlatmada — `400` (`validation`),
@@ -2249,9 +3051,12 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
 `/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
-orada çalışmaz olurlar. Üçüncü bir kapsam (3.6.0), **Geçmiş: okuma** (History: read),
-yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır; 3.6.0
-öncesi bir sürüm böyle bir token'ı da atar.
+orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (History: read)
+yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
+**Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](#önyükleyici-ortamı)
+çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
+kipte bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm böyle token'ları atar
+(orada çalışmaz olurlar).
 
 **Trafik geçmişi** ([Trafik geçmişi](#trafik-geçmişi); API 1.10.0, özellik
 `traffic-history`): `GET /history` her hattı listeler (`key`: `m-<eşleme kimliği>` ya da
@@ -2315,6 +3120,96 @@ anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
+
+**Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
+[kullanıcı tarafı](#konsol-komutları-ve-diziler)): operator ya da admin token'ı gerekir (viewer
+token'ı okurken de 403 alır). `GET /api/v1/console/library?mapping=<kimlik>` ortak öğeleri, o
+eşlemeninkileri ve — kişisel erişim token'ıyla — kendi öğelerini listeler;
+`POST /console/library` bir öğe ekler (öğenin JSON'u ve `"level"`: `shared` admin token'ı
+ister, `mapping` `"mapping"` ile, `personal` kişisel erişim token'ı), `PUT` / `DELETE
+/console/library/<öğe kimliği>` değiştirir ya da siler. `POST /console/preview` adımları
+değerler yerleştirilmiş olarak yanıtlar. `POST /console/run` bir kütüphane öğesini (`"item"`)
+ya da bütün olarak verileni (`"sequence"`, `"command"`) bir eşlemede (`"mapping"`, `"params"`)
+ya da birçoğunda (`"targets": [{"mapping", "params"}]` ya da `"csv"`) çalıştırır ve işi (ya da
+toplu çalıştırmayı ve işlerini) 202 ile yanıtlar; tekrarlanan bir komut `"repeat_for_s"`
+(varsayılan 3600, en fazla 86400) ve `"repeat_count"` alır (`progress.ends_at` ne zaman
+biteceğini söyler). `?wait=N` (en fazla **60** saniye: nginx gibi
+ters vekiller bir isteği varsayılan olarak 60 sn sonra keser) iş bitince 200, N saniye sonra
+hâlâ sürüyorsa 202 ile yanıtlar; daha uzun bir iş `GET /console/jobs/<iş kimliği>` ile
+izlenir (orada da `?wait=`; `?transcript=N` dökümünün son N girdisini ekler), dökümü
+`GET /console/jobs/<iş kimliği>/transcript` (metin dosyası), `POST /console/jobs/<iş
+kimliği>/stop` onu durdurur, `GET /console/bulks/<kimlik>` ve `POST /console/bulks/<kimlik>/stop`
+toplu çalıştırma için aynısını yapar. `GET /console/mappings/<kimlik>/writers` orada iş
+çalışıp çalışamayacağını, şu an başka kimin yazdığını ve portu hangi işin tuttuğunu söyler.
+Ret: 409 `unsupported` (`reason`: `kind`, `modbus`, `read_only`, `stopped`) ya da `busy`
+(`job`: portu tutan işin kimliği), 400 `validation` (`path`: yanlış olan kısım; toplu
+çalıştırmada `rows`), 429 `limit`.
+```bash
+# kayıtlı bir diziyi değerleriyle çalıştır, sonucu 60 sn'ye kadar bekle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<öğe kimliği>","mapping":"<kimlik>","params":{"ipaddr":"10.0.0.7"}}' \
+  "http://HOST:8080/api/v1/console/run?wait=60"
+# aynısını iki kartta birden, her birini kendi adresiyle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<öğe kimliği>","csv":"mapping,ipaddr\nkart-1,10.0.0.11\nkart-2,10.0.0.12"}' \
+  http://HOST:8080/api/v1/console/run
+# YMODEM ile dosya gönder (önce cihazda loady'yi başlat), sonra izle
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  --data-binary @u-boot.itb \
+  "http://HOST:8080/api/v1/console/transfers?mapping=<kimlik>&protocol=ymodem&name=u-boot.itb"
+curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfers/<iş kimliği>?wait=30"
+```
+`POST /console/transfers` `protocol` olarak `xmodem`, `xmodem-1k` ya da `ymodem` ve gövde
+olarak dosyayı (ya da `file` parçalı bir multipart form: YMODEM için birden çok) alır, en
+fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
+
+**Önyükleyici ortamı** (API 1.10.0, özellik `bootloader-env` — bir **önizleme**: `GET
+/info` onu `"preview"` altında da listeler; [kullanıcı tarafı](#önyükleyici-ortamı)): operatör ya da yönetici token'ları veya
+`bootenv-apply` kapsamlı bir token. Profiller: `GET/POST /bootenv/profiles`,
+`GET/PUT/DELETE /bootenv/profiles/<ad>` (gizli alanlar REDACTED; REDACTED gönderen bir `PUT`
+onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir kart: `GET
+/mappings/<id>/bootenv` (ya da `POST .../bootenv/pull`) onu bir anlık görüntüye okur,
+`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; katı bir ad
+olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir değişken,
+`POST /mappings/<id>/bootenv/apply` bir profil (`{"profile", "values", "mode":
+merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
+"reset": true | false, "reset_first": true, "ack_unsaved": true, "new_board": true
+(yöneticiler), "force": true, "ram_addr", "expect": {"serial#": ...}}`; bir sıfırlama
+profilde ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra `ack_unsaved`
+olmadan yapılmaz), bir metin —
+`file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
+ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda bağlantı ayarları
+kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
+eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
+`GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
+görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
+yanıtlanmamış güç açma isteği); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
+(`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`
+saklanan güç açma isteklerini — PDU'nun adresi yalnızca yöneticilere —,
+`power_store_unreadable` alanını ve yöneticiler için hedef başına süren istekleri de verir);
+`POST` / `DELETE /mappings/<id>/bootenv/power-on` (bir yönetici; silinmiş bir eşlemenin
+kimliği de) saklanan bir güç açma isteğini hemen yeniden gönderir (sabitlenmiş istek;
+`{"use_current": true}`: onun yerine profilin şimdiki isteği) ya da kartın gücünü
+denetledikten sonra iptal eder (`?token=` gösterildiği gibi) — sıfırlamanın kendi işi onu
+hâlâ gönderirken 409; `DELETE /bootenv/power-on/unreadable` (bir yönetici) ayrıştırılamayan
+güç açma kaydını onaylar; `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
+sıfırlandıktan sonra kaydedilmemiş değişiklik işaretini kaldırır. Anlık görüntüler: `GET /bootenv/snapshots[?mapping=]`, `GET/DELETE
+/bootenv/snapshots/<id>`; `POST /bootenv/diff` iki tarafı karşılaştırır (`{"snapshot"}`,
+`{"latest": eşleme}`, `{"profile"}`, `{"default": eşleme}`, `{"vars"}`, `{"text"}`). Birçok
+kart: `POST /bootenv/apply-bulk` (`targets`, `mappings` ya da `mapping` veya `serial#` ile
+anahtarlanan bir `csv`). Karta yönelik her işlem `202 {"job", "status_url", "status"}` ile
+yanıt verir (`?wait=N` ile iş bittiyse 200, en çok 60 sn); `GET /bootenv/jobs/<id>` adımları
+ve `result.bootenv`'i (yöntem, plan, yoklama, önceki ve sonraki anlık görüntüler, geri
+okumanın farklarıyla `verify`, `persistent`, uyarılar) verir; `.../transcript` ve
+`.../stop` konsol işlerindeki gibidir.
+```bash
+# hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam kipte uygula
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
+  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# bir kartı varsayılan ortamına döndür (operatör token'ı)
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+```
 
 ---
 
@@ -2788,10 +3683,12 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
 
 - **Docker:** resmi `Dockerfile` + `docker-compose.yml` (bkz. yukarısı ve
   [`docs/DOCKER.md`](../DOCKER.md)) — `restart: unless-stopped`, `init: true` ve
-  `stop_grace_period: 30s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
-  kapanır), `/data` volume. Düz `docker run` ile çalıştırıyorsanız
-  `--restart unless-stopped --init --stop-timeout 30` ekleyin (var olan bir container için:
-  `docker update --restart unless-stopped ser2netweb`).
+  `stop_grace_period: 180s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
+  kapanır: genellikle saniyeler içinde, yalnızca bir önyükleyici işi kaydederken ya da
+  webhook sıfırlamalarının güç açma istekleri beklerken daha uzun —
+  [Önyükleyici ortamı](#önyükleyici-ortamı)), `/data` volume. Düz `docker run` ile
+  çalıştırıyorsanız `--restart unless-stopped --init --stop-timeout 180` ekleyin (var olan
+  bir container için: `docker update --restart unless-stopped ser2netweb`).
 - **Linux (systemd):** üç unit var — `ser2netweb.service` (kaynak kurulum),
   `ser2netweb-standalone.service` (Linux binary) ve şablon `ser2netweb@.service` (birden çok
   kurulum). Hepsi ser2netweb'i ayrı, yetkisiz bir kullanıcıyla (`ser2netweb`; seri portlar
@@ -3860,7 +4757,13 @@ klasörünü verin:
   silmek, hesabı (parola hash'iyle) daha önce alınmış yedeklerde bırakır — hesaplarıyla
   birlikte geri yükleme onu geri getirir —, bu yüzden *Yedeklerden çıkar* artık olmayan bir
   hesabı onu içeren her yedekten çıkarır (yedeklerin geri kalanı olduğu gibi kalır). Hepsi
-  denetim kaydına yazılır.
+  denetim kaydına yazılır. Yedekler [değişiklik geçmişinin](#değişiklik-geçmişi) sürümleridir;
+  orada karşılaştırılır ve birinden bir eşleme ya da CAN hattı geri yüklenir (operatörler
+  de, gizli bilgiler olmadan); `config.json`'un yeniden yüklenmesi uyguladığı dosyayı da
+  oraya saklar. `backups/authors.json` her yedeği kimin yazdığını (hesap, yol, adres, zaman)
+  değişiklik geçmişi için not eder; bir kayıt yedeğiyle birlikte gider (silinince ya da
+  *Saklama süresi* ile budanınca), *Yedeklerden çıkar* bir hesabın kayıtlarını da çıkarır,
+  3.6.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır ([kişisel veriler](../PRIVACY.md)).
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
   `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün
@@ -3969,6 +4872,17 @@ klasörünü verin:
   `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
   İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
   yokken silinirse sürüm, kurulurken yeniden indirilir.
+- `jobs/` — konsolun biten işleri (komutlar, diziler, dosya aktarımları): her iş için durumu
+  ve sonucu (`<bitiş>-<kimlik>.json`) ile dökümü (`<bitiş>-<kimlik>.transcript.gz`); son 500
+  iş ya da 200 MB, en eskiler önce silinir; bir iş çalışırken `running-<kimlik>.json` (geride
+  kalan biri sonraki açılışta *yarıda kaldı* olarak listelenir). Elle silinirse işler listeden
+  gider.
+- `transfers/` — konsoldan bir XMODEM / YMODEM aktarımı için yüklenen dosya, gönderilene
+  kadar (sonra, ve her açılışta silinir).
+- `config.json`'daki `console_library` (3.6.0) konsolun kayıtlı komutlarını ve dizilerini
+  tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
+  API'nin gösterdiği gibi öğelerden oluşan bir liste
+  ([Konsol komutları ve diziler](#konsol-komutları-ve-diziler)).
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.
@@ -4045,7 +4959,9 @@ yeniden okunur (yenilenen bir sertifika: örn. certbot'un
 `--deploy-hook "systemctl reload ser2netweb"` seçeneği). Yönetim arayüzünün adresi ancak bir
 sonraki açılışta geçerli olur (log, yanıt ve Ayarlar bunu söyler); `--data-dir` / `--config`
 ve ortam değişkenleri de öyle. Terminalde, terminal kapanınca gelen SIGHUP ser2netweb'i yine
-(düzgünce) kapatır. Log satırı ve denetim kaydı (`config_reload`) neyin değiştiğini söyler.
+(düzgünce) kapatır. Log satırı ve denetim kaydı (`config_reload`) neyin değiştiğini söyler;
+uygulanan dosya `backups/`'ta, [değişiklik geçmişinin](#değişiklik-geçmişi) bir sürümü olarak
+saklanır.
 Yeniden yüklenmeyen bir düzenleme birkaç saniye içinde fark edilir (`all.log`'da bir WARNING,
 Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, bir başlatma ya da
 durdurma, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
@@ -4078,7 +4994,9 @@ da bu sürümün bilmediği ayarları içeren bir `config.json`, açılışta ve
 3.5'ten 3.4'e ya da daha eskiye: güncelleme halkasının ayarları (`updates.ring`,
 `ring_wait_days`), *Filo güncellemeleri*'nin uzak düğümleri (`fleet`) ve kapsamlı token'lar
 (`scoped_api_tokens`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır; bu
-token'lar orada çalışmaz olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+token'lar orada çalışmaz olur. 3.6'dan 3.5'e ya da daha eskiye: konsolun kayıtlı komutları ve
+dizileri (`console_library`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır
+(yedek onları tutar). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

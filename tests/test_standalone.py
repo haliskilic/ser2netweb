@@ -815,9 +815,14 @@ class Session:
         name = ui_cookie("ser2net_csrf", urllib.parse.urlsplit(self.base).port)
         return next((c.value for c in self.jar if c.name == name), "")
 
-    def request(self, path, fields=None, timeout=30):
+    def request(self, path, fields=None, timeout=30, body=None):
         data = urllib.parse.urlencode(fields).encode() if fields is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method="POST" if data else "GET")
+        headers = {}
+        if body is not None:  # JSON to an /api/ route: the CSRF token as a header
+            data = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json", "X-CSRF-Token": self.csrf()}
+        req = urllib.request.Request(self.base + path, data=data, headers=headers,
+                                     method="POST" if data else "GET")
         try:
             with self.op.open(req, timeout=timeout) as r:
                 return r.status, r.headers, r.read().decode(errors="replace")
@@ -828,6 +833,23 @@ class Session:
 def read(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
+
+
+def check_regex_worker(s, run, where):
+    """The console's regex worker (a helper process: the executable run with
+    --console-regex-worker) runs from the server's own unpacked bundle: a onefile build
+    unpacks nothing more for it, also when a too-slow expression ends one."""
+    seq = {"name": "r", "params": [{"name": "x", "pattern": "(a+)+b"}],
+           "steps": [{"type": "send", "text": "{x}"}, {"type": "wait", "regex": r"ready (\d+)"}]}
+    st, _, body = s.request("/api/console/preview", body={"sequence": seq, "params": {"x": "aab"}})
+    assert st == 200, f"preview with regexes: {st} {body[:300]}"
+    st, _, body = s.request("/api/console/preview",
+                            body={"sequence": seq, "params": {"x": "a" * 34 + "!"}})
+    assert st == 400 and "too slow" in body, f"a slow pattern: {st} {body[:300]}"
+    if not WINDOWS or not IMAGE:
+        extraction_dir(run.tmp)  # (exactly one: the server's own)
+    print(f"{where}: regexes checked in the worker process (a slow one refused); it unpacks "
+          "no second copy of the bundle  OK")
 
 
 def test_binary():
@@ -926,6 +948,7 @@ def test_binary():
         s.request("/login")
         st, _, _ = s.request("/login", {"username": "admin", "password": PASSWORD, "_csrf": s.csrf()})
         assert st == 303, f"login failed ({st})"
+        check_regex_worker(s, run, where)
 
         st, _, page = s.request("/settings")
         assert st == 200 and "is not installed" not in page, "LDAP/OIDC library missing from the bundle"
@@ -1028,12 +1051,17 @@ def test_binary():
                 check_version_resource(BIN)
     finally:
         run_ok = hasattr(run, "proc")
+        left = []
         if run_ok:
             run.stop()
+            if not WINDOWS and not IMAGE:  # (stopped, the bootloader removes its folder)
+                left = [d for d in os.listdir(run.tmp) if d.startswith("_MEI")]
         if pty:
             os.close(pty[0])
         provider.shutdown()
         shutil.rmtree(work, ignore_errors=True)
+    assert not left, f"unpacked bundles left after a normal stop (helper processes?): {left}"
+    print(f"{where}: nothing unpacked is left after a normal stop  OK")
     print(f"\nPASS: standalone executable {where}")
 
 

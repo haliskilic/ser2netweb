@@ -26,6 +26,9 @@ from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import bootenv as bootenv_routes
+from .routes import console_seq as console_routes
+from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
@@ -53,7 +56,10 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "history-replay", "traffic-history", "history-archive")
+                "fleet", "history-replay", "traffic-history", "history-archive",
+                "console-sequences", "change-history", "content-alerts", "bootloader-env")
+# (features that are a preview: they work and are tested, and may still change)
+API_PREVIEW = ("bootloader-env",)
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -253,6 +259,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         try:
@@ -297,6 +304,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping, stored)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         existing = None
@@ -353,6 +361,23 @@ def build_api_routes(state: AppState) -> list[Route]:
         body.pop("status", None)     # read-only fields
         body.pop("live_change", None)
         body.pop("saved", None)
+        # the probe of the new regular expressions before the lock (it may take seconds:
+        # every other change would wait); under it, a rule still untested means the mapping
+        # changed meanwhile (412: send it again)
+        tested: set[str] = set()
+        before = state.config.get_mapping(mid)
+        if before is not None:
+            try:
+                ahead = MappingConfig.from_dict({**merge_patch(before.to_dict(), body),
+                                                 "id": mid})
+            except _BAD_INPUT:
+                ahead = None   # (refused under the lock, with the reason)
+            if ahead is not None:
+                try:
+                    tested = await ops.check_content_rules(ahead, before)
+                except ConfigError as e:
+                    return JSONResponse({"error": "validation", "detail": str(e)},
+                                        status_code=400)
         try:
             async with state.edit_config():
                 existing = state.config.get_mapping(mid)
@@ -378,6 +403,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                     await _check_tls_files(mapping)
                 except _BAD_INPUT as e:  # ConfigError is a ValueError
                     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
+                if ops.unprobed_rules(mapping, existing, tested):
+                    raise ops.StaleRevision(mid)
                 same = existing.to_dict() == mapping.to_dict()
                 if not same:
                     state.config.mappings[state.config.mappings.index(existing)] = mapping
@@ -751,6 +778,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
+                             "preview": list(API_PREVIEW),
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
@@ -811,6 +839,12 @@ def build_api_routes(state: AppState) -> list[Route]:
         *archive_routes.api_routes(state),
         # the traffic history (routes/history.py)
         *history_routes.api_routes(state),
+        # the console's command library, sequences, jobs and file transfers
+        *console_routes.api_routes(state),
+        # the change history: the configuration's versions, differences, a restore
+        *changes_routes.api_routes(state),
+        # a board's bootloader environment (profiles, pull, apply, variables, bulk)
+        *bootenv_routes.api_routes(state),
     ]
 
 
@@ -823,6 +857,7 @@ _MAPPING_CLASSES = {
     "SerialAdvanced": config.SerialAdvanced, "NetworkSettings": config.NetworkSettings,
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
+    "ContentRule": config.ContentRule,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -843,6 +878,8 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
+    ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
 _NOTES = {
     ("MappingConfig", "id"): "Assigned by the server (1-64 letters, digits or _); "
@@ -910,6 +947,38 @@ _NOTES = {
     ("NetworkSettings", "tls_key_password"): "The password of an encrypted tls_key. Masked as "
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
+    ("MappingOptions", "content_rules"): "Content alerts (at most 20, API feature "
+                                         "content-alerts): a match is written to the "
+                                         "mapping's log and sent as the notification "
+                                         "content_match. Left out of an answer when there "
+                                         "are none.",
+    ("ContentRule", "name"): "What the notification calls the rule (at most 64 characters); "
+                             "\"\" = its pattern.",
+    ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
+                              "syntax; refused when it doesn't compile, matches an empty text "
+                              "or, new or changed, one search of a test text takes more than "
+                              "1 s on this node, twice, or its test can't be finished within "
+                              "the 5 s an edit's test may take; a shape that can take very long, such "
+                              "as (a+)+, or one whose test search took more than 25 ms gets a "
+                              "`warnings` entry; it runs in a process of its own, one search "
+                              "reads at most 1024 characters, and a rule with a search over "
+                              "100 ms of processor time in three batches within 10 minutes is "
+                              "switched off); hex: bytes such as \"02 FF 10\". Text and regex "
+                              "are matched line by line (CR or LF ends a line; a line once it "
+                              "is complete, and after a pause without new traffic: 1 s for "
+                              "what the device sends, such as a prompt, 5 s for what is sent "
+                              "to it) in the mapping's console_encoding, hex in the raw bytes.",
+    ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
+                                        "(enabled false; notification content_rule_off). "
+                                        "Cleared when the rule is enabled again.",
+    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes, written in "
+                                "at most 320 characters).",
+    ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
+                                  "sent to it (a serialbridge mapping: what port A / port B "
+                                  "sends); both.",
+    ("ContentRule", "min_interval_s"): "At most one notification of the rule per this many "
+                                       "seconds (1-86400); the matches in between are counted "
+                                       "in the next one (more_matches).",
 }
 # what the save-default and revert calls do (a mapping's; the CAN bus's alike)
 LIVE_SAVE_TEXT = (
@@ -1087,6 +1156,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(replay_routes.openapi_schemas())
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
+    schemas.update(console_routes.openapi_schemas())
+    schemas.update(changes_routes.openapi_schemas())
+    schemas.update(bootenv_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1223,6 +1295,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "api": {"type": "string", "description": "this API's version (info.version)"},
             "features": {"type": "array", "items": {"type": "string"},
                          "description": "what it offers beyond 1.0.0"},
+            "preview": {"type": "array", "items": {"type": "string"},
+                        "description": "those of the features that are a preview: they work "
+                                       "and are tested, and may still change (1.10.0)"},
             "name": {"type": "string", "description": "this node's name (API 1.9.0)"},
             "id": {"type": "string", "description": "this node's id (instance_id; 1.9.0)"},
             "caller": {"type": "object", "description": "the calling token (1.9.0): its "
@@ -1438,11 +1513,22 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "state waiting-ring, `fleet` (1.9.0): the Fleet "
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
-                                            "`name`, `id` and `caller` here), "
+                                            "`name`, `id` and `caller` here, "
                                             "`traffic-history` (1.10.0): the /history/... "
                                             "calls and the token scope History: read, "
                                             "`history-archive` (1.10.0): the "
-                                            "/history/archive/... calls).")},
+                                            "/history/archive/... calls, "
+                                            "`console-sequences` (1.10.0): the console's "
+                                            "command library, sequences, jobs and "
+                                            "XMODEM/YMODEM transfers under /console/..., "
+                                            "`change-history` (1.10.0): /config/versions, "
+                                            "/config/diff, /config/restore, "
+                                            "`content-alerts` (1.10.0): a mapping's "
+                                            "`options.content_rules`, "
+                                            "`bootloader-env` (1.10.0): a board's bootloader "
+                                            "environment under /bootenv/... and "
+                                            "/mappings/{id}/bootenv..., the token scope "
+                                            "bootenv-apply).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1667,5 +1753,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **replay_routes.openapi_paths(op),
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
+            **console_routes.openapi_paths(op),
+            **changes_routes.openapi_paths(op),
+            **bootenv_routes.openapi_paths(op),
         },
     }

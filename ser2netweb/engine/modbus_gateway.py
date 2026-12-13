@@ -382,7 +382,7 @@ class ModbusGatewayRunner:
         to be opened again."""
         self._link.wake()
 
-    async def serial_write(self, data: bytes, sid: int = 0) -> bool:
+    async def serial_write(self, data: bytes, source: str = "", *, sid: int = 0) -> bool:
         # the modbus console is observe-only (injecting raw bytes would corrupt
         # the request/response framing on the shared bus)
         return False
