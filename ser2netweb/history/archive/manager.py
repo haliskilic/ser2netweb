@@ -247,9 +247,10 @@ class _Range:
     `after`). A snapshot alone is no event of a file (the exporters leave it out)."""
 
     def __init__(self, reader: Any, after: int, upto: int,
-                 full: Optional[Callable[[], bool]] = None) -> None:
+                 full: Optional[Callable[[], bool]] = None, narrow: bool = False) -> None:
         self._r = reader
         self.after, self.upto = after, upto
+        self.narrow = narrow
         self.full = full
         self.first_ts: Optional[int] = None
         self.last_ts: Optional[int] = None
@@ -262,14 +263,18 @@ class _Range:
         return getattr(self._r, name)
 
     def segments(self) -> list:
-        """The segments with only the blocks that hold records of the range (what
-        export.records_in counts)."""
+        """The reader's segments; with `narrow` (a BLF file: what export.records_in counts)
+        only those that hold records of the range, each with only those blocks (the rest of
+        a segment as the reader has it)."""
+        infos = self._r.segments()
+        if not self.narrow:   # (the session lookups need the reader's own)
+            return infos
         out = []
-        for info in self._r.segments():
+        for info in infos:
             blocks = [b for b in info.blocks
                       if b.last_no > self.after and b.first_no <= self.upto]
             if blocks:
-                out.append(_Blocks(info.seq, blocks))
+                out.append(_Blocks(info, blocks))
         return out
 
     def _start(self) -> int:
@@ -316,10 +321,14 @@ class _Range:
             yield ev
 
 
-@dataclass
 class _Blocks:
-    seq: int
-    blocks: list
+    """A segment of the reader with only some of its blocks."""
+
+    def __init__(self, info: Any, blocks: list) -> None:
+        self._info, self.blocks = info, blocks
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._info, name)
 
 
 def records_cap(infos: list, after: int, upto: int, most: int) -> int:
@@ -1675,7 +1684,7 @@ class ArchiveManager(_Changes):
                 if upto < p.upto:
                     p.upto, p.more = upto, True
             sink = _Sink(path, gz, limit, lambda: self._room(dest_id), cancel)
-            rng = _Range(reader, p.after, p.upto, sink.full)
+            rng = _Range(reader, p.after, p.upto, sink.full, narrow=fmt == "blf")
             enc = "utf-8"
             if key[:2] == "m-" and (m := self.state.config.get_mapping(key[2:])) is not None:
                 enc = getattr(getattr(m, "options", None), "console_encoding", "") or "utf-8"

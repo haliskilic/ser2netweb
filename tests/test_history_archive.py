@@ -1307,7 +1307,7 @@ def test_blf_records_cap():
     assert am.records_cap(infos, 5, 30, 100) == 30
     assert am.records_cap(infos, 10, 25, 15) == 20
     assert am.records_cap(infos, 0, 30, 5) == 10, "the first block at least"
-    rng = am._Range(ns(segments=lambda: infos), 12, 21)
+    rng = am._Range(ns(segments=lambda: infos), 12, 21, narrow=True)
     assert [(i.seq, [b.first_no for b in i.blocks]) for i in rng.segments()] == \
         [(1, [11]), (2, [21])], "only the blocks of the range"
     if not need("can", what="BLF archive files (python-can)"):
@@ -1723,6 +1723,7 @@ def test_damaged_block_passed_over():
     """T4: a block the history can't read stops neither the line nor the records before it:
     they go, the damaged block's records are said (the next file, the status), the rest
     after it goes on."""
+    from ser2netweb.history import reader as hr_mod
     with App(config(history={"default_mb": 100, "lines": {MKEY: {"mb": 1}}})) as a:
         _start(a)
         arch = a.state.archive
@@ -1739,7 +1740,7 @@ def test_damaged_block_passed_over():
             b = fh.read(1)
             fh.seek(ref.offset + 40)
             fh.write(bytes([b[0] ^ 0xFF]))
-        reader._cache.clear()
+        hr_mod._CACHE.drop(reader._token)   # (what was read before the byte flipped)
         dest = _add(a, lines=[MKEY], format="text", gzip=False,
                     template="{line}/{seq}.{ext}")
         assert a.loop.run_until_complete(arch.round(dest.id)) is True, arch.status(dest.id)
