@@ -90,10 +90,25 @@ def renewed_hashes(boot: dict, saved: dict, signed_in: list[str]) -> dict:
     return want
 
 
+def expected_notes(original: dict) -> list[str]:
+    """What loading a fixture notes: nothing, but on Windows a note for each update folder
+    the fixture has from Linux (/srv/...): no full path there, so not used, but kept in
+    config.json as it was (a configuration copied between computers keeps its data)."""
+    if os.name != "nt":
+        return []
+    sources = ((original.get("updates") or {}).get("sources")) or []
+    return [f'updates.sources[{i}]: The update folder "{s["path"]}" is not an absolute path '
+            "on this computer: not used, kept in config.json (a folder of another system)"
+            for i, s in enumerate(sources)
+            if isinstance(s, dict) and s.get("kind") == "folder"
+            and str(s.get("path", "")).startswith("/")]
+
+
 def test_roundtrip(original: dict, release: str) -> None:
     cfg = AppConfig.from_dict(copy.deepcopy(original))
     cfg.validate()
-    assert cfg.load_notes == [], f"loading a {release} config noted: {cfg.load_notes}"
+    assert cfg.load_notes == expected_notes(original), \
+        f"loading a {release} config noted: {cfg.load_notes}"
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(original, saved)}
     assert diffs == expected_changes(original), f"unexpected changes: {diffs}"

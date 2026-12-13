@@ -134,6 +134,7 @@ def test_settings_section():
     assert "history" not in cfg.to_dict() and cfg.load_notes == []
     with open(os.path.join(HERE, "fixtures", "config-3.4.0.json"), encoding="utf-8") as fh:
         old = json.load(fh)
+    old.pop("updates", None)   # (its Linux update folder is noted on Windows: not this test's)
     cfg = AppConfig.from_dict(copy.deepcopy(old))
     assert cfg.history == HistorySettings() and "history" not in cfg.to_dict()
     assert cfg.load_notes == [], cfg.load_notes

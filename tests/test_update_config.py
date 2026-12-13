@@ -27,7 +27,8 @@ import _server  # noqa: F401  (the repo root on sys.path)
 from ser2netweb import i18n
 from ser2netweb.config import (
     NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, UPDATE_SOURCES_MAX, AppConfig, ConfigError,
-    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, update_source_from_line,
+    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, elsewhere_folder, full_path,
+    update_folder_problem, update_source_from_line,
 )
 
 ABS = "C:\\updates" if os.name == "nt" else "/srv/updates"
@@ -324,6 +325,95 @@ def test_events():
           "by default, with titles in both languages  OK")
 
 
+def test_folder_full_paths():
+    """An update folder is a full path of this system, with the same answer on every
+    Python, whatever system the test runs on: on Windows a drive's or a share's path
+    (released since 3.3 with os.path.isabs / ntpath.isabs, whose answer changed: Python
+    3.10 refused a share's root \\\\server\\share, up to 3.12 \\x and /x were taken);
+    elsewhere a path beginning with "/". The isabs functions are taken away while it runs:
+    nothing may ask them."""
+    import ntpath
+    import posixpath
+
+    def asked(*_a):
+        raise AssertionError("isabs asked: its answer depends on the Python version")
+
+    windows_full = ("C:\\updates", "d:/updates", "C:\\", "\\\\nas\\updates",
+                    "\\\\nas\\updates\\", "\\\\nas\\share\\ser2netweb", "//nas/share",
+                    "\\\\nas/share", "\\\\?\\UNC\\nas\\share", "\\\\?\\C:\\x", "\\\\.\\UNC\\nas\\s",
+                    "\\\\10.0.0.5\\updates")
+    windows_none = ("relative", "relative\\x", "\\updates", "/updates", "/mnt/share", "C:x",
+                    "C:", "\\\\nas", "\\\\nas\\", "\\\\\\nas\\share", "\\??\\UNC\\nas\\share",
+                    "\\??\\C:\\x")
+    posix_full = ("/srv/updates", "/", "//nas/share", "/mnt/a b/ç")
+    posix_none = ("relative", "C:\\updates", "\\\\nas\\updates", "\\updates", "~/updates")
+    saved = ntpath.isabs, posixpath.isabs
+    ntpath.isabs = posixpath.isabs = asked
+    try:
+        for path in windows_full:
+            assert full_path(path, windows=True), path
+            assert update_folder_problem(path, windows=True) is None, path
+        for path in windows_none:
+            assert not full_path(path, windows=True), path
+            assert "not an absolute path" in (update_folder_problem(path, windows=True)
+                                              or ""), path
+        for path in posix_full:
+            assert full_path(path, windows=False), path
+            assert update_folder_problem(path, windows=False) is None, path
+        for path in posix_none:
+            assert not full_path(path, windows=False), path
+            assert "not an absolute path" in (update_folder_problem(path, windows=False)
+                                              or ""), path
+        # the source lines of Settings -> Updates: a bare full path is a folder
+        assert update_source_from_line(ABS).where() == ABS
+        assert update_source_from_line(f"folder {ABS}").where() == ABS
+    finally:
+        ntpath.isabs, posixpath.isabs = saved
+    # a folder of another system: not used here, but kept in config.json (a configuration
+    # copied between computers, or read again by another release, keeps its data)
+    other = "C:\\updates" if os.name != "nt" else "/srv/updates"
+    assert elsewhere_folder(other) and not elsewhere_folder(ABS)
+    assert elsewhere_folder("\\\\nas\\updates", windows=False)
+    assert elsewhere_folder("\\updates", windows=True), "\\x: as Python before 3.13 took it"
+    for path in ("relative/dir", "", "C:x", ABS + "\x00"):
+        assert not elsewhere_folder(path, windows=os.name == "nt"), path
+    raw = {"updates": {"sources": [{"kind": "folder", "path": other}, "github",
+                                   {"kind": "folder", "path": "relative/dir"}]}}
+    cfg = AppConfig.from_dict(raw)
+    notes = "\n".join(cfg.load_notes)
+    assert [s.kind for s in cfg.updates.sources] == ["github"], cfg.updates.sources
+    assert cfg.updates.elsewhere == [{"kind": "folder", "path": other}], cfg.updates
+    assert "sources[0]" in notes and "kept in config.json" in notes, notes
+    assert "sources[2]" in notes and "left out" in notes, "a relative path is still dropped"
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ConfigStore(os.path.join(tmp, "config.json"))
+        store.save(cfg)
+        on_disk = json.load(open(store.path, encoding="utf-8"))
+        assert on_disk["updates"]["sources"] == [{"kind": "folder", "path": other},
+                                                 {"kind": "github"}], "at its place"
+        again = store.load()
+        assert again.updates.elsewhere == [{"kind": "folder", "path": other}]
+        store.save(again)   # (a second rewrite keeps it too)
+        assert {"kind": "folder", "path": other} in json.load(
+            open(store.path, encoding="utf-8"))["updates"]["sources"]
+    # at its place among the sources, also between others and after a form's change
+    mid = AppConfig.from_dict({"updates": {"sources": [
+        "github", {"kind": "folder", "path": other}, {"kind": "url",
+                                                      "url": "https://m.example/"}]}})
+    assert mid.updates.written_sources() == [
+        {"kind": "github"}, {"kind": "folder", "path": other},
+        {"kind": "url", "url": "https://m.example/"}], mid.updates.written_sources()
+    mid.updates.sources = mid.updates.sources[:1]   # (the URL taken off)
+    assert mid.updates.written_sources() == [{"kind": "github"},
+                                             {"kind": "folder", "path": other}]
+    # only such a folder: the section is still written (it is no default)
+    only = AppConfig.from_dict({"updates": {"sources": [{"kind": "folder", "path": other}]}})
+    assert only.updates.sources == [] and only.updates.elsewhere, only.updates
+    assert only.updates.to_dict()["sources"] == [{"kind": "folder", "path": other}]
+    print("update folders: a drive's or a share's path on Windows (a share's root too), "
+          "\\x, /x, C:x and \\??\\ none; '/...' elsewhere; the same on every Python  OK")
+
+
 def main():
     test_defaults_and_old_configs()
     test_written_when_changed()
@@ -333,6 +423,7 @@ def main():
     test_rings()
     test_source_lines()
     test_events()
+    test_folder_full_paths()
     print("\nPASS: the updates section of config.json")
 
 

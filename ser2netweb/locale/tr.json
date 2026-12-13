@@ -4170,5 +4170,6 @@
   "on %(node)s": "%(node)s üzerinde",
   "read through this node": "bu düğüm üzerinden okunur",
   "mapping": "eşleme",
-  "Not every node answered, or finished its search in time: search again, or narrow it.": "Bazı düğümler yanıt vermedi ya da aramasını zamanında bitiremedi: yeniden arayın ya da aramayı daraltın."
+  "Not every node answered, or finished its search in time: search again, or narrow it.": "Bazı düğümler yanıt vermedi ya da aramasını zamanında bitiremedi: yeniden arayın ya da aramayı daraltın.",
+  "Not used on this computer: %(sources)s. It is no full path here (a folder of another system, from a configuration copied over); it stays in config.json, and a computer it belongs to uses it.": "Bu bilgisayarda kullanılmıyor: %(sources)s. Burada tam yol değil (başka bir sistemin klasörü, kopyalanmış bir yapılandırmadan); config.json'da kalır ve ait olduğu bilgisayar onu kullanır."
 }

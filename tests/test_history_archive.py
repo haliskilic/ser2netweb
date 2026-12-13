@@ -1658,20 +1658,43 @@ def test_no_import_at_start():
 
 def test_windows_folder_rule():
     """N7: on Windows a folder destination takes only a drive's path without "authenticate
-    as the service account" (a UNC path, \\\\?\\UNC\\…, \\??\\UNC\\… sign in elsewhere as
-    this computer)."""
+    as the service account" (a UNC path, \\\\?\\UNC\\…, \\\\?\\C:\\… sign in elsewhere as
+    this computer, or name a server). The rule is the same on every Python, whatever this
+    system: ntpath.isabs, whose answer changed (3.10: a share's root \\\\nas\\share is no
+    full path; 3.11, 3.12: \\x and /x are one), is not asked, so the Linux runs of each
+    Python check the Windows answers too."""
+    import ntpath
     from ser2netweb.config import archive_folder_problem as fp
-    assert fp("D:\\archive", False, windows=True) is None
-    assert fp("d:/archive", False, windows=True) is None
-    for path in ("\\\\nas\\share\\x", "//nas/share/x", "\\\\?\\UNC\\nas\\share",
-                 "\\??\\UNC\\nas\\share", "\\\\.\\UNC\\nas\\share", "\\\\?\\C:\\x"):
-        assert fp(path, False, windows=True), path
-        assert fp(path, True, windows=True) is None or path.startswith("\\??"), path
-    assert fp("relative\\x", True, windows=True)
-    assert fp("/mnt/archive", False, windows=False) is None
-    assert fp("//nas/share", False, windows=False) is None, "POSIX: just a path"
-    assert fp("C:\\x", False, windows=False), "no full path on Linux"
-    print("Windows: only a drive's path without the service-account tick  OK")
+
+    def asked(*_a):
+        raise AssertionError("ntpath.isabs asked: its answer depends on the Python version")
+
+    drive = ("D:\\archive", "d:/archive", "C:\\", "z:/a b/ç")
+    unc = ("\\\\nas\\share", "\\\\nas\\share\\", "\\\\nas\\share\\x", "//nas/share",
+           "//nas/share/x", "\\\\nas/share", "\\\\?\\UNC\\nas\\share", "\\\\.\\UNC\\nas\\share",
+           "\\\\?\\C:\\x", "\\\\192.168.1.5\\arch")
+    none = ("", "relative\\x", "x", "\\x", "/x", "/mnt/archive", "C:x", "C:", "\\\\nas",
+            "\\\\nas\\", "\\\\\\nas\\share", "\\??\\UNC\\nas\\share", "\\??\\C:\\x")
+    real = ntpath.isabs
+    ntpath.isabs = asked
+    try:
+        for path in drive:
+            assert fp(path, False, windows=True) is None, path
+            assert fp(path, True, windows=True) is None, path
+        for path in unc:
+            assert "service account" in (fp(path, False, windows=True) or ""), path
+            assert fp(path, True, windows=True) is None, path
+        for path in none:
+            for tick in (False, True):
+                assert "full path" in (fp(path, tick, windows=True) or ""), (path, tick)
+        assert fp("/mnt/archive", False, windows=False) is None
+        assert fp("//nas/share", False, windows=False) is None, "POSIX: just a path"
+        for path in ("C:\\x", "\\\\nas\\share", "relative", ""):
+            assert "full path" in (fp(path, False, windows=False) or ""), path
+    finally:
+        ntpath.isabs = real
+    print("Windows: only a drive's path without the service-account tick; a share's root, "
+          "UNC and \\\\?\\ paths with it; \\x, /x, C:x, \\??\\ none; the same on every Python  OK")
 
 
 def test_retry_rounds():

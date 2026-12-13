@@ -156,6 +156,18 @@ one without a fleet scope stops working there - none gets more than it had.
   page is.
 
 ### Fixed
+- **An update folder on a Windows share is taken on every Python.** Settings → Updates'
+  `folder` source (since 3.3) was checked with Python's own idea of an absolute path, whose
+  answer changed with its version: on a pip install on Windows with Python 3.10 a share's
+  root (`\\server\updates`) was refused, and a path without a drive (`\updates` up to Python
+  3.12, `/updates` on every one: the current drive's) was taken. The check is ser2netweb's
+  own now, with the same answer on every Python: on Windows a drive's path (`D:\updates`) or
+  a share's (`\\server\share…`, also `\\?\UNC\…` and `\\?\D:\…`), never `\x`, `/x`, `C:x`
+  or an NT path `\??\…` (which Python 3.13 already refused); elsewhere a path beginning
+  with `/`. A folder of another system (a Windows path on Linux, a POSIX one on Windows, or
+  `\updates`, from a configuration copied over) is not used, with a note in the log and on
+  Settings → Updates, and stays in `config.json` as it was. The archive destinations'
+  folders use the same rule.
 - **A download that fails on the way breaks off instead of looking complete.** An answer
   streamed as it is made (a traffic history download, also the other streamed downloads of
   the web UI and the REST API) whose making failed in the middle ended as a complete `200`:
