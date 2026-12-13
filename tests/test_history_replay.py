@@ -1164,11 +1164,13 @@ def run_round4(a: App, tls: bool) -> None:
         stop = asyncio.Event()
 
         async def meter() -> None:
+            # (ticks of 1 ms: how often the loop comes round to a timer. A loop spinning on
+            # sleep(0) would take the GIL back so often that the replays' read threads never
+            # get it: CPython's convoy effect, not the replay's cost)
             nonlocal ticks
             while not stop.is_set():
-                sum(range(2000))
                 ticks += 1
-                await asyncio.sleep(0)
+                await asyncio.sleep(0.001)
 
         async def client() -> int:
             r, w = await asyncio.open_connection("127.0.0.1", job.port)
@@ -1208,7 +1210,7 @@ def run_round4(a: App, tls: bool) -> None:
         (want, got, len(writes))
     assert max(writes.values()) <= 1500 // 4, writes
     print(f"timed: 8 clients of a 1 ms stream, {max(writes.values())} writes each for 1500 "
-          f"chunks, the loop at {rate * 100:.0f} % of its idle work rate  OK")
+          f"chunks, 1 ms timers at {rate * 100:.0f} % of their idle rate  OK")
 
     # ---- the timed cache counts what it holds
     async def cached() -> tuple[int, int]:
