@@ -123,6 +123,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   admin sets a profile's reset. After a `saveenv` that did not report success no job resets
   the board until it is stored or someone acknowledges the loss of its RAM copy.
 
+### Changed
+- **Docker and systemd give a stop up to 3 minutes** (#221): `docker-compose.yml`'s
+  `stop_grace_period` is 180 s (was 30 s; `docker run --stop-timeout 180`), and the systemd
+  units — also the packages', the NixOS module's and the snap's — set `TimeoutStopSec=180`
+  (systemd's default is 90 s). A stop is still done in seconds; it takes longer only while a
+  bootloader job waits for saveenv's answer (up to 30 s) or power-on requests of two-step
+  webhook resets are still unanswered (up to 2 minutes, at its very end). An existing compose
+  file or `docker run` keeps its 30 s until it is changed: power-on requests cut off then are
+  sent first at the next start.
+
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
   The parser process of a standalone (onefile) build unpacked its own copy of the bundle

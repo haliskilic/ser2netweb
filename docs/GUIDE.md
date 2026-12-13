@@ -1936,12 +1936,13 @@ the ports stop — and the ones not answered by then get a last wait at the very
 PDU about 3 s and the admin's gap each, plus 10 s, at most 2 minutes. They keep the admin's
 gap when they fit that and a shorter one (at least 0.5 s) when they don't. Both waits come
 on top of the 20 s the rest of the stop has (5 s of HTTP stop before it), so neither cuts
-it short. With systemd (90 s by default before it kills a stop), Windows and a plain start
-that is time enough for several dozen boards; in Docker (`stop_grace_period: 30s` in
-`docker-compose.yml`) the power-ons that went first are done long before, and a kill during
-the last wait leaves the rest on disk. Whatever is not answered stays on disk and goes first
-at the next start, before any job runs on its mapping. A `power-on.json` that can't be
-**parsed** is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
+it short; that is time enough for several dozen boards. The shipped systemd units set
+`TimeoutStopSec=180` and `docker-compose.yml` `stop_grace_period: 180s` (`docker run
+--stop-timeout 180`), which cover both waits; Windows waits as long as the stop reports
+progress. A service manager that kills the stop sooner (systemd's default 90 s, Docker's
+10 s) leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
+next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
+is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
 and notified; the records that can still be read from it are written back for an admin's
 review (send or cancel each, after checking the board — they survive restarts, and one that
 was handled does not come back); jobs that can reset a board by webhook are refused until an
@@ -2980,9 +2981,11 @@ is no account at all; later starts ignore it.
 
 - **Docker:** official `Dockerfile` + `docker-compose.yml` (see above and
   [`docs/DOCKER.md`](DOCKER.md)) — `restart: unless-stopped`, `init: true` and
-  `stop_grace_period: 30s` (a stop reaches ser2netweb, which finishes within that), `/data`
-  volume. A plain `docker run` needs `--restart unless-stopped --init --stop-timeout 30` for
-  that (an existing container: `docker update --restart unless-stopped ser2netweb`).
+  `stop_grace_period: 180s` (a stop reaches ser2netweb, which finishes within that: usually
+  in seconds, longer only while a bootloader job saves or power-on requests of webhook
+  resets wait — [Bootloader environment](#bootloader-environment)), `/data` volume. A plain
+  `docker run` needs `--restart unless-stopped --init --stop-timeout 180` for that (an
+  existing container: `docker update --restart unless-stopped ser2netweb`).
 - **Linux (systemd):** three units — `ser2netweb.service` (a source checkout),
   `ser2netweb-standalone.service` (the Linux binary) and the template `ser2netweb@.service`
   (several instances). All run ser2netweb as a dedicated unprivileged user (`ser2netweb`, in

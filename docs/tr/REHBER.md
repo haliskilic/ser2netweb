@@ -2004,11 +2004,13 @@ yanıtlanmayanlar en sonda son bir bekleme alır: PDU başına her biri için ya
 yöneticinin aralığı, artı 10 sn, en fazla 2 dakika. Buna sığıyorlarsa yöneticinin aralığını,
 sığmıyorlarsa daha kısasını (en az 0,5 sn) kullanırlar. İki bekleme de durdurmanın geri
 kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), böylece hiçbiri onu
-kısaltmaz. systemd (bir durdurmayı öldürmeden önce varsayılan olarak 90 sn), Windows ve düz
-bir başlatmada bu, birkaç düzine kart için yeterli süredir; Docker'da (`docker-compose.yml`'deki
-`stop_grace_period: 30s`) önce giden güç açma istekleri çok önceden biter ve son bekleme
-sırasındaki bir öldürme kalanları diskte bırakır. Yanıtlanmayan her şey diskte kalır ve bir
-sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce gönderilir.
+kısaltmaz; bu, birkaç düzine kart için yeterli süredir. Gelen systemd unit'leri
+`TimeoutStopSec=180`, `docker-compose.yml` ise `stop_grace_period: 180s` (`docker run
+--stop-timeout 180`) ayarlar ve iki beklemeyi de karşılar; Windows, durdurma ilerlediğini
+bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi (systemd'nin
+varsayılan 90 sn'si, Docker'ın 10 sn'si) kalanları diskte bırakır. Yanıtlanmayan her şey
+diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce
+gönderilir.
 **Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara taşınır
 (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
 içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
@@ -3092,10 +3094,12 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
 
 - **Docker:** resmi `Dockerfile` + `docker-compose.yml` (bkz. yukarısı ve
   [`docs/DOCKER.md`](../DOCKER.md)) — `restart: unless-stopped`, `init: true` ve
-  `stop_grace_period: 30s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
-  kapanır), `/data` volume. Düz `docker run` ile çalıştırıyorsanız
-  `--restart unless-stopped --init --stop-timeout 30` ekleyin (var olan bir container için:
-  `docker update --restart unless-stopped ser2netweb`).
+  `stop_grace_period: 180s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
+  kapanır: genellikle saniyeler içinde, yalnızca bir önyükleyici işi kaydederken ya da
+  webhook sıfırlamalarının güç açma istekleri beklerken daha uzun —
+  [Önyükleyici ortamı](#önyükleyici-ortamı)), `/data` volume. Düz `docker run` ile
+  çalıştırıyorsanız `--restart unless-stopped --init --stop-timeout 180` ekleyin (var olan
+  bir container için: `docker update --restart unless-stopped ser2netweb`).
 - **Linux (systemd):** üç unit var — `ser2netweb.service` (kaynak kurulum),
   `ser2netweb-standalone.service` (Linux binary) ve şablon `ser2netweb@.service` (birden çok
   kurulum). Hepsi ser2netweb'i ayrı, yetkisiz bir kullanıcıyla (`ser2netweb`; seri portlar
