@@ -594,10 +594,14 @@ def test_probes_head_meta(a):
         for call in ("export?format=sessions-csv&", "events?", "sessions?"):
             status, body, _ = tw.api(a, "GET", f"{base}/{call}{q}", T["viewer"])
             assert status == 400, (call, q, status, body)
-    status, _b, _h = tw.api(a, "GET", f"{base}/export?format=sessions-csv&"
-                                      "from=9999-12-31T23:59:59Z&to=9999-12-31T23:59:59Z",
-                            T["viewer"])
-    assert status == 200
+    for edge in ("9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1900-01-01T00:00:00Z"):
+        status, _b, h = tw.api(a, "GET", f"{base}/export?format=sessions-csv&from={edge}&"
+                                         f"to={edge}", T["viewer"])
+        assert status == 200, (edge, status)   # (Windows: no gmtime before 1970, after 3000)
+    assert hx.iso_utc(hx.parse_time("0001-01-01T00:00:00Z")) == "0001-01-01T00:00:00.000000000Z"
+    assert hx.time_text(hx.parse_time("9999-12-31T23:59:59.5Z"), utc=True) == \
+        "9999-12-31 23:59:59.500Z"
+    assert "0001" in hx.filename("x", "text", hx.TIME_MIN_NS, None)
     # HEAD: the headers, nothing made, no audit
     made = []
     real = hx.iter_export

@@ -174,7 +174,9 @@ def filename(label: str, fmt: str, start: Optional[int] = None, end: Optional[in
     parts = [stem[:64], "sessions" if fmt.startswith("sessions") else "history"]
     for ns in (start, end):
         if ns is not None and TIME_MIN_NS <= ns <= TIME_MAX_NS:
-            parts.append(time.strftime("%Y%m%d-%H%M%S", time.gmtime(ns // 1_000_000_000)))
+            t = utc_datetime(ns // 1_000_000_000)
+            parts.append(f"{t.year:04d}{t.month:02d}{t.day:02d}-{t.hour:02d}{t.minute:02d}"
+                         f"{t.second:02d}")
     return "_".join(parts) + FORMATS[fmt].extension + (".gz" if gzip else "")
 
 
@@ -225,17 +227,34 @@ def csv_cell(value: Any) -> Any:
     return "'" + value if bare.startswith(_FORMULA_START) else value
 
 
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def utc_datetime(sec: int) -> datetime.datetime:
+    """A time (s since 1970) as a UTC datetime, for every year 1 to 9999 on every system
+    (fromtimestamp / gmtime refuse times before 1970 or after 3000 on Windows)."""
+    return _EPOCH + datetime.timedelta(seconds=sec)
+
+
+def _ymd_hms(t: datetime.datetime, sep: str) -> str:
+    return (f"{t.year:04d}-{t.month:02d}-{t.day:02d}{sep}{t.hour:02d}:{t.minute:02d}:"
+            f"{t.second:02d}")
+
+
 def time_text(ns: int, utc: bool = False) -> str:
     """"2026-12-12 19:52:07.123+03:00" (this computer's local time with its offset then),
-    or "2026-12-12 16:52:07.123Z"."""
+    or "2026-12-12 16:52:07.123Z" (also for a time the system can't put in local time)."""
     sec, rem = divmod(int(ns), 1_000_000_000)
     ms = rem // 1_000_000
-    if utc:
-        t = datetime.datetime.fromtimestamp(sec, datetime.timezone.utc)
-        return f"{t:%Y-%m-%d %H:%M:%S}.{ms:03d}Z"
-    t = datetime.datetime.fromtimestamp(sec).astimezone()
-    off = t.strftime("%z") or "+0000"
-    return f"{t:%Y-%m-%d %H:%M:%S}.{ms:03d}{off[:3]}:{off[3:5]}"
+    if not utc:
+        try:
+            t = datetime.datetime.fromtimestamp(sec).astimezone()
+        except (OverflowError, OSError, ValueError):
+            pass
+        else:
+            off = t.strftime("%z") or "+0000"
+            return f"{_ymd_hms(t, ' ')}.{ms:03d}{off[:3]}:{off[3:5]}"
+    return f"{_ymd_hms(utc_datetime(sec), ' ')}.{ms:03d}Z"
 
 
 def iso_utc(ns: Optional[int]) -> str:
@@ -243,8 +262,7 @@ def iso_utc(ns: Optional[int]) -> str:
     if ns is None:
         return ""
     sec, rem = divmod(int(ns), 1_000_000_000)
-    t = datetime.datetime.fromtimestamp(sec, datetime.timezone.utc)
-    return f"{t:%Y-%m-%dT%H:%M:%S}.{rem:09d}Z"
+    return f"{_ymd_hms(utc_datetime(sec), 'T')}.{rem:09d}Z"
 
 
 # the times a REST call or the command line may name: the years 1..9999 (ns since 1970)
