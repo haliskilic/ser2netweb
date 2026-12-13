@@ -412,7 +412,7 @@
   {%- set cr_max = content_rules_max|default(20) %}
   <fieldset data-content-rules data-max="{{ cr_max }}">
     <legend>{{ _("Content alerts") }} <span class="muted">({{ _("a text, regular expression or hex bytes in the traffic: log line and notification") }})</span></legend>
-    <p class="muted mb-sm">{{ _("A match is written to the mapping’s log and sent with a short excerpt to the notifications that have “Traffic content matched” ticked (Settings → Notifications). Text and regular expressions are matched line by line in the console text encoding, a line once it is complete or has stopped growing (a prompt); hex bytes in the raw bytes. On a serial-to-serial bridge, the device is port A.") }}</p>
+    <p class="muted mb-sm">{{ _("A match is written to the mapping’s log and sent with a short excerpt to the notifications that have “Traffic content matched” ticked (Settings → Notifications). Text and regular expressions are matched line by line in the console text encoding, a line once it is complete (what the device sends also after a second without new traffic: a prompt); hex bytes in the raw bytes. On a serial-to-serial bridge, the device is port A.") }}</p>
     <p class="muted mb-sm">{{ _("The excerpt goes to the notification services, unless Settings → Notifications leaves out personal data: make no rule that matches passwords or other secrets typed to the device.") }}</p>
     <input type="hidden" name="opt_content_rules_shown" value="{{ rules|length }}" data-cr-count>
     <div data-cr-rows>{% for r in rules %}{{ content_rule_row(loop.index0, r) }}{% endfor %}</div>

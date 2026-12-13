@@ -8,56 +8,66 @@ server with them. Here it can only hold up this process, which is ended and star
 The server (RegexWorker) starts the process when a mapping has a regular expression rule:
 the same Python, isolated (-I, a bare environment: child_env); a frozen build runs itself
 with WORKER_ARG, which cli.main hands to worker_main() before anything else, and keeps its
-PyInstaller variables, so the child runs from the bundle the parent unpacked. Only
-contentwatch's own thread talks to it (never a thread of the event loop's default
-executor), over stdin and stdout, one JSON object per line. The process keeps nothing of a
-rule between requests but its compiled expression: the lines are the server's (Lines), so
-a rule switched on again, a gap or a restart of the process leaves nothing behind.
+PyInstaller variables, so the child runs from the bundle the parent unpacked. Only one
+thread of the server talks to it (contentwatch's regex thread, or the edit's probe on a
+pool of its own; never a thread of the event loop's default executor), over stdin and
+stdout, one JSON object per line. The process keeps nothing of a rule between requests
+but its compiled expression: the lines are the server's (Lines), so a rule switched on
+again, a gap or a restart of the process leaves nothing behind. It imports little (no
+asyncio), so a start takes a few tens of milliseconds.
 
 A request is a batch: segments of one direction of one mapping's traffic (at most PIECE
 characters, cut at line ends; more goes in several requests) and its regex rules. For each
 rule, in order, the process answers one line: how many matches, the first SAMPLES of them
-(where, the excerpt), the longest search, and why a search was stopped (a strike). One
-search reads at most WINDOW characters: whole lines together up to WINDOW characters (one
-finditer; searched again line by line when a match crossed a line end), a longer line in
-windows of WINDOW characters WINDOW_STEP apart. Each search has LIMIT_S of processor time:
-on POSIX a CPU timer (ITIMER_VIRTUAL) stops it when its time is up (re looks for signals
-while it searches); elsewhere its time is measured when it ends. A search over its time is
-a strike for the rule (contentwatch switches a rule off after STRIKES of them within
-STRIKE_WINDOW_S); the rule's other lines of the request are then not searched. The
-process writes a progress line at least every PROGRESS_S while it searches; when neither
-an answer nor progress comes for KILL_S (wall time), the process is killed and the rule
-and those after it run again in a new process. Stuck again on the same text, the rule gets
-a strike only where there is no CPU timer; on POSIX the timer is the only verdict (a
-process that says nothing is held up by the machine: load, a suspend), and the rule's
-search of that text is skipped (logged). A process that ended or went out of step is
-treated alike: never the rule's strike.
+(where, the excerpt), the longest search, why a search was stopped (a strike), how many
+characters it did not search, and where a match that reached the end of a line searched at
+a pause began (so the server doesn't count it again when the line goes on). One search
+reads at most WINDOW characters: whole lines together up to WINDOW characters (one
+finditer; searched again line by line when a match crossed a line end; line by line
+throughout for an expression with a lookaround, \\A or \\Z), a longer line in windows of
+WINDOW characters WINDOW_STEP apart, each search seeing up to CONTEXT characters of the
+line around it (\\b, a lookbehind and a lookahead see the real characters; "\\0" stands
+where the line goes on beyond them). Each search has LIMIT_S of processor time: on POSIX a
+CPU timer (ITIMER_VIRTUAL) stops it when its time is up (re looks for signals while it
+searches); elsewhere its time is measured when it ends. A slow search is skipped and the
+rule's other lines are searched; after SLOW_PER_BATCH slow searches in a batch the rest of
+the batch is not searched for the rule (counted, logged). A batch with a slow search is a
+strike for the rule (contentwatch switches a rule off after STRIKES of them within
+STRIKE_WINDOW_S). The process writes a progress line at least every PROGRESS_S while it
+searches; when neither an answer nor progress comes for KILL_S (wall time), the process is
+killed and the rule and those after it run again in a new process (waited for up to
+START_S: the batch is late anyway). Stuck again on the same text, the rule gets a strike
+only where there is no CPU timer and the process used most of that time as processor time
+(_cpu_s; a machine that held the process up is not the rule's doing); otherwise, and for a
+process that ended or went out of step, the rule's search of that text is skipped and
+logged (RegexWorker.skipped), as when the process is not ready.
 
 An idle process is stopped by closing its stdin (it exits by itself) and killed only when
 it is still there after STOP_S; a stuck one is killed at once; either is waited for and its
 pipes closed (as ser2netweb/workerproc.py of #207 does; it replaces this code at the 3.6.0
 integration). A start does not hold up the caller longer than START_WAIT_S: until the
-process says it is ready, regular expression rules find nothing (the text and hex rules go
-on), and one that never gets ready is tried again after RETRY_S, logged once per streak.
+process says it is ready, regular expression rules find nothing (skipped, logged; the
+text and hex rules go on), and one that never gets ready is tried again after RETRY_S,
+logged once per streak.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import os
 import queue
 import re
 import signal
-import subprocess
 import sys
-import tempfile
 import threading
 import time
-from typing import Any, Callable, Iterator, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterator, NamedTuple, Optional
 
 from . import contentrules
 from .contentrules import LIMIT_S, SAMPLES, WINDOW, WINDOW_STEP, Segment
+
+if TYPE_CHECKING:   # (the server's side imports it when it starts a process: not the process)
+    import subprocess
 
 WORKER_ARG = "--content-regex-worker"
 _WORKER = "ser2netweb.contentworker:worker_main"
@@ -68,6 +78,12 @@ RETRY_S = 60.0        # one that could not be started is not tried again before 
 STOP_S = 2.0          # an idle process, its stdin closed, gets this long to end by itself
 PIECE = 16 * 1024     # characters of text per request (cut at line ends)
 PROGRESS_S = 0.1      # the process says it is still searching at least this often
+CONTEXT = 64          # characters of the line around a window a search sees
+SLOW_PER_BATCH = 3    # slow searches of a rule in a batch before the rest is not searched
+BUSY_PART = 0.5       # a stuck process that used this much of the time as processor time
+REFUSE_S = 10 * LIMIT_S   # the edit's probe refuses a pattern one of whose searches is slower
+WARM_S = 0.05         # the probe's process works this long first (the clock speeds up)
+_LOOKAROUND = re.compile(r"\(\?<?[=!]|\\[AZ]")
 
 _BOOT = ("import sys, json\n"
          "sys.path[:] = json.loads(sys.argv[1])\n"
@@ -77,18 +93,24 @@ _BOOT = ("import sys, json\n"
 
 
 class Rule(NamedTuple):
-    """A regex rule as the process gets it."""
+    """A regex rule as the process gets it; `touch`: where (Segment.base offset) a match of
+    it that reached the end of a line searched at a pause began (-1: none)."""
     key: str
     pattern: str
+    touch: int = -1
 
 
 class Result(NamedTuple):
     """A rule's answer for a batch: matches (count, samples: (time ns, excerpt)), its
-    longest single search in seconds, and why a search of it was stopped ("": none)."""
+    longest single search in seconds, why a search of it was stopped ("": none), the
+    characters it did not search (after SLOW_PER_BATCH slow searches, or skipped), and its
+    new `touch` (see Rule)."""
     key: str
     found: contentrules.Found
     slowest: float
     strike: str
+    unsearched: int = 0
+    touch: int = -1
 
 
 def worker_command(target: str = _WORKER) -> list[str]:
@@ -123,42 +145,40 @@ def child_env(environ: Any = None) -> dict[str, str]:
     return env
 
 
-def slow_reason(took: float) -> str:
+def slow_reason(took: float, limit: float = LIMIT_S) -> str:
     return (f"one search of a line took {took:.2f} s of processor time, more than the "
-            f"{LIMIT_S * 1000:g} ms a search may take")
+            f"{limit * 1000:g} ms a search may take")
 
 
 def stuck_reason(kill_s: float = KILL_S) -> str:
-    return (f"one search of a line gave no answer within {kill_s:g} s, twice, and was "
-            "stopped")
+    return (f"one search of a line gave no answer within {kill_s:g} s, twice, while it kept "
+            "the processor busy, and was stopped")
 
 
-def _pieces(segs: list[Segment]) -> list[list[tuple[int, int, Segment]]]:
-    """The requests a batch takes: lists of (segment index, offset, part of the segment),
-    at most PIECE characters each, cut at line ends (a single line longer than that stays
-    whole: the process searches it in windows)."""
-    parts: list[tuple[int, int, Segment]] = []
-    for si, seg in enumerate(segs):
-        text, at = seg.text, 0
-        while at < len(text):
-            end = len(text)
-            if end - at > PIECE:
-                cut = text.rfind("\n", at, at + PIECE)
-                end = cut + 1 if cut >= 0 else (text.find("\n", at + PIECE) + 1 or len(text))
-            parts.append((si, at, Segment(text[at:end], seg.cut0 and at == 0,
-                                          seg.cut1 and end == len(text),
-                                          seg.skip - at if at < seg.skip else 0, (),
-                                          seg.defer if end == len(text) else 0)))
-            at = end
-    out: list[list[tuple[int, int, Segment]]] = []
-    size = 0
-    for part in parts:
-        if not out or size + len(part[2].text) > PIECE:
-            out.append([])
-            size = 0
-        out[-1].append(part)
-        size += len(part[2].text)
-    return out
+NOT_READY = "the process for regular expressions was not ready"
+HELD_UP = ("the process for regular expressions gave no answer twice, without being busy "
+           "(the machine held it up)")
+ENDED = "the process for regular expressions ended twice while it searched"
+OUT_OF_STEP = "the process for regular expressions answered out of step twice"
+
+
+def _cpu_s(proc: Any) -> Optional[float]:
+    """The processor time process `proc` used so far, or None where that can't be told."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+            times = [ctypes.c_ulonglong() for _ in range(4)]
+            if not ctypes.windll.kernel32.GetProcessTimes(
+                    wintypes.HANDLE(int(proc._handle)),
+                    *[ctypes.byref(t) for t in times]):
+                return None
+            return (times[2].value + times[3].value) / 1e7    # kernel + user, 100 ns units
+        with open(f"/proc/{proc.pid}/stat", "rb") as fh:
+            fields = fh.read().rsplit(b")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+    except Exception:
+        return None
 
 
 class RegexWorker:
@@ -178,19 +198,21 @@ class RegexWorker:
         self._started_at = 0.0
         self._failed_at = -1e18    # time.monotonic() of a start that failed
         self._failing = False      # (logged once per streak)
+        self._busy: Optional[bool] = None   # the last stuck process used its time (None: ?)
         self.starts = 0
         self.ended: Optional[int] = None   # the exit status of the last process ended
-        self.skipped: list[str] = []   # rules not searched (not their doing), of the last run
+        # rules not searched (not their doing), of the last run: key -> why
+        self.skipped: dict[str, str] = {}
 
     # ------------------------------------------------------------------ the process
     @property
     def running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
 
-    def _usable(self) -> bool:
-        """A process that is ready (started when there is none, waiting at most start_wait
-        for it to say so); False while it is not (yet)."""
-        wait = self.start_wait
+    def _usable(self, wait: Optional[float] = None) -> bool:
+        """A process that is ready (started when there is none, waiting at most `wait`
+        (start_wait) for it to say so); False while it is not (yet)."""
+        wait = self.start_wait if wait is None else wait
         if self.aborted:
             return False
         if self._proc is not None and self._proc.poll() is not None:
@@ -200,6 +222,8 @@ class RegexWorker:
         if self._proc is None:
             if time.monotonic() - self._failed_at < RETRY_S:
                 return False
+            import subprocess
+            import tempfile
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" \
                 else 0
             try:
@@ -251,6 +275,7 @@ class RegexWorker:
         proc, self._proc = self._proc, None
         if proc is None:
             return
+        import subprocess
         if graceful and proc.poll() is None:
             with contextlib.suppress(Exception):
                 if proc.stdin is not None:
@@ -292,63 +317,92 @@ class RegexWorker:
         self.aborted = False
 
     # ------------------------------------------------------------------ a batch
-    def run(self, segs: list[Segment], rules: list[Rule], slow: bool = False) -> list[Result]:
+    def run(self, segs: list[Segment], rules: list[Rule], slow: bool = False,
+            limit: float = LIMIT_S, warm: float = 0.0,
+            per_batch: int = SLOW_PER_BATCH) -> list[Result]:
         """Each rule's result for the segments, in the order of `rules`; a rule the process
-        could not run finds nothing. `slow`: search line by line throughout (the probe:
-        each search measured)."""
-        self.skipped = []
-        counts = {r.key: 0 for r in rules}
-        samples: dict[str, list[tuple[int, str]]] = {r.key: [] for r in rules}
-        slowest = {r.key: 0.0 for r in rules}
-        strikes = {r.key: "" for r in rules}
-        for request in _pieces(segs):
-            todo = [r for r in rules if not strikes[r.key]]
-            for key, (count, found, took, strike) in self._request(request, todo, slow).items():
-                counts[key] += count
+        could not run finds nothing (skipped says why). `slow`: search line by line
+        throughout (the probe: each search measured); `limit`: a search's processor time;
+        `warm`: the process works this long before it searches; `per_batch`: slow searches
+        of a rule before the rest of the batch is not searched for it."""
+        self.skipped = {}
+        keys = [r.key for r in rules]
+        counts = dict.fromkeys(keys, 0)
+        samples: dict[str, list[tuple[int, str]]] = {k: [] for k in keys}
+        slowest = dict.fromkeys(keys, 0.0)
+        strikes = dict.fromkeys(keys, "")
+        slows = dict.fromkeys(keys, 0)
+        unsearched = dict.fromkeys(keys, 0)
+        touch = {r.key: r.touch for r in rules}
+        for request in contentrules.split(segs, PIECE):
+            size = sum(len(p.text) for p in request)
+            todo = []
+            for r in rules:
+                if slows[r.key] >= per_batch or self.aborted:
+                    unsearched[r.key] += size
+                else:
+                    todo.append(Rule(r.key, r.pattern, touch[r.key]))
+            answers = self._request(request, todo, slow, limit, warm,
+                                    {k: per_batch - slows[k] for k in keys})
+            warm = 0.0
+            for r in todo:
+                answer = answers.get(r.key)
+                if answer is None:
+                    unsearched[r.key] += size
+                    self.skipped.setdefault(r.key, NOT_READY)
+                    continue
+                count, found, took, strike, nslow, left, end = answer
+                counts[r.key] += count
                 for si, start, _end, excerpt in found:
-                    if len(samples[key]) < SAMPLES:
-                        seg_index, offset, _part = request[si]
-                        samples[key].append((segs[seg_index].time_at(offset + start), excerpt))
-                slowest[key] = max(slowest[key], took)
-                strikes[key] = strikes[key] or strike
-        return [Result(r.key, contentrules.Found(counts[r.key], samples[r.key]),
-                       slowest[r.key], strikes[r.key]) for r in rules]
+                    if len(samples[r.key]) < SAMPLES and 0 <= si < len(request):
+                        samples[r.key].append((request[si].time_at(start), excerpt))
+                slowest[r.key] = max(slowest[r.key], took)
+                strikes[r.key] = strikes[r.key] or strike
+                slows[r.key] += nslow
+                unsearched[r.key] += left
+                if end >= 0:
+                    touch[r.key] = end
+        return [Result(k, contentrules.Found(counts[k], samples[k]), slowest[k], strikes[k],
+                       unsearched[k], touch[k]) for k in keys]
 
-    def _request(self, request: list[tuple[int, int, Segment]], rules: list[Rule],
-                 slow: bool) -> dict[str, tuple[int, list, float, str]]:
+    def _request(self, request: list[Segment], rules: list[Rule], slow: bool, limit: float,
+                 warm: float, left: dict[str, int]) -> dict[str, tuple]:
         """One request's answers per rule key. A rule whose answer does not come in time
-        while the process runs (it makes no progress) gets a strike and the rules after it
-        run again in a new process; a process that ended or went out of step is started
-        afresh and the rule tried once more before it is blamed."""
-        out: dict[str, tuple[int, list, float, str]] = {}
-        todo, retried, attempts = list(rules), "", 0
-        budget = self.kill_s
+        while the process runs (no progress either) is tried once more in a new process
+        with the rules after it; stuck again, it gets a strike where no CPU timer can stop
+        a search and the process kept the processor busy, and is skipped otherwise (as when
+        the process ended or went out of step)."""
+        out: dict[str, tuple] = {}
+        todo, retried, attempts, wait = list(rules), "", 0, None
         while todo and not self.aborted:
             attempts += 1
-            if attempts > len(rules) + 2 or not self._usable():
+            if attempts > len(rules) + 2 or not self._usable(wait):
                 return out
+            wait = None
             stdin = self._proc.stdin if self._proc is not None else None
             try:
                 if stdin is None:
                     raise OSError("no process")
                 stdin.write(json.dumps({
-                    "segs": [[p.text, p.cut0, p.cut1, p.skip, p.defer]
-                             for _si, _o, p in request],
-                    "rules": [[r.key, r.pattern] for r in todo], "n": SAMPLES,
-                    "i": self.interrupt, "slow": slow}) + "\n")
+                    "segs": [[p.text, p.cut0, p.cut1, p.skip, p.defer, p.base]
+                             for p in request],
+                    "rules": [[r.key, r.pattern, r.touch, max(1, left.get(r.key, 1))]
+                              for r in todo],
+                    "n": SAMPLES, "i": self.interrupt, "slow": slow, "l": limit,
+                    "w": warm}) + "\n")
                 stdin.flush()
             except (OSError, ValueError):
                 self._end(graceful=False)
                 continue
             stuck, why = None, ""
             for i, rule in enumerate(todo):
-                answer = self._answer(rule.key, budget)
+                answer = self._answer(rule.key)
                 if isinstance(answer, str):
                     stuck, why = i, answer
                     break
                 out[rule.key] = answer
             if stuck is None:
-                if not self._end_marker(budget):
+                if not self._end_marker():
                     self._end(graceful=False)   # (out of step: it is not trusted further)
                 return out
             rule = todo[stuck]
@@ -356,29 +410,34 @@ class RegexWorker:
             self._end(graceful=False)
             if self.aborted:
                 return out
+            wait = START_S          # (the batch is late anyway: wait for the new process)
             if retried != rule.key:   # (once more, in a new process, before any verdict)
                 retried, todo = rule.key, todo[stuck:]
                 continue
-            if why == "timeout" and alive and not self.timer:
-                # stuck twice on the same text, and no CPU timer to say it is slow: a strike
-                out[rule.key] = (0, [], self.kill_s, stuck_reason(self.kill_s))
+            if why == "timeout" and alive and not self.timer and self._busy is not False:
+                out[rule.key] = (0, [], self.kill_s, stuck_reason(self.kill_s), 1, 0, -1)
             else:
-                # (the CPU timer stops a slow search: a process that says nothing is held up
-                # by the machine (load, a suspend), or it ended or went out of step: none of
-                # it the rule's doing)
-                out[rule.key] = (0, [], 0.0, "")
-                self.skipped.append(rule.key)
+                out[rule.key] = (0, [], 0.0, "", 0, 0, -1)
+                self.skipped[rule.key] = (OUT_OF_STEP if why == "broken" else
+                                          HELD_UP if alive else ENDED)
             todo = todo[stuck + 1:]
         return out
 
-    def _answer(self, key: str, budget: float) -> Any:
-        """The rule's answer (count, samples, slowest, strike); progress lines move the
-        deadline on. "timeout" when it did not come in time (or the process ended),
+    def _answer(self, key: str) -> Any:
+        """The rule's answer (count, samples, slowest, strike, slow searches, characters not
+        searched, touch); progress lines move the deadline on. "timeout" when it did not come
+        in time (or the process ended; _busy then says whether it kept the processor busy),
         "broken" when something else came."""
-        deadline = time.monotonic() + budget
+        proc = self._proc
+        begun = time.monotonic()
+        cpu = _cpu_s(proc)
+        deadline = begun + self.kill_s
         while True:
             line = self._next(deadline - time.monotonic())
             if line is None:
+                now, used = time.monotonic(), _cpu_s(proc)
+                self._busy = (None if cpu is None or used is None else
+                              used - cpu >= BUSY_PART * max(0.001, now - begun))
                 return "timeout"
             try:
                 d = json.loads(line)
@@ -387,18 +446,21 @@ class RegexWorker:
             if not isinstance(d, dict):
                 return "broken"
             if d.get("p"):
-                deadline = time.monotonic() + self.kill_s
+                begun = time.monotonic()
+                cpu = _cpu_s(proc)
+                deadline = begun + self.kill_s
                 continue
             if d.get("k") != key:
                 return "broken"
             try:
                 return (int(d["n"]), [(int(a), int(b), int(c), str(e)) for a, b, c, e in d["s"]],
-                        float(d.get("t", 0.0)), str(d.get("x") or ""))
+                        float(d.get("t", 0.0)), str(d.get("x") or ""), int(d.get("c", 0)),
+                        int(d.get("u", 0)), int(d.get("e", -1)))
             except (KeyError, TypeError, ValueError):
                 return "broken"
 
-    def _end_marker(self, budget: float) -> bool:
-        deadline = time.monotonic() + budget
+    def _end_marker(self) -> bool:
+        deadline = time.monotonic() + self.kill_s
         while True:
             line = self._next(deadline - time.monotonic())
             if line is None:
@@ -441,46 +503,65 @@ def _probe_lines() -> list[str]:
 
 
 class Prober:
-    """An edit's test of its regular expressions (ops.check_content_rules): each new pattern
-    is searched over _probe_lines() line by line in a worker process of its own (started
-    for the test and ended after it) under the same LIMIT_S per search. One that takes
-    longer is refused (it would get strikes at once); the longest search of each is kept
-    (contentrules.PROBED) for the edit's warning when it comes near the limit. On one thread
-    of its own (never the event loop's default executor); the answers are kept per
-    pattern. A worker that can't be started refuses nothing."""
+    """An edit's test of its new regular expressions (ops.check_content_rules): each is
+    searched over _probe_lines() line by line in a worker process of its own (started for
+    the test and ended after it; it first works WARM_S, so a clock that speeds up under load
+    has), each search with up to REFUSE_S of processor time. One whose search takes longer
+    is measured once more and refused when it does again: its searches take many times the
+    LIMIT_S a search may take at run time, on this machine. The longest search of each is
+    kept (contentrules.PROBED) for the edit's warning (config.content_rule_warnings) when it
+    comes near LIMIT_S or over it: the run time's strikes are the real guard. Only what is
+    fast is kept from one test to the next (PROBED_MAX patterns): a slow verdict is measured
+    anew each time. On one thread of its own (never the event loop's default executor). A
+    worker that can't be started refuses nothing."""
 
     def __init__(self, target: str = _WORKER) -> None:
         self.target = target
         self._lock = threading.Lock()
-        self._known: dict[str, str] = {}        # pattern -> why it is too slow ("": it isn't)
         self._pool: Optional[Any] = None
 
+    def _measure(self, worker: RegexWorker, patterns: list[str]) -> dict[str, Result]:
+        text = "\n".join(_probe_lines()) + "\n"
+        results = worker.run([Segment(text, False, False, 0, ((len(text), 0),))],
+                             [Rule(f"p{i}", p) for i, p in enumerate(patterns)],
+                             slow=True, limit=REFUSE_S, warm=WARM_S, per_batch=1)
+        return {p: r for p, r in zip(patterns, results, strict=True)}
+
     def slow(self, patterns: list[str]) -> dict[str, str]:
-        """The patterns of `patterns` whose search of a probe took longer than LIMIT_S, with
-        the reason (blocking: probe() runs it off the event loop)."""
+        """The patterns of `patterns` whose search of a probe took longer than REFUSE_S
+        (twice), with the reason (blocking: probe() runs it off the event loop)."""
+        known = contentrules.PROBED
         with self._lock:
-            todo = list(dict.fromkeys(p for p in patterns if p not in self._known))
+            todo = list(dict.fromkeys(p for p in patterns if p not in known))
+            refused: dict[str, str] = {}
             if todo:
                 worker = RegexWorker(lambda msg: None, self.target)
                 worker.start_wait = START_S
-                text = "\n".join(_probe_lines()) + "\n"
+                worker.kill_s = REFUSE_S + 1.0   # (no CPU timer: a stall is the verdict)
                 try:
-                    results = worker.run([Segment(text, False, False, 0, ((len(text), 0),))],
-                                         [Rule(f"p{i}", p) for i, p in enumerate(todo)],
-                                         slow=True)
+                    results = self._measure(worker, todo)
+                    # (measured once more, unless it stalled twice already: no CPU timer)
+                    again = [p for p, r in results.items()
+                             if r.strike and r.strike != stuck_reason(worker.kill_s)]
+                    if again and worker.starts:
+                        results.update(self._measure(worker, again))
                 finally:
                     worker.stop()
                 if worker.starts:
-                    for pattern, res in zip(todo, results, strict=True):
-                        self._known[pattern] = res.strike
-                        contentrules.PROBED[pattern] = res.slowest
-                    while len(self._known) > contentrules.PROBED_MAX:
-                        del self._known[next(iter(self._known))]
-            return {p: self._known[p] for p in patterns if self._known.get(p)}
+                    for pattern, res in results.items():
+                        if res.strike:
+                            refused[pattern] = res.strike
+                        else:
+                            known.pop(pattern, None)
+                            known[pattern] = res.slowest
+                    while len(known) > contentrules.PROBED_MAX:
+                        del known[next(iter(known))]
+            return {p: refused[p] for p in patterns if p in refused}
 
     async def probe(self, patterns: list[str]) -> dict[str, str]:
         if not patterns:
             return {}
+        import asyncio   # (here, not at the top: the worker process never needs it)
         if self._pool is None:
             from concurrent.futures import ThreadPoolExecutor
             self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="content-probe")
@@ -496,6 +577,10 @@ class _Slow(Exception):
     def __init__(self, took: float) -> None:
         super().__init__(took)
         self.took = took
+
+
+class _GiveUp(Exception):
+    """SLOW_PER_BATCH slow searches: the rest of the request is not searched for the rule."""
 
 
 def _alarm(_signum: int, _frame: Any) -> None:
@@ -539,30 +624,62 @@ class _Progress:
 
 class _Search:
     """One rule's search of a request's segments (in the process): every search reads at
-    most WINDOW characters (see the module docstring) and has LIMIT_S of processor time
-    (_limit; raises _Slow)."""
+    most WINDOW characters and has `limit` of processor time (see the module docstring)."""
 
-    def __init__(self, regex: Any, n: int, interrupt: bool, progress: _Progress) -> None:
-        self.regex, self.n, self.interrupt, self.progress = regex, n, interrupt, progress
+    def __init__(self, regex: Any, pattern: str, n: int, interrupt: bool, limit: float,
+                 progress: Any, slow_left: int = SLOW_PER_BATCH, touch: int = -1,
+                 per_line: bool = False) -> None:
+        self.regex, self.n, self.interrupt, self.limit = regex, n, interrupt, limit
+        self.progress = progress
+        self.slow_left, self.touch_before = slow_left, touch
+        self.per_line = per_line or bool(_LOOKAROUND.search(pattern))
         self.count = 0
         self.samples: list[list[Any]] = []
         self.slowest = 0.0
+        self.strike = ""
+        self.slows = 0
+        self.touch = -1
+        self.pos = 0        # how far the segment being searched was searched
 
-    def _add(self, si: int, text: str, start: int, end: int, cut0: bool, cut1: bool) -> None:
+    def _add(self, si: int, seg: list[Any], start: int, end: int) -> None:
+        text, cut0, cut1, base = seg[0], seg[1], seg[2], seg[5]
+        if self.touch_before >= 0 and base + start <= self.touch_before:
+            return          # (counted at a pause of its line, before it went on)
+        if end == len(text) and not cut1 and not text.endswith("\n"):
+            self.touch = base + start    # (it reaches the end of a line searched at a pause)
         self.count += 1
         if len(self.samples) < self.n:
             excerpt = Segment(text, cut0, cut1, 0, ()).excerpt(start, end)
             self.samples.append([si, start, end, excerpt])
 
-    def _search(self, text: str, lo: int, hi: int, pre: bool, post: bool,
-                pos: int = 0) -> list[tuple[int, int]]:
-        """The matches in text[lo:hi] from `pos` on, as offsets in `text` (pre / post: it
-        goes on before / after, where ^ / $ must not match); one search, at most LIMIT_S."""
-        off = 1 if pre else 0
-        subject = ("\0" if pre else "") + text[lo:hi] + ("\0" if post else "")
-        with _limit(self.interrupt, LIMIT_S) as took:
-            found = [(m.start() - off + lo, m.end() - off + lo)
-                     for m in self.regex.finditer(subject, off + max(0, pos - lo))]
+    def _note(self, e: _Slow) -> None:
+        """A slow search: the rule's strike for the batch."""
+        took = e.took if e.took > 0 else self.limit
+        self.slowest = max(self.slowest, took)
+        self.strike = self.strike or slow_reason(took, self.limit)
+
+    def _slow(self, e: _Slow) -> None:
+        """... and one of the slow_left it may have (_GiveUp after the last)."""
+        self._note(e)
+        self.slows += 1
+        if self.slows >= self.slow_left:
+            raise _GiveUp
+
+    def _search(self, text: str, lo: int, hi: int, a: int, b: int, pre: bool, post: bool,
+                pos: int) -> list[tuple[int, int]]:
+        """The matches in text[lo:hi], part of the line text[a:b], from `pos` on: one search,
+        at most `limit` (raises _Slow). It sees up to CONTEXT characters of the line before
+        and after; "\\0" stands where the line goes on beyond what it sees (pre: the line
+        began before the segment; post: it goes on after it), so ^ and $ match only at the
+        line's real start and end."""
+        c0, c1 = max(a, lo - CONTEXT), min(b, hi + CONTEXT)
+        head = "\0" if c0 == a and pre else ""
+        tail = "\0" if c1 < b or post else ""
+        subject = head + text[c0:c1] + tail
+        off = len(head) - c0
+        with _limit(self.interrupt, self.limit) as took:
+            found = [(m.start() - off, m.end() - off)
+                     for m in self.regex.finditer(subject, max(lo, pos) + off)]
         self.slowest = max(self.slowest, took[0])
         self.progress.tick()
         return [(s, e) for s, e in found if e > s and s >= lo and e <= hi]
@@ -570,53 +687,81 @@ class _Search:
     def segment(self, si: int, seg: list[Any], lines: list[tuple[int, int]],
                 slow: bool) -> None:
         """The segment's lines: whole lines together up to WINDOW characters (one search;
-        searched again line by line when a match crossed a line end), a longer line in
-        windows; `slow` (the probe): each line on its own."""
+        searched again line by line when a match crossed a line end or the search was
+        slow), a longer line in windows; `slow` (the probe) or per_line: each line on its
+        own. A slow search is skipped (raises _GiveUp after slow_left of them)."""
         text, cut0, cut1, skip = str(seg[0]), bool(seg[1]), bool(seg[2]), int(seg[3])
-        last = len(text) - (int(seg[4]) if len(seg) > 4 else 0)
+        last = len(text) - int(seg[4])
         group: list[tuple[int, int]] = []
 
+        def search(lo: int, hi: int) -> Optional[list[tuple[int, int]]]:
+            try:
+                return self._search(text, lo, hi, lo, hi, cut0 and lo == 0,
+                                    cut1 and hi == len(text), lo)
+            except _Slow as e:
+                self._slow(e)
+                return None
+
         def flush() -> None:
-            if group:
-                lo, hi = group[0][0], group[-1][1]
-                pre, post = cut0 and lo == 0, cut1 and hi == len(text)
-                found = self._search(text, lo, hi, pre, post)
-                if len(group) > 1 and any("\n" in text[s:e] for s, e in found):
-                    found = [hit for a, b in group
-                             for hit in self._search(text, a, b, cut0 and a == 0,
-                                                     cut1 and b == len(text))]
-                for s, e in found:
-                    if skip < e <= last:
-                        self._add(si, text, s, e, cut0, cut1)
-                group.clear()
+            if not group:
+                return
+            lo, hi = group[0][0], group[-1][1]
+            if len(group) == 1:
+                found = search(lo, hi)
+            else:   # (a slow group is searched again line by line: those searches count)
+                try:
+                    found = self._search(text, lo, hi, lo, hi, cut0 and lo == 0,
+                                         cut1 and hi == len(text), lo)
+                except _Slow as slow_group:
+                    self._note(slow_group)
+                    found = None
+                if found is None or any("\n" in text[s:e] for s, e in found):
+                    found = []
+                    for a, b in group:
+                        found += search(a, b) or []
+                        self.pos = b
+            for s, e in found or []:
+                if skip < e <= last:
+                    self._add(si, seg, s, e)
+            self.pos = hi
+            group.clear()
         for a, b in lines:
             if b - a > WINDOW:
                 flush()
-                self._windows(si, text, a, b, cut0 and a == 0, cut1 and b == len(text), skip,
-                              last)
+                self._windows(si, seg, a, b, skip, last)
+                self.pos = b
                 continue
-            if group and (slow or b - group[0][0] > WINDOW):
+            if group and (slow or self.per_line or b - group[0][0] > WINDOW):
                 flush()
             group.append((a, b))
         flush()
+        self.pos = len(text)
 
-    def _windows(self, si: int, text: str, a: int, b: int, cut0: bool, cut1: bool,
-                 skip: int, last: int) -> None:
+    def _windows(self, si: int, seg: list[Any], a: int, b: int, skip: int,
+                 last: int) -> None:
         """A line longer than WINDOW: windows of WINDOW characters WINDOW_STEP apart; a match
         beginning in the next window's part is that one's to find (it may go on beyond
         this one), and none is found twice."""
+        text, cut0, cut1 = str(seg[0]), bool(seg[1]), bool(seg[2])
+        pre, post = cut0 and a == 0, cut1 and b == len(text)
         done = a
         for w in range(a, max(a + 1, b - (WINDOW - WINDOW_STEP)), WINDOW_STEP):
             hi = min(b, w + WINDOW)
             until = hi if hi == b else w + WINDOW_STEP
-            for s, e in self._search(text, w, hi, cut0 or w > a, cut1 or hi < b, done):
+            try:
+                hits = self._search(text, w, hi, a, b, pre, post, done)
+            except _Slow as slow:
+                self._slow(slow)
+                hits = []
+            for s, e in hits:
                 if s >= until:
                     break
                 if s < done:
                     continue
                 done = e
                 if skip < e <= last:
-                    self._add(si, text, s, e, cut0, cut1)
+                    self._add(si, seg, s, e)
+            self.pos = hi
             if hi == b:
                 break
 
@@ -645,14 +790,20 @@ def worker_main() -> int:
     for line in inp:
         try:
             req = json.loads(line)
-            segs = list(req["segs"])
-            rules = [(str(k), str(p)) for k, p in req["rules"]]
+            segs = [list(seg) + [0] * (6 - len(seg)) for seg in req["segs"]]
+            rules = [(str(r[0]), str(r[1]), int(r[2]) if len(r) > 2 else -1,
+                      int(r[3]) if len(r) > 3 else SLOW_PER_BATCH) for r in req["rules"]]
             n, interrupt, slow = int(req["n"]), bool(req.get("i", True)), bool(req.get("slow"))
-        except (ValueError, KeyError, TypeError):
+            limit, warm = float(req.get("l", LIMIT_S)), float(req.get("w", 0.0))
+        except (ValueError, KeyError, TypeError, IndexError):
             return 2
+        if warm > 0:
+            end = time.process_time() + warm
+            while time.process_time() < end:
+                pass
         progress = _Progress(out)
         lines = [_line_ranges(str(seg[0])) for seg in segs]
-        for key, pattern in rules:
+        for key, pattern, touch, slow_left in rules:
             if pattern not in compiled:
                 if len(compiled) > 256:
                     compiled.clear()
@@ -660,18 +811,23 @@ def worker_main() -> int:
                     compiled[pattern] = re.compile(pattern, re.MULTILINE)
                 except Exception:      # (an edit refuses such a pattern)
                     compiled[pattern] = None
-            search = _Search(compiled[pattern], n, interrupt, progress)
-            strike = ""
+            search = _Search(compiled[pattern], pattern, n, interrupt, limit, progress,
+                             slow_left, touch)
+            unsearched, si = 0, 0
             if search.regex is not None:
                 try:
                     for si, seg in enumerate(segs):
+                        search.pos = 0
                         search.segment(si, seg, lines[si], slow)
-                except _Slow as e:
-                    took = e.took if e.took > 0 else LIMIT_S
-                    search.slowest = max(search.slowest, took)
-                    strike = slow_reason(took)
+                except _GiveUp:
+                    unsearched = (len(str(segs[si][0])) - search.pos
+                                  + sum(len(str(seg[0])) for seg in segs[si + 1:]))
+                except _Slow as e:   # (the timer, outside a search: a stray signal)
+                    search.strike = search.strike or slow_reason(max(e.took, limit), limit)
             out.write(json.dumps({"k": key, "n": search.count, "s": search.samples,
-                                  "t": round(search.slowest, 4), "x": strike}) + "\n")
+                                  "t": round(search.slowest, 4), "x": search.strike,
+                                  "c": search.slows, "u": max(0, unsearched),
+                                  "e": search.touch}) + "\n")
             out.flush()
         out.write('{"end": true}\n')
         out.flush()

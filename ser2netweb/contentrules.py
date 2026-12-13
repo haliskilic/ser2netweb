@@ -5,12 +5,15 @@ the device sends, in what is sent to it, or in both.
 Text and regular expressions are matched in the traffic decoded with the mapping's console
 text encoding (bytes it can't decode read as U+FFFD), line by line: a line ends at a CR or
 an LF (each made an LF: normalize), so ^ and $ are its start and its end, and no match spans
-two lines. A line is searched when it is complete (Lines): once its line end came, once it
-stopped growing (a tick without new traffic: a prompt such as "login:" waits for no line
-end), or, while it grows past LINE_MAX characters, in parts (each beginning with the last
-LINE_MAX - STEP characters of the one before). A line is never searched while it is still
-arriving (OK$ is not matched by "status OK" of "status OK, but degraded"), and each match
-is reported once. A regular expression reads at most WINDOW characters per search: a line
+two lines. A line is searched when it is complete (Lines): once its line end came, or,
+while it grows past LINE_MAX characters, in parts (each beginning with the last LINE_MAX -
+STEP characters of the one before). What a device sends is also searched once it got no
+new traffic for IDLE_S (a prompt such as "login:" waits for no line end); what is sent to
+a device only at its line end (a typed command takes effect on Enter: a pause in typing is
+no line end). A line is never searched while it is still arriving (OK$ is not matched by
+"status OK" of "status OK, but degraded"), and each occurrence is counted once: a match
+that reached the end of a line searched at a pause is not counted again when the line goes
+on (its excerpt shows the line up to the pause). A regular expression reads at most WINDOW characters per search: a line
 longer than that is searched in windows of WINDOW characters WINDOW_STEP apart, so a match
 of up to WINDOW - WINDOW_STEP characters is found wherever it is. Hex bytes are found in the raw bytes. Patterns split over
 several reads are found either way.
@@ -59,6 +62,7 @@ LINE_MAX = 4096            # a line growing past this is searched in parts (Line
 STEP = LINE_MAX // 2       # ... and how much of a part the next one begins with
 WINDOW = 1024              # characters one regex search reads at most (contentworker)
 WINDOW_STEP = WINDOW // 2  # ... and how far apart the windows of a longer line are
+IDLE_S = 1.0               # a device's line that got no new traffic this long is searched
 LIMIT_S = 0.1              # processor time one regex search of a line (or window) may take
 STRIKES = 3                # searches over it within STRIKE_WINDOW_S switch the rule off
 STRIKE_WINDOW_S = 600.0
@@ -438,11 +442,33 @@ class Segment(NamedTuple):
     skip: int
     marks: tuple[tuple[int, int], ...]
     defer: int = 0
+    base: int = 0      # where text[0] is in its direction's text (Lines.base)
 
     @property
     def last(self) -> int:
         """Where a match counted in this segment ends at the latest."""
         return len(self.text) - self.defer
+
+    @property
+    def paused(self) -> bool:
+        """A line searched at a pause (Lines.idle): its end counts as the line's end, though
+        the line may go on."""
+        return not self.cut1 and not self.text.endswith("\n")
+
+    def part(self, at: int, end: int) -> Segment:
+        """text[at:end] as a segment of its own (split)."""
+        if at == 0 and end == len(self.text):
+            return self
+        marks: list[tuple[int, int]] = []
+        for e, t in self.marks:
+            if e > at:
+                marks.append((e - at, t))
+                if e >= end:
+                    break
+        return Segment(self.text[at:end], self.cut0 and at == 0,
+                       self.cut1 and end == len(self.text), max(0, self.skip - at),
+                       tuple(marks), self.defer if end == len(self.text) else 0,
+                       self.base + at)
 
     def time_at(self, pos: int) -> int:
         """When the traffic at `pos` came (time.time_ns() of its read)."""
@@ -459,23 +485,55 @@ class Segment(NamedTuple):
                             after=self.cut1 and hi == len(self.text))
 
 
+def split(segs: list[Segment], size: int) -> list[list[Segment]]:
+    """`segs` in groups of at most `size` characters, cut at line ends (a longer line stays
+    whole), each segment's parts with their own skip, defer, marks and base."""
+    parts: list[Segment] = []
+    for seg in segs:
+        text, at = seg.text, 0
+        while at < len(text):
+            end = len(text)
+            if end - at > size:
+                cut = text.rfind("\n", at, at + size)
+                end = cut + 1 if cut >= 0 else (text.find("\n", at + size) + 1 or len(text))
+            parts.append(seg.part(at, end))
+            at = end
+    groups: list[list[Segment]] = []
+    n = 0
+    for part in parts:
+        if not groups or n + len(part.text) > size:
+            groups.append([])
+            n = 0
+        groups[-1].append(part)
+        n += len(part.text)
+    return groups
+
+
 class Lines:
     """One direction of a mapping's decoded traffic, cut into segments for the text and
     regex rules (see the module docstring): a line is searched once it is complete (an
-    LF came), once it stopped growing (idle(), a tick without new traffic: a prompt), or,
-    while it grows past `window`, in parts (all but the last window - STEP characters,
-    which stay as the next part's beginning)."""
+    LF came), while it grows past `window` in parts (all but the last window - STEP
+    characters, which stay as the next part's beginning), and, with `idle_s`, once it got
+    no new traffic for that long (idle(): a prompt). `base` counts the characters of the
+    direction before `pending` (a Lines of its own starts far from any other's), so an
+    offset taken in one look still names the same character in the next."""
 
-    def __init__(self, window: int = LINE_MAX) -> None:
+    _bases = 0
+
+    def __init__(self, window: int = LINE_MAX, idle_s: Optional[float] = IDLE_S) -> None:
         self.window = window
+        self.idle_s = idle_s
         self.pending = ""            # the line so far (no LF in it)
         self.marks: list[tuple[int, int]] = []
         self.cut = False             # its beginning was dropped (a part was searched)
         self.seen = 0                # characters of it searched already (idle, a part)
-        self.grew = False
+        Lines._bases += 1
+        self.base = Lines._bases << 48
 
     def reset(self) -> None:
-        self.__init__(self.window)   # type: ignore[misc]
+        """Start afresh (a gap): what comes next doesn't follow on from the line so far."""
+        self.base += len(self.pending) + 1
+        self.pending, self.marks, self.cut, self.seen = "", [], False, 0
 
     def _segment(self, n: int, cut1: bool, keep: int) -> Segment:
         """pending[:n] as a segment; what is kept of pending from then on: pending[n -
@@ -483,23 +541,22 @@ class Lines:
         second half are the next part's)."""
         seg = Segment(self.pending[:n], self.cut, cut1, self.seen,
                       tuple(self.marks[:bisect.bisect_left([e for e, _t in self.marks], n)
-                                       + 1]), keep // 2)
+                                       + 1]), keep // 2, self.base)
         drop = n - keep
         self.pending = self.pending[drop:]
         self.marks = [(e - drop, t) for e, t in self.marks if e - drop > 0]
+        self.base += drop
         return seg
 
     def feed(self, chunks: list[tuple[str, int]]) -> list[Segment]:
         """The segments the new text (normalized: normalize) gives: (text, time ns) per
         read."""
-        self.grew = False
         parts, size = [self.pending], len(self.pending)
         for text, ts in chunks:   # (joined once: a long batch of small reads stays linear)
             if text:
                 parts.append(text)
                 size += len(text)
                 self.marks.append((size, ts))
-                self.grew = True
         self.pending = "".join(parts)
         out = []
         k = self.pending.rfind("\n")
@@ -508,19 +565,25 @@ class Lines:
             self.cut, self.seen = False, 0
         if len(self.pending) > self.window:
             keep = self.window - STEP
+            seen, drop = self.seen, len(self.pending) - keep
             out.append(self._segment(len(self.pending), True, keep))
-            self.cut, self.seen = True, keep - keep // 2
+            # (the next part counts what ends after this one's last, or after what a look at
+            # a pause counted already)
+            self.cut, self.seen = True, max(keep - keep // 2, seen - drop)
         return out
 
-    def idle(self) -> Optional[Segment]:
-        """The line so far, when it did not grow since the last look and has not all been
-        searched: its end counts as the line's end (a prompt). None else."""
-        if self.grew:
-            self.grew = False
-            return None
+    def idle(self, now_ns: Optional[int] = None) -> Optional[Segment]:
+        """The line so far, when it got no new traffic for idle_s by `now_ns` (time.time_ns();
+        None: at once, as before a gap) and not all of it was searched: its end counts as the
+        line's end (a prompt). None else, and always for a Lines without idle_s unless
+        `now_ns` is None."""
         if not self.pending or self.seen >= len(self.pending):
             return None
-        seg = Segment(self.pending, self.cut, False, self.seen, tuple(self.marks))
+        if now_ns is not None and (self.idle_s is None or not self.marks or
+                                   now_ns - self.marks[-1][1] < self.idle_s * 1e9):
+            return None
+        seg = Segment(self.pending, self.cut, False, self.seen, tuple(self.marks), 0,
+                      self.base)
         self.seen = len(self.pending)
         return seg
 

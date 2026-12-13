@@ -1393,8 +1393,12 @@ def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
     for i, rule in enumerate(rules):
         if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
             took = contentrules.PROBED.get(rule.pattern, 0.0)   # (the edit's probe)
-            # (one over the limit is refused by the probe: the shape's warning then)
-            if contentrules.LIMIT_S * contentrules.WARN_PART < took < contentrules.LIMIT_S:
+            if took >= contentrules.LIMIT_S:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms on this machine, more than the {1} "
+                    "ms a search may take: traffic like it would switch the rule off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif took > contentrules.LIMIT_S * contentrules.WARN_PART:
                 out.append(content_rule_text(i, rule, _(
                     "its search of a test text took {0} ms, near the {1} ms a search may take: "
                     "on a slower or busier machine the rule may be switched off").format(

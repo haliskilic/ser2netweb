@@ -1,36 +1,47 @@
 """Notifications on traffic content: each enabled mapping's content rules
 (MappingOptions.content_rules; what a rule matches: ser2netweb/contentrules.py) are run on
 its traffic. A match is handed to the recorders (add_recorder: the traffic history), each
-match with its own time and excerpt, at most HISTORY_MAX per rule per HISTORY_WINDOW_S
-(the rest counted in the next one's `suppressed`); and, at most once per the rule's
-min_interval_s, written to the mapping's log (and all.log) and sent as the notification
-content_match (notify.Notifier.emit, when that event is ticked; the matches in between are
-counted in more_matches).
+match with its own time and excerpt, at most HISTORY_MAX per rule per HISTORY_WINDOW_S of
+traffic time (a ContentSuppressed record says how many more there were when the window
+closes); and, at most once per the rule's min_interval_s, written to the mapping's log (and
+all.log) and sent as the notification content_match (notify.Notifier.emit, when that event
+is ticked; the matches in between are counted in more_matches).
+
+The content notifications share a budget (NOTIFY_PER_MINUTE for the node), fairly: one rule
+sends at most RULE_PER_MINUTE a minute; the rules that notified within RARE_S share
+REPEAT_SHARE of the budget, and a rule that didn't (a rare alert) may use all of it, so it
+finds room however many regular rules match all the time. A notification the budget holds
+back, or that the notifier could not queue, doesn't start the rule's interval: its matches
+are counted in the next one. The switch-off notice (content_rule_off) is not part of that
+budget.
 
 The traffic is read the way the console's hex view reads it: a monitor on the mapping's
 runner (runner.add_traffic_monitor; read only), attached in the event loop and attached
 again, every CHECK_S, to a runner that replaced the one it watched or let go of it (a
 restart, a stop, a live change of the mapping). Nothing of the serial engine changes: the
 monitor's feed_traffic() only queues (at most TAP_BYTES per mapping; more is dropped,
-counted and logged, and the rules start afresh after such a gap). This module's thread
-takes what came at most every TICK_S, decodes it per read, cuts it into segments
-(contentrules.Lines: complete lines, a line that stopped growing, the stable part of a long
-one), runs the text and hex rules over a batch with str / bytes count and find (C code,
-not a Python loop per line) and yields the GIL between mappings; it hands each mapping's
-direction of segments, as one batch, to the process that runs the regular expressions
-(contentworker.RegexWorker), where a search that takes long can't hold up anything else.
-A regex search of a line (or window) that takes longer than contentrules.LIMIT_S is a
-strike for its rule (logged); STRIKES of them within STRIKE_WINDOW_S switch it off: it is
-written disabled, with the reason (ContentRule.disabled_reason), in the live configuration
-and in its default (config.json), and that is logged, recorded and sent as the
-notification content_rule_off. The rules are read from the live configuration
-(state.config) every CHECK_S, so a change applies at once, a live one too; one that can't
-be used (stored by hand, see config.content_rule_problem) is skipped with a line in the
-mapping's log.
+counted and logged, and the rules start afresh after such a gap, the line in progress
+searched first). This module's content thread takes what came at most every TICK_S,
+decodes it per read, cuts it into segments (contentrules.Lines: complete lines, a device's
+line that got no new traffic for contentrules.IDLE_S, the stable part of a long one), runs
+the text and hex rules over a batch with str / bytes count and find (C code, not a Python
+loop per line) and yields the GIL between mappings. The regular expressions run in a
+process of their own (contentworker.RegexWorker), fed by a regex thread of their own from
+per-mapping queues of pieces taken in turn: a slow expression on one mapping's backlog
+holds up neither the text and hex rules nor, beyond a piece, another mapping's regular
+expressions (a mapping's queue holds at most REGEX_BACKLOG characters; more is not
+searched by its regular expressions, counted and logged). A regex search of a line (or
+window) that takes longer than contentrules.LIMIT_S makes a strike for its rule (logged);
+STRIKES of them within STRIKE_WINDOW_S switch it off: it is written disabled, with the
+reason (ContentRule.disabled_reason), in the live configuration and in its default
+(config.json), and that is logged, recorded and sent as the notification content_rule_off.
+The rules are read from the live configuration (state.config) every CHECK_S, so a change
+applies at once, a live one too; one that can't be used (stored by hand, see
+config.content_rule_problem) is skipped with a line in the mapping's log.
 
 The Notifier's own repeat interval doesn't apply to content_match (the rule's interval
-does); the content events have a budget of their own (notify.CONTENT_PER_MINUTE) and a
-queue of their own, so they never hold up or use up the device and link events'."""
+does); content_match has a queue and a sender of its own there, so it never holds up the
+device and link events."""
 from __future__ import annotations
 
 import asyncio
@@ -53,17 +64,27 @@ EVENT_OFF = "content_rule_off"
 CHECK_S = 1.0               # the rules read again, the monitors attached again
 TICK_S = 0.1                # the thread takes what came at most this often
 TAP_BYTES = 1024 * 1024     # what may wait for the thread per mapping
+REGEX_BACKLOG = 1024 * 1024  # characters waiting for a mapping's regular expressions at most
 GAP_LOG_S = 60.0            # "bytes not looked at" at most once a minute per mapping
 HISTORY_MAX = 10            # matches of a rule the recorders get per HISTORY_WINDOW_S at most
 HISTORY_WINDOW_S = 10.0
-STOP_WAIT_S = 2.0           # stop(): the thread, and the switch-offs being written, at most
+NOTIFY_PER_MINUTE = 10      # content notifications of the node a minute at most ...
+RULE_PER_MINUTE = 3         # ... of one rule ...
+REPEAT_SHARE = 6            # ... and of the rules that notified within RARE_S together
+RARE_S = 600.0
+STOP_WAIT_S = 2.0           # stop(): the threads, and the switch-offs being written, at most
 _GAP = -1                   # a tap's item where bytes were left out (no match across it)
 
 
+def wall_ns() -> int:
+    """The time a read came (tests put a clock of their own here)."""
+    return time.time_ns()
+
+
 class ContentMatch(NamedTuple):
-    """A match: what the recorders get for each one (`suppressed`: matches of the rule they
-    did not get since the last one), and what a notification reports (`more_matches`:
-    matches since the last notification that it doesn't show)."""
+    """A match: what the recorders get for each one, and what a notification reports
+    (`more_matches`: matches since the last notification that it doesn't show; 0 in a
+    record)."""
     mapping_id: str
     mapping: str            # the mapping's name
     kind: str               # the mapping's kind (net, serialbridge)
@@ -77,8 +98,6 @@ class ContentMatch(NamedTuple):
     excerpt_format: str     # text | hex
     more_matches: int       # (notification) matches since the last one it doesn't show
     node: str               # this node's name (Settings -> Admin interface), else ""
-    suppressed: int = 0     # (recorders) matches of the rule not recorded since the last
-
     def when(self) -> str:
         """time_ns as local time with milliseconds and the UTC offset (RFC 3339:
         2026-12-12T19:52:07.123+03:00)."""
@@ -132,8 +151,25 @@ class ContentRuleOff(NamedTuple):
     node: str
 
 
-Record = Union[ContentMatch, ContentRuleOff]
+class ContentSuppressed(NamedTuple):
+    """How many matches of a rule the recorders did not get (over HISTORY_MAX in the window
+    from since_ns to until_ns, traffic time), given when the window closes."""
+    mapping_id: str
+    mapping: str
+    rule_index: int
+    rule: str
+    match: str
+    pattern: str
+    direction: str          # the rule's: from_device | to_device | both
+    since_ns: int
+    until_ns: int
+    suppressed: int
+    node: str
+
+
+Record = Union[ContentMatch, ContentRuleOff, ContentSuppressed]
 Recorder = Callable[[Record], None]
+
 
 
 class _Tap:
@@ -157,7 +193,7 @@ class _Tap:
                 self.dropped += len(data)
                 self._gap()
                 return
-            self._items.append((time.time_ns(), direction, bytes(data)))
+            self._items.append((wall_ns(), direction, bytes(data)))
             self._bytes += len(data)
         if not self._ready.is_set():
             self._ready.set()
@@ -199,8 +235,10 @@ class _Tap:
 
 
 class _Rule:
-    """A usable rule of a watched mapping: its rate limits, its strikes, and (hex) its
-    matcher per direction."""
+    """A usable rule of a watched mapping: its notification interval and share of the
+    budget, its history window, its strikes, (hex) its matcher and (regex) where a match
+    reached the end of a line searched at a pause, per direction. What the threads change
+    of it, they change under ContentWatch._lock."""
 
     def __init__(self, index: int, rule: ContentRule) -> None:
         self.index = index
@@ -213,22 +251,28 @@ class _Rule:
         self.key = (rule.match, rule.pattern, rule.direction)
         self.last = -math.inf       # the last notification (the clock)
         self.held = 0               # matches since then, not notified
-        self.history_since = -math.inf   # the recorders' window (the clock) ...
-        self.history_count = 0           # ... the matches recorded in it ...
-        self.suppressed = 0              # ... and those not recorded since the last one
+        self.sent: collections.deque[float] = collections.deque()   # notified, RARE_S
+        self.held_logged = -math.inf
+        self.history_since = -1     # the recorders' window: where it began (ns) ...
+        self.history_count = 0      # ... the matches recorded in it ...
+        self.suppressed = 0         # ... and those left out
         self.strikes: collections.deque[float] = collections.deque()
         self.off = ""               # why it was switched off while running
+        self.touch = {FROM_DEVICE: -1, TO_DEVICE: -1}
+        self.skip_logged = -math.inf
 
     def carry(self, was: _Rule) -> None:
         """What the same rule (index and key) of an older build keeps."""
-        self.last, self.held = was.last, was.held
+        self.last, self.held, self.sent = was.last, was.held, was.sent
         self.history_since, self.history_count = was.history_since, was.history_count
         self.suppressed, self.strikes, self.hex = was.suppressed, was.strikes, was.hex
+        self.touch, self.held_logged = was.touch, was.held_logged
 
 
 class _Watched:
     """A mapping with usable rules: its monitor, its rules, its decoders and lines per
-    direction."""
+    direction (what is sent to a device is searched at its line end only; a serial-to-serial
+    bridge's port B is a device too)."""
 
     def __init__(self, mapping: MappingConfig, rules: list[_Rule], sig: tuple,
                  ready: threading.Event) -> None:
@@ -239,11 +283,17 @@ class _Watched:
         self.rules = rules
         self.encoding = console_encoding(mapping.options)
         self.text = any(r.kind != "hex" for r in rules)   # (decoded text needed)
+        self.regex = any(r.kind == "regex" for r in rules)
         self.tap = _Tap(ready)
-        self.lines = {d: Lines() for d in (FROM_DEVICE, TO_DEVICE)}
+        self.lines = {FROM_DEVICE: Lines(),
+                      TO_DEVICE: Lines(idle_s=contentrules.IDLE_S
+                                       if mapping.kind == "serialbridge" else None)}
         self.decoders = {d: contentrules.decoder(self.encoding) for d in (FROM_DEVICE, TO_DEVICE)}
         self.dropped = 0            # the tap's dropped count the rules last saw
         self.gap_logged = -math.inf
+        self.backlog = 0            # characters waiting for the regular expressions
+        self.backlog_dropped = 0
+        self.backlog_logged = -math.inf
 
     def reset(self) -> None:
         """The traffic is not continuous (a gap, another runner): start afresh."""
@@ -268,24 +318,33 @@ class ContentWatch:
         self.clock = clock
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self._watched: dict[str, _Watched] = {}
-        self._view: tuple[_Watched, ...] = ()   # what the thread runs (replaced, never changed)
+        self._view: tuple[_Watched, ...] = ()   # what the threads run (replaced, never changed)
         self._ready = threading.Event()
         self._quit = threading.Event()
+        self._lock = threading.Lock()           # the rules' state (both threads)
         self._thread: Optional[threading.Thread] = None
         self._thread_done = asyncio.Event()     # set (in the event loop) as the thread ends
+        self._regex_thread: Optional[threading.Thread] = None
+        self._regex_done = asyncio.Event()
+        self._jobs: dict[str, collections.deque] = {}   # mapping id -> (w, direction, segs)
+        self._jobs_cond = threading.Condition()
+        self._turn: collections.deque[str] = collections.deque()   # whose job is next
         self._task: Optional[asyncio.Task] = None
         self._recorders: list[Recorder] = []
+        self._sent: collections.deque[float] = collections.deque()  # notified, last minute
+        self._given_back: collections.deque[tuple] = collections.deque()
         self.reported = 0
-        # the regular expressions' process (the thread's alone; started when a batch needs it)
+        # the regular expressions' process (the regex thread's alone)
         self.worker = contentworker.RegexWorker(lambda msg: self._call(self.state.log, msg))
         self._offs: set[asyncio.Task] = set()   # switch-offs being written
 
     # ------------------------------------------------------------------ the hook
     def add_recorder(self, fn: Recorder) -> Callable[[], None]:
         """Have fn(record) called, in the event loop, with each ContentMatch (every match of a
-        rule, its own time and excerpt; at most HISTORY_MAX per rule per HISTORY_WINDOW_S,
-        the next one counting those left out in `suppressed`) and each ContentRuleOff (a
-        rule switched off). It must not block; what it raises is logged. The traffic
+        rule, its own time and excerpt; at most HISTORY_MAX per rule per HISTORY_WINDOW_S of
+        traffic time), each ContentSuppressed (how many it did not get, when such a window
+        closes) and each ContentRuleOff (a rule switched off). Records of one look come in
+        the order of their times. It must not block; what it raises is logged. The traffic
         history records a line's matches with it. Returns a function that takes it off."""
         self._recorders.append(fn)
 
@@ -305,10 +364,12 @@ class ContentWatch:
         self._task = asyncio.create_task(self._checks(), name="content-watch")
 
     async def stop(self) -> None:
-        """Stop at once: the thread stops after the rule it is at, a regex search under way
-        ends with its process (killed), the switch-offs being written get STOP_WAIT_S."""
+        """Stop at once: the threads stop after the rule they are at, a regex search under
+        way ends with its process (killed), the switch-offs being written get STOP_WAIT_S."""
         self._quit.set()
         self._ready.set()
+        with self._jobs_cond:
+            self._jobs_cond.notify_all()
         self.worker.abort()
         task, self._task = self._task, None
         if task is not None:
@@ -319,12 +380,18 @@ class ContentWatch:
             w.tap.detach()
         self._watched.clear()
         self._view = ()
-        thread, self._thread = self._thread, None
-        if thread is not None and thread.is_alive():   # (it ends the worker's process)
-            # (its end is awaited here, not joined in the default executor, which the
-            # requests use)
+        waits = []
+        for attr, done in (("_thread", self._thread_done), ("_regex_thread", self._regex_done)):
+            thread = getattr(self, attr)
+            setattr(self, attr, None)
+            if thread is not None and thread.is_alive():
+                waits.append(done.wait())
+        if waits:   # (awaited here, not joined in the default executor, which requests use)
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._thread_done.wait(), STOP_WAIT_S)
+                await asyncio.wait_for(asyncio.gather(*waits), STOP_WAIT_S)
+        with self._jobs_cond:
+            self._jobs.clear()
+            self._turn.clear()
         if self._offs:
             await asyncio.wait(list(self._offs), timeout=STOP_WAIT_S)
 
@@ -346,7 +413,7 @@ class ContentWatch:
                      if isinstance(r, ContentRule) and r.enabled is True]
             if not m.enabled or not rules:
                 continue
-            sig = (console_encoding(m.options), tuple(
+            sig = (console_encoding(m.options), m.kind, tuple(
                 (i, r.name, r.match, r.pattern, r.direction, r.min_interval_s) for i, r in rules))
             w = self._watched.get(m.id)
             if w is None or w.sig != sig:
@@ -358,19 +425,27 @@ class ContentWatch:
         for mid in [mid for mid in self._watched if mid not in seen]:
             self._watched.pop(mid).tap.detach()
         self._view = tuple(self._watched.values())
-        if self._view and (self._thread is None or not self._thread.is_alive()):
+        if not self._view:
+            return
+        if self._thread is None or not self._thread.is_alive():
             self._quit.clear()
-            self.worker.resume()
             self._thread_done = asyncio.Event()
             self._thread = threading.Thread(target=self._run, args=(self._thread_done,),
                                             name="content-rules", daemon=True)
             self._thread.start()
+        if self._regex_thread is None or not self._regex_thread.is_alive():
+            self.worker.resume()
+            self._regex_done = asyncio.Event()
+            self._regex_thread = threading.Thread(target=self._run_regex,
+                                                  args=(self._regex_done,),
+                                                  name="content-regex", daemon=True)
+            self._regex_thread.start()
 
     def _build(self, m: MappingConfig, rules: list[tuple[int, ContentRule]], sig: tuple,
                old: Optional[_Watched]) -> _Watched:
         """The watched mapping for its rules now. A rule that did not change (the same place
-        and key) keeps its rate limits, strikes and matcher; the lines, decoders and the
-        monitor stay (what it queued is not lost)."""
+        and key) keeps its state (interval, history, strikes, matcher); the lines, decoders
+        and the monitor stay (what it queued is not lost)."""
         before = {(r.index, r.key): r for r in old.rules} if old is not None else {}
         usable: list[_Rule] = []
         log = self._logger(m.id, m.name)
@@ -386,12 +461,13 @@ class ContentWatch:
                 continue
             r = _Rule(i, rule)
             if (was := before.get((i, r.key))) is not None:
-                r.carry(was)
+                with self._lock:
+                    r.carry(was)
             usable.append(r)
         w = _Watched(m, usable, sig, self._ready)
         if old is not None:
             w.tap, w.dropped, w.gap_logged = old.tap, old.dropped, old.gap_logged
-            if old.encoding == w.encoding:
+            if old.encoding == w.encoding and old.kind == w.kind:
                 w.lines, w.decoders = old.lines, old.decoders
         return w
 
@@ -401,15 +477,16 @@ class ContentWatch:
             return lambda msg: self.state.log(f"[{name}] {msg}")
         return maker(SimpleNamespace(id=mapping_id, name=name))
 
-    # ------------------------------------------------------------------ the thread
+    # ------------------------------------------------------------------ the content thread
     def _run(self, done: asyncio.Event) -> None:
         try:
             while not self._quit.is_set():
-                # (a line waiting to be searched once it stops growing: look again soon)
+                # (a device's line waiting to be searched once it got no new traffic)
                 self._ready.wait(2 * TICK_S if any(w.pending for w in self._view) else 1.0)
                 if self._quit.is_set():
                     break
                 self._ready.clear()
+                self._take_back()
                 view = self._view
                 for w in view:
                     if self._quit.is_set():
@@ -419,12 +496,9 @@ class ContentWatch:
                     except Exception as e:  # (a bug must not end the thread)
                         self._call(self.state.log, f"content rules of {w.name!r}: {e!r}")
                     time.sleep(0)   # (the GIL to the event loop between mappings)
-                if self.worker.running and not any(r.kind == "regex" for w in view
-                                                   for r in w.rules):
-                    self.worker.stop()   # (no regular expression to run any more)
+                self._close_windows(view)
                 self._quit.wait(TICK_S)
         finally:
-            self.worker.stop()
             self._call(done.set)
 
     def _scan(self, w: _Watched) -> None:
@@ -437,43 +511,53 @@ class ContentWatch:
                 self._call(self._log, w.id, w.name,
                            f"content rules: {lost} byte(s) of traffic were not looked at "
                            "(the rules could not keep up)")
-        # each direction's reads in one batch, up to a gap, after which the rules start
-        # afresh
+        # each direction's reads in one batch, up to a gap: the lines in progress are
+        # searched as they are (a device's: its end counts as the line's end), then the
+        # rules start afresh
         chunks: dict[int, list[tuple[bytes, int]]] = {FROM_DEVICE: [], TO_DEVICE: []}
+        records: list = []
 
         def flush() -> None:
             for side, parts in chunks.items():
                 if parts:
-                    self._batch(w, side, parts)
+                    records.extend(self._batch(w, side, parts))
                     parts.clear()
         for ts, direction, data in items:
             if direction == _GAP:
                 flush()
+                for side, lines in w.lines.items():
+                    if lines.idle_s is not None and (seg := lines.idle()) is not None:
+                        records.extend(self._match(w, side, [seg], []))
                 w.reset()
             elif direction in chunks:
                 chunks[direction].append((data, ts))
         flush()
-        for side, lines in w.lines.items():   # (a line that stopped growing: a prompt)
-            seg = lines.idle()
+        now = wall_ns()
+        for side, lines in w.lines.items():   # (a device's line that got no new traffic)
+            seg = lines.idle(now)
             if seg is not None and not self._quit.is_set():
-                self._match(w, side, [seg], [])
+                records.extend(self._match(w, side, [seg], []))
+        self._emit(records)
 
-    def _batch(self, w: _Watched, direction: int, chunks: list[tuple[bytes, int]]) -> None:
+    def _batch(self, w: _Watched, direction: int, chunks: list[tuple[bytes, int]]) -> list:
         segs: list[Segment] = []
         if w.text:
             decode = w.decoders[direction].decode
             segs = w.lines[direction].feed([(contentrules.normalize(decode(data)), ts)
                                             for data, ts in chunks])
-        self._match(w, direction, segs, chunks)
+        return self._match(w, direction, segs, chunks)
 
     def _match(self, w: _Watched, direction: int, segs: list[Segment],
-               chunks: list[tuple[bytes, int]]) -> None:
-        regex: list[_Rule] = []
+               chunks: list[tuple[bytes, int]]) -> list:
+        """The text and hex rules here; the segments queued for the regular expressions.
+        The records for the recorders."""
+        records: list = []
+        regex = False
         for r in w.rules:
             if r.off or direction not in r.sides:
                 continue
             if r.kind == "regex":
-                regex.append(r)
+                regex = True
                 continue
             if r.kind == "hex":
                 found = r.hex[direction].feed(chunks, SAMPLES) if chunks else Found(0, [])
@@ -481,67 +565,230 @@ class ContentWatch:
                 found = contentrules.find_text(segs, r.rule.pattern, SAMPLES) if segs \
                     else Found(0, [])
             if found.total:
-                self._found(w, r, direction, found)
-        if not regex or not segs or self._quit.is_set():
-            return
-        results = self.worker.run(segs, [contentworker.Rule(str(r.index), r.rule.pattern)
-                                         for r in regex])
-        skipped = set(self.worker.skipped)
-        for r, res in zip(regex, results, strict=True):
-            if res.found.total:
-                self._found(w, r, direction, res.found)
-            if res.strike:
-                self._strike(w, r, res.strike)
-            elif res.key in skipped:
-                self._call(self._log, w.id, w.name,
-                           f"content rule {r.index + 1} ({r.label}): the process for regular "
-                           "expressions gave no answer twice (the machine may be busy); this "
-                           "traffic was not searched for it")
+                records.extend(self._found(w, r, direction, found))
+        if regex and segs:
+            self._queue_regex(w, direction, segs)
+        return records
 
-    def _found(self, w: _Watched, r: _Rule, direction: int, found: Found) -> None:
+    # ------------------------------------------------------------------ the regex thread
+    def _queue_regex(self, w: _Watched, direction: int, segs: list[Segment]) -> None:
+        """Queue the segments for w's regular expressions, in pieces (more than
+        REGEX_BACKLOG waiting: not searched by them, counted, logged)."""
+        dropped = 0
+        with self._jobs_cond:
+            jobs = self._jobs.setdefault(w.id, collections.deque())
+            for piece in contentrules.split(segs, contentworker.PIECE):
+                size = sum(len(s.text) for s in piece)
+                if w.backlog + size > REGEX_BACKLOG:
+                    dropped += size
+                    continue
+                w.backlog += size
+                jobs.append((w, direction, piece, size))
+            if w.id not in self._turn:
+                self._turn.append(w.id)
+            self._jobs_cond.notify()
+        if dropped:
+            w.backlog_dropped += dropped
+            now = self.clock()
+            if now - w.backlog_logged >= GAP_LOG_S:
+                w.backlog_logged = now
+                self._call(self._log, w.id, w.name,
+                           f"content rules: {w.backlog_dropped} character(s) were not searched "
+                           "by the regular expression rules (they could not keep up)")
+                w.backlog_dropped = 0
+
+    def _next_job(self) -> Optional[tuple]:
+        """The next piece, the mappings taking turns; None after a second without any."""
+        with self._jobs_cond:
+            for _ in range(2):
+                for _ in range(len(self._turn)):
+                    mid = self._turn[0]
+                    self._turn.rotate(-1)
+                    jobs = self._jobs.get(mid)
+                    if jobs:
+                        return jobs.popleft()
+                    self._jobs.pop(mid, None)
+                    self._turn.remove(mid)
+                if self._quit.is_set():
+                    return None
+                self._jobs_cond.wait(1.0)
+            return None
+
+    def _run_regex(self, done: asyncio.Event) -> None:
+        try:
+            while not self._quit.is_set():
+                job = self._next_job()
+                if job is None:
+                    if self.worker.running and not any(w.regex for w in self._view):
+                        self.worker.stop()   # (no regular expression to run any more)
+                    continue
+                w, direction, segs, size = job
+                try:
+                    self._regex_job(w, direction, segs)
+                except Exception as e:  # (a bug must not end the thread)
+                    self._call(self.state.log, f"content rules of {w.name!r}: {e!r}")
+                finally:
+                    with self._jobs_cond:
+                        w.backlog -= size
+                time.sleep(0)
+        finally:
+            self.worker.stop()
+            self._call(done.set)
+
+    def _regex_job(self, w: _Watched, direction: int, segs: list[Segment]) -> None:
+        rules = [r for r in w.rules
+                 if r.kind == "regex" and not r.off and direction in r.sides]
+        if not rules or self._quit.is_set():
+            return
+        results = self.worker.run(segs, [contentworker.Rule(str(r.index), r.rule.pattern,
+                                                            r.touch[direction])
+                                         for r in rules])
+        skipped = dict(self.worker.skipped)
+        records: list = []
+        for r, res in zip(rules, results, strict=True):
+            r.touch[direction] = res.touch
+            if res.found.total:
+                records.extend(self._found(w, r, direction, res.found))
+            if res.strike:
+                self._strike(w, r, res.strike, res.unsearched)
+            elif res.key in skipped:
+                now = self.clock()
+                if now - r.skip_logged >= GAP_LOG_S:   # (at most once a minute)
+                    r.skip_logged = now
+                    self._call(self._log, w.id, w.name,
+                               f"content rule {r.index + 1} ({r.label}): {skipped[res.key]}; "
+                               f"{res.unsearched} character(s) of traffic were not searched "
+                               "for it")
+        self._emit(records)
+
+    # ------------------------------------------------------------------ matches (both threads)
+    def _found(self, w: _Watched, r: _Rule, direction: int, found: Found) -> list:
+        """A rule's matches of one look: the records for the recorders (returned), and a
+        notification when the rule's interval and the budget let it."""
         now = self.clock()
         where = contentrules.DIRECTION_NAMES[direction]
         fmt = "hex" if r.kind == "hex" else "text"
 
-        def match(ts: int, excerpt: str, more: int, suppressed: int = 0) -> ContentMatch:
+        def match(ts: int, excerpt: str, more: int) -> ContentMatch:
             return ContentMatch(w.id, w.name, w.kind, r.index, r.label, r.rule.match,
-                                r.rule.pattern, where, ts, excerpt, fmt, more, self._node(),
-                                suppressed)
-        # the recorders: every match, at most HISTORY_MAX per rule per HISTORY_WINDOW_S
-        if self._recorders:
-            if now - r.history_since >= HISTORY_WINDOW_S:
-                r.history_since, r.history_count = now, 0
-            for ts, excerpt in found.samples:
-                if r.history_count < HISTORY_MAX:
-                    r.history_count += 1
-                    self._call(self._record, match(ts, excerpt, 0, r.suppressed))
-                    r.suppressed = 0
-                else:
-                    r.suppressed += 1
-            r.suppressed += found.total - len(found.samples)
-        # the notification: at most once per the rule's interval
-        if now - r.last < r.rule.min_interval_s:
-            r.held += found.total
-            return
-        more, r.held, r.last = r.held + found.total - 1, 0, now
-        ts, excerpt = found.samples[0] if found.samples else (time.time_ns(), "")
-        self._call(self.report, match(ts, excerpt, more))
+                                r.rule.pattern, where, ts, excerpt, fmt, more, self._node())
+        records: list = []
+        window = int(HISTORY_WINDOW_S * 1e9)
+        with self._lock:
+            # the recorders: every match, at most HISTORY_MAX per rule per window
+            if self._recorders:
+                for ts, excerpt in found.samples:
+                    if r.history_since < 0 or ts - r.history_since >= window:
+                        records.extend(self._suppressed(w, r))
+                        r.history_since, r.history_count = ts, 0
+                    if r.history_count < HISTORY_MAX:
+                        r.history_count += 1
+                        records.append(match(ts, excerpt, 0))
+                    else:
+                        r.suppressed += 1
+                r.suppressed += found.total - len(found.samples)
+            # the notification: at most once per the rule's interval, in the budget's share
+            if now - r.last < r.rule.min_interval_s:
+                r.held += found.total
+                return records
+            if self._notifying() and not self._may_notify(r, now):
+                r.held += found.total
+                if now - r.held_logged >= GAP_LOG_S:
+                    r.held_logged = now
+                    self._call(self._log, w.id, w.name,
+                               f"content rule {r.index + 1} ({r.label}): its notification is "
+                               f"held back: the content notifications' limit is reached "
+                               f"({NOTIFY_PER_MINUTE} a minute, {RULE_PER_MINUTE} of one rule); "
+                               "its matches are counted in the next one")
+                return records
+            more, r.held, r.last = r.held + found.total - 1, 0, now
+        ts, excerpt = found.samples[0] if found.samples else (wall_ns(), "")
+        self._call(self.report, match(ts, excerpt, more), (w.id, r.index, r.key, now, more + 1))
+        return records
 
-    def _strike(self, w: _Watched, r: _Rule, reason: str) -> None:
+    def _notifying(self) -> bool:
+        """content_match goes anywhere (else only the rule's interval limits the log)."""
+        s = getattr(self.state.config, "notifications", None)
+        return bool(getattr(s, "enabled", False)) and EVENT in getattr(s, "events", ())
+
+    def _may_notify(self, r: _Rule, now: float) -> bool:
+        """The budget's fair share (see the module docstring); taken when it lets (its lock
+        held)."""
+        while self._sent and now - self._sent[0] >= 60.0:
+            self._sent.popleft()
+        while r.sent and now - r.sent[0] >= RARE_S:
+            r.sent.popleft()
+        if sum(1 for t in r.sent if now - t < 60.0) >= RULE_PER_MINUTE or \
+                len(self._sent) >= (REPEAT_SHARE if r.sent else NOTIFY_PER_MINUTE):
+            return False
+        self._sent.append(now)
+        r.sent.append(now)
+        return True
+
+    def _take_back(self) -> None:
+        """The notifications the notifier could not queue: the rule's interval and its share
+        of the budget given back, the matches counted in its next one."""
+        while self._given_back:
+            mapping_id, index, key, at, count = self._given_back.popleft()
+            w = self._watched.get(mapping_id)
+            r = next((r for r in w.rules if (r.index, r.key) == (index, key)), None) \
+                if w is not None else None
+            if r is None:
+                continue
+            with self._lock:
+                if r.last == at:
+                    r.last, r.held = -math.inf, r.held + count
+                for sent in (self._sent, r.sent):
+                    with contextlib.suppress(ValueError):
+                        sent.remove(at)
+
+    def _suppressed(self, w: _Watched, r: _Rule) -> list:
+        """The record of what r's closed window left out (its lock held)."""
+        if not r.suppressed:
+            return []
+        out = [ContentSuppressed(w.id, w.name, r.index, r.label, r.rule.match, r.rule.pattern,
+                                 r.rule.direction, r.history_since,
+                                 r.history_since + int(HISTORY_WINDOW_S * 1e9), r.suppressed,
+                                 self._node())]
+        r.suppressed = 0
+        return out
+
+    def _close_windows(self, view: tuple[_Watched, ...]) -> None:
+        """The windows that closed with matches left out: their records."""
+        now, window = wall_ns(), int(HISTORY_WINDOW_S * 1e9)
+        records: list = []
+        with self._lock:
+            for w in view:
+                for r in w.rules:
+                    if r.suppressed and now - r.history_since >= window:
+                        records.extend(self._suppressed(w, r))
+        self._emit(records)
+
+    def _emit(self, records: list) -> None:
+        if records and self._recorders:
+            records.sort(key=lambda rec: getattr(rec, "time_ns", None) or rec.until_ns)
+            self._call(self._record, records)
+
+    def _strike(self, w: _Watched, r: _Rule, reason: str, unsearched: int = 0) -> None:
         """A search of the rule took too long: a strike; STRIKES within STRIKE_WINDOW_S
         switch it off."""
         now = self.clock()
-        r.strikes.append(now)
-        while r.strikes and now - r.strikes[0] > contentrules.STRIKE_WINDOW_S:
-            r.strikes.popleft()
-        if len(r.strikes) >= contentrules.STRIKES:
-            r.off = reason
+        with self._lock:
+            r.strikes.append(now)
+            while r.strikes and now - r.strikes[0] > contentrules.STRIKE_WINDOW_S:
+                r.strikes.popleft()
+            strikes = len(r.strikes)
+            if strikes >= contentrules.STRIKES:
+                r.off = reason
+        if strikes >= contentrules.STRIKES:
             self._call(self.switched_off, w.id, w.name, r.index, r.key, r.label, reason)
             return
+        rest = (f"the rest of this batch ({unsearched} characters) was not searched for it"
+                if unsearched else "its other lines were searched")
         self._call(self._log, w.id, w.name,
-                   f"content rule {r.index + 1} ({r.label}): {reason} ({len(r.strikes)} of "
+                   f"content rule {r.index + 1} ({r.label}): {reason} ({strikes} of "
                    f"{contentrules.STRIKES} within {contentrules.STRIKE_WINDOW_S / 60:g} "
-                   "minutes switch it off; the line was not searched for it)")
+                   f"minutes switch it off; {rest})")
 
     def _node(self) -> str:
         try:
@@ -562,12 +809,13 @@ class ContentWatch:
     def _log(self, mapping_id: str, name: str, text: str) -> None:
         self._logger(mapping_id, name)(text)
 
-    def _record(self, record: Record) -> None:
-        for fn in list(self._recorders):
-            try:
-                fn(record)
-            except Exception as e:
-                self.state.log(f"content rules: a recorder failed: {e!r}")
+    def _record(self, records: list) -> None:
+        for record in records:
+            for fn in list(self._recorders):
+                try:
+                    fn(record)
+                except Exception as e:
+                    self.state.log(f"content rules: a recorder failed: {e!r}")
 
     def switched_off(self, mapping_id: str, name: str, index: int,
                      key: tuple[str, str, str], label: str, why: str) -> None:
@@ -579,8 +827,8 @@ class ContentWatch:
                 f"{contentrules.STRIKE_WINDOW_S / 60:g} minutes); it stays off until it is "
                 "switched on again in the mapping's form")
         self._log(mapping_id, name, text)
-        self._record(ContentRuleOff(mapping_id, name, index, label, match, pattern, direction,
-                                    time.time_ns(), why, self._node()))
+        self._record([ContentRuleOff(mapping_id, name, index, label, match, pattern, direction,
+                                     time.time_ns(), why, self._node())])
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
             notifier.emit(EVENT_OFF, f"content-off:{mapping_id}:{index}", name,
@@ -631,9 +879,10 @@ class ContentWatch:
             except Exception as e:  # (the next check tries again)
                 self.state.log(f"content rules: {e!r}")
 
-    def report(self, match: ContentMatch) -> None:
+    def report(self, match: ContentMatch, token: Optional[tuple] = None) -> None:
         """A match to notify (at most once per the rule's interval): logged and sent as
-        content_match."""
+        content_match. One the notifier could not queue gives the rule's interval back
+        (`token`: _take_back)."""
         self.reported += 1
         more = f" ({match.more_matches} more since the last report)" if match.more_matches else ""
         self._log(match.mapping_id, match.mapping,
@@ -644,6 +893,11 @@ class ContentWatch:
             # direction, the time and the mapping only
             settings = getattr(self.state.config, "notifications", None)
             shown = getattr(settings, "mask_personal_data", False) is not True
-            notifier.emit(EVENT, f"content:{match.mapping_id}:{match.rule_index}",
-                          match.mapping, match.detail(shown), extra=match.payload(shown),
-                          repeat_s=0)
+            queued = notifier.emit(EVENT, f"content:{match.mapping_id}:{match.rule_index}",
+                                   match.mapping, match.detail(shown),
+                                   extra=match.payload(shown), repeat_s=0)
+            if not queued and token is not None and self._notifying():
+                self._given_back.append(token)
+                self._ready.set()
+                self.state.log(f"notifications: not queued: content_match {match.mapping} "
+                               f"rule {match.rule!r} (its matches go into its next one)")

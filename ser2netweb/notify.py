@@ -31,10 +31,11 @@ events' text as plain text (escaped, or in a card element without Markdown), so 
 mention anyone or show a link under another text.
 The same event for the same mapping (client events: and client address; failed sign-ins:
 per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
-out per minute. The content events (CONTENT_EVENTS) have a queue, a sender and a budget of
-their own (CONTENT_PER_MINUTE): however many rules match, the device and link events are
-neither held up nor left out for them. An event left out (its budget used up, its queue
-full) doesn't count as sent for its repeat interval.
+out per minute. content_match (CONTENT_EVENTS) has a queue and a sender of its own, and
+its budget is contentwatch's (NOTIFY_PER_MINUTE, shared fairly among the rules): however
+many rules match, the device and link events are neither held up nor left out for them,
+and content_rule_off, which is rare and must arrive, goes with them. An event left out (its
+budget used up, its queue full) doesn't count as sent for its repeat interval.
 The client events send the client's IP address, a failed sign-in the account name and the
 IP address; with ``mask_personal_data`` an address goes out only as its network and no
 account name at all (mask_address, sign_in_detail).
@@ -71,10 +72,12 @@ from .web import proxy
 POLL_S = 2.0
 DISK_CHECK_S = 60.0
 MAX_PER_MINUTE = 20
-# the traffic content events (contentwatch.py): a queue, a sender and a budget of their own
-CONTENT_EVENTS = ("content_match", "content_rule_off")
-CONTENT_PER_MINUTE = 10
+# the traffic content matches (contentwatch.py): a queue and a sender of their own; their
+# budget is contentwatch's
+CONTENT_EVENTS = ("content_match",)
 CONTENT_QUEUE = 50
+# the events whose text holds traffic (an excerpt, a pattern): never read as markup
+PLAIN_EVENTS = ("content_match", "content_rule_off")
 TIMEOUT_S = 10.0
 MAX_KEYS = 4096  # events remembered for the repeat interval (the oldest go first)
 # the events whose detail is a client's address (bridge: "ip:port", IPv6 without brackets)
@@ -407,7 +410,7 @@ def webhook_body(fmt: str, event: str, mapping: str, detail: str, chat_id: str =
     format (content_match: the rule, the direction, the excerpt ...); the other formats
     have them in the text (the detail)."""
     head, text = message(event, mapping, detail, url, name)
-    plain = event in CONTENT_EVENTS   # (its text holds traffic: never read as markup)
+    plain = event in PLAIN_EVENTS   # (its text holds traffic: never read as markup)
     if fmt == "slack":
         return {"text": slack_text(text) if plain else text}
     if fmt == "discord":  # shown as written: an @everyone or a mention in it pings no one
@@ -604,7 +607,6 @@ class Notifier:
         self._content_queue: asyncio.Queue = asyncio.Queue(maxsize=CONTENT_QUEUE)
         self._last: dict[tuple[str, str], float] = {}
         self._sent: deque = deque()
-        self._content_sent: deque = deque()
         self._prev: dict = {}
         self._tasks: list[asyncio.Task] = []
         self.disk_low = False      # the data disk is below storage.floor() (until room again)
@@ -654,7 +656,7 @@ class Notifier:
         channels it was sent to and those that did not take it (all of them when the rate
         limit held it back). `extra`: more fields for the generic JSON webhook (see
         webhook_body); `repeat_s`: this event's repeat interval instead of the settings'
-        (content_match: its rule limits it itself, 0). A content event (CONTENT_EVENTS) goes
+        (content_match: its rule limits it itself, 0). content_match (CONTENT_EVENTS) goes
         to a queue of its own. An event that is not queued (its queue full) doesn't count
         for its repeat interval."""
         s = self.settings
@@ -807,25 +809,23 @@ class Notifier:
                     queued: Any = None) -> tuple[list[str], list[str]]:
         """Send one event now, to `channels` (None: every one configured); the channels
         it was sent to and those that did not take it (each failure is logged). One left
-        out for the rate limit (MAX_PER_MINUTE; the content events: CONTENT_PER_MINUTE)
+        out for the rate limit (MAX_PER_MINUTE; content_match: contentwatch's budget)
         doesn't count for its repeat interval (`queued`: emit's item)."""
         tried = [c for c in configured_channels(self.settings)
                  if channels is None or c in channels]
         now = time.monotonic()
-        content = event in CONTENT_EVENTS
-        sent, limit = ((self._content_sent, CONTENT_PER_MINUTE) if content
-                       else (self._sent, MAX_PER_MINUTE))
-        while sent and now - sent[0] > 60:
-            sent.popleft()
-        if len(sent) >= limit:
-            self.state.log(f"notifications: rate limit ({limit}/min"
-                           f"{' for traffic content' if content else ''}), "
-                           f"not sent: {event} {mapping}")
-            key = getattr(queued, "key", None)
-            if key is not None and self._last.get(key) == getattr(queued, "at", None):
-                del self._last[key]
-            return tried, tried
-        sent.append(now)
+        while self._sent and now - self._sent[0] > 60:
+            self._sent.popleft()
+        if event not in CONTENT_EVENTS:   # (content_match: contentwatch keeps its budget)
+            if len(self._sent) >= MAX_PER_MINUTE:
+                rule = f" rule {extra['rule']!r}" if extra and "rule" in extra else ""
+                self.state.log(f"notifications: rate limit ({MAX_PER_MINUTE}/min), "
+                               f"not sent: {event} {mapping}{rule}")
+                key = getattr(queued, "key", None)
+                if key is not None and self._last.get(key) == getattr(queued, "at", None):
+                    del self._last[key]
+                return tried, tried
+            self._sent.append(now)
         warnings: list[str] = []
         # (channels and extra only when there are some: a deliver of its own, a test's,
         # need not know them)
