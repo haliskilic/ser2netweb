@@ -127,9 +127,10 @@ class _Unbuildable:
 
 
 def _build_runner(mapping: MappingConfig, logger, trace_dir: Optional[str],
-                  state_dir: Optional[str] = None, history: Any = None):
-    try:
-        return make_runner(mapping, logger, trace_dir, state_dir, history)
+                  state_dir: Optional[str] = None, *, history: Any = None):
+    try:   # (the history by keyword, only with one: a stand-in, a test's, takes 4)
+        return make_runner(mapping, logger, trace_dir, state_dir,
+                           **({"history": history} if history is not None else {}))
     except Exception as e:  # only this mapping is down
         return _Unbuildable(e)
 
@@ -214,9 +215,10 @@ class Supervisor:
             if not entry[1]:  # nobody holds or waits for it
                 del self._turns[mapping_id]
 
-    def _line(self, mapping: MappingConfig) -> Any:
-        """The mapping's traffic history line for its runner (None: nothing recorded)."""
-        return self.history.line(mapping.id) if self.history is not None else None
+    def _line(self, mapping: MappingConfig) -> dict[str, Any]:
+        """The keyword that gives a runner its traffic history line ({} without a history:
+        a stand-in for _build_runner, a test's, is called as before)."""
+        return {"history": self.history.line(mapping.id)} if self.history is not None else {}
 
     def _current(self, mapping: MappingConfig) -> Optional[MappingConfig]:
         """The mapping's config when its turn has come: None once it was deleted."""
@@ -295,7 +297,7 @@ class Supervisor:
         """Register a non-running runner so status is queryable for disabled mappings."""
         if mapping.id not in self._runners:
             r = _build_runner(mapping, self._logger_factory(mapping), self.trace_dir,
-                              self.state_dir, self._line(mapping))
+                              self.state_dir, **self._line(mapping))
             r.status.state = "stopped"
             self._runners[mapping.id] = r
             if mapping.id not in self._order:
@@ -335,7 +337,7 @@ class Supervisor:
 
         log = self._logger_factory(mapping)
         runner = _build_runner(mapping, log, self.trace_dir, self.state_dir,
-                               self._line(mapping))
+                               **self._line(mapping))
         if mapping.id not in self._order:
             self._order.append(mapping.id)
         self._runners[mapping.id] = runner

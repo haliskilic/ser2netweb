@@ -15,9 +15,8 @@ Checked (the test fails on these only):
   * every run byte-exact both ways;
   * with the history on, each line's history holds exactly what its bridge carried, in
     order, both directions and both phases, every byte to the device in its client's
-    session (never session 0), and no GAP record: the writer pool's memory budget is set
-    below the run's traffic (WRITER_BUDGET), so a writer that falls behind loses bytes and
-    fails the test;
+    session (never session 0), and no GAP record (WRITER_BUDGET: in the full run a third of
+    its traffic, so writers that fall behind lose bytes and fail the test);
   * the capture side hands each line's traffic over in batches: at most bytes /
     BATCH_BYTES + seconds / TICK_S + HANDOVER_SLACK hand-overs per line (an operation
     count, not a time: a capture point that handed over per chunk fails);
@@ -69,9 +68,12 @@ PAYLOAD = (1024 if FULL else 128) * 1024
 SAMPLES = 1000 if FULL else 300
 PAIRS = 3 if FULL else 1      # (off, on, on, off) each, after a warm-up pair left out
 MB = 1024 * 1024
-# the writers' memory budget: below what a run carries (2 x N x PAYLOAD), so they must keep
-# up (and above N x Recorder.BATCH_BYTES, what the lines may hand over at once)
-WRITER_BUDGET = (16 if FULL else 4) * MB
+# the writers' memory budget. The pool starts with one writer and adds one at most every
+# pool.GROW_EVERY_S while it falls behind: the default run's burst (2 x N x PAYLOAD = 6 MB
+# in well under a second) is shorter than that, so its budget holds the burst; the full
+# run's (48 MB) is longer and its budget a third of it, so the writers must keep up
+# (always above N x Recorder.BATCH_BYTES, what the lines may hand over at once)
+WRITER_BUDGET = (16 if FULL else 8) * MB
 TARGET_RATIO, TARGET_MEDIAN_S = 0.9, 0.0001   # the lane's targets (printed)
 HANDOVER_SLACK = 20                 # hand-overs a line makes for its control records
 LOOP_CPU_FACTOR, LOOP_CPU_SLACK_S = 1.5, 0.3
