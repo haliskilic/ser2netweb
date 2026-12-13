@@ -48,9 +48,7 @@ import asyncio
 import collections
 import contextlib
 import copy
-import hashlib
 import os
-import re
 import shutil
 import sys
 import threading
@@ -63,8 +61,9 @@ from ..config import (ConfigError, HistorySettings, history_key_kind, history_li
 from ..i18n import _
 from . import records as R
 from .pool import WriterPool
-from .reader import HistoryReader, anchor_text, read_anchors, reset_text, write_archive
-from .segment import read_manifest, write_manifest
+from .reader import (HistoryReader, anchor_text, anchors_digest_text, anchors_log,
+                     chained_lines, line_hash, parse_anchors_digest, reset_text, write_archive)
+from .segment import read_manifest, while_busy, write_manifest
 from .store import HistoryStore
 
 MB = 1024 * 1024
@@ -80,7 +79,6 @@ STORE_WAIT_S = 60.0   # ... and a flush or chain head a request needs
 CLOSE_S = 8.0         # close(): the stores have this long to write what is queued
 READERS_MAX = 8       # readers kept (the lines read last)
 READER_IDLE_S = 300.0  # a reader not used this long is let go
-_DIGEST = re.compile(r"anchors\.log (\d+) bytes sha256=([0-9a-f]{64})")
 
 
 def mapping_key(mapping_id: str) -> str:
@@ -239,6 +237,9 @@ class HistoryManager:
         self._anchors: dict[str, dict[str, Any]] = {}   # key -> its newest chain head written
         self._anchors_lock = threading.Lock()           # (anchors.log is appended under it)
         self._written: dict[str, tuple[int, int, str]] = {}   # key -> its head last written
+        self._unconfirmed: set[str] = set()   # keys with anchors.log lines no record confirms
+        # (lines, the hash of the last, bytes) of anchors.log as this process last wrote it
+        self._log_state: Optional[tuple[int, str, int]] = None
         self.anchors_problem = ""   # anchors.log does not match the audit log's record of it
         self._anchor_due = 0.0
         self._anchor_task: Optional[asyncio.Task] = None
@@ -270,8 +271,9 @@ class HistoryManager:
         await asyncio.to_thread(self._prepare, present)
         try:
             await asyncio.to_thread(self._read_anchors)
-        except Exception as e:  # (no anchor to check against)
-            self.state.log(f"history: the chain heads in {ANCHORS} can't be read: {e}")
+        except Exception as e:  # (no anchor to check against: said, never silently)
+            self.anchors_problem = f"the chain heads in {ANCHORS} can't be read: {e}"
+            self.state.log(f"history: {self.anchors_problem}")
         await self.sync()
         self._anchor_due = time.monotonic() + ANCHOR_S
         self._task = asyncio.create_task(self._follow(), name="history-sync")
@@ -348,47 +350,54 @@ class HistoryManager:
     def _anchors_path(self) -> str:
         return os.path.join(self.folder, ANCHORS)
 
-    def _read_anchors(self) -> None:
-        """The newest chain head per line from anchors.log, and whether anchors.log still
-        begins with what the newest audit record of it says it held (anchors_problem, for
-        the life of the process; an audit record history_anchors_changed keeps it); a
-        rewrite a stop cut short (anchors.log.new, recorded but not renamed yet) is
-        finished first (blocking)."""
-        path = self._anchors_path()
-        digest = None
+    def _newest_digest(self) -> Optional[tuple[int, str]]:
         for record in self.state.read_audit():   # (newest first)
             if record.get("action") == ANCHORS_ACTION:
-                m = _DIGEST.search(record.get("detail", ""))
-                if m is not None:
-                    digest = (int(m[1]), m[2])
-                    break
+                got = parse_anchors_digest(record.get("detail", ""))
+                if got is not None:
+                    return got
+        return None
 
-        def content(p: str) -> bytes:
+    def _read_anchors(self) -> None:
+        """At start (blocking): anchors.log against the audit log's newest record of it
+        (reader.anchors_log). Only the lines it confirms give chain heads; lines after them
+        (written after the last record: a stop before it was recorded, or put in by hand)
+        are "unconfirmed" and not used. When the file does not hold what the record says,
+        or there is no record, anchors_problem says so for the life of the process (and an
+        audit record history_anchors_changed keeps it). The file is then written again from
+        the confirmed heads (the next record is of what this process wrote, never of an
+        edit). A rewrite a stop cut short (anchors.log.new, recorded, not renamed yet) is
+        finished first."""
+        path = self._anchors_path()
+        digest = self._newest_digest()
+
+        def content(p: str) -> str:
             try:
                 with open(p, "rb") as fh:
-                    return fh.read()
+                    return fh.read().decode("utf-8", "replace")
             except FileNotFoundError:
-                return b""
+                return ""
 
-        def holds(data: bytes) -> bool:
-            return digest is None or (digest[0] <= len(data) and hashlib.sha256(
-                data[:digest[0]]).hexdigest() == digest[1])
-
-        data = content(path)
-        if not holds(data) and os.path.exists(path + ".new") and holds(content(path + ".new")):
-            os.replace(path + ".new", path)
-            data = content(path)
-        heads = read_anchors("", data.decode("utf-8", "replace"))
-        problem = ""
-        if digest is not None and not holds(data):
-            problem = (f"{ANCHORS} does not hold what the audit log's record of it says "
-                       f"({digest[0]} bytes, SHA-256 {digest[1][:16]}...): chain heads in it "
-                       "were changed or removed")
-            # (kept in the audit log: the next record of anchors.log is of what it holds now)
+        text = content(path)
+        got = anchors_log(text, digest)
+        if got["problem"] and digest is not None and os.path.exists(path + ".new"):
+            new = anchors_log(content(path + ".new"), digest)
+            if not new["problem"]:
+                while_busy(os.replace, path + ".new", path)
+                text, got = content(path), new
+        problem = got["problem"] if text else ""
+        if problem:
             self.state.audit("local", ANCHORS_ACTION + "_changed", problem)
         with self._anchors_lock:
-            self._anchors.update(heads)
-            self._written = {k: (h["seq"], h["size"], h["chain"]) for k, h in heads.items()}
+            self._anchors.update(got["heads"])
+            self._unconfirmed = set(got["unconfirmed"])
+            self._written = {k: (h["seq"], h["size"], h["chain"])
+                             for k, h in got["heads"].items()}
+            self._log_state = None
+            if problem or got["unconfirmed"] or (text and got["lines"] == 0):
+                self._rewrite_anchors("written again at start")
+            else:
+                self._log_state = (got["lines"], got["last"], len(text.encode("utf-8")))
         self.anchors_problem = problem
 
     def _append_heads(self, heads: list[dict[str, Any]]) -> int:
@@ -400,53 +409,92 @@ class HistoryManager:
                        if written.get(h["key"]) != (h["seq"], h["size"], h["chain"])]
             if not changed:
                 return 0
-            self._append_anchor_lines("".join(anchor_text(h) + "\n" for h in changed),
-                                      f"{len(changed)} chain head(s)")
             for h in changed:
                 self._anchors[h["key"]] = h
+            self._append_anchor_lines([anchor_text(h) for h in changed],
+                                      f"{len(changed)} chain head(s)")
+            for h in changed:
                 written[h["key"]] = (h["seq"], h["size"], h["chain"])
+                self._unconfirmed.discard(h["key"])
             return len(changed)
 
-    def _append_anchor_lines(self, text: str, what: str) -> None:
-        """(under _anchors_lock) Append to anchors.log (past ANCHORS_MAX: written again
-        with the newest head of each line, then `text`), synced, and the audit record of
-        its length and SHA-256. Raises OSError."""
+    def _append_anchor_lines(self, texts: list[str], what: str) -> None:
+        """(under _anchors_lock) Append lines to anchors.log's hash chain, synced, then the
+        audit record of how many lines it has and the hash of the last. The file is first
+        checked against what this process last wrote: when it differs (changed while
+        running), anchors_problem and an audit record say so and it is written again from
+        the heads in memory, never blessed. Past ANCHORS_MAX it is written again with the
+        newest head of each line. Raises OSError."""
         path = self._anchors_path()
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
+        state = self._log_state
         try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = 0
-        if size + len(text) > ANCHORS_MAX:
-            # (written beside it, recorded, then renamed over it: a start after a stop in
-            # between finishes the rename, see _read_anchors)
-            data = ("".join(anchor_text(h) + "\n" for _k, h in sorted(self._anchors.items()))
-                    + text).encode("utf-8")
-            with open(path + ".new", "wb") as fh:
-                fh.write(data)
-                fh.flush()
-                os.fsync(fh.fileno())
-            self._audit_anchors(f"{what}, {ANCHORS} written again", data)
-            os.replace(path + ".new", path)
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except FileNotFoundError:
+            data = b""
+        if state is None or len(data) != state[2] or (
+                state[0] and not data.endswith(b"\n")) or (
+                state[0] and line_hash(data.rstrip(b"\n").rsplit(b"\n", 1)[-1]
+                                       .decode("utf-8", "replace")) != state[1]):
+            if state is not None:
+                problem = (f"{ANCHORS} was changed while ser2netweb ran (not what it last "
+                           "wrote): written again from the chain heads it holds")
+                self.anchors_problem = self.anchors_problem or problem
+                self.state.audit("local", ANCHORS_ACTION + "_changed", problem)
+            self._rewrite_anchors(what)
             return
+        if len(data) + sum(len(t) + 75 for t in texts) > ANCHORS_MAX:
+            self._rewrite_anchors(f"{what}, {ANCHORS} written again")
+            return
+        body, last = chained_lines(texts, state[1])
         with open(path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+            fh.write(body)
             fh.flush()
             os.fsync(fh.fileno())
-        with open(path, "rb") as fh:
-            self._audit_anchors(what, fh.read())
+        self._log_state = (state[0] + len(texts), last, len(data) + len(body.encode("utf-8")))
+        self._audit_anchors(what)
 
-    def _audit_anchors(self, what: str, data: bytes) -> None:
-        self.state.audit("local", ANCHORS_ACTION, f"{what}: {ANCHORS} {len(data)} bytes "
-                                                  f"sha256={hashlib.sha256(data).hexdigest()}")
+    def _rewrite_anchors(self, what: str) -> None:
+        """(under _anchors_lock) anchors.log written anew: the newest head of each line, a
+        chain from the start; beside it first, recorded, then renamed over it (a start after
+        a stop in between finishes the rename). Raises OSError."""
+        path = self._anchors_path()
+        os.makedirs(self.folder, mode=0o700, exist_ok=True)
+        heads = [anchor_text(h) for _k, h in sorted(self._anchors.items())]
+        body, last = chained_lines(heads)
+        data = body.encode("utf-8")
+        with open(path + ".new", "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        self._log_state = (len(heads), last, len(data))
+        self._audit_anchors(what)
+        while_busy(os.replace, path + ".new", path)
+
+    def _audit_anchors(self, what: str) -> None:
+        state = self._log_state
+        if state is None:
+            return
+        self.state.audit("local", ANCHORS_ACTION,
+                         f"{what}: {anchors_digest_text(state[0], state[1])}")
 
     def _anchor_reset(self, key: str, why: str) -> None:
-        """A line's history was deleted: its chain heads no longer apply (blocking)."""
+        """A line's history is deleted: its chain heads no longer apply (blocking; before
+        its files go, so a stop in between leaves no stale head). Raises OSError (the head
+        stays then)."""
         with self._anchors_lock:
-            self._anchors.pop(key, None)
-            self._written.pop(key, None)
-            self._append_anchor_lines(reset_text(key, time.time_ns(), why) + "\n",
-                                      f"{key} {why}")
+            head, written = self._anchors.pop(key, None), self._written.pop(key, None)
+            try:   # (a rewrite instead of the append leaves its head out as well)
+                self._append_anchor_lines([reset_text(key, time.time_ns(), why)],
+                                          f"{key} {why}")
+            except OSError:
+                if head is not None:
+                    self._anchors[key] = head
+                if written is not None:
+                    self._written[key] = written
+                raise
+            self._unconfirmed.discard(key)
 
     async def write_anchors(self) -> int:
         """Append the chain head of every open line whose head moved to anchors.log now
@@ -627,6 +675,7 @@ class HistoryManager:
             if r is None:
                 r = self._readers[key] = HistoryReader(os.path.join(self.folder, key),
                                                        folder=True)
+                r.live_index = lambda seq, k=key: self._live_index(k, seq)
                 if len(self._readers) > READERS_MAX:
                     gone = self._readers.popitem(last=False)[1]
             else:
@@ -635,6 +684,14 @@ class HistoryManager:
         if gone is not None:
             gone.close()
         return r
+
+    def _live_index(self, key: str, seq: int) -> Any:
+        """For a reader (in its thread): the session index of the segment the line's store
+        writes now (HistoryStore.open_index), None without a store."""
+        st = self._stores.get(key)
+        if st is None:
+            return None
+        return st.open_index().result(timeout=STORE_WAIT_S / 6)
 
     def _let_readers_go(self) -> None:
         """Close the readers not used for READER_IDLE_S."""
@@ -735,6 +792,12 @@ class HistoryManager:
             result["anchors_log"] = "changed"
             result["warning"] = "; ".join(w for w in (result.get("warning"),
                                                       self.anchors_problem) if w)
+        elif key in self._unconfirmed:
+            result["anchors_log"] = "unconfirmed"
+            result["warning"] = "; ".join(w for w in (result.get("warning"), (
+                f"{ANCHORS} had chain heads of this line the audit log has no record of "
+                "(written after its last record: a stop before it was recorded, or put in "
+                "by hand); they were not used")) if w)
         self._verified[key] = {**result, "at": time.time()}
         return result
 
@@ -888,12 +951,10 @@ class HistoryManager:
                     r = self._readers.pop(key, None)
                 if r is not None:
                     r.close()
+                # (the reset first: a folder made again later is not checked against its old
+                # heads, also after a stop between the two; OSError: nothing deleted)
+                await asyncio.to_thread(self._anchor_reset, key, "deleted")
                 await asyncio.to_thread(self._remove, folder)
-                try:   # (a folder made again later is not checked against its old heads)
-                    await asyncio.to_thread(self._anchor_reset, key, "deleted")
-                except OSError as e:
-                    self.state.log(f"history {key}: the reset of its chain heads was not "
-                                   f"written to {ANCHORS}: {e}")
                 if key not in self.present() and key in self.state.config.history.lines:
                     async with self.state.edit_config():
                         self.state.config.history.lines.pop(key, None)

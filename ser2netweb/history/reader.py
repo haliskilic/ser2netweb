@@ -45,7 +45,7 @@ import re
 import threading
 import time
 import zipfile
-from typing import IO, Any, Iterable, Iterator, Optional, Union
+from typing import IO, Any, Callable, Iterable, Iterator, Optional, Union
 
 from .. import storage
 from . import records as R
@@ -59,6 +59,7 @@ PAGE_MAX = 10000
 SCAN_BUDGET_S = 3.0
 CACHE_BYTES = 32 * 1024 * 1024   # decoded blocks kept, all readers of the process together
 VERIFY_TRIES = 5      # verify() reads again while segments are dropped under it
+GROW_READ = 1024 * 1024   # ... reading a segment up to this much past its listed size
 ARCHIVE_MEMBERS_MAX = 1_000_000
 ARCHIVE_TOTAL_MAX = 128 * 1024 ** 3
 # sid-0 records that belong to every session open at their time (the session filter)
@@ -299,6 +300,9 @@ class HistoryReader:
         self._infos: dict[int, SegInfo] = {}
         self._token = next(_TOKENS)
         self.used_at = time.monotonic()   # (HistoryManager lets idle readers go)
+        # seq -> (seq, the last record number written, SessionIndex) of the segment being
+        # written, from its store (HistoryManager sets it; None: read it from the records)
+        self.live_index: Optional[Callable[[int], Any]] = None
 
     def close(self) -> None:
         _CACHE.drop(self._token)
@@ -409,8 +413,8 @@ class HistoryReader:
         try:
             recs = self._records(info, ref)
         except (OSError, FormatError) as e:
-            if isinstance(e, FileNotFoundError) and self._dropped(info):
-                gap = {"why": "dropped"}
+            if isinstance(e, OSError) and self._dropped(info):   # (Windows: a delete
+                gap = {"why": "dropped"}                         # pending, PermissionError)
             else:   # (kind "io": reading failed, that may go by; "format": wrong bytes)
                 gap = {"why": "damaged", "kind": "io" if isinstance(e, OSError) else "format"}
             return [Event(ref.first_no, ref.min_ts, R.GAP, 0, R.json_payload(
@@ -499,10 +503,13 @@ class HistoryReader:
         if info.sx is not None:
             return info.sx
         with self._summary_lock:
+            if not info.summarized and len(info.blocks) > 4 and self.live_index is not None:
+                self._take_live_index(info)
             while info.summarized < len(info.blocks):
                 ref = info.blocks[info.summarized]
-                try:
-                    recs = self._records(info, ref)
+                try:   # (decoded for the index alone: not put in the shared cache)
+                    recs = _CACHE.get((self._token, info.name, ref)) or decode_block(
+                        self._raw(info, ref), ref.min_ts, _fmt(info))
                 except (OSError, FormatError):
                     recs = []
                 for i, (rtype, _ts, sid, _payload) in enumerate(recs):
@@ -516,6 +523,27 @@ class HistoryReader:
             if built is None or built[0] != info.summarized:
                 built = info.sx_built = (info.summarized, session_index(info.sx_open))
             return built[1]
+
+    def _take_live_index(self, info: SegInfo) -> None:
+        """The session index of the segment being written from its store (a busy line's
+        open segment is not decoded whole for it), up to the last block read here."""
+        fn = self.live_index
+        if fn is None:
+            return
+        try:
+            got = fn(info.seq)
+        except Exception:   # (no store, a slow one: read from the records)
+            return
+        if not got or got[0] != info.seq:
+            return
+        last = info.blocks[-1].last_no
+        ix = got[2]
+        for sid, o, c in zip(ix.sids, ix.opens, ix.closes, strict=True):
+            o = o if 0 <= o <= last else -1
+            c = c if 0 <= c <= last else -1
+            if o >= 0 or c >= 0:
+                info.sx_open[sid] = [o, c]
+        info.summarized = len(info.blocks)
 
     def session(self, sid: int, _infos: Optional[list[SegInfo]] = None
                 ) -> Optional[dict[str, Any]]:
@@ -1015,7 +1043,9 @@ class HistoryReader:
                 return broken(seq, f"segment {seq} is too large to be a segment ({size} bytes)")
             try:
                 with self._src.open(name) as fh:
-                    data = fh.read(SEGMENT_FILE_MAX + 1)
+                    # (by its listed size and what it may have grown since: a read of the
+                    # whole cap would take that much memory for a small file)
+                    data = fh.read(min(size + GROW_READ, SEGMENT_FILE_MAX + 1))
             except OSError as e:
                 return broken(seq, f"segment {seq} can't be read: {e}")
             if len(data) > SEGMENT_FILE_MAX:
@@ -1240,26 +1270,108 @@ def reset_text(key: str, ts: int, why: str = "deleted") -> str:
     return f"{key} reset ts={ts} why={re.sub(r'[^A-Za-z0-9_-]', '-', why) or '-'}"
 
 
-def read_anchors(path: str, text: Optional[str] = None) -> dict[str, dict[str, Any]]:
+# anchors.log is a hash chain of lines: each ends in " prev=<hex>", the SHA-256 of the line
+# before it (64 zeros for the first). The audit log's record of it names how many lines it
+# had and the hash of the last (anchors_digest_text): a line changed or removed up to there
+# breaks the chain or that hash; lines after it are "unconfirmed" (written after the last
+# record: a stop before it was recorded, or put in by hand) and not used.
+ZERO_HASH = "0" * 64
+_DIGEST_TEXT = re.compile(r"anchors\.log (\d+) lines last=([0-9a-f]{64})")
+
+
+def line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+def chained_lines(texts: Iterable[str], prev: str = ZERO_HASH) -> tuple[str, str]:
+    """(anchors.log text of these lines, each with its " prev=", one per row; the hash of
+    the last one)."""
+    out = []
+    for text in texts:
+        line = f"{text} prev={prev}"
+        out.append(line + "\n")
+        prev = line_hash(line)
+    return "".join(out), prev
+
+
+def anchors_digest_text(lines: int, last: str) -> str:
+    return f"anchors.log {lines} lines last={last}"
+
+
+def parse_anchors_digest(text: str) -> Optional[tuple[int, str]]:
+    m = _DIGEST_TEXT.search(text or "")
+    return (int(m[1]), m[2]) if m else None
+
+
+def anchors_log(text: str, digest: Optional[tuple[int, str]]) -> dict[str, Any]:
+    """anchors.log read against the audit log's newest record of it (`digest`: lines, the
+    hash of the last; None: none found): {"heads": the newest head per line of the lines
+    the record confirms (a reset removes a line's; none when there is no record or the file
+    does not hold what it says), "chained": the same of every line whose chain holds (for a
+    check without the audit log), "unconfirmed": the keys of the lines after the confirmed
+    ones, "lines" / "last": the confirmed lines and the hash of the last, "problem": English
+    text ("" when the file holds what the record says)}."""
+    rows = text.split("\n")
+    rows.pop()   # ("" after the last line feed, or a line a stop cut: not written whole)
+    hashes: list[str] = []
+    prev = ZERO_HASH
+    for row in rows:
+        _body, sep, link = row.rpartition(" prev=")
+        if not sep or link != prev:
+            break
+        prev = line_hash(row)
+        hashes.append(prev)
+    ok = len(hashes)
+    problem = ""
+    if digest is None:
+        n = 0
+        if rows:
+            problem = ("the audit log has no record of anchors.log (rotated out, or replaced): "
+                       "its chain heads are not confirmed")
+    else:
+        n = digest[0]
+        if n > ok or (n and hashes[n - 1] != digest[1]):
+            problem = (f"anchors.log does not hold what the audit log's record of it says "
+                       f"({digest[0]} lines, the last {digest[1][:16]}...): chain heads in it "
+                       "were changed or removed")
+            n = 0
+
+    def heads_of(part: list[str]) -> dict[str, dict[str, Any]]:
+        heads: dict[str, dict[str, Any]] = {}
+        for row in part:
+            body = row.rpartition(" prev=")[0]
+            head = parse_anchor(body) if " seq=" in body else None
+            if head is not None:
+                heads[head["key"]] = head
+                continue
+            m = _RESET_TEXT.fullmatch(body.strip())
+            if m is not None:
+                heads.pop(m["key"], None)
+        return heads
+
+    unconfirmed = set()
+    for row in rows[n:]:
+        m = re.match(r"([mc]-[A-Za-z0-9_]{1,64}) ", row)
+        if m:
+            unconfirmed.add(m[1])
+    return {"heads": heads_of(rows[:n]), "chained": heads_of(rows[:ok]),
+            "unconfirmed": unconfirmed, "lines": n, "last": hashes[n - 1] if n else ZERO_HASH,
+            "problem": problem}
+
+
+def read_anchors(path: str, text: Optional[str] = None,
+                 digest: Optional[tuple[int, str]] = None) -> dict[str, dict[str, Any]]:
     """The newest chain head per line in anchors.log (`text`: its content, else read from
-    `path`; missing: {}): its lines in order, a head (anchor_text) replacing the line's
-    earlier one, a reset (reset_text) removing it. Lines that are neither are skipped."""
+    `path`; missing: {}), from its lines whose hash chain holds (with `digest`, the audit
+    log's record of it: only the lines it confirms). See anchors_log."""
     if text is None:
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError:
             return {}
-    heads: dict[str, dict[str, Any]] = {}
-    for ln in text.split("\n"):
-        head = parse_anchor(ln) if " seq=" in ln else None
-        if head is not None:
-            heads[head["key"]] = head
-            continue
-        m = _RESET_TEXT.fullmatch(ln.strip())
-        if m is not None:
-            heads.pop(m["key"], None)
-    return heads
+    got = anchors_log(text, digest)
+    return got["heads"] if digest is not None else got["chained"]
 
 
 def anchor_time(head: Optional[dict[str, Any]]) -> str:
@@ -1273,6 +1385,7 @@ def anchor_time(head: Optional[dict[str, Any]]) -> str:
 
 
 __all__ = ["HistoryReader", "SegInfo", "Cancelled", "write_archive", "verify_path",
+           "chained_lines", "anchors_log", "anchors_digest_text", "parse_anchors_digest",
            "open_source",
            "anchor_text", "parse_anchor", "anchor_time", "reset_text", "read_anchors",
            "time_ordered", "PAGE_MAX"]

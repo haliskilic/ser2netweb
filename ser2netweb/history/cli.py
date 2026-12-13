@@ -20,7 +20,7 @@ import os
 import sys
 from typing import Any, Optional
 
-from .reader import parse_anchor, read_anchors, verify_path
+from .reader import anchors_log, parse_anchor, parse_anchors_digest, verify_path
 from .segment import MANIFEST, list_segments
 
 ANCHORS = "anchors.log"
@@ -40,6 +40,48 @@ def _lines(folder: str) -> list[str]:
 
 def _size(n: int) -> str:
     return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{n / 1024:.0f} KB"
+
+
+def _audit_digest(data_dir: str) -> Optional[tuple[int, str]]:
+    """The newest record of anchors.log in the audit log of a data folder (audit.log, then
+    audit.log.1 ...), None when there is none."""
+    for name in ["audit.log"] + [f"audit.log.{i}" for i in range(1, 10)]:
+        try:
+            with open(os.path.join(data_dir, name), encoding="utf-8", errors="replace") as fh:
+                rows = fh.read().split("\n")
+        except OSError:
+            continue
+        for row in reversed(rows):
+            parts = row.split("\t")
+            if len(parts) >= 4 and parts[2] == "history_anchors":
+                got = parse_anchors_digest(parts[3])
+                if got is not None:
+                    return got
+    return None
+
+
+def _anchors(folder: str) -> tuple[dict[str, dict[str, Any]], list[str], bool]:
+    """(the chain heads of data/history/anchors.log, notes, whether it is broken): against
+    the audit log next to data/history when there is one (only the lines it confirms),
+    else the lines whose hash chain holds (said in a note)."""
+    try:
+        with open(os.path.join(folder, ANCHORS), encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return {}, [], False
+    digest = _audit_digest(os.path.dirname(os.path.abspath(folder)))
+    got = anchors_log(text, digest)
+    notes = []
+    if digest is None:
+        notes.append(f"{ANCHORS}: no record of it in an audit log next to {folder}: its chain "
+                     "heads are not confirmed (only its own hash chain is checked)")
+        return got["chained"], notes, False
+    if got["problem"]:
+        notes.append(f"{ANCHORS}: BROKEN: {got['problem']}")
+    if got["unconfirmed"]:
+        notes.append(f"{ANCHORS}: lines the audit log has no record of (not used): "
+                     + ", ".join(sorted(got["unconfirmed"])))
+    return got["heads"], notes, bool(got["problem"])
 
 
 def _is_line(folder: str) -> bool:
@@ -100,6 +142,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
         return 2
     jobs: list[tuple[str, Optional[dict[str, Any]]]] = []
+    notes: list[str] = []
+    anchors_broken = False
     if os.path.isdir(path) and not _is_line(path):
         if anchor is not None:
             # (a line folder emptied, or data/history with a line's head: that line's
@@ -107,7 +151,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             if os.path.basename(os.path.normpath(path)) != anchor["key"]:
                 jobs = [(os.path.join(path, anchor["key"]), anchor)]
         else:
-            heads = read_anchors(os.path.join(path, ANCHORS))
+            heads, notes, anchors_broken = _anchors(path)
             keys = {os.path.basename(p) for p in _lines(path)} | set(heads)
             jobs = [(os.path.join(path, k), heads.get(k)) for k in sorted(keys)]
     jobs = jobs or [(path, anchor)]
@@ -126,7 +170,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         for one, r in results:
             print(_text(one, r))
-    return 0 if all(r["ok"] for _p, r in results) else 1
+    for note in notes:
+        print(note, file=sys.stderr if args.json else sys.stdout)
+    return 0 if all(r["ok"] for _p, r in results) and not anchors_broken else 1
 
 
 if __name__ == "__main__":

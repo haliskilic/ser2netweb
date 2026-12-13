@@ -36,7 +36,6 @@ Run: python3 tests/test_history_manager.py
 """
 import asyncio
 import copy
-import hashlib
 import json
 import logging
 import os
@@ -57,7 +56,9 @@ from ser2netweb.config import (HISTORY_MB_MAX, AppConfig, ConfigError, ConfigSto
 from ser2netweb.history import manager as manager_module
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import READERS_MAX, bus_key, mapping_key
-from ser2netweb.history.reader import HistoryReader, read_anchors
+from ser2netweb.history.reader import (HistoryReader, anchor_text, anchors_digest_text,
+                                       anchors_log, chained_lines, line_hash,
+                                       parse_anchors_digest, read_anchors, reset_text)
 from ser2netweb.history.store import HistoryStore
 from ser2netweb.history.segment import list_segments, read_manifest
 from ser2netweb.state import AppState
@@ -171,6 +172,9 @@ def test_settings_section():
         assert cfg.history.default_mb == 100, (weird, cfg.history)
         assert cfg.history.lines == {mapping_key(A): {"mb": 100}}, (weird, cfg.history)
         assert len(cfg.load_notes) == 2, cfg.load_notes
+    # a whole number past any float (309+ digits): brought into range, no traceback
+    cfg = AppConfig.from_dict(json.loads('{"history": {"default_mb": 1' + '0' * 400 + '}}'))
+    assert cfg.history.default_mb == HISTORY_MB_MAX and cfg.load_notes, cfg.history
     # the edit helpers and validate()
     assert history_mb("40") == 40 and history_mb(HISTORY_MB_MAX) == HISTORY_MB_MAX
     for bad in (0, HISTORY_MB_MAX + 1, 1.5, True, "x", None):
@@ -467,8 +471,9 @@ def test_chain_heads():
         assert env.run(h.write_anchors()) == 0
         assert read_anchors(path) == {key: h.anchor(key)} and h.anchor(key)["key"] == key
         assert len(digests()) == 1 and "anchors.log" in digests()[0], digests()
-        with open(path, "rb") as fh:
-            assert hashlib.sha256(fh.read()).hexdigest() in digests()[0]
+        with open(path, encoding="utf-8") as fh:
+            got = anchors_log(fh.read(), parse_anchors_digest(digests()[0]))
+        assert not got["problem"] and got["heads"] == {key: h.anchor(key)}, got
         assert not [r for r in env.state.read_audit() if r["action"] == "history_anchor"]
         assert env.run(h.verify(key))["anchor"] == "matched"
         assert {i["key"]: i for i in env.run(h.lines())}[key]["anchor"] == h.anchor(key)
@@ -486,20 +491,6 @@ def test_chain_heads():
         env.run(h.close())
         assert env.run(h.chain_head(key)) is None
         assert env.run(h.verify(key))["anchor"] == "matched"
-        # anchors.log emptied while stopped (with the newest segments, say): the audit log's
-        # record of it finds that
-        with open(path, "rb") as fh:
-            kept = fh.read()
-        with open(path, "wb") as fh:
-            fh.write(kept[:len(kept) // 2])
-        h._anchors.clear()
-        env.run(h.start())
-        assert "anchors.log" in h.anchors_problem, h.anchors_problem
-        v = env.run(h.verify(key))
-        assert v["anchors_log"] == "changed" and "anchors.log" in v["warning"], v
-        changed = [r for r in env.state.read_audit() if r["action"] == "history_anchors_changed"]
-        assert len(changed) == 1 and "anchors.log" in changed[0]["detail"], changed
-        env.run(h.close())
         segs = list_segments(os.path.join(h.folder, key))
         assert len(segs) >= 2, segs
         os.remove(segs[-1][1])   # (the newest segment, while ser2netweb is stopped)
@@ -513,8 +504,8 @@ def test_chain_heads():
     finally:
         env.close()
     print("chain heads: in anchors.log on request (only those that moved) and at close, one "
-          "audit record of its SHA-256; read back at start; anchors.log changed, the newest "
-          "segment or all files removed while stopped: found  OK")
+          "audit record of its chain; read back at start; the newest segment or all files "
+          "removed while stopped: found  OK")
 
 
 def test_anchors_log_written_again():
@@ -532,15 +523,16 @@ def test_anchors_log_written_again():
             data = fh.read()
         assert len(data) <= 600 and read_anchors(path) == {key: h.anchor(key)}
         last = [r["detail"] for r in env.state.read_audit() if r["action"] == "history_anchors"][0]
-        assert hashlib.sha256(data).hexdigest() in last, last
+        rows = data.decode().rstrip("\n").split("\n")
+        assert parse_anchors_digest(last) == (len(rows), line_hash(rows[-1])), (last, rows)
         env.run(h.close())
         # a stop between the audit record of a rewrite and its rename: the start finishes it
-        with open(path, "rb") as fh:
-            kept = fh.read()
-        new = kept + b"m-zz000000009 seq=1 size=80 records=1 chain=" + b"0" * 64 + b" ts=1\n"
+        extra = "m-zz000000009 seq=1 size=80 records=1 chain=" + "0" * 64 + " ts=1"
+        body, end = chained_lines([anchor_text(h.anchor(key)), extra])
+        new = body.encode()
         with open(path + ".new", "wb") as fh:
             fh.write(new)
-        h._audit_anchors("a rewrite", new)
+        env.state.audit("local", "history_anchors", f"a rewrite: {anchors_digest_text(2, end)}")
         h._anchors.clear()
         env.run(h.start())
         assert h.anchors_problem == "", h.anchors_problem
@@ -552,6 +544,154 @@ def test_anchors_log_written_again():
         env.close()
     print("anchors.log past its size is written again with the newest heads (recorded first); "
           "a start finishes a rewrite a stop cut short  OK")
+
+
+def test_anchors_log_tamper_evident():
+    """anchors.log is a hash chain whose last line the audit log names: lines appended after
+    the newest record (a forged reset or head hiding a removal) are not used, an edit while
+    running is not blessed by the next record, a file the audit log has no record of is
+    said."""
+    a, b = mapping_key(A), mapping_key(B)
+    env = Env({"mappings": [mapping(A, "PLC-1", free_port()), mapping(B, "Scale", free_port())],
+               "history": {"lines": {a: {"mb": 1}, b: {"mb": 1}}}})
+    h = env.state.history
+    path = os.path.join(h.folder, "anchors.log")
+
+    def append_chained(text: str) -> None:
+        with open(path, encoding="utf-8") as fh:
+            last = fh.read().rstrip("\n").rsplit("\n", 1)[-1]
+        body, _ = chained_lines([text], line_hash(last))
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(body)
+
+    def restart() -> None:
+        h._anchors.clear()
+        env.run(h.start())
+
+    try:
+        env.run(h.start())
+        rng = random.Random(5)
+        for _ in range(300):
+            h.line(a).from_device(rng.randbytes(1500))
+            h.line(b).from_device(rng.randbytes(1500))
+        assert env.run(h.write_anchors()) == 2
+        digest = parse_anchors_digest([r["detail"] for r in env.state.read_audit()
+                                       if r["action"] == "history_anchors"][0])
+        with open(path, encoding="utf-8") as fh:
+            got = anchors_log(fh.read(), digest)
+        assert not got["problem"] and set(got["heads"]) == {a, b} and got["lines"] == 2, got
+        env.run(h.close())
+        # 1. while stopped: A's newest segment removed and a reset for A appended (chained)
+        segs_a = list_segments(os.path.join(h.folder, a))
+        assert len(segs_a) >= 2, segs_a
+        os.remove(segs_a[-1][1])
+        append_chained(reset_text(a, time.time_ns()))
+        restart()
+        assert h.anchors_problem == "" and h.anchor(a) is not None
+        v = env.run(h.verify(a))
+        assert not v["ok"] and v["broken_at"] == segs_a[-1][0], v   # (the reset not used)
+        assert v["anchors_log"] == "unconfirmed", v
+        env.run(h.close())
+        # 2. while stopped: B's newest segment removed and a head of what is left appended
+        segs_b = list_segments(os.path.join(h.folder, b))
+        os.remove(segs_b[-1][1])
+        with HistoryReader(os.path.join(h.folder, b)) as r:
+            newest = r.segments()[-1]
+        forged = {"key": b, "seq": newest.seq, "size": newest.body_end, "records": 1,
+                  "chain": newest.footer.chain.hex(), "ts": time.time_ns()}
+        append_chained(anchor_text(forged))
+        restart()
+        v = env.run(h.verify(b))
+        assert not v["ok"] and v["anchor"] != "matched" and v["broken_at"] == segs_b[-1][0], v
+        env.run(h.close())
+        # 3. while running: a reset for B put in by hand, then an hourly record for A: the
+        # change is said (an audit record), never blessed; B keeps its head
+        restart()
+        head_b = h.anchor(b)
+        append_chained(reset_text(b, time.time_ns()))
+        h.line(a).from_device(b"moved")
+        assert env.run(h.write_anchors()) == 1
+        assert "changed while ser2netweb ran" in h.anchors_problem, h.anchors_problem
+        assert h.anchor(b) == head_b
+        changed = [r for r in env.state.read_audit() if r["action"] == "history_anchors_changed"]
+        assert changed and "changed while" in changed[0]["detail"], changed
+        env.run(h.close())
+        restart()
+        assert h.anchor(b) == head_b, "the edit was not blessed by the next record"
+        env.run(h.close())
+        # 4. no record of anchors.log in the audit log (rotated out, replaced): said
+        audit = env.state.audit_path
+        with open(audit, encoding="utf-8") as fh:
+            rows = [r for r in fh.read().split("\n") if "\thistory_anchors\t" not in r]
+        with open(audit, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(rows))
+        restart()
+        assert "no record of anchors.log" in h.anchors_problem, h.anchors_problem
+        assert env.run(h.verify(a))["anchors_log"] == "changed"
+    finally:
+        env.close()
+    print("anchors.log: lines appended while stopped (a forged reset, a forged head) are not "
+          "used, the removal is found; an edit while running is said, never blessed; no record "
+          "of it in the audit log is said  OK")
+
+
+def test_manager_edges():
+    """N9: a fresh reader of a busy line takes the open segment's session index from its
+    store (it decodes no block for it); N12: anchors.log that can't be read at start is
+    said; N14: a delete whose reset can't be written deletes nothing (the head stays)."""
+    env = Env({"mappings": [mapping(A, "PLC-1", free_port()), mapping(B, "Scale", free_port())]})
+    h, key = env.state.history, mapping_key(A)
+    try:
+        env.run(h.start())
+        line = h.line(key)
+        sid = line.open_session("raw", "10.0.0.1:1")
+        rng = random.Random(9)
+        for i in range(60):
+            for _ in range(20):
+                line.to_device(sid, rng.randbytes(200))
+            h.store(key).flush().result(10)
+        r = h.reader(key)
+        decoded = []
+        real_raw = r._raw
+        r._raw = lambda info, ref: decoded.append(ref) or real_raw(info, ref)
+        infos = r.segments()
+        assert len(infos[-1].blocks) > 20 and not infos[-1].closed, len(infos[-1].blocks)
+        page = r.sessions()
+        assert [s["sid"] for s in page["sessions"]] == [sid] and page["sessions"][0]["open"]
+        assert len(decoded) <= 2, len(decoded)   # (the SNAPSHOT's and the open record's)
+        # N12: anchors.log can't be read at start: said, never silently left out
+        env.run(h.close())
+        real = h._read_anchors
+        h._read_anchors = lambda: (_ for _ in ()).throw(PermissionError(13, "in use"))
+        env.run(h.start())
+        assert "can't be read" in h.anchors_problem, h.anchors_problem
+        h._read_anchors = real
+        env.run(h.close())
+        h.anchors_problem = ""
+        env.run(h.start())
+        # N14: the reset first; when it can't be written, nothing is deleted
+        b = mapping_key(B)
+        h.line(b).from_device(b"some")
+        assert env.run(h.write_anchors()) >= 1
+        head_b = h.anchor(b)
+        env.run(h.set_line(b, {"off": True}))
+
+        def no_reset(_key, _why):
+            raise OSError(28, "No space left on device")
+
+        h._anchor_reset = no_reset
+        try:
+            env.run(h.delete(b))
+        except OSError:
+            pass
+        else:
+            raise AssertionError("deleted without its reset")
+        assert os.path.isdir(os.path.join(h.folder, b)) and h.anchor(b) == head_b
+    finally:
+        env.close()
+    print("a fresh reader takes the open segment's session index from the store; anchors.log "
+          "unreadable at start is said; a delete whose reset can't be written deletes "
+          "nothing  OK")
 
 
 def test_delete_resets_the_chain_head():
@@ -696,6 +836,8 @@ if __name__ == "__main__":
     test_backup_restore_keeps_the_history_settings()
     test_chain_heads()
     test_anchors_log_written_again()
+    test_anchors_log_tamper_evident()
+    test_manager_edges()
     test_delete_resets_the_chain_head()
     test_readers_are_bounded()
     test_close_in_time_and_opens_after_close()
