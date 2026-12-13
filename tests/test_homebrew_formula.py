@@ -227,6 +227,7 @@ def test_formula():
     assert '    run [opt_bin/"ser2netweb", "--data-dir", var/"ser2netweb"]\n' in text
     assert "    keep_alive true\n" in text and '    log_path var/"log/ser2netweb.log"\n' in text
     assert '    environment_variables SER2NETWEB_LOG_STDOUT: "off"\n' in text
+    assert "    stop_timeout 180\n" in text  # (tests/test_shutdown.py: the longest stop)
     assert f'    assert_equal "ser2netweb {tag[1:]}", shell_output("#{{bin}}/ser2netweb --version").strip\n' \
         in text
     assert '    assert_match "Build: Homebrew formula", about\n' in text, "this version knows it"

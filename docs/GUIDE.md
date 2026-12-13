@@ -2100,9 +2100,12 @@ gap when they fit that and a shorter one (at least 0.5 s) when they don't. Both 
 on top of the 20 s the rest of the stop has (5 s of HTTP stop before it), so neither cuts
 it short; that is time enough for several dozen boards. The shipped systemd units set
 `TimeoutStopSec=180` and `docker-compose.yml` `stop_grace_period: 180s` (`docker run
---stop-timeout 180`), which cover both waits; Windows waits as long as the stop reports
-progress. A service manager that kills the stop sooner (systemd's default 90 s, Docker's
-10 s) leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
+--stop-timeout 180`), which cover both waits, as do the snap, the OpenRC scripts of the
+Alpine and Gentoo recipes (`retry="TERM/180/KILL/5"`) and the Homebrew service
+(`stop_timeout 180`); Windows waits as long as the stop reports progress. A service manager
+that kills the stop sooner (systemd's default 90 s, Docker's 10 s, OpenRC's 5 s, MacPorts'
+startup item 20 s, a FreeBSD shutdown's `rcshutdown_timeout` of 90 s for all services —
+`service ser2netweb stop` itself waits) leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
 next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
 is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
 and notified; the records that can still be read from it are written back for an admin's

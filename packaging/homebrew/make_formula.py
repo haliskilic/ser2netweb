@@ -415,6 +415,9 @@ class Ser2netweb < Formula
     environment_variables SER2NETWEB_LOG_STDOUT: "off"
     log_path var/"log/ser2netweb.log"
     error_log_path var/"log/ser2netweb.log"
+    # (launchd's ExitTimeOut, systemd's TimeoutStopSec: a stop is usually done in seconds,
+    # longer only while a bootloader job saves or power-on requests wait)
+    stop_timeout 180
   end
 
   test do

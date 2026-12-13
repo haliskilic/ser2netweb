@@ -2168,9 +2168,13 @@ sığmıyorlarsa daha kısasını (en az 0,5 sn) kullanırlar. İki bekleme de d
 kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), böylece hiçbiri onu
 kısaltmaz; bu, birkaç düzine kart için yeterli süredir. Gelen systemd unit'leri
 `TimeoutStopSec=180`, `docker-compose.yml` ise `stop_grace_period: 180s` (`docker run
---stop-timeout 180`) ayarlar ve iki beklemeyi de karşılar; Windows, durdurma ilerlediğini
-bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi (systemd'nin
-varsayılan 90 sn'si, Docker'ın 10 sn'si) kalanları diskte bırakır. Yanıtlanmayan her şey
+--stop-timeout 180`) ayarlar ve iki beklemeyi de karşılar; snap, Alpine ve Gentoo
+tariflerinin OpenRC betikleri (`retry="TERM/180/KILL/5"`) ve Homebrew servisi
+(`stop_timeout 180`) da öyle; Windows, durdurma ilerlediğini bildirdikçe bekler. Durdurmayı
+daha erken öldüren bir servis yöneticisi (systemd'nin varsayılan 90 sn'si, Docker'ın 10
+sn'si, OpenRC'nin 5 sn'si, MacPorts başlangıç öğesinin 20 sn'si, FreeBSD kapanışında tüm
+servislere birlikte tanınan 90 sn'lik `rcshutdown_timeout` — `service ser2netweb stop`
+kendisi bekler) kalanları diskte bırakır. Yanıtlanmayan her şey
 diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce
 gönderilir.
 **Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara taşınır

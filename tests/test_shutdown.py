@@ -12,8 +12,9 @@
     process: the admin UI is not started, the mappings are stopped, it exits with 0;
   - the service managers wait for the longest stop before they kill it: docker-compose.yml's
     stop_grace_period (and DOCKER.md's --stop-timeout), every server unit's TimeoutStopSec,
-    the snap's stop-timeout (the HTTP stop, the engine, a saveenv answer and the power-on
-    requests' tail of the bootloader environment).
+    the snap's stop-timeout, the OpenRC scripts' retry and the Homebrew service's
+    stop_timeout (the HTTP stop, the engine, a saveenv answer and the power-on requests'
+    tail of the bootloader environment); FreeBSD's and MacPorts' recipes name their limits.
 The servers run in child processes on 127.0.0.1.
 
 Run: python3 tests/test_shutdown.py
@@ -226,8 +227,22 @@ def test_service_managers_wait_long_enough():
     assert nix and int(nix.group(1)) >= longest
     snap = re.search(r"(?m)^\s*stop-timeout:\s*(\d+)s\b", read("snap", "snapcraft.yaml"))
     assert snap and int(snap.group(1)) >= longest, snap
-    print(f"docker-compose.yml, DOCKER.md, {len(units)} systemd units, the NixOS module and "
-          f"the snap wait at least {longest:g} s before they kill a stop  OK")
+    # OpenRC (Alpine's supervise-daemon, Gentoo's start-stop-daemon; its default is 5 s)
+    for initd in (("packaging", "alpine", "ser2netweb", "ser2netweb.initd"),
+                  ("packaging", "gentoo", "net-misc", "ser2netweb", "files", "ser2netweb.initd")):
+        retry = re.search(r'(?m)^retry="TERM/(\d+)/KILL/\d+"$', read(*initd))
+        assert retry and int(retry.group(1)) >= longest, (initd, retry)
+    # the Homebrew formula's service (launchd's ExitTimeOut, systemd's TimeoutStopSec)
+    brew = re.search(r"(?m)^    stop_timeout (\d+)$", read("packaging", "homebrew", "make_formula.py"))
+    assert brew and int(brew.group(1)) >= longest, brew
+    # where the service manager can't be told (FreeBSD's shutdown, MacPorts' daemondo), the
+    # recipe says what limits a stop
+    assert "rcshutdown_timeout" in read("packaging", "freebsd", "net", "ser2netweb", "files",
+                                        "pkg-message.in")
+    assert "A stop gets 20 s" in read("packaging", "macports", "net", "ser2netweb", "Portfile")
+    print(f"docker-compose.yml, DOCKER.md, {len(units)} systemd units, the NixOS module, the "
+          f"snap, the OpenRC scripts and the Homebrew service wait at least {longest:g} s "
+          "before they kill a stop; FreeBSD and MacPorts say what limits it  OK")
 
 
 def test_uvicorn_graceful_timeout():

@@ -14,6 +14,13 @@ The web UI then listens on 127.0.0.1:8080. To put it elsewhere:
 Set the first admin password in the browser, or as the service user:
 
   su -m ser2netweb -c '%%PREFIX%%/bin/ser2netweb --data-dir /var/db/ser2netweb --set-password admin'
+
+A stop can take up to 175 s while a bootloader job saves or powers boards
+back on; a shutdown allows all services rcshutdown_timeout (90 s) in total.
+Where such jobs may run at shutdown, raise it, and init's limit with it:
+
+  sysrc rcshutdown_timeout=200
+  echo kern.init_shutdown_timeout=240 >> /etc/sysctl.conf
 EOM
 }
 ]
