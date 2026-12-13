@@ -544,7 +544,11 @@ def test_with_boards():
     names = [f"b{i}" for i in range(10)] + [f"c{i}" for i in range(10)] + [
         "two", "stop", "crash", "sv", "x1", "x2", "late", "inf", "tok", "s1", "s2"] + [
         f"v{i}" for i in range(6)]
-    sims = {n: UBootSim(env={"bootdelay": "3" if n == "crash" else "1",
+    # (a simulated countdown lasts bootdelay x 0.16 s at this tick, and a PDU switches before
+    # it answers: the ten boards reset at once (b*, c*) get 1.3 s, so a job that hears its
+    # power-on answer late on a loaded runner still stops the autoboot)
+    sims = {n: UBootSim(env={"bootdelay": "3" if n == "crash" else "8" if n[0] in "bc"
+                             and n[1:].isdigit() else "1",
                              "loadaddr": "0x40200000", "serial#": n.upper()}, tick=0.02)
             for n in names}
     with Rig(sims) as r:
