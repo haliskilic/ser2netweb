@@ -1467,7 +1467,7 @@ kapatılıp yeniden açıldı, yavaş bir başlangıç) oturumunu ilk kaydedilen
 | `raw`, `telnet`, `rfc2217` | eşlemenin portuna bağlanan bir TCP istemcisi | — (`tls_subject`: TLS istemci sertifikası) |
 | `tls` | aynısı TLS üzerinden (`protocol` hangisi olduğunu söyler) | — (`tls_subject`) |
 | `connect-out` | dışarı bağlanan bir eşlemenin hedefine bağlantısı | — |
-| `udp` | bir UDP eşlemesine gönderen her adres (2 dakika ya da eş zaman aşımı boyunca datagram gelmezse biter) | — |
+| `udp` | bir UDP eşlemesine gönderen her adres (2 dakika ya da eş zaman aşımı boyunca datagram gelmezse biter); saniyede en çok 20 yeni gönderen kendi oturumunu alır, ötekilerin datagramları bir oturumu paylaşır (`many senders`, sayıları tutulur) | — |
 | `modbus-tcp` | bir Modbus geçidinin Modbus/TCP master'ı | — |
 | `mqtt`, `sparkplug` | MQTT'den gelen yazmalar (`<base_topic>/tx`, bir noktanın `/set`'i) ya da Sparkplug B DCMD'leri | — (broker'ın istemcilerini broker bilir) |
 | `console` | web konsolu (yazabilir: operatörler ve yöneticiler) | oturum açmış kullanıcı |
@@ -1482,7 +1482,10 @@ id ve işlem numarasıyla kaydedilir, isteği de öyle; hiçbir isteğin bekleme
 *dropped* olarak işaretlenir. Seriden seriye köprü *A>B* ve *B>A* kaydeder. Kaydedilen trafik
 gittiği gibi saklanır, cihaza yazılan parolalar dahil (gizleme yapılmaz). Her parça okunduğu
 ya da yazıldığı zamanı taşır; yakalama noktaları trafiği geçmişe toplu halde verir (her 250
-ms'de ya da 128 KB'ta bir), bu hiçbir zaman damgasını kaydırmaz.
+ms'de ya da 128 KB'ta bir), bu hiçbir zaman damgasını kaydırmaz. Toplanan trafik, kendisine
+yapılan her şeyden önce, toplandığı geçmişe gider: bir temizleme hemen önce gönderileni de
+siler, yeni bir boyut ya da geçmişin kapatılması o trafikten sonra gelir. Bir hattın geçmişi
+kapalıyken o hattan bir şey toplanmaz; bir çökme en çok son topluluğu kaybettirir.
 
 **Hat olayları**, her biri varsa ona neden olan kullanıcıyla ve adının yanında o kullanıcının
 nasıl davrandığıyla (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;
@@ -1496,7 +1499,7 @@ değerini gösterir.
 | `port-open`, `port-close`, `port-error` | seri port açıldı (cihaz, ayarlar), kapandı, açılamadı ya da gitti (`lost`); başarısız bir açma her denemede değil, hata başına bir kez kaydedilir |
 | `serial-setting` | bir RFC 2217 istemcisi bir ayarı ya da hattı değiştirdi (ayar, değer, önceki değer; port almadıysa `refused`), oturumunun adına; o ayrıldıktan sonra `serial-settings-restored` |
 | `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun) |
-| `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; bir dakika sonraki ilki kaç tanesinin atlandığını (`held`) ve kaç adresten geldiğini söyler, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
+| `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
 | `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi |
 | `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması ve bir yedekten geri yükleme ile de: `via`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
 | `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
@@ -1523,37 +1526,45 @@ cihaz gibi yanıt verdiği geçici bir TCP portunda geri oynatılabilir: bir ist
 bir SCADA yapılandırmasını ya da bir betiği cihaz olmadan denemek için. **Seri porta hiçbir
 şey gönderilmez.** Oynatmaları operatörler ve yöneticiler başlatıp durdurur; izleyiciler
 listeyi portlar ve adresler olmadan görür (port, kaydedilen trafiği bağlanabilen herkese
-verir); aynı anda en çok 8 tanesi çalışır.
+verir); aynı anda en çok 8 tanesi çalışır, dizinleri ve bellekte tuttukları 64 MB'ı
+paylaşır.
 
 - **Zamanlı:** bağlanan her istemci cihaz tarafını kaydedildiği gibi, baştan alır: kaydedilen
   aralıklarla, daha hızlı ya da yavaş (*Hız*: 2 = iki kat hızlı) ya da olabildiğince hızlı
-  (*Hız* 0); *Döngü* ile tekrar tekrar. Oynatıldıkça geçmişten okunur (hiçbir şey bütünüyle
-  yüklenmez) ve istemcinin aldığı kadar hızla gider. İstemcinin gönderdiği yok sayılır.
+  (*Hız* 0); *Döngü* ile tekrar tekrar (bir tur en az 0,1 s sürer). Aralık oynatma
+  başlarken sabitlenir. Oynatıldıkça geçmişten, bütün istemcileri ve turları için bir kez
+  okunur (en çok 8 MB'ı tutulur; daha uzun bir aralığı her istemci kendisi okur) ve
+  istemcinin aldığı kadar hızla gider. İstemcinin gönderdiği yok sayılır; gönderme yönünü
+  kapatan bir istemci (`nc -N`, `socat -u`) yayını yine alır.
 - **İstek/yanıt:** yoklamalı protokoller için. Bir oturumdan cihaza giden, cihazın yanıtına
   kadar bir istektir (parçaları arasında 50 ms'den az, en çok 4 KB), bir sonraki isteğe ya
   da bir saniyelik sessizliğe kadar geri gelen de yanıtı (en çok 64 KB); cihazın
   yanıtlamadığı bir istek dışarıda kalır, hiçbir zaman sonrakine eklenmez. Bir istemci
   kaydedilmiş bir istekle başlayan baytlar gönderdiğinde oradaki en uzun istek kaydedilen
   yanıtıyla yanıtlanır (istek birkaç kez yanıtlanmışsa her seferinde bir sonraki yanıt,
-  sırayla döner), ardından gönderdiğindeki bir sonraki istek: tek pakette gelen iki istek de
-  yanıtlanır; hiçbir isteğin başlamadığı baytlar atlanır; daha uzun bir isteğin başı
-  gerisi için 0,2 s bekler; eşleşmeyen 1 MB gönderen istemcinin bağlantısı kesilir. İstekler
-  oynatma başlarken dizinlenir (en çok 32 MB bellek; daha uzun bir aralık ilk kısmını
-  dizinler ve bunu söyler). Bir Modbus geçidinin hattında port Modbus/TCP konuşur: kaydedilen
-  her istek (master'ın gönderdiği unit, PDU) aynı oturuma ve işleme giden yanıtla eşleşir;
-  yanıtı olmayan bir istek (çevrimdışı bir unit, bir yayın, bir zaman aşımı) yanıtsız kalır;
-  bir istemcinin isteği kaydedilen yanıtı kendi işlem numarasıyla alır, hiç kaydedilmemiş
-  bir istek 0x0B istisnası alır.
-- **Port.** Kendisi dinleyen bir eşleme (bir TCP sunucusu, sabit yanıt adresi olmayan bir
-  UDP eşlemesi): oynatma onun gibi dinler (bağlandığı adres, ikisini de alıyorsa IPv4 ve
-  IPv6, izin verilen istemci IP'leri, bir TCP sunucusunun TLS sertifikası). Kendisi
+  kaydedildiği sırayla döner), ardından gönderdiğindeki bir sonraki istek: tek pakette gelen
+  iki istek de yanıtlanır; hiçbir isteğin başlamadığı baytlar atlanır; daha uzun bir isteğin
+  başlamadığı bir istek hemen yanıtlanır, daha uzun birinin başı olan gerisi için 0,2 s
+  bekler; eşleşmeyen 1 MB gönderen istemcinin bağlantısı kesilir. Eşleştirme, ne kaydedilmiş
+  olursa olsun, istemcinin gönderdiği her bayt için aynı kısa süreyi alır. İstekler oynatma
+  başlarken dizinlenir (en çok 32 MB bellek, her farklı yanıt bir kez tutulur; daha uzun bir
+  aralık ilk kısmını dizinler ve bunu söyler). Bir Modbus geçidinin hattında port Modbus/TCP
+  konuşur: kaydedilen her istek (master'ın gönderdiği unit, PDU) aynı oturuma ve işleme giden
+  yanıtla eşleşir; yanıtı olmayan bir istek (çevrimdışı bir unit, bir yayın, bir zaman aşımı)
+  yanıtsız kalır; bir istemcinin isteği kaydedilen yanıtı kendi işlem numarasıyla alır, bir
+  yayın yazması kendi yankısını (geçidin yanıtladığı gibi), hiç kaydedilmemiş bir istek 0x0B
+  istisnası alır.
+- **Port.** Etkin ve kendisi dinleyen bir eşleme (bir TCP sunucusu, sabit yanıt adresi
+  olmayan bir UDP eşlemesi): oynatma onun gibi dinler (bağlandığı adres, ikisini de alıyorsa
+  IPv4 ve IPv6, izin verilen istemci IP'leri, bir TCP sunucusunun TLS sertifikası). Kendisi
   dinlemeyen bir eşleme (dışarı bağlanan, yanıt adresi olan bir UDP eşlemesi, seriden seriye
-  bir köprü) ve silinmiş bir eşlemenin geçmişi (bir yönetici silene kadar kalır): **yalnızca
-  127.0.0.1**. Her iki durumda da bir yönetici bunun yerine izin verilen istemci IP'leriyle
-  birlikte bir dinleme adresi verebilir. Oynatma; boşta kalma süresi boyunca (varsayılan 10
-  dakika) hiçbir istemci bağlı değilse, süre sınırında (varsayılan 1 saat, en çok 24 saat),
-  eşlemesi silinince ya da dinlediği yer değişince (adres, izin verilen istemci IP'leri,
-  TLS) ve portuna bir eşleme konunca kapanır. *Port* 0 boştaki herhangi bir portu alır; web
+  bir köprü, devre dışı bir eşleme) ve silinmiş bir eşlemenin geçmişi (bir yönetici silene
+  kadar kalır): **yalnızca 127.0.0.1**. Her iki durumda da bir yönetici bunun yerine izin
+  verilen istemci IP'leriyle birlikte bir dinleme adresi verebilir (TLS'li bir eşlemenin
+  oynatması TLS'ini korur). Oynatma; boşta kalma süresi boyunca (varsayılan 10 dakika) hiçbir
+  istemci bağlı değilse, süre sınırında (varsayılan 1 saat, en çok 24 saat), eşlemesi
+  silinince, etkinleştirilince ya da devre dışı bırakılınca veya dinlediği yer değişince
+  (adres, izin verilen istemci IP'leri, TLS) ve portuna bir eşleme konunca kapanır. *Port* 0 boştaki herhangi bir portu alır; web
   arayüzünün, bir port havuzunun, bir CAN hattının bir hizmetinin, başka bir eşlemenin ya
   da başka bir oynatmanın portu geri çevrilir.
 - **Nereden:** bir eşlemenin Geçmiş sekmesindeki Oynatma kutusu (oradan bir oturum ya da
@@ -1570,7 +1581,8 @@ verir); aynı anda en çok 8 tanesi çalışır.
     `DELETE /api/v1/jobs/{id}`: durdurur.
 - **Kayıt:** denetim kaydında `replay_start` (adresiyle), `replay_stop` (kullanıcıyla) ve
   `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
-  geçmişinde `replay-start`, `replay-client`, `replay-end`.
+  geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
+  `replay-end` (geçmişi izleyiciler de okur; istemcilerin adresleri uygulama günlüğündedir).
 
 ## CAN hatları
 
