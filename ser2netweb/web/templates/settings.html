@@ -547,17 +547,20 @@
         'update_available': _("New ser2netweb release (found by the update check: Settings → Updates; once per release)"),
         'update_installed': _("ser2netweb updated (the first start of a newer version on this node)"),
         'update_failed': _("Update failed (an update this node installed itself did not work)"),
+        'content_match': _("Traffic content matched (a mapping’s content rules, set in its form: a text, regular expression or hex bytes in what the device sends or is sent)"),
+        'content_rule_off': _("Content rule switched off (searches of its regular expression took longer than 100 ms three times within 10 minutes; it stays off until it is switched on again in the mapping’s form; also sent where “Traffic content matched” is ticked)"),
       } %}
       {% set event_hints = {
         'client_connected': _("sends the client’s IP address"),
         'client_disconnected': _("sends the client’s IP address"),
         'login_failed': _("sends the account name, or “(unknown user)”, and the IP address"),
+        'content_match': _("sends an excerpt of the traffic, unless personal data is left out"),
       } %}
       {% for e in notify_events %}
       <label class="chk"><input type="checkbox" name="notify_event_{{ e }}" {% if e in notify.events %}checked{% endif %}> {{ event_labels[e] }}{% if e in event_hints %} <span class="muted">({{ event_hints[e] }})</span>{% endif %}</label>
       {% endfor %}
       <input type="hidden" name="notify_privacy_fields" value="1">
-      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> {{ _("Leave out personal data: IP addresses only as their network (10.0.5.x; IPv6 /48), no account names") }}</label>
+      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> {{ _("Leave out personal data: IP addresses only as their network (10.0.5.x; IPv6 /48), no account names, no traffic excerpts") }}</label>
       <label>{{ _("Repeat interval (minutes)") }} <span class="muted">({{ _("0 = every time") }})</span>
         <input type="number" name="notify_repeat_min" min="0" max="1440" step="any" value="{{ '%g'|format(notify.repeat_s / 60) }}"></label>
     </fieldset>

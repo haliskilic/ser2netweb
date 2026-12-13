@@ -51,7 +51,7 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "console-sequences", "change-history")
+                "fleet", "console-sequences", "change-history", "content-alerts")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -251,6 +251,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         try:
@@ -294,6 +295,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping, stored)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         existing = None
@@ -348,6 +350,23 @@ def build_api_routes(state: AppState) -> list[Route]:
         body.pop("status", None)     # read-only fields
         body.pop("live_change", None)
         body.pop("saved", None)
+        # the probe of the new regular expressions before the lock (it may take seconds:
+        # every other change would wait); under it, a rule still untested means the mapping
+        # changed meanwhile (412: send it again)
+        tested: set[str] = set()
+        before = state.config.get_mapping(mid)
+        if before is not None:
+            try:
+                ahead = MappingConfig.from_dict({**merge_patch(before.to_dict(), body),
+                                                 "id": mid})
+            except _BAD_INPUT:
+                ahead = None   # (refused under the lock, with the reason)
+            if ahead is not None:
+                try:
+                    tested = await ops.check_content_rules(ahead, before)
+                except ConfigError as e:
+                    return JSONResponse({"error": "validation", "detail": str(e)},
+                                        status_code=400)
         try:
             async with state.edit_config():
                 existing = state.config.get_mapping(mid)
@@ -373,6 +392,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                     await _check_tls_files(mapping)
                 except _BAD_INPUT as e:  # ConfigError is a ValueError
                     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
+                if ops.unprobed_rules(mapping, existing, tested):
+                    raise ops.StaleRevision(mid)
                 same = existing.to_dict() == mapping.to_dict()
                 if not same:
                     state.config.mappings[state.config.mappings.index(existing)] = mapping
@@ -812,6 +833,7 @@ _MAPPING_CLASSES = {
     "SerialAdvanced": config.SerialAdvanced, "NetworkSettings": config.NetworkSettings,
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
+    "ContentRule": config.ContentRule,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -832,6 +854,8 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
+    ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
 _NOTES = {
     ("MappingConfig", "id"): "Assigned by the server (1-64 letters, digits or _); "
@@ -899,6 +923,38 @@ _NOTES = {
     ("NetworkSettings", "tls_key_password"): "The password of an encrypted tls_key. Masked as "
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
+    ("MappingOptions", "content_rules"): "Content alerts (at most 20, API feature "
+                                         "content-alerts): a match is written to the "
+                                         "mapping's log and sent as the notification "
+                                         "content_match. Left out of an answer when there "
+                                         "are none.",
+    ("ContentRule", "name"): "What the notification calls the rule (at most 64 characters); "
+                             "\"\" = its pattern.",
+    ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
+                              "syntax; refused when it doesn't compile, matches an empty text "
+                              "or, new or changed, one search of a test text takes more than "
+                              "1 s on this node, twice, or its test can't be finished within "
+                              "the 5 s an edit's test may take; a shape that can take very long, such "
+                              "as (a+)+, or one whose test search took more than 25 ms gets a "
+                              "`warnings` entry; it runs in a process of its own, one search "
+                              "reads at most 1024 characters, and a rule with a search over "
+                              "100 ms of processor time in three batches within 10 minutes is "
+                              "switched off); hex: bytes such as \"02 FF 10\". Text and regex "
+                              "are matched line by line (CR or LF ends a line; a line once it "
+                              "is complete, and after a pause without new traffic: 1 s for "
+                              "what the device sends, such as a prompt, 5 s for what is sent "
+                              "to it) in the mapping's console_encoding, hex in the raw bytes.",
+    ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
+                                        "(enabled false; notification content_rule_off). "
+                                        "Cleared when the rule is enabled again.",
+    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes, written in "
+                                "at most 320 characters).",
+    ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
+                                  "sent to it (a serialbridge mapping: what port A / port B "
+                                  "sends); both.",
+    ("ContentRule", "min_interval_s"): "At most one notification of the rule per this many "
+                                       "seconds (1-86400); the matches in between are counted "
+                                       "in the next one (more_matches).",
 }
 # what the save-default and revert calls do (a mapping's; the CAN bus's alike)
 LIVE_SAVE_TEXT = (

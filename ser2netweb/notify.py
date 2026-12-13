@@ -22,9 +22,20 @@ Each enabled event is sent to the configured webhook (generic JSON, Slack, Micro
 Teams Workflows, Discord or Telegram) and/or by e-mail (SMTP), from a worker task so
 a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can/alerts.py)
 send can_alert / can_alert_cleared through emit(), the bus's name in the mapping's place.
+A mapping's content rules (ser2netweb/contentwatch.py) send content_match, with the rule's
+own interval instead of ``repeat_s`` and what the generic JSON webhook gets besides
+(``extra``: the rule, the direction, the time of the match, an excerpt), and
+content_rule_off when one was switched off because its regular expression took too long.
+The excerpt is what a device or a client sent: Slack, Discord and Teams get the content
+events' text as plain text (escaped, or in a card element without Markdown), so it can't
+mention anyone or show a link under another text.
 The same event for the same mapping (client events: and client address; failed sign-ins:
 per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
-out per minute.
+out per minute. content_match (CONTENT_EVENTS) has a queue and a sender of its own, and
+its budget is contentwatch's (NOTIFY_PER_MINUTE, shared fairly among the rules): however
+many rules match, the device and link events are neither held up nor left out for them,
+and content_rule_off, which is rare and must arrive, goes with them. An event left out (its
+budget used up, its queue full) doesn't count as sent for its repeat interval.
 The client events send the client's IP address, a failed sign-in the account name and the
 IP address; with ``mask_personal_data`` an address goes out only as its network and no
 account name at all (mask_address, sign_in_detail).
@@ -38,6 +49,7 @@ import contextlib
 import hmac
 import ipaddress
 import json
+import re
 import smtplib
 import socket
 import ssl
@@ -47,7 +59,7 @@ import urllib.request
 from collections import deque
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from . import __version__, certwatch, i18n, storage, user_agent
 from .config import node_name as configured_name
@@ -60,6 +72,12 @@ from .web import proxy
 POLL_S = 2.0
 DISK_CHECK_S = 60.0
 MAX_PER_MINUTE = 20
+# the traffic content matches (contentwatch.py): a queue and a sender of their own; their
+# budget is contentwatch's
+CONTENT_EVENTS = ("content_match",)
+CONTENT_QUEUE = 50
+# the events whose text holds traffic (an excerpt, a pattern): never read as markup
+PLAIN_EVENTS = ("content_match", "content_rule_off")
 TIMEOUT_S = 10.0
 MAX_KEYS = 4096  # events remembered for the repeat interval (the oldest go first)
 # the events whose detail is a client's address (bridge: "ip:port", IPv6 without brackets)
@@ -93,6 +111,8 @@ def title(event: str) -> str:
         "safe_values": _("safe values written"),
         "can_alert": _("CAN bus alert"),
         "can_alert_cleared": _("CAN bus alert over"),
+        "content_match": _("traffic content matched"),
+        "content_rule_off": _("content rule switched off"),
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),
@@ -363,22 +383,55 @@ def message(event: str, mapping: str, detail: str, url: str = "",
     return head, head + (f"\n{detail}" if detail else "") + (f"\n{url}" if url else "")
 
 
+def slack_text(text: str) -> str:
+    """`text` as Slack shows it as written: &, < and > escaped (Slack reads <!channel>,
+    <@user> and <url|link> in a message). For the content events, whose excerpt is what a
+    device or a client sent: it must not ping anyone or become a link."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+_DISCORD_MARKS = re.compile(r"([\\*_~`|\[\]()<>@:])")
+_DISCORD_LINE_MARKS = re.compile(r"(?m)^(\s*)(?:([#+-])|(\d+)\.)")
+
+
+def discord_text(text: str) -> str:
+    """`text` as Discord shows it as written: each Markdown mark escaped with a backslash
+    (no [masked](link), no **emphasis**, no heading, quote or list at a line's start, no
+    <link> or <@mention> form, no :emoji:). For the content events (see slack_text)."""
+    text = _DISCORD_MARKS.sub(r"\\\1", text)
+    return _DISCORD_LINE_MARKS.sub(
+        lambda m: m.group(1) + ("\\" + m.group(2) if m.group(2) else m.group(3) + "\\."), text)
+
+
 def webhook_body(fmt: str, event: str, mapping: str, detail: str, chat_id: str = "",
-                 url: str = "", name: str = "", instance_id: str = "") -> dict:
+                 url: str = "", name: str = "", instance_id: str = "",
+                 extra: Optional[dict] = None) -> dict:
+    """The webhook's message in format `fmt`. `extra`: more fields for the generic JSON
+    format (content_match: the rule, the direction, the excerpt ...); the other formats
+    have them in the text (the detail)."""
     head, text = message(event, mapping, detail, url, name)
+    plain = event in PLAIN_EVENTS   # (its text holds traffic: never read as markup)
     if fmt == "slack":
-        return {"text": text}
+        return {"text": slack_text(text) if plain else text}
     if fmt == "discord":  # shown as written: an @everyone or a mention in it pings no one
+        if plain:   # (the title stays as it is; the rest escaped)
+            first, _nl, rest = text.partition("\n")
+            text = first + ("\n" + discord_text(rest) if rest else "")
         return {"content": text[:2000], "allowed_mentions": {"parse": []}}
-    if fmt == "telegram":
+    if fmt == "telegram":   # (no parse_mode: plain text)
         return {"chat_id": chat_id, "text": text[:4096]}
     if fmt == "teams":  # Teams "Workflows" incoming webhook: an Adaptive Card message
+        # (a content event's detail as a TextRun, which has no Markdown: a TextBlock would
+        # show [text](link) as a link)
+        shown: dict[str, Any] = (
+            {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": detail or " "}]}
+            if plain else {"type": "TextBlock", "text": detail or " ", "wrap": True})
         return {"type": "message", "attachments": [{
             "contentType": "application/vnd.microsoft.card.adaptive",
             "content": {"type": "AdaptiveCard", "version": "1.4",
                         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
                         "body": [{"type": "TextBlock", "text": head, "weight": "Bolder", "wrap": True},
-                                 {"type": "TextBlock", "text": detail or " ", "wrap": True}]
+                                 shown]
                         + ([{"type": "TextBlock", "text": url, "wrap": True}] if url else [])}}]}
     # "node": the instance's name or the host name; "hostname" and "instance_id" (the
     # cluster id) tell instances on one host apart for a program
@@ -389,6 +442,8 @@ def webhook_body(fmt: str, event: str, mapping: str, detail: str, chat_id: str =
         body["instance_id"] = instance_id
     if url:  # only with a public URL (Settings -> Reverse proxy)
         body["url"] = url
+    for key, value in (extra or {}).items():
+        body.setdefault(key, value)   # (never in place of one of the fields above)
     return body
 
 
@@ -423,7 +478,7 @@ def ascii_url(url: str) -> str:
 
 
 def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
-                 name: str = "", instance_id: str = "") -> str:
+                 name: str = "", instance_id: str = "", extra: Optional[dict] = None) -> str:
     """POST the message to the webhook. Returns a warning, or "". A redirect (301/302/303)
     is followed, as a GET without the message: some receivers answer a POST they handled
     that way, others moved (http:// to https://, a new path) and never got the message, so
@@ -436,7 +491,7 @@ def send_webhook(settings, event: str, mapping: str, detail: str, url: str = "",
         raise OSError("the webhook URL must start with https:// (or http://)")
     body = json.dumps(webhook_body(settings.webhook_format, event, mapping, detail,
                                    str(settings.telegram_chat_id), url, name,
-                                   instance_id)).encode()
+                                   instance_id, extra)).encode()
     req = urllib.request.Request(  # noqa: S310 (http(s) only)
         ascii_url(target), data=body, method="POST",
         headers={"Content-Type": "application/json", "User-Agent": user_agent()})
@@ -538,10 +593,18 @@ def login(smtp: smtplib.SMTP, user: str, password: str) -> None:
     raise error or smtplib.SMTPException("No suitable authentication method found.")
 
 
+class _Queued(tuple):
+    """A queued event, (event, mapping, detail[, sent, channels, extra]), with its repeat
+    key and when emit() took it (to forget it for the repeat interval when it is left out)."""
+    key: tuple[str, str] = ("", "")
+    at: float = 0.0
+
+
 class Notifier:
     def __init__(self, state) -> None:
         self.state = state
         self._queue: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._content_queue: asyncio.Queue = asyncio.Queue(maxsize=CONTENT_QUEUE)
         self._last: dict[tuple[str, str], float] = {}
         self._sent: deque = deque()
         self._prev: dict = {}
@@ -561,7 +624,9 @@ class Notifier:
         self._prev = baseline(self.state.supervisor.all_status())
         self._started = time.monotonic()
         self._tasks = [asyncio.create_task(self._watch(), name="notify-watch"),
-                       asyncio.create_task(self._worker(), name="notify-send")]
+                       asyncio.create_task(self._worker(self._queue), name="notify-send"),
+                       asyncio.create_task(self._worker(self._content_queue),
+                                           name="notify-send-content")]
 
     async def stop(self) -> None:
         """Stop watching; what is queued (or being sent) gets DRAIN_S more to go out."""
@@ -571,7 +636,8 @@ class Notifier:
             with contextlib.suppress(asyncio.CancelledError):
                 await watcher
             with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._queue.join(), DRAIN_S)
+                await asyncio.wait_for(asyncio.gather(self._queue.join(),
+                                                      self._content_queue.join()), DRAIN_S)
         for t in self._tasks:
             t.cancel()
         for t in self._tasks:
@@ -581,31 +647,41 @@ class Notifier:
 
     def emit(self, event: str, key: str, mapping: str, detail: str = "",
              sent: Optional[Callable[[list[str], list[str]], Awaitable[None]]] = None,
-             channels: Optional[list[str]] = None) -> bool:
+             channels: Optional[list[str]] = None, extra: Optional[dict] = None,
+             repeat_s: Optional[float] = None) -> bool:
         """Queue an event if it is enabled and not a repeat; True when queued. A client
         event's address is masked here (mask_personal_data); its repeat key stays the
         address itself. `channels`: send it only to those of CHANNELS (None: to every one
         configured). `sent(tried, failed)` is awaited once the worker has tried it: the
         channels it was sent to and those that did not take it (all of them when the rate
-        limit held it back)."""
+        limit held it back). `extra`: more fields for the generic JSON webhook (see
+        webhook_body); `repeat_s`: this event's repeat interval instead of the settings'
+        (content_match: its rule limits it itself, 0). content_match (CONTENT_EVENTS) goes
+        to a queue of its own. An event that is not queued (its queue full) doesn't count
+        for its repeat interval."""
         s = self.settings
-        if not s.enabled or event not in s.events:
+        # (a content rule switched off also goes to whoever gets its matches: else its alerts
+        # would just stop)
+        if not s.enabled or (event not in s.events and not (
+                event == "content_rule_off" and "content_match" in s.events)):
             return False
         now = time.monotonic()
         last = self._last.get((event, key))
-        if last is not None and now - last < s.repeat_s:
+        if last is not None and now - last < (s.repeat_s if repeat_s is None else repeat_s):
+            return False
+        if s.mask_personal_data and event in CLIENT_EVENTS:
+            detail = mask_address(detail)
+        item = _Queued((event, mapping, detail)
+                       + ((sent, channels, extra) if sent or channels or extra else ()))
+        item.key, item.at = (event, key), now
+        try:
+            (self._content_queue if event in CONTENT_EVENTS else self._queue).put_nowait(item)
+        except asyncio.QueueFull:
             return False
         self._last.pop((event, key), None)  # added at the end: in the order of their times
         self._last[(event, key)] = now
         while len(self._last) > MAX_KEYS:
             del self._last[next(iter(self._last))]
-        if s.mask_personal_data and event in CLIENT_EVENTS:
-            detail = mask_address(detail)
-        try:
-            self._queue.put_nowait((event, mapping, detail)
-                                   + ((sent, channels) if sent or channels else ()))
-        except asyncio.QueueFull:
-            return False
         return True
 
     def _forget_expired(self) -> None:
@@ -707,40 +783,58 @@ class Notifier:
             self.disk_low = False
             self.state.log(f"the data disk has room again: {text}")
 
-    async def _worker(self) -> None:
+    async def _worker(self, queue: Optional[asyncio.Queue] = None) -> None:
+        """Send what `queue` gets (the device and link events' queue, or the content
+        events')."""
+        queue = self._queue if queue is None else queue
         while True:
-            # (event, mapping, detail[, sent, channels]): see emit
-            event, mapping, detail, *after = await self._queue.get()
-            sent, channels = (after + [None, None])[:2]
+            # (event, mapping, detail[, sent, channels, extra]): see emit
+            item = await queue.get()
+            event, mapping, detail, *after = item
+            sent, channels, extra = (after + [None, None, None])[:3]
             try:
-                tried, failed = await self._send(event, mapping, detail, channels)
+                tried, failed = await self._send(event, mapping, detail, channels, extra,
+                                                 queued=item)
                 if sent is not None:
                     try:
                         await sent(tried, failed)
                     except Exception as e:  # (its own: never the worker's end)
                         self.state.log(f"notifications: after {event}: {e}")
             finally:
-                self._queue.task_done()
+                queue.task_done()
 
     async def _send(self, event: str, mapping: str, detail: str,
-                    channels: Optional[list[str]] = None) -> tuple[list[str], list[str]]:
+                    channels: Optional[list[str]] = None,
+                    extra: Optional[dict] = None,
+                    queued: Any = None) -> tuple[list[str], list[str]]:
         """Send one event now, to `channels` (None: every one configured); the channels
-        it was sent to and those that did not take it (each failure is logged)."""
+        it was sent to and those that did not take it (each failure is logged). One left
+        out for the rate limit (MAX_PER_MINUTE; content_match: contentwatch's budget)
+        doesn't count for its repeat interval (`queued`: emit's item)."""
         tried = [c for c in configured_channels(self.settings)
                  if channels is None or c in channels]
         now = time.monotonic()
         while self._sent and now - self._sent[0] > 60:
             self._sent.popleft()
-        if len(self._sent) >= MAX_PER_MINUTE:
-            self.state.log(f"notifications: rate limit ({MAX_PER_MINUTE}/min), "
-                           f"not sent: {event} {mapping}")
-            return tried, tried
-        self._sent.append(now)
+        if event not in CONTENT_EVENTS:   # (content_match: contentwatch keeps its budget)
+            if len(self._sent) >= MAX_PER_MINUTE:
+                rule = f" rule {extra['rule']!r}" if extra and "rule" in extra else ""
+                self.state.log(f"notifications: rate limit ({MAX_PER_MINUTE}/min), "
+                               f"not sent: {event} {mapping}{rule}")
+                key = getattr(queued, "key", None)
+                if key is not None and self._last.get(key) == getattr(queued, "at", None):
+                    del self._last[key]
+                return tried, tried
+            self._sent.append(now)
         warnings: list[str] = []
-        # (channels only when some are asked for: a deliver of its own, a test's, need
-        # not know them)
-        errors = await self.deliver(event, mapping, detail, warnings=warnings,
-                                    **({} if channels is None else {"channels": channels}))
+        # (channels and extra only when there are some: a deliver of its own, a test's,
+        # need not know them)
+        more: dict[str, Any] = {}
+        if channels is not None:
+            more["channels"] = channels
+        if extra:
+            more["extra"] = extra
+        errors = await self.deliver(event, mapping, detail, warnings=warnings, **more)
         what = f"{event}, mapping {mapping!r}" if mapping else event
         for err in [str(e) for e in errors] + warnings:
             self.state.log(f"notifications: {err} ({what})")
@@ -748,7 +842,8 @@ class Notifier:
 
     async def deliver(self, event: str, mapping: str, detail: str,
                       settings=None, warnings: Optional[list] = None,
-                      channels: Optional[list[str]] = None) -> list["Failure"]:
+                      channels: Optional[list[str]] = None,
+                      extra: Optional[dict] = None) -> list["Failure"]:
         """Send to every configured channel now; returns the channels that failed (empty
         = all sent), and adds to *warnings* what was sent but may not have arrived (a
         redirected webhook). Messages are in the UI's default language (Settings -> Web UI
@@ -756,19 +851,20 @@ class Notifier:
         detail gives its text in that language), name the instance by its name (Settings ->
         Admin interface) or else the host name, and end with the UI's public URL when one is
         set (Settings -> Reverse proxy). `channels`: only those of CHANNELS (None: every
-        one)."""
+        one); `extra`: more fields for the generic JSON webhook."""
         s = settings or self.settings
         token = i18n.set_language(self.state.config.admin_ui.language)
         try:
             if event == "test" and not detail:
                 detail = _("If you can read this, ser2netweb can reach you.")
             return await self._deliver(s, event, mapping, detail,
-                                       [] if warnings is None else warnings, channels)
+                                       [] if warnings is None else warnings, channels, extra)
         finally:
             i18n.reset(token)
 
     async def _deliver(self, s, event: str, mapping: str, detail: str,
-                       warnings: list, channels: Optional[list[str]] = None) -> list["Failure"]:
+                       warnings: list, channels: Optional[list[str]] = None,
+                       extra: Optional[dict] = None) -> list["Failure"]:
         errors = []
         cfg = self.state.config
         url = proxy.public_url(cfg.admin_ui)
@@ -777,9 +873,10 @@ class Notifier:
             c for c in configured_channels(s) if c in channels]
         if "webhook" in use:
             try:
+                more: dict[str, Any] = {"extra": extra} if extra else {}   # (only then)
                 if warning := await asyncio.to_thread(send_webhook, s, event, mapping, detail,
                                                       url, name=name,
-                                                      instance_id=cfg.instance_id):
+                                                      instance_id=cfg.instance_id, **more):
                     warnings.append(warning)
             except Exception as e:
                 errors.append(Failure("webhook", s.webhook_format, e, s.webhook_url.strip()))

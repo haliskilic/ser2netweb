@@ -123,8 +123,10 @@ itself.
   names the host, the instance and the mapping. *Client connected / disconnected* add the
   client's IP address and port; *Failed sign-in to this UI* adds the account name (or
   `(unknown user)`) and the IP address; *Serial device lost* and *Mapping failed to start*
-  the error. *Leave out personal data* sends addresses only as their network (`10.0.5.x`,
-  IPv6 /48) and no account names; *Send each recipient a message of their own* keeps the
+  the error; *Traffic content matched* (a mapping's content rules, none by default) an
+  excerpt of the traffic around the match, as it is. *Leave out personal data* sends
+  addresses only as their network (`10.0.5.x`, IPv6 /48), no account names and no traffic
+  excerpts; *Send each recipient a message of their own* keeps the
   e-mail recipients from seeing each other. Where the data goes (and whether abroad) is up
   to the service you choose.
 - **LDAP sign-in:** the user name and password go to the directory server you set; its
@@ -164,7 +166,7 @@ itself.
 |---|---|---|
 | Settings → *Audit log* → *Web UI requests in all.log* | only changes and refused requests, or none | every page and change |
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: a commented line in `ser2netweb.service` and `ser2netweb@.service`; add it to `ser2netweb-standalone.service` with `systemctl edit`) | the log lines only in `all.log`, no journal / Docker copy | on |
-| Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names | off |
+| Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names, no traffic excerpts | off |
 | Settings → *Notifications* → *Send each recipient a message of their own* | one e-mail per recipient | off |
 | Settings → *Retention* | no log record, backup or trace older than that many days | off |
 | Settings → *Users* → *Remove LDAP / OIDC accounts not signed in for (days)* | unused directory accounts removed (never an admin, a local account or the last accounts) | off |
@@ -344,9 +346,10 @@ başka hiçbiri varsayılan olarak açık değildir.
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
   kurulumu ve eşlemeyi adlandırır. *İstemci bağlandı / bağlantısı kesildi* istemcinin IP
   adresini ve portunu; *Bu arayüzde başarısız giriş denemesi* hesap adını (ya da
-  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı
-  ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
-  gönderir, hesap adlarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
+  `(unknown user)`) ve IP adresini; *Seri cihaz kayboldu* ve *Eşleme başlatılamadı* hatayı;
+  *Trafik içeriği eşleşti* (bir eşlemenin içerik kuralları, varsayılan olarak hiç yok)
+  trafikten eşleşmenin çevresindeki bir alıntıyı olduğu gibi ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
+  gönderir, hesap adlarını ve trafik alıntılarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
   alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.
 - **LDAP girişi:** kullanıcı adı ve parola ayarladığınız dizin sunucusuna gider; rolü seçmek
@@ -387,7 +390,7 @@ başka hiçbiri varsayılan olarak açık değildir.
 |---|---|---|
 | Ayarlar → *Denetim kaydı* → *all.log'daki web arayüzü istekleri* | yalnızca değişiklikler ve reddedilen istekler, ya da hiçbiri | her sayfa ve değişiklik |
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: `ser2netweb.service` ve `ser2netweb@.service`'te yorum satırı olarak; `ser2netweb-standalone.service`'e `systemctl edit` ile ekleyin) | log satırları yalnızca `all.log`'da, journal / Docker kopyası yok | açık |
-| Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları yok | kapalı |
+| Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları ve trafik alıntıları yok | kapalı |
 | Ayarlar → *Bildirimler* → *Her alıcıya ayrı bir mesaj gönder* | her alıcıya ayrı e-posta | kapalı |
 | Ayarlar → *Saklama süresi* | o kadar günden eski log kaydı, yedek ya da trace kalmaz | kapalı |
 | Ayarlar → *Kullanıcılar* → *Giriş yapılmayan LDAP / OIDC hesaplarını kaldırma süresi* | kullanılmayan dizin hesapları kaldırılır (bir admin, yerel bir hesap ya da son hesaplar hiçbir zaman) | kapalı |

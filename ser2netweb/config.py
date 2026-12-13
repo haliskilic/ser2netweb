@@ -36,7 +36,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
-from . import __version__, envvars, i18n
+from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
 from .sequences import library as _library
 from .textfold import fold  # how names compare; still importable as ser2netweb.config.fold
@@ -1324,6 +1324,115 @@ def console_charset(encoding: str) -> str:
     return "".join("." if "\x80" <= c <= "\x9f" else c for c in chars)
 
 
+# A mapping's content rules (MappingOptions.content_rules; ser2netweb/contentrules.py says
+# what they match, ser2netweb/contentwatch.py runs them)
+CONTENT_RULES_MAX = contentrules.RULES_MAX
+CONTENT_MATCH_TYPES = contentrules.MATCH_TYPES
+CONTENT_DIRECTIONS = contentrules.DIRECTIONS
+CONTENT_INTERVAL_DEFAULT_S = contentrules.INTERVAL_DEFAULT_S
+
+
+@dataclass
+class ContentRule:
+    """A text, regular expression or hex pattern in a mapping's traffic: what the device
+    sends (from_device), what is sent to it (to_device; a serial-to-serial bridge: port A
+    sends, port B sends) or both. A match is written to the mapping's log and sent as the
+    notification content_match, at most once per min_interval_s (the matches in between
+    are counted in the next one). A regular expression whose search took too long is
+    switched off by ser2netweb (enabled false), disabled_reason saying when and why; it is
+    cleared when the rule is switched on again."""
+    name: str = ""                 # what the notification calls it ("" = its pattern)
+    match: str = "text"            # CONTENT_MATCH_TYPES
+    pattern: str = ""
+    direction: str = "from_device"  # CONTENT_DIRECTIONS
+    min_interval_s: int = contentrules.INTERVAL_DEFAULT_S
+    enabled: bool = True
+    disabled_reason: str = ""
+
+
+def content_rule_problem(rule: ContentRule) -> Optional[str]:
+    """Why `rule` can't be used (in the UI's language), None when it can. An edit refuses
+    such a rule (MappingConfig.validate_input); one stored in config.json is not used, with
+    a line in the mapping's log (contentwatch). A regular expression that may take long is
+    no problem here (content_rule_warnings; contentworker's time limit guards it)."""
+    low, high = contentrules.INTERVAL_RANGE_S
+    if not isinstance(rule.name, str) or len(rule.name) > contentrules.NAME_MAX \
+            or _CONTROL_CHARS.search(rule.name):
+        return _("the name is text of at most {0} characters, without control "
+                 "characters").format(contentrules.NAME_MAX)
+    if rule.match not in CONTENT_MATCH_TYPES:
+        return _("the match type must be one of {0}").format(_choices(CONTENT_MATCH_TYPES))
+    if rule.direction not in CONTENT_DIRECTIONS:
+        return _("the direction must be one of {0}").format(_choices(CONTENT_DIRECTIONS))
+    if not _is_int(rule.min_interval_s) or not low <= rule.min_interval_s <= high:
+        return _("the time between notifications must be {0} to {1} seconds").format(low, high)
+    if not isinstance(rule.enabled, bool):
+        return _("enabled must be true or false")
+    if not isinstance(rule.disabled_reason, str) or \
+            len(rule.disabled_reason) > contentrules.REASON_MAX:
+        return _("disabled_reason is text of at most {0} characters").format(
+            contentrules.REASON_MAX)
+    return contentrules.pattern_problem(rule.match, rule.pattern)
+
+
+def content_rule_text(index: int, rule: ContentRule, text: str) -> str:
+    """"Content rule 2 (Boot): <text>." for a rule's problem or warning (`index`: 0-based;
+    the name, when it has one, at most 40 characters)."""
+    name = contentrules.label(rule.name, "") if isinstance(rule.name, str) else ""
+    which = f"{index + 1} ({name[:39] + '…' if len(name) > 40 else name})" if name \
+        else str(index + 1)
+    return _("Content rule {0}: {1}.").format(which, text)
+
+
+def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
+    """What an edit is told about its regular expression rules whose search may take very
+    long (contentrules.regex_warning; in the UI's language): they are taken, and a search
+    that does take longer than contentrules.LIMIT_S switches the rule off."""
+    out = []
+    limit = f"{contentrules.LIMIT_S * 1000:g}"
+    for i, rule in enumerate(rules):
+        if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
+            took = contentrules.PROBED.get(rule.pattern, 0.0)   # (the edit's probe)
+            if took >= contentrules.LIMIT_S:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms on this machine, more than the {1} "
+                    "ms a search may take: traffic like it would switch the rule off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif took > contentrules.LIMIT_S * contentrules.WARN_PART:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms, near the {1} ms a search may take: "
+                    "on a slower or busier machine the rule may be switched off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif warning := contentrules.regex_warning(rule.pattern):
+                out.append(content_rule_text(i, rule, warning + _(
+                    " (if a search takes longer than {0} ms, the rule is switched off)").format(
+                        limit)))
+    return out
+
+
+def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[ContentRule]:
+    """options.content_rules as stored: a list of rule objects. Anything else is no list
+    of rules (a note: loading goes on without them, an edit refuses it), an entry that is
+    no object is left out (a note); each rule's values are read as its fields' types. A
+    rule that is on has no disabled_reason (a REST client that switches one on again needs
+    not clear it)."""
+    if value is None or value == []:
+        return []
+    if not isinstance(value, list):
+        notes.append(FieldNote(path, "invalid", value, [], "list"))
+        return []
+    out = []
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        rule = ContentRule(**_read_fields(ContentRule, item, notes, f"{path}[{i}]."))
+        if rule.enabled is True:
+            rule.disabled_reason = ""
+        out.append(rule)
+    return out
+
+
 @dataclass
 class MappingOptions:
     banner: str = ""
@@ -1393,13 +1502,20 @@ class MappingOptions:
     # sent to it gets no answer (a device that speaks when asked, e.g. Modbus RTU).
     no_data_alarm_s: int = 0
     no_data_reply_only: bool = False
+    # Content rules (ContentRule, at most CONTENT_RULES_MAX): a text, regular expression or
+    # hex pattern in the traffic is logged and notified (contentwatch.py). Written to
+    # config.json only when there are any (a release before 3.6.0 drops the key).
+    content_rules: list[ContentRule] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
                   path: str = "") -> "MappingOptions":
         d = dict(d or {})
         notes = [] if notes is None else notes
-        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path))
+        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path,
+                                             skip=("content_rules",)),
+                              content_rules=_content_rules(d.get("content_rules"), notes,
+                                                           path + "content_rules"))
         opts.idle_timeout_s = _legacy_seconds(opts.idle_timeout_s)
         opts.trace_both = trace_file_name(opts.trace_both)
         if not (_is_number(opts.trace_until) and math.isfinite(opts.trace_until)
@@ -2031,16 +2147,21 @@ class MappingConfig:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("input_notes", None)
+        if not d["options"]["content_rules"]:
+            # only when there are any: a config.json without them stays as it was
+            del d["options"]["content_rules"]
         return d
 
     def input_warnings(self) -> list[str]:
         """What an edit (REST API, import) is told about the data it sent: keys that are no
-        setting, settings replaced by supported ones (in the request's language; the REST
+        setting, settings replaced by supported ones, content rules whose regular expression
+        may take very long (content_rule_warnings) (in the request's language; the REST
         API's is English)."""
         unknown = [n.path for n in self.input_notes if n.kind == "unknown"]
         out = ([_("Not settings of this version, so they are ignored: {0}.").format(
             ", ".join(unknown))] if unknown else [])
-        return out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+        return (out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+                + content_rule_warnings(self.options.content_rules))
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -2201,6 +2322,7 @@ class MappingConfig:
         if self.options.console_encoding not in CONSOLE_ENCODINGS:
             raise ConfigError(_("Unknown console text encoding {0}: use one of {1}.").format(
                 repr(self.options.console_encoding), ", ".join(CONSOLE_ENCODINGS)))
+        self._validate_content_rules()
         if self.kind == "net" and self.network.protocol == "modbus":
             low, high = MODBUS_TIMEOUT_RANGE_S
             timeout = self.options.modbus_response_timeout_s
@@ -2394,6 +2516,18 @@ class MappingConfig:
                                    "certificate's key?"),
             }[e.kind]
             raise ConfigError(text.format(e.path, e.detail)) from None
+
+    def _validate_content_rules(self) -> None:
+        """The content rules an edit may set (content_rule_problem), at most
+        CONTENT_RULES_MAX; validate() leaves them alone (one stored that can't be used is
+        not used, with a line in the mapping's log)."""
+        rules = self.options.content_rules
+        if len(rules) > CONTENT_RULES_MAX:
+            raise ConfigError(_("A mapping has at most {0} content rules.").format(
+                CONTENT_RULES_MAX))
+        for i, rule in enumerate(rules):
+            if problem := content_rule_problem(rule):
+                raise ConfigError(content_rule_text(i, rule, problem))
 
     def _validate_udp_peer(self) -> None:
         """A UDP mapping's reply address and peer timeout (an edit's rules: a stored
@@ -3403,7 +3537,10 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values",
                  "can_alert", "can_alert_cleared",
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
-                 "update_available", "update_installed", "update_failed")
+                 "update_available", "update_installed", "update_failed",
+                 # a mapping's content rule matched its traffic, or was switched off because
+                 # its regular expression took too long (ser2netweb/contentwatch.py)
+                 "content_match", "content_rule_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")

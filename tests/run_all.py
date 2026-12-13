@@ -287,6 +287,7 @@ PORTABLE = [
     "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
     "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
@@ -305,6 +306,7 @@ SOCAT = [
     "test_web_e2e.py",
     "test_serial_reconnect.py",
     "test_no_data_alarm.py",
+    "test_content_alerts_e2e.py",  # content rules on a running mapping's traffic
 ]
 
 

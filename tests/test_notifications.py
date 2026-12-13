@@ -195,7 +195,8 @@ def test_repeat_keys():
     assert list(n._last) == [("login_failed", "10.9.0.2")], n._last
     s.repeat_s = 300
     for i in range(notify.MAX_KEYS + 50):
-        n.emit("login_failed", f"10.{i // 65536}.{i // 256 % 256}.{i % 256}", "", "x")
+        assert n.emit("login_failed", f"10.{i // 65536}.{i // 256 % 256}.{i % 256}", "", "x")
+        n._queue.get_nowait()   # (sent: one left in a full queue doesn't count as sent)
     assert len(n._last) == notify.MAX_KEYS and ("login_failed", "10.9.0.2") not in n._last
     print("repeat interval: a reconnecting client (new port) is one client; what is "
           f"remembered expires after repeat_s, at most {notify.MAX_KEYS} keys  OK")

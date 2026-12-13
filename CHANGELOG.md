@@ -29,6 +29,43 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
   compiled and run in a separate worker process with a time limit (a too slow or invalid one
   is refused when saved, or fails its step), never in ser2netweb's own process.
+- **Notifications on traffic content** (#194, [guide](docs/GUIDE.md#content-alerts)): a
+  mapping can have up to 20 content rules (the mapping form's *Content alerts*,
+  `options.content_rules` in the REST API) — a text, a regular expression or hex bytes in
+  what the device sends, what is sent to it, or both, each with a name, the least time
+  between its notifications (60 s by default) and an on/off switch. A match is written to
+  the mapping's log and sent as the new notification *Traffic content matched*
+  (`content_match`, ticked in Settings → *Notifications*) with the rule, the direction, the
+  time and a short excerpt; the generic JSON webhook gets them as fields (`mapping_id`,
+  `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …); Slack, Discord and
+  Teams get the excerpt as plain text (no pings, no masked links, no formatting). The
+  matches a rule's interval holds back are counted in its next notification; the content
+  notifications have a queue and a limit of their own (10 a minute, shared fairly: the rules
+  that notified lately share 6, each its part; one held back waits, its match logged at once,
+  and goes out as soon as there is room, the longest unnotified rule first, so a rare alert
+  goes out within a minute), so they never hold up or use up the device and link events'.
+  The rules run off the event loop on
+  what the mapping's runner hands to its monitors, find a pattern split over several reads,
+  match text line by line in the mapping's console text encoding — a line once it is
+  complete (also after a pause without traffic: a second for what the device sends, a
+  prompt; five seconds for what is sent to it), never while it is still arriving — and hex
+  in the raw bytes; text and hex rules search each
+  batch in C code. **Regular expressions run in a separate process**, fed by a thread of
+  their own with the mappings taking turns, where each search (at most 1024 characters) may
+  take 100 ms of processor time; a rule over it in three batches within 10 minutes is
+  switched off —
+  written disabled with the reason (`disabled_reason`, live and in `config.json`), logged
+  and sent as the new notification *Content rule switched off* (`content_rule_off`, also
+  where *Traffic content matched* is ticked) — and a search that can't be stopped ends the
+  process, which starts afresh, so the other rules, the data and the web UI go on. A save
+  runs each new or changed regular expression over test texts first and refuses one whose
+  search takes ten times the limit there (and warns about one over it or near it); the
+  shapes known to take long (`(a+)+`,
+  `.*a.*b`, a back reference) are warned about. With *Leave out personal data* on,
+  `content_match` carries no excerpt (the rule, the direction, the time and the mapping
+  only). The rules are mapping settings, live until saved as default. REST API
+  feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
+  release before 3.6.0 drops them).
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**

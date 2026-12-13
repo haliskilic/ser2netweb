@@ -61,6 +61,40 @@
   </details>
 {% endmacro %}
 
+{#- a content rule's row; its fields are named opt_cr<N>_<key> (app.js numbers the rows
+    after an add or a remove, and sets opt_content_rules_shown to how many there are). The
+    template's row (r none) has no names: it is no part of the form until it is added. #}
+{% macro cr_field(i, named, key) %}{% if named %} name="opt_cr{{ i }}_{{ key }}"{% endif %} data-cr="{{ key }}"{% endmacro %}
+{% macro content_rule_row(i, r) %}
+{%- set match = r.match if r else 'text' %}
+{%- set named = r is not none %}
+<div class="list-row" data-cr-row>
+  <div class="grid3">
+    <label>{{ _("Rule name") }} <input type="text"{{ cr_field(i, named, 'name') }} value="{{ r.name if r else '' }}" maxlength="64" placeholder="{{ _('blank: its pattern') }}"></label>
+    <label>{{ _("Match") }}
+      <select{{ cr_field(i, named, 'match') }}>
+        {% for value, label in [("text", _("Text")), ("regex", _("Regular expression")), ("hex", _("Hex bytes"))] %}<option value="{{ value }}" {% if value == match %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label class="chk chk-pad"><input type="checkbox"{{ cr_field(i, named, 'enabled') }} {% if not r or r.enabled is sameas true %}checked{% endif %}> {{ _("On") }}</label>
+  </div>
+  {%- set examples = {'text': _('e.g. %(example)s', example='ALARM'), 'regex': _('e.g. %(example)s', example='TEMP=(\\d+)'), 'hex': _('e.g. %(example)s', example='02 FF 10')} %}
+  <label>{{ _("Pattern") }} <input type="text" class="mono"{{ cr_field(i, named, 'pattern') }} value="{{ r.pattern if r else '' }}" maxlength="400"{% if r is not none %} required{% endif %} placeholder="{{ examples[match] if match in examples else '' }}" data-ph-text="{{ examples.text }}" data-ph-regex="{{ examples.regex }}" data-ph-hex="{{ examples.hex }}" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+  <div class="grid3">
+    <label>{{ _("In") }}
+      <select{{ cr_field(i, named, 'direction') }}>
+        {% for value, label in [("from_device", _("What the device sends")), ("to_device", _("What is sent to the device")), ("both", _("Both directions"))] %}<option value="{{ value }}" {% if r and value == r.direction %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+    <label>{{ _("Notify at most every (s)") }} <input type="number"{{ cr_field(i, named, 'interval_s') }} min="1" max="86400" value="{{ r.min_interval_s if r else 60 }}"{% if r is not none %} required{% endif %}></label>
+    <div class="row-actions start chk-pad"><button type="button" class="btn sm danger" data-cr-remove>{{ _("Remove") }}</button></div>
+  </div>
+  {#- why ser2netweb switched it off (its search took too long): kept while it is off #}
+  {%- if r and r.disabled_reason and r.enabled is not sameas true %}
+  <p class="muted mb-sm">{{ _("Switched off by ser2netweb: %(why)s. Tick On to run it again.", why=r.disabled_reason) }}</p>
+  {%- endif %}
+  <input type="hidden"{{ cr_field(i, named, 'reason') }} value="{{ r.disabled_reason if r else '' }}">
+</div>
+{%- endmacro %}
+
 {% set ip_values = ips | map(attribute='value') | list %}
 {% set bind_choice = '*' if mapping.network.both_families else mapping.network.bind_ip %}
 {% set bind_is_custom = bind_choice not in ip_values %}
@@ -372,6 +406,20 @@
     </div>
     {% endif %}
   </fieldset>
+
+  {% if 'content_rules' not in hide %}
+  {% set rules = mapping.options.content_rules %}
+  {%- set cr_max = content_rules_max|default(20) %}
+  <fieldset data-content-rules data-max="{{ cr_max }}">
+    <legend>{{ _("Content alerts") }} <span class="muted">({{ _("a text, regular expression or hex bytes in the traffic: log line and notification") }})</span></legend>
+    <p class="muted mb-sm">{{ _("A match is written to the mapping’s log and sent with a short excerpt to the notifications that have “Traffic content matched” ticked (Settings → Notifications). Text and regular expressions are matched line by line in the console text encoding, a line once it is complete or after a pause without new traffic (a second for what the device sends: a prompt; five seconds for what is sent to it); hex bytes in the raw bytes. On a serial-to-serial bridge, the device is port A.") }}</p>
+    <p class="muted mb-sm">{{ _("The excerpt goes to the notification services, unless Settings → Notifications leaves out personal data: make no rule that matches passwords or other secrets typed to the device.") }}</p>
+    <input type="hidden" name="opt_content_rules_shown" value="{{ rules|length }}" data-cr-count>
+    <div data-cr-rows>{% for r in rules %}{{ content_rule_row(loop.index0, r) }}{% endfor %}</div>
+    <template data-cr-template>{{ content_rule_row(0, none) }}</template>
+    <button type="button" class="btn sm" data-cr-add{% if rules|length >= cr_max %} disabled{% endif %}>{{ _("Add a rule") }}</button>
+  </fieldset>
+  {% endif %}
 
   <fieldset data-show-when="kind=net">
     <legend>{{ _("MQTT publishing") }} <span class="muted" data-show-when="network_protocol=raw,telnet,rfc2217">({{ _("serial lines → broker; needs paho-mqtt") }})</span><span class="muted" data-show-when="network_protocol=modbus">({{ _("Modbus points → broker, commands → writable points; needs paho-mqtt") }})</span></legend>

@@ -13,10 +13,10 @@ import json
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from ... import i18n, importer, live
+from ... import contentrules, contentworker, i18n, importer, live
 from ...config import (
-    ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
-    sparkplug_identity, valid_mapping_id,
+    ConfigError, ContentRule, MappingConfig, _ip_overlaps, content_rule_text, mapping_revision,
+    mqtt_clashes, serial_conflict, sparkplug_identity, valid_mapping_id,
 )
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
@@ -86,6 +86,7 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
         mapping.validate_input()
         await asyncio.to_thread(mapping.check_tls_files)  # (reads the files)
         await asyncio.to_thread(mapping.check_mqtt_tls_files)
+        await check_content_rules(mapping, existing)
     # ConfigError is a ValueError; values of the wrong type are read as the right one
     # (config._read_fields), so the others only guard a check that still trips over one
     except (ValueError, TypeError, AttributeError, OverflowError) as e:
@@ -113,6 +114,49 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
+
+
+def unprobed_rules(m: MappingConfig, stored: Optional[MappingConfig] = None,
+                   tested: Iterable[str] = ()) -> list[tuple[int, ContentRule]]:
+    """The rules of `m` an edit's probe tests: the enabled regular expressions whose pattern
+    `stored` (the mapping as it is, when one is edited) has not as an enabled regular
+    expression rule, nor `tested` (probed by this request already)."""
+    had = {r.pattern for r in (stored.options.content_rules if stored is not None else [])
+           if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True}
+    had.update(tested)
+    return [(i, r) for i, r in enumerate(m.options.content_rules)
+            if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True
+            and isinstance(r.pattern, str) and r.pattern not in had
+            and contentrules.regex_problem(r.pattern) is None]
+
+
+async def check_content_rules(m: MappingConfig,
+                              stored: Optional[MappingConfig] = None) -> set[str]:
+    """An edit's test of the mapping's new regular expression rules (unprobed_rules;
+    contentworker.PROBE), never under the config lock (it may take seconds: every other
+    change would wait), at most contentworker.PROBE_S. One whose search of a test text takes
+    many times the worker's limit (contentworker.REFUSE_S, twice) is refused with
+    ConfigError (it would be switched off at once), as is one the test could not get to in
+    time; a rule already stored never holds up an edit. One near the limit or over it, and
+    the shapes that may take long, are warned about (MappingConfig.input_warnings). The
+    patterns it tested (and passed). The form, a cluster peer's save, the REST API (POST,
+    PUT, PATCH)."""
+    rules = unprobed_rules(m, stored)
+    slow, untested = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    for i, r in rules:
+        if r.pattern in slow:
+            raise ConfigError(content_rule_text(i, r, _(
+                "one search of a test text took longer than {0} s on this machine (a search "
+                "may take {1} ms), so the rule would be switched off at once; make the "
+                "regular expression simpler").format(
+                    f"{contentworker.REFUSE_S:g}", f"{contentrules.LIMIT_S * 1000:g}")))
+    for i, r in rules:
+        if r.pattern in untested:
+            raise ConfigError(content_rule_text(i, r, _(
+                "its regular expression could not be tested within {0} s (the test of an "
+                "edit's new regular expressions may take that long); save fewer new ones at "
+                "a time, or make them simpler").format(f"{contentworker.PROBE_S:g}")))
+    return {r.pattern for _i, r in rules}
 
 
 def edit_conflict(config: AppConfig, m: MappingConfig) -> str:

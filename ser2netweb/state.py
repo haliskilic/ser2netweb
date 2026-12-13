@@ -43,6 +43,7 @@ from .config import (
     AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
     valid_mapping_id,
 )
+from .contentwatch import ContentWatch
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
@@ -759,6 +760,9 @@ class AppState:
         # uploaded imports waiting for the user to confirm the preview: token -> item
         self.pending_imports: dict[str, dict] = {}
         self.notifier = Notifier(self)
+        # the mappings' content rules on their traffic (ser2netweb/contentwatch.py); its
+        # add_recorder() hands each match to whoever records them
+        self.content = ContentWatch(self)
         self.captures = Captures(self)  # timed captures (ser2netweb/capture.py)
         self.certwatch = CertWatch(self)  # TLS certificates about to end (certwatch.py)
         # looking for a new release (ser2netweb/updates/service.py)
@@ -1571,6 +1575,7 @@ class AppState:
         await self.can.start_all()
         await self.cluster.start()  # no-op unless the LAN cluster is enabled + keyed
         await self.notifier.start()
+        await self.content.start()
         await self.captures.start()
         await self.clockwatch.start()
         await self.updates.start()  # (nothing at all while updates.mode is off)
@@ -1598,6 +1603,7 @@ class AppState:
         await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()
+        await self.content.stop()
         await self.notifier.stop()
         await self.cluster.stop()
         await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
