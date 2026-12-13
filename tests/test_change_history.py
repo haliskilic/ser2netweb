@@ -68,6 +68,7 @@ def config(**extra) -> dict:
                            token("00000000000000e2", "robot", OP_T, "operator"),
                            token("00000000000000e3", "root", ADMIN_T, "admin")],
             "ldap": {"bind_dn": "cn=reader", "bind_password": "bind-secret"},
+            # fixed port: both mappings are disabled (mapping()): they never listen
             "mappings": [mapping(A, "alpha", 45201,
                                  mqtt={"host": "broker", "password": "broker-secret"}),
                          mapping(B, "beta", 45202, serial={"port": "/dev/s2n-b",
