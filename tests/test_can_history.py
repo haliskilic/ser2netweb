@@ -1097,8 +1097,8 @@ def test_transmit_results_handed_over_in_runs():
         tx = n // every + (1 if n % every else 0)
         assert (line.tx, line.rx, len(pending)) == (tx, n - tx, 0), (line.tx, line.rx)
         assert tx / took >= 10_000, f"{tx / took:.0f} transmit results/s with a busy thread"
-        if every == 1:   # (runs of transmit results: one call per OFFER_FRAMES of them)
-            assert line.calls <= n // 512 + 2, line.calls
+        if every == 1:   # (runs of transmit results: one call per OFFER_TX of them)
+            assert line.calls <= n // 128 + 2, line.calls
     print("transmit results go to the line in runs: >= 10 000 per second with another busy "
           "thread in the process  OK")
 

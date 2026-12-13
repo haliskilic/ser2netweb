@@ -83,6 +83,8 @@ LOG = logging.getLogger("ser2net.can.history")
 QUEUE_FRAMES = 100_000   # frames queued and held for the line, at most (then dropped, counted)
 OFFER_FRAMES = 512       # frames handed to the line at a time (the writer packs one at a go)
 OFFER_MIN = 64           # ... at least, when the history's memory budget is short of room
+OFFER_TX = 128           # transmit results at a time (their records are built in this thread:
+                         # about 0.3 ms of CPU for 128, so the thread yields that often)
 RING_CHUNK = 5000        # frames taken from the ring at a time to fill a gap
 RETRY_S = 0.05           # how often frames the history had no room for are offered again
 TICK_S = 0.5             # the thread looks for frames dropped at the end of a burst this often
@@ -513,9 +515,9 @@ class BusHistory:
         self._pending.append(("tx", self._sid(hub_sid), frame, result, hub_sid))
 
     def _offer(self) -> None:
-        """Hands what waits to the line, in order, in runs of up to OFFER_FRAMES: frames
-        (offer_can_rx) and transmit results (offer_can_tx_many; one at a time through
-        offer_can_tx on a line without it). While the line's memory budget has no room,
+        """Hands what waits to the line, in order, in runs: up to OFFER_FRAMES frames
+        (offer_can_rx), up to OFFER_TX transmit results (offer_can_tx_many; one at a time
+        through offer_can_tx on a line without it). While the line's memory budget has no room,
         tries smaller runs, then again every RETRY_S (stopping: until stop()'s time is up,
         then what is left is a GAP record). The handed-over head is removed once."""
         pending = self._pending
@@ -530,7 +532,7 @@ class BusHistory:
             while i < n_all:
                 is_tx = type(pending[i]) is tuple
                 j = i + 1
-                end = min(n_all, i + size)
+                end = min(n_all, i + (min(size, OFFER_TX) if is_tx else size))
                 while j < end and (type(pending[j]) is tuple) is is_tx:
                     j += 1
                 run = pending[i:j]
