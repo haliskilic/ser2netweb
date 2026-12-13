@@ -516,9 +516,9 @@ def test_replay_slot():
     from ser2netweb.web.server import TEMPLATES_DIR
 
     env = jinja2.Environment(loader=jinja2.ChoiceLoader([
-        jinja2.FileSystemLoader(TEMPLATES_DIR),
         jinja2.DictLoader({"_history_replay_mapping.html":
-                           '<div id="plugged" data-key="{{ history.key }}"></div>'})]),
+                           '<div id="plugged" data-key="{{ history.key }}"></div>'}),
+        jinja2.FileSystemLoader(TEMPLATES_DIR)]),
         autoescape=True)
     env.globals["_"] = lambda s, **kw: s % kw if kw else s
     ctx = {"key": data.MAPPING_KEY, "label": "PLC-1", "kind": "mapping", "content": True,
@@ -530,7 +530,17 @@ def test_replay_slot():
     page = env.get_template("_history.html").render(history={**ctx, "kind": "can",
                                                              "key": data.BUS_KEY}, base="")
     assert 'id="plugged"' not in page, "no CAN plug-in: an empty slot"
-    print("replay slot: _history_replay_<kind>.html is included when it exists  OK")
+    # the serial lane's Replay box, as shipped: loaded for an operator, nothing for a viewer
+    real = jinja2.Environment(loader=jinja2.FileSystemLoader(TEMPLATES_DIR), autoescape=True)
+    real.globals["_"] = env.globals["_"]
+    page = real.get_template("_history.html").render(history=ctx, base="/s2n")
+    slot = page.split('data-history-slot="replay">', 1)[1]
+    assert slot.lstrip().startswith(
+        f'<div hx-get="/s2n/api/history/{data.MAPPING_KEY}/replay" hx-trigger="load"'), slot[:200]
+    page = real.get_template("_history.html").render(history={**ctx, "content": False}, base="")
+    assert "/replay" not in page.split('data-history-slot="replay">', 1)[1].split("</div>", 1)[0]
+    print("replay slot: _history_replay_<kind>.html is included when it exists; a mapping's "
+          "is the serial Replay box, for operators  OK")
 
 
 def test_actor_shown(a, sessions):

@@ -1,0 +1,4 @@
+{#- A mapping's History tab's replay slot (_history.html): the Replay box (routes/replay.py,
+    _replay.html), loaded when the tab is shown, for whoever may see the traffic (operators
+    and admins). The tab's "Replay…" buttons (a session, the events shown) fill it in. #}
+{% if history.content %}<div hx-get="{{ base }}/api/history/{{ history.key }}/replay" hx-trigger="load" hx-swap="outerHTML"></div>{% endif %}

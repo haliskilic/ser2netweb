@@ -1682,14 +1682,17 @@ def main():
                     for view in ("Log", "Monitor", "Edit", "Trace", "History"):
                         dashboard()
                         open_view(TR[view] if lang == "tr" else view)
-                        if view == "History":  # its sessions, then its events
+                        if view == "History":  # its sessions, then its events (a row may
+                            # say "Replay…": the serial Replay box is in the tab's slot)
                             page.wait_for_function(
                                 "() => { const b = document.querySelector('#form-panel"
-                                " [data-h-sessions]'); return b && !b.textContent.includes('…'); }")
+                                " [data-h-sessions]'); return b && (b.querySelector("
+                                "'tr.history-session') || !b.textContent.includes('…')); }")
                             page.click("#form-panel [data-h-tab=events]")
                             page.wait_for_function(
                                 "() => { const b = document.querySelector('#form-panel"
-                                " [data-h-events]'); return b && !b.textContent.includes('…'); }")
+                                " [data-h-events]'); return b && (b.querySelector('tr.h-ev')"
+                                " || !b.textContent.includes('…')); }")
                         if view == "Monitor":  # xterm.js opened the console and FitAddon sized it
                             page.wait_for_selector("#term .xterm-screen")
                             cols = page.evaluate("() => document.getElementById('term')._term.cols")

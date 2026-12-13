@@ -523,6 +523,10 @@ tr.live-removed td.col-name > span:first-child { text-decoration: line-through; 
 .row-actions .live-actions .btn { white-space: normal; text-align: center; }
 /* the Replay box of a History tab (_replay.html): its number fields stay narrow */
 .replay input[type=number] { width: 7rem; }
+/* ... and its fields stay in a narrow History tab (a mode's long name: the select wraps
+   under its label and takes the tab's width at most) */
+.replay .toolbar > label { max-width: 100%; }
+.replay select { max-width: 100%; }
 /* the traffic history's History tab (_history.html, static/history.js): the header facts,
    the events (line events and gaps stand out, Modbus decoded under the bytes) */
 .history-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin-bottom: 8px; }
