@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import gc
 import json
 import os
@@ -40,6 +41,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tracemalloc
 from unittest import mock
@@ -62,6 +64,7 @@ OP_T, VIEW_T = "s2n_replay-op", "s2n_replay-view"
 A, B, G = "a00000000001", "b00000000001", "c00000000001"
 OUT, ONE = "d00000000001", "e00000000001"   # a connect-out mapping, one with 1 connection
 RR, G2, O2, TL = "f00000000001", "f00000000002", "f00000000003", "f00000000004"
+DN, TR = "f00000000005", "f00000000006"
 ADMIN_T = "s2n_replay-admin"
 
 
@@ -104,6 +107,8 @@ def config(tls: tuple[str, str] | None = None) -> dict:
                              "bind_ip": "127.0.0.1", "port": free_port(),
                              "max_connections": 1}},
                          m(RR, "rr", max_connections=8),
+                         m(DN, "dn", max_connections=8),
+                         m(TR, "tr", max_connections=8),
                          m(G2, "gw2", protocol="modbus"),
                          {**m(O2, "out2"), "enabled": False, "network": {
                              "mode": "client", "remote_host": "10.1.2.3",
@@ -200,6 +205,7 @@ def test_replay() -> None:
                 run(a)
                 run_review(a)
                 run_rereview(a, tls is not None)
+                run_round4(a, tls is not None)
             finally:
                 a.loop.run_until_complete(a.state.replays.close())
                 a.loop.run_until_complete(a.state.history.close())
@@ -953,6 +959,329 @@ def run_rereview(a: App, tls: bool) -> None:
         print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
     else:
         print("binding: TLS SKIPPED (no openssl)")
+
+
+def run_round4(a: App, tls: bool) -> None:
+    """The regressions of the third review of PR #210, through the app's own replays."""
+    loop = a.loop
+    robot, root = Client(a, token=OP_T), Client(a, token=ADMIN_T)
+    replays, hist = a.state.replays, a.state.history
+    dn, tr = mapping_key(DN), mapping_key(TR)
+    dline = hist.line(dn)
+
+    def flush(key: str) -> None:
+        hist.store(key).flush().result(30)
+
+    # ---- reply: the client takes what was written before more is (a short request with
+    # a long answer, sent many times in one read), plain and over TLS
+    big = os.urandom(64 * 1024)
+    sid = dline.open_session("raw", "10.0.2.1:1")
+    dline.to_device(sid, b"?")
+    dline.from_device(big)
+    dline.close_session(sid)
+    flush(dn)
+    n = 300
+
+    async def flood(port: int, ctx=None) -> tuple[int, int]:
+        r, w = await asyncio.open_connection("127.0.0.1", port, ssl=ctx)
+        w.write(b"?" * n)
+        await w.drain()
+        await asyncio.sleep(0.5)          # (reads nothing meanwhile)
+        job = next(j for j in replays.running() if j.port == port)
+        held = max(c.writer.transport.get_write_buffer_size() for c in job.clients)
+        answered = job.answered
+        got = 0
+        while got < n * len(big):
+            got += len(await asyncio.wait_for(r.read(1 << 20), 30))
+        w.close()
+        assert got == n * len(big), got
+        return held, answered
+    st, job = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply",
+                                                                  "session": sid})
+    assert st == 201, job
+    held, answered = loop.run_until_complete(flood(job["port"]))
+    assert held <= 4 * len(big) and answered < n, (held, answered)
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    note = f"plain (buffer {held // 1024} KB, {answered} of {n} answered while not read)"
+    if tls:
+        tkey = mapping_key(TL)
+        tline = hist.line(tkey)
+        sid_t = tline.open_session("raw", "10.0.2.2:1")
+        tline.to_device(sid_t, b"?")
+        tline.from_device(big)
+        tline.close_session(sid_t)
+        flush(tkey)
+        st, job = root.call("POST", f"/api/v1/history/{tkey}/replay",
+                            {"mode": "reply", "session": sid_t, "bind": "127.0.0.1",
+                             "allowed": ["127.0.0.1"]})
+        assert st == 201, job
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        held, answered = loop.run_until_complete(flood(job["port"], ctx))
+        # (asyncio's TLS transport buffers up to 512 KB of its own before it pauses)
+        assert held <= 512 * 1024 + 4 * len(big) and answered < n, (held, answered)
+        root.call("DELETE", f"/api/v1/jobs/{job['id']}")
+        note += f", TLS (buffer {held // 1024} KB, {answered} answered)"
+    print(f"reply: backpressure within a read: {note}  OK")
+
+    # ---- reply-index builds: one at a time on a thread of their own (a timed replay
+    # starts and ends meanwhile), given up when their start is, when the line is cleared
+    # and at shutdown, bounded in time
+    d_first = time.time_ns()
+    for i in range(20_000):
+        dline.from_device(b"%07d\n" % i)
+    flush(dn)
+    release = threading.Event()
+    real_build = replay_mod.ReplyIndex.build
+
+    def held_build(self, folder, spec, cancel=None):
+        release.wait(20)
+        return real_build(self, folder, spec, cancel)
+
+    async def timed_meanwhile() -> tuple[float, float]:
+        builds = [asyncio.ensure_future(replays.start(replay_mod.ReplaySpec.of(
+            dn, {"mode": "reply", "session": sid}), user="op")) for _ in range(2)]
+        await asyncio.sleep(0.2)
+        t0 = time.monotonic()
+        job = await replays.start(replay_mod.ReplaySpec.of(dn, {"mode": "timed",
+                                                                "speed": 0}), user="op")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        assert await asyncio.wait_for(r.read(10), 5)
+        w.close()
+        started = time.monotonic() - t0
+        t0 = time.monotonic()
+        await replays.stop(job.id)
+        stopped = time.monotonic() - t0
+        release.set()
+        for job in await asyncio.gather(*builds):
+            await replays.stop(job.id)
+        return started, stopped
+    with mock.patch.object(replay_mod.ReplyIndex, "build", held_build):
+        started, stopped = loop.run_until_complete(timed_meanwhile())
+    assert started < 3 and stopped < 2, (started, stopped)
+
+    real_side = replay_mod._device_side
+
+    def slow_side(ev):
+        time.sleep(0.0002)
+        return real_side(ev)
+
+    def build_thread_free() -> float:
+        t0 = time.monotonic()
+        replay_mod._BUILD_POOL[0].submit(lambda: None).result(10)
+        return time.monotonic() - t0
+
+    async def given_up(how: str) -> float:
+        task = asyncio.ensure_future(replays.start(replay_mod.ReplaySpec.of(
+            dn, {"mode": "reply"}), user="op"))
+        while not replays._builds:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)
+        if how == "cancel":
+            task.cancel()
+        elif how == "clear":
+            await replays.history_cleared(dn, "history cleared")
+        else:
+            await replays.close()
+        with contextlib.suppress(asyncio.CancelledError, replay_mod.ReplayRefused):
+            await task
+        return await asyncio.to_thread(build_thread_free)
+    with mock.patch.object(replay_mod, "_device_side", slow_side), \
+            mock.patch.object(replay_mod, "CHECK_EVERY", 64):
+        frees = {how: loop.run_until_complete(given_up(how))
+                 for how in ("cancel", "clear", "close")}
+        with mock.patch.object(replay_mod, "BUILD_MAX_S", 0.3):
+            t0 = time.monotonic()
+            st, job = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply"})
+            took = time.monotonic() - t0
+    assert all(t < 1.5 for t in frees.values()), frees
+    assert st == 201 and job["recorded"]["truncated"] is True and took < 5, (took, job)
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    print(f"reply builds: one at a time beside the timed reads (a start {started:.2f} s, "
+          f"an end {stopped:.2f} s), given up at once ({frees}), bounded in time  OK")
+
+    # ---- timed: what is due within a slice goes in one write (8 clients of a 1 ms stream)
+    tline = hist.line(tr)
+    t_first = time.time_ns()
+    for i in range(1500):
+        tline.from_device(b"%04d" % i)
+        time.sleep(0.001)
+    flush(tr)
+    writes: dict[int, int] = {}
+    real_write = replay_mod.ReplayJob._write
+
+    def counted(self, client, data):
+        writes[id(client)] = writes.get(id(client), 0) + 1
+        real_write(self, client, data)
+
+    async def dense() -> tuple[float, list[int]]:
+        job = await replays.start(replay_mod.ReplaySpec.of(tr, {
+            "mode": "timed", "speed": 1, "from": t_first}), user="op")
+        ticks = 0
+        stop = asyncio.Event()
+
+        async def meter() -> None:
+            nonlocal ticks
+            while not stop.is_set():
+                sum(range(2000))
+                ticks += 1
+                await asyncio.sleep(0)
+
+        async def client() -> int:
+            r, w = await asyncio.open_connection("127.0.0.1", job.port)
+            got = 0
+            while got < 4 * 1500:
+                got += len(await asyncio.wait_for(r.read(1 << 16), 10))
+            w.close()
+            return got
+        m = asyncio.ensure_future(meter())
+        await asyncio.sleep(0.5)
+        idle = ticks / 0.5
+        ticks = 0
+        t0 = time.monotonic()
+        got = await asyncio.gather(*(client() for _ in range(8)))
+        busy = ticks / (time.monotonic() - t0)
+        stop.set()
+        await m
+        await replays.stop(job.id)
+        return busy / idle, got
+    with mock.patch.object(replay_mod.ReplayJob, "_write", counted):
+        rate, got = loop.run_until_complete(dense())
+    assert got == [4 * 1500] * 8 and len(writes) == 8, (got, len(writes))
+    assert max(writes.values()) <= 1500 // 4, writes
+    print(f"timed: 8 clients of a 1 ms stream, {max(writes.values())} writes each for 1500 "
+          f"chunks, the loop at {rate * 100:.0f} % of its idle work rate  OK")
+
+    # ---- the timed cache counts what it holds
+    async def cached() -> tuple[int, int]:
+        job = await replays.start(replay_mod.ReplaySpec.of(dn, {"mode": "timed", "speed": 0,
+                                                                "from": d_first}),
+                                  user="op")
+        gc.collect()
+        tracemalloc.start()
+        base = tracemalloc.get_traced_memory()[0]
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        got = 0
+        while got < 8 * 20_000:
+            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+        for _ in range(250):               # (the pass's last read: the end of the range)
+            if job.source.complete:
+                break
+            await asyncio.sleep(0.02)
+        w.close()
+        job.source.close_reader()          # (the reader's blocks are not the cache)
+        gc.collect()
+        held = tracemalloc.get_traced_memory()[0] - base
+        tracemalloc.stop()
+        counted_ = job.source.cached
+        assert job.source.complete, job.source.reads
+        await replays.stop(job.id)
+        return held, counted_
+    held, counted_ = loop.run_until_complete(cached())
+    assert held <= 1.3 * counted_ + 256 * 1024, (held, counted_)
+    print(f"timed cache: counted {counted_ / 1e6:.2f} MB, holds {held / 1e6:.2f} MB  OK")
+
+    # ---- matching: a taken request's tail does not hold the next one back; the looks at
+    # the requests ending at a place go to those that may still count
+    sid2 = dline.open_session("raw", "10.0.2.3:1")
+    for ask in (b"AB", b"C", b"BCD") + tuple(b"Z" * k for k in range(1, 41)):
+        dline.to_device(sid2, ask)
+        dline.from_device(b"<%d>" % len(ask))
+        time.sleep(0.06)
+    dline.close_session(sid2)
+    flush(dn)
+    st, job = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply",
+                                                                  "session": sid2})
+    assert st == 201, job
+
+    async def edges(port: int) -> tuple[float, bytes]:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"AB")
+        assert await read_until(r, 3) == b"<2>"
+        t0 = time.monotonic()
+        w.write(b"C")
+        assert await read_until(r, 3) == b"<1>"
+        took = time.monotonic() - t0
+        w.write(b"Z" * 45 + b"AB")        # (Z^40, then Z^5: the A says it is complete)
+        got = await read_until(r, 10)
+        w.close()
+        return took, got
+    with mock.patch.object(replay_mod, "REQUEST_GAP_S", 5.0):
+        took, got = loop.run_until_complete(edges(job["port"]))
+    assert took < 2 and got == b"<40><5><2>", (took, got)
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    print("matching: no wait after a taken request's tail; the right requests looked at  OK")
+
+    # ---- a half-closed client that streams counts against max connections; one gone
+    # during a long gap is let go after the idle time, and the replay goes idle
+    one = mapping_key(ONE)
+    st, job = robot.call("POST", f"/api/v1/history/{one}/replay", {"mode": "timed",
+                                                                   "speed": 0.05})
+    assert st == 201, job
+
+    async def streams(port: int) -> bytes:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write_eof()
+        assert await asyncio.wait_for(r.read(100), 5)
+        await asyncio.sleep(0.3)
+        r2, w2 = await asyncio.open_connection("127.0.0.1", port)
+        try:
+            second = await asyncio.wait_for(r2.read(100), 3)
+        except ConnectionError:
+            second = b""
+        w.close()
+        w2.close()
+        return second
+    assert loop.run_until_complete(streams(job["port"])) == b""   # (max_connections 1)
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    gap_first = time.time_ns()
+    dline.from_device(b"before the gap")
+    time.sleep(0.3)
+    dline.from_device(b"after the gap")
+    flush(dn)
+
+    async def departed() -> replay_mod.ReplayJob:
+        job = await replays.start(replay_mod.ReplaySpec.of(dn, {
+            "mode": "timed", "speed": 0.01, "from": gap_first}), user="op")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        assert await read_until(r, 14) == b"before the gap"
+        w.close()                         # (gone during a 30 s gap)
+        job.spec.idle_s = 0.5
+        for _ in range(60):
+            if job.state == "ended":
+                break
+            await asyncio.sleep(0.1)
+        return job
+    job = loop.run_until_complete(departed())
+    assert job.state == "ended" and job.why == "idle" and not job.clients, job.to_dict()
+    print("clients: a half-closed one that streams holds its place; one gone in a gap is "
+          "let go and the replay goes idle  OK")
+
+    # ---- clearing a line's history ends its replays (and drops what they keep); one
+    # whose start is trimmed away ends too
+    st, timed = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "timed"})
+    st2, reply = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply",
+                                                                     "session": sid})
+    assert st == 201 and st2 == 201, (timed, reply)
+    assert loop.run_until_complete(hist.delete(dn, user="admin")) == "cleared"
+    for jid in (timed["id"], reply["id"]):
+        j = replays.get(jid)
+        assert j.state == "ended" and j.why == "history cleared", j.to_dict()
+    assert replays.memory == 0, replays.memory
+    loop.run_until_complete(hist.set_line(tr, {"mb": 1}, user="admin"))
+    st, job = robot.call("POST", f"/api/v1/history/{tr}/replay", {"mode": "timed",
+                                                                  "loop": True})
+    assert st == 201, job
+    for _ in range(40):                   # (3 MB through a 1 MB line: it goes round)
+        tline.from_device(os.urandom(64 * 1024))
+        if _ % 8 == 7:
+            flush(tr)
+    flush(tr)
+    loop.run_until_complete(asyncio.sleep(1.5))
+    j = replays.get(job["id"])
+    assert j.state == "ended" and j.why == "history trimmed", j.to_dict()
+    print("a clear ends the line's replays; a replay whose start is gone ends  OK")
 
 
 def test_parse_time() -> None:

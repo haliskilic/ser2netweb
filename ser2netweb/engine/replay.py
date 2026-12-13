@@ -13,29 +13,35 @@ Where it listens (`binding`):
   * either way an admin may give an explicit bind address AND allowed client IPs instead
     (a TLS server mapping's replay keeps its TLS then).
 The job ends when the mapping is deleted or what it listens like changes (address,
-allow-list, TLS, enabled), when a mapping is set to its port, once no client has been
-connected for `idle_s`, and after `max_s` at the latest (REPLAY_MAX_S: 24 h). At most
-CLIENTS_MAX clients (and the mapping's max_connections) at once; at most REPLAYS_MAX replays
-on a node, whose indexes and caches share MEMORY_MAX. The history is read on READ_THREADS
-threads of the replays' own (not asyncio's default executor). The line's events say nothing
-of the port, its address or the clients' addresses (viewers read them): the audit log and
-the operators' jobs list have the port, the app log the clients.
+allow-list, TLS, enabled), when a mapping is set to its port, when the line's history is
+cleared or deleted (HistoryManager.on_clear -> ReplayManager.history_cleared) or no longer
+has the start of what it plays (a smaller size, the history going round: "history
+trimmed"), once no client has been connected for `idle_s`, and after `max_s` at the latest
+(REPLAY_MAX_S: 24 h). At most CLIENTS_MAX clients (and the mapping's max_connections) at
+once; at most REPLAYS_MAX replays on a node, whose indexes and caches share MEMORY_MAX. The
+history is read on READ_THREADS threads of the replays' own (not asyncio's default
+executor); reply indexes are built one at a time on a thread of their own. The line's events
+say nothing of the port, its address or the clients' addresses (viewers read them): the
+audit log and the operators' jobs list have the port, the app log the clients.
 
 Modes:
   timed    each client gets the device side as recorded (FROM_DEVICE; a serial pair's
            A>B) from the start, on a monotonic schedule of the recorded times divided by
-           `speed` (0: as fast as possible; what is due goes in one write), again and again
-           with `loop` (a pass takes LOOP_PASS_MIN_S at least). The range is fixed when the
+           `speed` (0: as fast as possible), what is due within SLICE_S in one write and
+           one wake-up, again and again with `loop` (a pass takes LOOP_PASS_MIN_S at least). The range is fixed when the
            job starts. One reader per job (_Source): the batches from the start of the
            range are kept for all its clients and passes up to TIMED_CACHE_MAX (counted in
            MEMORY_MAX), past that each client reads on with an iterator of its own. It yields
            to the event loop every YIELD_BYTES and waits for the client to take what was sent
            (backpressure). What a client sends is dropped; a client that closes its sending
-           side (a half-close) still gets the stream and no longer counts against the max
-           connections; a client that is gone is let go when the connection is lost (at the
-           next write at the latest).
+           side (a half-close) still gets the stream, and counts against the max
+           connections while it streams; one that got nothing for `idle_s` since is let go
+           (a client gone during a long gap), as is one whose connection is lost.
   reply    request/response, for polled protocols, from an index built off the event loop
-           (at most INDEX_MAX_BYTES of estimated memory, and what MEMORY_MAX has left). Raw
+           (at most INDEX_MAX_BYTES of estimated memory, and what MEMORY_MAX has left; at
+           most BUILD_MAX_S and SCAN_MAX_BYTES of recorded traffic, else truncated; given up
+           when its start is, when the line is cleared, at shutdown). Answers to one read
+           are written with backpressure (a long answer, a full buffer, every 64). Raw
            lines: what went to the device from one session, its chunks less than
            REQUEST_JOIN_S apart and up to the device's first answer, is a request (at most
            REQUEST_MAX bytes; the last chunk alone is a request too), the device's answer
@@ -75,6 +81,7 @@ import os
 import re
 import secrets
 import socket
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Sequence
@@ -109,14 +116,22 @@ MEMORY_MAX = 64 * MB
 MEMORY_MIN = 1 * MB
 READ_THREADS = 2
 READER_CACHE_BLOCKS = 2
+# reply indexes are built one at a time on a thread of their own (the timed reads always
+# have theirs), each for at most BUILD_MAX_S and SCAN_MAX_BYTES of traffic (then it is
+# truncated), and stop when given up (a cancel flag looked at every CHECK_EVERY records)
+BUILD_MAX_S = 30.0
+SCAN_MAX_BYTES = 2 * 32 * MB
+CHECK_EVERY = 1024
 # timed: what is fetched from the history at a time, what is kept of it for the job's
 # clients and passes, how often the playback yields, the shortest pass of a loop
 BATCH_RECORDS = 512
 BATCH_BYTES = 256 * 1024
 TIMED_CACHE_MAX = 8 * MB
-RECORD_COST = 100               # estimated memory of a kept (time, bytes) beyond its data
+RECORD_COST = 12                # memory of a kept record beyond its data (_Batch: 8 + 4 B)
+BATCH_COST = 400                # ... and of a kept batch
 YIELD_BYTES = 64 * 1024
 LOOP_PASS_MIN_S = 0.1
+SLICE_S = 0.01                  # records due within this long of each other: one write
 # reply: the index
 INDEX_MAX_BYTES = 32 * MB
 ENTRY_COST = 160                # estimated memory of a stored bytes object beyond its data
@@ -127,7 +142,8 @@ ANSWER_MAX = 64 * 1024
 REQUEST_JOIN_S = 0.05
 ANSWER_GAP_S = 1.0
 OUTPUTS_MAX = 16                # requests that end at one place looked at (the longest first)
-# reply: per client
+# reply: per client (an answer this long is taken by the client before the next one)
+DRAIN_ANSWER = 4096
 REQUEST_GAP_S = 0.2
 UNMATCHED_MAX = 1024 * 1024
 
@@ -270,6 +286,7 @@ def _device_side(ev: R.Event) -> Optional[bool]:
 _DATA_TYPES = ("to_device", "from_device", "pair")
 _DEVICE_TYPES = ("from_device", "pair")
 _POOL: list[concurrent.futures.ThreadPoolExecutor] = []
+_BUILD_POOL: list[concurrent.futures.ThreadPoolExecutor] = []
 
 
 async def _off_loop(fn: Any, *args: Any) -> Any:
@@ -279,6 +296,48 @@ async def _off_loop(fn: Any, *args: Any) -> Any:
         _POOL.append(concurrent.futures.ThreadPoolExecutor(
             READ_THREADS, thread_name_prefix="replay-read"))
     return await asyncio.get_running_loop().run_in_executor(_POOL[0], fn, *args)
+
+
+async def _build_off_loop(fn: Any, *args: Any) -> Any:
+    """fn(*args) on the reply indexes' own thread: one build at a time on a node, never in
+    the way of the timed replays' reads."""
+    if not _BUILD_POOL:
+        _BUILD_POOL.append(concurrent.futures.ThreadPoolExecutor(
+            1, thread_name_prefix="replay-index"))
+    return await asyncio.get_running_loop().run_in_executor(_BUILD_POOL[0], fn, *args)
+
+
+class BuildCancelled(Exception):
+    """A reply index's build was given up (its start cancelled, the line cleared, the
+    node stopping)."""
+
+
+class _Batch:
+    """A batch of device-side records, kept compactly: their times and where each ends
+    in one joined bytes object; iterated as (time, bytes)."""
+
+    __slots__ = ("times", "ends", "blob")
+
+    def __init__(self, records: list[tuple[int, bytes]]) -> None:
+        self.times = array.array("q", [ts for ts, _d in records])
+        self.ends = array.array("I")
+        end = 0
+        for _ts, data in records:
+            end += len(data)
+            self.ends.append(end)
+        self.blob = b"".join(d for _t, d in records)
+
+    def __len__(self) -> int:
+        return len(self.times)
+
+    def __iter__(self) -> Any:
+        start, blob = 0, self.blob
+        for ts, end in zip(self.times, self.ends, strict=True):
+            yield ts, blob[start:end]
+            start = end
+
+    def cost(self) -> int:
+        return len(self.blob) + len(self.times) * RECORD_COST + BATCH_COST
 
 
 def _reader(folder: str) -> HistoryReader:
@@ -299,7 +358,7 @@ class _Source:
     def __init__(self, folder: str, spec: ReplaySpec, budget: "ReplayManager") -> None:
         self.folder, self.spec, self.budget = folder, spec, budget
         self._reader: Optional[HistoryReader] = None
-        self.cache: list[tuple[list[tuple[int, bytes]], int]] = []  # (batch, its last no)
+        self.cache: list[tuple[_Batch, int]] = []  # (batch, the number of its last record)
         self.cached = 0             # memory counted for the cache
         self.complete = False       # the cache holds the whole range
         self.caching = True         # (False once the next batch would not fit)
@@ -316,7 +375,7 @@ class _Source:
                                         cursor=None if after is None else str(after))
 
     @staticmethod
-    def _take(it: Any) -> tuple[list[tuple[int, bytes]], Optional[int]]:
+    def _take(it: Any) -> tuple[_Batch, Optional[int]]:
         out: list[tuple[int, bytes]] = []
         size = 0
         last: Optional[int] = None
@@ -327,7 +386,7 @@ class _Source:
                 size += len(ev.data)
                 if len(out) >= BATCH_RECORDS or size >= BATCH_BYTES:
                     break
-        return out, last
+        return _Batch(out), last
 
     async def _load(self) -> None:
         """The next batch into the cache (or: the range is all in it, or it would not fit);
@@ -347,7 +406,7 @@ class _Source:
             if not batch:
                 self.complete = True
                 return
-            cost = sum(len(d) for _t, d in batch) + len(batch) * RECORD_COST
+            cost = batch.cost()
             if self.cached + cost <= TIMED_CACHE_MAX and self.budget.reserve(cost):
                 self.cache.append((batch, last if last is not None else -1))
                 self.cached += cost
@@ -359,7 +418,7 @@ class _Source:
             if not fut.done():
                 fut.set_result(None)
 
-    async def batches(self) -> AsyncIterator[list[tuple[int, bytes]]]:
+    async def batches(self) -> AsyncIterator[_Batch]:
         """One pass over the range, batch by batch."""
         k = 0
         after: Optional[int] = None
@@ -535,10 +594,14 @@ class ReplyIndex:
         known.add(answer)
         return True
 
-    def build(self, folder: str, spec: ReplaySpec) -> "ReplyIndex":
+    def build(self, folder: str, spec: ReplaySpec,
+              cancel: Optional[threading.Event] = None) -> "ReplyIndex":
+        """Raises BuildCancelled once `cancel` is set (looked at every CHECK_EVERY
+        records); stops (truncated) after BUILD_MAX_S or SCAN_MAX_BYTES of traffic."""
         with _reader(folder) as reader:
-            events = reader.iter_events(spec.from_ns, spec.to_ns, session=spec.session,
-                                        types=_DATA_TYPES)
+            events = self._scan(reader.iter_events(spec.from_ns, spec.to_ns,
+                                                   session=spec.session, types=_DATA_TYPES),
+                                cancel)
             if self.modbus_tcp:
                 self._pair_modbus(events)
             else:
@@ -548,6 +611,22 @@ class ReplyIndex:
         for answers in self.answers.values():
             answers.where = None
         return self
+
+    def _scan(self, events: Any, cancel: Optional[threading.Event]) -> Any:
+        deadline = time.monotonic() + BUILD_MAX_S
+        scanned = 0
+        for n, ev in enumerate(events):
+            if not n % CHECK_EVERY:
+                if cancel is not None and cancel.is_set():
+                    raise BuildCancelled()
+                if time.monotonic() > deadline:
+                    self.truncated = True
+                    return
+            scanned += len(ev.data or b"")
+            if scanned > SCAN_MAX_BYTES:
+                self.truncated = True
+                return
+            yield ev
 
     def _pair_raw(self, events: Any) -> None:
         join, gap = int(REQUEST_JOIN_S * 1e9), int(ANSWER_GAP_S * 1e9)
@@ -722,7 +801,16 @@ class _Matcher:
             i += 1
             # (a place before where a request may still grow is decided: a request that
             # is complete and can't grow is answered at once)
-            cursor = self._decide(pos - depth[grow[state]], cursor, out)
+            # (what starts before the first place not decided is of no use any more: the
+            # state is cut to what starts there or later, so a taken request's tail never
+            # holds the next one back, and the looks go to requests that may still count;
+            # each cut makes the state shallower: amortized, as the fail links are)
+            while True:
+                cursor = self._decide(pos - depth[grow[state]], cursor, out)
+                if not state or pos - depth[state] >= cursor:
+                    break
+                while state and pos - depth[state] < cursor:
+                    state = fail[state]
         self.state, self.pos, self.cursor = state, pos, cursor
 
     def _decide(self, upto: int, cursor: int, out: list[int]) -> int:
@@ -830,10 +918,12 @@ def _fingerprint(m: Optional[MappingConfig], spec: ReplaySpec) -> tuple:
 class _Client:
     """A client of a replay. `done_sending`: it closed its sending side (a half-close, as
     `nc -N` and `socat -u` do, or its whole connection: told apart only by the next write);
-    a timed client goes on getting the stream then, and no longer counts against the
-    replay's max connections."""
+    a timed client goes on getting the stream then. It counts against the replay's max
+    connections while it streams (a write went through since: `wrote` after `done_at`);
+    one that got nothing for the idle time since is let go (a client gone in a gap)."""
 
-    __slots__ = ("writer", "peer", "sent", "position", "loops", "done_sending", "lost")
+    __slots__ = ("writer", "peer", "sent", "position", "loops", "done_sending", "lost",
+                 "done_at", "wrote")
 
     def __init__(self, writer: asyncio.StreamWriter, peer: str) -> None:
         self.writer, self.peer = writer, peer
@@ -842,6 +932,13 @@ class _Client:
         self.loops = 0
         self.done_sending = False
         self.lost: Optional[asyncio.Future] = None   # (timed: done when the connection is)
+        self.done_at = 0.0          # (time.monotonic() of done_sending)
+        self.wrote = 0.0            # (... of the last write that went through)
+
+    @property
+    def counted(self) -> bool:
+        """Does it hold one of the max connections (it sends, or it streams)?"""
+        return not self.done_sending or self.wrote > self.done_at
 
     def abort(self) -> None:
         with contextlib.suppress(Exception):
@@ -954,7 +1051,7 @@ class ReplayJob:
         if self.source is not None:
             self.source.drop()
             with contextlib.suppress(Exception):
-                await _off_loop(self.source.close_reader)
+                self.source.close_reader()   # (a folder's reader: nothing to wait for)
         # (the line's events say nothing of the port: viewers read them; the audit log has it)
         mapping_event(self.manager.state, self.mapping_id, "replay-end", user, job=self.id,
                       why=why, clients=self.served, bytes=self.sent)
@@ -974,8 +1071,14 @@ class ReplayJob:
         now = time.monotonic()
         if now >= self._deadline:
             return "time limit"
+        for c in list(self.clients):   # (done sending, and nothing went to it since)
+            if c.done_sending and c.wrote <= c.done_at and \
+                    now - c.done_at >= self.spec.idle_s:
+                c.abort()
         if not self.clients and now - self._idle_since >= self.spec.idle_s:
             return "idle"
+        if self._trimmed():
+            return "history trimmed"
         cfg = self.manager.state.config
         m = cfg.get_mapping(self.mapping_id)
         if not self.deleted and m is None:
@@ -988,13 +1091,24 @@ class ReplayJob:
                 return "port taken by a mapping"
         return ""
 
+    def _trimmed(self) -> bool:
+        """Has the line's history dropped the start of what this replay plays (a smaller
+        size, or the history going round)? What it keeps in memory must not outlive it."""
+        history = getattr(self.manager.state, "history", None)
+        store = history.store(self.spec.key) if history is not None else None
+        first = self.first_ns if self.index is None else self.index.first_ns
+        if store is None or first is None:
+            return False
+        oldest = store.usage().get("oldest")
+        return oldest is not None and oldest > first
+
     # ---- clients
     async def _on_client(self, reader: asyncio.StreamReader,
                          writer: asyncio.StreamWriter) -> None:
         ip, port = netguard.peer_address(writer)
         label = netguard.client_label(ip, port)
         allowed = self.binding.allowed
-        active = sum(1 for c in self.clients if not c.done_sending)
+        active = sum(1 for c in self.clients if c.counted)
         if self.state != "running" or active >= self._max_clients or \
                 len(self.clients) >= 2 * CLIENTS_MAX or (allowed is not None and
                                                          not allowed(ip)):
@@ -1052,58 +1166,70 @@ class ReplayJob:
                         if first is None:   # (the schedule starts with the first record)
                             first, start = ts, loop.time()
                         if speed:
+                            # (records due within SLICE_S go together: one wake-up of the
+                            # loop and one write per slice, not per recorded chunk)
                             wait = start + max(0, ts - first) / 1e9 / speed - loop.time()
-                            if wait > 0.0005:
+                            if wait > SLICE_S:
                                 if out:
-                                    self._write(client, b"".join(out))
+                                    await self._send(client, out)
                                     out, pending = [], 0
-                                    await client.writer.drain()
-                                if await self._gone(client, wait):
+                                if await self._pause(client, wait):
                                     return
                         out.append(data)
                         pending += len(data)
                         client.position = ts
                         if pending >= YIELD_BYTES:  # (always yields, and backpressure)
-                            self._write(client, b"".join(out))
+                            await self._send(client, out)
                             out, pending = [], 0
-                            await client.writer.drain()
                             await asyncio.sleep(0)
                     if out:
-                        self._write(client, b"".join(out))
+                        await self._send(client, out)
                         out, pending = [], 0
-                    await client.writer.drain()
                     await asyncio.sleep(0)
                 client.loops += 1
                 self.loops += 1
                 self.reached = 1.0
                 if not self.spec.loop:
                     break
-                if await self._gone(client, max(0.0, start + LOOP_PASS_MIN_S - loop.time())):
+                if await self._pause(client, max(0.0, start + LOOP_PASS_MIN_S - loop.time())):
                     return
             # played: the connection stays until the client closes it
             while not client.writer.is_closing() and not client.done_sending:
-                await self._gone(client, 1.0)
+                await self._pause(client, 1.0)
         finally:
             for task in (listening, client.lost):
                 task.cancel()
                 with contextlib.suppress(BaseException):
                     await task
 
+    async def _send(self, client: _Client, out: list[bytes]) -> None:
+        """What is due, in one write; then the client takes it (backpressure)."""
+        self._write(client, out[0] if len(out) == 1 else b"".join(out))
+        await client.writer.drain()
+        client.wrote = time.monotonic()
+
     async def _listen(self, client: _Client, reader: asyncio.StreamReader) -> None:
         """A timed client: what it sends is dropped; its end of sending is noted."""
         with contextlib.suppress(Exception):
             while await reader.read(CHUNK):
                 pass
+        client.done_at = time.monotonic()
         client.done_sending = True
 
     @staticmethod
-    async def _gone(client: _Client, seconds: float) -> bool:
-        """Wait `seconds` (also 0: a yield); True when the connection is lost meanwhile (a
-        client that only stopped sending is not gone: the next write tells)."""
-        if client.writer.is_closing() or client.lost is None or client.lost.done():
-            return True
-        await asyncio.wait({client.lost}, timeout=seconds)
-        return client.writer.is_closing() or client.lost.done()
+    async def _pause(client: _Client, seconds: float) -> bool:
+        """Wait `seconds` (also 0: a yield), with plain sleeps (one timer each, at most a
+        second long); True when the connection is lost meanwhile (a client that only
+        stopped sending is not gone: the next write tells)."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + seconds
+        while True:
+            if client.writer.is_closing() or client.lost is None or client.lost.done():
+                return True
+            left = end - loop.time()
+            if left <= 0:
+                return False
+            await asyncio.sleep(min(left, 1.0))
 
     async def _answer(self, client: _Client, reader: asyncio.StreamReader) -> None:
         index = self.index
@@ -1126,10 +1252,18 @@ class ReplayJob:
                 matcher.feed(data, hits)
             if final:
                 matcher.finish(hits)
-            for pid in hits:
-                self._write(client, self._pick(pats[pid]))
-            self.answered += len(hits)
             self.unmatched += matcher.unmatched - before
+            transport = client.writer.transport
+            for k, pid in enumerate(hits):   # (the client takes what was written before
+                # more is: a short request with a long answer sent many times in one read
+                # can't fill memory; after a long answer, a full buffer, every 64 answers:
+                # a TLS transport's own buffer does not show what waits under it)
+                answer = self._pick(pats[pid])
+                self._write(client, answer)
+                self.answered += 1
+                if len(answer) >= DRAIN_ANSWER or k & 63 == 63 or \
+                        transport.get_write_buffer_size() >= YIELD_BYTES:
+                    await client.writer.drain()
             await client.writer.drain()
             if done or matcher.unmatched >= UNMATCHED_MAX:
                 return  # (done sending; or one that sends what was never recorded: let go)
@@ -1169,6 +1303,8 @@ class ReplayJob:
                                                 modbus.GATEWAY_TARGET_FAILED)
                     self.unmatched += len(pdu)
                 self._write(client, modbus.build_tcp_adu(txn, unit, rpdu))
+                if client.writer.transport.get_write_buffer_size() >= YIELD_BYTES:
+                    await client.writer.drain()
             await client.writer.drain()
             await asyncio.sleep(0)
 
@@ -1203,6 +1339,7 @@ class ReplayJob:
         clients = list(self.clients)
         progs = [self.progress(c) for c in clients]
         players = [{"peer": c.peer, "sent": c.sent, "loops": c.loops,
+                    "sending": not c.done_sending,
                     "progress": p} for c, p in zip(clients, progs, strict=True)]
         out = {"id": self.id, "kind": "replay", "line": s.key, "mapping_id": self.mapping_id,
                "deleted": self.deleted, "name": self.name, "state": self.state,
@@ -1259,6 +1396,21 @@ class ReplayManager:
         self.finished: collections.deque = collections.deque(maxlen=FINISHED_KEPT)
         self._starting = 0      # starts under way (they hold a place under REPLAYS_MAX)
         self.memory = 0         # of MEMORY_MAX: the replays' indexes and timed caches
+        self._builds: dict[threading.Event, str] = {}   # indexes being built: their line
+        history = getattr(state, "history", None)
+        if history is not None and isinstance(getattr(history, "on_clear", None), list):
+            history.on_clear.append(self.history_cleared)
+
+    async def history_cleared(self, key: str, why: str) -> None:
+        """A line's history is about to be cleared or deleted (HistoryManager.on_clear;
+        whatever deletes a line's history some other way calls it too): its replays end
+        (`why`: history cleared / history deleted), dropping what they keep in memory, and
+        an index being built for it is given up."""
+        for cancel, line in list(self._builds.items()):
+            if line == key:
+                cancel.set()
+        await asyncio.gather(*(j.end(why) for j in self.running() if j.spec.key == key),
+                             return_exceptions=True)
 
     def log(self, msg: str) -> None:
         self.state.log(f"replay: {msg}")
@@ -1361,7 +1513,7 @@ class ReplayManager:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(asyncio.wrap_future(store.flush()), 10)
         label, was_modbus = "", False
-        if self.free() < MEMORY_MIN:
+        if spec.mode == "reply" and self.free() < MEMORY_MIN:   # (timed: streams without)
             raise ReplayRefused("busy", _("The replays running take the memory set aside for "
                                           "them: stop one first."))
         # (the index's room is taken before it is built: starts at once can't overdraw it)
@@ -1377,7 +1529,7 @@ class ReplayManager:
                 index: Optional[ReplyIndex] = None
                 span: tuple[Optional[int], Optional[int]] = (None, None)
                 if spec.mode == "reply":
-                    index = await _off_loop(ReplyIndex(modbus_tcp, budget).build, folder, spec)
+                    index = await self._build(ReplyIndex(modbus_tcp, budget), folder, spec)
                     empty = not index.answers
                 else:
                     span = await _off_loop(probe, folder, spec)
@@ -1432,6 +1584,22 @@ class ReplayManager:
                              f"{job.address}", user=user)
         return job
 
+    async def _build(self, index: ReplyIndex, folder: str, spec: ReplaySpec) -> ReplyIndex:
+        """index.build() on the indexes' thread, given up when this start is (its request
+        gone), when the line is cleared meanwhile, or at shutdown."""
+        cancel = threading.Event()
+        self._builds[cancel] = spec.key
+        try:
+            return await _build_off_loop(index.build, folder, spec, cancel)
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except BuildCancelled:
+            raise ReplayRefused("empty", _("The history was cleared, or ser2netweb is "
+                                           "stopping: nothing to replay.")) from None
+        finally:
+            self._builds.pop(cancel, None)
+
     def ended(self, job: ReplayJob, user: str) -> None:
         """A job's end (ReplayJob.end): kept in the finished list (its summary)."""
         self.jobs.pop(job.id, None)
@@ -1442,7 +1610,10 @@ class ReplayManager:
                              f"{job.address}, {job.why}")
 
     async def close(self) -> None:
-        """At shutdown: every replay ends."""
+        """At shutdown: every replay ends, and the index builds are given up (their thread
+        is free at once: nothing keeps the process from ending)."""
+        for cancel in list(self._builds):
+            cancel.set()
         await asyncio.gather(*(j.end("shutdown") for j in self.running()),
                              return_exceptions=True)
 
