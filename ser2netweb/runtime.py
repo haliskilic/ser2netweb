@@ -479,9 +479,10 @@ UI_RETRY_MAX_S = 30.0
 async def stop_engine(state: AppState) -> None:
     """state.stop_engine(), for at most SHUTDOWN_ENGINE_TIMEOUT_S: the mappings stop side
     by side within their own budget (Supervisor.stop_all), so this only cuts off what
-    still hangs after that, and says so. A bootloader environment job that waits for
-    saveenv's answer gets its wait on top (bootenv.save_wait_budget), so the steps after
-    it still run."""
+    still hangs after that, and says so. The bootloader environment's waits come on top
+    (bootenv.save_wait_budget: a job's saveenv answer before the jobs stop, the power-on
+    requests of two-step resets not answered yet at the very end), so the steps between
+    them keep their own time."""
     bootenv = getattr(state, "bootenv", None)
     limit = SHUTDOWN_ENGINE_TIMEOUT_S + (bootenv.save_wait_budget() if bootenv else 0.0)
     try:

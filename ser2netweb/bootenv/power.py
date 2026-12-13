@@ -13,10 +13,13 @@ credentials). Every try sends the pinned request: the outlet that was switched o
 one switched on. A try compares it with what the profile resolves to now (the same values):
 when only the header differs (a rotated token) the new header is adopted by itself; any
 other difference — another URL, body or method, a profile deleted or no longer two-step —
-keeps the pinned request and is shown (`current`), and an admin may explicitly use the
-profile's current request instead (adopt: bound to the record's token and the digest of
-the request the admin was shown; old and new request shown with secrets masked, confirmed,
-audited); its generation grows, so a try of the older request under way never removes it.
+keeps the pinned request and is shown (`current`, worked out again whenever a page asks),
+and an admin may explicitly use the profile's current request instead (adopt: bound to the
+record's token and the digest of the request the admin was shown — an HMAC with this
+node's secret key; the dialog shows each request's method, PDU, a fingerprint of its URL
+and its body — never the URL's path or query, which the profile pages never show either —,
+confirmed, audited); its generation grows, so a try of the older request under way never
+removes it.
 A header change that can route elsewhere (Host, Forwarded, X-Forwarded-*) or renames the
 header is no rotated token: it needs that confirmation too.
 
@@ -47,10 +50,13 @@ and how to clear it. A stop ends the job's wait, never the request.
 **Stops and starts.** Once a server stop begins no new power-off goes out (the queue sends
 power-on requests only, and a reset about to switch off fails cleanly); the kept power-on
 requests go first — a reset in its off_s wait ends it at once and sends its own (a shorter
-time without power beats a board left off) —, side by side with the saveenv answers, with
-the admin's gap when they fit the stop's time (else less), retried until STOP_S ends (the
-whole stop fits Docker's 30 s); whatever is not answered stays on disk and is sent first at
-the next start.
+time without power beats a board left off) —, beside everything else that stops (the
+saveenv answers, the jobs, the mappings and ports), with the admin's gap when they fit the
+stop's budget (else less); what is not answered once the rest has stopped gets a tail at
+the very end of the stop (wait_all), scaled to how many are left — per PDU a request and the
+gap each, at most STOP_MAX_S — and added to the engine's limit (runtime), so it never cuts
+the steps before it short. Docker's 30 s are met by that order: a kill during the tail
+leaves the records not answered yet on disk, sent first at the next start.
 A store that can't be parsed or read is an alarm (resetq.PowerOnStore: moved aside, or
 read again; persistent until acknowledged): jobs that can reset by webhook are refused,
 it is notified, and the records read from a bad file wait for an admin's review.
@@ -71,11 +77,11 @@ if TYPE_CHECKING:
 
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 300.0
-# a server stop: the power-on requests go first, and the bootloader environment's part of
-# it (power-ons and saveenv answers side by side, then the jobs' stop) fits STOP_S, inside
-# the engine's 20 s (runtime) and Docker's 30 s kill (docker-compose.yml: 5 s of HTTP stop
-# before the engine)
-STOP_S = 12.0
+# a server stop: the power-on requests go at its start, beside the rest, and the ones not
+# answered by the end get a last wait (stop_budget): per PDU a request (about 3 s) and the
+# admin's gap each, plus STOP_MIN_S, at most STOP_MAX_S
+STOP_MIN_S = 10.0
+STOP_MAX_S = 120.0
 OUTLET_WAIT_S = 60.0       # a background try waits this long at most for its outlet
 STOP_RETRY_S = 1.0         # ... retrying a failed one this often meanwhile
 REREAD_S = 30.0            # a store that could not be read is read again this often
@@ -91,11 +97,13 @@ def backoff(tries: Any) -> float:
 
 class PowerOnFailed(Exception):
     """A power-on request got no success (its record stays: retried in the background).
-    `key`: the record's mapping, when it is not the job's own."""
+    `key`: the record's mapping, when it is not the job's own; `answered`: the PDU did
+    answer with success, but the record could not be removed (it is sent again)."""
 
-    def __init__(self, message: str, key: str = "") -> None:
+    def __init__(self, message: str, key: str = "", answered: bool = False) -> None:
         super().__init__(message)
         self.key = key
+        self.answered = answered
 
 
 class PowerOnStale(Exception):
@@ -203,13 +211,20 @@ class PowerOns:
     # ---------------- looking
     def pending(self, mid: str, admin: bool = False) -> Optional[dict[str, Any]]:
         """A mapping's record as the pages show it (never the request: it holds secrets;
-        the PDUs' addresses for admins only)."""
+        the PDUs' addresses for admins only). How it compares with what its profile
+        resolves to is worked out now (a profile edited since the last try is seen at
+        once); an admin is shown the requests only when a re-target is offered — their
+        method, PDU, URL fingerprint and body (resetq.shown_request), never the URL."""
         record = self.store.get(mid)
         if record is None:
             return None
         state = record.get("state", "pending")
         owned = mid in self._owners
-        current = record.get("current") or {}
+        try:
+            _req, current, cur = self._compare(record)
+        except Exception:   # (a damaged record or profile: as the last try saw it)
+            current, cur = record.get("current"), None
+        current = current if isinstance(current, dict) else {}
         out = {"since": record.get("since"), "job": record.get("job", ""),
                "by": record.get("by", ""), "mapping_name": record.get("mapping_name") or mid,
                "profile": record.get("profile", ""), "tries": record.get("tries", 0),
@@ -220,15 +235,15 @@ class PowerOns:
                "mapping_gone": self.env.state.config.get_mapping(mid) is None,
                "current_differs": current.get("why", ""),
                "review": record.get("review", ""), "gen": record.get("gen", 1)}
-        if admin:   # (what an admin confirms a re-target against: secrets masked)
-            pinned = resetq.HookRequest.from_dict(record.get("request") or {})
+        if admin:
             out.update({"target": record.get("target", ""),
-                        "current_target": current.get("target", ""),
-                        "request_shown": {"method": pinned.method,
-                                          "url": resetq.shown_url(pinned.url),
-                                          "body": pinned.body},
-                        "current_shown": current.get("shown"),
-                        "current_digest": current.get("digest", "")})
+                        "current_target": current.get("target", "")})
+            if cur is not None:   # (a re-target is offered: what the admin confirms)
+                key = self.env.state.config.secret_key
+                pinned = resetq.HookRequest.from_dict(record.get("request") or {})
+                out.update({"request_shown": resetq.shown_request(pinned, key),
+                            "current_shown": resetq.shown_request(cur, key),
+                            "current_digest": resetq.request_digest(cur, key)})
         return out
 
     def all_pending(self, admin: bool = False) -> dict[str, dict[str, Any]]:
@@ -247,13 +262,14 @@ class PowerOns:
         return per
 
     def stop_budget(self) -> float:
-        """How long a server stop waits for the power-on requests: per PDU, a request and
-        the gap each (resetq.stop_mode), at most STOP_S."""
+        """How long a server stop waits for the power-on requests kept now: per PDU a
+        request (about 3 s) and the admin's gap each (resetq.stop_mode keeps the gap when
+        they fit), plus STOP_MIN_S, at most STOP_MAX_S; 0 when none is kept."""
         per = self.counts()
         if not per:
             return 0.0
         gap = float(sect.reset_queue(self.env.section)["gap_s"])
-        return min(STOP_S, 2.0 + max(n * (gap + 3.0) for n in per.values()))
+        return min(STOP_MAX_S, STOP_MIN_S + max(n * (gap + 3.0) for n in per.values()))
 
     def records_for(self, mid: str, outlets: list[str]) -> list[str]:
         """The records a job on `mid` waits for first: its own, and any for its outlets."""
@@ -283,16 +299,16 @@ class PowerOns:
             return None, f"its profile “{name}”: {e}"
         return reqs, ""
 
-    def _compare(self, record: dict[str, Any]) -> tuple[resetq.HookRequest,
-                                                          Optional[dict[str, Any]]]:
-        """The request to send (the pinned one; a header-only difference adopted) and the
-        record's new `current` (None: the profile resolves to the pinned request)."""
+    def _compare(self, record: dict[str, Any]) -> tuple[
+            resetq.HookRequest, Optional[dict[str, Any]], Optional[resetq.HookRequest]]:
+        """The request to send (the pinned one; a header-only difference adopted), the
+        record's `current` (None: the profile resolves to the pinned request) and the
+        profile's current request when an admin may use it instead (a re-target)."""
         pinned = resetq.HookRequest.from_dict(record.get("request") or {})
         reqs, why = self.current_of(record)
         if reqs is None:
-            return pinned, {"why": why, "target": "", "digest": "", "shown": None}
+            return pinned, {"why": why, "target": ""}, None
         cur = reqs[-1]
-        shown = {"method": cur.method, "url": resetq.shown_url(cur.url), "body": cur.body}
         routed = (resetq.routing_header(cur.header) or resetq.routing_header(pinned.header)) \
             and cur.header != pinned.header
         renamed = resetq.header_name(cur.header) != resetq.header_name(pinned.header)
@@ -303,13 +319,12 @@ class PowerOns:
                    + (" (another PDU)" if cur.target != pinned.target else
                       " (another header line)" if routed or renamed else
                       " (the same PDU, another URL, body or method)"))
-            return pinned, {"why": why, "target": cur.target, "shown": shown,
-                            "digest": resetq.request_digest(cur)}
+            return pinned, {"why": why, "target": cur.target}, cur
         if cur.header != pinned.header:   # (a rotated token: adopted by itself)
             pinned = resetq.HookRequest(step=pinned.step, url=pinned.url,
                                         method=pinned.method, body=pinned.body,
                                         header=cur.header)
-        return pinned, None
+        return pinned, None, None
 
     # ---------------- a reset's own record
     async def arm(self, record: dict[str, Any], job_id: str) -> None:
@@ -480,7 +495,7 @@ class PowerOns:
         name = record.get("mapping_name") or mid
         token = record.get("token", "")
         gen = resetq._int(record.get("gen"), 1)   # (a re-target meanwhile: this try is old)
-        req, current = self._compare(record)
+        req, current, _cur = self._compare(record)
         if current != record.get("current") or req.header != (record.get("request") or {}).get(
                 "header", ""):
             adopted = req.header != (record.get("request") or {}).get("header", "")
@@ -531,8 +546,23 @@ class PowerOns:
         if not error and not 200 <= status < 300:
             error = f"HTTP {status}"
         if not error:
-            removed = await asyncio.to_thread(self.store.disarm, mid, token, gen)
-            if not removed and self.store.get(mid) is not None:
+            try:
+                await asyncio.to_thread(self.store.disarm, mid, token, gen, True)
+            except OSError as e:
+                # (switched on, but the record could not be removed: it stays — in memory
+                # and on disk — and is sent again until it can be; another power-on of an
+                # outlet that is on changes nothing)
+                self.env.state.log(f"bootloader environment: {name}: the power-on request "
+                                   f"was answered (HTTP {status}), but power-on.json could "
+                                   f"not be written ({e}): its record stays, so the request "
+                                   "is sent again until the record can be removed")
+                raise PowerOnFailed(f"the PDU answered HTTP {status} (the board is on), but "
+                                    f"its record could not be removed from power-on.json "
+                                    f"({e}): the request is sent again until it can be",
+                                    answered=True) from None
+            now = self.store.get(mid)
+            if now is not None and now.get("token") == token \
+                    and resetq._int(now.get("gen"), 1) != gen:
                 # (re-targeted while this older request went: the record stays, and the
                 # new request is sent next — this answer is not the record's)
                 self.env.state.log(f"bootloader environment: {name}: an older power-on "
@@ -642,7 +672,7 @@ class PowerOns:
         if reqs is None:
             raise PowerOnFailed(why)
         on = reqs[-1]
-        if resetq.request_digest(on) != expect:
+        if resetq.request_digest(on, self.env.state.config.secret_key) != expect:
             raise PowerOnStale("the profile changed since the page showed it: look again")
         old_target = record.get("target", "")
 
@@ -676,20 +706,26 @@ class PowerOns:
         return True
 
     def begin_stop(self) -> None:
-        """A server stop: no new power-off; the kept power-on requests go now, retried until
-        the stop's budget ends."""
+        """A server stop: no new power-off; the kept power-on requests go now — beside
+        the rest of the stop —, with the admin's gap when they fit the stop's budget
+        (stop_budget), retried until it ends (wait_all may give them more)."""
         self.stopping = True
         self.stop_event.set()   # (every reset in its off_s wait sends its power-on now)
-        self._stop_until = time.monotonic() + STOP_S
-        self.env.resetq.stop_mode(self.counts(), STOP_S - 2.0)
+        budget = self.stop_budget()
+        self._stop_until = time.monotonic() + budget
+        self.env.resetq.stop_mode(self.counts(), budget - STOP_MIN_S)
         for mid, record in self.store.items().items():
             if record.get("state") != "review" and mid not in self._owners:
                 self._ensure(mid)
 
     async def wait_all(self, limit: float = 0.0) -> None:
-        """At a server stop (after the jobs were stopped): the tries under way, at most the
-        stop's budget; a record not answered stays for the next start."""
-        budget = limit or max(self.stop_budget(), 10.0)
+        """At the very end of a server stop (the jobs, mappings and ports have stopped):
+        the power-on requests not answered yet, for the budget of what is left now
+        (stop_budget; `limit` instead, when given), on top of the time they had since the
+        stop began; a record not answered by then stays for the next start."""
+        budget = limit or self.stop_budget()
+        if not budget:
+            return
         self._stop_until = max(self._stop_until, time.monotonic() + budget)
         for mid, record in self.store.items().items():   # (the jobs are stopped now)
             self._owners.pop(mid, None)
@@ -698,10 +734,11 @@ class PowerOns:
         tasks = [t for t in self._loops.values() if not t.done()]
         if not tasks:
             return
+        wait = limit or max(0.0, self._stop_until - time.monotonic())
         self.env.state.log(f"bootloader environment: {len(tasks)} power-on request(s) under "
-                           f"way: the stop waits for them (at most {budget:.0f} s)")
+                           f"way: the stop waits for them (at most {wait:.0f} s)")
         with contextlib.suppress(asyncio.TimeoutError, Exception):
-            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), budget)
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), wait)
         left = [k for k, r in self.store.items().items() if r.get("state") != "review"]
         if left:
             self.env.state.log(f"bootloader environment: {len(left)} power-on request(s) not "

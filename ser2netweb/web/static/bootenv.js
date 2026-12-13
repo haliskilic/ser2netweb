@@ -489,13 +489,22 @@
         res.textContent = t("loading");
         api("POST", "/mappings/" + enc(mid) + "/bootenv/power-on", body).then(function (r) {
           res.textContent = !r.ok ? why(r) : (r.data.sent ? t("power_sent", "", r.data.status) : r.data.error);
+          // (409 "changed": what is there now, so confirming again can succeed)
+          var fresh = !r.ok && r.data && r.data.power_on_pending, k;
+          if (fresh) {
+            for (k in pw) if (Object.prototype.hasOwnProperty.call(pw, k)) delete pw[k];
+            for (k in fresh) if (Object.prototype.hasOwnProperty.call(fresh, k)) pw[k] = fresh[k];
+          }
           if (r.ok && done) done();
         });
       }
       if (pw.current_differs && pw.current_digest) {   // (admins: what they confirm)
         acts.push(btn(t("power_use_current"), "", function () {
           var was = pw.request_shown || {}, now = pw.current_shown || {};
-          function line(x) { return (x.method || "") + " " + (x.url || "?") + (x.body ? "\n" + x.body : ""); }
+          function line(x) {   // (the PDU and a fingerprint of the URL: never its path or query)
+            return (x.method || "") + " " + (x.url || "?") + (x.url_mark ? " #" + x.url_mark : "") +
+              (x.body ? "\n" + x.body : "");
+          }
           if (!window.confirm(t("q_power_use_current", "", line(was), line(now)))) return;
           // (bound to what was shown: the server refuses when the record or profile changed)
           send({use_current: true, token: pw.token, expect: pw.current_digest});

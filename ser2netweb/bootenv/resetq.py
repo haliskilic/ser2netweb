@@ -16,9 +16,10 @@ host, port — compared as written: one PDU by name and by address, or over http
 is two targets): first in, first out, but a power-on request goes ahead of the others; at
 most `in_flight` requests at a time to a target (1) and `gap_s` seconds between a request
 to a target and the start and the end of the one before it (1 s). While the server stops,
-only power-on requests go out (stop_mode: the admin's gap when they fit the stop's time,
-else less, at least STOP_GAP_FLOOR_S). A request other than a power-on that waited `wait_max_s` (300 s) fails
-with QueueTimeout (nothing sent); a power-on request is never timed out. The settings are
+only power-on requests go out (stop_mode: the admin's gap when they fit the stop's budget,
+else less, at least STOP_GAP_FLOOR_S). A request other than a power-on that waited
+`wait_max_s` (300 s) fails with QueueTimeout (nothing sent); a power-on request is never
+timed out. The settings are
 an admin's (config.json's bootenv.reset_queue, section.py), read again on every turn.
 Requests to different targets don't wait for each other. A request that was sent is never
 cut off: a stop or a cancellation of the job that waits for it leaves it running (its
@@ -35,6 +36,7 @@ import asyncio
 import contextlib
 import copy
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -52,7 +54,7 @@ from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webh
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
            "QueueStopping", "QueueTimeout", "ResetQueue", "StoreUnreadable", "build",
            "coerce", "outlet_of", "record_of", "request_digest", "routing_header", "salvage",
-           "send", "settings_of", "shown_url", "target_of"]
+           "send", "settings_of", "shown_request", "target_of"]
 STEPS = ("single", "off", "on")
 REQUEST_TIMEOUT_S = 10.0
 STOP_GAP_FLOOR_S = 0.5     # a server stop: the power-on requests' gap when time is short
@@ -562,10 +564,11 @@ class PowerOnStore:
     def arm(self, key: str, record: dict[str, Any]) -> None:
         self.update(key, lambda _old: record)
 
-    def disarm(self, key: str, token: str = "", gen: Optional[int] = None) -> bool:
+    def disarm(self, key: str, token: str = "", gen: Optional[int] = None,
+               strict: bool = False) -> bool:
         """Remove `key`'s record — only the one with `token` (and generation `gen`), when
-        given: a newer or re-targeted one stays. False when it stays (or can't be
-        written)."""
+        given: a newer or re-targeted one stays. False when it stays (or can't be written;
+        `strict`: OSError raised then)."""
         removed = [False]
 
         def change(old: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
@@ -579,6 +582,8 @@ class PowerOnStore:
         try:
             self.update(key, change)
         except OSError:
+            if strict:
+                raise
             return False
         return removed[0]
 
@@ -649,27 +654,32 @@ def routing_header(header: str) -> bool:
     return bool(name) and (name in ROUTING_HEADERS or name.startswith("x-forwarded-"))
 
 
-def request_digest(req: HookRequest) -> str:
+def _mac(key: str, label: bytes, text: str) -> str:
+    """An HMAC of `text` with a key made from this node's secret key and `label`: it tells
+    nothing about the text, and can't be tried against guesses without the key."""
+    derived = hmac.new(key.encode("utf-8"), label, hashlib.sha256).digest()
+    return hmac.new(derived, text.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def request_digest(req: HookRequest, key: str) -> str:
     """What an admin confirms: the method, URL and body — and a header line only when it
-    can change where the request goes (a token's value is no part of it)."""
+    can change where the request goes (a token's value is no part of it); keyed with this
+    node's secret key (`key`), so a weak secret in the URL can't be guessed from it."""
     head = req.header if routing_header(req.header) else header_name(req.header)
-    text = f"{req.method}\n{req.url}\n{req.body}\n{head}"
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return _mac(key, b"ser2netweb power-on request",
+                f"{req.method}\n{req.url}\n{req.body}\n{head}")[:16]
 
 
-def shown_url(url: str) -> str:
-    """A URL as the pages may show it to admins: no user info, every query value masked
-    (keys and tokens often sit there); the scheme, host, port and path as they are."""
-    parts = urllib.parse.urlsplit(url)
-    host = parts.hostname or ""
-    if ":" in host:
-        host = f"[{host}]"
-    with contextlib.suppress(ValueError):
-        if parts.port:
-            host += f":{parts.port}"
-    query = "&".join(f"{k}=…" for k, _v in urllib.parse.parse_qsl(parts.query,
-                                                                 keep_blank_values=True))
-    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, query, ""))
+def shown_request(req: HookRequest, key: str) -> dict[str, str]:
+    """A request as the re-target dialog shows it to an admin: its method, its PDU (the
+    scheme, host and port: the target) and a fingerprint of its whole URL (an HMAC with
+    this node's secret key `key`: two URLs told apart, nothing learnt of them), and its
+    body (the profile pages show its template). Never the URL's path or query: keys sit
+    there as often as in the header (Home Assistant's /api/webhook/<id>), and the profile
+    pages never show a webhook URL either."""
+    return {"method": req.method, "url": req.target + "/…",
+            "url_mark": _mac(key, b"ser2netweb webhook url", req.url)[:8], "body": req.body}
+
 
 
 def outlet_of(reqs: list[HookRequest]) -> str:

@@ -458,43 +458,28 @@ class BootEnv:
             await asyncio.wait_for(done.wait(), SAVE_HOLD_S)
 
     def save_wait_budget(self) -> float:
-        """What a server stop adds to the engine's own limit (runtime.stop_engine): nothing
-        — the power-on requests and the saveenv answers are waited for side by side within
-        power.STOP_S, inside the engine's 20 s and Docker's 30 s (wait_stop_first)."""
-        return 0.0
+        """What a server stop adds to the engine's own limit (runtime.stop_engine), so the
+        engine's own steps keep theirs: the saveenv answers waited for before the jobs stop
+        (STOP_SAVE_S, while a job waits for one: wait_stop_first) and the power-on
+        requests' tail at the very end (power.stop_budget, while any is kept:
+        wait_power_on)."""
+        saving = any(not e.is_set() for e in self._saving.values())
+        return (STOP_SAVE_S if saving else 0.0) + self.power.stop_budget()
 
     async def wait_stop_first(self) -> None:
         """At a server stop, right after power.begin_stop (every reset in its off_s wait
-        sends its power-on at once): the power-on requests and the saveenv answers, side by
-        side, at most power.STOP_S — before the jobs are stopped. A saveenv that did not
-        answer by then is cut off with its job (its board stays marked)."""
-        loop = asyncio.get_running_loop()
-        end = loop.time() + powermod.STOP_S
-        said = False
-        while loop.time() < end:
-            saving = [e for e in self._saving.values() if not e.is_set()]
-            powering = [k for k, r in self.power.store.items().items()
-                        if r.get("state") != "review"]
-            if not saving and not powering:
-                return
-            if not said:
-                said = True
-                self.state.log(f"bootloader environment: the stop waits for {len(saving)} "
-                               f"saveenv answer(s) and {len(powering)} power-on request(s), "
-                               f"at most {powermod.STOP_S:g} s")
-            await asyncio.sleep(0.1)
-
-    async def wait_all_saved(self, limit: float = 0.0) -> None:
-        """At a server stop (AppState.stop_engine, before the jobs are stopped): every job
-        that waits for saveenv's answer gets it, at most STOP_SAVE_S in all."""
-        events = list(self._saving.values())
+        sends its power-on at once, the kept ones go): every job that waits for saveenv's
+        answer gets it, at most STOP_SAVE_S in all, before the jobs are stopped — closing
+        its port mid-write drops DTR/RTS, a reset. The power-on requests go on meanwhile
+        and after (their tail ends the stop: wait_power_on). A saveenv that did not answer
+        by then is cut off with its job (its board stays marked)."""
+        events = [e for e in self._saving.values() if not e.is_set()]
         if not events:
             return
         self.state.log(f"bootloader environment: {len(events)} job(s) wait for saveenv's "
-                       "answer: the stop waits for it")
+                       f"answer: the stop waits for it (at most {STOP_SAVE_S:g} s)")
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in events)),
-                                   limit or STOP_SAVE_S)
+            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in events)), STOP_SAVE_S)
 
     def get_bulk(self, bid: str) -> Optional[Bulk]:
         """A bulk run (its finished jobs as their summaries: nothing else of them stays)."""
@@ -1229,7 +1214,8 @@ class _Run:
                 status = await self.con.s.race(asyncio.shield(outcome))
         except powermod.PowerOnFailed as e:
             self.out["power_on_pending"] = True
-            text = (f"the power-on request failed ({e}): the board may be powered off — it is "
+            text = (f"the power-on request: {e}" if e.answered else
+                    f"the power-on request failed ({e}): the board may be powered off — it is "
                     "retried in the background until it is answered; an admin can send it "
                     "again or cancel it after checking the board's power")
             self.con.note(f"reset: {text}")
@@ -1741,7 +1727,7 @@ class _Run:
         that is neither a known success nor a failure (the simple parser) means the stored
         environment is unknown: no second saveenv, no reset. A stop while saveenv runs does
         not cut it off: its answer is waited for. The mapping is not restarted meanwhile,
-        and a server stop waits for it (wait_saved, wait_all_saved)."""
+        and a server stop waits for it (wait_saved, wait_stop_first)."""
         mid = self.job.mapping_id
         self.out["save_sent"] = True
         self.out["save_check"] = "return code" if probe.parser == "hush" else "answer"

@@ -981,8 +981,9 @@ class BootenvCalls:
             outcome.update({"sent": True, "status": status})
         except powermod.PowerOnBusy as e:
             return _error(409, "busy", str(e))
-        except powermod.PowerOnStale as e:
-            return _error(409, "changed", str(e))
+        except powermod.PowerOnStale as e:   # (what is there now, to confirm again)
+            return _error(409, "changed", str(e),
+                          power_on_pending=self.state.bootenv.power_pending(mid, True))
         except (powermod.PowerOnFailed, KeyError) as e:
             outcome.update({"sent": False, "error": str(e)})
         except asyncio.TimeoutError:
@@ -1451,10 +1452,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "rotated token, is used by itself — not a Host or "
                                    "Forwarded line). {\"use_current\": true, \"token\": the "
                                    "record's token, \"expect\": its current_digest} — both as "
-                                   "an admin's GET showed them (409 when either changed): the "
-                                   "profile's current request is used instead (answer and "
-                                   "audit: the old and the new target; a try of the older "
-                                   "request under way never removes it). The "
+                                   "an admin's GET showed them, which has current_digest, "
+                                   "request_shown and current_shown (method, the PDU's "
+                                   "address with a fingerprint of the URL — never its path or "
+                                   "query —, body) only while the profile resolves to another "
+                                   "request: the profile's current request is used instead "
+                                   "(answer and audit: the old and the new target; a try of "
+                                   "the older request under way never removes it); 409 "
+                                   "\"changed\" when either changed since, with "
+                                   "power_on_pending as it is now, to confirm again. The "
                                    "answer of that try, at most 60 s (it is retried in the "
                                    "background anyway); 409 while the reset's own job still "
                                    "sends it. A mapping deleted since still has its id "
