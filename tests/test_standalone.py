@@ -240,7 +240,7 @@ def test_spec_optional_packages():
                "cryptography": "cryptography", "python-can": "can", "wrapt": "wrapt",
                "packaging": "packaging", "cantools": "cantools", "bitstruct": "bitstruct",
                "textparser": "textparser", "crccheck": "crccheck",
-               "argparse-addons": "argparse_addons", "asyncssh": "asyncssh",
+               "argparse-addons": "argparse_addons", "asyncssh": "asyncssh", "bcrypt": "bcrypt",
                "smbprotocol": "smbprotocol", "pyspnego": "spnego", "sspilib": "sspilib"}
     with open(os.path.join(ROOT, "requirements-optional.txt"), encoding="utf-8") as fh:
         pinned = [ln.split("==")[0].strip() for ln in fh if "==" in ln.split("#")[0]]

@@ -91,7 +91,7 @@ and `pipx install "ser2netweb[all]"` have both.
 | tls | cryptography | 43.0.0 | Debian 13 |
 | can | python-can | 4.6.1 | 4.6.0 refuses an SLCAN adapter at a classic bit rate (it wants a data bit rate too) |
 | dbc | cantools | 40.0.0 | the first release of the 40 line |
-| sftp | asyncssh | 2.20.0 | Debian 13 (Ubuntu 26.04: 2.21.1; Fedora 44, EPEL 10: 2.24.0) |
+| sftp | asyncssh (with its `bcrypt` extra) | 2.20.0 | Debian 13 (Ubuntu 26.04: 2.21.1; Fedora 44, EPEL 10: 2.24.0); bcrypt, for OpenSSH keys with a passphrase: Debian 13's 4.2.0 |
 | smb | smbprotocol | 1.9.0 | EPEL 10 (Fedora 44 and 45: 1.15.0; not in Debian or Ubuntu); its pyspnego: Debian 13's 0.10.2 |
 
 How the floors are kept true:

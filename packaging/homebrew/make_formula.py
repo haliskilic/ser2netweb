@@ -48,7 +48,8 @@ PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser":
 # NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" / "[sftp]" /
 # "[smb]" instead)
 LEFT_OUT = {"python-can", "wrapt", "packaging", "cantools", "bitstruct", "textparser",
-            "crccheck", "argparse-addons", "asyncssh", "smbprotocol", "pyspnego", "sspilib"}
+            "crccheck", "argparse-addons", "asyncssh", "bcrypt", "smbprotocol", "pyspnego",
+            "sspilib"}
 # how `ser2netweb --about` (ser2netweb/cli.py print_about) names those of them it lists
 ABOUT_NAMES = ("python-can", "cantools")
 # Where the formula is used: macOS and Linux (Intel and ARM), CPython PYTHON. A package any of

@@ -103,7 +103,7 @@ def _floor(name, spec):
 # requirements-min.pins: the dependencies of the floors (no floor of ser2netweb's own)
 MIN_ONLY = {"anyio", "sniffio", "idna", "click", "typing-extensions", "colorama", "pyasn1",
             "cffi", "pycparser", "wrapt", "packaging", "bitstruct", "textparser", "crccheck",
-            "argparse-addons", "diskcache", "pyspnego"}
+            "argparse-addons", "diskcache", "pyspnego", "bcrypt"}
 # its floor is its pin, which the other jobs run with; the minimum job runs without it
 MIN_LEFT_OUT = {"pyserial-asyncio-fast"}
 
