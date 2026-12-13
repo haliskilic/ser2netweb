@@ -371,9 +371,17 @@ var CAN = (function () {
   });
 
   // ------------------------------------------------------------ the bus's form
+  // (the keys come from the form's own fields; one that would reach an object's prototype
+  // is refused all the same)
+  var UNSAFE_KEYS = { "__proto__": 1, "constructor": 1, "prototype": 1 };
   function setPath(obj, path, value) {
-    var keys = path.split("."), o = obj;
-    for (var i = 0; i < keys.length - 1; i++) { if (!o[keys[i]] || typeof o[keys[i]] !== "object") o[keys[i]] = {}; o = o[keys[i]]; }
+    var keys = String(path).split("."), o = obj;
+    for (var k = 0; k < keys.length; k++) if (UNSAFE_KEYS.hasOwnProperty(keys[k])) return;
+    for (var i = 0; i < keys.length - 1; i++) {
+      var key = keys[i];
+      if (!Object.prototype.hasOwnProperty.call(o, key) || !o[key] || typeof o[key] !== "object") o[key] = {};
+      o = o[key];
+    }
     o[keys[keys.length - 1]] = value;
   }
   // a field's value by its data-t type
