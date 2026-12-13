@@ -29,7 +29,7 @@ import asyncio
 import contextlib
 import functools
 import time
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Awaitable, Callable, Optional, Protocol
 
 from .. import tlsreload
 from ..config import (
@@ -176,6 +176,9 @@ class Supervisor:
         self._ports: Optional[set[str]] = None  # the serial ports last seen (ports_changed)
         # the port pools that run (engine/pool.py): each hands its clients to its members
         self.pools = PoolManager(self._pool_members, self.log)
+        # awaited (mapping id) before a runner stops: a feature that must not lose the port
+        # mid-way holds the stop a little (bootenv: a job waiting for saveenv's answer)
+        self.before_stop: Optional[Callable[[str], Awaitable[None]]] = None
 
     def _pool_members(self, name: str) -> list[MappingRunner]:
         """A pool's member runners, in the order of the mappings: the transparent bridge's
@@ -293,6 +296,12 @@ class Supervisor:
     async def _stop_runner(self, runner: Runner) -> None:
         """Stop a runner to its end. A failure is logged (that runner may still hold its
         port or device), not raised: the operation goes on."""
+        mapping = getattr(runner, "mapping", None)
+        if self.before_stop is not None and mapping is not None:
+            try:
+                await self.before_stop(mapping.id)
+            except Exception as e:   # (never keeps the runner from stopping)
+                self.log(f"before stopping {mapping.id}: {e!r}")
         try:
             await runner.stop()
         except Exception as e:
