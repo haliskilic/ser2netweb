@@ -1056,14 +1056,18 @@ def test_can_tx_batches():
         f = os.path.join(d, "c-bus")
         st = store(f, key="c-bus", pool=pool)
         t = time.time_ns()
-        sent = [(3, Frame(i, t + i, 0, 0x200 + i, 0, 1, bytes((i,)), 3), "ok") for i in range(10)]
+        a, b = st.open_session("api"), st.open_session("api")
+        sent = [(a, Frame(i, t + i, 0, 0x200 + i, 0, 1, bytes((i,)), 3), "ok") for i in range(10)]
         assert st.offer_can_tx_many(sent) is True and st.offer_can_tx_many([]) is True
-        assert st.offer_can_tx(4, Frame(0, t, 0, 0x300, 0, 0, b"", 4), "refused") is True
+        assert st.offer_can_tx(b, Frame(0, t, 0, 0x300, 0, 0, b"", 4), "refused") is True
+        # a session id this store did not hand out (the store before it): not attributed
+        assert st.offer_can_tx(b + 7, Frame(0, t, 0, 0x301, 0, 0, b"", 4), "ok") is True
         st.flush().result(10)
         tx = [e for e in all_events(f) if e.type == R.CAN_TX]
         assert [(e.sid, e.can_id, e.data, e.can_result) for e in tx[:10]] == [
-            (3, 0x200 + i, bytes((i,)), "ok") for i in range(10)]
-        assert (tx[10].sid, tx[10].can_result) == (4, "refused")
+            (a, 0x200 + i, bytes((i,)), "ok") for i in range(10)]
+        assert (tx[10].sid, tx[10].can_result) == (b, "refused")
+        assert tx[11].sid == R.SID_UNATTRIBUTED
         # no room: False, nothing queued, nothing counted
         entered, gate = threading.Event(), threading.Event()
         st._job(lambda: (entered.set(), gate.wait(10)))

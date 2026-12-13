@@ -35,6 +35,8 @@ Checked, on files in a temporary folder (no sockets, no event loop):
 
 Run: python3 tests/test_history_robust.py
 """
+import array
+import hashlib
 import io
 import json
 import os
@@ -50,14 +52,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from test_history_store import KEY, _cli, all_events, plain, store, tmpdir, wait_for
 
+from ser2netweb import clockwatch
 from ser2netweb.can.frame import Frame
 from ser2netweb.history import reader as reader_module
 from ser2netweb.history import records as R
 from ser2netweb.history import segment as segment_module
 from ser2netweb.history.pool import WriterPool
-from ser2netweb.history.reader import (HistoryReader, anchor_text, read_anchors, reset_text,
-                                       verify_path, write_archive)
-from ser2netweb.history.segment import (BLOCK_HEAD, BLOCK_HEAD_LEN, ZERO_CHAIN, build_footer, decode_session_index,
+from ser2netweb.history.reader import (HistoryReader, anchor_text, anchors_digest_text,
+                                       chained_lines, read_anchors, reset_text, verify_path,
+                                       write_archive)
+from ser2netweb.history.segment import (BLOCK_HEAD, BLOCK_HEAD_LEN, ZERO_CHAIN, build_footer,
+                                        chain_next, decode_session_index,
                                         encode_session_index, footer_sessions, list_segments,
                                         parse_header, parse_manifest, read_footer,
                                         read_manifest, session_index, write_manifest)
@@ -129,12 +134,35 @@ def test_wiped_line_against_its_head():
         # data/history against its anchors.log: a line folder removed whole is found, a
         # line whose history was deleted (a reset after its head) is not looked for
         hist = os.path.join(d, "history")
-        with open(os.path.join(hist, "anchors.log"), "w", encoding="utf-8") as fh:
-            fh.write(anchor_text(head) + "\n" + anchor_text({**head, "key": "m-c00000000003"})
-                     + "\n" + reset_text("m-c00000000003", head["ts"] + 1) + "\n")
-        assert set(read_anchors(os.path.join(hist, "anchors.log"))) == {KEY}
-        rc, text = _cli("verify", hist)
+        log = os.path.join(hist, "anchors.log")
+        body, last = chained_lines([anchor_text(head), anchor_text({**head, "key": "m-c00000000003"}),
+                                    reset_text("m-c00000000003", head["ts"] + 1)])
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(body)
+        assert set(read_anchors(log)) == {KEY}
+        rc, text = _cli("verify", hist)   # (no audit log next to it: the chain alone, said)
         assert rc == 0 and "holds what the chain head covered" in text, text
+        assert "not confirmed" in text, text
+        # with the audit log's record of it next to data/history: a line appended after the
+        # record (a forged reset hiding the removal) is not used, an edit is broken
+        with open(os.path.join(d, "audit.log"), "w", encoding="utf-8") as fh:
+            fh.write(f"2026-12-13 10:00:00+03:00\tlocal\thistory_anchors\t"
+                     f"3 chain head(s): {anchors_digest_text(3, last)}\t\n")
+        rc, text = _cli("verify", hist)
+        assert rc == 0 and "not confirmed" not in text and "holds what" in text, text
+        forged, _ = chained_lines([reset_text(KEY, head["ts"] + 2)], last)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(forged)
+        assert KEY not in read_anchors(log)   # (the chain alone takes it ...)
+        assert set(read_anchors(log, digest=(3, last))) == {KEY}   # (... the record does not)
+        rc, text = _cli("verify", hist)
+        assert rc == 0 and "holds what" in text and "not used" in text, text
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(body.replace("records=", "records=9", 1))
+        rc, text = _cli("verify", hist)
+        assert rc == 1 and "anchors.log: BROKEN" in text, text
+        with open(log, "w", encoding="utf-8") as fh:
+            fh.write(body)
         shutil.move(f, os.path.join(d, "elsewhere"))
         rc, text = _cli("verify", hist)
         assert rc == 1 and "gone" in text, text
@@ -558,10 +586,13 @@ def test_bad_records_and_control_budget():
         st.to_device(-5, b"no session")
         st.flush().result(10)
         evs = all_events(f)
-        assert [e.data for e in evs if e.is_data] == [b"one", b"two", b"no session"], evs
-        assert [e.sid for e in evs if e.data == b"no session"] == [R.SID_UNATTRIBUTED]
+        # (a sid that is no u32: kept, not attributed; circular meta and a key JSON can't
+        # hold: left out, counted)
+        assert [(e.data, e.sid) for e in evs if e.is_data] == [
+            (b"one", sid), (b"bad sid", R.SID_UNATTRIBUTED), (b"two", sid),
+            (b"no session", R.SID_UNATTRIBUTED)], evs
         gaps = [plain(e.attrs) for e in evs if e.type == R.GAP]
-        assert gaps and gaps[0]["why"] == "bad-record" and gaps[0]["records"] == 3, gaps
+        assert gaps and gaps[0]["why"] == "bad-record" and gaps[0]["records"] == 2, gaps
         assert st.usage()["paused"] == "" and not st.error
         # control records while the writer is stalled: within their budget, the rest counted
         entered, gate = threading.Event(), threading.Event()
@@ -719,6 +750,226 @@ def test_big_clock_steps_keep_times():
           "places every control record; frames and sent results in one batch  OK")
 
 
+# ---------------------------------------------------------------------------- re-review (N2-N15)
+def test_footer_object_bomb():
+    """N2: a footer of millions of tiny JSON objects (a few KB compressed) is no footer: the
+    reader, verify and the CLI stay small."""
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        os.makedirs(f)
+        from ser2netweb.history.segment import build_header
+        header = build_header(KEY, 1, 1, ZERO_CHAIN)
+        bomb = {"x": [{}] * 1_500_000}
+        data = header + build_footer(bomb, hashlib.sha256(header).digest(),
+                                     chain_next(ZERO_CHAIN, hashlib.sha256(header).digest()))
+        assert len(data) < 64 * 1024, len(data)
+        with open(os.path.join(f, "00000001.s2h"), "wb") as fh:
+            fh.write(data)
+        write_manifest(f, {"key": KEY, "anchor": ZERO_CHAIN.hex(), "anchor_seq": 1})
+        assert read_footer(lambda o, n: data[o:o + n], len(data), len(header)) is None
+        zpath = os.path.join(d, "bomb.zip")
+        write_archive(f, zpath)
+        tracemalloc.start()
+        verify_path(f)
+        all_events(f)
+        rc, _text = _cli("verify", zpath)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert rc in (0, 1) and peak < 40 * MB, (rc, peak)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print(f"a footer of 1.5 M tiny objects in a {len(data) // 1024} KB segment: no footer, "
+          f"{peak / MB:.1f} MB at most  OK")
+
+
+def test_given_steady_times_and_payloads():
+    """N3 N4 N5 N6 N8 N15: steady times out of range are not used (counted), an offset the
+    clock never had is not used, frames an adapter stamped on its own clock are brought into
+    the window also with offset_ns, the OFFSET record moves no time range; payloads that are
+    no bytes, times that are no ints, record types that are no traffic are refused one by
+    one before anything is queued (no block made unreadable, no pause, no reservation left);
+    a mono-only record after a step the writer has not seen takes the clock's offset now."""
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+    try:
+        f = os.path.join(d, "c-bus")
+        st = store(f, key="c-bus", pool=pool, segment_bytes=1 << 20)
+        sid = st.open_session("api")
+        now_ns = time.time_ns()
+        year = 365 * 86400 * 10**9
+        # N3: a steady time far off or past 64 bits: not used, counted, never a pause
+        st.event("far", mono_ns=2**62)
+        st.event("past64", mono_ns=2**63, ts=now_ns)
+        st.data_batch([(R.FROM_DEVICE, now_ns, 0, b"b%d" % i, None) for i in range(20)],
+                      mono_ns=2**63)
+        # ... frames stamped on an adapter's clock (1970) with the clock's real offset
+        offset = time.time_ns() - int(clockwatch.steady() * 1e9)
+        st.offer_can_rx([Frame(i, 10**9 + i, 0, 0x100, 0, 1, b"\x01", 0) for i in range(5)],
+                        offset_ns=offset)
+        # ... and an offset the clock never had: not used (no Event.mono_ns), times checked
+        st.offer_can_rx([Frame(9, now_ns, 0, 0x101, 0, 1, b"\x02", 0)], offset_ns=17)
+        # N5: the first frame of a piece 1970, the rest now: no 1970 time range
+        st.offer_can_rx([Frame(10, 5, 0, 0x102, 0, 1, b"\x03", 0)] +
+                        [Frame(11 + i, now_ns, 0, 0x102, 0, 1, b"\x04", 0) for i in range(5)],
+                        offset_ns=offset)
+        # N4 N15: payloads / times / types that are none, one by one
+        st.data_batch([(R.TO_DEVICE, now_ns, sid, b"ok1", None),
+                       (R.TO_DEVICE, now_ns, sid, "a str", None),
+                       (R.TO_DEVICE, now_ns, sid, [1, 2], None),
+                       (R.TO_DEVICE, now_ns, sid, array.array("H", [1, 2]), None),
+                       (R.TO_DEVICE, float(now_ns), sid, b"float ts", None),
+                       (99, now_ns, sid, b"no type", None),
+                       (R.CAN_RX_BATCH, now_ns, sid, b"\x00" * 8, None),
+                       (R.TO_DEVICE, now_ns, sid, b"x"),
+                       (R.TO_DEVICE, now_ns, sid, memoryview(b"ok2"), None),
+                       (R.TO_DEVICE, now_ns, sid, bytearray(b"ok3"), None)])
+        assert st.offer_can([Frame(20, now_ns, 0, 0x103, 0, 1, b"\x05", 0), "not a frame",
+                             Frame(21, now_ns, 0, 0x103, 0, 1, b"\x06", 0)])
+        # N6: a str or wider items: refused before the reservation
+        st.to_device(sid, "a str")
+        st.to_device(sid, array.array("I", range(1000)))
+        st.to_device(sid, memoryview(b"ok4"))
+        st.flush().result(10)
+        assert st.usage()["paused"] == "" and not st.error, st.usage()
+        evs = all_events(f)
+        lo, hi = now_ns - 2 * 3600 * 10**9, now_ns + 3600 * 10**9
+        assert all(lo <= e.ts <= hi for e in evs if e.type != R.SNAPSHOT), \
+            [(e.name, e.ts) for e in evs if not lo <= e.ts <= hi]
+        assert [e.data for e in evs if e.type == R.TO_DEVICE] == [b"ok1", b"ok2", b"ok3", b"ok4"]
+        assert len([e for e in evs if e.type == R.FROM_DEVICE]) == 20
+        rx = {e.can_id & 0x7FF: [] for e in evs if e.type == R.CAN_RX}
+        for e in evs:
+            if e.type == R.CAN_RX:
+                rx[e.can_id & 0x7FF].append(e)
+        assert len(rx[0x100]) == 5 and all(e.mono_ns is not None for e in rx[0x100])
+        assert rx[0x101][0].mono_ns is None and rx[0x101][0].ts == now_ns
+        assert len(rx[0x102]) == 6 and len(rx[0x103]) == 2
+        gaps = [plain(e.attrs) for e in evs if e.type == R.GAP]
+        bad = sum(g.get("records", 0) for g in gaps if g["why"] == "bad-record")
+        assert bad == 10, gaps   # (7 batch records, 1 non-frame, 2 to_device calls)
+        assert st.usage()["totals"]["clamped"] >= 3 + 5 + 1, st.usage()["totals"]
+        with HistoryReader(f) as r:
+            assert r.usage()["oldest"] >= lo, r.usage()
+            assert all(b.min_ts >= lo for i in r.segments() for b in i.blocks)
+        assert verify_path(f)["ok"]
+        st.close()
+        assert pool.queued == 0 and pool.control == 0, (pool.queued, pool.control)
+        _ = year
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("given steady times: out of range or an offset the clock never had: not used "
+          "(counted); adapter-clock stamps clamped also with offset_ns, no 1970 range; bad "
+          "payloads / times / types refused one by one, no pause, no reservation left  OK")
+
+
+def test_mono_only_after_an_unseen_step():
+    """N8: a record with a steady time and no wall time, handed over right after a step the
+    writer has not seen yet, takes the clock's offset now."""
+    class Manual:
+        def __init__(self) -> None:
+            self.start, self.now, self.jump = 1_000_000_000 * 10**9, 0, 0
+
+        def wall(self) -> int:
+            return self.start + self.now + self.jump
+
+        def ref(self) -> int:
+            return self.start + self.now
+
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+    try:
+        clock = Manual()
+        f = os.path.join(d, KEY)
+        st = store(f, pool=pool, wall_ns=clock.wall, ref_ns=clock.ref)
+        st.flush().result(10)
+        clock.now += 10**9
+        clock.jump = 5 * 365 * 86400 * 10**9   # (no writer turn since)
+        clock.now += 10**6
+        m = clock.ref()
+        st.event("after", mono_ns=m)
+        st.flush().result(10)
+        ev = next(e for e in all_events(f) if e.attrs.get("what") == "after")
+        assert ev.ts == clock.start + m - clock.start + clock.jump, (ev.ts, clock.wall())
+        st.close()
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a mono-only record after a step the writer has not seen: the clock's offset now  OK")
+
+
+def test_writer_budgets_and_second_close():
+    """N7 N11: make_room's MARK takes nothing from the control budget; a second close() with
+    less time left brings the end forward (traffic counted, GAP shutdown, footer)."""
+    d = tmpdir()
+    pool = WriterPool(threads=1)
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f, pool=pool)
+        for _ in range(100):
+            st.from_device(os.urandom(300))
+        st.flush().result(10)
+        assert st._drop_for_room()
+        st.flush().result(10)
+        assert pool.control == 0 and st._ctl_queued == 0, (pool.control, st._ctl_queued)
+        marks = [plain(e.attrs) for e in all_events(f) if e.type == R.MARK]
+        assert marks and marks[-1]["why"] == "disk-low", marks
+        entered, gate = threading.Event(), threading.Event()
+        st._job(lambda: (entered.set(), gate.wait(10)))
+        assert entered.wait(10)
+        for i in range(50):
+            st.from_device(b"late %d" % i + bytes(500))
+        first = threading.Thread(target=st.close, args=(60.0,))
+        first.start()
+        threading.Timer(0.6, gate.set).start()
+        t0 = time.monotonic()
+        assert st.close(1.5) is True
+        assert time.monotonic() - t0 < 2.5
+        first.join(10)
+        gaps = [plain(e.attrs) for e in all_events(f) if e.type == R.GAP]
+        assert gaps and gaps[-1]["why"] == "shutdown", gaps
+        assert verify_path(f)["ok"] and not verify_path(f)["open"]
+    finally:
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("make_room's MARK takes nothing from the control budget; a second close with less "
+          "time brings the end forward  OK")
+
+
+def test_dropped_on_windows_terms():
+    """N12: a segment dropped while it was read fails to open with PermissionError on
+    Windows (a delete pending): still a GAP "dropped"."""
+    d = tmpdir()
+    try:
+        f = os.path.join(d, KEY)
+        st = store(f)
+        for _ in range(200):
+            st.from_device(os.urandom(300))
+        st.flush().result(10)
+        r = HistoryReader(f)
+        infos = r.segments()
+        st.set_limit(16 * 1024).result(10)
+        wait_for(lambda: read_manifest(f)["anchor_seq"] > infos[0].seq, what="a drop")
+
+        def denied(_info, _ref):
+            raise PermissionError(13, "Access is denied")
+
+        r._raw = denied
+        r._records = lambda info, ref: denied(info, ref)
+        gap = r._events_of(infos[0], infos[0].blocks[-1])
+        assert gap[0].attrs["why"] == "dropped", gap[0].attrs
+        gap = r._events_of(infos[-1], infos[-1].blocks[-1])   # (not dropped: io)
+        assert (gap[0].attrs["why"], gap[0].attrs["kind"]) == ("damaged", "io"), gap[0].attrs
+        r.close()
+        st.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a dropped segment that can't be opened (Windows: PermissionError) is a GAP dropped; "
+          "another read error is damaged/io  OK")
+
+
+
 # ---------------------------------------------------------------------------- readers (M3, L8, L10)
 def test_readers_share_one_cache():
     d = tmpdir()
@@ -797,6 +1048,11 @@ if __name__ == "__main__":
     test_bad_records_and_control_budget()
     test_breathing()
     test_big_clock_steps_keep_times()
+    test_footer_object_bomb()
+    test_given_steady_times_and_payloads()
+    test_mono_only_after_an_unseen_step()
+    test_writer_budgets_and_second_close()
+    test_dropped_on_windows_terms()
     test_readers_share_one_cache()
     test_dropped_during_a_download_and_ranged_archive()
     print("\nPASS: the traffic history's storage engine where things go wrong")

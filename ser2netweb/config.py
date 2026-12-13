@@ -4098,7 +4098,8 @@ class HistorySettings:
             except ConfigError:
                 pass
             number = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) and \
-                math.isfinite(raw) else None   # (NaN, Infinity, 1e400: the default)
+                not (isinstance(raw, float) and not math.isfinite(raw)) else None
+            # (NaN, Infinity, 1e400: the default; a whole number of any size is clamped)
             mb = default if number is None else min(max(int(number), 1), HISTORY_MB_MAX)
             said.append(f"{what} {_shown(raw)} is not 1..{HISTORY_MB_MAX} MB: {mb} is used")
             return mb

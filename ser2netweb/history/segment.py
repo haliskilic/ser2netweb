@@ -72,7 +72,8 @@ TRAILER = struct.Struct("<32s32sII4s")
 KEY_MAX = 200
 RAW_MAX = 32 * 1024 * 1024      # a block's raw or compressed length past this is damage
 FOOTER_MAX = 16 * 1024 * 1024   # a footer's compressed length ...
-FOOTER_RAW_MAX = 64 * 1024 * 1024   # ... and its JSON
+FOOTER_RAW_MAX = 8 * 1024 * 1024    # ... its JSON (a writer's: a few MB at most) ...
+FOOTER_CONTAINERS_MAX = 400_000     # ... and its objects and lists (blocks, sessions)
 SEGMENT_FILE_MAX = 64 * 1024 * 1024   # a larger file is no segment (none is read whole)
 I64 = 1 << 63
 NO_MAX = 1 << 62      # a record number this high is damage (they go on from 1, by one)
@@ -313,6 +314,8 @@ def read_footer(read_at: Callable[[int, int], bytes], size: int,
         text = d.decompress(payload, FOOTER_RAW_MAX + 1)
         if len(text) > FOOTER_RAW_MAX or not d.eof:
             return None
+        if text.count(b"{") + text.count(b"[") > FOOTER_CONTAINERS_MAX:
+            return None   # (tiny objects by the million: no footer a writer makes)
         meta = json.loads(text.decode("utf-8"))
     except (zlib.error, UnicodeDecodeError, ValueError, RecursionError):
         return None

@@ -229,9 +229,16 @@ def block_start(base: int) -> bytearray:
 
 def put_record(out: bytearray, rtype: int, d: int, sid: int, payload: bytes,
                _pack: Any = _HEAD.pack) -> None:
-    """One record into a format 2 block: d is ts - base_ts (any sign)."""
-    out += _pack(rtype, d, sid, len(payload))
-    out += payload
+    """One record into a format 2 block: d is ts - base_ts (any sign). Raises (TypeError,
+    struct.error) with nothing appended for a payload that is no bytes."""
+    if payload.__class__ is bytes:
+        out += _pack(rtype, d, sid, len(payload))
+        out += payload
+        return
+    mv = memoryview(payload)
+    if mv.itemsize != 1:
+        raise TypeError(f"a payload is bytes, not items of {mv.itemsize} bytes")
+    out += _pack(rtype, d, sid, mv.nbytes) + mv
 
 
 def decode_block(raw: bytes, min_ts: int, fmt: int = 2) -> list[tuple[int, int, int, bytes]]:

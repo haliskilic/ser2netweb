@@ -89,8 +89,11 @@ MB = 1024 * 1024
 DROPPED_NOTES = 100   # what a deleted line's manifest keeps of the segments dropped for room
 
 # what the queue carries (the first item of a tuple)
-_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH = range(9)
-_CONTROL = frozenset({_OPEN, _CLOSE, _JSON})
+_REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN = range(10)
+_CONTROL = frozenset({_OPEN, _CLOSE, _JSON})   # (counted in the control budget)
+_HELD = frozenset({_OPEN, _CLOSE, _JSON, _OWN})   # (held while paused)
+_DATA_TYPES = frozenset({R.TO_DEVICE, R.FROM_DEVICE, R.PAIR})
+I64 = 1 << 63
 
 
 class Paused(OSError):
@@ -191,6 +194,7 @@ class HistoryStore:
     TS_PAST_NS = 3600 * 10**9
     TS_FUTURE_NS = 600 * 10**9
     OFFSETS_MAX = 64        # the clock's offsets kept (one per step seen)
+    MONO_PAST_NS = 86400 * 10**9   # a given steady time of capture may be this old at most
 
     def __init__(self, folder: str, key: str, *, limit: int, label: str = "", kind: str = "",
                  settings: Optional[dict[str, Any]] = None,
@@ -284,6 +288,9 @@ class HistoryStore:
         self._dropping = False              # ... past it: traffic counted, not written
         self._bad = 0                       # items that could not be encoded (a GAP says so)
         self._bad_error = ""
+        self._rejected = 0                  # ... refused by the API (under _lock)
+        self._rejected_error = ""
+        self._rejected_times = 0            # steady times / offsets not used (under _lock)
         # since the store opened (metrics, notifications): bytes of blocks written, and
         # what the GAP records said was not recorded (gaps: how many GAP records)
         self._totals = {"written": 0, "gaps": 0, "bytes": 0, "frames": 0, "records": 0,
@@ -400,12 +407,26 @@ class HistoryStore:
         no u32, meta that is no JSON) is left out and counted (a GAP "bad-record").
         mono_ns: the steady clock when the newest record was taken (default: now); see
         _fix for how the records' times are checked."""
-        records = list(records)
-        if not records or self._closing:
+        if self._closing:
             return
-        size = sum(len(r[3]) for r in records)
-        cost = size + len(records) * self.RECORD_COST
-        if not self._offer((_BATCH, records, cost, self._mono(mono_ns)), cost):
+        good = []
+        for r in records:
+            try:   # (each record checked before anything is queued: a bad one is counted)
+                rtype, ts, sid, payload, meta = r
+                if rtype not in _DATA_TYPES or ts.__class__ is not int or not -I64 <= ts < I64:
+                    raise ValueError(f"record type {rtype!r} / time {ts!r}")
+                if payload.__class__ is not bytes:
+                    payload = _as_bytes(payload)
+                if sid.__class__ is not int or not 0 <= sid <= R.SID_UNATTRIBUTED:
+                    sid = R.SID_UNATTRIBUTED
+                good.append((rtype, ts, sid, payload, meta))
+            except (TypeError, ValueError) as e:
+                self._reject(e)
+        if not good:
+            return
+        size = sum(len(r[3]) for r in good)
+        cost = size + len(good) * self.RECORD_COST
+        if not self._offer((_BATCH, good, cost, self._mono(mono_ns)), cost):
             with self._lock:
                 self._lost["bytes"] += size
 
@@ -471,19 +492,54 @@ class HistoryStore:
     # (HistoryReader.clock_steps) let readers place every record against the steps.
 
     def _mono(self, mono_ns: Any) -> int:
-        if mono_ns.__class__ is int:
-            return mono_ns
-        return self._ref()
+        """A steady time of capture a caller gives (default: now), within MONO_PAST_NS before
+        the steady clock now up to now: one outside that (a wall time given by mistake, an
+        adapter's clock, past 64 bits) is no steady time of this machine: now instead,
+        counted (totals "clamped")."""
+        now = self._ref()
+        if mono_ns is None:
+            return now
+        if mono_ns.__class__ is int and now - self.MONO_PAST_NS <= mono_ns <= now + MONO_SLACK_NS:
+            return min(mono_ns, now)
+        self._reject_time()
+        return now
 
     def _can_clock(self, items: tuple, mono_ns: Any,
                    offset_ns: Any) -> tuple[int, Optional[int]]:
         """(the steady time of a CAN hand-over's newest item, its offset or None): with
-        offset_ns, the newest stamp - offset_ns."""
-        if offset_ns.__class__ is not int:
+        offset_ns (the wall clock minus the steady clock when they were taken: it must be
+        one the clock has had in the last TS_PAST_NS, else it is not used), the newest
+        stamp - offset_ns, bounded as _mono's."""
+        if offset_ns is None:
+            return self._mono(mono_ns), None
+        if offset_ns.__class__ is not int or not self._known_offset(offset_ns):  # (N3)
+            self._reject_time()
             return self._mono(mono_ns), None
         stamps = [ts for ts in (getattr(it[1] if len(it) == 3 else it, "ts", 0) for it in items)
                   if ts.__class__ is int and ts]
-        return (max(stamps) - offset_ns if stamps else self._mono(mono_ns)), offset_ns
+        if not stamps:
+            return self._mono(mono_ns), offset_ns
+        return self._mono(max(stamps) - offset_ns), offset_ns
+
+    def _known_offset(self, off: int) -> bool:
+        """An offset (wall - steady) the clock has had within the last MONO_PAST_NS, give or
+        take TS_FUTURE_NS (the writer's, or now)."""
+        now = self._ref()
+        offs = self._offsets
+        cands = [o for i, (_f, _at, o) in enumerate(offs)
+                 if i + 1 == len(offs) or offs[i + 1][1] >= now - self.MONO_PAST_NS]
+        cands.append(self._wall() - now)
+        return any(abs(off - c) <= self.TS_FUTURE_NS for c in cands)
+
+    def _reject_time(self) -> None:
+        with self._lock:
+            self._rejected_times += 1
+
+    def _reject(self, e: BaseException) -> None:
+        """A record a caller handed over that is none (counted: a GAP "bad-record")."""
+        with self._lock:
+            self._rejected += 1
+            self._rejected_error = f"{type(e).__name__}: {e}"[:200]
 
     def _offer(self, item: tuple, cost: int) -> bool:
         if not self._pool.reserve(self, cost):
@@ -530,10 +586,18 @@ class HistoryStore:
         places the record against a CLOCK record's ref_ns by time, not by record order.
         With mono_ns and no ts, its time is the wall time of that steady time."""
         now = self._wall()
-        given = mono_ns.__class__ is int
-        m = attrs["mono_ns"] = mono_ns if given else self._ref()
+        given = mono_ns is not None
+        m = attrs["mono_ns"] = self._mono(mono_ns) if given else self._ref()
+        if given and m != mono_ns:
+            attrs["mono_given"] = mono_ns if mono_ns.__class__ is int and -I64 <= mono_ns < I64 \
+                else str(mono_ns)[:40]
         if ts is None:
-            return m + self._offset_at(m) if given else now
+            if not given:
+                return now
+            # (after the newest step the writer saw: the clock's offset now, also for a step
+            # it has not seen yet)
+            off = now - self._ref() if m >= self._offsets[-1][1] else self._offset_at(m)
+            return m + off
         try:
             t = int(ts)
         except (TypeError, ValueError):
@@ -580,6 +644,16 @@ class HistoryStore:
         result: None."""
         return self._job(self._flush)
 
+    def open_index(self) -> concurrent.futures.Future:
+        """(seq, the last record number written, segment.SessionIndex) of the segment being
+        written once what is collected is written (None: none): what a reader would
+        otherwise decode the whole segment for."""
+        def index() -> Any:
+            if self._seg_path is None:
+                return None
+            return self._seq, self._next_no - 1, self._seg_session_index()
+        return self._job(index)
+
     def chain_head(self) -> concurrent.futures.Future:
         """The chain value of everything written so far, once what is collected is written
         and synced to disk: {"key", "seq" (the newest segment), "size" (its bytes the
@@ -607,14 +681,16 @@ class HistoryStore:
         counted (a GAP "shutdown"), not written. Blocking (aclose() waits off the event
         loop); False when the writer did not end in time (a disk that hangs)."""
         with self._lock:
+            # (a second call with less time left brings the end forward)
+            self._close_by = min(self._close_by,
+                                 time.monotonic() + max(0.0, timeout - self.CLOSE_MARGIN_S))
             if self._closing:
                 closing = False
             else:
                 self._closing = closing = True
-                self._close_by = time.monotonic() + max(0.0, timeout - self.CLOSE_MARGIN_S)
         if closing:
             self._q.append(None)
-            self._kick()
+        self._kick()
         return self._finished.wait(timeout)
 
     async def aclose(self, timeout: float = 30.0) -> bool:
@@ -622,8 +698,16 @@ class HistoryStore:
 
     # ---------------------------------------------------------------- caller helpers
     def _data(self, rtype: int, sid: int, data: bytes, meta: dict[str, Any]) -> None:
+        if self._closing:
+            return
+        if data.__class__ is not bytes:
+            try:   # (before the reservation: a str, a list, wider items are no bytes)
+                data = _as_bytes(data)
+            except TypeError as e:
+                self._reject(e)
+                return
         n = len(data)
-        if not n or self._closing:
+        if not n:
             return
         if sid.__class__ is not int or not 0 <= sid <= R.SID_UNATTRIBUTED:
             sid = R.SID_UNATTRIBUTED
@@ -633,9 +717,9 @@ class HistoryStore:
                 self._lost["bytes"] += n
             return
         if meta:
-            self._put((_META, rtype, self._wall(), sid, bytes(data), meta))
+            self._put((_META, rtype, self._wall(), sid, data, meta))
         else:
-            self._put((_REC, rtype, self._wall(), sid, bytes(data)))
+            self._put((_REC, rtype, self._wall(), sid, data))
 
     def _job(self, fn: Callable[[], Any]) -> concurrent.futures.Future:
         job = _Job(fn)
@@ -996,6 +1080,10 @@ class HistoryStore:
         except Exception as e:
             self._failed(e)
         for n, item in enumerate(batch):
+            if self._closing and not self._dropping and time.monotonic() >= self._close_by:
+                self._dropping = True   # (also within a long turn: a slow disk)
+                if not self._paused:
+                    self._missed_since = self._wall()
             try:
                 if item is None:
                     stop = True
@@ -1071,6 +1159,8 @@ class HistoryStore:
             return
         if kind == _REC:
             _k, rtype, ts, sid, payload = item
+            if sid and sid not in self._sessions:
+                sid = R.SID_UNATTRIBUTED   # (no session of this store: a stale id)
             self._add1(rtype, ts, sid, payload)
             if len(self._raw) >= self.BLOCK_RAW_MAX:
                 self._seal()
@@ -1084,6 +1174,8 @@ class HistoryStore:
             return
         if kind == _META:
             _k, rtype, ts, sid, payload, meta = item
+            if sid and sid not in self._sessions:
+                sid = R.SID_UNATTRIBUTED
             self._add(R.META, ts, sid, R.json_payload(meta))
             self._add(rtype, ts, sid, payload)
         elif kind == _OPEN:
@@ -1102,7 +1194,7 @@ class HistoryStore:
             self._blk_sess.append((self._blk_n, 1, sid))
             self._add(R.SESSION_CLOSE, ts, sid, payload)
             self._sessions.pop(sid, None)
-        elif kind == _JSON:
+        elif kind == _JSON or kind == _OWN:
             _k, rtype, ts, sid, attrs = item
             payload, attrs = self._json(attrs)
             self._add(rtype, ts, sid, payload)
@@ -1130,6 +1222,8 @@ class HistoryStore:
         hi: the times they span; counted: the type they count as)."""
         lo = ts if lo is None else lo
         hi = ts if hi is None else hi
+        if not (ts.__class__ is int and -I64 <= lo <= hi < I64 and -I64 <= ts < I64):
+            raise ValueError(f"a record time {ts!r} out of range")   # (nothing changed yet)
         if not self._blk_n:
             self._raw = R.block_start(ts)
             self._blk_base, self._blk_lo, self._blk_hi = ts, lo, hi
@@ -1171,10 +1265,14 @@ class HistoryStore:
         """data_batch()'s records into the block (taken by steady time m: _fix)."""
         cap = self.BLOCK_RAW_MAX
         lo, hi = self._window(m)
-        for i, (rtype, ts, sid, payload, meta) in enumerate(records):
+        sessions = self._sessions
+        for i, rec in enumerate(records):
             try:
+                rtype, ts, sid, payload, meta = rec
                 if not lo <= ts <= hi:
                     ts = self._fixed(ts, m)
+                if sid and sid not in sessions and sid != R.SID_UNATTRIBUTED:
+                    sid = R.SID_UNATTRIBUTED   # (no session of this store: a stale id)
                 if len(payload) > self.RECORD_MAX:
                     raise ValueError(f"a record of {len(payload)} bytes")
                 if meta:
@@ -1196,11 +1294,28 @@ class HistoryStore:
                 self._breathe()
 
     def _mark_offset(self, offset: Optional[int], ts: int) -> None:
-        """An OFFSET record before CAN records whose offset differs from the block's."""
+        """An OFFSET record before CAN records whose offset differs from the block's (at a
+        checked time, `ts`; it moves no time range of a block already begun)."""
         if offset == self._blk_off:   # (a new block's is None)
             return
-        self._add(R.OFFSET, ts, 0, b"" if offset is None else _I64.pack(offset))
+        payload = b"" if offset is None else _I64.pack(offset)
+        if self._blk_n:
+            self._add(R.OFFSET, ts, 0, payload, 1, self._blk_lo, self._blk_hi)
+        else:
+            self._add(R.OFFSET, ts, 0, payload)
         self._blk_off = offset
+
+    def _frames_only(self, items: Any) -> tuple:
+        """The items of a CAN hand-over that are frames; each other one counted."""
+        out = []
+        for f in items:
+            if (getattr(f, "ts", None).__class__ is int and isinstance(getattr(f, "can_id", None), int)
+                    and isinstance(getattr(f, "flags", None), int)
+                    and isinstance(getattr(f, "data", None), (bytes, bytearray))):
+                out.append(f)
+            else:
+                self._bad_item(TypeError(f"not a CAN frame: {type(f).__name__}"))
+        return tuple(out)
 
     def _take_can(self, frames: tuple, m: int, offset: Optional[int] = None) -> None:
         """The frames of a can_rx() hand-over (received by steady time m: their stamps are
@@ -1211,9 +1326,15 @@ class HistoryStore:
         lo, hi = self._window(m)
         for i in range(0, len(frames), step):
             piece = frames[i:i + step]
-            t0 = piece[0].ts
-            self._mark_offset(offset, t0)
-            enc = R.can_batch_payload(piece, t0)
+            try:
+                t0 = piece[0].ts
+                enc = R.can_batch_payload(piece, t0)
+            except (TypeError, ValueError, AttributeError, OverflowError, struct.error):
+                piece = self._frames_only(piece)   # (an item that is no frame: counted)
+                if not piece:
+                    continue
+                t0 = piece[0].ts
+                enc = R.can_batch_payload(piece, t0)
             times = None
             if enc is None or enc[1] < lo or enc[2] > hi:
                 times = [f.ts if lo <= f.ts <= hi else self._fixed(f.ts, m) for f in piece]
@@ -1221,8 +1342,10 @@ class HistoryStore:
                     times = None   # (each fits an offset of its time: a step among them)
                 elif enc is not None:
                     enc = None
+            times = times or [f.ts for f in piece]
+            self._mark_offset(offset, times[0])
             if enc is None:
-                for f, t in zip(piece, times or [f.ts for f in piece], strict=True):
+                for f, t in zip(piece, times, strict=True):
                     self._add(R.CAN_RX, t, 0, R.can_payload(
                         f.can_id, f.flags, f.data, getattr(f, "length", 0)))
             else:
@@ -1249,6 +1372,9 @@ class HistoryStore:
         _take_can, a sent frame's result as a CAN_TX record (an item that is none is left
         out and counted: _bad_item)."""
         run: list[Any] = []
+        lo, hi = self._window(m)
+        now_ts = m + self._offset_at(m)   # (a TxRequest's: when it was handed over)
+        sessions, tx_payload = self._sessions, R.can_tx_payload
         for n, item in enumerate(items):
             if len(item) != 3:
                 run.append(item)
@@ -1258,14 +1384,21 @@ class HistoryStore:
                 run = []
             try:
                 sid, frame, result = item
-                ts = getattr(frame, "ts", 0) or m + self._offset_at(m)
-                self._mark_offset(offset, ts)
-                payload = R.can_tx_payload(result, frame.can_id, frame.flags, frame.data,
-                                           getattr(frame, "length", 0))
-                self._add(R.CAN_TX, self._fixed(ts, m), _sid_in(sid), payload)
+                ts = getattr(frame, "ts", 0) or now_ts
+                if not lo <= ts <= hi:
+                    ts = self._fixed(ts, m)
+                if offset != self._blk_off:
+                    self._mark_offset(offset, ts)
+                payload = tx_payload(result, frame.can_id, frame.flags, frame.data,
+                                     getattr(frame, "length", 0))
+                if sid.__class__ is not int or not (sid == 0 or sid in sessions):
+                    sid = R.SID_UNATTRIBUTED   # (no session of this store, no u32)
+                self._add(R.CAN_TX, ts, sid, payload)
             except (TypeError, ValueError, AttributeError, OverflowError, struct.error) as e:
                 self._bad_item(e)
                 continue
+            if n & 15 == 15:   # (a run of results breathes: time-based, cheap to ask)
+                self._breathe()
             if len(self._raw) >= self.BLOCK_RAW_MAX:
                 try:
                     self._seal()
@@ -1310,7 +1443,7 @@ class HistoryStore:
         kind = item[0]
         if kind == _SETTINGS:
             self.settings = item[1]
-        elif kind in _CONTROL:
+        elif kind in _HELD:
             if len(self._held) < self.HELD_MAX:
                 self._held.append(item)
             else:
@@ -1331,6 +1464,15 @@ class HistoryStore:
     def _note_lost(self) -> None:
         """A GAP record for traffic the queue had no room for (since the last one), and
         one for the items that could not be encoded."""
+        with self._lock:
+            rejected, rejected_error = self._rejected, self._rejected_error
+            self._rejected, self._rejected_error = 0, ""
+            times, self._rejected_times = self._rejected_times, 0
+        if times:
+            self._totals["clamped"] += times
+        if rejected:
+            self._bad += rejected
+            self._bad_error = self._bad_error or rejected_error
         if self._bad:
             bad, error, self._bad, self._bad_error = self._bad, self._bad_error, 0, ""
             self._control(R.GAP, {"why": "bad-record", "records": bad, "error": error})
@@ -1690,9 +1832,9 @@ class HistoryStore:
             anchor_seq = self._anchor_seq
         if not dropped:
             return False
-        self._put((_JSON, R.MARK, self._wall(), 0, {
+        self._put((_OWN, R.MARK, self._wall(), 0, {   # (the store's own: no control budget)
             "why": "disk-low", "user": "", "dropped": [s.seq for s in dropped],
-            "anchor_seq": anchor_seq}))
+            "anchor_seq": anchor_seq, "mono_ns": self._ref()}))
         self._log(f"history {self.key}: segment {dropped[0].seq} deleted, the disk is almost "
                   "full")
         return True
@@ -2042,6 +2184,20 @@ def _sid_of(v: Optional[int]) -> int:
 def _no_of(v: Optional[int]) -> int:
     """A next record number as a footer says it (one past segment.NO_MAX is damage: 1)."""
     return v if v is not None and 1 <= v < NO_MAX else 1
+
+
+MONO_SLACK_NS = 10**9   # a given steady time may be this far ahead of the store's (threads)
+
+
+def _as_bytes(p: Any) -> bytes:
+    """A payload as bytes: a bytes-like object of single bytes (bytearray, memoryview,
+    array('B')); anything else (str, a list, an int, wider items) raises TypeError."""
+    if isinstance(p, (str, int)):
+        raise TypeError(f"a payload is bytes, not {type(p).__name__}")
+    mv = memoryview(p)   # (TypeError for what has no buffer)
+    if mv.itemsize != 1:
+        raise TypeError(f"a payload is bytes, not items of {mv.itemsize} bytes")
+    return mv.tobytes()
 
 
 def _sid_in(sid: Any) -> int:
