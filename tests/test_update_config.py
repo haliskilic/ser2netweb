@@ -389,14 +389,23 @@ def test_folder_full_paths():
         store = ConfigStore(os.path.join(tmp, "config.json"))
         store.save(cfg)
         on_disk = json.load(open(store.path, encoding="utf-8"))
-        assert on_disk["updates"]["sources"] == ["github", {"kind": "folder", "path": other}] \
-            or on_disk["updates"]["sources"] == [{"kind": "github"},
-                                                 {"kind": "folder", "path": other}], on_disk
+        assert on_disk["updates"]["sources"] == [{"kind": "folder", "path": other},
+                                                 {"kind": "github"}], "at its place"
         again = store.load()
         assert again.updates.elsewhere == [{"kind": "folder", "path": other}]
         store.save(again)   # (a second rewrite keeps it too)
         assert {"kind": "folder", "path": other} in json.load(
             open(store.path, encoding="utf-8"))["updates"]["sources"]
+    # at its place among the sources, also between others and after a form's change
+    mid = AppConfig.from_dict({"updates": {"sources": [
+        "github", {"kind": "folder", "path": other}, {"kind": "url",
+                                                      "url": "https://m.example/"}]}})
+    assert mid.updates.written_sources() == [
+        {"kind": "github"}, {"kind": "folder", "path": other},
+        {"kind": "url", "url": "https://m.example/"}], mid.updates.written_sources()
+    mid.updates.sources = mid.updates.sources[:1]   # (the URL taken off)
+    assert mid.updates.written_sources() == [{"kind": "github"},
+                                             {"kind": "folder", "path": other}]
     # only such a folder: the section is still written (it is no default)
     only = AppConfig.from_dict({"updates": {"sources": [{"kind": "folder", "path": other}]}})
     assert only.updates.sources == [] and only.updates.elsewhere, only.updates

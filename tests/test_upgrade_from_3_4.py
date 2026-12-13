@@ -34,7 +34,8 @@ import urllib.request
 from _server import Browser, Server
 from test_upgrade_from_2_7 import walk
 from test_upgrade_from_3_2 import (ACCOUNTS, BENCH, DBC, LAB, NAMED, OP_TOKEN, TOKEN,
-                                   boot_config, call, dump, expected_changes, renewed_hashes)
+                                   boot_config, call, dump, expected_changes, expected_notes,
+                                   renewed_hashes)
 
 from ser2netweb import __version__
 from ser2netweb.config import AppConfig, ConfigStore
@@ -48,7 +49,8 @@ NEW_KEYS = {"scoped_api_tokens", "fleet"}
 def test_roundtrip(original: dict) -> None:
     cfg = AppConfig.from_dict(copy.deepcopy(original))
     cfg.validate()
-    assert cfg.load_notes == [], f"loading a 3.4.0 config noted: {cfg.load_notes}"
+    assert cfg.load_notes == expected_notes(original), \
+        f"loading a 3.4.0 config noted: {cfg.load_notes}"
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(original, saved)}
     assert diffs == expected_changes(original), f"unexpected changes: {diffs}"
@@ -79,10 +81,12 @@ def check_can(base: str, boot: dict) -> None:
 
 
 def updates_form(csrf: str) -> dict:
-    """Settings -> Updates as the fixture has it, in the early ring with a wait of 2 days."""
+    """Settings -> Updates as the fixture has it, in the early ring with a wait of 2 days
+    (on Windows the page leaves out the Linux folder: it is no full path there, and stays
+    in config.json as it was)."""
+    folder = "" if os.name == "nt" else "folder /srv/ser2netweb-updates\n"
     return {"_csrf": csrf, "updates_mode": "auto",
-            "updates_sources": "folder /srv/ser2netweb-updates\n"
-                               "url https://updates.example.invalid/ser2netweb/\n"
+            "updates_sources": folder + "url https://updates.example.invalid/ser2netweb/\n"
                                "peer gw-line-1\ngithub",
             "updates_check_every_h": "12", "updates_start": "03:30",
             "updates_length_min": "90", "updates_missed": "at-start",

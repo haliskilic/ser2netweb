@@ -3708,9 +3708,11 @@ class UpdateSettings:
     ring: str = "main"
     ring_wait_days: int = 0
     # folder sources of another system (elsewhere_folder: a config.json copied over from
-    # Windows, say): not used here, written back to config.json after `sources` as they
-    # were, so a config copied back or read by another release keeps them
+    # Windows, say): not used here, written back to config.json as they were, each at its
+    # place in the list (elsewhere_at: its index there; none: after the others), so a
+    # config copied back or read by another release keeps them, in their order
     elsewhere: list[dict[str, str]] = field(default_factory=list)
+    elsewhere_at: list[int] = field(default_factory=list)
 
     @property
     def active(self) -> bool:
@@ -3733,7 +3735,8 @@ class UpdateSettings:
         d = dict(d)
         raw_sources, raw_window = d.get("sources"), d.get("window")
         u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
-                                          skip=("sources", "window", "elsewhere")))
+                                          skip=("sources", "window", "elsewhere",
+                                                "elsewhere_at")))
         mode = u.mode.strip().lower()
         if mode not in UPDATE_MODES:
             said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
@@ -3748,7 +3751,8 @@ class UpdateSettings:
                         f"hours: {used} is used")
             u.check_every_h = used
         if "sources" in d:
-            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere)
+            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere,
+                                        u.elsewhere_at)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
         ring = u.ring.strip().lower()
@@ -3767,8 +3771,7 @@ class UpdateSettings:
         return u
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode,
-                "sources": [s.to_dict() for s in self.sources] + [dict(e) for e in self.elsewhere],
+        return {"mode": self.mode, "sources": self.written_sources(),
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
                 "allow_peer_install": self.allow_peer_install,
@@ -3776,6 +3779,15 @@ class UpdateSettings:
                 **({"ring": self.ring} if self.ring != "main" else {}),
                 **({"ring_wait_days": self.ring_wait_days} if self.ring_wait_days != 0
                    else {})}
+
+    def written_sources(self) -> list[dict[str, str]]:
+        """updates.sources as config.json gets it: the sources, and another system's
+        folders (elsewhere) back at their places."""
+        out: list[dict[str, str]] = [s.to_dict() for s in self.sources]
+        for i, entry in enumerate(self.elsewhere):
+            at = self.elsewhere_at[i] if i < len(self.elsewhere_at) else len(out)
+            out.insert(min(max(at, 0), len(out)), dict(entry))
+        return out
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3813,12 +3825,14 @@ class UpdateSettings:
 
 
 def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str],
-                    elsewhere: Optional[list[dict[str, str]]] = None) -> list[UpdateSource]:
+                    elsewhere: Optional[list[dict[str, str]]] = None,
+                    elsewhere_at: Optional[list[int]] = None) -> list[UpdateSource]:
     """updates.sources from config.json: the usable entries, in order; a note for each one
     left out. A folder of another system (elsewhere_folder) goes to `elsewhere` instead:
     not used, but kept in config.json. Unreadable as a whole: none (nothing is contacted
     then; Settings -> Updates says so), never GitHub in its place."""
     elsewhere = [] if elsewhere is None else elsewhere
+    elsewhere_at = [] if elsewhere_at is None else elsewhere_at
     where = f"{path}sources"
     if isinstance(raw, (str, dict)):
         raw = [raw]
@@ -3850,6 +3864,7 @@ def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str]
             problem = source.problem()
         if problem and kind == "folder" and elsewhere_folder(source.path):
             if source.to_dict() not in elsewhere and len(elsewhere) < UPDATE_SOURCES_MAX:
+                elsewhere_at.append(len(out) + len(elsewhere))   # (its place as written)
                 elsewhere.append(source.to_dict())
             said.append(f"{at}: {problem.rstrip('.')} on this computer: not used, kept in "
                         "config.json (a folder of another system)")

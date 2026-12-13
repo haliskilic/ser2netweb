@@ -47,8 +47,16 @@ def check_updates(base: str, boot: dict) -> None:
     st, _h, page = admin.get("/settings")
     assert st == 200
     sources = re.search(r'name="updates_sources"[^>]*>([^<]*)</textarea>', page)
-    assert sources and html.unescape(sources.group(1)).split("\n") == SOURCES, \
+    # (on Windows the Linux folder is no full path: not in the form, said in a warning,
+    # kept in config.json as it was)
+    want = [s for s in SOURCES if not s.startswith("folder /")] if os.name == "nt" \
+        else SOURCES
+    assert sources and html.unescape(sources.group(1)).split("\n") == want, \
         sources and sources.group(1)
+    if os.name == "nt":
+        banner = page.split('id="update-elsewhere"', 1)[-1].split("</div>", 1)[0]
+        assert 'id="update-elsewhere"' in page and "/srv/ser2netweb-updates" in banner, \
+            page[-1500:]
     assert re.search(r'<option value="auto"[^>]*selected', page), "mode auto"
     assert 'name="updates_check_every_h" min="1" max="168" value="12"' in page
     assert 'name="updates_start" value="03:30"' in page and \

@@ -1917,6 +1917,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 new = _updates_from_form(form)
                 # (another system's folders are not in the form: they stay in config.json)
                 new.elsewhere = [dict(e) for e in state.config.updates.elsewhere]
+                new.elsewhere_at = list(state.config.updates.elsewhere_at)
                 state.config.updates = new
         except ConfigError as e:
             return await _failed(request, "updates", str(e), updates=_updates_sent(form))
