@@ -27,7 +27,7 @@ compress and write, one store at a time each:
     pool.LINE_MAX for one): what does not fit is counted and a GAP record of the line says
     how much is missing (session opens and closes, line events and gaps are never dropped
     for this);
-  * below storage.floor() free space (checked when a segment begins and after every
+  * below storage.history_floor() free space (checked when a segment begins and after every
     SPACE_CHECK_BYTES written) the oldest segments of all lines are deleted to make room
     (WriterPool.make_room: each line keeps one, the line that loses one gets a MARK record
     "disk-low") and recording goes on. Only when nothing is left to delete, or the folder
@@ -68,6 +68,7 @@ import asyncio
 import collections
 import concurrent.futures
 import contextlib
+import errno
 import hashlib
 import os
 import struct
@@ -93,6 +94,8 @@ _REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN = rang
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})   # (counted in the control budget)
 _HELD = frozenset({_OPEN, _CLOSE, _JSON, _OWN})   # (held while paused)
 _DATA_TYPES = frozenset({R.TO_DEVICE, R.FROM_DEVICE, R.PAIR})
+_DISK_FULL = frozenset(e for e in (getattr(errno, "ENOSPC", None), getattr(errno, "EDQUOT", None))
+                        if e is not None)   # (a write that found the disk full)
 I64 = 1 << 63
 
 
@@ -1572,7 +1575,8 @@ class HistoryStore:
         """Below the free-space floor, have the pool delete the oldest segments of all
         lines; raises storage.LowSpace when that finds nothing more to delete."""
         try:
-            storage.check_space(self.folder, resuming=resuming)
+            storage.check_history_space(self.folder, resuming=resuming,
+                                        credit=self._pool.held())
         except storage.LowSpace:
             if not self._pool.make_room(self.folder):
                 raise
@@ -1835,8 +1839,12 @@ class HistoryStore:
         self._put((_OWN, R.MARK, self._wall(), 0, {   # (the store's own: no control budget)
             "why": "disk-low", "user": "", "dropped": [s.seq for s in dropped],
             "anchor_seq": anchor_seq, "mono_ns": self._ref()}))
-        self._log(f"history {self.key}: segment {dropped[0].seq} deleted, the disk is almost "
-                  "full")
+        note = getattr(self._pool, "note_drop", None)
+        if note is not None:   # (at most a line a minute: WriterPool.note_drop)
+            note(self.key, dropped[0].seq)
+        else:
+            self._log(f"history {self.key}: segment {dropped[0].seq} deleted, the disk is "
+                      "almost full")
         return True
 
     def _delete_pending(self) -> None:
@@ -1947,7 +1955,10 @@ class HistoryStore:
                 fh.close()
         if not self._paused:
             self._missed_since = self._wall()
-        low = isinstance(e, storage.LowSpace)
+        # (a disk another program filled: the retry makes room from the history's own
+        # oldest segments first, as below its floor)
+        low = isinstance(e, storage.LowSpace) or (
+            isinstance(e, OSError) and e.errno in _DISK_FULL)
         reason = (e.strerror if isinstance(e, OSError) and e.strerror else str(e)) \
             or type(e).__name__
         self._paused = "disk-low" if low else "write-error"

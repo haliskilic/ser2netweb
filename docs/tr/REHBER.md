@@ -2448,8 +2448,16 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 - **Diskte:** `data/history/<hat>/` (`m-<eşleme kimliği>`, `c-<hat kimliği>`): bağımsız
   sıkıştırılmış bloklardan oluşan, zaman dizinli 4 MB'lık segmentler ve `manifest.json`.
   Yazma trafiği asla bekletmez: kuyruğa alınır, sığmayan (çok yavaş bir disk) bir boşluk
-  kaydı olur. Veri diskinin taban sınırının altında (iz dosyalarının da durakladığı yer) yer
-  açmak için önce tüm hatların en eski segmentleri silinir, her hattın en yenisi kalır.
+  kaydı olur. Geçmiş, veri diskinin ortak boş alan tabanının (izlerin ve CAN kayıtlarının
+  durakladığı yer) üstünde kendine ait bir taban tutar: ortak taban artı diskin %2'si (en az
+  64 MB, en fazla 288 MB, hiçbir zaman diskin sekizde birinden fazla değil); böylece
+  geçmişler diski doldurduğunda izler, CAN kayıtları ve arşiv hedeflerinin dosyaları yerini
+  korur. Bu tabanın altında yer açmak için önce tüm hatların en eski segmentleri silinir, her
+  hattın en yenisi kalır (canlı olarak silinmiş bir hattınki de, silme kaydedilene kadar);
+  all.log ilk silmeyi, sonra en fazla dakikada bir satırı yazar. Başka bir programın
+  doldurduğu disk de aynı şekilde ele alınır: geçmiş ortak tabana yazmak yerine kendi en eski
+  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında duraklar (bir
+  boşluk kaydı ne kadarının eksik olduğunu söyler).
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
   ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
   `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
@@ -2561,7 +2569,8 @@ de): bir toplayıcı ya da SIEM için.
 *Ayarlar → Trafik geçmişi* (adminler): her hattın tuttuğu boyut (`history.default_mb`, 1 ile
 100000 MB arası, varsayılan 100), her hattın kendi boyutu ya da *kapalı* (kaydettikleri
 okunabilir kalır), silinmiş hatların geçmişleri ve disk: geçmişlerin ne kadar yer kapladığı,
-boyutlarının toplamı ve bu diskin yerinden fazlaysa bir uyarı. Bir hattın ayarı Geçmiş
+boyutlarının toplamı ve bu diskin yerinden (geçmişin kendi tabanının üstündeki yerden)
+fazlaysa bir uyarı. Bir hattın ayarı Geçmiş
 sekmesinde de vardır. Boyutlar eşleme formunda ya da eşlemenin REST çağrılarında yoktur: bir
 eşlemeyi değiştiren operatör geçmişini kapatamaz ya da küçültemez. Her değişiklik hemen
 `config.json`'a yazılır (canlı değişiklik değildir), hattın geçmişine ve denetim kaydına
@@ -2627,9 +2636,11 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   `data/history/.archive-tmp` içinde hazırlanır ve yazılırken gzip ile sıkıştırılır; geçmişin
   saklandığı haliyle en fazla 256 MB'ını ve yazıldığı haliyle en fazla 256 MB tutar (orada
   kesilen bir dışa aktarım sonraki dosyada sürer). Veri diskini (diğer hedeflerin dosyalarıyla
-  birlikte) geçmişin kayıt sildiği düzeyin (boş alan tabanı ve üstündeki pay) altına
-  indiremez: arşivleme hiçbir zaman geçmişe yer açmak için
-  kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş olduğunu söyler. Bir BLF dosyası
+  birlikte) ortak boş alan tabanının ve bir çalışma payının (32 MB, küçük bir diskte daha az)
+  altına indiremez. Bu yer, geçmişin ortak tabanın üstünde tuttuğu tabanın içindedir ve geçmiş
+  hazırlanan dosyaları boş sayar: geçmişler diski doldurduğunda da arşivleme sürer ve hiçbir
+  zaman geçmişe yer açmak için kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş
+  olduğunu söyler. Bir BLF dosyası
   en fazla 500 000 kayıt tutar (gönderilmeden önce bütün olarak hazırlanır; kalanı sonraki
   dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
   sekmesinin ya da seri portların kullandıklarında asla.
@@ -2650,7 +2661,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   getirdiği bir eşleme ya da CAN hattı kimliği, kaybolan bir geçmiş klasörü: kayıt
   numaraları yeniden başlar — ilk kaydından itibaren gönderilir ve sonraki dosya bunu söyler
   ("history began again"). Ham arşiv, segment kapandığında segment segment gönderilir
-  (böylece `ser2netweb history verify` her zip'i tek başına doğrular). Bir hedefin biçimini
+  (böylece `ser2netweb history verify` her zip'i tek başına doğrular): sessiz bir hattın ham
+  arşivi, segmenti kapanana kadar hiçbir şey göndermez (hedef *segmentin kapanmasını
+  bekliyor* gösterir). Bir hedefin biçimini
   değiştirmek aynı kayıttan devam eder (metinden sonra ham arşiv, değişikliğin düştüğü
   segmenti bütün olarak gönderir).
 - **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
@@ -2677,10 +2690,12 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
   bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
   üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
-  boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
-  sildiği kayıtlar bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
-  dosyasının ilk satırı), sayılır (`ser2net_archive_missed_records_total`) ve hattın
-  geçmişine bir boşluk kaydı olarak yazılır. Bir sunucunun yanıtı duruma ve bildirimlere
+  boyutuna iki segmentten az kalmış ya da veri diski, tüm hatların en eski segmentlerinin
+  silindiği geçmiş tabanına yakın) *archive_behind* gönderir ve zamanlamadan bağımsız olarak
+  hemen yükleme yapar. Bir hattın gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır
+  (hedefin durumu: *kayıt gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve
+  *archive_behind* ile bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı
+  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır. Bir sunucunun yanıtı duruma ve bildirimlere
   yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
   durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
 - **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o

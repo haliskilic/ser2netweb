@@ -110,8 +110,10 @@ TRIGGER = 0.5                      # of a line's size not sent yet: upload now
 FILE_SOURCE_MAX = 256 * 1024 * 1024   # the stored history one file holds at most
 FILE_OUTPUT_MAX = 256 * 1024 * 1024   # ... and the bytes it is at most, as written
 FILE_OUTPUT_MIN = 4 * 1024 * 1024     # the room a file needs at least above the floor
-SPACE_MARGIN = 32 * 1024 * 1024       # kept free besides, above where the history stops
-                                      # dropping records (floor x storage.FREE_RESUME)
+SPACE_MARGIN = 32 * 1024 * 1024       # kept free besides, above the shared floor (the
+                                      # history keeps storage.history_floor(), above it);
+                                      # on a small disk a quarter of the history's headroom
+                                      # (margin())
 SPACE_CHECK_BYTES = 8 * 1024 * 1024   # free space looked at again after so much written
 FILES_PER_ROUND = 1000
 BACKOFF_S = (30, 60, 120, 300, 600, 1200, 1800)
@@ -470,14 +472,20 @@ def _segments_and_manifest(reader: Any) -> tuple[list, Optional[dict[str, Any]]]
     return reader.segments(), reader.manifest()
 
 
-def at_risk(infos: list, after: Optional[int], limit: Optional[int]) -> bool:
+def at_risk(infos: list, after: Optional[int], limit: Optional[int],
+            disk_low: bool = False) -> bool:
     """Would the line's next segment drops lose records the destination has not got? (its
-    oldest segment holds some, and the line is within two segments of its size)"""
+    oldest segment holds some, and the line is within two segments of its size, or the disk
+    is near the history's floor, where the oldest segments of all lines go: disk_low)"""
     with_blocks = [i for i in infos if i.blocks]
-    if not with_blocks or not limit:
+    if not with_blocks:
         return False
     oldest = with_blocks[0]
     if after is not None and oldest.blocks[-1].last_no <= after:
+        return False
+    if disk_low and len(with_blocks) > 1:   # (a line keeps its newest segment)
+        return True
+    if not limit:
         return False
     used = sum(i.size for i in infos)
     seg = max((i.size for i in infos if i.closed), default=limit // 8)
@@ -487,14 +495,14 @@ def at_risk(infos: list, after: Optional[int], limit: Optional[int]) -> bool:
 class _Sink:
     """The local file of an upload: written through gzip when asked (never uncompressed
     first), hashed and counted as written; it stops the export once `limit` bytes are
-    written (full()), and fails when the data disk comes within SPACE_MARGIN of its floor
-    or the manager stops."""
+    written (full()), and fails when the data disk comes within `margin` (SPACE_MARGIN, less
+    on a small disk: margin()) of its floor or the manager stops."""
 
     def __init__(self, path: str, gz: bool, limit: int, room: Callable[[], Optional[int]],
-                 cancel: threading.Event) -> None:
+                 cancel: Any, margin: int = SPACE_MARGIN) -> None:
         self.fh = open(path, "wb")
         self.z = zlib.compressobj(6, zlib.DEFLATED, 31) if gz else None
-        self.limit, self.room, self.cancel = limit, room, cancel
+        self.limit, self.room, self.cancel, self.margin = limit, room, cancel, margin
         self.digest = hashlib.sha256()
         self.size = 0
         self._checked = 0
@@ -511,7 +519,7 @@ class _Sink:
         if self.size - self._checked >= SPACE_CHECK_BYTES:
             self._checked = self.size
             free = self.room()
-            if free is not None and free < SPACE_MARGIN:
+            if free is not None and free < self.margin:
                 raise NotMade("the data disk is almost full: the file to send was not "
                               "finished (the history's oldest records would go for it)")
 
@@ -782,6 +790,9 @@ class ArchiveManager(_Changes):
         self._asked: set[str] = set()          # Upload now, not started yet
         self._seen_seq: dict[tuple[str, str], int] = {}
         self._behind: dict[tuple[str, str], bool] = {}
+        self._dropped_seen: dict[tuple[str, str], int] = {}    # (dest, line) -> first record
+        self._missed_upto: dict[tuple[str, str], int] = {}     # ... the last one counted
+        self._dropped_said: dict[tuple[str, str], dict[str, Any]] = {}
         self._reserved: dict[str, int] = {}    # dest id -> the bytes its file may take
         self._reserved_lock = threading.Lock()
         self._cancel = threading.Event()       # set at close(): copy loops stop
@@ -1021,6 +1032,9 @@ class ArchiveManager(_Changes):
         st["line_errors"] = {k: str(v.get("error", "")) for k, v in errors.items()}
         st["line_next_try"] = {k: shown(v.get("retry_at")) for k, v in errors.items()
                                if v.get("retry_at")}
+        st["waiting"] = list(st.get("waiting") or [])
+        if st.get("state") == "ok" and st["waiting"]:
+            st["state"] = "waiting"   # (raw: what it has not got is in the open segments)
         if dest is not None and not dest.enabled:
             st["state"] = "off"
         elif dest is not None and (problem := unavailable(dest.protocol)) is not None:
@@ -1093,6 +1107,8 @@ class ArchiveManager(_Changes):
                         reasons.append("segment")
                 if v["limit"] and v["unsent"] >= TRIGGER * v["limit"]:
                     reasons.append("half")
+                if v["risk"] and v["unsent"] and not v.get("waiting"):
+                    reasons.append("behind")   # (before its oldest records are dropped)
             if st.get("retry") and mono >= float(st.get("retry_at") or 0):
                 reasons.append("retry")   # (a failed destination's back-off is over)
             if dest.backups and self.settings.backup_secret and (
@@ -1127,6 +1143,7 @@ class ArchiveManager(_Changes):
         history = self.state.history
         out: dict[str, dict[str, dict[str, Any]]] = {}
         seen: dict[str, tuple[list, Any]] = {}
+        disk_low = self._disk_low()
         for dest in dests:
             marks = (self._marks.get(dest.id) or {}).get("lines") or {}
             for key in self._lines_of(dest):
@@ -1145,16 +1162,66 @@ class ArchiveManager(_Changes):
                     after = int(mark["no"])
                 limit = history.limit(key) if key in history.present() else None
                 first = next((i.blocks[0].first_no - 1 for i in infos if i.blocks), 0)
+                unsent = unsent_bytes(infos, after if after is not None else first)
+                # a raw destination sends a segment once it is closed: what it has not got
+                # is all in the open one
+                waiting = dest.format == "raw" and key[:2] != "c-" or \
+                    dest.can_format == "raw" and key[:2] == "c-"
+                waiting = waiting and unsent > 0 and not any(
+                    i.closed and i.blocks and i.blocks[-1].last_no > (
+                        after if after is not None else first) for i in infos)
                 out.setdefault(dest.id, {})[key] = {
-                    "unsent": unsent_bytes(infos, after if after is not None else first),
-                    "limit": limit, "last_seq": infos[-1].seq if infos else 0,
-                    "risk": at_risk(infos, after, limit), "label": self._label(key)}
+                    "unsent": unsent, "limit": limit,
+                    "last_seq": infos[-1].seq if infos else 0,
+                    "risk": at_risk(infos, after, limit, disk_low),
+                    "dropped": max(0, first - after) if after is not None else 0,
+                    "first": first, "waiting": waiting, "label": self._label(key)}
         return out
+
+    def _disk_low(self) -> bool:
+        """Is the data disk near the history's floor (within twice the band its deletions
+        keep), where the oldest segments of all lines are deleted for room? Blocking."""
+        found = storage.space(self.state.data_dir)
+        if found is None:
+            return False
+        free, total = found
+        band = storage.history_resume(total) - storage.history_floor(total)
+        return free + self.held() < storage.history_floor(total) + 2 * band
+
+    def held(self) -> int:
+        """The bytes the files being made hold in data/history/.archive-tmp (the history
+        counts them as free: archiving never makes it delete records). Cheap, any thread."""
+        total = 0
+        try:
+            with os.scandir(self.tmp) as it:
+                for entry in it:
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            return 0
+        return total
 
     def _note_behind(self, dest: Any, info: dict[str, dict[str, Any]]) -> None:
         st = self._st(dest.id)
         behind = []
+        st["waiting"] = sorted(k for k, v in info.items() if v.get("waiting"))
         for key, v in info.items():
+            if v.get("dropped") and self._dropped_seen.get((dest.id, key)) != v["first"]:
+                # records after the watermark gone before this destination got them (the
+                # line's limit, the disk's floor): counted and said now, not only in the
+                # next file (which a full disk may keep from being made)
+                self._dropped_seen[(dest.id, key)] = v["first"]
+                self._count_missed(dest, key, v["first"] - v["dropped"] + 1, v["first"])
+                holder = self._dropped_said.setdefault((dest.id, key), {})
+                if self._time_to_say(holder, FAILING_AFTER):
+                    text = (f"archive {dest.name}: {v['label']} ({key}) dropped "
+                            f"{v['dropped']} records before this destination got them (the "
+                            "next file says so)")
+                    self.state.log(f"WARNING: history {text}")
+                    self._notify("archive_behind", f"{dest.id}:{key}", dest.name, text)
             was = self._behind.get((dest.id, key), False)
             if v["risk"]:
                 behind.append(key)
@@ -1429,18 +1496,29 @@ class ArchiveManager(_Changes):
                 path = await self._free(conn, template.with_suffix(path, n, ext), ext)
         raise UploadError(f"{path}: no free name")
 
+    def margin(self) -> int:
+        """What a file being made leaves free above the shared floor: SPACE_MARGIN, or a
+        quarter of the history's headroom on a disk too small for that (64 MB: 2 MB), so
+        the headroom always has room for a file."""
+        found = storage.space(self.state.data_dir)
+        if found is None:
+            return SPACE_MARGIN
+        total = found[1]
+        return min(SPACE_MARGIN, (storage.history_floor(total) - storage.floor(total)) // 4)
+
     def _room(self, dest_id: str) -> Optional[int]:
         """The bytes a file of this destination may take on the data disk: what is free
-        above the level the history drops records down to (its floor x FREE_RESUME: below
-        the floor it drops until then), less what the other destinations' files hold
-        (None: unknown)."""
+        above the shared floor (storage.floor(): traces and CAN recordings pause there),
+        less what the other destinations' files hold (None: unknown). The history keeps a
+        headroom of its own above that floor (storage.history_floor()) and counts the
+        archive's files as free, so a file made here never makes it delete records."""
         found = storage.space(self.state.data_dir)
         if found is None:
             return None
         free, total = found
         with self._reserved_lock:
             others = sum(v for k, v in self._reserved.items() if k != dest_id)
-        return free - int(storage.floor(total) * storage.FREE_RESUME) - others
+        return free - storage.floor(total) - others
 
     async def _send_line(self, dest: Any, conn: Any, key: str) -> None:
         history = self.state.history
@@ -1475,7 +1553,11 @@ class ArchiveManager(_Changes):
                                           "restarted": True, "at": _now(),
                                           **_sent_of(mark)}
                 await self._save()
-            p = plan(infos, mark, raw)
+            room = self._room(dest.id) if raw else None   # (raw: whole segments, in the
+            limit = FILE_SOURCE_MAX                       # room the disk has for them)
+            if room is not None:
+                limit = max(1, min(limit, room - self.margin()))
+            p = plan(infos, mark, raw, limit)
             if p is None:
                 return
             p.restarted = bool((mark or {}).get("restarted"))
@@ -1538,7 +1620,7 @@ class ArchiveManager(_Changes):
         need_raw = sum(i.size for i in infos if p.seqs and p.seqs[0] <= i.seq <= p.seqs[1])
         limit = FILE_OUTPUT_MAX
         if room is not None:
-            limit = min(limit, room - SPACE_MARGIN)
+            limit = min(limit, room - self.margin())
             want = need_raw if raw else FILE_OUTPUT_MIN
             if limit < max(want, FILE_OUTPUT_MIN):
                 raise NotMade(f"the data disk has {storage.size_text(max(room, 0))} free "
@@ -1634,10 +1716,22 @@ class ArchiveManager(_Changes):
             await self._save()
             raise
 
+    def _count_missed(self, dest: Any, key: str, first: int, last: int) -> int:
+        """Count records first..last dropped before this destination got them in its
+        status ("missed", the metric), each once (the watcher may see them before a round
+        plans its file); the number newly counted."""
+        done = self._missed_upto.get((dest.id, key), 0)
+        new = last - max(first - 1, done)
+        if new <= 0:
+            return 0
+        self._missed_upto[(dest.id, key)] = last
+        st = self._st(dest.id)
+        st["missed"] = int(st.get("missed") or 0) + new
+        return new
+
     def _note_missed(self, dest: Any, key: str, label: str, missed: tuple[int, int]) -> None:
         n = missed[1] - missed[0] + 1
-        st = self._st(dest.id)
-        st["missed"] = int(st.get("missed") or 0) + n
+        self._count_missed(dest, key, missed[0], missed[1])
         why = f"archive {dest.name}: dropped before it was sent"
         self.state.log(f"WARNING: history archive {dest.name}: {label} ({key}) dropped records "
                        f"{missed[0]}-{missed[1]} ({n}) before this destination got them")
@@ -1656,6 +1750,7 @@ class ArchiveManager(_Changes):
                       infos: list) -> None:
         st = self._st(dest.id)
         st["restarts"] = int(st.get("restarts") or 0) + 1
+        self._missed_upto.pop((dest.id, key), None)   # (its record numbers begin again)
         self.state.log(f"WARNING: history archive {dest.name}: the history of {label} ({key}) "
                        f"began again (record {newest_no(infos)} is its newest, this "
                        f"destination had up to {(mark or {}).get('no')} of the one before): it "
@@ -1705,7 +1800,7 @@ class ArchiveManager(_Changes):
                 upto = records_cap(reader.segments(), p.after, p.upto, hx.BLF_RECORDS_MAX)
                 if upto < p.upto:
                     p.upto, p.more = upto, True
-            sink = _Sink(path, gz, limit, lambda: self._room(dest_id), cancel)
+            sink = _Sink(path, gz, limit, lambda: self._room(dest_id), cancel, self.margin())
             rng = _Range(reader, p.after, p.upto, sink.full, narrow=fmt == "blf")
             enc = "utf-8"
             if key[:2] == "m-" and (m := self.state.config.get_mapping(key[2:])) is not None:

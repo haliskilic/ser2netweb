@@ -9,6 +9,7 @@
 {% set unchanged = _('•••••• (unchanged)') %}
 {% set state_labels = {
   'idle': _("waiting for its schedule"), 'uploading': _("sending"), 'ok': _("OK"),
+  'waiting': _("waiting for the segment to close"),
   'failing': _("failing"), 'partial': _("some lines failed"), 'host-key': _("host key to confirm"),
   'unavailable': _("package missing"), 'off': _("switched off")} %}
 {% set protocol_labels = {
