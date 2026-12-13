@@ -1891,21 +1891,26 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 - **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
   bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
   başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
-  itibaren *archive_failing* gönderir. Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
+  itibaren *archive_failing* gönderir (sürdüğü sürece en fazla günde bir kez). Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
   5 … 30 dakika): bu sırada yeniden hazırlanmaz, süre dolunca zamanlama ne olursa olsun kendi
   turu onu yeniden dener (sayfa ne zaman olacağını söyler; *Şimdi yükle* hemen dener). BLF için `python-can` gerekir: o yoksa biçim
   hedef kaydedilirken reddedilir.
-  Geçmişin okunamadığı için tamamlanamayan bir dosya (hazırlanırken silinen bir segment) hiç
-  gönderilmez: hat o turda başarısız olur, yerini korur ve sonraki tur dosyayı yeniden
-  hazırlar. Geçmişin okunamayan (bozuk) bir bloğu atlanır: ondan önceki kayıtlar gider,
-  kayıtları sonraki dosyada (ve `.sha256`'sında) belirtilir, durumda sayılır (`damaged`) ve
-  loglanır; arşiv ondan sonra devam eder. Dosyalar teker teker hazırlanır, böylece hazırlanmaları
-  seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
+  Geçmişin geçebilecek bir nedenle okunamadığı bir dosya (dosya tanıtıcısı kalmamış, dosyayı
+  başka bir program tutuyor, bir zaman aşımı) hiç gönderilmez: hat o turda başarısız olur,
+  yerini korur ve bekleme süresinden sonra yeniden denenir; hiçbir şey atlanmaz. Dosyası
+  beklerken ya da hazırlanırken hattın sildiği kayıtlar (boyutu ya da azalan disk için en eski
+  segmenti) aşağıdaki gibi kaçırılmış olarak belirtilir, hiçbir zaman dosyada varmış gibi
+  gösterilmez. Yalnızca baytları bozuk olan, emin olmak için yeniden okunan bir blok atlanır:
+  ondan önceki kayıtlar gider, kayıtları sonraki dosyada (ve `.sha256`'sında) belirtilir,
+  durumda sayılır (`damaged`) ve loglanır; arşiv ondan sonra devam eder. Dosyalar teker teker
+  hazırlanır (bir dosyanın disk yeri beklerken değil, hazırlanırken ayrılır), böylece
+  hazırlanmaları seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
 - **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
   olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
   yeniden denenir (bir değişiklik bir sonraki denetimde dener; beklemeler geri ya da ileri
-  alınan bir saatin etkilemediği bir saatle sayılır); art arda üçüncü
-  başarısızlıktan itibaren *archive_failing* bildirimini gönderir. En eski kayıtları gitmek
+  alınan bir saatin etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden
+  başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
+  bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
   üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
   boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
   sildiği kayıtlar bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
@@ -1954,14 +1959,15 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   **Bir yedeği yalnızca parola çözer**: onu yedeklerden ayrı, güvenli bir yerde saklayın (bir
   parola yöneticisi, mühürlü bir zarf); o olmadan kimse, ser2netweb de, bir yedeği okuyamaz.
   Her yedeğin başlığı düğümü (`instance_id`), ne zaman yapıldığını ve numarasını (düğümün
-  yedeklediği her `config.json` değişikliğinde bir artar) doğrulanmış olarak taşır; böylece
+  yedeklediği her `config.json` değişikliğinde büyür, saniye olarak Unix zamanından hiç küçük
+  olmaz, böylece hiç baştan başlamaz) doğrulanmış olarak taşır; böylece
   daha yeni bir adla konmuş eski bir yedek ayırt edilir:
 
   ```bash
   ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
   ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
   # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
-  #   (aynı düğümün daha yeni bir yedeği yanındaysa bir NOTE da)
+  #   (aynı düğümün daha sonra yapılmış bir yedeği yanındaysa bir NOTE da)
   ```
 
   Parolayı değiştirmek iki anahtarı da yeniler ve yapılandırmayı onlarla yeniden gönderir

@@ -1825,22 +1825,26 @@ A kind whose package is missing is listed as unavailable, with the command that 
 - **Each line on its own:** a line that fails, whatever the reason (a folder the destination
   refuses, a full quota, a format whose package is missing), does not stop the others: the
   destination shows *some lines failed* with the line and why, and sends *archive_failing* for
-  that line from its third failure in a row. The line then waits for its own back-off (30 s,
+  that line from its third failure in a row (then at most once a day while it goes on). The
+  line then waits for its own back-off (30 s,
   1, 2, 5 … 30 minutes): it is not made again meanwhile, and once the wait is over a round of
   its own tries it again, whatever the schedule (the page says when; *Upload now* tries it at
   once). BLF needs `python-can`: without it the format is
-  refused when the destination is saved. A file
-  the history can't be read on for (a segment dropped while it was made) is not sent at all:
-  the line fails that round, keeps its place and the next round makes the file again. A
-  block of the history that can't be read (a damaged one) is passed over: the records before
-  it go, its records are said in the next file (and its `.sha256`), counted in the status
-  (`damaged`) and logged, and the archive goes on after it. Files are made one at a time, so
-  making them never holds up the serial bridges; sending them runs in parallel.
+  refused when the destination is saved. A read of the history that fails in a way that
+  may go by (no file descriptor left, a file another program holds, a time-out) is not sent
+  at all: the line fails that round, keeps its place and is tried again after its back-off;
+  nothing is passed over. Records the line dropped while their file waited or was made (its
+  oldest segment, for its size or a low disk) are said as missed (below), never claimed. Only
+  a block whose bytes are wrong, read again to be sure, is passed over: the records before it
+  go, its records are said in the next file (and its `.sha256`), counted in the status
+  (`damaged`) and logged, and the archive goes on after it. Files are made one at a time (the
+  disk room for one is taken when it is made, not while it waits), so making them never holds
+  up the serial bridges; sending them runs in parallel.
 - **A destination that can't be reached** (or where no line went) is tried again by a round
   of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
   change tries it at the next check; the waits run on a clock that a clock set back or
-  forward does not move); from the third failure in
-  a row it sends the notification *archive_failing*. A line whose oldest records are about to
+  forward does not move; a pending retry survives a restart); from the third failure in a row
+  it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
   go (its oldest segment holds records a destination has not got and the line is within two
   segments of its size) sends *archive_behind*. Records a line dropped before they were sent
   are said in the next file (a `.sha256` line, and the first line of a text file), counted
@@ -1888,15 +1892,15 @@ A kind whose package is missing is listed as unavailable, with the command that 
   key) can't make one that decrypts. **The passphrase alone decrypts a backup**: keep it
   somewhere safe, apart from the backups (a password manager, a sealed envelope); without it
   nobody, not ser2netweb either, can read one. Each backup's header names the node
-  (`instance_id`), when it was made and its number (one more for each change of `config.json`
-  the node backed up), all authenticated, so an older backup put under a newer name is told
-  apart:
+  (`instance_id`), when it was made and its number (larger for each change of `config.json` the
+  node backed up, never below the Unix time in seconds, so it never starts again), all
+  authenticated, so an older backup put under a newer name is told apart:
 
   ```bash
   ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
   ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
   # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
-  #   (and a NOTE when a newer backup of the same node lies next to it)
+  #   (and a NOTE when a backup of the same node made later lies next to it)
   ```
 
   Changing the passphrase gives both keys anew and sends the configuration again under them
