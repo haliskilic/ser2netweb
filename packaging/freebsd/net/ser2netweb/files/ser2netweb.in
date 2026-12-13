@@ -17,6 +17,12 @@
 #				"SER2NETWEB_BIND_IP=0.0.0.0 SER2NETWEB_PORT=8080"
 #				for the web UI's address (127.0.0.1:8080 at first);
 #				they win over the web UI's own setting.
+#
+# A stop is usually done in seconds; while a bootloader job waits for saveenv's answer or
+# power-on requests of webhook resets are unanswered it can take up to 175 s.
+# "service ser2netweb stop" waits for it, but a system shutdown gives every service
+# together rcshutdown_timeout (90 s by default) and init(8) kern.init_shutdown_timeout
+# (120 s): raise both (rc.conf, sysctl.conf) where such jobs may run at shutdown.
 
 . /etc/rc.subr
 

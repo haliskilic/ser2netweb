@@ -1635,6 +1635,8 @@ API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yaz
 (salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
 yazamadığı için komutları yoktur.
 
+![Bir konsolun Komutlar paneli: gönderilmiş kayıtlı bir komut ve çalıştırılmış "Set network address" dizisi, adımları işlerde](../screenshots/tr/13-console-commands.png)
+
 **Üç liste** `config.json`'da tutulur (`console_library`; hemen yazılır, canlı bir ayar
 değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir komutu geri almaz):
 
@@ -1791,6 +1793,8 @@ her biri varsayılanların bir **sürümüdür**. **Değişiklik geçmişi** (Ay
 geçmişi*, bir eşlemenin formu, bir CAN hattının sayfası) onları en yeniden eskiye listeler;
 yanlarında **Canlı** (şu an çalışan, [canlı değişikliklerle](#canlı-ve-varsayılan-ayarlar)
 birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalıştıracağı) bulunur:
+
+![Değişiklik geçmişi: sürümler, onları kimin yazdığı ve ikisi arasında neyin değiştiği](../screenshots/tr/14-change-history.png)
 
 - **Ne zaman, kim, ne:** her sürümün zamanı (UTC), onu yazan sürüm, bir önceki sürüme göre
   neyin değiştiği (eklenen, silinen ya da değişen her eşleme ve CAN hattı, her ayar bölümü)
@@ -2030,6 +2034,8 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
 > bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
 > `bootloader-env` özelliği `preview` altında da listelenir.
 
+![Önyükleyici sayfası (Önizleme): profiller, varsayılan ortamlar, karşılaştırılan anlık görüntüler, işler](../screenshots/tr/12-bootloader.png)
+
 Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
 CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
 ya da REST API'den. [Konsol dizilerinin](#konsol-komutları-ve-diziler) üzerine kuruludur: her
@@ -2172,9 +2178,13 @@ kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), b�
 kısaltmaz; bu, birkaç düzine kart için yeterli süredir. Gelen systemd unit'leri
 `TimeoutStopSec=180`, `docker-compose.yml` ise `stop_grace_period: 180s` (`docker run
 --stop-timeout 180`) ayarlar ve iki beklemeyi de, trafik geçmişinin kendi 4 sn'siyle birlikte
-11 sn payla (en fazla 169 sn) karşılar; Windows, durdurma ilerlediğini
-bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi (systemd'nin
-varsayılan 90 sn'si, Docker'ın 10 sn'si) kalanları diskte bırakır. Yanıtlanmayan her şey
+11 sn payla (en fazla 169 sn) karşılar; snap, Alpine ve Gentoo tariflerinin OpenRC betikleri
+(`retry="TERM/180/KILL/5"`) ve Homebrew servisi (`stop_timeout 180`) da öyle; Windows,
+durdurma ilerlediğini bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi
+(systemd'nin varsayılan 90 sn'si, Docker'ın 10 sn'si, OpenRC'nin 5 sn'si, MacPorts başlangıç
+öğesinin 20 sn'si, FreeBSD kapanışında tüm servislere birlikte tanınan 90 sn'lik
+`rcshutdown_timeout` — `service ser2netweb stop` kendisi bekler) kalanları diskte bırakır.
+Yanıtlanmayan her şey
 diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce
 gönderilir.
 **Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara taşınır
@@ -2478,6 +2488,8 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
 sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 
+![Bir Modbus ağ geçidinin Geçmiş sekmesi: Modbus alanları çözülmüş olaylar ve sanal cihaz olarak yeniden oynatma](../screenshots/tr/08-history.png)
+
 - **Başlık:** sınırının ne kadarının kullanıldığı, kapsam ("son 2 g 6 sa": en eski kaydından
   en yenisine), **Doğrula** ile özet zincirinin durumu, kaydedip kaydetmediği (ya da neden
   kaydetmediği) ve **İndir**. Boyut şimdiye kadarki yazma hızıyla bir saatten azını
@@ -2579,6 +2591,8 @@ eşlemeyi değiştiren operatör geçmişini kapatamaz ya da küçültemez. Her 
 yazılır (`history_default`, `history_line`, `history_clear`, `history_delete`); boyutu
 küçültmek en eski kayıtları hemen siler.
 
+![Ayarlar → Trafik geçmişi: varsayılan boyut, her hattın boyutu, geçmişlerin diskte kapladığı yer](../screenshots/tr/09-settings-history.png)
+
 100 MB ne kadar yeter (ölçülmüştür; sıkıştırılabilen veri daha uzun yeter):
 
 | Hattaki trafik | Diskte | 100 MB yaklaşık |
@@ -2609,10 +2623,14 @@ ser2netweb history verify plc.zip
 ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 ```
 
-`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN]` bir hattı, her hattı
-ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre);
+`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN] [--json]` bir hattı,
+her hattı ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre;
+`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor);
 `ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
---text --hex --can-id --can-mask --modbus --utc --gzip -o DOSYA]` her indirme biçimini yazar.
+--text --hex --can-id --can-mask --modbus --content hex|text|both --encoding KODLAMA --utc
+--gzip -o DOSYA]` her indirme biçimini yazar (`--content` ve `--encoding`: metin biçiminde
+baytlar onaltılık, metin ya da ikisi birden, ve metnin kodlaması, bir eşlemenin konsolundaki
+gibi).
 
 ### Arşiv hedefleri
 
@@ -2620,15 +2638,17 @@ ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başı
 yerlerdeki klasörlere ve sunuculara dosya dosya gönderir; böylece geçmiş, hattın döngüsel
 deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her hedef:
 
+![Arşiv hedefleri: ilk yüklemesi yapılmış bir klasör ve zamanını bekleyen bir SFTP sunucusu](../screenshots/tr/11-archive.png)
+
 | Tür | Nereye | Notlar |
 |---|---|---|
 | Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin. Sürücüsü ya da sunucusu olmayan bir yol (`\arsiv`, `/arsiv`) hiçbir Python sürümünde tam yol sayılmaz |
 | SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
-| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
+| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur; örtük FTPS (990 numaralı port) desteklenmez | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
 | FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
-| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
+| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`). Şimdiye kadar yalnızca benzetimli bir sunucuya karşı denendi: gerçek Windows ve Samba sunucularıyla ilgili bildirimler memnuniyetle karşılanır |
 | WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
-| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün |
+| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün. Her dosya tek bir PUT ile gider (çok parçalı yükleme yok): deponun tek bir PUT için sınırı (AWS S3'te 5 GB) en büyük dosyadır |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
 
@@ -2670,7 +2690,7 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   segmenti bütün olarak gönderir).
 - **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
   bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
-  başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
+  başarısız* durumunu (REST API'de `state` `partial`) hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
   itibaren *archive_failing* gönderir (sürdüğü sürece en fazla günde bir kez). Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
   5 … 30 dakika): bu sırada yeniden hazırlanmaz, süre dolunca zamanlama ne olursa olsun kendi
   turu onu yeniden dener (sayfa ne zaman olacağını söyler; *Şimdi yükle* hemen dener). BLF için `python-can` gerekir: o yoksa biçim
@@ -2783,6 +2803,8 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 
 Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
 okuyarak gösterir:
+
+![Geçmişe genel bakış: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
 
 - **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
   **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
@@ -4998,7 +5020,8 @@ klasörünü verin:
   [Trafik geçmişi](#trafik-geçmişi)): hat başına bir klasör (`m-<eşleme kimliği>`,
   `c-<hat kimliği>`), içinde segmentleri (`00000001.s2h`, ...) ve `manifest.json`; hattın
   boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
-  bildirimi okuduğunda `notice.json`; her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
+  bildirimi okuduğunda `notice.json`; her hattın zincir başı saatte bir `anchors.log`'da
+  (kendi başına bir hash zinciri, bkz. *Hash zinciri*); her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
   [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
   hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
   özeldir.
@@ -5016,6 +5039,8 @@ klasörünü verin:
   gider.
 - `transfers/` — konsoldan bir XMODEM / YMODEM aktarımı için yüklenen dosya, gönderilene
   kadar (sonra, ve her açılışta silinir).
+- `bootenv/<eşleme kimliği>/` — [Önyükleyici ortamı](#önyükleyici-ortamı)'nın bir eşlemenin
+  kartından aldığı anlık görüntüler (eşleme başına son 100; 3.6.0).
 - `config.json`'daki `console_library` (3.6.0) konsolun kayıtlı komutlarını ve dizilerini
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste

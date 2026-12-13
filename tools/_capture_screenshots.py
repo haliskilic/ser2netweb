@@ -2,7 +2,8 @@
 
     pip install playwright && python -m playwright install chromium
     python tools/_capture_screenshots.py [--lang en tr] [--out docs/screenshots]
-                                         [--pages main can] [--as-version X.Y.Z]
+                                         [--pages main can history bootenv console changes]
+                                         [--as-version X.Y.Z]
 
 Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN cluster panel
 shows a real multi-host view, with demo mappings and accounts only (no real names,
@@ -13,8 +14,13 @@ the LAN cluster panel, a new mapping's form, the console in its hex view, Settin
 Notifications and the Fleet updates page — at 1280 px and device scale 1, panels as single elements, so they can be
 read at README size and keep the repository small. --pages history takes the traffic
 history: a Modbus gateway's History tab (its events, decoded) from a history written
-before the node starts (made-up traffic of a made-up master), and Settings → Traffic
-history. --as-version shows that version in
+before the node starts (made-up traffic of a made-up master), Settings → Traffic history,
+its archive destinations (a folder under /var/tmp and an SFTP server that is never
+contacted) and the History overview of both nodes. --pages bootenv: the Bootloader page
+after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
+profile; --pages console: that board's console with its Commands panel and a sequence
+run; --pages changes: the change history after two accounts saved a change each. The
+default is every page. --as-version shows that version in
 the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
 socat on PATH for the console (else that one is skipped). Run it where nothing else uses
 the network, e.g. a throwaway network namespace. Not part of the app or the test suite.
@@ -33,6 +39,7 @@ driver-test modes and TDC). --pages main or --pages can takes only those.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -72,12 +79,15 @@ def users() -> list[dict]:
                                ("viewer1", "viewer"))]
 
 
-def demo_mappings(gps_device: str, mapping_port: int) -> list[dict]:
+def demo_mappings(gps_device: str, mapping_port: int, board_device: str = "",
+                  board_port: int = 0) -> list[dict]:
     return [
-        {"name": "PLC-1", "enabled": False, "serial": {"port": "COM3", "baudrate": 9600},
+        {"id": PLC_1, "name": "PLC-1", "enabled": False,
+         "serial": {"port": "COM3", "baudrate": 9600},
          "network": {"mode": "server", "protocol": "rfc2217", "bind_ip": "0.0.0.0",
                      "port": 4001}},
-        {"name": "Scale-2", "enabled": False, "serial": {"port": "/dev/ttyUSB0", "baudrate": 19200},
+        {"id": SCALE_2, "name": "Scale-2", "enabled": False,
+         "serial": {"port": "/dev/ttyUSB0", "baudrate": 19200},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "0.0.0.0", "port": 4002,
                      "max_connections": 4}},
         {"name": "GPS-roof", "enabled": bool(gps_device),
@@ -93,6 +103,11 @@ def demo_mappings(gps_device: str, mapping_port: int) -> list[dict]:
         {"name": "Lab-bridge", "enabled": False, "kind": "serialbridge",
          "serial": {"port": "COM6", "baudrate": 115200},
          "serial_b": {"port": "COM7", "baudrate": 115200}},
+        # the simulated U-Boot board (start_board): the console's commands, the Bootloader page
+        {"id": BOARD, "name": "Board-07", "enabled": bool(board_device),
+         "serial": {"port": board_device or "/dev/ttyUSB4", "baudrate": 115200},
+         "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
+                     "port": board_port or 4007}},
     ]
 
 
@@ -156,8 +171,22 @@ def demo_can_buses() -> list[dict]:
     ]
 
 
-# the Modbus gateway's id (the History tab's address) and its history (made-up traffic)
-HISTORY_GW = "d3m0modbusgw"
+# the mappings' ids (fixed: their histories' folders, the pages' addresses): the Modbus
+# gateway (its History tab), two more lines with a history, the simulated board, node b's arm
+HISTORY_GW, PLC_1, SCALE_2, BOARD, ROBOT_ARM = ("d3m0modbusgw", "d3m0plc1", "d3m0scale2",
+                                                "d3m0board07", "d3m0robotarm")
+MB = 1024 * 1024
+
+
+def _clocked(start_s: float):
+    """A wall clock for a history written before the node starts: from `start_s` seconds
+    ago, 7 ms a call (the writer moves it on for the pauses between exchanges)."""
+    clock = {"t": time.time_ns() - int(start_s * 10**9)}
+
+    def wall() -> int:
+        clock["t"] += 7_000_000
+        return clock["t"]
+    return clock, wall
 
 
 def write_history_demo(folder: str) -> None:
@@ -167,15 +196,9 @@ def write_history_demo(folder: str) -> None:
     from ser2netweb.engine.modbus import rtu_wrap
     from ser2netweb.history.store import HistoryStore
 
-    now = time.time_ns()
-    clock = {"t": now - 25 * 60 * 10**9}
-
-    def wall() -> int:
-        clock["t"] += 7_000_000
-        return clock["t"]
-
+    clock, wall = _clocked(25 * 60)
     st = HistoryStore(os.path.join(folder, "history", f"m-{HISTORY_GW}"), f"m-{HISTORY_GW}",
-                      limit=100 * 1024 * 1024, label="Modbus-GW", kind="mapping",
+                      limit=100 * MB, label="Modbus-GW", kind="mapping",
                       wall_ns=wall, ref_ns=wall)
     st.event("port-open", port="/dev/ttyUSB2", baudrate=9600, parity="E")
     master = st.open_session("modbus-tcp", "10.20.0.31:50122", "", "", may_write=True)
@@ -197,12 +220,153 @@ def write_history_demo(folder: str) -> None:
     st.close()
 
 
+def write_line_history(folder: str, mid: str, label: str, port: str, *, hours: float,
+                       kind: str, peer: str, user: str, ask: bytes, answer: bytes,
+                       count: int) -> None:
+    """A plainer history for the History overview (another size and coverage): a client
+    asks the device `count` times over `hours`, the device answers each time."""
+    from ser2netweb.history.store import HistoryStore
+
+    clock, wall = _clocked(hours * 3600)
+    st = HistoryStore(os.path.join(folder, "history", f"m-{mid}"), f"m-{mid}",
+                      limit=100 * MB, label=label, kind="mapping", wall_ns=wall, ref_ns=wall)
+    st.event("port-open", port=port)
+    sid = st.open_session(kind, peer, user, "operator" if user else "", may_write=True)
+    step = int(hours * 3600 * 10**9 / count)
+    for i in range(count):
+        st.to_device(sid, ask)
+        st.from_device(answer.replace(b"#", str(1000 + i % 97).encode()), sid)
+        clock["t"] += step
+    st.close_session(sid, "closed", bytes_in=len(ask) * count, bytes_out=len(answer) * count)
+    st.close()
+
+
 def prepare_a(folder: str, can: bool, history: bool) -> None:
-    """The files the first node reads at start: the CAN database, the gateway's history."""
+    """The files the first node reads at start: the CAN database, the lines' histories."""
     if can:
         write_can_db(folder)
     if history:
         write_history_demo(folder)
+        write_line_history(folder, PLC_1, "PLC-1", "COM3", hours=54, kind="rfc2217",
+                           peer="10.20.0.14:49731", user="", ask=b"RD D100\r",
+                           answer=b"D100=#\r", count=1600)
+        write_line_history(folder, SCALE_2, "Scale-2", "/dev/ttyUSB0", hours=7, kind="raw",
+                           peer="10.20.0.22:53310", user="", ask=b"W\r\n",
+                           answer=b"ST,GS,+00#.5 kg\r\n", count=900)
+
+
+def prepare_b(folder: str, history: bool) -> None:
+    """The second node's: a history of its robot arm."""
+    if history:
+        write_line_history(folder, ROBOT_ARM, "Robot-arm", "/dev/ttyACM0", hours=30,
+                           kind="telnet", peer="10.20.0.40:40112", user="", ask=b"POS?\r\n",
+                           answer=b"POS 12.0 #.0 88.5 0.0\r\n", count=2400)
+
+
+# the archive destinations (Settings -> Traffic history -> Archive destinations): a folder
+# of this computer (a temporary one under /var/tmp, uploaded to at once) and an SFTP server
+# with a made-up host and host key (daily: nothing is sent while the shot is taken)
+ARCHIVE_FOLDER_ID, ARCHIVE_SFTP_ID = "a7c41e0d9b2f3a10", "b2d9f07c41e5a3b8"
+
+
+def demo_archive(folder: str) -> dict:
+    import base64
+    import hashlib
+    blob = (b"\0\0\0\x0bssh-ed25519\0\0\0\x20" + hashlib.sha256(b"demo host key").digest())
+    return {"destinations": [
+        {"id": ARCHIVE_FOLDER_ID, "name": "nas-archive", "protocol": "folder", "folder": folder,
+         "format": "text", "can_format": "candump", "gzip": True, "schedule": "hourly"},
+        {"id": ARCHIVE_SFTP_ID, "name": "offsite-sftp", "protocol": "sftp",
+         "host": "sftp.example.net", "username": "archive", "folder": "/srv/archive/gateway-a",
+         "host_key": "ssh-ed25519 " + base64.b64encode(blob).decode(),
+         "credentials": {"password": "demo-archive-pass"},
+         "format": "pcapng", "can_format": "blf", "gzip": True, "schedule": "daily",
+         "lines": [f"m-{HISTORY_GW}", f"m-{PLC_1}"]}]}
+
+
+# the simulated board: its environment (made-up identity) and the console's library
+BOARD_ENV = {"bootdelay": "2", "baudrate": "115200", "board": "demo-som",
+             "serial#": "DEMO-0057", "ethaddr": "02:00:00:10:00:57", "loadaddr": "0x40200000",
+             "ipaddr": "192.0.2.57", "serverip": "192.0.2.1", "netmask": "255.255.255.0",
+             "bootcmd": "run distro_bootcmd", "stdin": "serial", "stdout": "serial",
+             "stderr": "serial"}
+
+
+def demo_bootenv() -> dict:
+    """Two profiles and Board-07's default environment."""
+    return {"profiles": {
+        "lab-net": {"type": "uboot", "description": "Bench network: a static address, the "
+                                                    "kernel over TFTP",
+                    "vars": {"ipaddr": "{ip}", "serverip": "10.99.0.1",
+                             "netmask": "255.255.255.0", "bootfile": "zImage",
+                             "netboot": "tftpboot ${loadaddr} ${bootfile}; bootz ${loadaddr}",
+                             "bootcmd": "run netboot"},
+                    "params": [{"name": "ip", "kind": "ipv4", "label": "IP address"}]},
+        "storage-boot": {"type": "uboot", "description": "Back to booting from storage",
+                         "vars": {"bootdelay": "3", "bootcmd": "run distro_bootcmd",
+                                  "netboot": "", "bootfile": ""}}},
+        "mappings": {BOARD: {"profile": "lab-net", "values": {"ip": "10.99.0.57"},
+                             "mode": "merge", "expect": {"serial#": "DEMO-0057"}}}}
+
+
+def _item(n: int, kind: str, name: str, **rest) -> dict:
+    return {"id": f"c0de{n:012x}", "kind": kind, "name": name, **rest}
+
+
+def demo_library() -> dict:
+    """The console's commands: shared ones, Board-07's own, the admin's own."""
+    return {
+        "shared": [_item(1, "command", "Ctrl-C", key="ctrl-c",
+                         description="Interrupt what runs on the device"),
+                   _item(2, "command", "help", text="help", eol="cr")],
+        "mappings": {BOARD: [
+            _item(3, "command", "U-Boot version", text="version", eol="cr"),
+            _item(4, "command", "Show the address", text="printenv ipaddr", eol="cr"),
+            _item(5, "sequence", "Set network address", eol="cr", timeout_s=5,
+                  description="Sets ipaddr and serverip and reads ipaddr back",
+                  errors=[{"text": "Unknown command"}],
+                  params=[{"name": "ip", "label": "IP address", "kind": "ipv4",
+                           "default": "10.99.0.57"}],
+                  steps=[{"type": "send", "text": "setenv ipaddr {ip}"},
+                         {"type": "wait", "text": "=> "},
+                         {"type": "send", "text": "setenv serverip 10.99.0.1"},
+                         {"type": "wait", "text": "=> "},
+                         {"type": "send", "text": "printenv ipaddr"},
+                         {"type": "verify", "text": "ipaddr={ip}"}]),
+            _item(6, "sequence", "Stop autoboot", eol="cr",
+                  steps=[{"type": "wait", "text": "Hit any key to stop autoboot",
+                          "timeout_s": 30},
+                         {"type": "send", "key": "space"},
+                         {"type": "wait", "text": "=> "}])]},
+        "users": {"admin": [_item(7, "command", "Reset the board", text="reset", eol="cr")]}}
+
+
+def start_board(tmp: str):
+    """The U-Boot simulator of the tests (tests/_uboot_sim.py) on a PTY, in a thread with
+    its own event loop, stopped at its prompt; the mapping opens the PTY through the link
+    ttyBOARD0 in the nodes' folder. (stop, "ttyBOARD0")."""
+    import asyncio
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    from _uboot_sim import PtySim, UBootSim
+
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    held: dict = {}
+
+    def run() -> None:
+        asyncio.set_event_loop(loop)
+        sim = UBootSim(env=dict(BOARD_ENV))
+        held["pty"] = loop.run_until_complete(PtySim(sim).start(boot=True))
+        loop.call_later(0.3, sim.feed, b" ")   # (a key stops the autoboot)
+        ready.set()
+        loop.run_forever()
+    threading.Thread(target=run, daemon=True).start()
+    ready.wait(10)
+    os.symlink(held["pty"].path, os.path.join(tmp, "ttyBOARD0"))
+
+    def stop() -> None:
+        loop.call_soon_threadsafe(loop.stop)
+    return stop, "ttyBOARD0"
 
 
 def write_can_db(folder: str) -> None:
@@ -215,7 +379,8 @@ def write_can_db(folder: str) -> None:
 
 
 DEMO_MAPPINGS_B = [
-    {"name": "Robot-arm", "enabled": False, "serial": {"port": "/dev/ttyACM0", "baudrate": 115200},
+    {"id": ROBOT_ARM, "name": "Robot-arm", "enabled": False,
+     "serial": {"port": "/dev/ttyACM0", "baudrate": 115200},
      "network": {"mode": "server", "protocol": "raw", "bind_ip": "0.0.0.0", "port": 4001}},
     {"name": "Welder-3", "enabled": False, "serial": {"port": "COM4", "baudrate": 9600},
      "network": {"mode": "server", "protocol": "rfc2217", "bind_ip": "0.0.0.0", "port": 4002}},
@@ -322,6 +487,12 @@ def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bo
         capture_can(page, base, shot)
     if "history" in pages:
         capture_history(page, base, shot)
+    if "bootenv" in pages:
+        capture_bootenv(page, base, shot)
+    if "console" in pages:
+        capture_console(page, base, shot)
+    if "changes" in pages:
+        capture_changes(page, base, shot)
     page.click("form[action$='/logout'] button")
     page.wait_for_url(f"{base}/login")
 
@@ -337,7 +508,8 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
     except Exception:
         print("warning: the second node did not appear in the cluster panel")
     page.wait_for_timeout(800)
-    shot("02-dashboard.png")
+    # (without the one-time notice an upgrade to 3.6 shows admins)
+    shot("02-dashboard.png", hide="#history-notice")
     if page.query_selector("#cluster"):
         shot("06-cluster.png", "#cluster")
     if console:
@@ -370,21 +542,153 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
 
 
 def capture_history(page, base: str, shot) -> None:
-    """The Modbus gateway's History tab (its events, the Modbus fields decoded) and
-    Settings → Traffic history."""
+    """The Modbus gateway's History tab (its events, the Modbus fields decoded), Settings →
+    Traffic history, its archive destinations (the folder's first upload done) and the
+    History overview (every line of both nodes)."""
     page.goto(f"{base}/")
     page.wait_for_selector("table.grid")
     page.click(f"#m-{HISTORY_GW}-history")
-    page.wait_for_function("() => { const b = document.querySelector('#form-panel "
-                           "[data-h-sessions]'); return b && !b.textContent.includes('…'); }")
+    page.wait_for_selector("#form-panel [data-h-sessions] tr.history-session")
     page.click("#form-panel [data-h-tab=events]")
     page.wait_for_selector("#form-panel [data-h-events] .h-modbus")
     page.wait_for_timeout(500)
+    # (the list opens at its newest event: the shot starts at its first, under its header)
+    page.evaluate("document.querySelectorAll('#form-panel .history-scroll')"
+                  ".forEach(e => { e.scrollTop = 0; })")
     shot("08-history.png", "#form-panel",
          css="#form-panel .history-scroll { max-height: 520px; }")
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
     shot("09-settings-history.png", "#traffic-history")
+    # the archive destinations: the folder uploads now (the SFTP server waits for its
+    # schedule: no connection is made)
+    page.goto(f"{base}/settings/archive")
+    row = f"tr[data-archive-row='{ARCHIVE_FOLDER_ID}']"
+    if not page.query_selector(f"{row} .tag-ok"):
+        page.locator(row).locator("form[action$='/upload'] button").click()
+        page.wait_for_load_state("networkidle")
+        for _ in range(30):
+            page.goto(f"{base}/settings/archive")
+            if page.query_selector(f"{row} .tag-ok"):
+                break
+            page.wait_for_timeout(1000)
+        else:
+            print("warning: the folder destination did not upload")
+    page.wait_for_timeout(300)
+    shot("11-archive.png", "#archive-destinations")
+    # the History overview: the chains of the lines with traffic checked first
+    for key in (HISTORY_GW, PLC_1, SCALE_2):
+        ui_call(page, "GET", f"/api/history/m-{key}/verify")
+    page.goto(f"{base}/history")
+    try:
+        page.wait_for_function(
+            "() => document.querySelectorAll('[data-ho-lines] tr:not(.empty)').length >= 9 && "
+            "document.querySelector('[data-ho-lines]').textContent.includes('gateway-b')",
+            timeout=30000)
+    except Exception:
+        print("warning: the second node's lines did not appear in the History overview")
+    page.wait_for_timeout(800)
+    shot("10-history-overview.png", "#history-overview")
+
+
+def setup_bootenv(page) -> None:
+    """Once, before the shots: read Board-07's environment, then apply the profile lab-net
+    to it (a backup and the environment after it: three snapshots and two jobs)."""
+    status = ui_call(page, "POST", f"/api/mappings/{BOARD}/bootenv/pull?wait=60")
+    print(f"  bootloader: read {status}")
+    status = ui_call(page, "POST", f"/api/mappings/{BOARD}/bootenv/apply?wait=60",
+                     {"profile": "lab-net", "values": {"ip": "10.99.0.57"}})
+    print(f"  bootloader: apply {status}")
+
+
+def capture_bootenv(page, base: str, shot) -> None:
+    """The Bootloader page (Preview): the profiles, the default environments, the
+    snapshots with the read and the after-apply compared, the jobs."""
+    page.goto(f"{base}/bootenv")
+    page.wait_for_selector("[data-be=snapshots] table")
+    page.wait_for_selector("[data-be=jobs] table")
+    page.wait_for_selector("[data-be=profiles] table")
+    rows = page.locator("[data-be=snapshots] tr", has=page.locator("input[type=checkbox]"))
+    if rows.count() >= 2:   # (newest first: the environment after the apply, the read)
+        rows.nth(0).locator("input[type=checkbox]").check()
+        rows.nth(rows.count() - 1).locator("input[type=checkbox]").check()
+        page.locator("[data-be=snapshots] .cmds-row button").first.click()
+        page.wait_for_timeout(800)
+    page.wait_for_timeout(500)
+    shot("12-bootloader.png", "#bootenv-page")
+
+
+def capture_console(page, base: str, shot) -> None:
+    """Board-07's console with its Commands panel: a saved command sent, the sequence "Set
+    network address" run (its steps shown in the jobs)."""
+    page.goto(f"{base}/")
+    page.wait_for_selector("table.grid")
+    # a taller terminal (set before it opens: it fits itself then), the panel in full with
+    # its jobs (it scrolls beside a terminal of the usual height)
+    page.add_style_tag(content=".term { height: 600px !important; } "
+                               ".console-cmds { max-height: none !important; }")
+    page.locator("tr", has_text="Board-07").locator("button[hx-get$='/console-view']").click()
+    page.wait_for_selector("#term .xterm")
+    panel = page.locator("#console-cmds")
+    panel.locator(".cmd-item button", has_text="Set network address").wait_for()
+    panel.locator(".cmd-item button", has_text="U-Boot version").click()
+    page.wait_for_timeout(1200)
+    panel.locator(".cmd-item button", has_text="Set network address").click()
+    page.locator("#cmds-pane button.primary").click()
+    page.wait_for_function("() => { const j = document.querySelector('#console-cmds "
+                           ".cmd-job .state'); return j && !/running|queued/.test(j.className) "
+                           "&& document.querySelector('#console-cmds .cmd-job-detail li'); }",
+                           timeout=30000)
+    page.wait_for_timeout(1500)
+    shot("13-console-commands.png", "#form-panel")
+    page.click("#console-close")
+    page.wait_for_timeout(300)
+
+
+def signed_in(browser, base: str, user: str):
+    """A browser context signed in as `user` (English), and its page on the dashboard."""
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    page = ctx.new_page()
+    page.goto(f"{base}/lang/en?next=/login")
+    page.fill("input[name=username]", user)
+    page.fill("input[name=password]", PASSWORD)
+    page.click("form[action$='/login'] button[type=submit]")
+    page.wait_for_url(f"{base}/")
+    page.wait_for_selector("table.grid")
+    return ctx, page
+
+
+def setup_changes(browser, base: str) -> None:
+    """Once, before the shots: versions of config.json by two accounts — operator1 changes
+    Scale-2's baud rate, then admin PLC-1's listen port and baud rate, each with "Apply and
+    save as default" in the mapping's form."""
+    for user, name, baud, port in (("operator1", "Scale-2", "38400", None),
+                                   ("admin", "PLC-1", "19200", "4011")):
+        ctx, page = signed_in(browser, base, user)
+        page.locator("tr", has_text=name).locator("button[hx-get$='/form']").first.click()
+        form = page.locator("#form-panel form")
+        form.locator("select[name=serial_baudrate]").wait_for()
+        form.locator("select[name=serial_baudrate]").select_option(baud)
+        if port:
+            form.locator("input[name=network_port]").fill(port)
+        form.locator("button[name=save_default]").click()
+        page.wait_for_function("() => !document.querySelector('#form-panel form')",
+                               timeout=15000)
+        page.wait_for_timeout(1500)   # (a version a second: its name is its time)
+        ctx.close()
+        print(f"  change history: {user} changed {name}")
+
+
+def capture_changes(page, base: str, shot) -> None:
+    """Settings → Change history: the versions with their authors, the newest one's
+    differences from the one before it."""
+    page.goto(f"{base}/changes")
+    page.wait_for_selector("#changes-versions")
+    page.locator("#changes-versions tbody tr").nth(2).locator(
+        "a[href*='#changes-diff']").first.click()
+    page.wait_for_selector("#changes-diff")
+    page.wait_for_timeout(500)
+    shot("14-change-history.png", "#change-history")
 
 
 def ui_call(page, method: str, path: str, body: dict | None = None) -> int:
@@ -448,7 +752,7 @@ def capture_can(page, base: str, shot) -> None:
     shot("can-03-identifiers.png", "section.can-bus", hide=only_tab)
     page.click("#tab-signals")
     speed = page.locator("[data-sig-body] tr", has_text="Speed")
-    speed.wait_for()
+    speed.wait_for(timeout=90000)   # (once the simulated node's frame was decoded)
     speed.locator("input[type=checkbox]").check()
     page.locator("[data-sig-body] tr", has_text="CabinTemp").locator(
         "input[type=checkbox]").check()
@@ -489,40 +793,60 @@ def capture_can(page, base: str, shot) -> None:
          hide="#can-form > fieldset:nth-of-type(n+3)")
 
 
+PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settings and "
+                 "Fleet updates shots",
+         "can": "the CAN pages",
+         "history": "a History tab, Settings → Traffic history, its archive destinations and "
+                    "the History overview",
+         "bootenv": "the Bootloader page (a simulated U-Boot board read and written first)",
+         "console": "a console's Commands panel (the simulated board)",
+         "changes": "the change history (versions written by two accounts first)"}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--lang", nargs="+", default=["en", "tr"], choices=["en", "tr"])
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "screenshots"))
-    ap.add_argument("--pages", nargs="+", default=["main", "can", "history"],
-                    choices=["main", "can", "history"],
-                    help="main: the sign-in, dashboard, cluster, console, mapping form and "
-                         "Settings shots; can: the CAN pages; history: a History tab and "
-                         "Settings → Traffic history")
+    ap.add_argument("--pages", nargs="+", default=list(PAGES), choices=list(PAGES),
+                    help="; ".join(f"{k}: {v}" for k, v in PAGES.items()))
     ap.add_argument("--as-version", default="", help="the version the UI shows")
     args = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="ser2net_shots_")
-    ui_a, ui_b, mapping_port = free_port(), free_port(), free_port()
+    ui_a, ui_b, mapping_port, board_port = free_port(), free_port(), free_port(), free_port()
     cluster = {"enabled": True, "key": CLUSTER_KEY,
                "discovery_port": free_port(socket.SOCK_DGRAM)}
     can = "can" in args.pages
     history = "history" in args.pages
+    # the archive's folder destination: a folder of its own that reads like one
+    archive = tempfile.mkdtemp(prefix="nas-archive-", dir="/var/tmp") if history else ""
     socat, stop, gps = start_gps(tmp) if "main" in args.pages else (None, None, "")
+    stop_board, board = (start_board(tmp) if {"main", "bootenv", "console"} & set(args.pages)
+                         else (None, ""))
     nodes = []
     try:
         nodes.append(start_node(tmp, "a", {
             "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_a, "node_name": "gateway-a"},
             "users": users(),
-            "cluster": cluster, "mappings": demo_mappings(gps, mapping_port),
-            "can_buses": demo_can_buses() if can else []}, args.as_version,
-            prepare=lambda folder: prepare_a(folder, can, history)))
+            "cluster": cluster, "mappings": demo_mappings(gps, mapping_port, board, board_port),
+            "can_buses": demo_can_buses() if can else [],
+            "console_library": demo_library(), "bootenv": demo_bootenv(),
+            **({"history": {"archive": demo_archive(archive)}} if archive else {})},
+            args.as_version, prepare=lambda folder: prepare_a(folder, can, history)))
         nodes.append(start_node(tmp, "b", {
             "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_b, "node_name": "gateway-b"},
             "users": users()[:1],
-            "cluster": cluster, "mappings": DEMO_MAPPINGS_B}, args.as_version))
+            "cluster": cluster, "mappings": DEMO_MAPPINGS_B}, args.as_version,
+            prepare=lambda folder: prepare_b(folder, history)))
         assert wait_port(ui_a) and wait_port(ui_b), "a node did not start"
         base = f"http://127.0.0.1:{ui_a}"
         with sync_playwright() as p:
             browser = p.chromium.launch()
+            if "changes" in args.pages:
+                setup_changes(browser, base)
+            if "bootenv" in args.pages:
+                ctx, page = signed_in(browser, base, "admin")
+                setup_bootenv(page)
+                ctx.close()
             for lang in args.lang:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900},
                                           device_scale_factor=1)
@@ -531,6 +855,13 @@ def main() -> int:
                         ui_b, console=bool(gps), pages=args.pages)
                 ctx.close()
             browser.close()
+    except BaseException:
+        for name in ("a", "b"):   # (what the nodes said, for the failure)
+            with contextlib.suppress(OSError), \
+                    open(os.path.join(tmp, name, "out.log"), encoding="utf-8",
+                         errors="replace") as fh:
+                print(f"--- node {name}:\n" + "".join(fh.readlines()[-30:]), file=sys.stderr)
+        raise
     finally:
         for proc in nodes + ([socat] if socat else []):
             proc.terminate()
@@ -540,7 +871,11 @@ def main() -> int:
                 proc.kill()
         if stop is not None:
             stop.set()
+        if stop_board is not None:
+            stop_board()
         shutil.rmtree(tmp, ignore_errors=True)
+        if archive:
+            shutil.rmtree(archive, ignore_errors=True)
     return 0
 
 

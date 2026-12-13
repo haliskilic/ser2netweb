@@ -206,10 +206,10 @@ jobs:
         python-version: ${{ fromJSON(github.event.pull_request.draft && '["3.13"]' || '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]') }}
         # The py3.12 legs (the binaries' and the image's Python) and the py3.15 legs (the
         # newest Python, where the compiled wheels of cryptography, cffi and bitstruct come
-        # last) also install the pinned optional packages, so the LDAP / OIDC / MQTT / CAN
-        # code paths run with ldap3, authlib, paho-mqtt, python-can and cantools; the other
-        # legs keep testing ser2netweb without them. (None for a draft: an include that
-        # matches no leg would add one, without an os.)
+        # last) also install the pinned optional packages, so the LDAP / OIDC / MQTT / CAN /
+        # SFTP / SMB code paths run with ldap3, authlib, paho-mqtt, python-can, cantools,
+        # asyncssh and smbprotocol; the other legs keep testing ser2netweb without them. (None
+        # for a draft: an include that matches no leg would add one, without an os.)
         include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"python-version":"3.12","optional":true},{"python-version":"3.15","optional":true}]') }}
     env:
       # tests/test_dead_peer.py: run the real half-open-connection scenarios (they
@@ -247,7 +247,7 @@ jobs:
           rm -rf lib
       - name: Install dependencies (+ cryptography for the in-process certificate tests)
         run: pip install -r requirements.txt cryptography
-      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN; py3.12 and py3.15 legs)
+      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN / SFTP / SMB; py3.12 and py3.15 legs)
         if: matrix.optional
         run: pip install -r requirements-optional.txt
       - name: Install socat (Linux)

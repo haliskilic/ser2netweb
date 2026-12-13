@@ -111,10 +111,24 @@ One line per feature; each group links to its details in the [guide](docs/GUIDE.
 - Checked on two Kvaser Leaf v3 (Linux and Windows): classic CAN 10 kbit/s – 1 Mbit/s, CAN FD
   up to 1 Mbit/s / 8 Mbit/s ([results](docs/CAN.md#the-kvaser-leaf-v3-in-practice)).
 
+**Traffic history and replay (3.6)** · [details](docs/GUIDE.md#traffic-history), [privacy](docs/PRIVACY.md)
+- Every mapping and CAN bus keeps a circular, hash-chained history of its sessions, events
+  and traffic (100 MB a line by default): filter and search it, see Modbus decoded, download
+  it (text, CSV, pcapng, candump, BLF …), read it across the cluster and the fleet, and send
+  it on to a folder, SFTP, FTPS, SMB, WebDAV or S3.
+- Play a range back as a virtual device on a TCP port (timed, or request/response), or a
+  CAN bus's frames to the bus.
+- [Change history](docs/GUIDE.md#change-history): every configuration version, who changed
+  what, and a restore of one mapping or CAN bus.
+- [Console commands and sequences](docs/GUIDE.md#console-commands-and-sequences) that run on
+  the server (and XMODEM / YMODEM), [alerts on traffic content](docs/GUIDE.md#content-alerts),
+  and the [bootloader environment](docs/GUIDE.md#bootloader-environment) of U-Boot boards
+  (preview).
+
 **Packaging and platforms** · [details](docs/GUIDE.md#packaging-and-platforms)
 - Windows and Linux binaries, `.deb` / `.rpm` and signed APT / DNF repositories, winget,
   Scoop, Chocolatey, Homebrew, AUR, Snap, PyPI and Docker (amd64, arm64, arm/v7); from source
-  offline on Python 3.10–3.14.
+  offline on Python 3.10–3.15.
 
 ## 🚀 Install
 
@@ -175,7 +189,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
 ```bash
 docker compose up -d        # edit `devices:` and `ports:` in docker-compose.yml first
 ```
-The image is `ghcr.io/haliskilic/ser2netweb:latest` (or `:3.5`, `:3.5.0`), also on Docker
+The image is `ghcr.io/haliskilic/ser2netweb:latest` (or `:3.6`, `:3.6.0`), also on Docker
 Hub as `haliskilic/ser2netweb`; `docker run`, devices and ports: [docs/DOCKER.md](docs/DOCKER.md).
 
 **macOS, Arch, Snap, pip:**

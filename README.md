@@ -117,10 +117,23 @@ götürür.
 - İki Kvaser Leaf v3 ile denendi (Linux ve Windows): 10 kbit/s – 1 Mbit/s klasik CAN,
   1 Mbit/s / 8 Mbit/s'e kadar CAN FD ([sonuçlar](docs/CAN.md#the-kvaser-leaf-v3-in-practice)).
 
+**Trafik geçmişi ve yeniden oynatma (3.6)** · [ayrıntılar](docs/tr/REHBER.md#trafik-geçmişi), [gizlilik](docs/PRIVACY.md#türkçe)
+- Her eşleme ve CAN hattı oturumlarının, olaylarının ve trafiğinin döngüsel, hash zincirli
+  bir geçmişini tutar (varsayılan hat başına 100 MB): süzülür ve aranır, Modbus çözülmüş
+  görünür, indirilir (metin, CSV, pcapng, candump, BLF …), cluster ve filo genelinde okunur,
+  bir klasöre, SFTP, FTPS, SMB, WebDAV ya da S3'e gönderilir.
+- Bir aralık bir TCP portunda sanal cihaz olarak (zamanlı ya da istek/yanıt), bir CAN
+  hattının çerçeveleri hatta yeniden oynatılır.
+- [Değişiklik geçmişi](docs/tr/REHBER.md#değişiklik-geçmişi): her yapılandırma sürümü, kimin
+  neyi değiştirdiği ve tek bir eşlemenin ya da CAN hattının geri yüklenmesi.
+- Sunucuda çalışan [konsol komutları ve diziler](docs/tr/REHBER.md#konsol-komutları-ve-diziler)
+  (XMODEM / YMODEM de), [trafik içeriği uyarıları](docs/tr/REHBER.md#trafik-içeriği-uyarıları)
+  ve U-Boot kartlarının [önyükleyici ortamı](docs/tr/REHBER.md#önyükleyici-ortamı) (önizleme).
+
 **Paketler ve platformlar** · [ayrıntılar](docs/tr/REHBER.md#paketler-ve-platformlar)
 - Windows ve Linux binary'leri, `.deb` / `.rpm` ve imzalı APT / DNF depoları, winget, Scoop,
   Chocolatey, Homebrew, AUR, Snap, PyPI ve Docker (amd64, arm64, arm/v7); kaynaktan,
-  çevrimdışı, Python 3.10–3.14 ile.
+  çevrimdışı, Python 3.10–3.15 ile.
 
 ## 🚀 Kurulum
 
@@ -182,7 +195,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
 ```bash
 docker compose up -d        # önce docker-compose.yml'deki `devices:` ve `ports:` kısmını düzenleyin
 ```
-İmaj `ghcr.io/haliskilic/ser2netweb:latest` (ya da `:3.5`, `:3.5.0`); Docker Hub'da da
+İmaj `ghcr.io/haliskilic/ser2netweb:latest` (ya da `:3.6`, `:3.6.0`); Docker Hub'da da
 `haliskilic/ser2netweb` olarak var. `docker run`, cihazlar ve portlar:
 [docs/DOCKER.md](docs/DOCKER.md).
 

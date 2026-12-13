@@ -18,9 +18,10 @@ CI 'standalone' jobs build the executables and set it):
      SER2NETWEB_MAX_GLIBC (default 2.28); Windows: VC++ runtime and Python inside;
   2. run with an EMPTY PATH (no python, no openssl, nothing to borrow) and no
      PYTHON* variables: --version; it boots and serves the UI; a raw TCP mapping
-     accepts a client; MQTT, LDAP and OIDC libraries and the CAN buses' python-can and
-     cantools are inside and import (no "not installed", no "failed to import"; ldap3 and
-     python-can as replaceable source files, LGPL);
+     accepts a client; MQTT, LDAP and OIDC libraries, the CAN buses' python-can and
+     cantools and the archive destinations' asyncssh, bcrypt and smbprotocol are inside and
+     import (no "not installed", no "failed to import"; ldap3 and python-can as replaceable
+     source files, LGPL);
      Settings → Generate self-signed certificate works (no openssl program); OIDC
      sign-in over certificate-checked HTTPS works (bundled OpenSSL + CA certificates):
      discovery, then the callback with the token exchange and the RS256 id_token
@@ -883,7 +884,8 @@ def test_binary():
         licenses = run.output(["--licenses"])
         for needle in ("AGPL-3.0-only", "CPython", "OpenSSL", "ldap3 2.", "LGPL", "paho-mqtt",
                        "cryptography", "pyinstaller", "starlette", "pyserial",
-                       "python-can 4.", "cantools ", "htmx.org 2.", "@xterm/xterm 6."):
+                       "python-can 4.", "cantools ", "asyncssh 2.", "bcrypt ", "smbprotocol 1.",
+                       "htmx.org 2.", "@xterm/xterm 6."):
             assert needle in licenses, f"--licenses does not cover {needle!r}"
         # python-build-standalone's native libraries (the python.org build folded these
         # into its own LICENSE.txt; PBS — now used on Windows too — keeps them apart)
@@ -917,6 +919,9 @@ def test_binary():
             assert re.search(r"pyasn1\s+0\.\d", about), f"bundled pyasn1 not found:\n{about}"
             assert re.search(r"python-can\s+4\.\d", about), f"no bundled python-can:\n{about}"
             assert re.search(r"cantools\s+\d+\.\d", about), f"no bundled cantools:\n{about}"
+            # the archive destinations' SFTP (with bcrypt) and SMB packages
+            for name in ("asyncssh", "bcrypt", "smbprotocol"):
+                assert re.search(rf"{name}\s+\d+\.\d", about), f"no bundled {name}:\n{about}"
             assert "not installed" not in about and "failed to import" not in about, about
             about = run.output(["--about"], {"SER2NETWEB_LIB_OVERRIDE": override})
             for name in ("ldap3", "python-can"):

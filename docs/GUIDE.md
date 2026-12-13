@@ -1579,6 +1579,8 @@ sequence, and the REST API runs the same ones. Operators and admins see it on a 
 that types to the device (a network mapping that is not read-only and not a Modbus gateway);
 viewers can't write to a device, so they have no commands.
 
+![A console's Commands panel: a saved command sent and the sequence "Set network address" run, its steps in the jobs](screenshots/13-console-commands.png)
+
 **Three lists**, kept in `config.json` (`console_library`; written at once, not a live
 setting: a restart, *Back to default* or a reload never takes a command back):
 
@@ -1734,6 +1736,8 @@ defaults. **Change history** (Settings → *Change history*, a mapping's form, a
 lists them newest first, next to **Live** (what runs now, with the
 [live changes](#live-and-default-settings)) and **Default** (what `config.json` holds, what a
 restart runs):
+
+![Change history: the versions with who wrote them, and what changed between two of them](screenshots/14-change-history.png)
 
 - **When, who, what:** each version's time (UTC), the release that wrote it, what changed
   from the version before it (each mapping and CAN bus added, deleted or changed, each
@@ -1970,6 +1974,8 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
 > `bootloader-env` is also listed under `preview`.
 
+![The Bootloader page (Preview): profiles, default environments, snapshots compared, jobs](screenshots/12-bootloader.png)
+
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
 or the REST API. It builds on the [console sequences](#console-commands-and-sequences): every
@@ -2104,9 +2110,12 @@ on top of the 20 s the rest of the stop has (5 s of HTTP stop before it), so nei
 it short; that is time enough for several dozen boards. The shipped systemd units set
 `TimeoutStopSec=180` and `docker-compose.yml` `stop_grace_period: 180s` (`docker run
 --stop-timeout 180`), which cover both waits and the traffic history's own 4 s with 11 s to
-spare (169 s at most); Windows waits as long as the stop reports
-progress. A service manager that kills the stop sooner (systemd's default 90 s, Docker's
-10 s) leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
+spare (169 s at most), as do the snap, the OpenRC scripts of the Alpine and Gentoo recipes
+(`retry="TERM/180/KILL/5"`) and the Homebrew service (`stop_timeout 180`); Windows waits as
+long as the stop reports progress. A service manager that kills the stop sooner (systemd's
+default 90 s, Docker's 10 s, OpenRC's 5 s, MacPorts' startup item 20 s, a FreeBSD shutdown's
+`rcshutdown_timeout` of 90 s for all services — `service ser2netweb stop` itself waits)
+leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
 next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
 is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
 and notified; the records that can still be read from it are written back for an admin's
@@ -2396,6 +2405,8 @@ timed captures and CAN recordings, which stay as they are.
 **History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
 gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 
+![A Modbus gateway's History tab: its events with the Modbus fields decoded, and the replay as a virtual device](screenshots/08-history.png)
+
 - **The header:** size used of its limit, coverage ("last 2 d 6 h": from its oldest to its
   newest record), the hash chain's state with **Verify**, whether it records (or why not), and
   **Download**. When the size covers less than an hour at the rate written so far (a busy
@@ -2493,6 +2504,8 @@ changes a mapping can't turn its history off or make it smaller. Every change is
 log (`history_default`, `history_line`, `history_clear`, `history_delete`); lowering a size
 deletes the oldest records at once.
 
+![Settings → Traffic history: the default size, each line's size, what the histories take against the disk](screenshots/09-settings-history.png)
+
 How long 100 MB lasts (measured; data that compresses lasts longer):
 
 | Traffic on the line | On disk | 100 MB keeps about |
@@ -2523,10 +2536,13 @@ ser2netweb history verify plc.zip
 ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 ```
 
-`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT]` checks one line,
-every line or an archive (with `--anchor`, against a chain head from the audit log);
+`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks one
+line, every line or an archive (with `--anchor`, against a chain head from the audit log;
+`--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable);
 `ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
---text --hex --can-id --can-mask --modbus --utc --gzip -o FILE]` writes any download format.
+--text --hex --can-id --can-mask --modbus --content hex|text|both --encoding ENC --utc --gzip
+-o FILE]` writes any download format (`--content` and `--encoding`: the bytes of the text
+format as hex, text or both, and the text's encoding, as a mapping's console has it).
 
 ### Archive destinations
 
@@ -2534,15 +2550,17 @@ every line or an archive (with `--anchor`, against a chain head from the audit l
 folders and servers elsewhere, file after file, so that it is kept longer than the line's
 circular store keeps it, and off this node. Each destination:
 
+![Archive destinations: a folder that has had its first upload and an SFTP server waiting for its schedule](screenshots/11-archive.png)
+
 | Kind | Where | Notes |
 |---|---|---|
 | Folder | a folder of this computer: a disk, a mounted SMB or NFS share; on Windows also a UNC path (`\\server\share\folder`) | the account ser2netweb runs as must be able to write there. Files are `0640`, never outside the folder: no folder is made through a symbolic link (or a Windows junction), and a planted link or second hard link at a temporary name is refused. On Windows only a drive's path (`D:\archive`) goes without **Authenticate as the service account**; a UNC path (also `\\?\UNC\…`) needs it ticked: Windows signs in to that server with this computer's own account, so point it only at a server of your own. A path without a drive or a server (`\archive`, `/archive`) is no full path, on every Python |
 | SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables and the image have them; it is loaded only once an SFTP destination is used) |
-| FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
+| FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too; implicit FTPS (port 990) is not supported | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
 | FTP | plain FTP | only with **I trust this network**: the password and the files cross the network in clear |
-| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`) |
+| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`). Tested so far against a simulated server only: reports from real Windows and Samba servers are welcome |
 | WebDAV | an `https://` folder (Nextcloud, ownCloud, a NAS) | basic authentication over TLS; MKCOL, PUT, MOVE without overwriting |
-| S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen |
+| S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen. Each file goes in a single PUT (no multipart upload): the store's limit for one PUT (5 GB on AWS S3) is the largest file |
 
 A kind whose package is missing is listed as unavailable, with the command that installs it.
 
@@ -2582,7 +2600,7 @@ A kind whose package is missing is listed as unavailable, with the command that 
   after text sends the segment the change falls in whole).
 - **Each line on its own:** a line that fails, whatever the reason (a folder the destination
   refuses, a full quota, a format whose package is missing), does not stop the others: the
-  destination shows *some lines failed* with the line and why, and sends *archive_failing* for
+  destination shows *some lines failed* (`state` `partial` in the REST API) with the line and why, and sends *archive_failing* for
   that line from its third failure in a row (then at most once a day while it goes on). The
   line then waits for its own back-off (30 s,
   1, 2, 5 … 30 minutes): it is not made again meanwhile, and once the wait is over a round of
@@ -2695,6 +2713,8 @@ A kind whose package is missing is listed as unavailable, with the command that 
 ### Other nodes and the History overview
 
 Each node keeps its own lines' history; any node shows the others' too, read through it:
+
+![The History overview: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
 
 - **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
   cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
@@ -4837,7 +4857,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   [Traffic history](#traffic-history)): a folder per line (`m-<mapping id>`, `c-<bus id>`) with
   its segments (`00000001.s2h`, ...) and `manifest.json`, kept up to the line's size; a gone
   line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
-  notice; `archive.json`, what each archive destination has of each line (its watermark,
+  notice; `anchors.log`, each line's chain head every hour (a hash chain of its own, see
+  *Hash chain*); `archive.json`, what each archive destination has of each line (its watermark,
   [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
   one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
@@ -4855,6 +4876,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   jobs are gone from the list.
 - `transfers/` — a file uploaded for an XMODEM / YMODEM transfer from the console, until it
   has been sent (deleted then, and at every start).
+- `bootenv/<mapping id>/` — the [Bootloader environment](#bootloader-environment)'s
+  snapshots of a mapping's board (the last 100 per mapping; 3.6.0).
 - `config.json`'s `console_library` (3.6.0) holds the console's saved commands and
   sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
   items as the REST API shows them ([Console commands and sequences](#console-commands-and-sequences)).

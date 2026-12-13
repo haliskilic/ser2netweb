@@ -58,7 +58,7 @@ Docker image. Used unmodified, through their public APIs.
 | packaging (python-can dependency) | CAN buses | Apache-2.0 OR BSD-2-Clause |
 | cantools | CAN buses: ARXML, KCD and SYM databases | MIT |
 | bitstruct, textparser, crccheck, argparse-addons (cantools dependencies) | CAN buses: ARXML, KCD and SYM databases | MIT |
-| AsyncSSH | traffic history archive destinations over SFTP | EPL-2.0 OR GPL-2.0-or-later (used unmodified under EPL-2.0, which applies to its own files only) |
+| AsyncSSH | traffic history archive destinations over SFTP | EPL-2.0 OR GPL-2.0-or-later, at your choice (used unmodified; GPL-2.0-or-later is the one compatible with ser2netweb's AGPL-3.0, EPL-2.0 covers only its own files and suits the commercial license); source: https://github.com/ronf/asyncssh |
 | bcrypt (AsyncSSH dependency) | SFTP: OpenSSH private keys with a passphrase | Apache-2.0 |
 | smbprotocol | traffic history archive destinations over SMB | MIT |
 | pyspnego (smbprotocol dependency) | traffic history archive destinations over SMB | MIT |

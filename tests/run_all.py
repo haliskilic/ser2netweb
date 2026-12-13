@@ -130,6 +130,7 @@ PORTABLE = [
     "test_upgrade_from_3_2.py",  # a 3.2.0 config.json with CAN buses and access tokens
     "test_upgrade_from_3_3.py",  # a 3.3.1 config.json with the updates section
     "test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
+    "test_upgrade_from_3_5.py",  # a v3.5.0 config.json: update ring, scoped tokens, a remote node; 3.6.0 scopes
     "test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root

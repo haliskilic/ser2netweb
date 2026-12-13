@@ -77,5 +77,7 @@ notes "
 ser2netweb runs as the user _${name} with its data in ${datadir}:\
 sudo port load ${name} starts it now and at every boot. The web UI then listens\
 on 127.0.0.1:8080; set the first admin password there, or with\
-sudo -u _${name} ${prefix}/bin/${name} --data-dir ${datadir} --set-password admin
+sudo -u _${name} ${prefix}/bin/${name} --data-dir ${datadir} --set-password admin\
+A stop gets 20 s before launchd's helper kills it: a bootloader job's power-on\
+requests not sent by then go first at the next start.
 "
