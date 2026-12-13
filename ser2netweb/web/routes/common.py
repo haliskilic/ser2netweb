@@ -273,6 +273,17 @@ def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
 
 
+def plain_text(value: Any, limit: int) -> str:
+    """`value` as text another party sent for a log or audit line: without control and
+    format characters (C0, C1, bidirectional overrides such as U+202E, zero-width ones,
+    line and paragraph separators), at most `limit` characters, trimmed."""
+    import unicodedata
+
+    text = "".join(c for c in str(value or "")[:limit * 4]
+                   if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
+    return text[:limit].strip()
+
+
 # the "role" of Settings -> API tokens' form for a token with scopes (3.6.0: the scopes
 # ticked, one or more; a single scope as the role still works, as 3.5's form sent it)
 SCOPES_ROLE = "scopes"

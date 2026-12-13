@@ -163,7 +163,8 @@
         return;
       }
       var text = self.t("found", (r.data.sessions || []).length);
-      if (r.data.truncated) text += " · " + self.t("truncated");
+      if (r.data.complete === false) text += " · " + self.t("incomplete");
+      else if (r.data.truncated) text += " · " + self.t("truncated");
       var off = (r.data.nodes || []).filter(function (n) { return n.status !== "ok"; });
       if (off.length) text += " · " + off.map(function (n) { return n.name + ": " + (n.detail || n.status); }).join("; ");
       status.textContent = text;

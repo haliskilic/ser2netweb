@@ -44,6 +44,7 @@ import ssl
 import tempfile
 import threading
 import time
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -613,6 +614,8 @@ def test_remote(n, browsers):
     node = a.state.config.fleet.nodes[0]
     a.run(a.state.fleet.look(node, fresh=True))
     st, doc = rest(a, "GET", f"{base}/events", TOKENS["operator"])
+    assert st == 403 and doc["detail"] == "this node's token for node-c can't read it there"
+    st, doc = rest(a, "GET", f"{base}/events", ADMIN)   # (an admin: what to do about it)
     assert st == 403 and "History: read" in doc["detail"], (st, doc)
     c.run(set_token_scopes(c.state, "00000000000000e1", ["fleet-monitor", "history-read"]))
     a.run(a.state.fleet.look(node, fresh=True))
@@ -663,6 +666,232 @@ def test_overview_and_search(n, browsers):
     print("the overview: every node with its state and lines (deleted marked, the last "
           "archive field), nodes before 3.6.0 as old, ?nodes=local; the session search "
           "across nodes by address, kind, user, nodes and limit  OK")
+
+
+@contextlib.contextmanager
+def _held_exports():
+    """Every node's download sends a first piece, then waits until the event it yields is
+    set (a slow, filtered download)."""
+    from ser2netweb.history import export as hx
+    real, go = hx.iter_export, threading.Event()
+
+    def fake(reader, fmt, *args, **kwargs):
+        def gen():
+            yield b"FIRST\n"
+            go.wait(60)
+            yield b"LAST\n"
+        return gen()
+    hx.iter_export = fake
+    try:
+        yield go
+    finally:
+        go.set()
+        hx.iter_export = real
+
+
+def _open(node, path, token):
+    """A download started (its answer's status read, the body left): (status, the
+    connection, the response)."""
+    conn = http.client.HTTPConnection("127.0.0.1", node.port, timeout=60)
+    conn.request("GET", "/api/v1" + path, headers={"Authorization": f"Bearer {token}"})
+    resp = conn.getresponse()
+    return resp.status, conn, resp
+
+
+def _wait_relays(a, want, timeout=10.0):
+    from ser2netweb.web.routes import history_nodes as hn
+    end = time.monotonic() + timeout
+    while hn.relays(a.state).get("", 0) != want and time.monotonic() < end:
+        time.sleep(0.05)
+    return hn.relays(a.state)
+
+
+def test_relay_admission(n):
+    """Relayed downloads are counted when admitted, before anything is awaited: of 16 that
+    arrive at once from 4 callers exactly RELAY_MAX (8) run, each caller at most
+    RELAY_PER_CALLER (3); one caller's 4th is refused while another's goes through; every
+    place comes back when the downloads end."""
+    from ser2netweb.web.routes import history_nodes as hn
+
+    a = n["a"]
+    base = f"/history/nodes/{IDS['b']}/{K}/export"
+    callers = [(TOKENS["operator"], "csv"), (TOKENS["reader"], "csv"), (ADMIN, "csv"),
+               (TOKENS["viewer"], "sessions-csv")]
+    with _held_exports() as go:
+        results, lock = [], threading.Lock()
+
+        def one(token, fmt):
+            got = _open(a, f"{base}?format={fmt}", token)
+            with lock:
+                results.append((token, *got))
+        threads = [threading.Thread(target=one, args=c) for c in callers for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        ok = [r for r in results if r[1] == 200]
+        busy = [r for r in results if r[1] == 429]
+        assert len(results) == 16 and len(ok) == hn.RELAY_MAX and len(busy) == 8, \
+            [r[1] for r in results]
+        for token, _fmt in callers:
+            assert sum(1 for r in ok if r[0] == token) <= hn.RELAY_PER_CALLER, token
+        assert _wait_relays(a, hn.RELAY_MAX).get("", 0) == hn.RELAY_MAX
+        for r in busy:
+            r[2].close()
+        go.set()
+        for r in ok:
+            body = r[3].read()
+            assert body == b"FIRST\nLAST\n", body
+            r[2].close()
+        assert _wait_relays(a, 0) == {}, hn.relays(a.state)
+        # ---- one caller's 4th is refused, another caller's is not
+        go.clear()
+        mine = [_open(a, f"{base}?format=csv", TOKENS["operator"]) for _ in range(3)]
+        assert [m[0] for m in mine] == [200] * 3
+        st, conn4, resp4 = _open(a, f"{base}?format=csv", TOKENS["operator"])
+        detail = json.loads(resp4.read())["detail"]
+        assert st == 429 and "of yours" in detail, (st, detail)
+        conn4.close()
+        other = _open(a, f"{base}?format=csv", TOKENS["reader"])
+        assert other[0] == 200
+        go.set()
+        for m in [*mine, other]:
+            m[2].read()
+            m[1].close()
+        assert _wait_relays(a, 0) == {}, hn.relays(a.state)
+    print("relayed downloads: counted when admitted (16 at once from 4 callers: exactly 8 "
+          "run, at most 3 per caller, 8 refused with 429); a caller's 4th refused while "
+          "another's runs; every place given back  OK")
+
+
+def test_remote_search_and_errors(n):
+    """A remote node's search: whether it read every line comes through; its slots are per
+    claimed user of the token (a few at most). A remote node's errors reach admins only;
+    the claimed user is plain text and recorded only for History: read tokens; the header
+    of a long name is cut, not dropped; a remote answer too large is a 413."""
+    from starlette.requests import Request
+
+    from ser2netweb.web.routes import history as hroutes
+    from ser2netweb.web.routes import history_nodes as hn
+
+    a, c = n["a"], n["c"]
+    # ---- the remote's complete: false comes through (its own search stops at its budget)
+    kept = hn.SEARCH_BUDGET_S
+    try:
+        hn.SEARCH_BUDGET_S = 0.0
+        st, doc = rest(a, "GET", f"/history/search?nodes={n['c_key']}", ADMIN)
+        assert st == 200 and doc["complete"] is False and \
+            doc["nodes"][0]["complete"] is False, doc
+    finally:
+        hn.SEARCH_BUDGET_S = kept
+    st, doc = rest(a, "GET", f"/history/search?nodes={n['c_key']}", ADMIN)
+    assert doc["complete"] is True and doc["nodes"][0]["complete"] is True, doc
+
+    # ---- the slot of a search: per claimed user of a History: read token, at most 4
+    def request(claim):
+        headers = [(b"x-ser2net-acting-user", urllib.parse.quote(claim).encode())] \
+            if claim else []
+        return Request({"type": "http", "method": "GET", "path": "/", "headers": headers,
+                        "query_string": b""})
+    collector = hroutes.Who("api-token:for-a", "viewer", "api-token:for-a", "x", True,
+                            "fleet-monitor", ("fleet-monitor", "history-read"))
+    plain = hroutes.Who("api-token:viewer", "viewer", "api-token:viewer", "x", True)
+    assert hroutes.search_slot(request("node-a/ali"), plain) == ("api-token:viewer", "", 0)
+    searches = hroutes._Searches()
+    events = {}
+    for name in ("ali", "veli", "ayse", "fatma", "zeynep"):
+        slot = hroutes.search_slot(request(f"node-a/{name}"), collector)
+        assert slot[1] == "api-token:for-a" and slot[2] == hroutes.SEARCHES_PER_TOKEN, slot
+        events[name] = searches.begin(*slot)
+    assert events["ali"].is_set() and not any(
+        events[k].is_set() for k in ("veli", "ayse", "fatma", "zeynep")), events
+    again = searches.begin(*hroutes.search_slot(request("node-a/veli"), collector))
+    assert events["veli"].is_set() and not again.is_set()   # (one per user, as before)
+
+    # ---- the claimed user: plain text, capped, only for History: read tokens, a claim
+    nasty = "node-x/al‮ice ​\x07" + "y" * 400
+    for token, recorded in ((C_READER, True), (C_ROLE["operator"], False)):
+        req = urllib.request.Request(
+            f"{c.url}/api/v1/history/{K}/export?format=sessions-csv",
+            headers={"Authorization": f"Bearer {token}",
+                     "X-Ser2net-Acting-User": urllib.parse.quote(nasty)})
+        with urllib.request.urlopen(req, timeout=30, context=_ctx()) as r:
+            assert r.status == 200
+        rec = [x for x in c.state.read_audit() if x["action"] == "api_history_export"][0]
+        if recorded:
+            claim = rec["detail"].split('(claimed by the calling node: "', 1)[1].rstrip('")')
+            assert claim.startswith("node-x/alicey") and len(claim) <= hroutes.ACTING_MAX \
+                and not any(ch in claim for ch in "‮ ​\x07"), rec
+        else:
+            assert "claimed" not in rec["detail"], rec
+    long_name = types.SimpleNamespace(config=types.SimpleNamespace(
+        admin_ui=a.state.config.admin_ui))
+    who = hroutes.Who("用" * 150, "operator", "用" * 150, "x", False)
+    header = hn.acting_header(long_name, who)[hroutes.ACTING_HEADER]
+    assert 0 < len(header) <= hn.ACTING_ENCODED_MAX and "%" not in header[-2:], header[-10:]
+    assert urllib.parse.unquote(header).startswith("node-a/用")
+
+    # ---- a remote node's errors: details for admins only
+    node = a.state.config.fleet.nodes[0]
+    kept_pin = node.tls_sha256
+    try:
+        node.tls_sha256 = "ab" * 32
+        a.run(a.state.fleet.look(node, fresh=True))
+        base = f"/history/nodes/{n['c_key']}/{K}"
+        for token, admin in ((TOKENS["viewer"], False), (TOKENS["reader"], False),
+                             (TOKENS["operator"], False), (ADMIN, True)):
+            for path in (f"{base}/sessions", f"{base}/export?format=sessions-csv",
+                         f"/history/nodes/{n['c_key']}"):
+                st, doc = rest(a, "GET", path, token)
+                assert st == 502, (path, st, doc)
+                assert ("certificate" in doc["detail"]) == admin, (token, path, doc)
+                if not admin:
+                    assert doc["detail"] == "node-c does not answer", doc
+    finally:
+        node.tls_sha256 = kept_pin
+        a.run(a.state.fleet.look(node, fresh=True))
+    # ---- a remote answer too large for this node: 413, as a cluster node's
+    kept_max = hn.REMOTE_REPLY_MAX
+    try:
+        hn.REMOTE_REPLY_MAX = 200
+        st, doc = rest(a, "GET", f"/history/nodes/{n['c_key']}/{K}/events?limit=500",
+                       TOKENS["operator"])
+        assert st == 413 and doc["error"] == "too_large", (st, doc)
+    finally:
+        hn.REMOTE_REPLY_MAX = kept_max
+    print("a remote node's search says when it did not read every line; its slots are per "
+          "claimed user of the token, 4 at most; its errors (here a changed certificate) "
+          "reach admins only, others a plain text; the claimed user is plain text, capped, "
+          "recorded only for History: read tokens and marked as a claim; a long name's "
+          "header cut, not dropped; a remote answer too large: 413  OK")
+
+
+def test_remote_keepalive(n):
+    """A remote node's download with a long quiet stretch (longer than the read timeout)
+    goes through: the remote frames it with keep-alives, as a cluster node does."""
+    from ser2netweb.history import export as hx
+    from ser2netweb.updates import fleetnet
+
+    a = n["a"]
+    real, kept = hx.iter_export, (fleetnet.STREAM_READ_S, cl.STREAM_KEEPALIVE_S)
+
+    def fake(reader, fmt, *args, **kwargs):
+        def gen():
+            yield b"PIECE-1\n"
+            time.sleep(2.5)
+            yield b"PIECE-2\n"
+        return gen()
+    try:
+        hx.iter_export = fake
+        fleetnet.STREAM_READ_S, cl.STREAM_KEEPALIVE_S = 1.0, 0.3
+        st, body, err = _fetch(a, f"/history/nodes/{n['c_key']}/{K}/export?format=csv",
+                               TOKENS["operator"])
+        assert st == 200 and body == b"PIECE-1\nPIECE-2\n" and err is None, (st, body, err)
+    finally:
+        hx.iter_export = real
+        fleetnet.STREAM_READ_S, cl.STREAM_KEEPALIVE_S = kept
+    print("a remote node's download with a quiet stretch longer than the read timeout goes "
+          "through (framed, keep-alives)  OK")
 
 
 def test_open_access(n):
@@ -816,7 +1045,8 @@ def test_token_rules(n):
                 (which, seen["token"])
             for tok in (TOKENS["viewer"], TOKENS["operator"], TOKENS["reader"], ADMIN):
                 st, doc = rest(a, "GET", f"{base}/sessions", tok)
-                assert st == 403 and "re-enrol" in doc["detail"], (which, st, doc)
+                assert st == 403 and ("re-enrol" in doc["detail"]) == (tok == ADMIN), \
+                    (which, tok, st, doc)   # (what to do about it: for admins)
                 st, _d = rest(a, "GET", f"{base}/export?format=sessions-csv", tok)
                 assert st == 403, (which, st)
             st, doc = rest(a, "GET", "/history/overview", ADMIN)
@@ -865,7 +1095,8 @@ def test_limits_and_nits(n):
     assert st == 200
     rec = [r for r in c.state.read_audit() if r["action"] == "api_history_export"]
     assert rec and rec[0]["user"] == "api-token:for-a" and \
-        "(for node-a/api-token:operator, as the calling node says)" in rec[0]["detail"], rec[:1]
+        '(claimed by the calling node: "node-a/api-token:operator")' in rec[0]["detail"], \
+        rec[:1]
     # ---- RELAY_MAX downloads at a time; a search reads SEARCH_BUDGET_S at most
     kept = hn.RELAY_MAX, hn.SEARCH_BUDGET_S, hn.PEER_REPLY_MAX
     try:
@@ -914,6 +1145,9 @@ def main():
         test_token_rules(nodes)
         test_overview_and_search(nodes, browsers)
         test_limits_and_nits(nodes)
+        test_relay_admission(nodes)
+        test_remote_search_and_errors(nodes)
+        test_remote_keepalive(nodes)
         test_open_access(nodes)
     finally:
         stop_nodes(nodes)

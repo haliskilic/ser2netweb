@@ -49,6 +49,7 @@ import concurrent.futures
 import contextlib
 import json
 import re
+import secrets
 import threading
 import time
 import urllib.parse
@@ -58,6 +59,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.routing import BaseRoute, Route
 
 from ...config import ROLE_RANK, ROLES, history_key_kind, node_label
@@ -65,7 +67,7 @@ from ...engine import cluster as _cluster
 from ...history import export as hx
 from ...i18n import _
 from . import history as H
-from .common import Ctx, client_ip
+from .common import Ctx, client_ip, plain_text
 
 if TYPE_CHECKING:
     from ...state import AppState
@@ -84,13 +86,14 @@ PEER_REPLY_MAX = _cluster.MAX_REPLY_BYTES - 1024
 SEARCH_DEFAULT, SEARCH_MAX = 100, 1000
 SEARCH_BUDGET_S = 3.0                  # a node's session search reads this long, at most
 RELAY_MAX = 8                          # downloads of other nodes through this one at a time
-ACTING_HEADER = "X-Ser2net-Acting-User"   # who reads a remote node's history (a claim)
-ACTING_MAX = 160
+RELAY_PER_CALLER = 3                   # ... of them for one user or token
+ACTING_ENCODED_MAX = 600               # X-Ser2net-Acting-User as sent (percent-encoded)
+FRAMED_HEADER = "X-Ser2net-Stream-Nonce"  # a remote node's download, framed with keep-alives
+_NONCE = re.compile(r"[0-9a-f]{32,64}")
 # what of an event a viewer sees (Event.to_dict(content=False)): all else is the traffic
 EVENT_KEYS_NO_CONTENT = frozenset({"no", "ts", "type", "sid", "dir", "len", "result",
                                    "attrs", "meta"})
 _NODE = re.compile(r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
 
 
 # ---------------------------------------------------------------------------- the nodes
@@ -270,7 +273,8 @@ async def local_call(state: AppState, request: Request, who: H.Who, op: str, key
     """One of routes/history.py's reading calls on this node, as `who`."""
     calls = calls_of(state)
     if op == "search":
-        return JSONResponse(await local_search(state, query, user=who.user))
+        return JSONResponse(await local_search(
+            state, query, slot=H.search_slot(request, who, "session-search:")))
     if op == "lines":
         return JSONResponse({"lines": await overview_lines(state)})
     method = {"line": calls.line, "sessions": calls.sessions, "events": calls.events,
@@ -343,17 +347,18 @@ _SESSION_FIELDS = ("sid", "kind", "user", "peer", "role", "tls_subject", "opened
                    "open", "reason", "bytes_in", "bytes_out", "frames_in", "frames_out")
 
 
-async def local_search(state: AppState, query: str, user: str = "") -> dict[str, Any]:
+async def local_search(state: AppState, query: str,
+                       slot: Optional[tuple[str, str, int]] = None) -> dict[str, Any]:
     """The sessions of this node's lines that match (search_query; metadata only), newest
     first: {"sessions": [{key, label, line_kind, deleted, the session's fields,
     duration_s}], "truncated": more matched than the limit, or not every line was read,
-    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S, and `user` has
-    one at a time (a newer one ends the one before, as routes/history.py's searches in the
-    traffic). Raises ValueError."""
+    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S, and a caller
+    has one at a time (`slot`: routes/history.py search_slot - a newer one ends the one
+    before, as its searches in the traffic). Raises ValueError."""
     f = search_query(query)
     items = await state.history.lines()
-    searches, who = calls_of(state).searches, "session-search:" + user
-    cancel = searches.begin(who) if user else threading.Event()
+    searches = calls_of(state).searches
+    cancel = searches.begin(*slot) if slot else threading.Event()
     deadline = time.monotonic() + SEARCH_BUDGET_S
 
     def run() -> dict[str, Any]:
@@ -386,8 +391,8 @@ async def local_search(state: AppState, query: str, user: str = "") -> dict[str,
     try:
         return await asyncio.to_thread(run)
     finally:
-        if user:
-            searches.end(who, cancel)
+        if slot:
+            searches.end(slot[0], cancel)
 
 
 # ---------------------------------------------------------------------------- remote calls
@@ -451,14 +456,24 @@ def acting_header(state: AppState, who: H.Who) -> dict[str, str]:
     """X-Ser2net-Acting-User for a remote node: "<this node>/<user>", percent-encoded (an
     HTTP header is Latin-1; user names need not be) - that node's audit log names them as
     this node's claim (it acts with the token alone)."""
-    raw = _CONTROL.sub("", f"{node_label(state.config.admin_ui)}/{actor_of(who)}")[:ACTING_MAX]
-    return {H.ACTING_HEADER: urllib.parse.quote(raw, safe=" /:()@._-")}
+    raw = plain_text(f"{node_label(state.config.admin_ui)}/{actor_of(who)}", H.ACTING_MAX)
+    encoded = urllib.parse.quote(raw, safe=" /:()@._-")
+    if len(encoded) > ACTING_ENCODED_MAX:   # (long names in 3-byte characters: cut, whole %XX)
+        encoded = re.sub(r"%[0-9A-Fa-f]?$", "", encoded[:ACTING_ENCODED_MAX])
+    return {H.ACTING_HEADER: encoded}
 
 
 async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
                     query: str) -> tuple[int, Any]:
     """A reading call (not a download) on another node: (status, its JSON answer as `who`
-    may see it here)."""
+    may see it here: no traffic for a viewer, no details of the node's errors for one who
+    is not an admin - plain_error)."""
+    status, body = await _node_json(state, node, who, op, key, query)
+    return status, plain_error(node, who, status, strip_content(op, body, who))
+
+
+async def _node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
+                     query: str) -> tuple[int, Any]:
     if node.status == "old":
         return 501, {"error": "old_node", "detail": old_text(node.name)}
     if node.status == "forbidden":
@@ -473,31 +488,54 @@ async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
         if not isinstance(data, dict) or not isinstance(data.get("status"), int):
             return 502, {"error": "unreachable",
                          "detail": f"{node.name} did not answer (signed) for its history"}
-        status, body = data["status"], data.get("body")
-    else:
-        from ...updates.fleetnet import NodeError
+        return data["status"], data.get("body")
+    from ...updates.fleetnet import NodeError
 
-        try:
-            r = await state.fleet.get(node.fleet, _remote_path(op, key, query),
-                                      limit=REMOTE_REPLY_MAX,
-                                      headers=acting_header(state, who))
-        except NodeError as e:
-            return 502, {"error": "unreachable", "detail": str(e)}
-        status, body = r.status, r.data
-        if status == 403:
-            body = {"error": "forbidden", "detail": "its token may not read this there"
-                    + (f": {body.get('detail')}" if isinstance(body, dict) and
-                       body.get("detail") else "")}
-        if op == "lines" and status == 200 and isinstance(body, dict):
-            nodes = body.get("nodes") or []
-            body = {"lines": (nodes[0].get("lines") or []) if nodes and isinstance(
-                nodes[0], dict) else []}
-    return status, strip_content(op, body, who)
+    try:
+        r = await state.fleet.get(node.fleet, _remote_path(op, key, query),
+                                  limit=REMOTE_REPLY_MAX, headers=acting_header(state, who))
+    except NodeError as e:
+        if e.code == "too-large":   # (as a cluster node's answer that is too large)
+            return 413, {"error": "too_large", "detail": f"{e}: ask for fewer records (limit)"}
+        return 502, {"error": "unreachable", "detail": str(e)}
+    status, body = r.status, r.data
+    if status == 403:
+        body = {"error": "forbidden", "detail": "its token may not read this there"
+                + (f": {body.get('detail')}" if isinstance(body, dict) and
+                   body.get("detail") else "")}
+    if op == "lines" and status == 200 and isinstance(body, dict):
+        nodes = body.get("nodes") or []
+        body = {"lines": (nodes[0].get("lines") or []) if nodes and isinstance(
+            nodes[0], dict) else []}
+    if op == "search" and status == 200 and isinstance(body, dict):
+        # (its own search: nodes=local - whether it read every line is in its node's entry)
+        nodes = body.get("nodes") or []
+        body = dict(body, complete=not (nodes and isinstance(nodes[0], dict)
+                                        and nodes[0].get("complete") is False))
+    return status, body
 
 
-# downloads of other nodes running through each app (RELAY_MAX at most), and the threads
-# that read them: a pool of their own, so slow nodes never hold the default one
-_RELAYING: "weakref.WeakKeyDictionary[Any, int]" = weakref.WeakKeyDictionary()
+def plain_error(node: Node, who: H.Who, status: int, body: Any) -> Any:
+    """Another node's error answer as `who` may see it: an admin as it is; anybody else
+    without the node's details (certificates, connection errors, redirects, what its token
+    may do there - the inventory the Fleet updates page keeps for admins), with a plain
+    text for its kind. A validation answer (400) and "not found" (404) stay: they are about
+    the request."""
+    if who_admin(who) or status < 400 or status in (400, 404) or not isinstance(body, dict):
+        return body
+    error = str(body.get("error") or "failed")
+    text = {"old_node": old_text(node.name),
+            "forbidden": f"this node's token for {node.name} can't read it there",
+            "too_large": "the answer is too large: ask for fewer records (limit)",
+            "busy": "too many at a time: try again in a moment"}.get(
+                error, f"{node.name} does not answer")
+    return {"error": error, "detail": text}
+
+
+# downloads of other nodes running through each app: RELAY_MAX at most, RELAY_PER_CALLER
+# of them for one caller; and the threads that read them, a pool of their own (slow nodes
+# never hold the default one)
+_RELAYING: "weakref.WeakKeyDictionary[Any, dict[str, int]]" = weakref.WeakKeyDictionary()
 _relay_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 
@@ -509,15 +547,80 @@ def _relay_threads() -> concurrent.futures.ThreadPoolExecutor:
     return _relay_pool
 
 
+def relays(state: AppState) -> dict[str, int]:
+    """The downloads relayed now: caller -> how many ("" -> all of them)."""
+    return dict(_RELAYING.get(state) or {})
+
+
+class _Slot:
+    """A relayed download's place (RELAY_MAX, RELAY_PER_CALLER), taken at once when a
+    download is admitted - before anything is awaited - and given back once (release()):
+    when the download ends, fails, or never starts."""
+
+    def __init__(self, state: AppState, caller: str) -> None:
+        self.state, self.caller, self.held = state, caller, True
+        counts = _RELAYING.setdefault(state, {})
+        counts[""] = counts.get("", 0) + 1
+        counts[caller] = counts.get(caller, 0) + 1
+
+    def release(self) -> None:
+        if not self.held:
+            return
+        self.held = False
+        counts = _RELAYING.get(self.state) or {}
+        for k in ("", self.caller):
+            counts[k] = counts.get(k, 1) - 1
+            if counts[k] <= 0:
+                counts.pop(k, None)
+
+
+def _admit(state: AppState, who: H.Who) -> Optional[_Slot]:
+    """A place for one more relayed download of `who` (None: RELAY_MAX downloads run, or
+    RELAY_PER_CALLER of `who`'s) - checked and taken in one step, on the event loop."""
+    counts = _RELAYING.get(state) or {}
+    caller = who.user or who.label or "?"
+    if counts.get("", 0) >= RELAY_MAX or counts.get(caller, 0) >= RELAY_PER_CALLER:
+        return None
+    return _Slot(state, caller)
+
+
 async def node_export(state: AppState, node: Node, who: H.Who, key: str,
                       query: str) -> Response:
     """A download of another node's line, passed on as it comes."""
     if node.status != "ok":
         status, body = await node_json(state, node, who, "export", key, query)
         return JSONResponse(body, status_code=status)
-    if _RELAYING.get(state, 0) >= RELAY_MAX:
+    slot = _admit(state, who)
+    if slot is None:
         return H._error(429, "busy", f"{RELAY_MAX} downloads of other nodes run through this "
-                        "node already: try again in a moment")
+                        f"node already, or {RELAY_PER_CALLER} of yours: try again in a moment")
+    try:
+        opened = await _open_export(state, node, who, key, query)
+    except BaseException:
+        slot.release()
+        raise
+    if isinstance(opened, Response):   # (refused there, or no answer: not a download)
+        slot.release()
+        return opened
+    read, close, media, disposition = opened
+    name = _filename(disposition) or hx.filename(key, "text", None, None, False)
+    state.audit(who.ip, ("api_" if who.rest else "") + "history_export",
+                f"{node.name}: {key} {_shown(query)}", user=who.label)
+
+    def done() -> None:   # (also when the download never started: the client went away)
+        slot.release()
+        with contextlib.suppress(Exception):
+            close()
+    return StreamingResponse(_relay(state, node, read, done), media_type=_media(media),
+                             headers={"Content-Disposition": H._disposition(name),
+                                      "X-Content-Type-Options": "nosniff"},
+                             background=BackgroundTask(done))
+
+
+async def _open_export(state: AppState, node: Node, who: H.Who, key: str,
+                       query: str) -> Any:
+    """The other node's download, opened: (read, close, media type, Content-Disposition),
+    or the Response to answer instead (refused there, no answer)."""
     if node.kind == "peer" and node.target is not None:
         status, data, stream = await state.cluster.open_stream(
             node.target, PEER_PATH, _peer_fields("export", key, query, who),
@@ -526,48 +629,62 @@ async def node_export(state: AppState, node: Node, who: H.Who, key: str,
             if not isinstance(data, dict) or not isinstance(data.get("status"), int):
                 return H._error(502, "unreachable",
                                 f"{node.name} did not answer (signed) for its history")
-            return JSONResponse(data.get("body"), status_code=data["status"])
+            return JSONResponse(plain_error(node, who, data["status"], data.get("body")),
+                                status_code=data["status"])
         head = stream.head
-        media = str(head.get("media_type") or "application/octet-stream")
-        disposition = str(head.get("disposition") or "")
-        read, close = stream.read, stream.close
-    else:
-        from ...updates.fleetnet import NodeError
+        return (stream.read, stream.close, str(head.get("media_type") or
+                                               "application/octet-stream"),
+                str(head.get("disposition") or ""))
+    from ...updates.fleetnet import NodeError
 
+    # (its own node path, self, frames the download with keep-alives - FRAMED_HEADER -, so
+    # a long quiet stretch of a filtered download does not end it)
+    nonce = secrets.token_hex(16)
+    try:
+        remote = await state.fleet.stream(
+            node.fleet, f"/api/v1/history/nodes/self/{key}/export" + (
+                f"?{query}" if query else ""),
+            headers={**acting_header(state, who), FRAMED_HEADER: nonce})
+    except NodeError as e:
+        return JSONResponse(plain_error(node, who, 502, {"error": "unreachable",
+                                                         "detail": str(e)}), status_code=502)
+    if remote.status != 200:
+        status = remote.status if remote.status in (400, 403, 404, 413, 429, 501) else 502
+        body = remote.data if isinstance(remote.data, dict) else {
+            "error": "failed", "detail": f"HTTP {remote.status}"}
+        if status == 403:
+            body = {"error": "forbidden", "detail": "its token may not read this there"}
+        return JSONResponse(plain_error(node, who, status, body), status_code=status)
+    ctype = (remote.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ctype == _cluster.STREAM_TYPE:   # (framed: signed with its token, keep-alives)
+        framed = _cluster.PeerStream(remote, node.fleet.token, nonce, "fleet")
         try:
-            remote = await state.fleet.stream(node.fleet, _remote_path("export", key, query),
-                                              headers=acting_header(state, who))
-        except NodeError as e:
-            return H._error(502, "unreachable", str(e))
-        if remote.status != 200:
-            body = remote.data if isinstance(remote.data, dict) else {
-                "error": "failed", "detail": f"HTTP {remote.status}"}
-            return JSONResponse(body, status_code=remote.status if remote.status in (
-                400, 403, 404, 429, 501) else 502)
-        media = remote.headers.get("content-type") or "application/octet-stream"
-        disposition = remote.headers.get("content-disposition") or ""
+            await asyncio.get_running_loop().run_in_executor(_relay_threads(),
+                                                             framed.read_head)
+        except OSError as e:
+            remote.close()
+            return JSONResponse(plain_error(node, who, 502, {
+                "error": "unreachable", "detail": f"its answer is not a download: {e}"}),
+                status_code=502)
+        head = framed.head
+        return (framed.read, framed.close, str(head.get("media_type") or
+                                               "application/octet-stream"),
+                str(head.get("disposition") or ""))
 
-        def read() -> Optional[bytes]:
-            return remote.read() or None   # (b"": its end - one cut off raises OSError)
-        close = remote.close
-    name = _filename(disposition) or hx.filename(key, "text", None, None, False)
-    state.audit(who.ip, ("api_" if who.rest else "") + "history_export",
-                f"{node.name}: {key} {_shown(query)}", user=who.label)
-    return StreamingResponse(_relay(state, node, read, close),
-                             media_type=_media(media),
-                             headers={"Content-Disposition": H._disposition(name),
-                                      "X-Content-Type-Options": "nosniff"})
+    def read() -> Optional[bytes]:
+        return remote.read() or None   # (b"": its end - one cut off raises OSError)
+    return (read, remote.close, remote.headers.get("content-type") or
+            "application/octet-stream", remote.headers.get("content-disposition") or "")
 
 
 async def _relay(state: AppState, node: Node, read: Callable[[], Optional[bytes]],
-                 close: Callable[[], None]) -> AsyncIterator[bytes]:
+                 done: Callable[[], None]) -> AsyncIterator[bytes]:
     """The pieces of another node's download as they come, each read on a thread of the
     relay pool (b"": nothing yet - a keep-alive -, None: the whole answer came). One that
     breaks - a frame not signed for the request (altered), the answer cut off before its
     end, the connection broken - raises here, so the response passed on is aborted and the
     client sees an incomplete download, never a complete one."""
     loop = asyncio.get_running_loop()
-    _RELAYING[state] = _RELAYING.get(state, 0) + 1
     try:
         while True:
             piece = await loop.run_in_executor(_relay_threads(), read)
@@ -579,11 +696,9 @@ async def _relay(state: AppState, node: Node, read: Callable[[], Optional[bytes]
         state.log(f"WARNING: history download from {node.name} broke off: {e}")
         raise
     finally:
-        _RELAYING[state] = max(0, _RELAYING.get(state, 1) - 1)
         # (at once, also when the client went away: closing the connection ends the read
         # under way in its thread and the download on the other node)
-        with contextlib.suppress(Exception):
-            close()
+        done()
 
 
 # the media types a history download has (history/export.py FORMATS, gzip)
@@ -670,7 +785,8 @@ class NodeCalls:
         async def one(node: Node) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             view = node.view(full)
             if node.kind == "self":
-                body: Any = await local_search(self.state, query, user=who.user)
+                body: Any = await local_search(
+                    self.state, query, slot=H.search_slot(request, who, "session-search:"))
                 status = 200
             else:
                 status, body = await node_json(self.state, node, who, "search", "", query)
@@ -692,6 +808,7 @@ class NodeCalls:
         return JSONResponse({"sessions": rows[:f["limit"]],
                              "truncated": len(rows) > f["limit"] or any(
                                  v.get("truncated") for v, _p in results),
+                             "complete": all(v.get("complete", True) for v, _p in results),
                              "nodes": [v for v, _p in results]})
 
     async def node_lines(self, request: Request, who: H.Who) -> Response:
@@ -723,13 +840,31 @@ class NodeCalls:
                 " (open access: this node only)" if who_anonymous(who) else ""))
         query = _query(request)
         if node.kind == "self":
-            return await local_call(self.state, request, who, op, key, query)
+            resp = await local_call(self.state, request, who, op, key, query)
+            return _framed_for_remote(request, who, op, resp)
         if content_refused(op, query, who):
             return H._forbidden_content(who)
         if op == "export":
             return await node_export(self.state, node, who, key, query)
         status, body = await node_json(self.state, node, who, op, key, query)
         return JSONResponse(body, status_code=status)
+
+
+def _framed_for_remote(request: Request, who: H.Who, op: str, resp: Response) -> Response:
+    """This node's download for another node that keeps a token for it and asks for it
+    framed (FRAMED_HEADER: its nonce): engine/cluster.py's frames, signed with that token
+    (both nodes have it; TLS protects the link), with a keep-alive frame while there is
+    nothing for a while - so a long quiet stretch of a filtered download does not end it
+    there. Anything else as it is."""
+    from .. import auth
+
+    nonce = request.headers.get(FRAMED_HEADER) or ""
+    token = auth.bearer_token(request)
+    if op != "export" or not who.rest or not token or not _NONCE.fullmatch(nonce) \
+            or not isinstance(resp, StreamingResponse):
+        return resp
+    signer = _cluster.StreamSigner(token, nonce, "fleet")
+    return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE)
 
 
 def _query(request: Request, drop: tuple[str, ...] = ()) -> str:

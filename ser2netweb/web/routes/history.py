@@ -39,7 +39,6 @@ import asyncio
 import inspect
 import json
 import os
-import re
 import threading
 import time
 import weakref
@@ -61,7 +60,7 @@ from ...history.reader import PAGE_MAX, SCAN_BUDGET_S, _Scan
 from ...history.segment import read_manifest
 from ...i18n import _
 from ... import storage
-from .common import Ctx, client_ip, current_user
+from .common import Ctx, client_ip, current_user, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -93,7 +92,7 @@ FLUSH_EVERY_S = 5.0       # a download writes the block its line collects at mos
 # overview, routes/history_nodes.py): "<node>/<user>", percent-encoded - that node's claim,
 # recorded with a download as such (the token is what this node checks)
 ACTING_HEADER = "X-Ser2net-Acting-User"
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+ACTING_MAX = 160
 _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": False,
          "no": False, "off": False, "": False}
 
@@ -149,11 +148,29 @@ def who_of_session(request: Request) -> Optional[Who]:
     return Who(name, u.role, label, client_ip(request), False)
 
 
-def claimed_actor(request: Request) -> str:
+def claimed_actor(request: Request, who: Who) -> str:
     """The user another node says it reads for (ACTING_HEADER), made safe for the audit log
-    ("" when it names none)."""
-    raw = urllib.parse.unquote((request.headers.get(ACTING_HEADER) or "")[:600])
-    return _CONTROL_CHARS.sub("", raw)[:160].strip()
+    (plain_text: no control or format characters, at most ACTING_MAX); "" when it names none
+    or the caller is not another node's history token (a REST call with the scope History:
+    read, the only kind another node reads this history with)."""
+    if not (who.rest and ("history-read" in who.scopes or who.scope == "history-read")):
+        return ""
+    raw = urllib.parse.unquote((request.headers.get(ACTING_HEADER) or "")[:600],
+                               errors="replace")
+    return plain_text(raw, ACTING_MAX)
+
+
+SEARCHES_PER_TOKEN = 4    # searches of one token another node reads for its users, at once
+
+
+def search_slot(request: Request, who: Who, kind: str = "") -> tuple[str, str, int]:
+    """The slot of a search of `who` (_Searches.begin's user, group, cap): one per user; a
+    History: read token another node reads with has one per user of that node it names
+    (claimed_actor), at most SEARCHES_PER_TOKEN of them at once - the name is a claim."""
+    claimed = claimed_actor(request, who)
+    if not claimed:
+        return kind + who.user, "", 0
+    return f"{kind}{who.user}|{claimed}", kind + who.user, SEARCHES_PER_TOKEN
 
 
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -883,11 +900,11 @@ class HistoryCalls:
             pieces = await self.work.run(kind, made, head)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
             shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
-            claimed = claimed_actor(request) if who.rest else ""
+            claimed = claimed_actor(request, who)
             self._audit(who, "history_export",
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
                         + (f" [{shown}]" if shown else "")
-                        + (f" (for {claimed}, as the calling node says)" if claimed else ""))
+                        + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))
             pull = _Pull(pieces, cancel, self.work.pools["download"])
             handed = True
             return _Download(pull, self.work, lambda: self.work.leave(kind, who.user),

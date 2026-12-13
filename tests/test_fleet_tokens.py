@@ -563,6 +563,15 @@ def test_multi_scope_storage():
         edited.scoped_api_tokens
     assert sum("which say different things" in n for n in edited.load_notes) == 3, \
         edited.load_notes
+    # ... and a "scope" that is none (mistyped, empty, null) next to "scopes": ignored, as
+    # 3.5 ignores it
+    typo = AppConfig.from_dict(config(scoped_api_tokens=[
+        {"name": "j", "sha256": "8" * 64, "scope": "fleet-monitr",
+         "scopes": ["fleet-update", "history-read"]},
+        {"name": "k", "sha256": "9" * 64, "scope": "", "scopes": ["history-read"]},
+        {"name": "l", "sha256": "a" * 64, "scope": None, "scopes": ["history-read"]}]))
+    assert typo.scoped_api_tokens == [], typo.scoped_api_tokens
+    assert sum("has a scope that is none" in n for n in typo.load_notes) == 3, typo.load_notes
     print("several scopes on one token: config.json keeps them all and the one 3.5 reads "
           "(the narrowest fleet scope, else one 3.5 ignores); read back as written; a 3.5.0 "
           "config as it was; the downgrade view gives no token more than it has; unknown "

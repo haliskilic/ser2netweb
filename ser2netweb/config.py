@@ -4700,6 +4700,13 @@ def _token_scopes(item: dict, i: int, notes: list[str]) -> tuple[str, ...]:
     # "scope" is what 3.5 reads: one that says less than "scopes" (an entry edited by hand,
     # as 3.5's docs describe) limits it - the token gets what both readings give it
     legacy = item.get("scope")
+    if known and "scope" in item and not (isinstance(legacy, str)
+                                          and legacy in API_TOKEN_SCOPES):
+        # (one that is none - mistyped, empty, null - says nothing 3.5 would take: the
+        # token is not taken here either)
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has a scope that is none "
+                     f"({str(legacy)[:40]!r}) next to its scopes, so it was ignored")
+        return ()
     if known and isinstance(legacy, str) and legacy in API_TOKEN_SCOPES \
             and legacy != legacy_scope(known):
         both = normalize_scopes(s if _scope_covers(legacy, s) else legacy

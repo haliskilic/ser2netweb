@@ -4168,5 +4168,6 @@
   "Open %(node)s": "%(node)s düğümünü aç",
   "on %(node)s": "%(node)s üzerinde",
   "read through this node": "bu düğüm üzerinden okunur",
-  "mapping": "eşleme"
+  "mapping": "eşleme",
+  "Not every node finished its search in time: search again, or narrow it.": "Her düğüm aramasını zamanında bitiremedi: yeniden arayın ya da aramayı daraltın."
 }

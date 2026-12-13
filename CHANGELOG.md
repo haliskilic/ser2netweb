@@ -81,10 +81,11 @@ one without a fleet scope stops working there - none gets more than it had.
   without scopes, as 3.5 pasted them, reads none); it is told who reads, as the asking
   node's claim, for its audit log. The node a user works on applies their role too: a
   viewer there sees no traffic of another node, even where the token could read it, and
-  only admins see the other nodes' addresses and versions. Downloads pass through as they
-  come, never held; a cluster node's are signed piece by piece (an altered piece is never
-  passed on), and one that breaks on the way ends as a failed download, not a complete one.
-  A node before 3.6.0 says "history needs 3.6 on <node>".
+  only admins see the other nodes' addresses, versions and errors. Downloads pass through
+  as they come, never held, signed piece by piece (an altered piece is never passed on) and
+  kept alive through long quiet stretches; one that breaks on the way ends as a failed
+  download, not a complete one; at most 8 at a time through a node, 3 per user or token. A
+  node before 3.6.0 says "history needs 3.6 on <node>".
 - **History overview and a session search across nodes** (#204): **History** in the top bar
   lists every line of every node (this one, the cluster's, the remote nodes): size used of
   its limit, coverage, hash chain state, the last archive upload where there is one, deleted

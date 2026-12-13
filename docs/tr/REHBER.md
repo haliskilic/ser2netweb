@@ -2021,23 +2021,28 @@ okuyarak gösterir:
   Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
   viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
   geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
-  istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`);
-  o düğüm bunu bir indirmeyle birlikte, bu düğümün beyanı olarak denetim kaydına yazar (onun
-  denetlediği token'dır).
+  istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
+  o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
+  (`claimed by the calling node: "…"`; onun denetlediği token'dır ve yalnızca Geçmiş: okuma
+  kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya kendi aramasını verir (token
+  başına en çok birkaç).
 - **Bu düğüm de kendi kullanıcısının rolünü uygular**: buradaki bir viewer başka bir düğümün
   trafiğini görmez (bayt yok, onlarda arama yok, yalnızca oturum listesi indirilir), token
   okuyabilse bile; operatörler ve adminler (ve burada Geçmiş: okuma kapsamlı bir token) orada
   olduğu gibi görür. Boyut ve silme düğümün kendisinde değiştirilir. Açık erişimli bir
   ziyaretçi (oturum açmadan) yalnızca bu düğümün geçmişini görür. Diğer düğümlerin adresleri,
-  sürümleri ve hataları (*Filo güncellemeleri* sayfasının adminlere gösterdiği envanter)
-  burada da adminler içindir: diğerleri adlarını ve durumlarını görür.
+  sürümleri ve hataları (*Filo güncellemeleri* sayfasının adminlere gösterdiği envanter:
+  değişen bir sertifika, reddedilen bir bağlantı, token'ın orada yapabildikleri) her yanıtta
+  burada da adminler içindir: diğerleri adlarını, durumlarını ve sade bir nedeni görür.
 - **İndirmeler geldikçe aktarılır**, burada asla bütün olarak tutulmaz: bir cluster
   düğümünden, her parçası imzalı ve aktarılmadan önce denetlenen bir akış olarak
   (değiştirilmiş bir parça asla aktarılmaz), uzak bir düğümden onun sabitlenmiş TLS'i
-  üzerinden. Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm yarıda
-  hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir dosya
-  olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer (sonra `429`). İki
-  düğümün denetim kaydında da yer alır (buradaki `history_export` düğümü adlandırır).
+  üzerinden, aynı biçimde canlı tutma çerçeveleriyle (dakikalarca bir şey bulamayan süzülmüş
+  bir indirme sürer). Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm
+  yarıda hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir
+  dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
+  3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
+  (buradaki `history_export` düğümü adlandırır).
 - **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
@@ -2398,16 +2403,18 @@ düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status`
 /history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
 `?nodes=local` yalnızca bu düğüm. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
 her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
-`all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası eşleşti
-ya da bir düğümün araması 3 saniyelik süresinde durdu, o düğümün `nodes` girdisinde
-`complete: false`; kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+`all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
+eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
+saniyelik süresinde durdu; kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
 `/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
 başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
 da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
 düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
 token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
-bir cluster yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den fazla
-indirme `429` yanıtını verir.
+başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
+fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir. Başka
+bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi metni, diğerleri
+için sade bir metindir ("<node> does not answer").
 
 ---
 

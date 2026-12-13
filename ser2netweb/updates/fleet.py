@@ -189,7 +189,7 @@ class Fleet:
         comes (fleetnet.open_stream; the caller closes it). Raises NodeError."""
         return await self.offload(fleetnet.open_stream, node.url, path, token=node.token,
                                   pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                  headers=headers)
+                                  headers=headers, read_timeout=fleetnet.STREAM_READ_S)
 
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its

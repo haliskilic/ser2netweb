@@ -1952,21 +1952,26 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   Scopes…*). A token without scopes — a viewer, operator or admin token pasted for 3.5's
   *Fleet updates* — reads none of it: the overview says the token can't read the history
   (give it the scope there, or re-enrol the node). Each request names the user acting here
-  (`X-Ser2net-Acting-User: <this node>/<user>`), which that node writes into its audit log
-  with a download, as this node's claim (the token is what it checks).
+  (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
+  a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
+  checks, and only a History: read token's claim is written), and gives each such user a
+  search of their own (a few per token at most).
 - **This node applies its user's role too**: a viewer here sees no traffic of another node
   (no bytes, no search in them, only the session lists to download), even where the token
   could read it; operators and admins (and a token with History: read here) see it as there.
   Sizes and deletion are changed on the node itself. An open-access visitor (no login) sees
   this node's history only. The other nodes' addresses, versions and errors (the inventory
-  the *Fleet updates* page shows admins) are for admins here too: others see their names and
-  state.
+  the *Fleet updates* page shows admins: a changed certificate, a refused connection, what
+  the token may do there) are for admins here too, in every answer: others see their names,
+  their state and a plain reason.
 - **Downloads pass through as they come**, never held whole here: from a cluster node as a
   stream whose every piece is signed and checked before it is passed on (an altered piece
-  never is), from a remote node over its pinned TLS. A download that breaks on the way —
-  altered, cut off, the owning node failing half-way — ends broken (the browser shows it
-  failed), never as a complete file. At most 8 run through a node at a time (then `429`).
-  Both nodes' audit logs have it (`history_export` here names the node).
+  never is), from a remote node over its pinned TLS, framed the same way with keep-alives
+  (a filtered download that finds nothing for minutes goes on). A download that breaks on the
+  way — altered, cut off, the owning node failing half-way — ends broken (the browser shows
+  it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
+  one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
+  the node).
 - **A node before 3.6.0** has no history to read: its line's page and the overview say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 
@@ -2308,15 +2313,17 @@ an admin's token only, empty for any other) with its `lines` (as `GET /history`,
 `archived`: the last upload to an archive destination, epoch seconds, or `null`);
 `?nodes=local` this node only. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
 searches the sessions of every node's lines (metadata only, newest first; `nodes`: `all`,
-`local` or node IDs; `truncated`: more matched than `limit` (at most 1000), or a node's search
-stopped at its 3-second budget, `complete: false` in its `nodes` entry; one search per user at
-a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and its `/sessions`,
-`/events`, `/export`, `/verify` are the calls above for another node's line, through this
-node: the token's role applies here too (a viewer token gets no traffic), and that node's
-rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on <node>"), one
-that does not answer `502`; a remote node whose token has no History: read there `403`; a
-cluster node's answer larger than this node takes `413` (ask for fewer records); more than 8
-downloads through this node at a time `429`.
+`local` or node IDs; `truncated`: more matched than `limit` (at most 1000); `complete: false`
+(at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget;
+one search per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
+its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
+through this node: the token's role applies here too (a viewer token gets no traffic), and that
+node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on
+<node>"), one that does not answer `502`; a remote node whose token has no History: read there
+`403`; an answer of another node larger than this node takes `413` (ask for fewer records);
+more than 8 downloads through this node at a time, or more than 3 of one user or token, `429`.
+The `detail` of another node's error is that node's own text for an admin's token, a plain
+one ("<node> does not answer") for any other.
 
 ---
 
