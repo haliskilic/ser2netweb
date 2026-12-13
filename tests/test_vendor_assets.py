@@ -56,10 +56,10 @@ def test_record_matches_the_files():
     statics = {f for f in os.listdir(os.path.join(ROOT, "ser2netweb", "web", "static"))}
     recorded = {os.path.basename(d) for d in doc["ser2net"]["files"]}
     # ser2netweb's own: the page script and style, the theme switch, the Modbus points editor,
-    # the CAN pages' scripts
+    # the CAN pages' scripts, the console's commands panel
     assert statics - recorded == {"app.css", "app.js", "theme.js", "points.js", "can.js",
                                   "can-trace.js", "can-signals.js", "can-tools.js",
-                                  "can-record.js"}, \
+                                  "can-record.js", "console-commands.js"}, \
         "every third-party file is recorded"
     print(f"vendor/npm/package.json records {len(recorded)} files of {len(pkgs)} packages  OK")
 

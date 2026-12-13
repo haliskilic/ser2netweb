@@ -37,6 +37,7 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [moving from the classic ser2net](#moving-from-the-classic-ser2net)
 - [Usage](#usage): [serial ports shared with other programs](#serial-ports-shared-with-other-programs-linux)
 - [Live and default settings](#live-and-default-settings)
+- [Console commands and sequences](#console-commands-and-sequences)
 - [CAN buses](#can-buses)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
@@ -635,6 +636,11 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   B → A). Data from the network that could not be written to the device (its port was not
   open, or a UDP datagram found the queue full) is counted as dropped (`bytes_dropped`,
   `ser2net_mapping_bytes_dropped_total`), flagged on the dashboard and logged.
+- **Console commands and sequences** (3.6.0): saved commands (shared, per mapping, per
+  account), step-by-step sequences with waits, checks, pacing, an echo check and
+  parameters, run on the server on one mapping or many at once with their own values (a
+  table or CSV), alone on the port while they run, with transcripts; XMODEM / YMODEM file
+  sending; all of it in the REST API too ([more](#console-commands-and-sequences)).
 
 ### Notifications
 
@@ -1242,7 +1248,10 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   set the mapping's *Console text encoding* (UTF-8 by default; ISO-8859-9, Windows-1254,
   CP857, ISO-8859-1, Windows-1252, CP437): the console shows its text with it and sends
   what is typed with it, and the hex view's text column too. The bridge passes the bytes
-  unchanged either way.
+  unchanged either way. Next to an operator's console, the **Commands** panel keeps saved
+  commands and sequences, runs them on the server (on several mappings at once too) and
+  sends files with XMODEM / YMODEM: see
+  [Console commands and sequences](#console-commands-and-sequences).
 - **Trace** (operators): the mapping's trace files, to list, download and delete (one
   file or all, audited). **Timed recording:** for a mapping whose trace is off, *Record*
   traces it for 15 minutes, 1 hour or 24 hours and then turns the trace off by itself —
@@ -1385,6 +1394,161 @@ before; `config.json`'s format is unchanged.
   `can_bus_update`, …) with `(live)` after its detail; saving and going back are
   `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
   `live_save_all`, `live_revert_all` (the REST API's with `api_` in front).
+
+## Console commands and sequences
+
+Next to a mapping's console (**Monitor**), the **Commands** panel keeps commands and
+sequences that run **on the server**, not in the browser: closing the page doesn't stop a
+sequence, and the REST API runs the same ones. Operators and admins see it on a console
+that types to the device (a network mapping that is not read-only and not a Modbus gateway);
+viewers can't write to a device, so they have no commands.
+
+**Three lists**, kept in `config.json` (`console_library`; written at once, not a live
+setting: a restart, *Back to default* or a reload never takes a command back):
+
+| List | Who sees it | Who edits it |
+|---|---|---|
+| **Shared** | every operator and admin | admins |
+| **This mapping** | every operator and admin | operators and admins |
+| **Mine** | only that account, from any browser (and its personal access tokens) | that account |
+
+Deleting an account deletes its own list; deleting a mapping (saved as default) deletes
+its list; the dashboard's **Copy** of a mapping copies its list to the copy (the shared and
+personal lists stay as they are) — unless the library would then be over its 5 MB, when the
+mapping is copied without its commands and a warning says so.
+
+**A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
+Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —
+at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
+chosen when it starts — 1 hour unless told otherwise, 24 hours at most, and optionally at
+most a number of times; the job shows when it ends — or until its button is clicked again,
+the job is stopped, the mapping stops, or a few seconds after its user's last console of
+that mapping closed. A command writes like any client: it doesn't hold the port.
+
+**A sequence** is a list of steps, with options:
+- **send** text (each of its lines followed by the line ending), hex bytes or a key;
+- **wait for** a text or a regular expression, within a timeout (*Wait timeout* by
+  default); a wait looks at what the device sent after the last send or the last match;
+- **verify**: a text or a regular expression must be in what the device sent since the last
+  send, within the timeout (it may be what a wait matched already);
+- **delay** N seconds;
+- **Stop when the device sends**: texts or regular expressions (`re:` in front) that fail
+  the run at the step running when one comes (`Unknown command`, `## Error`);
+- **pacing**: a pause after each character and after each line, for a device that loses
+  characters at full speed;
+- **echo check**: before a line's ending goes out, the device must have echoed the line as
+  sent; a wrong echo is erased with backspaces and the line sent once more, then the step
+  fails (the command never ran);
+- **parameters**: `{ipaddr}` in a send, a wait or a verify is asked for when the sequence
+  runs (text, a whole number, an IPv4 or MAC address, hex digits or one of a list; an
+  optional pattern the value must match; a default). A value can't hold control
+  characters (so it can't add a second command), and in a regular expression it is matched
+  literally. *Preview* shows every step with the values filled in, as it will be sent.
+
+The editor has a row per step and per parameter, and the item's **JSON** (to copy it
+elsewhere or to the REST API). A U-Boot example:
+
+```json
+{"kind": "sequence", "name": "Set the IP address", "echo": true,
+ "errors": [{"text": "Unknown command"}, {"regex": "## Error.*"}],
+ "params": [{"name": "ipaddr", "kind": "ipv4"}],
+ "steps": [{"type": "wait", "text": "Hit any key to stop autoboot", "timeout_s": 30},
+           {"type": "send", "key": "space"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "setenv ipaddr {ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "printenv ipaddr"},
+           {"type": "verify", "text": "ipaddr={ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "saveenv"},
+           {"type": "verify", "text": "OK", "timeout_s": 10}]}
+```
+
+An item is at most 1 MB (its JSON) and the three lists together at most 5 MB; more is
+refused (413) with a message. A change that makes the library smaller is always saved (a
+library over 5 MB, from a hand edit or a restored backup, can be cleaned up).
+
+**Regular expressions** (waits, verifies, error patterns, parameter patterns) are compiled
+and run in a separate worker process, never in ser2netweb's own: compiling one may take
+250 ms and each match 100 ms of processor time, and a sequence's expressions are at most
+64 KB together. When an item is saved, its expressions are tried on test texts and one that
+is not valid or too slow (`(a+)+b`, `(\w+\s?)+=> $` …) is refused with a message; a preview
+or a run refuses one that is not valid and a parameter value whose pattern takes too long,
+and a wait, verify or error pattern that takes too long on the device's output fails its
+step (*a regular expression was too slow on the device's output or is not valid*). If the
+worker process ends or can't be started, the step fails with *regular expressions could not
+be run*. As the device's output grows, a wait looks again from 8 KB before where it looked
+last; when its time is up it looks once more over everything since it began, so a match
+longer than 8 KB that came in pieces is found then, at the end of the timeout.
+
+**While a sequence runs it alone writes to the device** (so does a file transfer). The
+start pane lists who else may write now; meanwhile what TCP and UDP clients, web consoles
+and the poll string send is discarded, an MQTT write (`<base topic>/tx`) is refused with
+`error: … holds the serial port` on `…/tx/result`, a serial BREAK and an RFC 2217 change of
+the line settings (baud rate, parity, flow control, DTR / RTS) are not applied (answered as
+on a read-only mapping), a port pool hands its new clients to the other mappings, and a
+command or sequence started meanwhile is refused (REST: 409 `busy` with the job's id). What
+a client's leaving puts back on the line — an RFC 2217 client's settings (*restore on
+disconnect*), a BREAK it left on — and the mapping's own close string (the last client left)
+and open string (the port was reopened) wait until the job ends and its last bytes have
+left the port, then go in the order they came (the close string only if no client came back
+meanwhile), so the job keeps the line as it began with it; a job started right after waits
+for that too. Everyone keeps receiving what
+the device sends. The job's result counts what was discarded or refused by source. (A Modbus gateway, the only mapping with Sparkplug
+writes, runs no sequences.)
+
+**Jobs:** the panel shows the mapping's jobs with their state (queued, running, done,
+failed, stopped, interrupted), the step running, each step's result (where and why one
+failed: a timeout, a verify that found nothing, a wrong echo, an error text, the port not
+open, the mapping stopping) and **Transcript**: what was sent and received, with times, as
+a text file. A running job keeps its last 1 MB of transcript in memory; once it ended, its
+result and transcript are written to `jobs/` in the data folder (gzip) and kept across
+restarts: the last 500 jobs or 200 MB, whichever comes first, the oldest go first. A job
+that was running when ser2netweb stopped (a crash, a power cut) is listed as
+*interrupted* after the next start (its transcript is lost). A mapping that stops or
+restarts ends its jobs; a repeating command also ends when whoever started it may no longer
+write (the account deleted or made a viewer, its REST token deleted or expired, the personal
+access token it was started with deleted, expired or switched off with all of them, open
+access switched off). Transcripts and the values of parameters are kept as they are — nothing is
+masked, a password typed by a sequence included — as in traces and the traffic history:
+whoever may read them (operators and admins) sees them. The jobs list shows every job to
+every operator, also the steps of a sequence from someone's personal list (the hex view
+shows them what it sends anyway): a personal list keeps the definition to its account, not
+what a run of it sends.
+
+**Several mappings at once:** *Several mappings…* runs a saved sequence on the chosen
+mappings at the same time (32 at a time, up to 256), each with its own values: type them
+in the table, or paste or load a CSV (a header row with `mapping` — a mapping's id or name
+— and the parameters, a row per mapping; UTF-8: save a spreadsheet's CSV as *CSV UTF-8*,
+or Turkish letters in names come out wrong), which fills the table. Every row is checked
+first; a wrong one refuses the whole run. The result has a line per mapping: done, or the
+step it stopped at and why.
+
+**Send a file:** *Send a file…* sends a file of up to 64 MB with **XMODEM** (128-byte
+blocks, with the checksum or CRC-16 as the receiver asks), **XMODEM-1K** (1024-byte
+blocks, CRC-16) or **YMODEM** (the file's name and size first; several files in one batch).
+Start the receiver on the device first (U-Boot: `loadx`, `loady`; it then waits for the
+file): the transfer waits 60 s for it. A block the receiver refuses or doesn't answer is
+sent again (10 times at most) — only a NAK or no answer sends it again, any other byte (a
+receiver's "C" that crossed the first block, line noise) is skipped, and when a block that
+went twice is acknowledged the answer to its other copy (a start NAK that crossed it, an
+acknowledgement that came just after the timeout) is waited for — the block's time on the
+line plus 0.25 s — and dropped, so no answer is taken for the next block's (this assumes a
+receiver that answers a block it already has at once, as U-Boot's `loadx` / `loady`, `rx` /
+`rb` and common bootloaders do); the transfer is *done* only once the receiver acknowledged
+every block and the end; **Stop** cancels it
+(CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
+a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
+is uploaded. The progress shows in the job; the upload is deleted once sent (`transfers/`
+in the data folder holds it meanwhile; one file goes straight there, the files of a YMODEM
+batch pass through the system's temporary folder first).
+
+**Audit log:** every run and transfer is recorded when it starts and when it ends, with
+who, the mapping, the command or sequence, the values and the result (`console_run`,
+`console_run_end`, `console_repeat`, `console_transfer`, `console_bulk`, `console_job_stop`,
+`console_library_add` / `_update` / `_delete`; the REST API's with `api_` in front); the
+mapping's log says when a job holds its port. Feature builders: `ser2netweb/sequences/`
+documents the step engine, the jobs and the writer hold as a reusable API.
 
 ## CAN buses
 
@@ -1649,6 +1813,47 @@ was last used (since ser2netweb started; never written to disk). The first token
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` (*Fleet updates*
 under *Updates*); every other route refuses them. They are kept in `scoped_api_tokens`,
 which a release before 3.5.0 drops: there they stop working.
+
+**Console commands, sequences and file transfers** (API 1.10.0, feature
+`console-sequences`; [the user side](#console-commands-and-sequences)): an operator or admin
+token (a viewer token gets 403, reading too). `GET /api/v1/console/library?mapping=<id>`
+lists the shared items, that mapping's and — with a personal access token — your own;
+`POST /console/library` adds one (the item's JSON plus `"level"`: `shared` needs an admin's
+token, `mapping` with `"mapping"`, `personal` a personal access token), `PUT` / `DELETE
+/console/library/<item id>` change or delete it. `POST /console/preview` answers the steps
+with the values filled in. `POST /console/run` runs a library item (`"item"`) or one given
+whole (`"sequence"`, `"command"`) on one mapping (`"mapping"`, `"params"`) or many
+(`"targets": [{"mapping", "params"}]` or `"csv"`), and answers 202 with the job (or the bulk
+run and its jobs); a repeating command takes `"repeat_for_s"` (default 3600, at most 86400)
+and `"repeat_count"` (its `progress.ends_at` says when it ends). `?wait=N` (at most **60**
+seconds: reverse proxies such as nginx cut a
+request after 60 s by default) answers 200 once the job ended, or 202 after N seconds; a
+longer job is polled with `GET /console/jobs/<job id>` (`?wait=` there too,
+`?transcript=N` adds its last N transcript entries), its transcript is
+`GET /console/jobs/<job id>/transcript` (a text file), `POST /console/jobs/<job id>/stop`
+stops it, `GET /console/bulks/<id>` and `POST /console/bulks/<id>/stop` do it for a bulk
+run. `GET /console/mappings/<id>/writers` says whether a job can run there, who else writes
+now and which job holds the port. A refusal: 409 `unsupported` (`reason`: `kind`, `modbus`,
+`read_only`, `stopped`) or `busy` (`job`: the id of the job that holds the port), 400
+`validation` (`path`: the part that is wrong; `rows` for a bulk run), 429 `limit`.
+```bash
+# run a saved sequence with its values, and wait up to 60 s for the result
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<item id>","mapping":"<id>","params":{"ipaddr":"10.0.0.7"}}' \
+  "http://HOST:8080/api/v1/console/run?wait=60"
+# the same on two boards at once, each with its own address
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"item":"<item id>","csv":"mapping,ipaddr\nboard-1,10.0.0.11\nboard-2,10.0.0.12"}' \
+  http://HOST:8080/api/v1/console/run
+# send a file with YMODEM (start loady on the device first), then follow it
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/octet-stream" \
+  --data-binary @u-boot.itb \
+  "http://HOST:8080/api/v1/console/transfers?mapping=<id>&protocol=ymodem&name=u-boot.itb"
+curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfers/<job id>?wait=30"
+```
+`POST /console/transfers` takes `protocol` `xmodem`, `xmodem-1k` or `ymodem` and the file as
+the body (or a multipart form with `file` parts: several for YMODEM), 64 MB at most;
+`POST /console/transfers/<job id>/cancel` cancels it.
 
 ---
 
@@ -3248,6 +3453,16 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   keeps two updates apart. One staged release is kept; it and the hand-over files go once
   the update has ended. Deleted while no update runs, a release is downloaded again when it
   is installed.
+- `jobs/` — the console's finished jobs (commands, sequences, file transfers): per job its
+  status and result (`<ended>-<id>.json`) and its transcript (`<ended>-<id>.transcript.gz`),
+  the last 500 jobs or 200 MB, the oldest deleted first; `running-<id>.json` while a job
+  runs (a leftover one is listed as *interrupted* at the next start). Deleted by hand, the
+  jobs are gone from the list.
+- `transfers/` — a file uploaded for an XMODEM / YMODEM transfer from the console, until it
+  has been sent (deleted then, and at every start).
+- `config.json`'s `console_library` (3.6.0) holds the console's saved commands and
+  sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
+  items as the REST API shows them ([Console commands and sequences](#console-commands-and-sequences)).
 - `sparkplug-bdseq.json` — the `bdSeq` of each Sparkplug B edge node's (group/node) last
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.
@@ -3352,7 +3567,9 @@ Settings → *Configuration backups*. A `config.json` written by a newer release
 that page. From 3.5 to 3.4 or older: the update ring's settings (`updates.ring`,
 `ring_wait_days`), the remote nodes of *Fleet updates* (`fleet`) and the tokens with a
 scope (`scoped_api_tokens`) are reported as unknown and left out at the first save, so
-those tokens stop working there. With this release's systemd units, a release before 2.9.0 ends on
+those tokens stop working there. From 3.6 to 3.5 or older: the console's saved commands and
+sequences (`console_library`) are reported as unknown and left out at the first save (the
+backup keeps them). With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.

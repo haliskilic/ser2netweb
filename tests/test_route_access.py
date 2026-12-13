@@ -203,6 +203,28 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # ---- routes/console_seq.py: the console's command library, jobs and file transfers
+    #      (operators and admins only, reading too; the shared library: admins, refused by
+    #      the handler) ----
+    ("GET", "/api/v1/console/library"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/library"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/library/{iid}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/console/library/{iid}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/console/library/{iid}"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/preview"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/targets"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/run"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/jobs"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/jobs/{jid}"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/jobs/{jid}/transcript"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/jobs/{jid}/stop"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/bulks/{bid}"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/bulks/{bid}/stop"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/mappings"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/mappings/{mid}/writers"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/transfers"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/transfers/{jid}"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/transfers/{jid}/cancel"): (TOKEN_WRITE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -415,6 +437,26 @@ ROUTES = {
     ("POST", "/api/live/revert"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/{action}"): (OPERATOR, HEADER),
+    # ---- routes/console_seq.py: the console's commands panel (as the REST calls) ----
+    ("GET", "/api/console/library"): (OPERATOR, NONE),
+    ("POST", "/api/console/library"): (OPERATOR, HEADER),
+    ("GET", "/api/console/library/{iid}"): (OPERATOR, NONE),
+    ("PUT", "/api/console/library/{iid}"): (OPERATOR, HEADER),
+    ("DELETE", "/api/console/library/{iid}"): (OPERATOR, HEADER),
+    ("POST", "/api/console/preview"): (OPERATOR, HEADER),
+    ("POST", "/api/console/targets"): (OPERATOR, HEADER),
+    ("POST", "/api/console/run"): (OPERATOR, HEADER),
+    ("GET", "/api/console/jobs"): (OPERATOR, NONE),
+    ("GET", "/api/console/jobs/{jid}"): (OPERATOR, NONE),
+    ("GET", "/api/console/jobs/{jid}/transcript"): (OPERATOR, NONE),
+    ("POST", "/api/console/jobs/{jid}/stop"): (OPERATOR, HEADER),
+    ("GET", "/api/console/bulks/{bid}"): (OPERATOR, NONE),
+    ("POST", "/api/console/bulks/{bid}/stop"): (OPERATOR, HEADER),
+    ("GET", "/api/console/mappings"): (OPERATOR, NONE),
+    ("GET", "/api/console/mappings/{mid}/writers"): (OPERATOR, NONE),
+    ("POST", "/api/console/transfers"): (OPERATOR, HEADER),
+    ("GET", "/api/console/transfers/{jid}"): (OPERATOR, NONE),
+    ("POST", "/api/console/transfers/{jid}/cancel"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
@@ -626,7 +668,8 @@ VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
-          "version": "9.9.9", "nid": "0000000000000000"}
+          "version": "9.9.9", "nid": "0000000000000000", "iid": "0000000000000000",
+          "jid": "nosuchjob"}
 
 
 def probe_path(method: str, path: str) -> str:

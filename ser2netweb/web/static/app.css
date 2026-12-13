@@ -250,6 +250,52 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .term .xterm { height: 100%; }
 .term .xterm-viewport { background-color: transparent !important; }
 
+/* the console's commands panel (_console_commands.html, static/console-commands.js): next
+   to the terminal on a wide screen, below it on a narrow one; its panes below both */
+.console-wrap.with-cmds { display: grid; grid-template-columns: minmax(0, 1fr) 17rem; gap: 12px; }
+.console-cmds { min-width: 0; background: var(--panel); border: 1px solid var(--border);
+                border-radius: 7px; padding: 8px 10px; max-height: 380px; overflow-y: auto; }
+.console-cmds h4 { margin: 10px 0 4px; font-size: 11px; color: var(--muted); text-transform: uppercase;
+                   letter-spacing: .4px; }
+.cmds-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
+.cmds-head .btn-group { flex-wrap: wrap; }
+.cmds-msg { margin: 6px 0 0; font-size: 12px; overflow-wrap: anywhere; }
+.cmds-msg:empty { display: none; }
+.cmds-msg.err, .cmds-pane .err { color: var(--err); }
+.cmds-pane .warn { color: var(--warn); }
+.cmds-list { display: flex; flex-wrap: wrap; gap: 4px; }
+.cmd-item { display: inline-flex; gap: 2px; max-width: 100%; }
+.cmd-item .btn { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmd-item .btn.cmd-seq { border-style: dashed; }
+.cmd-job { border-top: 1px solid var(--border); padding: 6px 0; font-size: 12.5px; overflow-wrap: anywhere; }
+.cmd-job progress { width: 100%; }
+.cmd-job .btn-group { flex-wrap: wrap; align-items: center; margin-top: 4px; }
+.cmd-job-detail ol, .cmds-steps { margin: 4px 0; padding-left: 1.4em; font-size: 12px; }
+.cmds-steps .step-failed, .cmds-steps .step-stopped { color: var(--err); }
+.cmds-steps .step-skipped { color: var(--muted); }
+.state-job-queued, .state-job-running { background: rgba(210,153,34,.18); color: var(--warn); }
+.state-job-done { background: rgba(46,160,67,.18); color: var(--ok); }
+.state-job-failed { background: rgba(248,81,73,.18); color: var(--err); }
+.state-job-stopped, .state-job-interrupted { background: rgba(139,152,165,.18); color: var(--stopped); }
+.cmds-pane { margin-top: 12px; background: var(--panel); border: 1px solid var(--border);
+             border-radius: 7px; padding: 10px 12px; }
+.cmds-pane[hidden] { display: none; }
+.cmds-pane h4 { margin: 0; }
+.cmds-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-bottom: 6px; }
+.cmds-row > input, .cmds-row > select { width: auto; margin-top: 0; min-width: 0; flex: 0 1 9rem; }
+.cmds-row > input.cmds-grow { flex: 1 1 14rem; }
+.cmds-row > input[type=checkbox] { flex: none; }
+.cmds-steprows { padding-left: 1.6em; margin: 0 0 8px; }
+.cmds-inline { display: inline-flex; gap: 4px; align-items: center; margin: 0 10px 6px 0; }
+.cmds-inline input { width: auto; margin-top: 0; }
+.cmds-maps { display: flex; flex-wrap: wrap; margin-bottom: 8px; }
+.cmds-json { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+.cmds-bulk input { margin-top: 0; }
+@media (max-width: 1100px) {
+  .console-wrap.with-cmds { grid-template-columns: minmax(0, 1fr); }
+  .console-cmds { max-height: none; }
+}
+
 #form-panel:empty { display: none; }
 #form-panel { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px; padding: 16px; margin-bottom: 16px; }
 

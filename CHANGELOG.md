@@ -6,7 +6,41 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Added
+- **Console commands, sequences and XMODEM/YMODEM file sending** (#199,
+  [guide](docs/GUIDE.md#console-commands-and-sequences)): next to a mapping's console, a
+  *Commands* panel keeps saved commands and sequences in three lists — shared (admins edit),
+  this mapping's (operators edit) and the account's own — in `config.json`
+  (`console_library`, written at once, not a live setting). A command sends text, hex bytes
+  or a key (Ctrl-C, BREAK, …), once or every N seconds for a time or a count chosen at its
+  start (1 h by default, 24 h at most); a sequence sends, waits for a text or
+  a regular expression, verifies, pauses, stops on error texts, paces characters and lines,
+  checks the device's echo and asks for parameters (`{ipaddr}`, checked and previewed). Both
+  run **on the server**, also on many mappings at once with their own values (a table or
+  CSV) and a result each. While a sequence or a transfer runs it alone writes to the device:
+  what other clients, consoles and the poll string send is discarded and counted, MQTT writes
+  get an error result, RFC 2217 line-setting changes and BREAKs are not applied, and the
+  start dialog lists them first; everyone keeps receiving. Jobs show each step's result and a
+  downloadable transcript, are audited, and are kept on disk across restarts (`jobs/`: the last
+  500 or 200 MB; one cut short by a stop of ser2netweb shows as interrupted); copying a
+  mapping copies its commands. Files of up to 64 MB go out with XMODEM
+  (checksum / CRC-16), XMODEM-1K or YMODEM (batch), with retries and cancel. The REST API
+  1.10.0 offers it all under `/api/v1/console` (feature `console-sequences`; `?wait=` up to
+  60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
+  compiled and run in a separate worker process with a time limit (a too slow or invalid one
+  is refused when saved, or fails its step), never in ser2netweb's own process.
+
 ### Fixed
+- **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
+  The parser process of a standalone (onefile) build unpacked its own copy of the bundle
+  (about 60 MB) for every database it read, and left that copy in the temporary folder when
+  a parse was stopped (too slow, too much memory). It now runs from the server's own unpacked
+  copy; helper processes are asked to end (their input closed) and killed only when stuck,
+  ignore a Ctrl+C or service stop meant for the server, and on Windows end with it. The
+  timeout and the memory watch now reach the parser itself (before, its launcher), so **in
+  the Windows standalone build the parser's 1024 MB memory limit applies for the first
+  time**: a very large ARXML file that loaded there before may now be stopped with "needed
+  more than 1024 MB of memory".
 - The CAN bus form's script refuses a field key that would reach an object's prototype
   (`__proto__`, `constructor`, `prototype`); the keys come from the form itself, so nothing
   could set one, but the guard keeps it that way (code scanning alert 37).

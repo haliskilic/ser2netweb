@@ -35,6 +35,7 @@ from ...engine.bridge import TO_DEVICE
 from ...i18n import _
 from .. import auth, proxy
 from .common import Ctx, client_ip, console_interactive, current_user, notice, sees_to_device
+from .console_seq import job_user
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -188,6 +189,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return end
         return 1000, ""
 
+    def _views_closed(websocket: WebSocket, v: _Accepted) -> None:
+        """A console or hex view ended (after _end counted it out): the repeating commands
+        its user started from the web UI on this mapping end with the user's last console
+        or hex view of it, unless one opens again within a few seconds (switching views;
+        ser2netweb/sequences/jobs.py). The user as the jobs name it (console_seq.job_user:
+        an open-access visitor by address)."""
+        if viewers.open_for(v.who, v.mapping.id):
+            return
+        who, mid = v.who, v.mapping.id
+        state.sequences.console_closed(job_user(websocket), mid,
+                                       lambda: viewers.open_for(who, mid) > 0)
+
     async def _end(websocket: WebSocket, kind: str, v: _Accepted, code: int, reason: str,
                    written: int = 0) -> None:
         """After its monitor is gone: count the viewer out and close it, saying why (and
@@ -207,6 +220,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes were typed to the device (never what)
+        # who types here: a command sequence's start dialog lists it (bridge.other_writers),
+        # and while one holds the port what is typed is discarded and counted under it
+        source = f"web console {ctx.actor(websocket)} ({v.peer})"
+        if interactive:
+            mon.writer_label = source
 
         async def sender() -> None:
             while True:
@@ -228,7 +246,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
                 if data and interactive:
-                    await v.runner.serial_write(data)
+                    await v.runner.serial_write(data, source)
                     written[0] += len(data)
 
         try:
@@ -240,6 +258,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         finally:
             v.runner.discard_monitor(mon)
             await _end(websocket, "console", v, code, reason, written[0])
+            _views_closed(websocket, v)
             if written[0]:  # who wrote to the device, and how much (bounded: console_writes)
                 state.console_writes.add(client_ip(websocket), ctx.actor(websocket),
                                          "console_close",
@@ -288,6 +307,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         finally:
             v.runner.discard_traffic_monitor(mon)
             await _end(websocket, "hex view", v, code, reason)
+            _views_closed(websocket, v)
 
     # ---------------- serial BREAK (the console's "Send BREAK") ----------------
     async def send_break(request: Request) -> Response:
@@ -370,6 +390,10 @@ class _Viewers:
         self._open.update(self._keys(who, mid))
         return ""
 
+    def open_for(self, who: tuple, mid: str) -> int:
+        """The consoles and hex views of `mid` open for `who`."""
+        return self._open.get(("user", who, mid), 0)
+
     def leave(self, who: tuple, mid: str) -> None:
         for k in self._keys(who, mid):
             self._open[k] -= 1
@@ -444,7 +468,10 @@ class _Feed:
 
 
 class _Monitor(_Feed):
-    """A browser console observer: what the device sends (runner.add_monitor)."""
+    """A browser console observer: what the device sends (runner.add_monitor).
+    `writer_label`: who types to the device through it ("" for a read-only console)."""
+
+    writer_label = ""
 
     def feed(self, data: bytes) -> None:
         if data:

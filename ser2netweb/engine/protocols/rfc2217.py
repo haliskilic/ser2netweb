@@ -556,6 +556,18 @@ class Rfc2217Session(ProtocolSession):
         """The client set BREAK on (SET-CONTROL) and did not turn it off again."""
         return bool(self._serial._lines.get("break_condition"))
 
+    @contextlib.contextmanager
+    def port_blocked(self):
+        """The commands applied in this block change nothing on the port and are answered
+        as on a read-only mapping (with the setting as it is): while a job holds the port
+        (bridge.MappingRunner.hold_writers, engine/writerhold.py)."""
+        old = self._serial._read_only
+        object.__setattr__(self._serial, "_read_only", True)
+        try:
+            yield
+        finally:
+            object.__setattr__(self._serial, "_read_only", old)
+
     def from_serial(self, data: bytes) -> bytes:
         return data.replace(b"\xff", b"\xff\xff") if 0xFF in data else data
 

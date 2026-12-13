@@ -24,10 +24,11 @@ from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll,
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
+from ...sequences import library as console_library
 from . import ops, updates
 from .common import (
-    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, notice, read_form,
-    reason, sees_to_device, start_failed,
+    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, has_role, notice,
+    read_form, reason, sees_to_device, start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -178,19 +179,32 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         mid = request.path_params["mid"]
         dup = None
+        too_large = ""
         try:
             async with state.edit_config():
                 m = state.config.get_mapping(mid)
                 if m:  # disabled, on a free port, with an MQTT identity of its own
                     dup = ops.copy_of(state.config, m, state.disk_config())
                     state.config.mappings.append(dup)
+                    # with the console commands of m (written at once: the library is no
+                    # live setting; they go with the copy if it is not kept), unless the
+                    # library would be too large with them
+                    lib = state.config.console_library
+                    too_large = console_library.copy_problem(lib, m.id)
+                    if not too_large:
+                        console_library.copy_list(lib, m.id, dup.id)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
-        ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)")
-        return Response("", headers={**TRIGGER, **notice(
-            _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name))})
+        ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)"
+                  + (" without its console commands (library size)" if too_large else ""))
+        text = _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name)
+        if too_large:
+            return Response("", headers={**TRIGGER, **notice(
+                text + " " + _("Its console commands were not copied: {0}").format(too_large),
+                "warn")})
+        return Response("", headers={**TRIGGER, **notice(text)})
 
     table = LiveTable(ctx, "_mappings_body.html")
 
@@ -495,8 +509,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not m:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         me = current_user(request)  # what the console WebSockets will allow this user
+        interactive = console_interactive(me, m)
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
-                      interactive=console_interactive(me, m), to_device=sees_to_device(me, m),
+                      interactive=interactive, to_device=sees_to_device(me, m),
+                      # the commands panel (routes/console_seq.py): whoever types here
+                      commands=interactive, cmd_admin=has_role(me, "admin"),
+                      cmd_account=me is not None and me.source != "anonymous",
                       bridge=m.kind == "serialbridge",
                       # a Modbus gateway's text view is binary noise: its frames in hex
                       hex_first=m.kind == "net" and m.network.protocol == "modbus",

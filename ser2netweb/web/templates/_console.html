@@ -12,6 +12,10 @@
   </div>
 </div>
 <p class="muted mb-sm" data-mode-help>{% if interactive %}{{ _("Text view: what the device sends; what you type goes to the device.") }}{% else %}{{ _("Text view: what the device sends.") }}{% endif %} {% if bridge %}{{ _("Hex view: both directions with timestamps (A → B / B → A).") }}{% elif to_device %}{{ _("Hex view: both directions with timestamps (from / to the device).") }}{% else %}{{ _("Hex view: what the device sends, with timestamps.") }}{% endif %}{% if encoding and encoding != 'utf-8' %} {{ _("Text encoding: %(encoding)s.", encoding=encoding|upper) }}{% endif %}</p>
+{#- with the commands panel (operators and admins, a mapping a console types to: the saved
+    commands and sequences, run on the server by static/console-commands.js) the terminal
+    and the panel sit side by side on a wide screen #}
+<div class="console-wrap{% if commands %} with-cmds{% endif %}">
 <div id="term" class="term"
      data-ws="{{ base }}/api/mappings/{{ mid }}/console"
      data-ws-hex="{{ base }}/api/mappings/{{ mid }}/traffic"
@@ -19,3 +23,6 @@
      data-interactive="{{ '1' if interactive else '0' }}"
      data-mode="{{ 'hex' if hex_first else 'text' }}"
      data-charset="{{ charset or '' }}"></div>
+{% if commands %}{% include "_console_commands.html" %}{% endif %}
+</div>
+{% if commands %}<section id="cmds-pane" class="cmds-pane" hidden aria-live="polite"></section>{% endif %}

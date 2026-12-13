@@ -91,12 +91,13 @@ def test_spec():
                 assert o["security"] == [], rel
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
-            # (the trace files and the CAN timelines are the GETs a viewer token may not
-            # make, a fleet rollout's status and the Fleet updates page's GETs the ones only
-            # an admin token may)
+            # (the trace files, the CAN timelines and the console's commands and jobs are
+            # the GETs a viewer token may not make, a fleet rollout's status and the Fleet
+            # updates page's GETs the ones only an admin token may)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
+                                        or rel.startswith("/console")
                                         or rel == "/updates/rollout"
                                         or rel in ("/fleet/nodes", "/fleet/actions")),\
                 (method, rel)
