@@ -14,9 +14,11 @@ A segment:
              the compressed bytes) | comp_len bytes: the records (records.py), compressed
              with zlib on their own (level 1)
     footer   (once the segment is closed) zlib-compressed JSON: the block index, the
-             record numbers, counts per type, the sessions opened or closed in it, those
-             still open at its end, the next session id; then the trailer: body_sha256 32 |
-             chain 32 | footer_len u32 | footer crc32 u32 | magic "S2NF"
+             record numbers, counts per type, the session index ("sx": where each session
+             opened or closed in it has its SESSION_OPEN / SESSION_CLOSE record, see
+             encode_session_index), the sessions still open at its end, the next session
+             id; then the trailer: body_sha256 32 | chain 32 | footer_len u32 | footer
+             crc32 u32 | magic "S2NF"
 
 min_ts / max_ts are the smallest and largest record time in the block (ns since the
 epoch), mono_ns the steady clock (clockwatch.steady) when the block was written, first_no
@@ -29,10 +31,18 @@ the manifest's anchor is the chain value before the oldest segment kept (32 zero
 a line whose first segment is still there). A segment without a footer is the one being
 written, or one a crash left (cut back to its last whole block and closed at the next
 start).
+
+What a reader takes from a file is bounded, so a crafted segment or archive can't make it
+take memory without end: a block decompresses to at most its raw_len (RAW_MAX at most:
+above the largest record a store writes, store.RECORD_MAX, and a block's worth more), a
+footer to FOOTER_RAW_MAX, and a file larger than SEGMENT_FILE_MAX is no segment.
 """
 from __future__ import annotations
 
+import array
+import bisect
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -60,8 +70,13 @@ _CRC = struct.Struct("<I")
 BLOCK_HEAD_LEN = BLOCK_HEAD.size + _CRC.size
 TRAILER = struct.Struct("<32s32sII4s")
 KEY_MAX = 200
-RAW_MAX = 64 * 1024 * 1024      # a block's raw or compressed length past this is damage
-FOOTER_MAX = 64 * 1024 * 1024
+RAW_MAX = 32 * 1024 * 1024      # a block's raw or compressed length past this is damage
+FOOTER_MAX = 16 * 1024 * 1024   # a footer's compressed length ...
+FOOTER_RAW_MAX = 64 * 1024 * 1024   # ... and its JSON
+SEGMENT_FILE_MAX = 64 * 1024 * 1024   # a larger file is no segment (none is read whole)
+I64 = 1 << 63
+NO_MAX = 1 << 62      # a record number this high is damage (they go on from 1, by one)
+RESYNC_TRIES = 4096   # places a block header is looked for after a damaged block
 _NAME = re.compile(r"(\d{8,20})\.s2h")
 BUSY_RETRY_S = 2.0
 
@@ -175,6 +190,8 @@ def check_block(buf: bytes, pos: int, offset: int) -> tuple[Optional[BlockRef], 
         return None, f"no block header at offset {offset}"
     if raw_len > RAW_MAX or comp_len > RAW_MAX:
         return None, f"the block at offset {offset} has an impossible length"
+    if first_no >= NO_MAX:
+        return None, f"the block at offset {offset} has an impossible record number"
     end = pos + BLOCK_HEAD_LEN + comp_len
     if end > len(buf):
         return None, ""
@@ -206,17 +223,59 @@ def scan_blocks(buf: bytes, base: int, start: int,
     return blocks, base + pos, ""
 
 
+def scan_resync(buf: bytes, start: int) -> tuple[list[BlockRef], int, list[tuple[int, int]], str]:
+    """scan_blocks() of a whole segment file (buf) from offset `start` that goes on after
+    damage: (the whole blocks, the offset after the last of them, the damaged places with
+    whole blocks after them as (offset, bytes), why the walk ended before the end of buf:
+    "" when it reached it or a block cut off there, else the damage after the last whole
+    block: a torn tail either way)."""
+    blocks, end, why = scan_blocks(buf, 0, start)
+    damaged: list[tuple[int, int]] = []
+    while why:
+        ref = resync(buf, 0, end)
+        if ref is None:
+            break
+        damaged.append((end, ref.offset - end))
+        more, end, why = scan_blocks(buf, 0, ref.offset)
+        blocks += more
+    return blocks, end, damaged, why
+
+
+def resync(buf: bytes, base: int, start: int) -> Optional[BlockRef]:
+    """The first whole block (header and checksum right) whose header begins after file
+    offset `start` (buf holds the file from offset `base`), None when there is none: where
+    the blocks go on after a damaged one. Looks at RESYNC_TRIES places at most."""
+    pos = start - base + 1
+    for _try in range(RESYNC_TRIES):
+        pos = buf.find(BLOCK_MAGIC, pos)
+        if pos < 0:
+            return None
+        ref, _why = check_block(buf, pos, base + pos)
+        if ref is not None:
+            return ref
+        pos += 1
+    return None
+
+
+def inflate(comp: bytes, raw_len: int, offset: int) -> bytes:
+    """A block's compressed bytes decompressed: exactly raw_len bytes (never more are made).
+    Raises FormatError."""
+    d = zlib.decompressobj()
+    try:
+        raw = d.decompress(comp, raw_len + 1)
+    except zlib.error as e:
+        raise FormatError(f"the block at offset {offset} does not decompress: {e}") from None
+    if len(raw) != raw_len or not d.eof or d.unconsumed_tail or d.unused_data:
+        raise FormatError(f"the block at offset {offset} has the wrong length")
+    return raw
+
+
 def block_records(buf: bytes, pos: int, ref: BlockRef,
                   fmt: int = FORMAT) -> list[tuple[int, int, int, bytes]]:
     """The records of the block whose header is at buf[pos:] (checked by check_block), of a
     segment of format `fmt`. Raises FormatError."""
     comp = buf[pos + BLOCK_HEAD_LEN:pos + BLOCK_HEAD_LEN + ref.comp_len]
-    try:
-        raw = zlib.decompress(comp)
-    except zlib.error as e:
-        raise FormatError(f"the block at offset {ref.offset} does not decompress: {e}") from None
-    if len(raw) != ref.raw_len:
-        raise FormatError(f"the block at offset {ref.offset} has the wrong length")
+    raw = inflate(comp, ref.raw_len, ref.offset)
     recs = decode_block(raw, ref.min_ts, fmt)
     if len(recs) != ref.nrec:
         raise FormatError(f"the block at offset {ref.offset} has the wrong number of records")
@@ -250,20 +309,167 @@ def read_footer(read_at: Callable[[int, int], bytes], size: int,
     if len(payload) != flen or zlib.crc32(payload) != crc:
         return None
     try:
-        meta = json.loads(zlib.decompress(payload).decode("utf-8"))
-    except (zlib.error, UnicodeDecodeError, ValueError):
+        d = zlib.decompressobj()
+        text = d.decompress(payload, FOOTER_RAW_MAX + 1)
+        if len(text) > FOOTER_RAW_MAX or not d.eof:
+            return None
+        meta = json.loads(text.decode("utf-8"))
+    except (zlib.error, UnicodeDecodeError, ValueError, RecursionError):
         return None
     if not isinstance(meta, dict):
         return None
     return Footer(body_end, body_sha, chain, meta)
 
 
+def meta_int(meta: Any, key: str, default: Optional[int] = None) -> Optional[int]:
+    """meta[key] when it is a whole number within a signed 64-bit range (not a bool), else
+    `default`: what a footer, a manifest or a record says is read with it, so a crafted
+    value is damage, not a crash."""
+    v = meta.get(key) if isinstance(meta, dict) else None
+    if isinstance(v, int) and not isinstance(v, bool) and -I64 <= v < I64:
+        return v
+    return default
+
+
+def _whole(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and -I64 <= v < I64
+
+
 def footer_blocks(meta: dict[str, Any]) -> list[BlockRef]:
     """The block index a footer holds. Raises FormatError when it is not one."""
+    raw = meta.get("blocks", [])
+    if not isinstance(raw, list):
+        raise FormatError("the footer's block index is damaged")
+    out = []
+    for b in raw:
+        if not isinstance(b, list) or len(b) != len(BlockRef._fields) or not all(
+                _whole(v) for v in b):
+            raise FormatError("the footer's block index is damaged")
+        ref = BlockRef(*b)
+        if ref.offset < 0 or not 0 <= ref.comp_len <= RAW_MAX or not 0 <= ref.raw_len <= RAW_MAX \
+                or not 0 <= ref.first_no < NO_MAX or ref.nrec < 0:
+            raise FormatError("the footer's block index is damaged")
+        out.append(ref)
+    return out
+
+
+# ---------------------------------------------------------------------------- sessions
+# A segment's session index (the footer's "sx"): for every session with a SESSION_OPEN or
+# SESSION_CLOSE record in the segment, by session id, the record numbers of both (-1: not
+# in this segment). Three lists of whole numbers, small and alike, so that they compress to
+# a few bytes a session:
+#   "sid"    the first session id, then the step to each next one (> 0)
+#   "o"      the open record's number - the segment's first_no, as the step from the last
+#            such value (0 at first); null: opened before this segment
+#   "c"      the close record's number - the open record's (opened here), else - first_no;
+#            null: not closed in this segment
+SX_MAX = 1 << 24      # sessions in one segment's index at most (a writer rolls far below)
+
+
+class SessionIndex(NamedTuple):
+    """A segment's sessions, sorted by id: sids, open / close record numbers (-1: none)."""
+    sids: Any       # array("q") each
+    opens: Any
+    closes: Any
+
+    def find(self, sid: int) -> Optional[tuple[int, int]]:
+        i = bisect.bisect_left(self.sids, sid)
+        if i < len(self.sids) and self.sids[i] == sid:
+            return self.opens[i], self.closes[i]
+        return None
+
+
+def session_index(entries: dict[int, list[int]]) -> SessionIndex:
+    """A SessionIndex of {sid: [open_no, close_no]} (-1: none)."""
+    sids, opens, closes = array.array("q"), array.array("q"), array.array("q")
+    for sid in sorted(entries):
+        o, c = entries[sid]
+        sids.append(sid)
+        opens.append(o)
+        closes.append(c)
+    return SessionIndex(sids, opens, closes)
+
+
+def encode_session_index(ix: SessionIndex, first_no: int) -> dict[str, list[Any]]:
+    """The footer's "sx" of a segment whose first record is number first_no."""
+    sid_out: list[Any] = []
+    o_out: list[Any] = []
+    c_out: list[Any] = []
+    last_sid, last_o = 0, 0
+    for sid, o, c in zip(ix.sids, ix.opens, ix.closes, strict=True):
+        sid_out.append(sid - last_sid)
+        last_sid = sid
+        if o >= 0:
+            rel = o - first_no
+            o_out.append(rel - last_o)
+            last_o = rel
+            c_out.append(c - o if c >= 0 else None)
+        else:
+            o_out.append(None)
+            c_out.append(c - first_no if c >= 0 else None)
+    return {"sid": sid_out, "o": o_out, "c": c_out}
+
+
+def decode_session_index(sx: Any, first_no: int, next_no: int) -> SessionIndex:
+    """The footer's "sx" read back (record numbers within first_no .. next_no - 1). Raises
+    FormatError when it is not one."""
+    bad = FormatError("the footer's session index is damaged")
+    if not isinstance(sx, dict):
+        raise bad
+    sid_in, o_in, c_in = sx.get("sid"), sx.get("o"), sx.get("c")
+    if not (isinstance(sid_in, list) and isinstance(o_in, list) and isinstance(c_in, list)
+            and len(sid_in) == len(o_in) == len(c_in) <= SX_MAX):
+        raise bad
+    # (a page of sessions reads every segment's index: in passes C does, not a loop)
+    if not sid_in:
+        return SessionIndex(array.array("q"), array.array("q"), array.array("q"))
+    try:   # (an array takes whole numbers only: text, a float or a list raises)
+        deltas = array.array("q", sid_in)
+        o_d = array.array("q", [0 if v is None else v for v in o_in])
+        array.array("q", [0 if v is None else v for v in c_in])
+        if min(deltas) <= 0:
+            raise bad
+        sids = array.array("q", itertools.accumulate(deltas))
+        opens = array.array("q", [-1 if v is None else first_no + a for a, v in
+                                  zip(itertools.accumulate(o_d), o_in, strict=True)])
+        closes = array.array("q", [-1 if v is None else (o + v if o >= 0 else first_no + v)
+                                   for o, v in zip(opens, c_in, strict=True)])
+    except (TypeError, OverflowError):
+        raise bad from None
+    if sids[-1] >= 1 << 32:
+        raise bad
+    for nos, given in ((opens, o_in), (closes, c_in)):
+        kept = [n for n, v in zip(nos, given, strict=True) if v is not None]
+        if kept and (min(kept) < first_no or max(kept) >= next_no):
+            raise bad
+    if min(map(max, opens, closes)) < 0:   # (neither its open nor its close)
+        raise bad
+    return SessionIndex(sids, opens, closes)
+
+
+def footer_sessions(meta: dict[str, Any]) -> Optional[SessionIndex]:
+    """A footer's session index ("sx"; a footer an earlier build wrote has the sessions
+    whole in "sessions"); None when it is damaged (a reader then reads the segment's
+    records for it)."""
+    first, nxt = meta_int(meta, "first_no"), meta_int(meta, "next_no")
     try:
-        return [BlockRef(*(int(v) for v in b)) for b in meta.get("blocks", ())]
-    except (TypeError, ValueError):
-        raise FormatError("the footer's block index is damaged") from None
+        if "sx" in meta:
+            if first is None or nxt is None:
+                return None
+            return decode_session_index(meta["sx"], first, nxt)
+    except FormatError:
+        return None
+    entries: dict[int, list[int]] = {}
+    old = meta.get("sessions") or []
+    if not isinstance(old, list):
+        return None
+    for e in old:
+        sid = meta_int(e, "sid")
+        if sid is None or not 0 < sid < 1 << 32:
+            return None
+        o, c = meta_int(e.get("open"), "no"), meta_int(e.get("close"), "no")
+        entries[sid] = [o if o is not None else -1, c if c is not None else -1]
+    return session_index(entries)
 
 
 def file_reader(fh) -> Callable[[int, int], bytes]:
@@ -293,12 +499,26 @@ def parse_manifest(raw: bytes) -> Optional[dict[str, Any]]:
         return None
     try:
         anchor = bytes.fromhex(str(doc.get("anchor", "")))
-        seq = int(doc.get("anchor_seq", 0))
     except (TypeError, ValueError):
         return None
-    if len(anchor) != 32 or seq < 1:
+    seq = meta_int(doc, "anchor_seq")
+    if len(anchor) != 32 or seq is None or not 1 <= seq < 1 << 62:
         return None
+    # (what the readers and the store use is of its type: a crafted value is left out)
     doc["anchor_seq"] = seq
+    for k in ("key", "label", "kind"):
+        if k in doc and not isinstance(doc[k], str):
+            doc.pop(k)
+    doc["deleted"] = doc.get("deleted") is True
+    created = meta_int(doc, "created_ns")
+    if created is None:
+        doc.pop("created_ns", None)
+    else:
+        doc["created_ns"] = created
+    if "dropped" in doc:
+        notes = doc["dropped"]
+        doc["dropped"] = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) \
+            else []
     return doc
 
 

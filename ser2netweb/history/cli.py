@@ -6,8 +6,11 @@ it runs before any dependency is loaded, also beside a running ser2netweb).
 checks the hash chain of a line's history folder (data/history/<key>), of every line in
 data/history, or of a raw archive (.zip) downloaded from a History tab: exit status 0 when
 it is intact, 1 when it is broken (which segment, and why), 2 when it can't be read. With
---anchor (a chain head as the audit log's history_anchor record has it) the line must
-still hold what that head covered: the newest segments removed or cut are found too.
+--anchor (a chain head as anchors.log or the file next to an upload has it) the line must
+still hold what that head covered: the newest segments removed or cut are found too, and
+so is a line whose files are all gone. data/history is checked against the newest head of
+each line in its anchors.log (a line deleted by an admin is not looked for), so a line
+folder removed whole is found as well.
 """
 from __future__ import annotations
 
@@ -15,11 +18,12 @@ import argparse
 import json
 import os
 import sys
-import zipfile
 from typing import Any, Optional
 
-from .reader import parse_anchor, verify_path
+from .reader import parse_anchor, read_anchors, verify_path
 from .segment import MANIFEST, list_segments
+
+ANCHORS = "anchors.log"
 
 
 def _lines(folder: str) -> list[str]:
@@ -38,6 +42,10 @@ def _size(n: int) -> str:
     return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{n / 1024:.0f} KB"
 
 
+def _is_line(folder: str) -> bool:
+    return os.path.isfile(os.path.join(folder, MANIFEST)) or bool(list_segments(folder))
+
+
 def _text(path: str, r: dict[str, Any]) -> str:
     name = r.get("key") or os.path.basename(os.path.normpath(path))
     if r["status"] == "empty":
@@ -51,6 +59,8 @@ def _text(path: str, r: dict[str, Any]) -> str:
         tail += "; it holds what the chain head covered"
     elif r.get("anchor") == "gone":
         tail += "; the chain head's segment was dropped since (not checked)"
+    if r.get("warning"):
+        tail += f"\n  note: {r['warning']}"
     return f"{name}: verified, {span} ({_size(r['bytes'])}){tail}"
 
 
@@ -69,17 +79,15 @@ def main(argv: Optional[list[str]] = None) -> int:
                     "1 broken, 2 unreadable.")
     v.add_argument("path", help="a line's history folder, data/history, or a .zip")
     v.add_argument("--anchor", metavar="TEXT",
-                   help="a chain head to check against, as the audit log's history_anchor "
-                        "record has it: \"<key> seq=N size=N records=N chain=<hex> ts=N\"")
+                   help="a chain head to check against, as data/history/anchors.log or the "
+                        "file next to an upload has it: \"<key> seq=N size=N records=N "
+                        "chain=<hex> ts=N\"")
     v.add_argument("--json", action="store_true", help="print the result as JSON")
     args = p.parse_args(argv)
     if args.command != "verify":
         p.print_help()
         return 2
     path = args.path
-    if not os.path.exists(path):
-        print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
-        return 2
     anchor = None
     if args.anchor is not None:
         anchor = parse_anchor(args.anchor)
@@ -87,17 +95,32 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(f"ser2netweb history: --anchor {args.anchor!r} is not a chain head",
                   file=sys.stderr)
             return 2
-    paths = _lines(path) if os.path.isdir(path) and anchor is None else []
-    paths = paths or [path]
+    if not os.path.exists(path) and (anchor is None or not os.path.isdir(
+            os.path.dirname(os.path.abspath(path)))):   # (a line folder gone is checked)
+        print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
+        return 2
+    jobs: list[tuple[str, Optional[dict[str, Any]]]] = []
+    if os.path.isdir(path) and not _is_line(path):
+        if anchor is not None:
+            # (a line folder emptied, or data/history with a line's head: that line's
+            # folder, there or not)
+            if os.path.basename(os.path.normpath(path)) != anchor["key"]:
+                jobs = [(os.path.join(path, anchor["key"]), anchor)]
+        else:
+            heads = read_anchors(os.path.join(path, ANCHORS))
+            keys = {os.path.basename(p) for p in _lines(path)} | set(heads)
+            jobs = [(os.path.join(path, k), heads.get(k)) for k in sorted(keys)]
+    jobs = jobs or [(path, anchor)]
     results = []
-    for one in paths:
+    for one, head in jobs:
         try:
-            results.append((one, verify_path(one, anchor)))
-        except (OSError, zipfile.BadZipFile, ValueError) as e:
-            print(f"ser2netweb history: {one}: can't be read: {e}", file=sys.stderr)
+            results.append((one, verify_path(one, head)))
+        except Exception as e:  # (an archive that is none, damaged, encrypted, too large)
+            print(f"ser2netweb history: {one}: can't be read: {type(e).__name__}: {e}",
+                  file=sys.stderr)
             return 2
     if args.json:
-        doc: Any = results[0][1] if len(results) == 1 and paths == [path] else \
+        doc: Any = results[0][1] if len(results) == 1 and jobs[0][0] == path else \
             {os.path.basename(os.path.normpath(p)): r for p, r in results}
         print(json.dumps(doc, indent=2, sort_keys=True))
     else:
