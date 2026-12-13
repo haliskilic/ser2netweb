@@ -4,6 +4,7 @@ The tests run where only the standard library (and ser2netweb's requirements) is
 so there is no YAML parser: the workflows keep a plain block layout (two-space indents,
 job ids at two spaces, their keys at four), which these helpers rely on.
 """
+import json
 import os
 import re
 
@@ -31,6 +32,25 @@ def key(block: str, name: str) -> str | None:
     """The value of a job-level `name: value` line (comments stripped), or None."""
     m = re.search(rf"(?m)^    {re.escape(name)}: (.*?)(?:\s+#.*)?$", block)
     return m.group(1) if m else None
+
+
+# ci.yml's draft pull requests: the reduced suite (a matrix key or an include written as
+# fromJSON(<DRAFT> && '<draft value>' || '<everyone else's>'))
+DRAFT = "github.event.pull_request.draft"
+_BY_DRAFT = re.compile(r"\$\{\{ fromJSON\(" + re.escape(DRAFT) + r" && '([^']*)' \|\| '([^']*)'\) \}\}$")
+
+
+def matrix_values(block: str, name: str) -> tuple[list, list]:
+    """A strategy.matrix key of a job: (its values for a draft pull request, for every other
+    run). A plain list is both; a fromJSON() by DRAFT gives the two lists it chooses from."""
+    m = re.search(rf"(?m)^        {re.escape(name)}: (.*)$", block)
+    assert m, f"no matrix key {name}"
+    value = m.group(1).split("  #", 1)[0].strip()
+    by_draft = _BY_DRAFT.match(value)
+    if by_draft:
+        return json.loads(by_draft.group(1)), json.loads(by_draft.group(2))
+    items = [v.strip().strip('"') for v in value.strip("[]").split(",") if v.strip()]
+    return items, items
 
 
 def needs(block: str) -> list[str]:

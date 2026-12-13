@@ -26,7 +26,7 @@ import re
 import sys
 import tarfile
 
-from _workflows import ROOT, jobs, read
+from _workflows import ROOT, jobs, matrix_values, read
 
 sys.path[:0] = [os.path.join(ROOT, "packaging", "homebrew"), ROOT]
 
@@ -262,9 +262,8 @@ def test_formula():
 def test_formula_python():
     """python@PYTHON is the newest Python of CI's required test matrix."""
     test = jobs(read("ci.yml"))["test"]
-    versions = re.search(r"python-version: \[([^\]]*)\]", test).group(1)
-    newest = max((v.strip().strip('"') for v in versions.split(",")),
-                 key=lambda v: tuple(int(n) for n in v.split(".")))
+    versions = matrix_values(test, "python-version")[1]   # (not a draft's reduced suite)
+    newest = max(versions, key=lambda v: tuple(int(n) for n in v.split(".")))
     assert mf.PYTHON == newest, (mf.PYTHON, newest)
     print(f"python@{mf.PYTHON}: the newest Python CI's test matrix requires  OK")
 
