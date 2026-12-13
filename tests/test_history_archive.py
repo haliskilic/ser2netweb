@@ -130,7 +130,7 @@ def test_crypto():
         return
     secret = crypto.derive("correct horse battery", log2_n=10)
     assert crypto.secret_problem(secret) is None
-    assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
+    assert set(secret) == {"v", "kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
         "the public key and the authentication key, nothing that decrypts"
     data = json.dumps({"users": [], "x": "y" * 40}).encode()
     blob = crypto.encrypt(data, secret, "4157000000000002", 1_797_000_000 * 10**9, 7)
@@ -161,7 +161,8 @@ def test_crypto():
             raise AssertionError("config.json's backup_secret decrypted a backup")
     # N1: whoever reads the backups (every header shows the public key) can't make one: a
     # backup made with the right public key but another authentication key is refused
-    forged_secret = {"kdf": "scrypt", "salt": h["salt"], "log2_n": h["log2_n"], "r": h["r"],
+    forged_secret = {"v": 4, "kdf": "scrypt", "salt": h["salt"], "log2_n": h["log2_n"],
+                     "r": h["r"],
                      "p": h["p"], "public": h["public"], "auth": "11" * 32}
     forged = crypto.encrypt(b'{"users": [{"username": "evil"}]}', forged_secret)
     # ... and with the header's authentication key id copied in too (the tag says no)
@@ -260,8 +261,22 @@ def test_crypto():
                            capture_output=True, timeout=120)
         assert r.returncode == 0 and r.stdout == data, (r.returncode, r.stderr[-500:])
         said = r.stderr.decode()
-        assert "backup #7 of node 4157000000000002" in said and "authenticated" in said, said
+        assert "backup #7 of node 4157000000000002" in said and \
+            "made with this passphrase's keys" in said, said
         assert "config-y.json.enc" in said and "#9" in said, said
+        # L3: a dangling link, a FIFO and a folder named like a backup next to it: looked
+        # past (no traceback, no hang)
+        if hasattr(os, "symlink"):
+            os.symlink(os.path.join(tmp, "gone.json.enc"), os.path.join(tmp, "a.json.enc"))
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(os.path.join(tmp, "b.json.enc"))
+        os.mkdir(os.path.join(tmp, "c.json.enc"))
+        r = subprocess.run([sys.executable, os.path.join(root, "ser2netweb.py"), "backup",
+                            "decrypt", enc, "-o", "-", "--passphrase-file", pw],
+                           capture_output=True, timeout=60)
+        assert r.returncode == 0 and r.stdout == data, (r.returncode, r.stderr[-500:])
+        # N3: a time no calendar has is said as a number, not a traceback
+        assert "ns" in crypto.made_text({**h, "made_ns": 10**30})
     print("crypto: X25519 to a key the passphrase gives, sealed with an authentication key it "
           "gives too (HKDF over the shared secret and it, the header as AAD): the passphrase "
           "alone decrypts, a backup made from a header alone is refused; node, time and "
@@ -769,7 +784,8 @@ def test_backup():
             blob = open(encs[0], "rb").read()
             plain = crypto.decrypt(blob, "backup passphrase 1")
             h1 = crypto.header_of(blob)
-            assert h1["node"] == "4157000000000002" and h1["number"] == 1, h1
+            import time as _t
+            assert h1["node"] == "4157000000000002" and h1["number"] >= int(_t.time()) - 60, h1
             config_json = open(a.state.store.path, "rb").read()
             assert plain == crypto.without_session_key(config_json)
             assert b'"secret_key"' in config_json and b'"secret_key"' not in plain, \
@@ -780,7 +796,7 @@ def test_backup():
             assert side.startswith(hashlib.sha256(blob).hexdigest()) and "decrypt" in side
             assert crypto.auth_id(bytes.fromhex(secret["auth"])).hex() in side and \
                 secret["auth"] not in side, "the .sha256 names the keys, never one itself"
-            assert "backup #1 of" in side, side
+            assert f"backup #{h1['number']} of" in side, side
             assert a.loop.run_until_complete(arch.round(dest.id))
             assert len([1 for _d, _s, ns in os.walk(out) for n in ns
                         if n.endswith(".json.enc")]) == 1, "unchanged: not sent again"
@@ -789,8 +805,18 @@ def test_backup():
             encs = sorted((os.path.join(d, n) for d, _s, ns in os.walk(out) for n in ns
                            if n.endswith(".json.enc")), key=os.path.getmtime)
             assert len(encs) == 2, "config.json changed: sent"
-            assert crypto.header_of(open(encs[-1], "rb").read())["number"] == 2, \
-                "one number more for each config.json backed up"
+            h2 = crypto.header_of(open(encs[-1], "rb").read())
+            assert h2["number"] > h1["number"], "a larger number for each config.json"
+            # L2: archive.json lost (a node rebuilt): the numbers still go up
+            arch._backup_no = {}
+            for d in a.state.config.history.archive.destinations:
+                (arch._marks.get(d.id) or {}).pop("backup", None)
+            assert a.loop.run_until_complete(arch.round(dest.id))
+            encs = sorted((os.path.join(d, n) for d, _s, ns in os.walk(out) for n in ns
+                           if n.endswith(".json.enc")), key=os.path.getmtime)
+            h3 = crypto.header_of(open(encs[-1], "rb").read())
+            assert h3["number"] >= h2["number"] or h3["number"] >= int(_t.time()) - 60, \
+                (h2, h3)
             # T6: a new passphrase gives both keys anew; the older backups still open with
             # the old passphrase (and only with it)
             a.loop.run_until_complete(arch.set_passphrase("backup passphrase 2"))
@@ -1211,7 +1237,7 @@ def test_export_error_keeps_watermark():
         am.write_archive = gone
         try:
             arch._make(a.state.history.reader(MKEY), MKEY, "PLC 1", "raw", False, p, None,
-                       am.FILE_OUTPUT_MAX, dest.id)
+                       dest)
         except am.NotMade as e:
             assert "raw archive of segments 1-1" in str(e), e
         else:
@@ -1779,7 +1805,7 @@ def test_backup_when_lines_fail_and_snapshots():
                 p = am.Plan(after=snaps[-1] - 1, upto=snaps[-1], missed=None, seqs=None,
                             more=False)
                 made = arch._make(reader, MKEY, "PLC 1", "jsonl", False, p, None,
-                                  am.FILE_OUTPUT_MAX, dest.id)
+                                  dest)
                 os.remove(made.path)
                 assert made.count == 0, made
             _stop(a)
@@ -1848,6 +1874,161 @@ def test_finish_intent_checks_digest():
     print("an intent's file with another SHA-256 is made again  OK")
 
 
+def test_transient_read_error_is_retried():
+    """F1: a read error that may go by (EMFILE, a file another program holds) is no damage:
+    the line is tried again later, the block is not passed over; a block whose bytes are
+    wrong once but read fine again is not passed over either."""
+    import errno
+    from ser2netweb.history import reader as hr
+    from ser2netweb.history.records import FormatError
+    for kind in ("io", "format-once"):
+        with App(config()) as a:
+            _start(a)
+            arch = a.state.archive
+            _traffic(a, MKEY, 300, size=60)
+            dest = _add(a, lines=[MKEY])
+            assert a.loop.run_until_complete(arch.round(dest.id)) is True
+            before = arch.status(dest.id)["lines"][MKEY]["no"]
+            _traffic(a, MKEY, 300, size=60, seed=7)
+            real = hr.HistoryReader._block
+            hit = []
+
+            def flaky(self, info, ref):
+                if not hit and ref.first_no == before + 1:
+                    hit.append(ref.first_no)
+                    if kind == "io":
+                        raise OSError(errno.EMFILE, "Too many open files")
+                    raise FormatError("the block's checksum is wrong (once)")
+                return real(self, info, ref)
+
+            hr.HistoryReader._block = flaky
+            try:
+                assert a.loop.run_until_complete(arch.round(dest.id)) is False
+            finally:
+                hr.HistoryReader._block = real
+            st = arch.status(dest.id)
+            assert hit and st["lines"][MKEY]["no"] == before, (kind, st["lines"])
+            assert "tried again later" in st["error"] and not st["damaged"], (kind, st)
+            assert a.loop.run_until_complete(arch.round(dest.id, ["asked"])) is True
+            nos, _files = _numbers(os.path.join(a.tmp, "archive"))
+            assert sorted(set(nos)) == _all_numbers(a, MKEY), kind
+            assert not arch.status(dest.id)["damaged"]
+            _stop(a)
+    print("a read error that may go by, or a block that reads fine again: tried again "
+          "later, never passed over  OK")
+
+
+def test_dropped_while_waiting():
+    """F2: a segment the line drops while the file waits for the make thread is said as
+    missed (count, the file and its .sha256, a GAP note in the line), never claimed; L6: the
+    disk room is reserved in the make thread, when the build starts."""
+    import threading as _th
+    with App(config(history={"default_mb": 100, "lines": {MKEY: {"mb": 1}}})) as a:
+        _start(a)
+        arch = a.state.archive
+        _traffic(a, MKEY, 6000, size=60)
+        reader = a.state.history.reader(MKEY)
+        infos = [i for i in reader.segments() if i.blocks]
+        first_seg = (infos[0].blocks[0].first_no, infos[0].blocks[-1].last_no)
+        dest = _add(a, lines=[MKEY], format="jsonl")
+        real_make, real_reserve = arch._make, arch._reserve
+        dropped, reserved_in = [], []
+
+        def queued(*args, **kw):
+            if not dropped:   # (the disk ran low while the file waited)
+                dropped.append(a.state.history.store(MKEY)._drop_for_room())
+            return real_make(*args, **kw)
+
+        def reserve(*args, **kw):
+            reserved_in.append(_th.current_thread().name)
+            return real_reserve(*args, **kw)
+
+        arch._make, arch._reserve = queued, reserve
+        try:
+            assert a.loop.run_until_complete(arch.round(dest.id, ["asked"])) is True
+        finally:
+            del arch._make, arch._reserve
+        assert dropped == [True], dropped
+        assert reserved_in and all(n.startswith("history-archive-make") for n in reserved_in), \
+            reserved_in
+        st = arch.status(dest.id)
+        n = first_seg[1] - first_seg[0] + 1
+        assert st["missed"] >= n, (st["missed"], n)
+        out = os.path.join(a.tmp, "archive")
+        sides = "".join(open(os.path.join(d, f), encoding="utf-8").read()
+                        for d, _s, fs in os.walk(out) for f in fs if f.endswith(".sha256"))
+        assert f"not archived: records {first_seg[0]}-" in sides, sides[:600]
+        assert f"# records {first_seg[0]}-" not in sides, "never claimed"
+        assert any("dropped records" in x for x in a.lines)
+        _stop(a)
+    print("a segment dropped while the file waited: missed, said, never claimed; room "
+          "reserved when the build starts  OK")
+
+
+def test_notify_backoff_and_restart():
+    """L4: archive_failing at the 3rd failure in a row, then at most once a day; L5: a
+    pending retry (of the destination, of a line) survives a restart."""
+    holder = {}
+    real_mono = am._mono
+    t = [1000.0]
+    am._mono = lambda: t[0]
+    try:
+        said = []
+        for failures in range(1, 60):   # (a destination tried every 30 minutes for a day)
+            t[0] += 1800
+            said.append(am.ArchiveManager._time_to_say(holder, failures))
+        assert said.count(True) == 2 and said.index(True) == 2, said
+        assert am.ArchiveManager._time_to_say({}, 1, at_once=True)
+    finally:
+        am._mono = real_mono
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 20)
+        a.state.history.line(BKEY).event("bus-state", state="error-active")
+        a.state.history.store(BKEY).flush().result(timeout=60)
+        arch = a.state.archive
+        blocked = os.path.join(a.tmp, "a-file")
+        with open(blocked, "w") as fh:
+            fh.write("x")
+        dest = _add(a, folder=os.path.join(blocked, "sub"), schedule="daily")
+        assert a.loop.run_until_complete(arch.round(dest.id)) is False
+        out = os.path.join(a.tmp, "archive")
+        os.makedirs(out)
+        with open(os.path.join(out, "PLC_1"), "w") as fh:
+            fh.write("x")
+        d2 = _add(a, name="two", template="{line}/{seq}.{ext}", schedule="daily")
+        assert a.loop.run_until_complete(arch.round(d2.id)) is False
+        a.loop.run_until_complete(arch.close())
+        fresh = am.ArchiveManager(a.state)
+        a.state.archive = fresh
+        a.loop.run_until_complete(fresh.start())
+        st = fresh._st(dest.id)
+        assert st["failures"] == 1 and st["retry"] and st["state"] == "failing", st
+        assert st["retry_at"] <= am._mono() + am.backoff(1) + 1, st
+        line = fresh._st(d2.id)["line_errors"][MKEY]
+        assert line["failures"] == 1 and line["retry_at"] <= am._mono() + am.backoff(1) + 1
+        assert fresh.status(d2.id)["line_next_try"][MKEY]
+        _stop(a)
+    print("archive_failing at the 3rd failure, then once a day; a pending retry survives a "
+          "restart  OK")
+
+
+def test_draft_secret_refused():
+    """L1: a backup_secret of an earlier draft (the same field names, another derivation)
+    is refused: dropped at load with a word, the passphrase to be set again."""
+    if not need("cryptography", what="encrypted configuration backups"):
+        return
+    secret = crypto.derive("correct horse battery", log2_n=10)
+    draft = {k: v for k, v in secret.items() if k != "v"}
+    assert "earlier draft" in (crypto.secret_problem(draft) or "")
+    assert crypto.secret_problem(secret) is None
+    with App(config(history={"archive": {"backup_secret": draft}})) as a:
+        assert not a.state.config.history.archive.backup_secret
+        assert any("backup_secret" in n for n in a.state.config.load_notes), \
+            a.state.config.load_notes
+    print("a draft's backup key: refused, set the passphrase again  OK")
+
+
 if __name__ == "__main__":
     test_template()
     test_crypto()
@@ -1882,4 +2063,8 @@ if __name__ == "__main__":
     test_backup_when_lines_fail_and_snapshots()
     test_broken_transfer_leaves_no_part()
     test_finish_intent_checks_digest()
+    test_transient_read_error_is_retried()
+    test_dropped_while_waiting()
+    test_notify_backoff_and_restart()
+    test_draft_secret_refused()
     print("\nPASS: the traffic history's archive destinations")

@@ -20,7 +20,8 @@ HKDF's info and as the associated data. So:
     for the day the node is lost. A new passphrase gives both keys anew.
 
 The header also names the node (config.json's instance_id), when the backup was made and its
-number (one more for each change of config.json the node backed up), all authenticated: an
+number (larger for each change of config.json the node backed up: at least the Unix time in
+seconds, so it never starts again), all authenticated: an
 older backup put under a newer name is told apart. A file is
 
     "S2NWBAK4" | kdf 1 (scrypt) | log2(N) | r | p | salt (16) | recipient public key (32)
@@ -45,6 +46,7 @@ import hashlib
 import json
 import os
 import secrets
+import stat
 import struct
 import sys
 import tempfile
@@ -65,6 +67,7 @@ INFO_ID = b"ser2netweb backup auth id v4"
 PASSPHRASE_MIN, PASSPHRASE_MAX = 10, 1024
 BACKUP_MAX = 64 * 1024 * 1024       # a config.json is far smaller: larger is no backup
 EXTENSION = "json.enc"
+SECRET_VERSION = 4                  # backup_secret["v"]: the keys of this format's derivation
 
 
 class DecryptError(ValueError):
@@ -122,14 +125,16 @@ def auth_id(auth: bytes) -> bytes:
 
 def derive(passphrase: str, log2_n: Optional[int] = None,
            salt: Optional[bytes] = None) -> dict[str, Any]:
-    """What config.json keeps of a passphrase (the backup_secret): {"kdf": "scrypt",
-    "salt", "log2_n", "r", "p", "public", "auth"} (hex): the public key and K_auth, nothing
-    that decrypts. Blocking: about a second of CPU and 128 MB. Needs cryptography."""
+    """What config.json keeps of a passphrase (the backup_secret): {"v": 4, "kdf":
+    "scrypt", "salt", "log2_n", "r", "p", "public", "auth"} (hex): the public key and K_auth,
+    nothing that decrypts. Blocking: about a second of CPU and 128 MB. Needs
+    cryptography."""
     log2_n = LOG2_N if log2_n is None else log2_n
     salt = salt if salt is not None else secrets.token_bytes(SALT_LEN)
     private, auth = _keys(passphrase, salt, log2_n)
-    return {"kdf": "scrypt", "salt": salt.hex(), "log2_n": log2_n, "r": R, "p": P,
-            "public": _raw_public(private.public_key()).hex(), "auth": auth.hex()}
+    return {"v": SECRET_VERSION, "kdf": "scrypt", "salt": salt.hex(), "log2_n": log2_n,
+            "r": R, "p": P, "public": _raw_public(private.public_key()).hex(),
+            "auth": auth.hex()}
 
 
 def _hex_of(value: Any, length: int) -> Optional[bytes]:
@@ -147,6 +152,8 @@ def secret_problem(secret: Any) -> Optional[str]:
         return "not a backup key"
     if "key" in secret:
         return "a key of an earlier draft that decrypts on its own: set the passphrase again"
+    if secret.get("v") != SECRET_VERSION:   # (an earlier draft's keys: same names, other
+        return "a key of an earlier draft: set the passphrase again"   # derivation)
     try:
         log2_n, r, p = int(secret["log2_n"]), int(secret["r"]), int(secret["p"])
     except (KeyError, TypeError, ValueError):
@@ -253,9 +260,12 @@ def decrypt(blob: bytes, passphrase: str) -> bytes:
 
 def made_text(head: dict[str, Any]) -> str:
     """"backup #n of node <id>, made <local time>" of a header."""
-    when = datetime.datetime.fromtimestamp(head["made_ns"] / 1e9).astimezone()
-    return (f"backup #{head['number']} of node {head['node']}, made "
-            f"{when.isoformat(timespec='seconds')}")
+    try:
+        when = datetime.datetime.fromtimestamp(head["made_ns"] / 1e9).astimezone().isoformat(
+            timespec="seconds")
+    except (OverflowError, ValueError, OSError):   # (a time no calendar has)
+        when = f"at {head['made_ns']} ns"
+    return f"backup #{head['number']} of node {head['node']}, made {when}"
 
 
 def key_names(secret: dict[str, Any]) -> str:
@@ -278,26 +288,39 @@ def without_session_key(data: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------- the command
+def _later(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Was backup `a` made after `b`? (its time, then its number)"""
+    return (a["made_ns"], a["number"]) > (b["made_ns"], b["number"])
+
+
 def _newer_next_to(path: str, head: dict[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
-    """A backup of the same node with a higher number in the same folder (its header only:
-    not authenticated until it is decrypted itself)."""
+    """A backup of the same node made later, in the same folder (its header only: not
+    authenticated until it is decrypted itself). Only plain files are looked at (no link, no
+    FIFO or device: nothing that hangs or points elsewhere)."""
     folder = os.path.dirname(os.path.abspath(path))
     best: Optional[tuple[str, dict[str, Any]]] = None
     try:
         names = sorted(os.listdir(folder))
+        mine = os.stat(path)
     except OSError:
         return None
     for name in names:
-        full = os.path.join(folder, name)
-        if not name.endswith("." + EXTENSION) or os.path.samefile(full, path):
+        if not name.endswith("." + EXTENSION):
             continue
+        full = os.path.join(folder, name)
         try:
-            with open(full, "rb") as fh:
+            st = os.lstat(full)
+            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) == (mine.st_dev,
+                                                                        mine.st_ino):
+                continue
+            fd = os.open(full, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                         | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+            with os.fdopen(fd, "rb") as fh:
                 other = header_of(fh.read(HEADER.size + TAG_LEN))
         except (OSError, DecryptError):
             continue
-        if other["node"] == head["node"] and other["number"] > head["number"] and (
-                best is None or other["number"] > best[1]["number"]):
+        if other["node"] == head["node"] and _later(other, head) and (
+                best is None or _later(other, best[1])):
             best = (name, other)
     return best
 
@@ -379,11 +402,11 @@ def main(argv: list[str]) -> int:
     except DecryptError as e:
         print(f"ser2netweb backup: {args.file}: {e}", file=sys.stderr)
         return 1
-    said = f"{made_text(head)} (authenticated: made by a node of this passphrase)"
+    said = f"{made_text(head)} (authenticated: made with this passphrase's keys)"
     newer = _newer_next_to(args.file, head)
     if newer is not None:
-        said += (f"; NOTE: {newer[0]} next to it says it is backup #{newer[1]['number']} "
-                 "of the same node, a newer one")
+        said += (f"; NOTE: {newer[0]} next to it says it is {made_text(newer[1])}: a later "
+                 "one of the same node")
     if out == "-":
         sys.stdout.buffer.write(data)
         sys.stdout.flush()

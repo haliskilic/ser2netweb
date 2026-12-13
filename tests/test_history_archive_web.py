@@ -247,7 +247,7 @@ def test_secrets_and_changes(a, sessions):
             st, doc, _ = change("PUT", "/passphrase", {"passphrase": PASSPHRASE})
             assert st == 200 and doc == {"backup_passphrase": True}, (st, doc)
             secret = a.state.config.history.archive.backup_secret
-            assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
+            assert set(secret) == {"v", "kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
                 "only the public key and the authentication key are kept"
             st, doc, _ = api(a, "GET", "/api/v1/history/archive", admin)
             assert doc["backup_passphrase"] and secret["public"] not in json.dumps(doc)
