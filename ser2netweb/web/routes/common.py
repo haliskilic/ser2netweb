@@ -298,9 +298,11 @@ class Ctx:
                       headers: Mapping[str, str] | None = None, **ctx: Any) -> HTMLResponse:
         """render() in a worker thread: for the panels that refresh themselves, whose
         render would hold up every bridge on the event loop for as long as it takes (the
-        page's language, a context variable, goes along)."""
-        template = self.templates.get_template(name)
-        body = await asyncio.to_thread(template.render, page_context(self.templates, request, ctx))
+        page's language, a context variable, goes along). The template is loaded there too
+        (a page's first render compiles it and the templates it extends)."""
+        context = page_context(self.templates, request, ctx)
+        body = await asyncio.to_thread(
+            lambda: self.templates.get_template(name).render(context))
         return HTMLResponse(body, status_code=status_code, headers=headers)
 
     def set_session(self, response: Response, request: Request, user: User) -> None:

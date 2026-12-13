@@ -518,7 +518,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
 
         with _as_owner_of(data_dir):
             if os.path.isfile(config_path):
-                kept = ConfigStore(config_path).backup_current()
+                kept = ConfigStore(config_path).backup_current(author={  # (see updates/service.py)
+                    "user": "", "via": "file", "ip": "", "what": "kept before an update"})
                 if kept:
                     say(f"config.json is kept as backups/{kept}")
         if staged["state"] == stage.UNVERIFIED:
@@ -719,6 +720,9 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
     if argv[:1] == ["--console-regex-worker"]:  # a frozen build's console regex process
         from .sequences import regexwork
         return regexwork.worker_main()
+    if argv[:1] == ["--change-history-worker"]:  # a frozen build's change history process
+        from . import changes
+        return changes.worker_main()
     if argv[:1] == ["helper"]:
         return run_helper(argv[1:])
     args = parse_args(argv)

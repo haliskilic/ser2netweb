@@ -98,7 +98,7 @@ def file_state(path: str):
 
 def backups(data: str) -> list[str]:
     d = os.path.join(data, "backups")
-    return sorted(os.listdir(d)) if os.path.isdir(d) else []
+    return sorted(n for n in os.listdir(d) if n.startswith("config-")) if os.path.isdir(d) else []
 
 
 def read_text(path: str) -> str:

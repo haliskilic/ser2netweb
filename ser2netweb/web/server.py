@@ -24,7 +24,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.templating import Jinja2Templates
 
-from .. import __version__, clock, i18n, licences
+from .. import __version__, changes, clock, i18n, licences
 from ..config import node_name
 from ..engine import netguard
 from ..explain import explain
@@ -164,17 +164,22 @@ def _monitoring_refusal(request: Request, path: str) -> PlainTextResponse | None
 
 
 async def _answer(request: Request, call_next: RequestResponseEndpoint,
-                  state: AppState) -> Response:
+                  state: AppState, user: str, via: str) -> Response:
     """The handler's answer. One that failed with an exception (answered 500 by
     server_error) is logged here, as the request line it would have had; its traceback
-    reaches all.log through uvicorn's error log (logsetup.LibraryLogHandler)."""
+    reaches all.log through uvicorn's error log (logsetup.LibraryLogHandler). `user` and
+    `via`: who writes what the handler saves to config.json (changes.set_author: the
+    change history's author of a version)."""
+    ip = client_ip(request)
+    author = changes.set_author(user, via, ip, f"{request.method} {proxy.route_path(request)}")
     try:
         return await call_next(request)
     except Exception as e:
-        ip = client_ip(request)
         state.log(f"HTTP {ip} {request.method} {proxy.route_path(request)} -> 500 "
                   f"({type(e).__name__}: {e})")
         raise
+    finally:
+        changes.reset_author(author)
 
 
 class GuardMiddleware(BaseHTTPMiddleware):
@@ -227,7 +232,11 @@ class GuardMiddleware(BaseHTTPMiddleware):
                                   f"HTTP {ip} {request.method} {path} -> {early.status_code}")
             return early
 
-        response = await _answer(request, call_next, state)
+        user = getattr(request.state, "user", None)
+        response = await _answer(
+            request, call_next, state,
+            (user.username if user.source != "anonymous" else "(no login)") if user else "",
+            changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
 
         # all.log: every state-changing request, plus meaningful page loads (skip the
         # static assets and the periodic poll endpoints), or less (admin_ui.request_log)
@@ -340,7 +349,9 @@ class GuardMiddleware(BaseHTTPMiddleware):
             state.log_refused((ip, early.status_code),
                               f"HTTP {ip} {request.method} {path} -> {early.status_code}{by}")
             return early
-        response = await _answer(request, call_next, state)
+        response = await _answer(request, call_next, state,
+                                 token.audit_label if token is not None else "",
+                                 changes.VIA_REST)
         if not (request.method in ("GET", "HEAD") and response.status_code < 400
                 and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
             by = f" by {token.audit_label}" if token is not None else ""

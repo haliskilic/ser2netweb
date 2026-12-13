@@ -234,7 +234,8 @@ def prepare_config(config_path: str, reconfigure: bool = False):
             # not validated: what this config breaks was accepted just above, so a check
             # could only fail on a file it looks for that went away since, and that must
             # not stop the start either (under a restart policy: over and over)
-            store.save(config, validate=False)
+            store.save(config, validate=False,  # (its author: ser2netweb itself, changes.py)
+                       author={"user": "", "via": "system", "ip": "", "what": "start-up"})
         except OSError as e:  # read-only/full data dir, config.json mounted on its own
             if first_run:
                 raise SystemExit(f"ser2netweb: cannot create the configuration: "

@@ -1692,6 +1692,10 @@ def main():
                     page.goto(f"{base}/settings?restore=config-20260101T000000Z.json#backups")
                     page.wait_for_selector("#backups h3")
                     check(f"{lang} restore preview @{w}")
+                    # the change history: the versions and the differences from that backup
+                    page.goto(f"{base}/changes?a=config-20260101T000000Z.json&b=live")
+                    page.wait_for_selector("#changes-versions")
+                    check(f"{lang} change history @{w}")
                     page.goto(f"{base}/settings/totp")   # the key and the otpauth:// link
                     page.wait_for_selector("section.panel .token-box")
                     check(f"{lang} two-factor setup @{w}")

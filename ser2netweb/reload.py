@@ -16,7 +16,9 @@ same way (CanManager.apply: a bus whose adapter, bus or record settings changed 
 another change is applied to it live). The file's mappings and CAN buses are their new
 defaults (ser2netweb/live.py, rebase): one with a live change keeps it (a live change against
 the new default then), and the reload is refused when a live change kept would clash with
-them. A reload writes nothing. The admin UI's certificate files, and
+them. A reload doesn't write config.json; the file it applied is kept in backups/ (unless
+it is the newest backup already), as a version of the change history (ser2netweb/changes.py).
+The admin UI's certificate files, and
 those of the TLS listeners of unchanged mappings, are read again for new connections
 (ser2netweb/tlsreload.py). The admin UI's address can't move while it listens: a changed one is
 reported, and used from the next start.
@@ -28,8 +30,8 @@ import dataclasses
 import json
 from typing import Any, Optional
 
-from . import live, sdnotify, tlsreload
-from .config import AppConfig, ConfigError, mqtt_clashes
+from . import changes, live, sdnotify, tlsreload
+from .config import AppConfig, ConfigError, fill_missing_ids, mqtt_clashes
 from .engine.access import server_ssl
 
 
@@ -241,7 +243,7 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     (applied, one line saying what happened or why nothing did)."""
     sdnotify.reloading()
     try:
-        ok, message = await _reload(state)
+        ok, message = await _reload(state, _author(source, user))
     except Exception as e:  # a bug: say so, and keep serving
         ok, message = False, f"reload failed: {type(e).__name__}: {e}"
         state.log(f"ERROR: config.json reload ({source}) failed: {e!r}")
@@ -262,7 +264,17 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     return ok, text
 
 
-async def _reload(state) -> tuple[bool, str]:
+def _author(source: str, user: str) -> dict[str, Any]:
+    """Who reloads (the version's author, changes.py): the page's account (Settings), the
+    command line, a SIGHUP."""
+    if source == "SIGHUP":
+        return {"user": "", "via": changes.VIA_SIGNAL, "ip": "", "what": "SIGHUP"}
+    if source == "command line":
+        return {"user": user, "via": changes.VIA_CLI, "ip": "", "what": "--reload"}
+    return changes.current_author()
+
+
+async def _reload(state, author: dict[str, Any]) -> tuple[bool, str]:
     cur = state.config
     async with state.config_lock:
         try:
@@ -270,6 +282,9 @@ async def _reload(state) -> tuple[bool, str]:
             raw = json.loads(text)
             if not isinstance(raw, dict):
                 raise ValueError("not a JSON object")
+            # (a mapping or CAN bus without an id gets the one derived from itself, as every
+            # reading of it does: the change history reads the version kept below alike)
+            fill_missing_ids(raw)
             new = AppConfig.from_dict(raw)
             keep_env_address(new.admin_ui)
         except FileNotFoundError:
@@ -319,6 +334,9 @@ async def _reload(state) -> tuple[bool, str]:
         cur.tolerated = {**still, **live_still}
         state.store.note_read(seen)  # in use now: a save no longer replaces an outside edit
         state.store.replaced_edit = None
+        # the defaults it set are a version of the configuration: kept in backups/ as a
+        # save keeps what it writes, so the change history (changes.py) has it, at this time
+        await asyncio.to_thread(state.store.backup_current, author, text)
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []
