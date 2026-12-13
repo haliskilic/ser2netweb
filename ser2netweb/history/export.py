@@ -206,18 +206,23 @@ def safe_line(text: str) -> str:
     return text.translate(_LINE_TABLE)
 
 
-# a cell a spreadsheet would run as a formula: = + - @ (also full width), TAB, CR
+# a cell a spreadsheet would run as a formula: = + - @ (also full width), TAB, CR, also
+# after blanks and zero-width characters (an importer that trims them)
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\uff1d", "\uff0b", "\uff0d", "\uff20")
+_ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u180e"
 
 
 def csv_cell(value: Any) -> Any:
     """A CSV cell that no spreadsheet runs as a formula: text that begins with = + - @,
-    TAB or CR gets a ' in front (the hex column keeps the bytes exactly); controls and
-    line separators as in safe_line."""
+    TAB or CR, also after blanks or zero-width characters, gets a ' in front (the hex
+    column keeps the bytes exactly); controls and line separators as in safe_line."""
     if not isinstance(value, str):
         return value
     value = safe_line(value)
-    return "'" + value if value.startswith(_FORMULA_START) else value
+    bare = value.lstrip()
+    while bare and bare[0] in _ZERO_WIDTH:
+        bare = bare[1:].lstrip()
+    return "'" + value if bare.startswith(_FORMULA_START) else value
 
 
 def time_text(ns: int, utc: bool = False) -> str:
@@ -410,12 +415,18 @@ def _events(line: _Line, start: Optional[int], end: Optional[int],
     (So the filters are applied here, after the reader, on every record of the range.)
     The scan stops at the next block once opts["cancel"] is set (ExportError)."""
     match = None
+    nos: Optional[tuple[int, int]] = None
     if filters:
-        match = line.reader._filter(filters.get("session"), filters.get("direction"),
-                                    filters.get("types"), filters.get("text"),
-                                    filters.get("hex"), filters.get("can_id"),
-                                    filters.get("can_mask"))[0]
-    for ev in line.reader.iter_events(start, end, types=_ALL_TYPES, cancel=line.cancel):
+        match, lo_no, hi_no = line.reader._filter(
+            filters.get("session"), filters.get("direction"), filters.get("types"),
+            filters.get("text"), filters.get("hex"), filters.get("can_id"),
+            filters.get("can_mask"))[:3]
+        if (lo_no, hi_no) != (0, 1 << 63):
+            # (a session's record range: a block outside it holds none of its records and
+            # none of the device side's in its time, damaged or not, so it isn't read)
+            nos = (lo_no, hi_no)
+    for ev in line.reader.iter_events(start, end, types=_ALL_TYPES, cancel=line.cancel,
+                                      blocks=nos):
         why = damage_of(ev)
         if why is not None:
             raise ExportError(f"the history of {line.key} can't be read on ({why}): what was "
@@ -939,6 +950,10 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
             entries = info.footer.meta.get("sessions") or []
         else:
             entries = list(reader._open_summary(info).values())
+            if info.damage:   # (a block of the segment being written can't be read)
+                raise ExportError(f"the session list can't be read on ({info.damage}): what "
+                                  "was written so far is incomplete; `ser2netweb history "
+                                  "verify` checks the line")
         for e in entries:
             if not isinstance(e, dict) or not isinstance(e.get("sid"), int):
                 continue
