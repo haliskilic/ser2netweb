@@ -123,7 +123,7 @@ def make_state(tmp, **updates):
     st.lines, st.audits = [], []
     st.log = st.lines.append
     st.audit = lambda ip, action, detail="", user="": st.audits.append((ip, action, detail, user))
-    st.store = types.SimpleNamespace(backup_current=lambda: "")
+    st.store = types.SimpleNamespace(backup_current=lambda **_kw: "")
     return st
 
 

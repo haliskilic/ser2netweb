@@ -31,7 +31,7 @@ import json
 from typing import Any, Optional
 
 from . import changes, live, sdnotify, tlsreload
-from .config import AppConfig, ConfigError, mqtt_clashes
+from .config import AppConfig, ConfigError, fill_missing_ids, mqtt_clashes
 from .engine.access import server_ssl
 
 
@@ -282,6 +282,9 @@ async def _reload(state, author: dict[str, Any]) -> tuple[bool, str]:
             raw = json.loads(text)
             if not isinstance(raw, dict):
                 raise ValueError("not a JSON object")
+            # (a mapping or CAN bus without an id gets the one every reading of this text
+            # gives it: the change history reads the version kept below alike)
+            fill_missing_ids(raw, text)
             new = AppConfig.from_dict(raw)
             keep_env_address(new.admin_ui)
         except FileNotFoundError:
@@ -333,7 +336,7 @@ async def _reload(state, author: dict[str, Any]) -> tuple[bool, str]:
         state.store.replaced_edit = None
         # the defaults it set are a version of the configuration: kept in backups/ as a
         # save keeps what it writes, so the change history (changes.py) has it, at this time
-        await asyncio.to_thread(state.store.backup_current, author)
+        await asyncio.to_thread(state.store.backup_current, author, text)
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []

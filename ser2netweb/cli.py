@@ -518,7 +518,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
 
         with _as_owner_of(data_dir):
             if os.path.isfile(config_path):
-                kept = ConfigStore(config_path).backup_current()
+                kept = ConfigStore(config_path).backup_current(author={  # (see updates/service.py)
+                    "user": "", "via": "file", "ip": "", "what": "kept before an update"})
                 if kept:
                     say(f"config.json is kept as backups/{kept}")
         if staged["state"] == stage.UNVERIFIED:

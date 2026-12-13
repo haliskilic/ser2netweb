@@ -28,7 +28,7 @@
   <summary><strong>{{ x.name|softbreak }}</strong> <span class="tag">{{ x.label }}</span></summary>
   {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
   {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
-  {% if diff.restorable and allowed and x.change == 'removed' and diff.b == 'live' and x.secrets %}<p class="muted">{{ _("Restored as new, its secret fields stay empty and must be filled in: %(fields)s.", fields=x.secrets|join(', ')) }}</p>{% endif %}
+  {% if diff.restorable and allowed and x.change != 'added' and x.missing %}<p class="muted">{{ _("Restored, these secret fields stay empty and must be filled in: %(fields)s.", fields=x.missing) }}</p>{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' %}
   {% set question = _('Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) if kind == 'mapping' else _('Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) %}
   <form method="post" action="{{ base }}/changes/restore" class="inline" data-confirm="{{ question }}">
@@ -37,7 +37,7 @@
     <input type="hidden" name="kind" value="{{ kind }}">
     <input type="hidden" name="id" value="{{ x.id }}">
     {{ back_fields() }}
-    <button class="btn sm" type="submit">{% if x.change == 'removed' and diff.b == 'live' %}{{ _("Restore as it was (as new)") }}{% else %}{{ _("Restore as it was") }}{% endif %}</button>
+    <button class="btn sm" type="submit">{% if x.as_new %}{{ _("Restore as it was (as new)") }}{% else %}{{ _("Restore as it was") }}{% endif %}</button>
   </form>
   {% endif %}
 </details>
@@ -72,6 +72,7 @@
   <section class="change-result" id="changes-diff" aria-labelledby="changes-diff-title">
   <h3 id="changes-diff-title">{{ _("From %(a)s to %(b)s", a=diff.a_label, b=diff.b_label) }}</h3>
   {% if diff.same %}<p class="muted">{{ _("No differences.") }}</p>{% endif %}
+  {% if not sees_values and not diff.same %}<p class="muted">{{ _("Viewers see which settings differ, not their values: the web UI shows a mapping’s settings to operators, in its form.") }}</p>{% endif %}
   {% if diff.mappings %}<h4>{{ _("Mappings") }}</h4>{{ items(diff.mappings, 'mapping') }}{% endif %}
   {% if diff.can_buses %}<h4>{{ _("CAN buses") }}</h4>{{ items(diff.can_buses, 'can_bus') }}{% endif %}
   {% if diff.settings %}<h4>{{ _("Settings") }}</h4>
@@ -82,7 +83,7 @@
   </details>
   {% endfor %}{% endif %}
   {% if diff.hidden %}<p class="muted">{{ ngettext("%(num)s more settings section differs; only admins see it.", "%(num)s more settings sections differ; only admins see them.", diff.hidden) }}</p>{% endif %}
-  {% if diff.restorable and not diff.same %}<p class="muted">{{ _("Restore puts one mapping or CAN bus back as it is in the version of %(time)s.", time=diff.a_label) }}</p>{% endif %}
+  {% if diff.restorable and not diff.same %}<p class="muted">{{ _("Restore puts one mapping or CAN bus back as it is in the version of %(time)s; one that exists keeps running or stopped as it is now, and keeps its secrets only where the version uses the same endpoint.", time=diff.a_label) }}</p>{% endif %}
   </section>
   {% endif %}
 
@@ -107,6 +108,7 @@
           {% if not v.who %}<span class="muted">—</span>{% endif %}{% endif %}</td>{% endif %}
         <td data-label="{{ _('What changed') }}">
           {% if not v.readable %}<span class="muted">{{ _("This backup can’t be read as a configuration.") }}</span>
+          {% elif v.pending %}<span class="muted">{{ _("Being worked out: reload the page in a moment.") }}</span>
           {% elif v.lines %}{% for line in v.lines %}<div>{{ line }}</div>{% endfor %}
           {% elif v.kind == 'live' %}<span class="muted">{{ _("No live changes: what runs is the default.") }}</span>
           {% elif v.kind == 'default' and v.previous %}<span class="muted">{% if v.summary is not none %}{{ _("The same as the newest version.") }}{% else %}—{% endif %}</span>

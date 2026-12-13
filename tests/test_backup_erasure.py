@@ -99,6 +99,15 @@ def _audit(srv) -> str:
         return fh.read()
 
 
+def _authors(srv) -> dict:
+    """backups/authors.json: who wrote each backup (the change history)."""
+    try:
+        with open(os.path.join(srv.data, "backups", "authors.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
 def _backup_users(srv) -> list:
     folder = os.path.join(srv.data, "backups")
     out = []
@@ -116,6 +125,12 @@ def test_settings():
         b.login("admin", PW)
         b.post("/settings/node-name", {"node_name": "line-1"})   # a backup with bob in it
         b.post("/settings/node-name", {"node_name": "line-2"})
+        # bob writes a version himself (his password): backups/authors.json names him
+        bob = Browser(srv.base)
+        bob.login("bob", PW)
+        st, _, _ = bob.post("/settings/password", {"current": PW, "password": PW + "-new",
+                                                   "password2": PW + "-new"})
+        assert any(v.get("user") == "bob" for v in _authors(srv).values()), _authors(srv)
         _, _, page = b.get("/settings")
         assert "<summary>Accounts</summary>" in page and "bob (viewer)" in page, "accounts"
         # (asked for a local account: its password goes with it, a backup can bring it back)
@@ -139,6 +154,8 @@ def test_settings():
         st, _, page = b.post("/settings/backups/remove-account", {"username": "bob"})
         changed = int(page.split("&#39;bob&#39; was removed from ")[1].split(" ")[0])
         assert changed >= held and not any("bob" in u for u in _backup_users(srv)), page[:600]
+        assert not any(v.get("user") == "bob" for v in _authors(srv).values()), \
+            "who wrote the backups no longer names him either"
         # a restore with accounts can't bring bob back now
         name = sorted(n for n in os.listdir(os.path.join(srv.data, "backups"))
                       if n.startswith("config-"))[0]   # (not authors.json)

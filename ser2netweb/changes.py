@@ -14,6 +14,12 @@ time it was saved. Two more stand next to them:
 ``await versions(state, role)`` lists them, live and default first, then the backups newest
 first, each with what changed against the version before it (Summary: which mappings and
 CAN buses were added, removed or changed, which settings sections changed) and who made it.
+Everything is read off the event loop. What changed into each backup is worked out once per
+pair of files (kept by name, size and mtime), by one task per backups folder that concurrent
+listings share (single flight); a listing waits for it at most SUMMARY_WAIT_S and shows the
+rest as pending (Version.pending). Two files one release wrote are compared as JSON; others
+are read as configurations first. A listing reads the backups' first bytes only
+(version_infos), not each whole file.
 
 **Who.** Each write of config.json notes its author next to the backup it makes
 (ConfigStore.authors): {"user", "via", "ip", "what", "time"}, `via` one of VIA_WEB (a
@@ -27,8 +33,12 @@ account, a cluster node's user), and AppState.write_config hands it to the store
 written before 3.6.0 has none: its ``who`` falls back to the audit records written within
 WHO_BEFORE_S / WHO_AFTER_S of its time, each given to the nearest backup. The live row
 lists the audit records of its live changes ("(live)" at the end of their detail) since the
-newest backup. A version is compared as AppConfig.from_dict reads it now (normalized), so a
-backup an older release wrote differs from a newer one only where a setting does.
+newest backup. Only records of configuration changes count (_NOT_CHANGES: no sign-in, read,
+download, export or refusal). A version is compared as AppConfig.from_dict reads it now
+(normalized), so a backup an older release wrote differs from a newer one only where a
+setting does; a mapping or CAN bus without an id gets the id every reading of that file
+gives it (config.fill_missing_ids: the start and a reload too), and this node's identity
+and session key are never a difference.
 
 **Differences.** ``await compare(state, a, b, role, mapping=..., can_bus=...)`` -> Diff:
 per mapping and CAN bus (by id: added, removed or changed, with each setting that differs;
@@ -50,9 +60,10 @@ serial port another enabled mapping uses, MQTT clashes; a CAN bus's ports and th
 of buses), applied to what runs at once (reload.apply_changes) and audited
 (``mapping_restore`` / ``can_bus_restore``, the REST API's with ``api_`` in front). One
 deleted since comes back as new, after its neighbour in the version. Never restored this
-way: accounts, tokens and secrets - an item keeps its current passwords (one restored as
-new gets none: Restored.secrets_missing names the ones to fill in), and a timed capture's
-end stays as it is. A CAN bus's database files no longer stored are left out (Restored.databases_left).
+way: accounts, tokens and secrets - an item keeps the current item's secrets (live, else
+the default's) where the version uses the same endpoint (secret_plan; else they stay empty,
+and Restored.secrets_missing names them and why); whether it runs and a timed capture's
+end stay as they are live. A CAN bus's database files no longer stored are left out (Restored.databases_left).
 Who may: operators a mapping, admins a CAN bus (as their edits).
 """
 from __future__ import annotations
@@ -66,13 +77,17 @@ import copy
 import dataclasses
 import json
 import os
+import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
 from . import clock, live
 from .config import (
-    REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, valid_mapping_id,
+    REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
+    valid_mapping_id,
 )
 from .i18n import _
 
@@ -99,15 +114,37 @@ WHO_SHOWN = 5
 MAPPING_SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"),
                    ("network", "tls_key_password"))
 CAN_SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
-# what to_dict writes that is no setting of a version
-_NOT_SETTINGS = ("version", "written_by")
+# what to_dict writes that is no setting of a version: the file's format and writer, this
+# node's identity and the key that signs its sessions (a version without them gets them made
+# up at load: no difference)
+_NOT_SETTINGS = ("version", "written_by", "secret_key", "instance_id")
 # AppConfig fields that are no part of config.json
 _INTERNAL = frozenset({"load_notes", "ids_created", "tolerated", "unknown_keys",
                        "newer_writer"})
-# names and words of a field that holds a secret (secret_field)
+# names and words of a field that holds a secret (secret_field); a name ending in "_key"
+# holds one too, but for these, which name a file (tests/test_change_history.py fails on
+# a field that looks like a secret and is in neither list)
 _SECRET_NAMES = frozenset({"key", "previous_key", "sha256", "webhook_url"})
 _SECRET_WORDS = frozenset({"password", "passwd", "secret", "passphrase", "hash",
                            "credentials"})
+KEY_FILES = frozenset({"tls_key", "client_key"})
+# how long a listing waits for the summaries it doesn't have yet (the rest come in the
+# background: Version.pending)
+SUMMARY_WAIT_S = 1.0
+# the versions read for a comparison that are kept parsed (each can be megabytes)
+PARSED_KEPT = 3
+# audit records that are no change of the configuration (the fallback `who` of a version
+# leaves them out): sign-ins, reads, downloads, exports, refusals
+_NOT_CHANGES = re.compile(r"^(login|logout|oidc_login|audit_|view|console)|_failed$|"
+                          r"_refused$|_download$|_export$|_view$|^update_check$|^can_pcap$|"
+                          r"^fleet_scan$")
+# a secret of a mapping or a CAN bus belongs to its endpoint: kept by restore() only when
+# the version's endpoint is the current item's (section, fields)
+SECRET_ENDPOINTS = {
+    ("mqtt", "password"): ("mqtt", ("host", "port", "username", "tls")),
+    ("mqtt", "client_key_password"): ("mqtt", ("client_key", "client_cert")),
+    ("network", "tls_key_password"): ("network", ("tls_key",)),
+}
 
 
 # how a version was written (its author's "via")
@@ -183,9 +220,11 @@ class NotInVersion(LookupError):
 def secret_field(name: str) -> bool:
     """Whether a setting named `name` (the last part of its path) holds a secret: a
     password, a secret, a key (the cluster's), a token, a hash of one, a webhook URL (which
-    carries the receiver's token). A file name (tls_key, client_key) is none."""
+    carries the receiver's token), any other "*_key". A file name (KEY_FILES: tls_key,
+    client_key) is none."""
     n = name.lower()
     return (n in _SECRET_NAMES or n.endswith("token") or "password" in n
+            or (n.endswith("_key") and n not in KEY_FILES)
             or any(w in _SECRET_WORDS for w in n.split("_")))
 
 
@@ -224,21 +263,19 @@ def full(cfg: AppConfig) -> dict[str, Any]:
     return d
 
 
-def normalized(doc: Any) -> dict[str, Any]:
-    """A backup's JSON as this version reads it (full(AppConfig.from_dict(doc))). What
-    loading makes up for a file without it (secret_key, instance_id) is left out: it is
-    no difference. Raises UnreadableVersion for anything else than a configuration."""
+def normalized(doc: Any, text: Optional[str] = None) -> dict[str, Any]:
+    """A backup's JSON (`doc`, read from `text`) as this version reads it
+    (full(AppConfig.from_dict(doc))). A mapping or CAN bus without an id gets the one every
+    reading of that text gives it (config.fill_missing_ids: the start and a reload of it
+    gave it the same). Raises UnreadableVersion for anything else than a configuration."""
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
+    fill_missing_ids(doc, text if text is not None else json.dumps(doc, sort_keys=True))
     try:
         cfg = AppConfig.from_dict(doc)
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
         raise UnreadableVersion(str(e)) from None
-    out = full(cfg)
-    for key in ("secret_key", "instance_id"):
-        if not doc.get(key):
-            out.pop(key, None)
-    return out
+    return full(cfg)
 
 
 def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
@@ -257,9 +294,35 @@ def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
         raise UnreadableVersion(str(e)) from None
 
 
+# the last versions read, normalized, by (path, size, mtime): read them, never change them
+_PARSED: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+_PARSED_LOCK = threading.Lock()
+
+
 def _load(state: AppState, name: str) -> dict[str, Any]:
-    """A backup, normalized. Blocking."""
-    return normalized(_read_backup(state, name)[1])
+    """A backup, normalized (the last PARSED_KEPT are kept, by file: a backup is written
+    once). Blocking."""
+    path = os.path.join(state.store.backup_dir, name)
+    key = (path, _stamp(path))
+    with _PARSED_LOCK:
+        if key in _PARSED:
+            _PARSED.move_to_end(key)
+            return _PARSED[key]
+    text, doc = _read_backup(state, name)
+    out = normalized(doc, text)
+    with _PARSED_LOCK:
+        _PARSED[key] = out
+        while len(_PARSED) > PARSED_KEPT:
+            _PARSED.popitem(last=False)
+    return out
+
+
+def _stamp(path: str) -> Optional[tuple[int, int]]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
 
 
 def backup_epoch(name: str) -> Optional[float]:
@@ -552,6 +615,8 @@ class Version:
     who: list[dict[str, str]] = dataclasses.field(default_factory=list)
     more: int = 0
     previous: Optional[str] = None   # the id of the version before it
+    # what changed is not worked out yet (a later listing has it)
+    pending: bool = False
     # who wrote it, noted then (ConfigStore.authors); None: a backup from before 3.6.0 (its
     # `who` are the audit records near its time)
     author: Optional[dict[str, Any]] = None
@@ -566,7 +631,8 @@ class Version:
                      if self.time is not None else None),
             "written_by": self.written_by, "current": self.current,
             "readable": self.readable, "previous": self.previous,
-            "changes": self.changes.to_json(role) if self.changes is not None else None}
+            "changes": self.changes.to_json(role) if self.changes is not None else None,
+            "pending": self.pending}
         if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
             out["author"] = author_view(self.author, role) if self.author else None
             out["who"] = [who_view(r, role) for r in self.who]
@@ -596,54 +662,141 @@ def author_view(author: dict[str, Any], role: str) -> dict[str, Any]:
     return out
 
 
+# what changed into each backup from the one before it, by the pair's (name, size, mtime):
+# a Summary, None (one of the two can't be read); a pair not there yet: pending
 _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
+# per backups folder: the one task that works out the summaries missing (single flight)
+_FILLERS: dict[str, asyncio.Future] = {}
 
 
-def _stamp(path: str) -> Optional[tuple[int, int]]:
+def _raw(text: str) -> Optional[dict[str, Any]]:
+    """A backup's JSON as it is, for a summary without reading it as a configuration: when
+    it is a release's own file (written_by) whose mappings and CAN buses all have an id;
+    None otherwise."""
     try:
-        st = os.stat(path)
-    except OSError:
+        doc = json.loads(text)
+    except ValueError:
         return None
-    return st.st_size, st.st_mtime_ns
+    if not isinstance(doc, dict) or not doc.get("written_by"):
+        return None
+    for key in ("mappings", "can_buses"):
+        items = doc.get(key) or []
+        if not isinstance(items, list) or not all(
+                isinstance(x, dict) and valid_mapping_id(x.get("id")) for x in items):
+            return None
+    return doc
 
 
-def _summaries(state: AppState, names: list[str]) -> list[Optional[Summary]]:
-    """What changed into each backup (newest first) from the one before it; None for the
-    oldest, and where one of the two can't be read. Kept by the two files' names, sizes and
-    modification times (a backup is written once: remove_account gives the ones it rewrites
-    a new modification time), so a listing parses only the backups new since the last one,
-    at most two at a time. Blocking."""
-    store = state.store
-    known = _SUMMARIES.get(store.backup_dir, {})
-    kept: dict[tuple, Optional[Summary]] = {}
-    keys = [(n, _stamp(os.path.join(store.backup_dir, n))) for n in names]
-    docs: dict[int, Optional[dict]] = {}
-
-    def doc(i: int) -> Optional[dict]:
-        if i not in docs:
+def _pair_summary(state: AppState, older: str, newer: str,
+                  read: dict[str, tuple[str, Optional[dict]]]) -> Optional[Summary]:
+    """What changed from backup `older` to `newer`; None when one can't be read. Two files
+    one release wrote are compared as they are (to_dict writes every setting, so they differ
+    only where a setting does); others, read as configurations (normalized). `read`: the
+    backups read already ({name: (text, _raw)}: each is read once for its two pairs).
+    Blocking."""
+    for name in (older, newer):
+        if name not in read:
             try:
-                docs[i] = _load(state, names[i])
+                text, _doc = _read_backup(state, name)
             except (UnknownVersion, UnreadableVersion):
-                docs[i] = None
-        return docs[i]
+                return None
+            read[name] = (text, _raw(text))
+    a, b = read[older][1], read[newer][1]
+    if a is not None and b is not None and a.get("written_by") == b.get("written_by"):
+        return Summary.of(diff(a, b))
+    try:
+        return Summary.of(diff(_load(state, older), _load(state, newer)))
+    except (UnknownVersion, UnreadableVersion):
+        return None
 
-    out: list[Optional[Summary]] = []
-    for i in range(len(names)):
-        if i + 1 >= len(names):
-            out.append(None)
-            break
-        pair = (keys[i], keys[i + 1])
-        if pair in known:
-            summary = known[pair]
-        else:
-            older, newer = doc(i + 1), doc(i)
-            summary = Summary.of(diff(older, newer)) if older is not None and \
-                newer is not None else None
-        kept[pair] = summary
-        out.append(summary)
-        docs.pop(i, None)   # (the next pair takes i + 1 and i + 2)
-    _SUMMARIES[store.backup_dir] = kept
+
+def _pairs(state: AppState, names: list[str]) -> list[tuple]:
+    store = state.store
+    keys = [(n, _stamp(os.path.join(store.backup_dir, n))) for n in names]
+    return [(keys[i], keys[i + 1]) for i in range(len(keys) - 1)]
+
+
+def _summaries(state: AppState, names: list[str]) -> None:
+    """Work out what changed into each backup (newest first) from the one before it, newest
+    pair first, into _SUMMARIES (each as it is done, so a listing that waits no longer shows
+    what is done); the pairs of backups gone since are dropped. Kept by the two files'
+    names, sizes and modification times (a backup is written once: remove_account gives the
+    ones it rewrites a new modification time). Blocking."""
+    store = state.store
+    known = _SUMMARIES.setdefault(store.backup_dir, {})
+    pairs = _pairs(state, names)
+    read: dict[str, tuple[str, Optional[dict]]] = {}
+    for i, pair in enumerate(pairs):
+        if pair not in known:
+            known[pair] = _pair_summary(state, names[i + 1], names[i], read)
+        read.pop(names[i], None)   # (the next pair takes i + 1 and i + 2)
+    wanted = set(pairs)
+    _SUMMARIES[store.backup_dir] = {k: v for k, v in known.items() if k in wanted}
+
+
+_WRITTEN_BY = re.compile(rb'"written_by"\s*:\s*"([^"\\]{0,40})"')
+
+
+def version_infos(store: Any) -> list[dict[str, Any]]:
+    """What the versions list needs of each backup, newest first, without reading them as
+    configurations (ConfigStore.backups does, for its counts and accounts: for a big
+    configuration, seconds): {"name", "written_by" (from the file's first bytes, where
+    to_dict puts it), "current" (it is what config.json holds), "readable" (a JSON object,
+    as far as its first byte tells), "file_time" (as ConfigStore.backups)}. Blocking."""
+    import hashlib
+    try:
+        with open(store.path, "rb") as fh:
+            current_data: Optional[bytes] = fh.read()
+    except OSError:
+        current_data = None
+    current = hashlib.sha256(current_data).hexdigest() if current_data is not None else ""
+    out = []
+    for name in store.backup_names():
+        path = os.path.join(store.backup_dir, name)
+        info: dict[str, Any] = {"name": name, "written_by": None, "current": False,
+                                "readable": False, "file_time": ""}
+        try:
+            st = os.stat(path)
+            with open(path, "rb") as fh:
+                head = fh.read(4096)
+                # (the same size as config.json: is it the same file?)
+                if current_data is not None and st.st_size == len(current_data):
+                    info["current"] = hashlib.sha256(head + fh.read()).hexdigest() == current
+        except OSError:
+            out.append(info)
+            continue
+        info["readable"] = head.lstrip()[:1] == b"{"
+        if m := _WRITTEN_BY.search(head):
+            info["written_by"] = m.group(1).decode("utf-8", "replace")
+        named = backup_epoch(name) or 0.0
+        if named - st.st_mtime > 60:   # (as ConfigStore.backups: the clock was behind)
+            info["file_time"] = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(st.st_mtime))
+        out.append(info)
     return out
+
+
+async def _summaries_now(state: AppState, names: list[str]) -> list[tuple[Optional[Summary], bool]]:
+    """(summary, pending) of each backup (newest first; the oldest: (None, False)). What is
+    not known yet is worked out by one task per backups folder (a second listing meanwhile
+    waits for the same one), waited for at most SUMMARY_WAIT_S; what it has not done by then
+    is pending, and comes with a later listing."""
+    key = state.store.backup_dir
+    pairs = _pairs(state, names)
+    for _round in range(2):   # (a task started for an older list: once more for the rest)
+        known = _SUMMARIES.get(key, {})
+        if all(p in known for p in pairs):
+            break
+        task = _FILLERS.get(key)
+        if task is None or task.done():
+            task = asyncio.ensure_future(asyncio.to_thread(_summaries, state, list(names)))
+            _FILLERS[key] = task
+        try:
+            await asyncio.wait_for(asyncio.shield(task), SUMMARY_WAIT_S)
+        except asyncio.TimeoutError:
+            break
+    known = _SUMMARIES.get(key, {})
+    out = [(known.get(p), p not in known) for p in pairs]
+    return out + [(None, False)] if names else []
 
 
 def _local_dates(times: list[float]) -> set[str]:
@@ -682,10 +835,11 @@ def _record(parts: list[str]) -> dict[str, str]:
 
 def match_audit(audit_path: str, times: list[float],
                 live_since: Optional[float] = None) -> tuple[list[list[dict]], list[dict]]:
-    """The audit records near each of `times` (backups' times, newest first): each record
-    written within WHO_BEFORE_S before to WHO_AFTER_S after one of them goes to the nearest
-    (the newer of two as near: of a backup kept before a change and the one the change
-    saved, in the same second, the change's), newest first. And with `live_since`, the
+    """The audit records of configuration changes near each of `times` (backups' times,
+    newest first; no sign-in, read, download, export or refusal: _NOT_CHANGES, no live edit):
+    each record written within WHO_BEFORE_S before to WHO_AFTER_S after one of them goes to
+    the nearest (the newer of two as near: of a backup kept before a change and the one the
+    change saved, in the same second, the change's), newest first. And with `live_since`, the
     records of live changes ("(live)" at the end of the detail) written after it, newest
     first. Reads the audit files newest first, as far back as the oldest time asks for.
     Blocking."""
@@ -717,8 +871,9 @@ def match_audit(audit_path: str, times: list[float],
             # (a record's time is the second it falls in)
             if is_live and live_since is not None and ts > live_since - 1:
                 lives.append((ts, n, i, _record(parts)))
-            if not near:
-                continue
+            if not near or len(parts) > 3 and parts[3].endswith("(live)") \
+                    or _NOT_CHANGES.search(parts[2]):
+                continue   # (a live edit writes no version; a sign-in, a read is no change)
             best: Optional[tuple[float, int]] = None
             j = bisect.bisect_left(sorted_times, ts - WHO_AFTER_S)
             while j < len(sorted_times) and sorted_times[j] <= ts + WHO_BEFORE_S:
@@ -737,49 +892,57 @@ def match_audit(audit_path: str, times: list[float],
 
 
 async def versions(state: AppState, role: str = "admin") -> list[Version]:
-    """Live, default, then every backup newest first (see the module doc)."""
-    infos = await asyncio.to_thread(state.store.backups)
+    """Live, default, then every backup newest first (see the module doc). Reads and
+    compares off the event loop; what changed into a backup that no listing has worked out
+    yet comes later (Version.pending)."""
+    infos = await asyncio.to_thread(version_infos, state.store)
     authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
-    summaries = await asyncio.to_thread(_summaries, state, names)
-    disk = full(state.disk_config())
+    summaries = await _summaries_now(state, names)
+    current = bool(infos) and bool(infos[0].get("current"))
+    async with state.config_lock:   # (a consistent view of what runs, read in a thread)
+        changes, disk = await asyncio.to_thread(
+            lambda: (live.live_changes(state),
+                     None if current or not names else full(state.disk_config())))
     out = [Version(LIVE, LIVE, time.time(), previous=DEFAULT),
            Version(DEFAULT, DEFAULT, previous=names[0] if names else None)]
-    changes = live.live_changes(state)
     out[0].changes = Summary(
         [(i, changes.mapping_names[i], c) for i, c in changes.mappings.items()],
         [(i, changes.can_bus_names[i], c) for i, c in changes.can_buses.items()])
     if names:
-        try:
-            out[1].changes = await asyncio.to_thread(
-                lambda: Summary.of(diff(_load(state, names[0]), disk)))
-        except (UnknownVersion, UnreadableVersion):
-            pass
-        out[1].current = bool(infos[0].get("current"))
+        # (config.json is the newest backup: the defaults are that version)
+        out[1].changes = Summary() if disk is None else None
+        if disk is not None:
+            try:
+                out[1].changes = await asyncio.to_thread(
+                    lambda: Summary.of(diff(_load(state, names[0]), disk)))
+            except (UnknownVersion, UnreadableVersion):
+                pass
+        out[1].current = current
     times: list[float] = []
     for i, info in enumerate(infos):
         when = backup_epoch(info["name"])
         if info.get("file_time"):   # (named after a newer one: the clock was behind)
             when = float(calendar.timegm(time.strptime(info["file_time"],
                                                        "%Y-%m-%d %H:%M:%S")))
+        summary, pending = summaries[i] if i < len(summaries) else (None, False)
         v = Version(info["name"], BACKUP, when, info.get("written_by"),
-                    bool(info.get("current")), info.get("mappings") is not None,
-                    summaries[i] if i < len(summaries) else None,
+                    bool(info.get("current")), bool(info.get("readable")), summary,
                     previous=names[i + 1] if i + 1 < len(names) else None,
-                    author=authors.get(info["name"]))
+                    pending=pending, author=authors.get(info["name"]))
         out.append(v)
         times.append(when if when is not None else 0.0)
-    if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
+    unauthored = [i for i, v in enumerate(out[2:]) if v.author is None]
+    if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"] and (unauthored or changes):
         # the live changes' records: since this process started (a restart dropped the
         # ones before) and since the newest backup (what was saved as default before it is
-        # no live change any more)
-        since = max([state.started_at, *times[:1]])
-        found, lives = await asyncio.to_thread(match_audit, state.audit_path, times, since)
-        # (every backup takes part, so a record goes to its nearest; shown only for one
-        # without its author noted)
-        for v, records in zip(out[2:], found, strict=True):
-            if v.author is None:
-                v.who, v.more = records[:WHO_SHOWN], max(0, len(records) - WHO_SHOWN)
+        # no live change any more); a version without its author: the records near it
+        since = max([state.started_at, *times[:1]]) if changes else None
+        found, lives = await asyncio.to_thread(
+            match_audit, state.audit_path, [times[i] for i in unauthored], since)
+        for i, records in zip(unauthored, found, strict=True):
+            v = out[2 + i]
+            v.who, v.more = records[:WHO_SHOWN], max(0, len(records) - WHO_SHOWN)
         if changes:
             out[0].who, out[0].more = lives[:WHO_SHOWN], max(0, len(lives) - WHO_SHOWN)
     return out
@@ -796,10 +959,10 @@ def touches(v: Version, kind: str, item_id: str) -> bool:
 
 async def load(state: AppState, version: str) -> dict[str, Any]:
     """A version's settings (full / normalized). UnknownVersion, UnreadableVersion."""
-    if version == LIVE:
-        return full(state.config)
-    if version == DEFAULT:
-        return full(state.disk_config())
+    if version in (LIVE, DEFAULT):
+        async with state.config_lock:   # (a consistent view, read in a thread)
+            return await asyncio.to_thread(
+                full, state.config if version == LIVE else state.disk_config())
     if not isinstance(version, str) or backup_epoch(version) is None:
         raise UnknownVersion(str(version))
     return await asyncio.to_thread(_load, state, version)
@@ -827,9 +990,11 @@ class Restored:
     id: str
     name: str
     version: str
-    as_new: bool = False         # it did not exist live: it came back as a new one
+    as_new: bool = False         # neither live nor the default has it: it came back as new
     changed: bool = True         # False: live already had it as the version has it
-    secrets_missing: list[str] = dataclasses.field(default_factory=list)
+    # the secret fields the version has set that are empty now and must be filled in
+    # ({"field", "reason": "none" | "endpoint", "differs": [paths]}: secret_plan)
+    secrets_missing: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     databases_left: list[str] = dataclasses.field(default_factory=list)
     failed: list[str] = dataclasses.field(default_factory=list)   # "name: why not running"
 
@@ -843,20 +1008,49 @@ def _secrets(kind: str) -> tuple[tuple[str, str], ...]:
     return MAPPING_SECRETS if kind == MAPPING else CAN_SECRETS
 
 
-def _keep_secrets(kind: str, item: Any, current: Any) -> None:
-    """Give `item` (a version's) the secrets of `current` (the live one; None: none at
-    all)."""
+def secret_plan(kind: str, version: dict[str, Any], current: Optional[dict[str, Any]],
+                ) -> tuple[dict[tuple[str, str], str], list[dict[str, Any]]]:
+    """What a restore of a mapping (CAN bus) from its version (`version`, its JSON) gives
+    each of its secret fields, and which stay empty though the version has them set. A
+    secret is never taken from the version: it is the current item's (`current`: the live
+    one, else the default's; None when neither has it) when the version has one set and
+    its endpoint is the current item's (SECRET_ENDPOINTS: the same MQTT broker, user and
+    TLS, the same client key, the same TLS key file); else it stays empty, and the version
+    had one: {"field", "reason": "none" (there is no current one) or "endpoint" (the
+    version uses another endpoint), "differs": the endpoint settings that differ}."""
+    values: dict[tuple[str, str], str] = {}
+    missing: list[dict[str, Any]] = []
     for section, key in _secrets(kind):
-        now = getattr(getattr(current, section), key) if current is not None else ""
-        setattr(getattr(item, section), key, now)
+        had = (version.get(section) or {}).get(key)
+        now = ((current or {}).get(section) or {}).get(key) or ""
+        part, ends = SECRET_ENDPOINTS[(section, key)]
+        differs = [f"{part}.{f}" for f in ends if current is not None and
+                   (version.get(part) or {}).get(f) != (current.get(part) or {}).get(f)]
+        values[(section, key)] = now if had and now and not differs else ""
+        if had and not values[(section, key)]:
+            missing.append({"field": f"{section}.{key}",
+                            "reason": "endpoint" if now and differs else "none",
+                            **({"differs": differs} if now and differs else {})})
+    return values, missing
 
 
-def _secrets_missing(kind: str, version: Any, item: Any) -> list[str]:
-    """The paths of the secrets `version` has set that `item` (restored from it) has not:
-    empty now (the current one had none, or there was none), to be filled in."""
-    return [f"{section}.{key}" for section, key in _secrets(kind)
-            if getattr(getattr(version, section), key)
-            and not getattr(getattr(item, section), key)]
+def _current(state: AppState, kind: str, item_id: str) -> tuple[Any, Any]:
+    """(the live item, the default's) of a mapping (CAN bus); None where there is none."""
+    if kind == MAPPING:
+        return state.config.get_mapping(item_id), live.saved_mapping(state, item_id)
+    return state.config.get_can_bus(item_id), live.saved_can_bus(state, item_id)
+
+
+def preview(state: AppState, kind: str, version_item: dict[str, Any]) -> dict[str, Any]:
+    """What a restore of `version_item` (an item of a version's normalized JSON) would do
+    now, for the page before it is asked: {"as_new": neither live nor the default has it,
+    "secrets_missing": secret_plan's}."""
+    item_id = str(version_item.get("id") or "")
+    now, default = _current(state, kind, item_id)
+    holder = now if now is not None else default
+    _values, missing = secret_plan(kind, version_item,
+                                   holder.to_dict() if holder is not None else None)
+    return {"as_new": now is None and default is None, "secrets_missing": missing}
 
 
 def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
@@ -872,8 +1066,10 @@ def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
 async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                   ip: str = "local", user: str = "", api: bool = False) -> Restored:
     """Put mapping (kind MAPPING) or CAN bus (CAN_BUS) `item_id` back as backup `version`
-    has it, live (see the module doc). Raises UnknownVersion, UnreadableVersion,
-    NotInVersion, ConfigError (refused as an edit would be; nothing changed)."""
+    has it, live (see the module doc). Its secrets: secret_plan's. Whether it runs stays as
+    it is live (as a capture's end: a start or a stop is live too); one that is not live
+    runs as the version has it. Raises UnknownVersion, UnreadableVersion, NotInVersion,
+    ConfigError (refused as an edit would be; nothing changed)."""
     from . import reload  # (it imports what imports this module)
     if kind not in (MAPPING, CAN_BUS):
         raise ValueError(kind)
@@ -881,9 +1077,10 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
         raise UnknownVersion(str(version))
     if not valid_mapping_id(item_id):
         raise NotInVersion(str(item_id))
-    _text, doc = await asyncio.to_thread(_read_backup, state, version)
+    text, doc = await asyncio.to_thread(_read_backup, state, version)
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
+    fill_missing_ids(doc, text)   # (the ids the versions list and the reload gave it)
     try:
         cfg = AppConfig.from_dict(doc)
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
@@ -892,17 +1089,27 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     found = next((x for x in source if x.id == item_id), None)
     if found is None:
         raise NotInVersion(item_id)
+    version_d = found.to_dict()
     item = copy.deepcopy(found)
     name = (item.name or item.id) if kind == MAPPING else item.label()
     out = Restored(kind, item_id, name, version)
 
-    def current() -> Any:
-        return (state.config.get_mapping(item_id) if kind == MAPPING
-                else state.config.get_can_bus(item_id))
+    def settle() -> Any:
+        """The secrets (and running state) of what there is now; the live item."""
+        now, default = _current(state, kind, item_id)
+        holder = now if now is not None else default
+        values, out.secrets_missing = secret_plan(
+            kind, version_d, holder.to_dict() if holder is not None else None)
+        for (section, key), value in values.items():
+            setattr(getattr(item, section), key, value)
+        if now is not None:
+            item.enabled = now.enabled
+        out.as_new = now is None and default is None
+        return now
 
     # checked as an edit's settings are, before the configuration is (its TLS files with
     # the passwords it gets)
-    _keep_secrets(kind, item, current())
+    settle()
     try:
         if kind == MAPPING:
             item.validate()
@@ -921,8 +1128,7 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
         raise ConfigError(str(e)) from None
     before = None
     async with state.edit_config():
-        existing = current()
-        _keep_secrets(kind, item, existing)   # (as they are now)
+        existing = settle()   # (as they are now)
         if kind == MAPPING:   # (a timed capture's end is capture state, not a setting)
             item.options.trace_until = existing.options.trace_until if existing else 0.0
         if existing is not None and existing.to_dict() == item.to_dict():
@@ -936,11 +1142,9 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
             if existing is not None:
                 live_list[live_list.index(existing)] = item
             else:
-                out.as_new = True
                 live_list.insert(live._position(source, live_list, item_id), item)
             if kind == MAPPING and (problem := live._edit_problem(state.config, item)):
                 raise ConfigError(problem)
-    out.secrets_missing = _secrets_missing(kind, found, item)
     if before is None:
         return out
     # what runs follows, as a revert's (only this one changed: the others stay as they are)

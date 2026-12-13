@@ -5642,7 +5642,10 @@ class ConfigStore:
             config = AppConfig()
         else:
             text, seen = self.read_current()
-            config = AppConfig.from_dict(json.loads(text))
+            doc = json.loads(text)
+            filled = fill_missing_ids(doc, text)
+            config = AppConfig.from_dict(doc)
+            config.ids_created = config.ids_created or filled
             self.note_read(seen)
         config.load_notes.extend(self.notes)
         return config
@@ -5713,8 +5716,10 @@ class ConfigStore:
         after tolerate_problems(), runtime.prepare_config).
         backup=False: a change only of which mappings run (start / stop), or of a timed
         capture's end. It takes no backup of its own: when the newest backup is the file it
-        replaces, the new file takes its place (as the newest backup, under that one's time
-        with the next number); otherwise it is kept as usual.
+        replaces and the new file differs from it only there (_only_run_state), the new
+        file takes its place (as the newest backup, under that one's time with the next
+        number, and its author); otherwise it is kept as usual (with `author`: something
+        else that was kept in memory only goes in too, under its own version).
         author: who writes it ({"user", "via", "ip", "what"}), noted with the backup of what
         is written (authors()); the replaced file of an edit made outside ser2netweb is noted
         as via "file". None: nothing is noted.
@@ -5729,7 +5734,7 @@ class ConfigStore:
             current, current_seen = None, None  # first save: nothing to keep
         if current == data:  # config.json holds this already: nothing to write
             config.tolerated = still_accepted
-            self._add_backup(data)  # (newest already, unless backups/ was emptied)
+            self._add_backup(data, author=author)  # (newest already, unless backups/ was emptied)
             self._seen = current_seen
             return True
         # an edit made outside ser2netweb, which this save replaces (kept, and reported)
@@ -5737,7 +5742,8 @@ class ConfigStore:
                    and current_seen.digest != self._seen.digest)
         kept, replaces, kept_as = True, None, ""
         if current is not None:
-            if not backup and (newest := self._newest()) is not None and newest[1] == current:
+            if not backup and (newest := self._newest()) is not None and newest[1] == current \
+                    and _only_run_state(current, data):
                 replaces = newest[0]  # the newest backup is the file replaced: it goes
             else:
                 edited = None
@@ -5852,16 +5858,18 @@ class ConfigStore:
                      f"{e}")
             return ""
 
-    def backup_current(self, author: Optional[dict[str, Any]] = None) -> str:
-        """Make config.json as it is on disk now the newest backup (before an update hands
-        over to another version, after a reload); its name, "" when there is no
-        config.json or the backup could not be written (logged). `author`: as save()'s.
-        Blocking."""
-        try:
-            current, _seen = self.read_current()
-        except OSError:
-            return ""
-        return self._add_backup(current, author=author)
+    def backup_current(self, author: Optional[dict[str, Any]] = None,
+                       text: Optional[str] = None) -> str:
+        """Make config.json as it is on disk now (`text`: this text of it, which a reload
+        applied) the newest backup (before an update hands over to another version, after a
+        reload); its name, "" when there is no config.json or the backup could not be
+        written (logged). `author`: as save()'s. Blocking."""
+        if text is None:
+            try:
+                text, _seen = self.read_current()
+            except OSError:
+                return ""
+        return self._add_backup(text, author=author)
 
     def _authors_path(self) -> str:
         return os.path.join(self.backup_dir, AUTHORS_FILE)
@@ -5888,16 +5896,38 @@ class ConfigStore:
         are (as bounded as they are). Best effort: logged when it can't be written."""
         entry: dict[str, Any] = {k: author[k] for k in ("user", "via", "ip", "what", "time")
                                  if k in author}
+        self._rewrite_authors(lambda kept: {**kept, name: entry}, f"backup {name}")
+
+    def _rewrite_authors(self, change: Any, what: str) -> int:
+        """AUTHORS_FILE with `change` applied ({name: author} -> {name: author}), keeping only
+        the backups there are; how many entries it took out. Written only when it differs.
+        Best effort: logged when it can't be written."""
         with self._authors_lock:
             try:
                 names = set(self.backup_names())
-                kept = {k: v for k, v in self._read_authors().items() if k in names}
-                kept[name] = entry
-                _replace_file(self.backup_dir, self._authors_path(),
-                              json.dumps(kept, indent=1, ensure_ascii=False))
+                before = self._read_authors()
+                kept = {k: v for k, v in change(before).items() if k in names}
+                if kept == before:
+                    return 0
+                if kept:
+                    _replace_file(self.backup_dir, self._authors_path(),
+                                  json.dumps(kept, indent=1, ensure_ascii=False))
+                else:
+                    os.remove(self._authors_path())
+                return len(set(before) - set(kept))
             except OSError as e:
-                self.log(f"WARNING: could not note who wrote the configuration backup {name}: "
-                         f"{e}")
+                self.log(f"WARNING: could not update who wrote the configuration backups "
+                         f"({what}) in {self._authors_path()}: {e}")
+                return 0
+
+    def remove_author(self, username: str) -> int:
+        """Take the notes of what the account named `username` wrote (as itself or with one
+        of its access tokens) out of AUTHORS_FILE; how many there were. Blocking."""
+        def mine(author: dict[str, Any]) -> bool:
+            user = str(author.get("user") or "")
+            return user == username or user.startswith(f"{username} (")
+        return self._rewrite_authors(
+            lambda kept: {k: v for k, v in kept.items() if not mine(v)}, f"account {username}")
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
@@ -5914,6 +5944,8 @@ class ConfigStore:
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.backup_dir, name))
                     gone.append(name)
+        if gone:   # (who wrote them goes with them)
+            self._rewrite_authors(lambda kept: kept, "pruned backups")
         return gone
 
     def backup_names(self) -> list[str]:
@@ -5977,8 +6009,9 @@ class ConfigStore:
         return os.path.join(self.backup_dir, name)
 
     def delete_backup(self, name: str) -> None:
-        """Delete one backup (ConfigError for an unknown name)."""
+        """Delete one backup, and who wrote it (ConfigError for an unknown name)."""
         os.remove(self._known_backup(name))
+        self._rewrite_authors(lambda kept: kept, f"backup {name}")
 
     def delete_backups(self) -> int:
         """Delete every backup, and who wrote them (AUTHORS_FILE); how many were deleted."""
@@ -5987,16 +6020,22 @@ class ConfigStore:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.backup_dir, name))
                 gone += 1
-        with self._authors_lock, contextlib.suppress(FileNotFoundError):
-            os.remove(self._authors_path())
+        with self._authors_lock:
+            try:
+                os.remove(self._authors_path())
+            except FileNotFoundError:
+                pass
+            except OSError as e:   # (Windows: another handle has it open; the backups are gone)
+                self.log(f"WARNING: could not delete {self._authors_path()}: {e}")
         return gone
 
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
         account), rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back. Returns how many
-        backups were changed."""
+        it was: restoring those backups can't bring the account back; and the notes of what
+        it wrote out of AUTHORS_FILE (remove_author). Returns how many backups were
+        changed."""
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
@@ -6008,6 +6047,7 @@ class ConfigStore:
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
                 _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
                 changed += 1
+        self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
         return changed
 
     def read_backup(self, name: str) -> str:
@@ -6015,6 +6055,47 @@ class ConfigStore:
         (only names this store generated are accepted: no path tricks)."""
         with open(self._known_backup(name), encoding="utf-8") as fh:
             return fh.read()
+
+
+def fill_missing_ids(doc: Any, text: str) -> bool:
+    """Give each mapping and CAN bus of a config.json's JSON (`doc`, read from `text`) that
+    has no id one derived from the text and its place in its list, in place: the same at
+    every reading of the same file (the start, a reload, the change history reading a
+    backup of it), so they all name it alike (else from_dict makes a random one each time).
+    Returns whether it gave any."""
+    if not isinstance(doc, dict):
+        return False
+    seed = hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
+    filled = False
+    for key in ("mappings", "can_buses"):
+        items = doc.get(key)
+        for i, item in enumerate(items if isinstance(items, list) else ()):
+            if isinstance(item, dict) and not item.get("id"):
+                item["id"] = hashlib.sha256(f"{seed}|{key}|{i}".encode()).hexdigest()[:12]
+                filled = True
+    return filled
+
+
+def _only_run_state(old: str, new: str) -> bool:
+    """Whether config.json text `new` differs from `old` only in what runs (a mapping's or
+    a CAN bus's `enabled`) or a timed capture's end (a mapping's options.trace_until):
+    what save(backup=False) may write under the newest backup's name and author."""
+    def strip(text: str) -> Any:
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        for key in ("mappings", "can_buses"):
+            items = doc.get(key) if isinstance(doc, dict) else None
+            for item in items if isinstance(items, list) else ():
+                if isinstance(item, dict):
+                    item.pop("enabled", None)
+                    opts = item.get("options")
+                    if isinstance(opts, dict):
+                        opts.pop("trace_until", None)
+        return doc
+    a = strip(old)
+    return a is not None and a == strip(new)
 
 
 def _backup_summary(path: str) -> dict[str, Any] | None:

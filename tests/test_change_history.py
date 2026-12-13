@@ -38,6 +38,7 @@ from _asgi import App, cookies, header
 from ser2netweb import changes, clock
 from ser2netweb import config as config_module
 from ser2netweb.config import AppConfig, ConfigStore
+from ser2netweb.config import MappingConfig as MappingConfigT
 from ser2netweb.web.api import API_FEATURES, openapi_spec
 from ser2netweb.web.auth import hash_password, hash_token
 
@@ -235,8 +236,8 @@ def test_diff() -> None:
     d = changes.diff(changes.normalized(json.loads(json.dumps(raw))), changes.full(now))
     assert [(m.id, [f.path for f in m.fields]) for m in d.mappings] == \
         [(A, ["serial.baudrate"])], d.mappings
-    assert [s.section for s in d.settings] == ["general"] and \
-        {f.path for f in d.settings[0].fields} <= {"secret_key", "instance_id"}, d.settings
+    # (this node's identity and session key are no settings: never a difference)
+    assert d.settings == [] and not d.hidden, d.settings
     for bad in ([], "x", {"mappings": "x"}):
         try:
             changes.normalized(bad)
@@ -245,6 +246,32 @@ def test_diff() -> None:
         raise AssertionError(bad)
     print("differences: a backup of an older release compares as this one reads it; one "
           "that is no configuration is unreadable  OK")
+
+    # every field that looks like a secret is classified: masked, or a file name (L11)
+    import dataclasses as dc
+    from ser2netweb.can.config import CanBusConfig
+
+    looks = ("key", "token", "secret", "pass", "hash", "credential")
+    not_secret = {"api_token_role", "personal_tokens_enabled", "tls_sha256", "api_tokens",
+                  "personal_tokens", "scoped_api_tokens", "tls_key", "client_key",
+                  "unknown_keys"}   # (unknown_keys: in memory only)
+
+    def walk(obj, seen=()):
+        for f in dc.fields(obj):
+            yield f.name
+            value = getattr(obj, f.name, None)
+            if dc.is_dataclass(value) and type(value) not in seen:
+                yield from walk(value, (*seen, type(value)))
+    names = set(walk(AppConfig())) | set(walk(MappingConfigT())) | set(walk(CanBusConfig()))
+    from ser2netweb import config as cfg_mod
+    for cls in ("ApiToken", "PersonalToken", "ScopedToken", "User", "FleetNode"):
+        names |= {f.name for f in dc.fields(getattr(cfg_mod, cls))}
+    unclassified = sorted(n for n in names if any(w in n.lower() for w in looks)
+                          and not changes.secret_field(n) and n not in not_secret)
+    assert not unclassified, f"secret or not? {unclassified}"
+    for name in ("api_key", "private_key", "signing_key", "access_key"):
+        assert changes.secret_field(name), name
+    print("secrets: every field that looks like one is masked or named a file  OK")
 
 
 def test_match_audit() -> None:
@@ -264,6 +291,10 @@ def test_match_audit() -> None:
             line(t0 + 200, "mapping_save", "alpha (live)", "alice"),
             line(t0 + 300, "far_from_any"),
             line(t0 + 405, "late_record"),             # five seconds after one: still its
+            # no change of the configuration: never a version's (L2)
+            line(t0 + 401, "login"), line(t0 + 401, "backup_download"),
+            line(t0 + 401, "audit_export"), line(t0 + 401, "login_failed"),
+            line(t0 + 402, "mapping_save", "beta (live)", "carol"),
             line(t0 + 500, "can_bus_update", "lab (live)", "bob"),
             "garbage without tabs", ""]))
     # newest first, as versions() hands them: two in the second t0 + 100
@@ -271,8 +302,8 @@ def test_match_audit() -> None:
     found, lives = changes.match_audit(path, times, live_since=t0 + 150)
     acts = [[r["action"] for r in f] for f in found]
     assert acts == [["late_record"], ["kept_and_saved"], [], ["first_save", "early"]], acts
-    assert [r["action"] for r in lives] == ["can_bus_update", "mapping_save"] and \
-        lives[0]["user"] == "bob", lives
+    assert [(r["action"], r["user"]) for r in lives] == [
+        ("can_bus_update", "bob"), ("mapping_save", "carol"), ("mapping_save", "alice")], lives
     assert changes.match_audit(path, [], live_since=None) == ([], [])
     print("audit records: each to the nearest backup within its seconds (the newer of two "
           "as near), older files read as far as needed; the live changes' records  OK")
@@ -398,16 +429,56 @@ def test_versions_and_restore() -> None:
                                   {"version": first, "mapping": A})
             assert st == 400 and out["error"] == "validation" and "45201" in out["detail"], out
             assert [m.to_dict() for m in a.state.config.mappings] == before
-            # a mapping restored as new gets no password from the version
+            # deleted live but still in the default: its secrets are the default's (M1), so
+            # a Save as default after it keeps the password
             op.call("DELETE", f"/api/v1/mappings/{made['id']}")
             op.call("DELETE", f"/api/v1/mappings/{A}")
             st, out, _h = op.call("POST", "/api/v1/config/restore",
                                   {"version": first, "mapping": A})
-            assert st == 200 and out["as_new"] and out["secrets_missing"] == ["mqtt.password"], out
+            assert st == 200 and out["as_new"] is False and out["secrets_missing"] == [], out
+            assert a.state.config.get_mapping(A).mqtt.password == "broker-secret"
+            st, out, _h = op.call("POST", f"/api/v1/mappings/{A}/save-default")
+            assert on_disk(a)["mappings"][0]["mqtt"]["password"] == "broker-secret", \
+                "Save as default after the restore keeps the password"
+            # deleted for good (live and default): restored as new, no password from the
+            # version, and the answer says which field to fill in
+            op.call("DELETE", f"/api/v1/mappings/{A}")
+            op.call("POST", f"/api/v1/mappings/{A}/save-default")
+            assert a.state.saved.get_mapping(A) is None
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["as_new"] and out["secrets_missing"] == [
+                {"field": "mqtt.password", "reason": "none"}], out
             assert a.state.config.get_mapping(A).mqtt.password == ""
             assert [m.id for m in a.state.config.mappings][:2] == [A, B]
-            print("restore: refused as an edit is (nothing changed); one restored as new "
-                  "gets no password (secrets_missing)  OK")
+            # another broker now: the current password is not carried to the version's (M2)
+            m = a.state.config.get_mapping(A)
+            m.mqtt.host, m.mqtt.password = "new-broker.internal", "new-pass"
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["secrets_missing"] == [
+                {"field": "mqtt.password", "reason": "endpoint",
+                 "differs": ["mqtt.host"]}], out
+            m = a.state.config.get_mapping(A)
+            assert m.mqtt.host == "broker" and m.mqtt.password == "", m.mqtt
+            # the same broker: the current one stays
+            m.mqtt.password = "kept-pass"
+            m.serial.baudrate = 1200
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and out["secrets_missing"] == [] and a.state.config.get_mapping(
+                A).mqtt.password == "kept-pass", out
+            # running or not stays as it is live (L7): the version had B stopped, it runs now
+            # (whether it really starts does not matter here: its device does not exist)
+            a.state.config.get_mapping(B).enabled = True
+            a.state.config.get_mapping(B).serial.baudrate = 2400
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": B})
+            assert st == 200 and a.state.config.get_mapping(B).serial.baudrate == 19200 and \
+                a.state.config.get_mapping(B).enabled is True, out
+            print("restore: refused as an edit is (nothing changed); deleted live, its secrets "
+                  "come from the default; restored as new, none, named in secrets_missing; "
+                  "another broker gets no password; running or stopped stays live  OK")
 
             # a CAN bus: an admin's
             a.state.config.can_buses[0].bus.bitrate = 500000
@@ -463,14 +534,24 @@ def test_pages() -> None:
             st, page, _h = view.call("GET", "/changes")
             assert st == 200 and "Change history" in page and "changes-versions" in page
             assert "<th>Who</th>" not in page and "Only admins see the settings" in page
+            # (a viewer: which settings differ, not their values, as the web UI shows a
+            # mapping's settings to operators only)
             st, page, _h = view.call("GET", f"/changes?a={first}&b=live")
             assert st == 200 and "beta" in page and "serial.baudrate" in page and \
-                "38400" in page and "ldap.bind_dn" not in page and \
-                "1 more settings section differs" in page and "/changes/restore" not in page
+                "38400" not in page and "Viewers see which settings differ" in page and \
+                "ldap.bind_dn" not in page and "1 more settings section differs" in page and \
+                "/changes/restore" not in page
             assert not any(s in page for s in SECRETS)
             st, page, _h = op.call("GET", f"/changes?a={first}&b=live")
-            assert "<th>Who</th>" in page and 'value="mapping"' in page and \
-                'value="can_bus"' not in page and "ldap.bind_dn" not in page, page[-3000:]
+            assert "<th>Who</th>" in page and 'value="mapping"' in page and "38400" in page \
+                and 'value="can_bus"' not in page and "ldap.bind_dn" not in page, page[-3000:]
+            # told before a restore: A's broker is another one now, so its password would
+            # stay empty (M2)
+            a.state.config.get_mapping(A).mqtt.host = "elsewhere"
+            st, page, _h = op.call("GET", f"/changes?a={first}&b=live")
+            assert "Restored, these secret fields stay empty and must be filled in: " \
+                   "mqtt.password (the version uses another endpoint: mqtt.host)." in page
+            a.state.config.get_mapping(A).mqtt.host = "broker"
             st, page, _h = admin.call("GET", f"/changes?a={first}&b=live")
             assert "ldap.bind_dn" in page and "cn=other" in page and "LDAP" in page
             assert not any(s in page for s in SECRETS)
@@ -519,8 +600,21 @@ def test_pages() -> None:
                 "_csrf": CSRF, "version": first, "kind": "can_bus", "id": BUS,
                 "can_bus": BUS})
             assert st == 303 and header(h, "location").endswith(f"/changes?can_bus={BUS}"), h
+            # "as new" is told from what there is now, also between two versions (L12)
+            newest = a.state.store.backup_names()[0]
+            st, page, _h = op.call("GET", f"/changes?a={first}&b={newest}")
+            assert "Restore as it was (as new)" not in page
+            run(a, live.save_default(a.state, mappings=[]))
+            async def gone() -> None:
+                async with a.state.edit_config():
+                    a.state.config.mappings.remove(a.state.config.get_mapping(B))
+            run(a, gone())
+            run(a, live.save_default(a.state, mappings=[B]))
+            st, page, _h = op.call("GET", f"/changes?a={first}&b={newest}")
+            assert "Restore as it was (as new)" in page, page[-3000:]
             print("page: restore by Post/Redirect/Get with its notice and audit record; a CAN "
-                  "bus an admin's; CSRF; an id the version lacks  OK")
+                  "bus an admin's; CSRF; an id the version lacks; as new told from what there "
+                  "is now  OK")
 
             # one item's history and the links to it
             st, page, _h = op.call("GET", f"/changes?mapping={A}")
@@ -670,10 +764,129 @@ def test_store_authors() -> None:
         store.save(cfg, author=None)
         print("store: each backup's author noted as it is written, an outside edit as "
               "\"file\", kept through a capture's save, only for the backups there are  OK")
+
+        # a save without a backup of its own that also writes something else (kept in
+        # memory after a failed write) is a version of its own, under its author (L6)
+        at(1_800_000_300.0)
+        cfg.mappings[0].options.trace_until = 0.0
+        cfg.session_timeout_s = 900
+        store.save(cfg, backup=False, author={"user": "erin", "via": "web"})
+        top = store.backup_names()[0]
+        assert store.authors()[top]["user"] == "erin" and not top.endswith("-2.json"), top
+        # erasing an account takes the notes of what it wrote too, its tokens' (M3)
+        at(1_800_000_400.0)
+        cfg.session_timeout_s = 901
+        store.save(cfg, author={"user": "erin (token:laptop)", "via": "rest"})
+        assert sum(v.get("user", "").startswith("erin") for v in store.authors().values()) == 2
+        store.remove_account("erin")
+        assert not any(v.get("user", "").startswith("erin") for v in store.authors().values()), \
+            store.authors()
+        # age-pruned backups take their notes with them at once (L1)
+        for i in range(4):
+            at(1_800_000_500.0 + i)
+            cfg.session_timeout_s = 1000 + i
+            store.save(cfg, author={"user": "gina", "via": "web"})
+        gone = store.prune_backups(0, 1_800_100_000.0)
+        assert gone and set(store._read_authors()) <= set(store.backup_names()), \
+            (gone, store._read_authors())
+        # a version kept by text (a reload's), and one written again after every backup
+        # was deleted, both with their author (L4, L5)
+        store.backup_current({"user": "", "via": "signal"}, text=json.dumps({"x": 1}))
+        assert json.loads(store.read_backup(store.backup_names()[0])) == {"x": 1}
+        store.delete_backups()
+        assert os.listdir(store.backup_dir) == [], os.listdir(store.backup_dir)
+        store.save(cfg, author={"user": "frank", "via": "web"})
+        assert store.authors()[store.backup_names()[0]]["user"] == "frank"
+        print("store: a capture's save that writes more is a version of its own; erasing an "
+              "account, pruning and deleting take the authors' notes too  OK")
     finally:
         at(None)
         import shutil
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_versions_without_ids() -> None:
+    """A config.json edited by hand with a mapping that has no id (H1): the start and a
+    reload give it the id every reading of that text gives it, so its version names it alike
+    at every parse - no deleted-and-added mapping, and a restore from that version finds
+    it."""
+    from ser2netweb import reload
+    try:
+        with App(config()) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            at(None)
+            doc = on_disk(a)
+            doc["mappings"].append({"name": "by-hand", "enabled": False,
+                                    "serial": {"port": "/dev/s2n-hand"},
+                                    "network": {"bind_ip": "127.0.0.1", "port": 45209}})
+            text = json.dumps(doc)
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            # the start reads it alike (ConfigStore.load), each time
+            ids = [ConfigStore(a.state.store.path).load().mappings[-1].id for _i in range(2)]
+            assert ids[0] == ids[1], ids
+            ok, why = run(a, reload.reload_config(a.state, "SIGHUP"))
+            assert ok, why
+            live_id = a.state.config.mappings[-1].id
+            assert live_id == ids[0], (live_id, ids)
+            newest = a.state.store.backup_names()[0]
+            for _i in range(2):   # (the same at every parse)
+                d = run(a, changes.compare(a.state, newest, "live", "admin"))
+                assert d.same, d.to_json()
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert vs[1].changes is not None and vs[1].changes.mappings == [], vs[1]
+            # a restore from that version finds it (here: as it is, nothing to do)
+            done = run(a, changes.restore(a.state, newest, changes.MAPPING, live_id))
+            assert done.changed is False and done.as_new is False, done
+            print("versions: a mapping without an id gets the same id at the start, a reload "
+                  "and every reading of its version; no phantom difference; restorable  OK")
+    finally:
+        at(None)
+
+
+def test_lazy_summaries() -> None:
+    """What changed into each version is worked out once, off the event loop, by one task
+    per backups folder that concurrent listings share; a listing waits for it at most
+    SUMMARY_WAIT_S and shows the rest as pending (M4)."""
+    real_wait, real_summaries = changes.SUMMARY_WAIT_S, changes._summaries
+    calls = []
+
+    def counting(state, names):
+        calls.append(len(names))
+        time.sleep(0.3)
+        return real_summaries(state, names)
+    try:
+        with App(config()) as a:
+            t0 = time.time() - 3600
+            for k in range(4):
+                at(t0 + k * 60)
+                a.state.config.session_timeout_s = 600 + k
+                run(a, a.state.write_config())
+            at(None)
+            changes._summaries = counting
+            changes.SUMMARY_WAIT_S = 0.05
+
+            async def two() -> list:
+                return await asyncio.gather(changes.versions(a.state, "admin"),
+                                            changes.versions(a.state, "admin"))
+            first, second = run(a, two())
+            assert len(calls) == 1, f"one task for both listings: {calls}"
+            assert all(v.pending for v in first[2:-1]) and first[-1].pending is False, \
+                [(v.id, v.pending) for v in first]
+            changes.SUMMARY_WAIT_S = 5.0
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert not any(v.pending for v in vs) and all(
+                v.changes is not None and v.changes.settings == ["general"] for v in vs[2:-1]), \
+                [(v.id, v.pending, v.changes) for v in vs]
+            n = len(calls)
+            run(a, changes.versions(a.state, "admin"))
+            assert len(calls) == n, "known summaries are not worked out again"
+            print("summaries: one task for concurrent listings, pending until done, not "
+                  "worked out again  OK")
+    finally:
+        at(None)
+        changes._summaries, changes.SUMMARY_WAIT_S = real_summaries, real_wait
 
 
 def main() -> None:
@@ -684,6 +897,8 @@ def main() -> None:
     test_pages()
     test_reload_keeps_a_version()
     test_capture_keeps_the_version_time()
+    test_versions_without_ids()
+    test_lazy_summaries()
     print("\nPASS: change history: versions, differences, restore")
 
 

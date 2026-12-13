@@ -3904,7 +3904,6 @@
   "Restore as it was": "O hâline geri yükle",
   "Restore as it was (as new)": "O hâline geri yükle (yeni olarak)",
   "Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.": "“%(name)s” eşlemesi %(time)s sürümündeki hâline geri yüklensin mi? Bu canlı bir değişiklik olur: Varsayılan olarak kaydet onu yeniden başlatmadan sonra da korur.",
-  "Restore puts one mapping or CAN bus back as it is in the version of %(time)s.": "Geri yükle, bir eşlemeyi ya da CAN hattını %(time)s sürümündeki hâline döndürür.",
   "Serial defaults": "Seri port varsayılanları",
   "Settings sections only admins see: {0}": "Yalnızca yöneticilerin gördüğü ayar bölümleri: {0}",
   "Settings: {0}": "Ayarlar: {0}",
@@ -3933,11 +3932,16 @@
   "{0} UTC": "{0} UTC",
   "← CAN bus": "← CAN hattı",
   "(from the audit log: this version was written before its author was noted)": "(denetim kaydından: bu sürüm, yazanı not edilmeye başlanmadan önce yazıldı)",
-  "Restored as new, its secret fields stay empty and must be filled in: %(fields)s.": "Yeni olarak geri yüklenirse gizli alanları boş kalır ve doldurulmaları gerekir: %(fields)s.",
-  "Secrets are never taken from a version, and these are empty now: fill them in ({0}).": "Gizli bilgiler hiçbir zaman bir sürümden alınmaz ve bunlar şu an boş: onları doldur ({0}).",
   "another cluster node": "başka bir küme düğümü",
   "command line": "komut satırı",
   "config.json edited outside ser2netweb": "ser2netweb dışında düzenlenen config.json",
   "ser2netweb itself": "ser2netweb'in kendisi",
-  "web UI": "web arayüzü"
+  "web UI": "web arayüzü",
+  "Being worked out: reload the page in a moment.": "Hesaplanıyor: birazdan sayfayı yenile.",
+  "Restore puts one mapping or CAN bus back as it is in the version of %(time)s; one that exists keeps running or stopped as it is now, and keeps its secrets only where the version uses the same endpoint.": "Geri yükle, bir eşlemeyi ya da CAN hattını %(time)s sürümündeki hâline döndürür; var olan biri şu an çalışıyorsa çalışmayı, durmuşsa durmayı sürdürür ve gizli bilgilerini yalnızca sürüm aynı uç noktayı kullanıyorsa korur.",
+  "Restored, these secret fields stay empty and must be filled in: %(fields)s.": "Geri yüklenirse bu gizli alanlar boş kalır ve doldurulmaları gerekir: %(fields)s.",
+  "Secrets are never taken from a version; these are empty now and must be filled in: {0}.": "Gizli bilgiler hiçbir zaman bir sürümden alınmaz; bunlar şu an boş ve doldurulmaları gerekir: {0}.",
+  "Viewers see which settings differ, not their values: the web UI shows a mapping’s settings to operators, in its form.": "İzleyiciler hangi ayarların farklı olduğunu görür, değerlerini değil: web arayüzü bir eşlemenin ayarlarını operatörlere, formunda gösterir.",
+  "{0} (none now)": "{0} (şu an yok)",
+  "{0} (the version uses another endpoint: {1})": "{0} (sürüm başka bir uç nokta kullanıyor: {1})"
 }

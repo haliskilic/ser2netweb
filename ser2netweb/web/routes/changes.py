@@ -104,16 +104,31 @@ def _shown(value: Any, secret: bool) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _field_rows(fields: list[changes.Field]) -> list[dict[str, Any]]:
-    return [{"path": f.path, "old": _shown(f.old, f.secret), "new": _shown(f.new, f.secret),
-             "secret": f.secret} for f in fields]
+def _field_rows(fields: list[changes.Field], hide: bool = False) -> list[dict[str, Any]]:
+    """The rows of a difference; `hide`: without the values (a viewer's page: the web UI
+    shows a mapping's settings to operators, in its form)."""
+    return [{"path": f.path, "old": "…" if hide else _shown(f.old, f.secret),
+             "new": "…" if hide else _shown(f.new, f.secret), "secret": f.secret}
+            for f in fields]
 
 
-def _item_view(x: changes.ItemDiff) -> dict[str, Any]:
+def missing_text(missing: list[dict[str, Any]]) -> str:
+    """The secret fields a restore leaves empty (changes.secret_plan), and why."""
+    return ", ".join(
+        _("{0} (the version uses another endpoint: {1})").format(
+            m["field"], ", ".join(m.get("differs") or []))
+        if m.get("reason") == "endpoint" else _("{0} (none now)").format(m["field"])
+        for m in missing)
+
+
+def _item_view(x: changes.ItemDiff, hide: bool,
+               preview: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """An item of a difference for the page; `preview`: what restoring it from the version
+    on the left would do (changes.preview)."""
     return {"id": x.id, "name": x.name, "change": x.change, "label": change_label(x.change),
-            "rows": _field_rows(x.fields),
-            # restored as new, these stay empty (secrets are never taken from a version)
-            "secrets": [f.path for f in x.fields if f.secret and f.old]}
+            "rows": _field_rows(x.fields, hide),
+            "as_new": bool(preview and preview["as_new"]),
+            "missing": missing_text(preview["secrets_missing"]) if preview else ""}
 
 
 def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
@@ -187,17 +202,28 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             listed = [v for v in listed if changes.touches(v, kind, item_id)]
         a, b = params.get("a") or "", params.get("b") or changes.LIVE
         diff = None
+        hide = ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]
         if a:
             try:
                 found = await changes.compare(
                     state, a, b, role, mapping=item_id if kind == changes.MAPPING else None,
                     can_bus=item_id if kind == changes.CAN_BUS else None)
+                restorable = a not in (changes.LIVE, changes.DEFAULT) and not hide
+                # what a restore from the version on the left would do (as new? which
+                # secrets stay empty?), told before it is asked
+                left = await changes.load(state, a) if restorable else {}
+
+                def view(x: changes.ItemDiff) -> dict[str, Any]:
+                    items = left.get("mappings" if x.kind == changes.MAPPING
+                                     else "can_buses") or []
+                    mine = next((d for d in items if d.get("id") == x.id), None)
+                    return _item_view(x, hide, changes.preview(state, x.kind, mine)
+                                      if mine is not None else None)
                 diff = {"a": a, "b": b, "a_label": _version_label(a),
                         "b_label": _version_label(b), "same": found.same,
-                        "hidden": found.hidden, "restorable": a not in (changes.LIVE,
-                                                                        changes.DEFAULT),
-                        "mappings": [_item_view(x) for x in found.mappings],
-                        "can_buses": [_item_view(x) for x in found.can_buses],
+                        "hidden": found.hidden, "restorable": restorable,
+                        "mappings": [view(x) for x in found.mappings],
+                        "can_buses": [view(x) for x in found.can_buses],
                         "settings": [{"section": s.section, "title": section_label(s.section),
                                       "label": change_label(s.change),
                                       "rows": _field_rows(s.fields)} for s in found.settings]}
@@ -211,13 +237,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "who": [changes.who_view(r, role) for r in v.who],
                  "author": _author_row(v.author, role),
                  "more": v.more, "lines": _summary_lines(v.changes, role),
-                 "summary": v.changes} for v in listed]
+                 "summary": v.changes, "pending": v.pending} for v in listed]
         return render(request, "changes.html", status_code=status_code, ok=ok, error=error,
                       versions=rows, diff=diff, params=params,
                       item={"kind": kind, "id": item_id,
                             "name": _item_name(state, kind, item_id)} if kind and item_id
                       else None,
                       sees_who=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
+                      sees_values=not hide,
                       sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
                       may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
                       may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
@@ -289,8 +316,8 @@ def restored_text(done: changes.Restored) -> str:
     parts = [text.format(done.name, when),
              _("This is a live change: Save as default keeps it after ser2netweb restarts.")]
     if done.secrets_missing:
-        parts.append(_("Secrets are never taken from a version, and these are empty now: "
-                       "fill them in ({0}).").format(", ".join(done.secrets_missing)))
+        parts.append(_("Secrets are never taken from a version; these are empty now and must "
+                       "be filled in: {0}.").format(missing_text(done.secrets_missing)))
     if done.databases_left:
         parts.append(_("Database files it attached are no longer stored, attach them again: "
                        "{0}.").format(", ".join(done.databases_left)))
@@ -440,6 +467,9 @@ def openapi_schemas() -> dict[str, Any]:
                                           "or older)"},
             "current": {"type": "boolean", "description": "the backup config.json holds now"},
             "readable": {"type": "boolean"},
+            "pending": {"type": "boolean",
+                        "description": "what changed is not worked out yet (`changes` "
+                                       "null): a later listing has it"},
             "previous": {"type": "string", "nullable": True,
                          "description": "the id of the version before it"},
             "changes": {"type": "object", "nullable": True,
@@ -511,15 +541,26 @@ def openapi_schemas() -> dict[str, Any]:
             "id": {"type": "string"}, "name": {"type": "string"},
             "version": {"type": "string"},
             "as_new": {"type": "boolean",
-                       "description": "it did not exist live: it came back as a new one"},
+                       "description": "neither live nor the default had it: it came back "
+                                      "as a new one"},
             "changed": {"type": "boolean",
                         "description": "false: it was as the version has it already"},
-            "secrets_missing": {"type": "array", "items": {"type": "string"},
-                                "description": "the secret fields (passwords, keys, tokens) "
-                                               "the version has set that are empty now and "
-                                               "must be filled in: secrets are never taken "
-                                               "from a version, the current item's stay (one "
-                                               "restored as new has none)"},
+            "secrets_missing": {
+                "type": "array",
+                "description": "the secret fields (passwords, keys) the version has set that "
+                               "are empty now and must be filled in. Secrets are never taken "
+                               "from a version: the current item's (live, else the default's) "
+                               "is kept when the version uses the same endpoint (the MQTT "
+                               "broker's host, port, user and TLS; the client key; the TLS "
+                               "key file)",
+                "items": {"type": "object", "properties": {
+                    "field": {"type": "string", "description": "e.g. mqtt.password"},
+                    "reason": {"type": "string", "enum": ["none", "endpoint"],
+                               "description": "none: there is no current one (the item is "
+                                              "new, or has none); endpoint: the version "
+                                              "uses another endpoint"},
+                    "differs": {"type": "array", "items": {"type": "string"},
+                                "description": "endpoint: the settings that differ"}}}},
             "databases_left": {"type": "array", "items": {"type": "string"},
                                "description": "a CAN bus's database files that are no "
                                               "longer stored (left out)"},
