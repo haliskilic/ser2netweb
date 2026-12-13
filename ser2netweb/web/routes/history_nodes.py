@@ -1375,7 +1375,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                         "format": "binary"}}}},
                 **{c: {"$ref": f"#/components/responses/{n}"} for c, n in (
                     ("400", "BadRequest"), ("401", "Unauthorized"), ("403", "Forbidden"),
-                    ("404", "NotFound"))}}}},
+                    ("404", "NotFound"), ("429", "HistoryBusy"),
+                    ("503", "SetupIncomplete"))}}}},
         "/history/nodes/{node}/{key}/verify": {"get": op(
             "Check the hash chain of a node's line", ("200", "HistoryVerify", "the result"),
             "NotFound", parameters=[node, key], description=same + how)},

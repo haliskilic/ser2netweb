@@ -192,15 +192,16 @@ def test_live_verify_and_tails():
         t.start()
         results = {}
         end = time.monotonic() + 3.0
-        drops_before = read_manifest(f)["anchor_seq"] if read_manifest(f) else 1
+        man = read_manifest(f)   # (once: on Windows a read may meet the store replacing it)
+        drops_before = man["anchor_seq"] if man else 1
         while time.monotonic() < end:
             v = verify_path(f)
             results[v["status"]] = results.get(v["status"], 0) + 1
             assert v["ok"], v
         stop.set()
         t.join(10)
+        st.close()   # (first: the manifest is not being written while it is read - Windows)
         assert read_manifest(f)["anchor_seq"] > drops_before + 2, "the limit dropped some"
-        st.close()
         assert results.get("verified", 0) >= 5, results
         # a footer half written, as a reader may catch it: a tail, not damage
         segs = list_segments(f)

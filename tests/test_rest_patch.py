@@ -93,17 +93,21 @@ def test_spec():
             assert {"401", "503"} <= codes, (method, rel, codes)
             # (the trace files, the CAN timelines and the preview of a CAN bus's history
             # replay are the GETs a viewer token may not make, a fleet rollout's status, the
-            # Fleet updates page's GETs and the history's archive destinations the ones only
-            # an admin token may; a search in a line's traffic history and a download that
-            # holds the traffic are refused to a viewer token)
+            # Fleet updates page's GETs, the history's archive destinations and the list of
+            # tokens with scopes the ones only an admin token may; a search in a line's traffic
+            # history and a download that holds the traffic are refused to a viewer token -
+            # also another node's, through this one)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
                                         or rel == "/can/buses/{bid}/replays/history/preview"
                                         or rel in ("/history/{key}/events",
-                                                   "/history/{key}/export")
+                                                   "/history/{key}/export",
+                                                   "/history/nodes/{node}/{key}/events",
+                                                   "/history/nodes/{node}/{key}/export")
                                         or rel == "/updates/rollout"
-                                        or rel in ("/fleet/nodes", "/fleet/actions")
+                                        or rel in ("/fleet/nodes", "/fleet/actions",
+                                                   "/scoped-tokens")
                                         or rel.startswith("/history/archive")),\
                 (method, rel)
             for code, r in o["responses"].items():
