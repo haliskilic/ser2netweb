@@ -26,18 +26,23 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   event, a text or hex search in the traffic, a CAN id and mask; pages of 500 older and newer,
   and **Follow** for new events. The header shows the size used of the limit, how far back
   it reaches, the hash chain (**Verify**: verified, or broken at segment N) and whether it
-  records. A search in the traffic reads at most 3 s a page and goes on from there; one per
-  user at a time, ended when the browser goes away. Viewers see the sessions, the line
-  events and how much went each way, never the traffic.
+  records. A page reads at most 3 s and goes on from there; a user's newer page of a line
+  ends the older one, and a page ends when the browser goes away. **Follow** jumps to the
+  newest events on a line busier than it can show, and says about how many it left out.
+  Viewers see the sessions, the line events and how much went each way, never the traffic.
 - **Traffic history: downloads** (#191): the Events view's range and filters as text (the
   trace format with ms, the UTC offset, the session and its address), CSV, JSON Lines,
   pcapng (one interface per line, the direction and ns time stamps, the session and the
   line's events in packet comments; CAN frames as SocketCAN), candump, ASC, TRC and BLF for
   a CAN bus, a raw archive (the segments as stored, which `ser2netweb history verify`
   checks offline) or the session list alone (viewers too), gzip on request; streamed, and
-  each one in the audit log (`history_export`). `ser2netweb history export <folder | zip>
-  --format ...` writes the same files on the command line, from a line's folder or a raw
-  archive.
+  each one in the audit log (`history_export`). A download keeps little in memory whatever
+  its range (a BLF file, which is made whole before it is sent, up to 500 000 records, on
+  the data disk). The CSV is UTF-8 with a BOM, has the CAN id as candump writes it and its
+  flags, and puts a `'` before a text cell that a spreadsheet would run as a formula; text
+  and JSON lines write line separators and bidi controls as `\uXXXX`. `ser2netweb history
+  export <folder | zip> --format ...` writes the same files on the command line, from a
+  line's folder or a raw archive.
 - **Modbus in the traffic history** (#193): a Modbus gateway's frames are shown decoded next
   to their bytes in the History tab and the text export (unit, function, address, count,
   values, an exception and its name, a CRC that is wrong, a Modbus/TCP frame's transaction),
@@ -56,7 +61,9 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   `GET /history/settings`; a viewer token gets no traffic, and no token changes sizes or
   deletes (`403`, an admin's token too). A token with the new scope **History: read**
   (*Settings → REST API token → More tokens*) reaches these reading calls and `GET /info`,
-  nothing else: for a collector or a SIEM.
+  nothing else: for a collector or a SIEM. The history's reads and downloads run in threads
+  of their own, never holding up the bridges: at most 2 reads and 2 downloads per user and 8
+  and 4 for everybody at a time (`429` beyond); reading never cuts a line's blocks short.
 - **Metrics and notifications of the traffic history** (#191): `ser2net_history_bytes`,
   `_limit_bytes`, `_coverage_seconds`, `_recording`, `_paused`, `_chain_ok`,
   `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events

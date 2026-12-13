@@ -1651,8 +1651,11 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
   stand out. Filters: a time range, *Jump to* a time, a session, a direction, the kind of
   event (traffic, sessions, line events and gaps), a text or hex search in the traffic, a CAN
   id with a mask. Pages of 500 (**Newest**, **Older**, **Newer**); **Follow** shows new events
-  as they come. A search in the traffic reads for at most 3 seconds a page: *Search on* goes
-  further (one search per user at a time).
+  as they come, a second after they were written at most (on a line that brings more than a
+  page between two looks, it jumps to the newest events and says about how many it left
+  out). A page reads for at most 3 seconds: *Search on* goes further. A newer page of yours
+  on the same line ends your older one that still runs. Text that could start a line or turn
+  it around (control characters, line separators, bidi controls) shows as `·`.
 - **Modbus:** a Modbus gateway's frames are shown decoded under their bytes (unit, function,
   address, count, values, an exception and its name, a wrong CRC, the transaction of a
   Modbus/TCP frame) with each request paired with its response and the response time; for
@@ -1671,18 +1674,26 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 | Format | For |
 |---|---|
 | Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
-| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id, hex, text, details |
-| JSON Lines | every field, one object a line (scripts, a SIEM) |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
+| JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
 | pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
-| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can) |
+| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
 | Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
-| Sessions (CSV, JSON) | the session list only, without the traffic |
+| Sessions (CSV, JSON) | the session list only, without the traffic, in the order the sessions ended (those still open last) |
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
 line, the format, the range, the filters). A download that can't be read to its end (a block
 that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
 reports an incomplete download, never a whole one, and all.log says `broken off`;
 `ser2netweb history export` exits with 2 and deletes the file it had begun.
+
+Reading the history never holds up the bridges: pages, chain checks and downloads run in
+threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
+time and 8 and 4 for everybody; a call over that waits up to 3 seconds and then answers
+`429` (try again). An events page answers about 8 MB at most (then it ends early, with
+`next`). Reading never cuts the block a line is collecting short (a client that polls must
+not make the history cover less time); a download writes it first at most once in 5
+seconds per line, so a file reaches to the last few seconds.
 
 ### Who sees what
 
@@ -1999,12 +2010,19 @@ pages the sessions newest first (`next`: the cursor of the next page).
 `text=1` adds a mapping's bytes as text, `modbus=1` the Modbus frames, on by default for a
 Modbus gateway); the answer has `events` (`no`, the cursor; `ts` in ns; `type`; `sid`; a data
 record's `dir`, `len` and, for a token that sees the traffic, `hex`, `can_id`, `text`,
-`modbus`; a JSON record's `attrs`), `next`, `complete` (`false`: cut short by the limit or by
-a search's 3-second budget: go on with `next`), `last` (where a tail goes on with
-`order=asc`) and the page's `sessions`. `GET /history/{key}/export?format=` text, csv, jsonl,
+`modbus`; a JSON record's `attrs`; a viewer token gets no `meta`), `next`, `complete`
+(`false`: cut short by the limit, at about 8 MB of answer, by the 3-second budget or by a
+newer page of the same token on the line: go on with `next`), `full` (the page ended at its
+limit or size), `cancelled` (a newer page ended it), `last` (where a tail goes on with
+`order=asc`) and the page's `sessions`. The newest page shows what was written, a second old
+at most. `GET /history/{key}/export?format=` text, csv, jsonl,
 pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
-as `api_history_export`; `501` for BLF without python-can). `GET /history/{key}/verify`
+as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
+of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
+`from` and `to` are times of the years 1 to 9999 (else `400`). Every reading call answers
+`429` while the token runs 2 of them (2 downloads) or everybody 8 (4): try again after
+`Retry-After`. `GET /history/{key}/verify`
 checks the hash chain (`status`: verified, broken, empty; `broken_at`, `problem`).
 `GET /history/settings` answers the sizes and the disk. A viewer token gets the events without
 the traffic, and `403` for a search in it or a download that holds it; operator and admin

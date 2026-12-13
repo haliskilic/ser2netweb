@@ -1713,8 +1713,12 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
   öne çıkar. Süzgeçler: bir zaman aralığı, bir zamana *Git*, bir oturum, bir yön, olay türü
   (trafik, oturumlar, hat olayları ve boşluklar), trafikte metin ya da hex arama, maskesiyle
   bir CAN kimliği. 500'lük sayfalar (**En yeni**, **Daha eski**, **Daha yeni**); **Canlı
-  izle** yeni olayları geldikçe gösterir. Trafikte arama sayfa başına en çok 3 saniye okur:
-  *Aramaya devam et* ileri gider (kullanıcı başına aynı anda bir arama).
+  izle** yeni olayları geldikçe, yazıldıktan en çok bir saniye sonra gösterir (iki bakış
+  arasında bir sayfadan fazlasını getiren bir hatta en yeni olaylara atlar ve yaklaşık
+  kaçını atladığını söyler). Bir sayfa en çok 3 saniye okur: *Aramaya devam et* ileri gider.
+  Aynı hatta daha yeni bir sayfanız, hâlâ süren eski sayfanızı bitirir. Bir satır başlatabilen
+  ya da metni ters çevirebilen karakterler (denetim karakterleri, satır ayırıcıları, bidi
+  denetimleri) `·` olarak görünür.
 - **Modbus:** bir Modbus ağ geçidinin çerçeveleri baytlarının altında çözülmüş olarak
   gösterilir (birim, fonksiyon, adres, adet, değerler, bir istisna ve adı, hatalı CRC, bir
   Modbus/TCP çerçevesinin işlem numarası); her istek yanıtıyla eşlenir ve yanıt süresi
@@ -1734,18 +1738,26 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 | Biçim | Ne için |
 |---|---|
 | Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
-| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği, hex, metin, ayrıntılar |
-| JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM) |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
+| JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
 | pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
-| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister) |
+| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
 | Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
-| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan |
+| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan; oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
 
 Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
 aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
 sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
 tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
 başladığı dosyayı siler.
+
+Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
+iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
+denetimleri) ve 2 indirme, herkes için 8 ve 4. Bunun üstündeki bir çağrı en çok 3 saniye bekler,
+sonra `429` yanıtlar (yeniden deneyin). Bir olaylar sayfası en çok yaklaşık 8 MB yanıtlar
+(sonra `next` ile erken biter). Okuma, bir hattın topladığı bloğu hiç erken kesmez (sorgulayan
+bir istemci geçmişin daha kısa süre kapsamasına yol açmamalı); bir indirme onu hat başına 5
+saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar uzanır.
 
 ### Kim neyi görür
 
@@ -2079,13 +2091,19 @@ ayrılmış kayıt türleri), `q` (metin), `qhex` (baytlar), `can_id` / `can_mas
 `limit` 1–5000 (500), `order` `asc` / `desc`; `text=1` bir eşlemenin baytlarını metin olarak,
 `modbus=1` Modbus çerçevelerini ekler, Modbus ağ geçidinde varsayılan olarak açıktır); yanıtta
 `events` (`no`: imleç; ns cinsinden `ts`; `type`; `sid`; bir veri kaydının `dir`, `len` ve
-trafiği gören bir token için `hex`, `can_id`, `text`, `modbus`; bir JSON kaydının `attrs`),
-`next`, `complete` (`false`: sınır ya da aramanın 3 saniyelik süresi yüzünden kesildi: `next`
-ile devam edin), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
-`sessions`'ı vardır. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
+trafiği gören bir token için `hex`, `can_id`, `text`, `modbus`; bir JSON kaydının `attrs`; bir
+viewer token `meta` almaz), `next`, `complete` (`false`: sınır, yaklaşık 8 MB yanıt, 3
+saniyelik süre ya da aynı token'ın hattaki daha yeni bir sayfası yüzünden kesildi: `next` ile
+devam edin), `full` (sayfa sınırında ya da boyutunda bitti), `cancelled` (daha yeni bir sayfa
+onu bitirdi), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
+`sessions`'ı vardır. En yeni sayfa yazılmış olanı, en çok bir saniye eskisini gösterir. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
 asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
-olarak denetim kaydına yazılır; python-can yoksa BLF için `501`). `GET /history/{key}/verify`
+olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
+500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
+`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`). Okuyan her çağrı,
+token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4) çalıştırırken `429` verir:
+`Retry-After` sonra yeniden deneyin. `GET /history/{key}/verify`
 özet zincirini denetler (`status`: verified, broken, empty; `broken_at`, `problem`).
 `GET /history/settings` boyutları ve diski verir. Bir viewer token olayları trafiği olmadan
 alır; trafikte arama ya da trafiği içeren bir indirme için `403` alır; operatör ve admin
