@@ -454,7 +454,6 @@ def test_rereview():
         "Saving Environment to FAT... Unable to use mmc 0:1...\nFailed (1)": "failed",
         "Saving Environment to nowhere... not possible": "nowhere",
         "Saving Environment to Flash... not initialized": "nowhere",
-        "Unknown command 'saveenv' - try 'help'": "nowhere",
         # before 2018.03: the medium's lines only
         "Saving Environment to Flash...\nUn-Protected 1 sectors\nErasing Flash...\n. done\n"
         "Erased 1 sectors\nWriting to Flash... done\nProtected 1 sectors": "ok",
@@ -473,12 +472,56 @@ def test_rereview():
         "ubi0:env **": "failed",
         "Saving Environment to Flash...\nErasing Flash...\nTimeout writing to Flash": "failed",
         "Saving Environment to Something...\nsomething else": "unknown",
+        # (the third review's: failures that printed no known marker before)
+        "Saving Environment to MMC...\n!No MMC card found": "failed",
+        "Saving Environment to FAT...\n** Bad device mmc 0 **": "failed",
+        "Saving Environment to FAT...\n** No partition table - mmc 0 **": "failed",
+        "Saving Environment to FAT...\n** Invalid partition 1 **": "failed",
+        "": "unknown",   # (2018.03-2019.x: no save in the medium prints nothing)
+        "Saving Environment to SPI Flash...\nSF: Unsupported flash IDs: manuf 00\n*** "
+        "Warning - spi_flash_probe() failed, using default environment": "defaults",
     }
     for text, want in answers.items():
         got, note = saveenv_answer(text.replace("\n", "\r\n"))
         assert got == want, (text, got, want)
         if "redundancy is lost" in text:
             assert "redundancy is lost" in note
+    # "Unknown command": no saveenv at all, or (the board's help listed it) a mangled line
+    assert saveenv_answer("Unknown command 'saveenv' - try 'help'", has_saveenv=False)[0] \
+        == "nowhere"
+    assert saveenv_answer("Unknown command 'xsaveenv' - try 'help'")[0] == "failed"
+    # a custom profile's unquoted words never pass an option to fw_setenv
+    for value in ("a -s /etc/fw.script", " -c /tmp/x", "x --help"):
+        raises(escape.custom_value, value, "none", exc=Unescapable)
+    assert escape.custom_value("a-b c-d", "none") == "a-b c-d"
+    # a pasted U-Boot printenv (it ends with its size line) is read export-escaped
+    assert envtext.guess_format("a=x\\\\y\n\nEnvironment size: 10/100 bytes\n") == "export"
+    assert envtext.guess_format("a=x\\y\n") == "printenv"
+    p, _w = profile.parse_profile({"text": "a=x\\\\y\nEnvironment size: 10/100 bytes"})
+    assert p["vars"]["a"] == "x\\y", p["vars"]
+    # a mark's board: the same by serial# / ethaddr, unknown without either
+    from ser2netweb.bootenv.service import same_board
+    assert same_board({"serial#": "A"}, {"serial#": "A", "ethaddr": "x"}) is True
+    assert same_board({"serial#": "A"}, {"serial#": "B"}) is False
+    assert same_board({"board": "x"}, {"serial#": "B"}) is None
+    assert same_board(None, {"serial#": "B"}) is None
+    # a mark file that can't be read is a mark
+    import tempfile
+    from ser2netweb.bootenv.snapshots import Snapshots
+    with tempfile.TemporaryDirectory() as tmp:
+        snaps = Snapshots(tmp)
+        snaps.mark("m1", {"state": "left", "identity": {"serial#": "A"}})
+        snaps.mark("m1", {"state": "left", "identity": {"serial#": "B"}}, "0123456789ab")
+        import os
+        os.makedirs(os.path.join(tmp, "m2"))
+        with open(os.path.join(tmp, "m2", "dirty.json"), "w") as fh:
+            fh.write("{broken")
+        marks = snaps.marks()
+        assert set(marks) == {"m1", "m1@0123456789ab", "m2"}, marks
+        assert marks["m2"]["state"] == "unreadable" and marks["m1@0123456789ab"]["mapping"] \
+            == "m1"
+        snaps.unmark("m1", "0123456789ab")
+        assert set(snaps.marks()) == {"m1", "m2"}
     # U-Boot's printenv: escaped as env export -t, the size last
     out = ("bootcmd=run a\\; boot\nbs=a\\\\b\\\\\\\\c\nml=first\\\nserial#=FAKE\n"
            "serial#=A1\n\nEnvironment size: 99/8188 bytes\n")
@@ -510,7 +553,9 @@ def test_rereview():
            contains="JSON", exc=SequenceError)
     assert profile.parse_credentials({"webhook_url": "http://pdu/o/{outlet}"}, None)
     print("second review: saveenv answers per medium and version, printenv escapes, "
-          "backslashes, custom quoting, {{name}}, webhook parameters  OK")
+          "backslashes, custom quoting, {{name}}, webhook parameters; third review: quiet "
+          "failures, default environment, mangled lines, unquoted options, pasted "
+          "printenv, a mark's board and slots, an unreadable mark  OK")
 
 
 def main():

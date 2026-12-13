@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import http.server
+import inspect
 import os
 import sys
 import threading
@@ -314,7 +315,11 @@ def test_reset_keyed_reboot():
                             "reboot_verify": True},
                 "credentials": {"stop_string": "sTop", "webhook_url": url,
                                 "webhook_header": "X-Key: k1"}})
-            job = r.apply("a", "keyed", values={"outlet": "3"})
+            # (no answer: never reset on a guess ...)
+            res = r.failed(r.apply("a", "keyed", values={"outlet": "3"}), "no_answer")
+            assert "nothing was reset" in res["detail"] and not Hook.hits, res
+            # (... only when asked to, and nobody used the console for a while)
+            job = r.apply("a", "keyed", values={"outlet": "3"}, reset=True)
             out = r.ok(job, 90)
             assert Hook.hits[0] == ("/outlet/3", '{"o": "3"}', "k1"), Hook.hits
             assert out["reboot"]["ok"] and sims["a"].stored["k"] == "3", out
@@ -329,14 +334,14 @@ def test_reset_keyed_reboot():
             out = r.ok(r.apply("b", "plain"), 60)
             assert out["reboot"]["ok"] and "reset" in sims["b"].commands_run
             sims["b"].state = "kernel"
-            res = r.failed(r.apply("b", "plain"), "prompt")
-            assert "no prompt came" in res["detail"]
+            res = r.failed(r.apply("b", "plain", reset=True), "no_answer")
+            assert "the profile has no reset" in res["detail"], res
             # a webhook's redirect is not followed (its secret header would go along)
             r.add_profile("redir", {"vars": {"x": "1"}, "options": {
                 **FAST, "reset": {"method": "webhook"}},
                 "credentials": {"webhook_url": f"http://127.0.0.1:{server.server_port}"
                                                "/redirect", "webhook_header": "X-Key: k2"}})
-            res = r.failed(r.apply("b", "redir"), "reset")
+            res = r.failed(r.apply("b", "redir", reset=True), "reset")
             assert "redirect is not followed" in res["detail"], res
             assert not any(p == "/stolen" for p, _b, _k in Hook.hits), Hook.hits
     finally:
@@ -484,7 +489,7 @@ def test_review_regressions():
         # a read never types the name: printenv whole
         n = len(sims["a"].commands_run)
         out = r.ok(r.start(bootenv.start_var, "a", WHO, "evil"))
-        assert out["value"] == "saveenv" and "printenv" in sims["a"].commands_run[n:]
+        assert out["value"] == "saveenv" and "printenv -a" in sims["a"].commands_run[n:]
         assert not any("evil" in c for c in sims["a"].commands_run[n:]), sims["a"].commands_run
         # ---- H6: control characters never reach a board
         try:
@@ -589,8 +594,10 @@ def test_review_regressions():
         r.run(asyncio.sleep(0.3))
         r.add_profile("rg", {"vars": {"x": "1"}, "options": {**FAST,
                                                              "reset": {"method": "command"}}})
-        res = r.failed(r.apply("g", "rg"), "prompt")
-        assert "may not reset" in res["detail"], res
+        res = r.failed(r.apply("g", "rg"), "no_answer")
+        assert "someone else uses the board" in res["detail"], res
+        res = r.failed(r.apply("g", "rg", reset=True), "no_answer")   # (asked: not either)
+        assert "someone else uses the board" in res["detail"], res
         writer.close()
         _json.dumps(res)
     print("review regressions: names, rollback and dirty, saveenv retry and unknown storage, "
@@ -688,8 +695,8 @@ def test_second_review():
             out = r.ok(r.apply(mid, "p4"))
             assert out["persistent"] and sims[mid].saves == 1, (mid, out)
             assert sims[mid].stored["bootdelay"] == "4"
-            unknown = any("not one known" in w for w in out["warnings"])
-            assert unknown == (mid == "odd"), (mid, out["warnings"])
+            # (hush: its return code said so — "saveenv && echo <nonce>")
+            assert out["save_check"] == "return code", out
         # ---- N4: backslashes: written by A, read back exactly; refused for B; a value of
         # several lines whose later line reads serial#=... is not the board's serial#
         out = r.ok(r.start(bootenv.start_pull, "bs", op))
@@ -711,7 +718,7 @@ def test_second_review():
         st = r.finish(r.apply("rv", "rv0", reset=True), 90)
         b = st["result"]["bootenv"]
         assert st["state"] == "failed" and sims["rv"].stored["bootdelay"] == "0", st["result"]
-        assert b["storage"] == "stored" and "Do not reset" not in b["note"], b
+        assert b["storage"] == "reported" and "Do not reset" not in b["note"], b
         # ---- N10: a printenv cut short (no "Environment size") decides nothing
         res = r.failed(r.start(bootenv.start_pull, "cut", op), "device")
         assert "Environment size" in res["detail"], res
@@ -725,8 +732,8 @@ def test_second_review():
                                                               "label": "op's web console"}]}
         try:
             job = r.apply("w", "rw")
-            res = r.failed(job, "prompt")
-            assert "may not reset" in res["detail"], res
+            res = r.failed(job, "no_answer")
+            assert "web console" in res["detail"], res
             assert any("web console" in w for w in res["bootenv"]["warnings"]), res
         finally:
             del r.state.sequences.writers
@@ -804,6 +811,194 @@ def test_second_review():
           "webhook values  OK")
 
 
+FAILED_SAVES = {
+    # (U-Boot 2016.x common/env_mmc.c, no card; env_fat.c + disk/part.c)
+    "mmc": "Saving Environment to MMC...\r\n!No MMC card found\r\n",
+    "fat": "Saving Environment to FAT...\r\n** Bad device mmc 0 **\r\n",
+    # (2018.03-2019.x env/env.c: a medium without save, or not initialized: nothing)
+    "quiet": "",
+}
+
+
+class Term:
+    """A colleague's terminal: a TCP client of the mapping (its input is the bridge's
+    last_input)."""
+
+    def __init__(self, r, mid):
+        self.r, self.mid = r, mid
+
+    def send(self, text: bytes, linger: float = 0.3) -> None:
+        port = self.r.state.config.get_mapping(self.mid).network.port
+
+        async def go():
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(text)
+            await writer.drain()
+            await asyncio.sleep(linger)
+            writer.close()
+            await asyncio.sleep(0.2)
+        self.r.run(go())
+
+
+def test_third_review():
+    from ser2netweb.state import AppState
+    from ser2netweb.updates import guards
+    env0 = {"bootdelay": "2", "loadaddr": "0x40200000"}
+    a1 = {**env0, "serial#": "A1", "ethaddr": "00:11:22:33:44:01"}
+    b2 = {**env0, "serial#": "B2", "ethaddr": "00:11:22:33:44:02"}
+    sims = {**{f"f_{k}": UBootSim(env=dict(env0), save_ok=False, save_answer=t)
+               for k, t in FAILED_SAVES.items()},
+            "fs": UBootSim(env=dict(env0), parser="simple", missing=("env import",),
+                           save_answer="Saving Environment to Somewhere...\r\nhm\r\n"),
+            "sf": UBootSim(env={**a1}, save_ok=False,
+                           save_answer="Saving Environment to SPI Flash...\r\nSF: Unsupported "
+                                       "flash IDs: manuf 00\r\n*** Warning - spi_flash_probe() "
+                                       "failed, using default environment\r\n"),
+            "busy": UBootSim(env=dict(env0)), "ps2": UBootSim(env=dict(env0)),
+            "mid": UBootSim(env=dict(env0)),
+            "slow": UBootSim(env=dict(env0), save_answer="Saving Environment to Flash... "
+                                                          "OK\r\n", save_delay=2.0),
+            "ma": UBootSim(env=dict(a1)), "mb": UBootSim(env=dict(b2)),
+            "dot": UBootSim(env={**env0, ".flags": "ipaddr:i", "s2n_vis": "1"}),
+            "noa": UBootSim(env=dict(env0), printenv_a=False),
+            "crc": UBootSim(env={**a1}), "dmg": UBootSim(env=dict(env0), bad_after_save=True),
+            "stop": UBootSim(env=dict(env0), save_answer="Saving Environment to Flash... "
+                                                          "OK\r\n", save_delay=2.0)}
+    op = Who("op", "operator", "op", "127.0.0.1")
+    with Rig(sims) as r:
+        bootenv = r.state.bootenv
+        r.add_profile("p4", {"vars": {"bootdelay": "4"}, "options": FAST})
+        reset = {**FAST, "reset": {"method": "command"}}
+        # ---- T1: a save counts only when its return code said so (hush: the nonce);
+        # quiet failures (no MMC card, a FAT device, 2019's empty answer) are failures,
+        # never "stored" from a RAM read-back; the mark stays
+        for k in FAILED_SAVES:
+            mid = f"f_{k}"
+            res = r.failed(r.apply(mid, "p4"), "save")
+            b = res["bootenv"]
+            assert b["storage"] == "unknown" and not b.get("stored"), (mid, b)
+            assert sims[mid].stored["bootdelay"] == "2" and bootenv.dirty_of(mid), mid
+            assert "s2n-saved-" in sims[mid].commands_run[-1], sims[mid].commands_run
+        # (the simple parser can't: an answer that is neither is "storage unknown", saveenv
+        # once, the mark kept)
+        res = r.failed(r.apply("fs", "p4"), "save")
+        b = res["bootenv"]
+        assert b["storage"] == "unknown" and b.get("save_unknown") and sims["fs"].saves == 1, b
+        assert "reset the board to see" in b["note"] and bootenv.dirty_of("fs"), b
+        # ---- T5: saveenv set U-Boot's default environment (a failed SPI probe): never
+        # retried, never "run saveenv" advice
+        res = r.failed(r.apply("sf", "p4"), "save")
+        b = res["bootenv"]
+        assert b.get("ram_replaced") and "do NOT run saveenv" in b["note"], b
+        assert sims["sf"].stored["serial#"] == "A1" and bootenv.dirty_of("sf"), b
+        assert sum(c.startswith("saveenv") for c in sims["sf"].commands_run) == 1
+        # ---- T2: a board that runs someone's silent command is never reset on a guess
+        r.add_profile("rc", {"vars": {"x": "1"}, "options": reset})
+        boots = sims["busy"].boots
+        Term(r, "busy").send(b"sleep 6\r")
+        res = r.failed(r.apply("busy", "rc"), "no_answer")
+        assert "ask for a reset" in res["detail"] and sims["busy"].boots == boots, res
+        res = r.failed(r.apply("busy", "rc", reset=True), "no_answer")
+        assert "the console was used" in res["detail"] and sims["busy"].boots == boots, res
+        r.run(asyncio.sleep(6))
+        r.ok(r.start(bootenv.start_pull, "busy", op))
+        # ---- T3: a continuation prompt (an open quote someone left) is left with Ctrl-C,
+        # the half line not run
+        Term(r, "ps2").send(b"setenv q 'abc\r")
+        assert sims["ps2"].state == "ps2"
+        out = r.ok(r.start(bootenv.start_pull, "ps2", op))
+        assert "q" not in out["vars"] and sims["ps2"].state == "prompt", out["vars"]
+        # ... and a stop in the middle of a line: the rollback resyncs first (Ctrl-C), then
+        # resets; nothing of the half line runs
+        r.add_profile("chars", {"vars": {f"v{i}": f"value-{i}" for i in range(6)},
+                                "options": {**reset, "method": "B", "char_delay_ms": 40}})
+        job = r.apply("mid", "chars", reset=True)
+
+        async def mid_line():
+            while (job.progress or {}).get("done", 0) < 2:
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.45)   # (inside the third line)
+        r.run(mid_line())
+        r.state.sequences.stop(job.id, WHO)
+        st = r.finish(job, 90)
+        b = st["result"]["bootenv"]
+        assert st["state"] == "stopped" and b.get("rollback") == "reset", (b, r.transcript(job))
+        assert not any(k.startswith("v") for k in sims["mid"].env), sims["mid"].env
+        assert not bootenv.dirty_of("mid")
+        # ---- T4: a stop during saveenv waits for its answer (a stop can't undo a flash
+        # write); the server stop waits for every saveenv (stop_engine, before the jobs);
+        # an update waits for bootloader environment jobs
+        job = r.apply("stop", "p4")
+
+        async def in_save(j):
+            while (j.progress or {}).get("phase") != "save":
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.3)
+        r.run(in_save(job))
+        assert any("bootloader environment job" in t for t in guards.busy(r.state)), \
+            guards.busy(r.state)
+        r.state.sequences.stop(job.id, WHO)
+        st = r.finish(job, 30)
+        b = st["result"]["bootenv"]
+        assert st["state"] == "stopped" and b.get("stored") and b["storage"] == "reported", b
+        assert sims["stop"].stored["bootdelay"] == "4" and not bootenv.dirty_of("stop")
+        src = inspect.getsource(AppState.stop_engine)
+        assert src.index("bootenv.wait_all_saved") < src.index("sequences.stop_all"), src
+        # ---- T6: the mark is the board's: the boards' adapters come back swapped
+        r.add_profile("half", {"vars": {"bootcmd": "HALF"}, "options": reset})
+        r.ok(r.apply("ma", "half", save=False))
+        assert bootenv.dirty_of("ma")["identity"]["serial#"] == "A1"
+        pa, pb = r.ptys["ma"].path, r.ptys["mb"].path
+
+        async def swap():
+            async with r.state.edit_config():
+                r.state.config.get_mapping("ma").serial.port = pb
+                r.state.config.get_mapping("mb").serial.port = pa
+            for m in ("ma", "mb"):
+                await r.state.supervisor.apply_mapping(r.state.config.get_mapping(m))
+            await asyncio.sleep(1.0)
+        r.run(swap())
+        res = r.failed(r.start(bootenv.start_var, "mb", op, "y", "1", op="set"), "precheck")
+        assert "the board has moved" in res["detail"] and "y" not in sims["ma"].stored, res
+        out = r.ok(r.start(bootenv.start_var, "ma", op, "y", "1", op="set"))   # (board B)
+        assert any("for another board" in w for w in out["warnings"]), out
+        assert sims["mb"].stored["y"] == "1" and sims["ma"].stored.get("bootcmd") != "HALF"
+        res = r.failed(r.start(bootenv.start_var, "mb", op, "y", "1", op="set"), "precheck")
+        r.add_profile("p4r", {"vars": {"bootdelay": "4"}, "options": reset})
+        out = r.ok(r.apply("mb", "p4r", reset=True, reset_first=True), 60)   # (board A reset)
+        assert sims["ma"].stored["bootdelay"] == "4" and "bootcmd" not in sims["ma"].stored
+        assert not bootenv.concerns("mb", {"serial#": "A1"}), bootenv._dirty
+        # ---- T7: variables whose name starts with "." are read (printenv -a), kept by
+        # exact, warned about by factory; a printenv without -a is said
+        out = r.ok(r.start(bootenv.start_pull, "dot", op))
+        assert out["vars"].get(".flags") == "ipaddr:i" and ".flags" in out["unsafe"], out
+        r.add_profile("ex", {"vars": {"bootdelay": "3"}, "options": FAST})
+        out = r.ok(r.apply("dot", "ex", mode="exact"))
+        assert sims["dot"].stored.get(".flags") == "ipaddr:i" and \
+            "s2n_vis" not in sims["dot"].stored, sims["dot"].stored
+        out = r.ok(r.start(bootenv.start_pull, "noa", op))
+        assert any("no -a" in w for w in out["warnings"]), out
+        # ---- T11: U-Boot's own "bad CRC, using default environment" after a reset: the
+        # stored environment was not loaded — nothing is saved over it unless forced
+        sims["crc"].stored_bad = True
+        res = r.failed(r.apply("crc", "p4r", reset=True, reset_first=True), "precheck")
+        assert "default environment" in res["detail"], res
+        assert bootenv.dirty_of("crc")["state"] == "default_env"
+        res = r.failed(r.apply("crc", "p4"), "precheck")   # (later jobs: the mark)
+        out = r.ok(r.apply("crc", "p4", force=True))
+        assert sims["crc"].stored["bootdelay"] == "4" and not bootenv.dirty_of("crc"), out
+        # ... and a reboot verify that finds it: never "stored"
+        r.add_profile("rv", {"vars": {"bootdelay": "5"}, "options": {**reset,
+                                                                     "reboot_verify": True}})
+        res = r.failed(r.apply("dmg", "rv", reset=True), "verify")
+        b = res["bootenv"]
+        assert b["storage"] == "not loaded" and "default environment" in b["note"], b
+    print("third review: saveenv's return code, quiet failures, default environment set by "
+          "saveenv, no reset without an answer, continuation prompts, a stop mid-line, a stop "
+          "during saveenv, server stops and updates, swapped boards, dot variables, bad CRC "
+          "after a reset  OK")
+
+
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
         print("skipped: needs POSIX pseudo-terminals")
@@ -815,6 +1010,7 @@ def main():
     test_linux_custom_single_bulk()
     test_review_regressions()
     test_second_review()
+    test_third_review()
 
 
 if __name__ == "__main__":

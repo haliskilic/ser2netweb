@@ -76,6 +76,13 @@ def normalize_text(text: str) -> str:
     return text.lstrip("﻿").replace("\r\n", "\n").replace("\r", "\n")
 
 
+def guess_format(text: str) -> str:
+    """"export" for a text that ends with U-Boot's "Environment size" line (its printenv,
+    escaped as env export -t), else "printenv" (fw_printenv's: values as they are)."""
+    lines = [ln for ln in normalize_text(text).split("\n") if ln.strip()]
+    return "export" if lines and _SIZE.match(lines[-1]) else "printenv"
+
+
 def parse(text: str, fmt: str = "printenv") -> EnvText:
     """An environment from printenv / fw_printenv output (fmt "printenv": values as
     printed) or `env export -t` text (fmt "export": backslash escapes). "Environment size"

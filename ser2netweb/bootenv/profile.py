@@ -368,7 +368,9 @@ def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
                 envtext.TEXT_MAX_BYTES:
             raise SequenceError(f"{p}text", _("must be an environment's text of at most "
                                               "{0} KiB").format(envtext.TEXT_MAX_BYTES // 1024))
-        env = envtext.parse(text, "export" if d.get("format") == "export" else "printenv")
+        fmt = d.get("format")   # (not given: U-Boot's printenv when it ends with its size)
+        env = envtext.parse(text, fmt if fmt in ("export", "printenv")
+                            else envtext.guess_format(text))
         if env.multiline:
             raise SequenceError(f"{p}text", _("{0} has a value of several lines, which "
                                               "can't be written through the console").format(

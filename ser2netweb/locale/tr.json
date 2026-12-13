@@ -4141,5 +4141,7 @@
   "must be a plain command without parameters, quotes or ; $ | & < > (such as reset or reboot)": "parametre, tırnak ya da ; $ | & < > içermeyen düz bir komut olmalı (reset ya da reboot gibi)",
   "the board kept printing: nothing was sent to it": "kart yazdırmayı sürdürdü: ona hiçbir şey gönderilmedi",
   "a JSON body must be valid JSON, its parameters inside its strings (such as \"{0}\")": "JSON gövde geçerli JSON olmalı, parametreleri metinlerinin içinde (\"{0}\" gibi)",
-  "needs a fixed host: parameters can only be in its path or query": "sabit bir ana bilgisayar gerekir: parametreler yalnızca yolunda ya da sorgusunda olabilir"
+  "needs a fixed host: parameters can only be in its path or query": "sabit bir ana bilgisayar gerekir: parametreler yalnızca yolunda ya da sorgusunda olabilir",
+  "Mapping “{0}”: a bootloader environment job is running ({1}).": "“{0}” eşlemesi: bir önyükleyici ortamı işi çalışıyor ({1}).",
+  "the board does not answer (busy?): nothing was reset": "kart yanıt vermiyor (meşgul mü?): hiçbir şey sıfırlanmadı"
 }

@@ -16,9 +16,14 @@ What it does, as U-Boot does it (the parts the tests need):
     read (a UART without flow control), the hush or the simple parser (quotes, ;, ${var},
     max args; a backslash read inside hush's single quotes too, as U-Boot's hush does); an
     empty line repeats the last line when all its commands are repeatable (env, echo,
-    printenv, run, crc32, ...), as U-Boot does;
-  * version, help (the commands it has), help env / setenv, echo, printenv [name] (the
-    whole list escaped as env export -t, then "Environment size"; one name as it is),
+    printenv, run, crc32, ...), as U-Boot does; hush: an open quote waits for the rest at
+    the continuation prompt "> " (Ctrl-C drops it), `a && b` runs b only when a returned
+    success (saveenv fails when it did not store); `sleep N` runs silently and drops every
+    key but Ctrl-C (a flash command's ctrlc() polling); a stored environment that is bad
+    (stored_bad) boots with "bad CRC, using default environment";
+  * version, help (the commands it has), help env / setenv / printenv, echo, printenv
+    [-a] [name] (the whole list escaped as env export -t, then "Environment size"; names
+    starting with "." only with -a; one name as it is),
     setenv [-f], env import [-d] -t, env default [-f] -a | -f, env delete, run, saveenv
     (its answer: save_answer, after save_delay), crc32, loady (YMODEM) and loadx (XMODEM)
     into its RAM, bdinfo, reset; write-once variables (ethaddr, serial#: "Can't
@@ -39,7 +44,7 @@ import zlib
 
 SOH, STX, EOT, ACK, NAK, CAN = 0x01, 0x02, 0x04, 0x06, 0x15, 0x18
 ALL_COMMANDS = ("version", "help", "echo", "printenv", "setenv", "env", "saveenv", "crc32",
-                "loady", "loadx", "bdinfo", "reset", "boot", "run")
+                "loady", "loadx", "bdinfo", "reset", "boot", "run", "sleep")
 # (U-Boot's U_BOOT_CMD repeatable flag: an empty line runs these again)
 REPEATABLE = ("version", "help", "echo", "printenv", "env", "crc32", "run", "bdinfo")
 DRAM = (0x40000000, 0x20000000)
@@ -54,7 +59,8 @@ class UBootSim:
                  setenv_force=True, tick=0.05, prompt="=> ", defaults=None,
                  login=("root", "secret"), saveenv_text=None, save_fails=0,
                  bad_crc=False, tool_defaults=None, printing=False, save_answer=None,
-                 save_delay=0.0, cut_printenv=False):
+                 save_delay=0.0, cut_printenv=False, save_ok=True, printenv_a=True,
+                 bad_after_save=False):
         self.version, self.parser = version, parser
         base = {"bootdelay": str(bootdelay), "baudrate": "115200",
                 "loadaddr": "0x40200000", "bootcmd": "run distro_bootcmd",
@@ -80,7 +86,13 @@ class UBootSim:
         # save_delay seconds (a slow flash)
         self.save_answer, self.save_delay = save_answer, save_delay
         self.cut_printenv = cut_printenv   # printenv stops before "Environment size"
+        self.save_ok = save_ok             # False: saveenv prints save_answer, stores nothing
+        self.printenv_a = printenv_a       # printenv knows -a (since U-Boot 2013.01)
         self.last_line = ""
+        self.ps2 = ""                      # hush: a line with an open quote, waiting
+        self.pending: list[list[str]] = []   # (what follows a slow saveenv's && )
+        self.stored_bad = False            # the stored copy is damaged (bad CRC)
+        self.bad_after_save = bad_after_save   # saveenv says OK, the copy is damaged
         self.out = lambda data: None   # set by the transport
         self.state = "off"             # off, autoboot, prompt, rx, kernel, login, password, shell
         self.line = ""
@@ -119,8 +131,8 @@ class UBootSim:
             self._task.cancel()
         if self.rx is not None:
             self.rx = None
-        self.env = dict(self.stored)
-        self.line, self.keybuf, self.heredoc = "", "", None
+        self.env = dict(self.defaults if self.stored_bad else self.stored)
+        self.line, self.keybuf, self.heredoc, self.ps2 = "", "", None, ""
         self.boots += 1
         self.state = "booting"
         self._task = asyncio.ensure_future(self._boot())
@@ -128,7 +140,11 @@ class UBootSim:
     async def _boot(self) -> None:
         await asyncio.sleep(self.tick)
         self.say(f"\r\n\r\nU-Boot {self.version} (Jan 01 2024 - 00:00:00 +0000)\r\n\r\n"
-                 "DRAM:  512 MiB\r\nIn:    serial\r\nOut:   serial\r\nErr:   serial\r\n")
+                 "DRAM:  512 MiB\r\n")
+        self.say("Loading Environment from Flash... " + (
+            "*** Warning - bad CRC, using default environment\r\n\r\n" if self.stored_bad
+            else "OK\r\n"))
+        self.say("In:    serial\r\nOut:   serial\r\nErr:   serial\r\n")
         delay = int(self.env.get("bootdelay", "2") or 0)
         self.state = "autoboot"
         self.keybuf = ""
@@ -180,7 +196,12 @@ class UBootSim:
             else:
                 self._to_prompt()
             return
-        if st in ("prompt", "shell", "login", "password", "heredoc"):
+        if st == "busy":   # (a running command: only Ctrl-C reaches it)
+            if c == "\x03":
+                self.state = "prompt"
+                self.say("\r\n" + self.prompt)
+            return
+        if st in ("prompt", "shell", "login", "password", "heredoc", "ps2"):
             self._edit(c)
 
     def _edit(self, c: str) -> None:
@@ -193,7 +214,10 @@ class UBootSim:
             self._line(line)
         elif c == "\x03":
             self.line = ""
-            if self.state == "prompt":
+            if self.state == "ps2":   # (hush: the open line is dropped, not run)
+                self.ps2, self.state = "", "prompt"
+                self.say("\r\n" + self.prompt)
+            elif self.state == "prompt":
                 self.say("<INTERRUPT>" if self.parser == "hush" else "")
                 self.say("\r\n" + self.prompt)
             elif self.state in ("shell", "heredoc"):
@@ -221,6 +245,12 @@ class UBootSim:
 
     def _line(self, line: str) -> None:
         st = self.state
+        if st == "ps2":
+            line, self.ps2, self.state, st = self.ps2 + "\n" + line, "", "prompt", "prompt"
+        if st == "prompt" and self.parser == "hush" and line.count("'") % 2:
+            self.ps2, self.state = line, "ps2"   # (an open quote: the rest comes next)
+            self.say("> ")
+            return
         if st == "prompt":
             if line == "":   # (U-Boot: the last line again, when it is repeatable)
                 line = self.last_line
@@ -237,10 +267,27 @@ class UBootSim:
             self.commands_run.append(line)
             try:
                 for cmd in self._commands(line):
-                    if self.state != "prompt":
-                        return
-                    self._run(cmd)
+                    # (hush: a && b runs b only after a returned success)
+                    parts: list[list[str]] = [[]]
+                    for w in cmd:
+                        if w == "&&" and self.parser == "hush":
+                            parts.append([])
+                        else:
+                            parts[-1].append(w)
+                    for idx, part in enumerate(parts):
+                        if self.state != "prompt":
+                            return
+                        if not part:
+                            continue
+                        self.rc = 0
+                        self._run(part)
+                        if self.state == "saving":   # (the rest after its answer)
+                            self.pending = parts[idx + 1:]
+                            return
+                        if self.rc:
+                            break
             except _Usage as e:
+                self.rc = 1
                 self.say(str(e))
             if self.state == "prompt":
                 self.say(self.prompt)
@@ -421,6 +468,7 @@ class UBootSim:
     def _run(self, argv: list[str]) -> None:
         cmd, args = argv[0], argv[1:]
         if cmd not in self.commands:
+            self.rc = 1
             self.say(f"Unknown command '{cmd}' - try 'help'\r\n")
             return
         if cmd == "version":
@@ -443,6 +491,13 @@ class UBootSim:
                              "import environment\r\n")
                 self.say("env print [-a | name ...] - print environment\r\n"
                          "env set [-f] name [arg ...]\r\n")
+            elif args[0] == "printenv":
+                self.say("printenv - print environment variables\r\n\r\nUsage:\r\n"
+                         + ("printenv [-a]\r\n    - print [all] values of all environment "
+                            "variables\r\n" if self.printenv_a else
+                            "printenv\r\n    - print values of all environment variables\r\n")
+                         + "printenv name ...\r\n    - print value of environment variable "
+                         "'name'\r\n")
             elif args[0] == "setenv":
                 self.say("setenv - set environment variables\r\n\r\nUsage:\r\n"
                          + ("setenv [-f] name value ...\r\n" if self.setenv_force
@@ -452,6 +507,8 @@ class UBootSim:
         elif cmd == "echo":
             self.say(" ".join(args) + "\r\n")
         elif cmd == "printenv":
+            show_all = self.printenv_a and "-a" in args
+            args = [a for a in args if not (self.printenv_a and a == "-a")]
             if args:
                 for name in args:
                     if name in self.env:
@@ -461,6 +518,8 @@ class UBootSim:
             else:
                 # (the whole list escaped as env export -t: hexport_r with '\n')
                 for k in sorted(self.env):
+                    if k.startswith(".") and not show_all:
+                        continue   # (H_HIDE_DOT)
                     v = self.env[k].replace("\\", "\\\\").replace("\n", "\\\n")
                     self.say(f"{k}={v}\n".replace("\n", "\r\n"))
                 if not self.cut_printenv:
@@ -474,15 +533,24 @@ class UBootSim:
                 args = args[1:]
             if not args:
                 raise _Usage("Usage:\r\nsetenv name value ...\r\n")
-            self._set(args[0], " ".join(args[1:]), force)
+            if not self._set(args[0], " ".join(args[1:]), force):
+                self.rc = 1
         elif cmd == "env":
             self._env(args)
         elif cmd == "saveenv":
             if self.saveenv_text is not None:
+                self.rc = 1
                 self.say(self.saveenv_text)
+                return
+            if not self.save_ok:   # (it failed: nothing stored, or U-Boot set its default)
+                self.rc = 1
+                self.say(self.save_answer or "")
+                if "using default environment" in (self.save_answer or ""):
+                    self.env = dict(self.defaults)
                 return
             if self.save_answer is not None:
                 self.stored = dict(self.env)
+                self.stored_bad = False
                 self.saves += 1
                 if self.save_delay:
                     self.state = "saving"
@@ -491,6 +559,7 @@ class UBootSim:
                 self.say(self.save_answer)
                 return
             if self.save_fails:
+                self.rc = 1
                 self.save_fails -= 1
                 self.stored = {}   # (erased, then the write failed: bad CRC at the next boot)
                 self.say("Saving Environment to Flash... Erasing Flash...\r\n. done\r\n"
@@ -500,6 +569,7 @@ class UBootSim:
             self.say("Saving Environment to Flash... Erasing Flash...\r\n. done\r\n"
                      "Writing to Flash... done\r\nOK\r\n")
             self.stored = dict(self.env)
+            self.stored_bad = self.bad_after_save
             self.saves += 1
         elif cmd == "crc32":
             addr, size = int(args[0], 16), int(args[1], 16)
@@ -528,11 +598,27 @@ class UBootSim:
             for name in args:
                 for sub in self._commands(self.env.get(name, "")):
                     self._run(sub)
+        elif cmd == "sleep":   # (silent, polls for Ctrl-C only: as sf erase, mmc write)
+            self.state = "busy"
+            asyncio.get_running_loop().call_later(float(args[0]) if args else 1.0,
+                                                  self._slept)
+
+    def _slept(self) -> None:
+        if self.state == "busy":
+            self.state = "prompt"
+            self.say(self.prompt)
 
     def _saved(self) -> None:
         if self.state == "saving":
             self.say(self.save_answer or "OK\r\n")
             self.state = "prompt"
+            pending, self.pending = self.pending, []
+            for part in pending:
+                if part:
+                    self.rc = 0
+                    self._run(part)
+                    if self.rc:
+                        break
             self.say(self.prompt)
 
     def _ram(self, addr: int, size: int) -> bytes:

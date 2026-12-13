@@ -1606,6 +1606,9 @@ class AppState:
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
+        # (a bootloader environment job waiting for saveenv's answer gets it first, at most
+        # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
+        await self.bootenv.wait_all_saved()
         await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         await self.updates.stop()
         await self.captures.stop()

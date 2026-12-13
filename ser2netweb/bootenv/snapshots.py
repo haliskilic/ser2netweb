@@ -27,6 +27,8 @@ DIRTY = "dirty.json"
 KINDS = ("pull", "backup", "after")
 IDENTITY = ("serial#", "ethaddr", "board", "board_name")
 _FILE = re.compile(r"(\d+)-([0-9a-f]{12})\.json")
+_SLOT = re.compile(r"[0-9a-f]{12}")
+_DIRTY_FILE = re.compile(r"dirty(?:-([0-9a-f]{12}))?\.json")
 _MID = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
@@ -147,17 +149,25 @@ class Snapshots:
 
     # a mapping marked dirty (service.BootEnv: its board's RAM environment changed and not
     # stored): <mapping>/dirty.json, flushed to the disk before it counts (it is written
-    # before a job's first RAM change: a power cut of the server must not lose it)
-    def mark(self, mid: str, info: dict[str, Any]) -> None:
+    # before a job's first RAM change: a power cut of the server must not lose it); a
+    # `slot` keeps another board's mark that was on this mapping (dirty-<slot>.json)
+    @staticmethod
+    def _dirty_name(slot: str) -> str:
+        if slot and not _SLOT.fullmatch(slot):
+            raise ValueError("not a mark slot")
+        return f"dirty-{slot}.json" if slot else DIRTY
+
+    def mark(self, mid: str, info: dict[str, Any], slot: str = "") -> None:
         folder = self._dir(mid)
+        name = self._dirty_name(slot)
         with self._lock:
             os.makedirs(folder, exist_ok=True)
-            tmp = os.path.join(folder, DIRTY + ".tmp")
+            tmp = os.path.join(folder, name + ".tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(info, fh)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, os.path.join(folder, DIRTY))
+            os.replace(tmp, os.path.join(folder, name))
             if os.name == "posix":   # (the rename itself, on disk)
                 fd = os.open(folder, os.O_RDONLY)
                 try:
@@ -165,19 +175,35 @@ class Snapshots:
                 finally:
                     os.close(fd)
 
-    def unmark(self, mid: str) -> None:
+    def unmark(self, mid: str, slot: str = "") -> None:
         with self._lock, contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(self._dir(mid), DIRTY))
+            os.remove(os.path.join(self._dir(mid), self._dirty_name(slot)))
 
     def marks(self) -> dict[str, dict[str, Any]]:
-        out = {}
+        """{key: mark}: key the mapping's id (its own mark) or "<id>@<slot>" (another
+        board's that was on it); each mark has "mapping". A mark file that exists but
+        can't be read is a mark too (the latch must not open by itself)."""
+        out: dict[str, dict[str, Any]] = {}
         for mid in self._mappings():
             try:
-                with open(os.path.join(self._dir(mid), DIRTY), encoding="utf-8") as fh:
-                    info = json.load(fh)
-            except (OSError, ValueError):
+                names = os.listdir(self._dir(mid))
+            except OSError:
                 continue
-            out[mid] = info if isinstance(info, dict) else {}
+            for name in names:
+                m = _DIRTY_FILE.fullmatch(name)
+                if m is None:
+                    continue
+                key = mid + (f"@{m.group(1)}" if m.group(1) else "")
+                try:
+                    with open(os.path.join(self._dir(mid), name), encoding="utf-8") as fh:
+                        info = json.load(fh)
+                    if not isinstance(info, dict):
+                        raise ValueError("not an object")
+                except (OSError, ValueError) as e:
+                    info = {"state": "unreadable", "since": 0, "job": "", "by": "",
+                            "detail": f"the mark could not be read ({type(e).__name__}): "
+                                      "reset the board, or an admin clears the mark"}
+                out[key] = {**info, "mapping": mid}
         return out
 
     def prune(self, mapping_ids: set[str]) -> int:
@@ -187,7 +213,9 @@ class Snapshots:
             if mid in mapping_ids:
                 continue
             with contextlib.suppress(OSError):
-                os.remove(os.path.join(self._dir(mid), DIRTY))
+                for name in os.listdir(self._dir(mid)):
+                    if _DIRTY_FILE.fullmatch(name):
+                        os.remove(os.path.join(self._dir(mid), name))
             for _ms, _sid, path in self._files(mid):
                 with contextlib.suppress(OSError):
                     os.remove(path)

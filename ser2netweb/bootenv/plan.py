@@ -241,6 +241,11 @@ def make_plan(wanted: dict[str, str], mode: str, board: dict[str, str], probe: P
     elif mode == "factory":
         plan.warnings.append("a factory reset sets the default baudrate: if it differs from "
                              "the mapping's, the board stops answering")
+    if mode == "factory" and any(k.startswith(".") for k in board):
+        plan.warnings.append("a factory reset deletes the variables whose name starts with "
+                             "“.” (" + ", ".join(sorted(k for k in board
+                                                        if k.startswith("."))[:5])
+                             + "): they are in the backup snapshot")
     for name in plan.sets:
         if name in multiline:
             plan.warnings.append(f"{name}: the board's value spans lines; it is replaced")
@@ -446,7 +451,8 @@ def _method(plan: Plan, probe: Probe, options: dict[str, Any], method: str, ram_
 
 def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
     """What the board holds that it should not (the read-back): [{"name", "want", "have"}];
-    an exact apply also lists what is left over."""
+    an exact apply also lists what is left over (not a name it leaves by design: one that
+    can't be named on a command line, such as a hidden ".name")."""
     out = []
     for name, want in plan.expected.items():
         have = after.get(name)
@@ -455,6 +461,7 @@ def verify(plan: Plan, after: dict[str, str]) -> list[dict[str, Any]]:
     if plan.mode == "exact":
         for name, have in after.items():
             if name not in plan.expected and not matches(name, plan.protected_names) \
-                    and not matches(name, plan.volatile) and name not in UNDELETABLE:
+                    and not matches(name, plan.volatile) and name not in UNDELETABLE \
+                    and envtext.safe_name(name):
                 out.append({"name": name, "want": None, "have": have})
     return out

@@ -544,8 +544,11 @@ class BootenvCalls:
                 if len(text.encode("utf-8", "replace")) > envtext.TEXT_MAX_BYTES:
                     return None, _error(413, "too_large",
                                         f"at most {envtext.TEXT_MAX_BYTES} bytes")
-                env = envtext.parse(text, "export" if fields.get("format") == "export"
-                                    else "printenv")
+                # (no format given: U-Boot's printenv, export-escaped, when the text ends
+                # with its "Environment size" line, else fw_printenv's)
+                fmt = fields.get("format")
+                env = envtext.parse(text, fmt if fmt in ("export", "printenv")
+                                    else envtext.guess_format(text))
                 if env.multiline:
                     return None, _error(400, "validation", "a value spans several lines: "
                                         + ", ".join(sorted(env.multiline)[:5]), path="text")

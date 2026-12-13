@@ -19,9 +19,11 @@ A custom profile's quoting (`quote`) is for the command line its templates drive
   double     "value" with \\ " $ and ` backslash-escaped (POSIX shells); a value with !
              is refused (an interactive bash expands it inside double quotes);
   backslash  every blank, quote and shell character backslash-escaped;
-  none       letters, digits, blanks and _ . : / + @ % , = - only.
+  none       letters, digits, blanks and _ . : / + @ % , = - only, and no word of it
+             starts with "-" (each word is an argument of its own).
 In every mode a value never starts with "-" (the template's command would read it as an
-option, as fw_setenv's getopt does) and never holds a control character.
+option, as fw_setenv's getopt does — it takes options anywhere among its arguments) and
+never holds a control character.
 
     line = setenv_line("bootargs", "console=ttyS0 root=/dev/mmcblk0p2", "hush")
     # "setenv bootargs 'console=ttyS0 root=/dev/mmcblk0p2'"
@@ -116,4 +118,7 @@ def custom_value(value: str, quote: str) -> str:
     if not _PLAIN_VALUE.fullmatch(value):
         raise Unescapable("the profile passes values unquoted, so only letters, digits, "
                           "blanks and _ . : / + @ % , = - are written")
+    if re.search(r"\s-", value):
+        raise Unescapable("the profile passes values unquoted, and a word of it starts with "
+                          "“-”, which the template's command would read as an option")
     return value

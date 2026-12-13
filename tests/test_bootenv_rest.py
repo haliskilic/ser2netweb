@@ -369,9 +369,13 @@ def _checks(a, sims):
                                                             "method": "dtr", "pulse_ms": 50},
                                                             "autoboot": {"timeout_s": 10}}})
     assert st == 201, out
+    boots = sims[C].boots
     st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60", {"profile": "dtr"})
+    assert out["status"]["result"]["reason"] == "no_answer" and sims[C].boots == boots, out
+    st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60",
+                      {"profile": "dtr", "reset": True})
     done(st, out)
-    assert sims[C].stored["k"] == "v" and sims[C].boots >= 1
+    assert sims[C].stored["k"] == "v" and sims[C].boots > boots
     st, text = op.call("GET", f"/bootenv/jobs/{out['job']}/transcript")
     assert st == 200 and "DTR pulse" in text and "hunter2" not in text, text[:2000]
 
