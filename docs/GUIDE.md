@@ -1834,17 +1834,45 @@ switchable power outlet; *Reset the board first*, `reset: true` and the check af
 need one), the autoboot text and how it is stopped (a key,
 or the keyed stop string of `AUTOBOOT_KEYED`), and for a board that runs Linux the login and
 the `fw_printenv` / `fw_setenv` commands. **Secret fields** — the autoboot stop string, the
-Linux password, the webhook's URL and header line — are kept like the other passwords in
+Linux password, the webhooks' URLs and header line — are kept like the other passwords in
 `config.json` (`bootenv.profiles.<name>.credentials`), never shown (REDACTED in the pages,
-the REST API and the change history; an empty field keeps the stored one). The webhook's
+the REST API and the change history; an empty field keeps the stored one). A webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
-or the URL. Parameters in the webhook's URL (its path and query only: never its scheme or
+or the URL. Parameters in a webhook's URL (its path and query only: never its scheme or
 host) and body are the **mapping's default environment's values** — an admin's, never an
 operator's, who would choose the outlet that is switched — URL-encoded in the URL, as JSON
 strings in a JSON body (whose parameters must be inside its strings), URL-encoded in
 another body. The job's
 transcript shows the stop string and the password as `******`; the traffic history records
 the bytes as they were sent.
+
+**Webhook resets in one or two steps, through a queue per PDU.** A webhook reset
+(`options.reset.method` `"webhook"`) is either **one request** (`webhook_mode` `"single"`,
+the default: a PDU's power-cycle call — *Reset webhook URL*, `webhook_method`,
+`webhook_body`) or **two** (`"two_step"`: a power-off request — *Power-off webhook URL*,
+`off_method`, `off_body` —, then `off_s` seconds without power (0–300, default 5), then a
+power-on request — *Power-on webhook URL*, `on_method`, `on_body`); both steps take the
+profile's header line and the parameter rules above. Every request goes through the **reset
+queue** of its target (scheme, host and port): one request at a time per PDU and at least
+one second after the request before it (its start and its end), first come first served,
+so ten boards reset at once never send ten requests to one PDU together; requests to
+different PDUs go side by side. An admin sets both on the Bootloader page (*Reset queue*,
+`PUT /api/v1/bootenv/settings`, kept in `config.json`'s `bootenv.reset_queue`; not a live
+setting), and how long a request may wait (default 300 s): one that waits longer fails the
+reset step ("… waited … in the reset queue … and was not sent"). The job's progress shows
+its place in the queue. A two-step reset queues its power-off and power-on requests
+separately — its board's wait is outside the queue, so other boards' requests go out
+meanwhile — and the power-on request always follows its power-off request. **A board is
+never left powered off:** the power-on request is written to the data folder (atomically,
+readable by ser2netweb's account only: it holds the header line) before the power-off
+request goes out, and sent once that went out whatever happens next — the off failed, the
+job was stopped or failed during the wait (then at once, after the queue's gap), or
+ser2netweb is stopping (its stop waits up to 20 s for it). One not answered with success
+stays kept: the mapping's pane says so, the next job on that mapping sends it first and
+does nothing else until it is answered, and the next start of ser2netweb sends it before
+any job runs there. Every webhook request is in the audit log (`bootenv_reset_request`:
+the mapping, the step, the target and the HTTP status). Command and DTR / RTS resets don't
+use the queue.
 
 **What an apply does**, in order (each step is shown with the job's progress):
 1. **Reach the prompt:** first listen — a board that keeps printing (a boot, a flash write)
@@ -2384,7 +2412,11 @@ text — a multipart form with
 JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose connection settings are used,
 `"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
-the default environment (its difference with the last snapshot, and `dirty`, in `GET`);
+the default environment (its difference with the last snapshot, `dirty` and
+`power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`);
+`GET/PUT /bootenv/settings` the reset queue per PDU (`{"reset_queue": {"in_flight",
+"gap_s", "wait_max_s"}}`; `PUT` an admin's; `GET` also lists the pending power-on requests
+and, for admins, the requests under way per target);
 `DELETE /mappings/<id>/bootenv/dirty` (an admin) clears the unsaved-changes mark after a
 reset. Snapshots: `GET
 /bootenv/snapshots[?mapping=]`, `GET/DELETE /bootenv/snapshots/<id>`; `POST /bootenv/diff`

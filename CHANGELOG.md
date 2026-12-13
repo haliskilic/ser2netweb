@@ -66,6 +66,17 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
+- **Bootloader resets by webhook in one or two steps, through a queue per PDU** (#221,
+  [guide](docs/GUIDE.md#bootloader-environment)): a profile's webhook reset is one request
+  (a PDU's power-cycle call) or two — power off, a wait (`off_s`, default 5 s), power on —
+  each with its own URL (a secret), method and body, the parameters an admin's only. Every
+  request waits in a queue per target (scheme, host, port): one at a time and a second apart
+  by default (an admin's settings on the Bootloader page, `GET/PUT /api/v1/bootenv/settings`),
+  with the job's place in it in its progress; one waiting longer than 300 s fails the reset.
+  A board is never left powered off: the power-on request is kept on disk before the power
+  off goes out and sent whatever happens (a stop, a failure, a server stop; else at the next
+  start, before any job on that mapping); every request is audited. Command and DTR / RTS
+  resets are unchanged.
 - **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
   [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
   and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the

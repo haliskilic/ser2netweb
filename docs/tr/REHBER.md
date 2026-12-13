@@ -1897,7 +1897,7 @@ sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya
 sıfırlamadan sonraki denetim bunlardan birini ister), otomatik açılış metni ve nasıl durdurulacağı
 (bir tuş ya da `AUTOBOOT_KEYED`'in durdurma metni) ve Linux çalıştıran bir kart için oturum
 açma ile `fw_printenv` / `fw_setenv` komutları. **Gizli alanlar** — otomatik açılışı durduran
-metin, Linux parolası, webhook'un URL'si ve başlık satırı — diğer parolalar gibi
+metin, Linux parolası, webhook'ların URL'leri ve başlık satırı — diğer parolalar gibi
 `config.json`'da (`bootenv.profiles.<ad>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
 REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
 Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
@@ -1908,6 +1908,35 @@ açılıp kapanacağını seçerdi —; URL'de URL kodlu, bir JSON gövdede JSON
 (parametreleri metinlerinin içinde olmalı), başka bir gövdede URL kodlu yazılır. İşin
 dökümü durdurma metnini ve parolayı `******` olarak gösterir; trafik geçmişi baytları
 gönderildiği gibi kaydeder.
+
+**Tek ya da iki adımlı webhook sıfırlamaları, PDU başına bir kuyruktan.** Bir webhook
+sıfırlaması (`options.reset.method` `"webhook"`) ya **tek bir istektir** (`webhook_mode`
+`"single"`, varsayılan: bir PDU'nun güç döngüsü çağrısı — *Sıfırlama webhook URL'si*,
+`webhook_method`, `webhook_body`) ya da **iki istek** (`"two_step"`: bir güç kapatma isteği
+— *Güç kapatma webhook URL'si*, `off_method`, `off_body` —, ardından `off_s` saniye güçsüz
+(0–300, varsayılan 5), ardından bir güç açma isteği — *Güç açma webhook URL'si*,
+`on_method`, `on_body`); iki adım da profilin başlık satırını ve yukarıdaki parametre
+kurallarını kullanır. Her istek hedefinin (şema, ana bilgisayar ve port) **sıfırlama
+kuyruğundan** geçer: PDU başına aynı anda bir istek ve önceki istekten (başlangıcından ve
+bitişinden) en az bir saniye sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir
+PDU'ya on isteği birlikte göndermez; farklı PDU'lara giden istekler yan yana gider. Bir
+yönetici ikisini de Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT
+/api/v1/bootenv/settings`, `config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı
+bir ayar değildir), bir isteğin ne kadar bekleyebileceğini de (varsayılan 300 sn): daha uzun
+bekleyen istek sıfırlama adımını başarısız kılar ("… sıfırlama kuyruğunda … bekledi ve
+gönderilmedi"). İşin ilerlemesi kuyruktaki yerini gösterir. İki adımlı bir sıfırlama güç
+kapatma ve güç açma isteklerini ayrı ayrı kuyruğa koyar — kartın beklemesi kuyruğun
+dışındadır, böylece arada başka kartların istekleri gider — ve güç açma isteği her zaman
+güç kapatma isteğinin ardından gelir. **Bir kart asla güçsüz bırakılmaz:** güç açma isteği,
+güç kapatma isteği gönderilmeden önce veri klasörüne yazılır (atomik olarak, yalnızca
+ser2netweb'in hesabı okuyabilir: başlık satırını tutar) ve kapatma isteği gittiyse ne olursa
+olsun gönderilir — kapatma başarısız oldu, iş beklerken durduruldu ya da başarısız oldu
+(o zaman hemen, kuyruğun aralığından sonra) ya da ser2netweb duruyor (durdurma onu 20 sn'ye
+kadar bekler). Başarıyla yanıtlanmayan istek saklı kalır: eşlemenin bölmesi bunu söyler,
+o eşlemedeki bir sonraki iş onu önce gönderir ve o yanıtlanana kadar başka bir şey yapmaz,
+ser2netweb'in bir sonraki başlangıcı da onu orada herhangi bir iş çalışmadan önce gönderir.
+Her webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef ve HTTP
+durumu). Komut ve DTR / RTS sıfırlamaları kuyruğu kullanmaz.
 
 **Bir uygulama sırasıyla şunları yapar** (her adım işin ilerlemesinde görünür):
 1. **Komut istemine ulaşma:** önce dinlenir — yazdırmayı sürdüren bir kart (açılış, flash
@@ -2478,7 +2507,10 @@ ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"pr
 kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
 eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
-görüntüyle farkı ve `dirty`); `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
+görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
+yanıtlanmamış güç açma isteği); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
+(`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`
+bekleyen güç açma isteklerini ve yöneticiler için hedef başına süren istekleri de verir); `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
 sıfırlandıktan sonra kaydedilmemiş değişiklik işaretini kaldırır. Anlık görüntüler: `GET /bootenv/snapshots[?mapping=]`, `GET/DELETE
 /bootenv/snapshots/<id>`; `POST /bootenv/diff` iki tarafı karşılaştırır (`{"snapshot"}`,
 `{"latest": eşleme}`, `{"profile"}`, `{"default": eşleme}`, `{"vars"}`, `{"text"}`). Birçok
