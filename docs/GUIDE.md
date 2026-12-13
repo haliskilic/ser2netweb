@@ -1656,52 +1656,71 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   is sent to the device** — by a client, the web console, MQTT or the poll string — or **Both
   directions**; on a serial-to-serial bridge the device is port A: what port A sends, what
   port B sends), **Notify at most every** so many seconds (1–86400, 60 by default) and an
-  **On** box. A text or regular expression has at most 256 characters.
+  **On** box. A text or regular expression has at most 256 characters (a hex pattern at
+  most 320).
 - **How it matches:** text and regular expressions are matched in the traffic decoded with
   the mapping's *Console text encoding* (bytes it can't decode read as `�`), line by line: a
   CR or an LF ends a line, so `^` and `$` are a line's start and end. A line is searched
-  as it grows, so a prompt without a line end (`login:`) is found too, and each match is
-  reported once. A line longer than 4096 characters is searched in windows of 4096
-  characters, 2048 apart: a match of up to 2048 characters is found anywhere in it. Hex
-  bytes are matched in the raw bytes, each occurrence once. A pattern that arrives split
-  over several reads is found all the same. The matching runs in a thread of its own,
-  never in the part of ser2netweb that moves the data, and reads what came at most ten
-  times a second; if it can't keep up (more than 1 MB waiting for a mapping), the rest is
-  left out, the mapping's log says how many bytes were not looked at, and nothing is
-  matched across that gap. Text and hex rules take time in proportion to the traffic
-  (a plain search for a pattern of bounded length).
+  once it is complete: when its line end comes, or when it has stopped growing (a tenth of
+  a second or so without more traffic: a prompt without a line end, such as `login:`, is
+  found that way). A line is never searched while it is still arriving, so `OK$` does not
+  match the `status OK` of `status OK, but degraded` and `TEMP=(\d+)` reports `TEMP=123`,
+  not `TEMP=1`; each match is reported once. A line that grows past 4096 characters is
+  searched in parts as it arrives. A regular expression reads at most 1024 characters per
+  search: a longer line is searched in windows of 1024 characters, 512 apart, so a match of
+  up to 512 characters is found anywhere in it. Hex bytes are matched in the raw bytes, each
+  occurrence once. A pattern that arrives split over several reads is found all the same.
+  The matching runs in a thread of its own and reads what came at most ten times a second;
+  text and hex rules search each batch with the C code of Python's string search (in
+  proportion to the traffic, for a pattern of bounded length), so the thread leaves the
+  rest of ser2netweb its share of the processor (20 text rules over a 1 MB backlog slowed
+  the event loop's network round trips by under 10% in the tests). If it can't keep up
+  (more than 1 MB waiting for a mapping), the rest is left out, the mapping's log says how
+  many bytes were not looked at, and nothing is matched across that gap.
 - **Regular expressions run in a process of their own:** Python's regular expressions have
   no time limit, and one can take time out of all proportion to the line. So they run in a
   separate process that ser2netweb starts while a mapping has a regular expression rule,
-  fed each mapping's traffic in batches; each search there may take 100 ms of processor
-  time. A rule whose search takes longer is **switched off**: it is written disabled in
-  the mapping (live and in its default in `config.json`, so it stays off after a restart),
-  with when and why (`disabled_reason`, shown in the form: *Switched off by ser2netweb: …*),
-  the mapping's log says so, and the notification **Content rule switched off**
-  (`content_rule_off`) names the rule and the reason. On Linux and macOS a processor-time
-  timer stops such a search at 100 ms; where none can (Windows), a search without an answer
-  within a second ends the process, which is started afresh at once, and the other rules
-  of the batch run there. Either way the other rules, the data and the web UI go on. The
+  fed each mapping's traffic in batches; each search there (a line, or 1024 characters of
+  it) may take 100 ms of processor time. A search that takes longer is stopped, the mapping's
+  log says so, and the rest of that batch is not searched for the rule. A rule whose
+  searches take longer three times within 10 minutes is **switched off**: it is written
+  disabled in the mapping (live and in its default in `config.json`, so it stays off after
+  a restart), with when and why (`disabled_reason`, shown in the form: *Switched off by
+  ser2netweb: …*), the mapping's log says so, and the notification **Content rule switched
+  off** (`content_rule_off`; also sent where *Traffic content matched* is ticked) names the
+  rule and the reason. On Linux and macOS a processor-time timer stops such a search at
+  100 ms, and only that counts: a process held up by a busy or suspended machine is not the
+  rule's fault (its batch is tried once more in a new process, then skipped, and the log
+  says so). Where no such timer exists (Windows), a search that gives no answer for 5
+  seconds ends the process; the rule is tried once more in a new process, and stuck again,
+  that counts as one of the three. The other rules of the batch run in a new process and
+  find what is in it. Either way the other rules, the data and the web UI go on. The
   process ends by itself when no regular expression rule is left (or ser2netweb stops); a
   standalone build's process runs from the files the program unpacked, without unpacking them
   again.
   Switch the rule on again (tick *On*) once its expression is fixed. When a rule is saved
   (the form, the REST API, a cluster node's edit), each new regular expression is first run
-  over a few test texts in a worker of its own: one whose search takes longer than 100 ms
-  there is **refused** (it would be switched off at once), as is one that doesn't compile
-  or matches an empty text (it would match every line). The shapes known to take long are
-  **warned about** but taken (the save's notice, the REST answer's `warnings`): a repeated
+  over test texts of 1024 characters (the most one search reads) in a worker of its own:
+  one whose search takes longer than 100 ms there is **refused** (it would be switched off
+  at once), as is one that doesn't compile or matches an empty text (it would match every
+  line); one that took more than 25 ms there is warned about (on a slower or busier machine
+  it may come near the limit). The shapes known to take long are **warned about** but taken
+  (the save's notice, the REST answer's `warnings`): a repeated
   group with a repeat inside (`(a+)+`, `(\w+\s)*`: write `[\w\s]+`), alternatives inside a
   repeat that can begin alike (`(a|a)*`), two repeats that can take the same characters and
   something after them (`.*a.*b`, `\w+\d+x`: a rule matches anywhere in a line, so a
   leading `.*` is not needed), a back reference (`\1`).
 - **How often:** a rule notifies at most once per its interval; the matches in between are
-  counted, and the next notification says how many there were (`more_matches`). All
-  notifications together are still limited to 20 a minute.
+  counted, and the next notification says how many there were (`more_matches`). The
+  content notifications have a queue and a limit of their own, 10 a minute (the other
+  events keep theirs, 20 a minute): however many rules match, a lost device or a link going
+  down is neither held up nor left out for them. A notification left out for a limit does
+  not count as sent for its repeat interval.
 - **What is sent:** the title *ser2netweb `<node>`: `<mapping>` — traffic content matched*;
   the text names the rule, its type, the direction, the time (with milliseconds) and the
-  excerpt — the line around the match (at most 200 characters; control characters as
-  `\x1b`), or for hex the matched bytes in brackets with up to 16 bytes on each side. The
+  excerpt — the line around the match (at most 200 characters, `…` where it was cut;
+  control characters as `\x1b`), or for hex the matched bytes in brackets with up to 16
+  bytes on each side. The
   generic JSON webhook also gets these fields:
 
   ```json
@@ -1712,8 +1731,11 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
    "excerpt_format": "text", "more_matches": 3}
   ```
 
-  Slack gets the text with `&`, `<` and `>` escaped and Discord with mentions switched off,
-  so an excerpt can't ping anyone.
+  The excerpt is what a device or a client sent, so the chat services get it as plain text:
+  Slack with `&`, `<` and `>` escaped, Discord with every Markdown mark escaped and mentions
+  switched off, Microsoft Teams in a card element without Markdown; an excerpt can't ping
+  anyone, show a link under another text or format itself. Telegram and e-mail get plain
+  text anyway.
 - **Privacy:** the excerpt is traffic: it goes to the notification services as it is,
   unless Settings → *Notifications* → *Leave out personal data* is on — then
   `content_match` has no excerpt (the rule, the direction, the time and the mapping only;

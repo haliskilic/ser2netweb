@@ -1718,50 +1718,70 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT ya da sorgu dizesi — veya
   **İki yön**; seriden seriye bir köprüde cihaz A portudur: A portunun ve B portunun
   gönderdikleri), **En sık bildirim aralığı** (1–86400 saniye, varsayılan 60) ve bir
-  **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir.
+  **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir (bir hex desen en
+  fazla 320).
 - **Nasıl eşleşir:** metin ve düzenli ifadeler, eşlemenin *Konsol metin kodlaması* ile
   çözülen trafikte (çözülemeyen baytlar `�` olarak okunur) satır satır eşleştirilir: bir CR
-  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur. Bir satır büyüdükçe
-  aranır, böylece satır sonu olmayan bir istem (`login:`) de bulunur ve her eşleşme bir kez
-  bildirilir. 4096 karakterden uzun bir satır 2048 karakter arayla 4096 karakterlik
-  pencerelerde aranır: 2048 karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex
-  baytlar ham baytlarda eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir
-  desen de bulunur. Eşleştirme kendi iş parçacığında çalışır, ser2netweb'in veriyi taşıyan
-  kısmında asla değil, ve gelenleri saniyede en fazla on kez okur; yetişemezse (bir eşleme
-  için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u kaç baytın bakılmadan
-  geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme çıkmaz. Metin ve hex
-  kuralları trafikle orantılı süre alır (uzunluğu sınırlı bir desenin düz araması).
+  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur. Bir satır
+  tamamlandığında aranır: satır sonu geldiğinde ya da büyümesi durduğunda (saniyenin onda
+  biri kadar yeni trafik gelmezse: satır sonu olmayan bir istem, `login:` gibi, böyle
+  bulunur). Bir satır hâlâ gelirken asla aranmaz; yani `OK$`, `status OK, but degraded`
+  satırının `status OK` kısmıyla eşleşmez ve `TEMP=(\d+)` `TEMP=1` değil `TEMP=123`
+  bildirir; her eşleşme bir kez bildirilir. 4096 karakteri aşan bir satır gelirken parça
+  parça aranır. Bir düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir
+  satır 512 karakter arayla 1024 karakterlik pencerelerde aranır, böylece 512 karaktere
+  kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda eşleştirilir, her
+  geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur. Eşleştirme kendi iş
+  parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin ve hex kuralları
+  her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı bir desen için
+  trafikle orantılı), böylece iş parçacığı ser2netweb'in geri kalanına işlemcideki payını
+  bırakır (testlerde 1 MB'lık bir birikim üzerindeki 20 metin kuralı olay döngüsünün ağ
+  gidiş-dönüşlerini %10'dan az yavaşlattı). Yetişemezse (bir eşleme için 1 MB'tan fazlası
+  beklerse) gerisi atlanır, eşlemenin log'u kaç baytın bakılmadan geçtiğini söyler ve o
+  boşluğun iki yanındaki baytlardan eşleşme çıkmaz.
 - **Düzenli ifadeler kendi süreçlerinde çalışır:** Python'un düzenli ifadelerinin süre sınırı
   yoktur ve biri satırla hiç orantısız uzun sürebilir. Bu yüzden ser2netweb'in, bir
   eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte, her eşlemenin
-  trafiğiyle toplu olarak beslenerek çalışırlar; oradaki her arama 100 ms işlemci süresi
-  alabilir. Araması daha uzun süren bir kural **kapatılır**: eşlemede devre dışı olarak
+  trafiğiyle toplu olarak beslenerek çalışırlar; oradaki her arama (bir satır ya da onun
+  1024 karakteri) 100 ms işlemci süresi alabilir. Daha uzun süren bir arama durdurulur,
+  eşlemenin log'u bunu söyler ve o toplu işin geri kalanı o kural için aranmaz. Aramaları 10
+  dakika içinde üç kez daha uzun süren bir kural **kapatılır**: eşlemede devre dışı olarak
   yazılır (canlıda ve `config.json`'daki varsayılanında, yani yeniden başlatmadan sonra da
   kapalı kalır), ne zaman ve neden kapatıldığıyla birlikte (`disabled_reason`, formda
   gösterilir: *ser2netweb tarafından kapatıldı: …*); eşlemenin log'u bunu söyler ve
-  **İçerik kuralı kapatıldı** (`content_rule_off`) bildirimi kuralı ve nedeni verir. Linux
-  ve macOS'ta bir işlemci süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur;
-  durduramadığı yerde (Windows) bir saniye içinde yanıt vermeyen bir arama süreci
-  sonlandırır, süreç hemen yeniden başlatılır ve toplu işin diğer kuralları orada çalışır.
+  **İçerik kuralı kapatıldı** (`content_rule_off`; *Trafik içeriği eşleşti* işaretli olan
+  yerlere de gönderilir) bildirimi kuralı ve nedeni verir. Linux ve macOS'ta bir işlemci
+  süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur ve yalnızca bu sayılır: meşgul
+  ya da uyku kipine geçmiş bir makinenin beklettiği süreç kuralın suçu değildir (toplu işi
+  yeni bir süreçte bir kez daha denenir, sonra atlanır ve log bunu söyler). Böyle bir
+  zamanlayıcının olmadığı yerde (Windows) 5 saniye boyunca yanıt vermeyen bir arama süreci
+  sonlandırır; kural yeni bir süreçte bir kez daha denenir ve yine takılırsa bu üç kezden
+  biri sayılır. Toplu işin diğer kuralları yeni bir süreçte çalışır ve içindekini bulur.
   Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. Düzenli ifade kuralı
   kalmadığında (ya da ser2netweb durduğunda) süreç kendiliğinden kapanır; standalone bir
   sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
   kuralı yeniden açın (*Açık*'ı işaretleyin). Bir kural kaydedilirken (form, REST API, bir
-  küme düğümünün düzenlemesi) her yeni düzenli ifade önce kendi işçisinde birkaç deneme
-  metni üzerinde çalıştırılır: orada araması 100 ms'den uzun süren ifade **reddedilir**
-  (hemen kapatılırdı); derlenmeyen ya da boş metinle eşleşen ifade de (her satırla
-  eşleşirdi). Uzun sürdüğü bilinen biçimler için **uyarılır** ama kabul edilir (kaydın
+  küme düğümünün düzenlemesi) her yeni düzenli ifade önce kendi işçisinde 1024 karakterlik
+  (bir aramanın en fazla okuduğu) deneme metinleri üzerinde çalıştırılır: orada araması
+  100 ms'den uzun süren ifade **reddedilir** (hemen kapatılırdı); derlenmeyen ya da boş
+  metinle eşleşen ifade de (her satırla eşleşirdi); orada 25 ms'den uzun süren için uyarılır
+  (daha yavaş ya da daha yoğun bir makinede sınıra yaklaşabilir). Uzun sürdüğü bilinen
+  biçimler için **uyarılır** ama kabul edilir (kaydın
   bildirimi, REST yanıtının `warnings` alanı): içinde tekrar olan tekrarlı bir grup
   (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen
   seçenekler (`(a|a)*`), aynı karakterleri alabilen ve ardından başka bir şey gelen iki
   tekrar (`.*a.*b`, `\w+\d+x`: bir kural satırın her yerinde eşleşir, baştaki `.*`
   gerekmez), bir geri başvuru (`\1`).
 - **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
-  sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). Tüm bildirimler
-  birlikte yine dakikada 20 ile sınırlıdır.
+  sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). İçerik
+  bildirimlerinin kendi kuyruğu ve kendi sınırı vardır, dakikada 10 (diğer olaylar kendi
+  sınırlarını korur, dakikada 20): kaç kural eşleşirse eşleşsin, kaybolan bir cihaz ya da
+  kopan bir bağlantı onlar yüzünden ne bekler ne atlanır. Bir sınır yüzünden atlanan bildirim
+  tekrar aralığı için gönderilmiş sayılmaz.
 - **Ne gönderilir:** başlık *ser2netweb `<düğüm>`: `<eşleme>` — trafik içeriği eşleşti*; metin
   kuralı, türünü, yönü, zamanı (milisaniyesiyle) ve alıntıyı verir — eşleşmenin çevresindeki
-  satır (en fazla 200 karakter; kontrol karakterleri `\x1b` gibi) ya da hex için köşeli
+  satır (en fazla 200 karakter, kesildiği yerde `…`; kontrol karakterleri `\x1b` gibi) ya da
+  hex için köşeli
   parantez içinde eşleşen baytlar ve her iki yanında 16 bayta kadar. Genel JSON webhook şu
   alanları da alır:
 
@@ -1773,8 +1793,11 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
    "excerpt_format": "text", "more_matches": 3}
   ```
 
-  Slack metni `&`, `<` ve `>` kaçışlı, Discord ise bahsetmeler kapalı alır; bir alıntı
-  kimseyi çağıramaz.
+  Alıntı bir cihazın ya da istemcinin gönderdiğidir, bu yüzden sohbet servisleri onu düz
+  metin olarak alır: Slack `&`, `<` ve `>` kaçışlı, Discord her Markdown işareti kaçışlı ve
+  bahsetmeler kapalı, Microsoft Teams Markdown'sız bir kart öğesinde; bir alıntı kimseyi
+  çağıramaz, başka bir metnin altında bağlantı gösteremez, kendini biçimlendiremez. Telegram
+  ve e-posta zaten düz metin alır.
 - **Gizlilik:** alıntı trafiğin kendisidir: Ayarlar → *Bildirimler* → *Kişisel verileri
   gönderme* açık değilse bildirim servislerine olduğu gibi gider; açıksa `content_match`
   alıntı taşımaz (yalnızca kural, yön, zaman ve eşleme; eşlemenin log'u alıntıyı tutar).

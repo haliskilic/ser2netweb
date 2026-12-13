@@ -37,21 +37,26 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   the mapping's log and sent as the new notification *Traffic content matched*
   (`content_match`, ticked in Settings → *Notifications*) with the rule, the direction, the
   time and a short excerpt; the generic JSON webhook gets them as fields (`mapping_id`,
-  `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …), Slack and Discord the
-  excerpt without pings. The matches a rule's interval holds back are counted in its next
-  notification. The rules run off the event loop on what the mapping's runner hands to its
-  monitors, find a pattern split over several reads, match text line by line (up to 4096
-  characters) in the mapping's console text encoding and hex in the raw bytes. **Regular
-  expressions run in a separate process**, fed in batches, where each search may take
-  100 ms of processor time: a rule over it is switched off — written disabled with the
-  reason (`disabled_reason`, live and in `config.json`), logged and sent as the new
-  notification *Content rule switched off* (`content_rule_off`) — and a search that can't be
-  stopped ends the process, which starts afresh, so the other rules, the data and the web UI
-  go on. A save runs each new regular expression over test texts first and refuses one that
-  takes longer there; the shapes known to take long (`(a+)+`, `.*a.*b`, a back reference)
-  are warned about. With *Leave out personal data* on, `content_match` carries no excerpt
-  (the rule, the direction, the time and the mapping only). The rules are mapping settings,
-  live until saved as default. REST API
+  `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …); Slack, Discord and
+  Teams get the excerpt as plain text (no pings, no masked links, no formatting). The
+  matches a rule's interval holds back are counted in its next notification; the content
+  notifications have a queue and a limit of their own (10 a minute), so they never hold up
+  or use up the device and link events'. The rules run off the event loop on what the
+  mapping's runner hands to its monitors, find a pattern split over several reads, match
+  text line by line in the mapping's console text encoding — a line once it is complete or
+  has stopped growing (a prompt), never while it is still arriving — and hex in the raw
+  bytes; text and hex rules search each batch in C code. **Regular expressions run in a
+  separate process**, fed in batches, where each search (at most 1024 characters) may take
+  100 ms of processor time; a rule over it three times within 10 minutes is switched off —
+  written disabled with the reason (`disabled_reason`, live and in `config.json`), logged
+  and sent as the new notification *Content rule switched off* (`content_rule_off`, also
+  where *Traffic content matched* is ticked) — and a search that can't be stopped ends the
+  process, which starts afresh, so the other rules, the data and the web UI go on. A save
+  runs each new regular expression over test texts first and refuses one that takes longer
+  there (and warns about one that comes near); the shapes known to take long (`(a+)+`,
+  `.*a.*b`, a back reference) are warned about. With *Leave out personal data* on,
+  `content_match` carries no excerpt (the rule, the direction, the time and the mapping
+  only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
 
