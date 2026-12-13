@@ -22,7 +22,14 @@ gzip (never a whole uncompressed copy beside it); it may not take the data disk 
 free-space floor (with what the other destinations' files hold), so archiving never makes
 the history delete records to make room: without that room the round fails and says so. A
 round sends as many files as it takes. The raw archive format sends whole segments, each
-once it is closed.
+once it is closed; a BLF file holds at most export.BLF_RECORDS_MAX records (it is made whole
+before it is sent). A file the history can't be read on for (export.ExportError: a block
+that can't be read, a segment dropped meanwhile) is not sent: the line fails this round, its
+watermark stays, the next round makes the file again (what was dropped is then missed).
+
+The files are made and sent in the archive's own threads (THREADS["upload"] for all
+destinations; the watcher's look at the lines and archive.json in THREADS["check"]), never
+in the event loop's default ones (serial ports, config.json) or the History tab's.
 
 When a destination uploads (a round of all its lines, then the configuration backup):
   * on its schedule: hourly (at the full hour, plus up to two minutes that differ per
@@ -62,6 +69,7 @@ import tempfile
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
@@ -87,6 +95,8 @@ BACKOFF_S = (30, 60, 120, 300, 600, 1200, 1800)
 FAILING_AFTER = 3
 HOST_KEY_RETRY_S = 3600            # an unconfirmed SFTP host key: tried again so seldom
 SPREAD_S = 120                     # an hourly / daily round starts up to so long after
+THREADS = {"upload": 4,            # the archive's own threads: files made and sent
+           "check": 2}             # ... the watcher's look at the lines, archive.json
 # what a destination is: where it connects and who it signs in as there. A stored secret
 # goes only to the destination it was saved for: when one of these changes, it has to be
 # typed again
@@ -156,6 +166,12 @@ class Made:
     count: int
 
 
+class NotMade(UploadError):
+    """A line's file could not be made here (the history can't be read on, the data disk
+    has no room for it): nothing was sent, the line fails this round, its watermark stays
+    and the connection is kept for the other lines."""
+
+
 class _Range:
     """A HistoryReader that gives the exporters only the records after `after` up to
     `upto` (and notes the first and last it gave); it stops early once `full()` says the
@@ -172,17 +188,19 @@ class _Range:
         self.count = 0
         self.cut = False
 
-    def manifest(self) -> Any:
-        return self._r.manifest()
+    def __getattr__(self, name: str) -> Any:   # (manifest, the session table, ...)
+        return getattr(self._r, name)
 
-    def session_table(self) -> Any:
-        return self._r.session_table()
-
-    def sessions(self, *args: Any, **kw: Any) -> Any:
-        return self._r.sessions(*args, **kw)
-
-    def _filter(self, *args: Any) -> Any:
-        return self._r._filter(*args)
+    def segments(self) -> list:
+        """The segments with only the blocks that hold records of the range (what
+        export.records_in counts)."""
+        out = []
+        for info in self._r.segments():
+            blocks = [b for b in info.blocks
+                      if b.last_no > self.after and b.first_no <= self.upto]
+            if blocks:
+                out.append(_Blocks(info.seq, blocks))
+        return out
 
     def iter_events(self, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                     **filters: Any) -> Any:
@@ -199,6 +217,28 @@ class _Range:
             self.last_no = ev.no
             self.count += 1
             yield ev
+
+
+@dataclass
+class _Blocks:
+    seq: int
+    blocks: list
+
+
+def records_cap(infos: list, after: int, upto: int, most: int) -> int:
+    """The record a file of at most `most` records after `after` ends at (by the block
+    index, whole blocks): `upto`, or the last record of the last block that still fits
+    (the first block at least)."""
+    total, end = 0, after
+    for info in infos:
+        for b in info.blocks:
+            if b.last_no <= after or b.first_no > upto:
+                continue
+            total += b.nrec
+            if total > most and end > after:
+                return end
+            end = min(b.last_no, upto)
+    return upto
 
 
 def unsent_bytes(infos: list, after: int) -> int:
@@ -325,8 +365,8 @@ class _Sink:
             self._checked = self.size
             free = self.room()
             if free is not None and free < SPACE_MARGIN:
-                raise UploadError("the data disk is almost full: the file to send was not "
-                                  "finished (the history's oldest records would go for it)")
+                raise NotMade("the data disk is almost full: the file to send was not "
+                              "finished (the history's oldest records would go for it)")
 
     def write(self, data: bytes) -> None:
         if self.cancel.is_set():
@@ -554,7 +594,7 @@ class _Changes:
         if (missing := crypto.missing()) is not None:
             raise ConfigError(_("Encrypted backups need the cryptography package: {0}").format(
                 missing.hint))
-        secret = await asyncio.to_thread(crypto.derive, passphrase)
+        secret = await self._in("upload", crypto.derive, passphrase)
         async with self.state.edit_config():
             self.state.config.history.archive.backup_secret = secret
         for d in self.state.config.history.archive.destinations:   # (sent again, new key)
@@ -583,6 +623,7 @@ class ArchiveManager(_Changes):
         self._reserved: dict[str, int] = {}    # dest id -> the bytes its file may take
         self._reserved_lock = threading.Lock()
         self._cancel = threading.Event()       # set at close(): copy loops stop
+        self._pools: dict[str, ThreadPoolExecutor] = {}
         self._task: Optional[asyncio.Task] = None
         self._wake: Optional[asyncio.Event] = None
         self._save_lock = asyncio.Lock()
@@ -590,11 +631,23 @@ class ArchiveManager(_Changes):
         self.started = False
 
     # ---------------------------------------------------------------- life
+    def pool(self, kind: str) -> ThreadPoolExecutor:
+        """The archive's own threads of `kind` (THREADS), made when first needed."""
+        pool = self._pools.get(kind)
+        if pool is None:
+            pool = self._pools[kind] = ThreadPoolExecutor(
+                THREADS[kind], thread_name_prefix=f"history-archive-{kind}")
+        return pool
+
+    async def _in(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
+        """fn(*args) in the archive's `kind` threads."""
+        return await asyncio.get_running_loop().run_in_executor(self.pool(kind), fn, *args)
+
     async def start(self) -> None:
         self._cancel.clear()
-        await asyncio.to_thread(self._load)
+        await self._in("check", self._load)
         # (the optional packages imported once here, not in a request: unavailable())
-        await asyncio.to_thread(lambda: [unavailable(p) for p in PROTOCOLS])
+        await self._in("check", lambda: [unavailable(p) for p in PROTOCOLS])
         self._wake = asyncio.Event()
         self.started = True
         self._task = asyncio.create_task(self._watch(), name="history-archive")
@@ -614,6 +667,9 @@ class ArchiveManager(_Changes):
         self._workers.clear()
         if self._loaded:
             await self._save()
+        pools, self._pools = self._pools, {}
+        for pool in pools.values():   # (a copy still running stops at `_cancel`)
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _load(self) -> None:
         try:
@@ -675,7 +731,7 @@ class ArchiveManager(_Changes):
         async with self._save_lock:
             text = self._dump()
             try:
-                await asyncio.to_thread(self._write, text)
+                await self._in("check", self._write, text)
             except OSError as e:
                 self.state.log(f"history archive: {self.path} can't be written: {e}")
 
@@ -781,7 +837,7 @@ class ArchiveManager(_Changes):
         for k in [k for k in due if k not in ids]:
             due.pop(k)
         now = _now()
-        measured = await asyncio.to_thread(self._measure, dests)
+        measured = await self._in("check", self._measure, dests)
         for dest in dests:
             st = self._st(dest.id)
             info = measured.get(dest.id) or {}
@@ -888,7 +944,7 @@ class ArchiveManager(_Changes):
             notifier.emit(event, key, name, text)
 
     async def _backup_changed(self, dest_id: str) -> bool:
-        digest = await asyncio.to_thread(self._config_digest)
+        digest = await self._in("check", self._config_digest)
         mark = (self._marks.get(dest_id) or {}).get("backup") or {}
         return digest is not None and mark.get("digest") != digest
 
@@ -906,6 +962,7 @@ class ArchiveManager(_Changes):
     def _open(self, dest: Any) -> Any:
         conn = open_destination(dest, salt=str(getattr(self.state.config, "instance_id", "")))
         conn.cancel = self._cancel
+        conn.executor = self.pool("upload")
         return conn
 
     async def round(self, dest_id: str, reasons: Optional[list[str]] = None) -> bool:
@@ -927,7 +984,7 @@ class ArchiveManager(_Changes):
         try:
             await conn.connect()
             await self._pending(dest, conn)
-            for key in await asyncio.to_thread(self._lines_of, dest):
+            for key in await self._in("check", self._lines_of, dest):
                 try:
                     await self._send_line(dest, conn, key)
                     self._line_ok(dest, key)
@@ -937,6 +994,8 @@ class ArchiveManager(_Changes):
                 except UploadError as e:
                     failed_lines[key] = str(e)
                     self._line_failed(dest, key, e)
+                    if isinstance(e, NotMade):   # (nothing was sent: the connection is fine)
+                        continue
                     # (the connection may be gone: made again once, else the round ends)
                     await conn.close()
                     conn = self._open(dest)
@@ -1099,7 +1158,7 @@ class ArchiveManager(_Changes):
         raw = fmt == "raw"
         gz = dest.gzip and not raw
         ext = info.extension.lstrip(".") + (".gz" if gz else "")
-        label = await asyncio.to_thread(self._label, key)
+        label = await self._in("upload", self._label, key)
         for _n in range(FILES_PER_ROUND):
             st_store = history.store(key)
             if st_store is not None:
@@ -1107,7 +1166,7 @@ class ArchiveManager(_Changes):
             reader = history.reader(key)
             m = self._marks_of(dest.id)
             mark = m["lines"].get(key)
-            infos, man = await asyncio.to_thread(_segments_and_manifest, reader)
+            infos, man = await self._in("upload", _segments_and_manifest, reader)
             gen = (man or {}).get("created_ns")
             if await self._finish_intent(dest, conn, key, mark, gen):
                 continue
@@ -1137,8 +1196,8 @@ class ArchiveManager(_Changes):
             seq = int((mark or {}).get("seq") or 0) + 1
             limit = self._reserve(dest, raw, infos, p)
             try:
-                made = await asyncio.to_thread(self._make, reader, key, label, fmt, gz, p,
-                                               head, limit, dest.id)
+                made = await self._in("upload", self._make, reader, key, label, fmt, gz,
+                                      p, head, limit, dest.id)
             finally:
                 with self._reserved_lock:
                     self._reserved.pop(dest.id, None)
@@ -1168,9 +1227,9 @@ class ArchiveManager(_Changes):
             limit = min(limit, room - SPACE_MARGIN)
             want = need_raw if raw else FILE_OUTPUT_MIN
             if limit < max(want, FILE_OUTPUT_MIN):
-                raise UploadError(f"the data disk has {storage.size_text(max(room, 0))} free "
-                                  "above its floor: not enough to make the file to send "
-                                  "(archiving never makes the history delete records)")
+                raise NotMade(f"the data disk has {storage.size_text(max(room, 0))} free "
+                              "above its floor: not enough to make the file to send "
+                              "(archiving never makes the history delete records)")
         with self._reserved_lock:
             self._reserved[dest.id] = limit
         return limit
@@ -1178,7 +1237,7 @@ class ArchiveManager(_Changes):
     async def _upload(self, dest: Any, conn: Any, key: str, label: str, fmt: str, gz: bool,
                       ext: str, p: Plan, head: Optional[dict[str, Any]], seq: int, made: Made,
                       mark: Optional[dict[str, Any]], gen: Any) -> None:
-        values = await asyncio.to_thread(self.values, key, seq, ext, label)
+        values = await self._in("upload", self.values, key, seq, ext, label)
         try:
             path = template.render(dest.template, values, made.first_ts, made.last_ts)
         except template.TemplateError as e:
@@ -1274,13 +1333,22 @@ class ArchiveManager(_Changes):
         try:
             if fmt == "raw" and p.seqs is not None:
                 folder = os.path.join(self.folder, key)
-                write_archive(folder, path, head=head, seqs=p.seqs)
+                try:   # (strict: a segment that can't be read fails the file)
+                    write_archive(folder, path, head=head, strict=True, seqs=p.seqs)
+                except OSError as e:
+                    raise NotMade(f"the raw archive of segments {p.seqs[0]}-{p.seqs[1]} "
+                                  f"could not be made whole ({reason(e)}): not sent, the "
+                                  "next round makes it again") from None
                 digest = hashlib.sha256()
                 with open(path, "rb") as fh:
                     while chunk := fh.read(1024 * 1024):
                         digest.update(chunk)
                 return Made(path, digest.hexdigest(), os.path.getsize(path), p.first_ts,
                             p.last_ts, p.upto - p.after)
+            if fmt == "blf":   # (made whole before it is sent: at most so many records)
+                upto = records_cap(reader.segments(), p.after, p.upto, hx.BLF_RECORDS_MAX)
+                if upto < p.upto:
+                    p.upto, p.more = upto, True
             sink = _Sink(path, gz, limit, lambda: self._room(dest_id), self._cancel)
             rng = _Range(reader, p.after, p.upto, sink.full)
             enc = "utf-8"
@@ -1295,8 +1363,18 @@ class ArchiveManager(_Changes):
                         word, _sep, rest = note.partition(":")
                         sink.write(f"# {word.upper()}:{rest}\n".encode("utf-8"))
                 for chunk in hx.iter_export(rng, fmt, key=key, label=label, encoding=enc,
-                                            node=node):
+                                            node=node, cancel=self._cancel,
+                                            tmp_dir=self.tmp):
                     sink.write(chunk)
+            except (hx.ExportError, hx.FormatUnavailable, ValueError, OSError) as e:
+                if isinstance(e, UploadError):
+                    raise
+                if self._cancel.is_set():
+                    raise UploadError("stopped (ser2netweb is stopping)") from None
+                said = (hx.ExportError, hx.FormatUnavailable, ValueError, storage.LowSpace)
+                why = str(e) if isinstance(e, said) else reason(e)
+                raise NotMade(f"the file could not be made ({why}): not sent, the next "
+                              "round makes it again") from None
             finally:
                 sink.close()
             if rng.cut:
@@ -1341,7 +1419,7 @@ class ArchiveManager(_Changes):
 
     async def _send_backup(self, dest: Any, conn: Any) -> None:
         secret = self.settings.backup_secret
-        data = await asyncio.to_thread(self._config_bytes)
+        data = await self._in("upload", self._config_bytes)
         if data is None or not secret:
             return
         digest = hashlib.sha256(data).hexdigest()
@@ -1351,7 +1429,7 @@ class ArchiveManager(_Changes):
             return
         if (problem := crypto.missing()) is not None:
             raise UploadError(f"the configuration backup can't be encrypted: {problem}")
-        blob = await asyncio.to_thread(crypto.encrypt, data, secret)
+        blob = await self._in("upload", crypto.encrypt, data, secret)
         seq = int(mark.get("seq") or 0) + 1
         cfg = self.state.config
         values = {"node": node_label(cfg.admin_ui), "host": socket.gethostname(), "seq": seq,

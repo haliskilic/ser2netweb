@@ -39,8 +39,9 @@ NameTaken. Nothing is ever deleted or written over.
 
 What a server says goes into the status only as a classified reason (refused, no answer,
 an FTP reply code, an HTTP status, an S3 error code), never as its own text. Blocking
-libraries (ftplib, smbprotocol, http.client, file I/O) run in a worker thread; every copy
-loop stops when `cancel` is set.
+libraries (ftplib, smbprotocol, http.client, file I/O) run in a worker thread of
+`executor` (the archive's own threads, ArchiveManager; None: the loop's default ones);
+every copy loop stops when `cancel` is set.
 """
 from __future__ import annotations
 
@@ -60,6 +61,7 @@ import ssl
 import sys
 import threading
 import urllib.parse
+from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import IO, Any, Optional, Union
 
@@ -270,6 +272,11 @@ class Destination:
         self.timeout = timeout
         self.salt = salt or str(getattr(dest, "id", ""))
         self.cancel = threading.Event()
+        self.executor: Optional[Executor] = None   # where the blocking calls run
+
+    async def blocking(self, fn: Any, *args: Any) -> Any:
+        """fn(*args) in a thread of `executor`."""
+        return await asyncio.get_running_loop().run_in_executor(self.executor, fn, *args)
 
     def token(self, path: str) -> str:
         """The temporary name's token of a file (see the module docstring)."""
@@ -324,14 +331,14 @@ class _Blocking(Destination):
 
     async def close(self) -> None:
         with contextlib.suppress(Exception):
-            await asyncio.to_thread(self._close)
+            await self.blocking(self._close)
 
     async def _check(self) -> str:
         return await self._call(self._check_sync)
 
     async def _call(self, fn: Any, *args: Any) -> Any:
         try:
-            return await asyncio.to_thread(fn, *args)
+            return await self.blocking(fn, *args)
         except UploadError:
             raise
         except Exception as e:
@@ -984,7 +991,7 @@ class SftpDestination(Destination):
             return
         with contextlib.suppress(Exception):
             await ssh.run(self._close())
-        await asyncio.to_thread(ssh.stop)
+        await self.blocking(ssh.stop)
 
     async def _close(self) -> None:
         sftp, conn, self.sftp, self.conn = self.sftp, self.conn, None, None

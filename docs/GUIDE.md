@@ -1798,7 +1798,10 @@ A kind whose package is missing is listed as unavailable, with the command that 
   holds at most 256 MB of the history as stored and 256 MB as written (an export cut there goes
   on in the next file). It may not take the data disk below its free-space floor (with what
   the other destinations' files hold): archiving never makes the history delete records to
-  make room; without the room the round fails and says how much is free.
+  make room; without the room the round fails and says how much is free. A BLF file holds at
+  most 500 000 records (it is made whole before it is sent; the rest goes in the next file).
+  Files are made and sent in the archive's own threads, never in the ones the History tab or
+  the serial ports use.
 - **When:** hourly (the default; a minute or two after the full hour), daily (after local
   midnight) or when a segment of a line closes. Whatever the schedule, a line uploads **at
   once when what the destination has not got yet reaches half of the line's size**, and
@@ -1817,7 +1820,10 @@ A kind whose package is missing is listed as unavailable, with the command that 
   after text sends the segment the change falls in whole).
 - **Each line on its own:** a line that fails (a folder the destination refuses, a full
   quota) does not stop the others: the destination shows *some lines failed* with the line
-  and why, and sends *archive_failing* for that line from its third failure in a row.
+  and why, and sends *archive_failing* for that line from its third failure in a row. A file
+  the history can't be read on for (a damaged block, a segment dropped while it was made) is
+  not sent at all: the line fails that round, keeps its place and the next round makes the
+  file again.
 - **A destination that can't be reached** is tried again after 30 s, 1, 2, 5, 10, 20 and then
   every 30 minutes (*Test connection* and a change try it at once); from the third failure in
   a row it sends the notification *archive_failing*. A line whose oldest records are about to

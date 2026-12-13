@@ -984,6 +984,176 @@ def test_cancel():
     print("stopping ends a copy and an export  OK")
 
 
+def _files_of(out):
+    return sorted(os.path.relpath(os.path.join(d, n), out).replace(os.sep, "/")
+                  for d, _s, ns in os.walk(out) for n in ns)
+
+
+def test_export_error_keeps_watermark():
+    """An export that can't read the history on (export.ExportError in the middle of the
+    file): that file is not sent and leaves nothing behind, the line's watermark stays, the
+    other lines go on over the same connection; the next round sends it whole."""
+    from ser2netweb.history import export as hx
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 40)
+        a.state.history.line(BKEY).event("bus-state", state="error-active")
+        a.state.history.store(BKEY).flush().result(timeout=60)
+        dest = _add(a, template="{line}/{seq}.{ext}")
+        arch = a.state.archive
+        out = os.path.join(a.tmp, "archive")
+        real_export, real_open = hx.iter_export, arch._open
+        opened = []
+
+        def broken(reader, fmt, *args, **kw):
+            it = real_export(reader, fmt, *args, **kw)
+            if kw.get("key") != MKEY:
+                yield from it
+                return
+            yield next(it)
+            raise hx.ExportError(f"the history of {MKEY} can't be read on (segment 1: gone)")
+
+        def counting(d):
+            opened.append(d.id)
+            return real_open(d)
+
+        hx.iter_export, arch._open = broken, counting
+        try:
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+        finally:
+            hx.iter_export = real_export
+            del arch._open
+        st = arch.status(dest.id)
+        assert st["state"] == "partial", st
+        assert "could not be made" in st["line_errors"][MKEY], st
+        assert "segment 1: gone" in st["line_errors"][MKEY], st
+        assert (st["lines"].get(MKEY) or {}).get("no") is None, st["lines"]
+        assert opened == [dest.id], "nothing was sent for it: the connection was kept"
+        names = _files_of(out)
+        assert names == ["bench/000001.log", "bench/000001.log.sha256"], names
+        assert not os.listdir(arch.tmp), "the file being made was removed"
+        # the next round: the whole line, from its first record
+        assert a.loop.run_until_complete(arch.round(dest.id)) is True
+        nos, files = _numbers(out)
+        assert nos == _all_numbers(a, MKEY) and len(files) == 1, (nos, files)
+        # a raw archive whose segment can't be read (write_archive strict): not made either
+        real_write = am.write_archive
+
+        def gone(folder, path, **kw):
+            assert kw.get("strict") is True, kw
+            with open(path, "wb") as fh:
+                fh.write(b"PK partial")
+            raise FileNotFoundError(2, "No such file or directory")
+
+        p = am.Plan(after=0, upto=40, missed=None, seqs=(1, 1), more=False)
+        am.write_archive = gone
+        try:
+            arch._make(a.state.history.reader(MKEY), MKEY, "PLC 1", "raw", False, p, None,
+                       am.FILE_OUTPUT_MAX, dest.id)
+        except am.NotMade as e:
+            assert "raw archive of segments 1-1" in str(e), e
+        else:
+            raise AssertionError("a raw archive made of a segment that can't be read")
+        finally:
+            am.write_archive = real_write
+        assert not os.listdir(arch.tmp)
+        _stop(a)
+    print("an export that fails on the way: the file not sent, nothing left, the watermark "
+          "kept, the other lines on the same connection; sent whole next round  OK")
+
+
+def test_own_threads():
+    """The files are made and sent in the archive's own threads (never the loop's default
+    ones, which open serial ports and save config.json, nor the History tab's); the
+    watcher looks at the lines in its own; close() lets them go."""
+    import threading
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 20)
+        dest = _add(a, lines=[MKEY])
+        arch = a.state.archive
+        seen = {}
+        real_make, real_put, real_measure = arch._make, FolderDestination._put, arch._measure
+
+        def where(what, fn):
+            def wrapped(*args, **kw):
+                seen.setdefault(what, set()).add(threading.current_thread().name)
+                return fn(*args, **kw)
+            return wrapped
+
+        arch._make = where("make", real_make)
+        arch._measure = where("measure", real_measure)
+        FolderDestination._put = where("put", real_put)
+        try:
+            assert a.loop.run_until_complete(arch.round(dest.id)) is True
+            a.loop.run_until_complete(arch._check({}, True))
+        finally:
+            del arch._make, arch._measure
+            FolderDestination._put = real_put
+        for what in ("make", "put"):
+            assert seen[what] and all(n.startswith("history-archive-upload")
+                                      for n in seen[what]), seen
+        assert all(n.startswith("history-archive-check") for n in seen["measure"]), seen
+        assert set(arch._pools) == {"upload", "check"}
+        assert arch._pools["upload"]._max_workers == am.THREADS["upload"]
+        a.loop.run_until_complete(arch.close())
+        assert arch._pools == {}, "close() lets its threads go"
+        _stop(a)
+    print("the archive's own threads: files made and sent in history-archive-upload, the "
+          "watcher in history-archive-check, let go at close()  OK")
+
+
+def test_blf_records_cap():
+    """A BLF file is made whole before it is sent: at most export.BLF_RECORDS_MAX records
+    (whole blocks); the rest goes in the next file, without gap or overlap."""
+    ns = types.SimpleNamespace
+    infos = [ns(seq=1, blocks=[ns(first_no=1, last_no=10, nrec=10),
+                               ns(first_no=11, last_no=20, nrec=10)]),
+             ns(seq=2, blocks=[ns(first_no=21, last_no=30, nrec=10)])]
+    assert am.records_cap(infos, 5, 30, 15) == 10
+    assert am.records_cap(infos, 5, 30, 100) == 30
+    assert am.records_cap(infos, 10, 25, 15) == 20
+    assert am.records_cap(infos, 0, 30, 5) == 10, "the first block at least"
+    rng = am._Range(ns(segments=lambda: infos), 12, 21)
+    assert [(i.seq, [b.first_no for b in i.blocks]) for i in rng.segments()] == \
+        [(1, [11]), (2, [21])], "only the blocks of the range"
+    if not need("can", what="BLF archive files (python-can)"):
+        return
+    from ser2netweb.can.formats import read_frames
+    from ser2netweb.can.frame import Frame
+    from ser2netweb.history import export as hx
+    with App(config()) as a:
+        _start(a)
+        line, st = a.state.history.line(BKEY), a.state.history.store(BKEY)
+        base = 1_797_000_000 * 10**9
+        for batch in range(3):   # (a block each)
+            line.can_rx([Frame(batch * 40 + i + 1, base + (batch * 40 + i) * 10**6, 0,
+                               0x100 + batch, 0, 2, (batch * 40 + i).to_bytes(2, "big"), 0)
+                         for i in range(40)])
+            st.flush().result(timeout=60)
+        nrecs = [b.nrec for i in a.state.history.reader(BKEY).segments() for b in i.blocks]
+        assert len(nrecs) >= 3, nrecs
+        dest = _add(a, lines=[BKEY], can_format="blf", template="{line}/{seq}.{ext}")
+        real = hx.BLF_RECORDS_MAX
+        hx.BLF_RECORDS_MAX = nrecs[0] + nrecs[1] - 1   # (two blocks don't fit in a file)
+        try:
+            assert a.loop.run_until_complete(a.state.archive.round(dest.id)) is True
+        finally:
+            hx.BLF_RECORDS_MAX = real
+        out = os.path.join(a.tmp, "archive")
+        files = [n for n in _files_of(out) if n.endswith(".blf")]
+        assert len(files) >= 2, files
+        got = []
+        for name in files:
+            with open(os.path.join(out, name), "rb") as fh:
+                got += [int.from_bytes(bytes(r.frame.data), "big")
+                        for r in read_frames(fh, "blf")]
+        assert sorted(got) == list(range(120)) and len(set(got)) == 120, got
+        _stop(a)
+    print("BLF: at most BLF_RECORDS_MAX records a file (whole blocks), the rest in the next "
+          "file without gap or overlap  OK")
+
+
 if __name__ == "__main__":
     test_template()
     test_crypto()
@@ -1002,4 +1172,7 @@ if __name__ == "__main__":
     test_line_isolation()
     test_lost_answer_no_duplicate()
     test_cancel()
+    test_export_error_keeps_watermark()
+    test_own_threads()
+    test_blf_records_cap()
     print("\nPASS: the traffic history's archive destinations")

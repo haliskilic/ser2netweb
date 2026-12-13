@@ -1863,7 +1863,10 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   saklandığı haliyle en fazla 256 MB'ını ve yazıldığı haliyle en fazla 256 MB tutar (orada
   kesilen bir dışa aktarım sonraki dosyada sürer). Veri diskini (diğer hedeflerin dosyalarıyla
   birlikte) boş alan tabanının altına indiremez: arşivleme hiçbir zaman geçmişe yer açmak için
-  kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş olduğunu söyler.
+  kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş olduğunu söyler. Bir BLF dosyası
+  en fazla 500 000 kayıt tutar (gönderilmeden önce bütün olarak hazırlanır; kalanı sonraki
+  dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
+  sekmesinin ya da seri portların kullandıklarında asla.
 - **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
   yarısından sonra) ya da bir hattın bir segmenti kapandığında. Zamanlama ne olursa olsun,
   **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
@@ -1884,6 +1887,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 - **Her hat kendi başına:** başarısız olan bir hat (hedefin reddettiği bir klasör, dolu bir
   kota) diğerlerini durdurmaz: hedef *bazı hatlar başarısız* durumunu hat ve nedeniyle
   gösterir ve o hat için art arda üçüncü başarısızlıktan itibaren *archive_failing* gönderir.
+  Geçmişin okunamadığı için tamamlanamayan bir dosya (bozuk bir blok, hazırlanırken silinen
+  bir segment) hiç gönderilmez: hat o turda başarısız olur, yerini korur ve sonraki tur
+  dosyayı yeniden hazırlar.
 - **Ulaşılamayan bir hedef** 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada
   bir yeniden denenir (*Bağlantıyı sına* ve bir değişiklik hemen dener); art arda üçüncü
   başarısızlıktan itibaren *archive_failing* bildirimini gönderir. En eski kayıtları gitmek
