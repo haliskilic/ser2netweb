@@ -11,7 +11,8 @@ traffic written into a mapping's line:
     gateway's line speaks Modbus/TCP (the client's transaction id, the unit map; 0x0B for a
     request never recorded);
   * the port takes only the mapping's allowed client IPs; it closes when idle and at its
-    time limit (at most 24 h: more is refused); the REST API, the jobs list, Stop;
+    time limit (at most 24 h: more is refused); the REST API (/api/v1/replays, POST
+    .../stop), the replays list, Stop;
   * replay-start, replay-client and replay-end are LINE_EVENTs (by the user who started /
     stopped it), replay_start / replay_stop / replay_end audit records;
   * refusals: a viewer (token or session) may list but not start or stop; nothing to
@@ -222,8 +223,11 @@ def run(a: App) -> None:
     to_device_before = len([e for e in events(a, key) if e.type == R.TO_DEVICE])
 
     # ---- timed, as recorded
-    st, job = robot.call("POST", f"/api/v1/history/{key}/replay", {"mode": "timed"})
+    st, hdrs, text = a.call("POST", f"/api/v1/history/{key}/replay", json_body={
+        "mode": "timed"}, headers=robot.headers)
+    job = json.loads(text)
     assert st == 201, job
+    assert dict(hdrs)["location"] == f"/api/v1/replays/{job['id']}", hdrs
     assert job["state"] == "running" and job["port"] and job["user"] == "api-token:robot", job
     assert job["address"] == f"127.0.0.1:{job['port']}" and job["local"] is False, job
     assert job["recorded"]["first"] and job["recorded"]["last"], job
@@ -241,11 +245,19 @@ def run(a: App) -> None:
     want = b"BOOT\r\nA1A2aA2bA1-againA3"
     took = loop.run_until_complete(timed(job["port"], want, True))
     assert took >= 0.3, took                  # (the two gaps of 0.2 s; coarse clocks)
-    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    st, one = robot.call("GET", f"/api/v1/replays/{job['id']}")
     assert st == 200 and one["served"] == 1 and one["sent"] == len(want) and \
         one["progress"] == 1.0, one
-    # stop it: REST DELETE
-    st, one = robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    # the replays are /api/v1/replays (not a generic /api/v1/jobs: the console's and the
+    # bootloader environment's jobs are their own), stopped with POST .../stop like those
+    # and a CAN bus's replays; DELETE is no stop
+    st, _ = robot.call("DELETE", f"/api/v1/replays/{job['id']}")
+    assert st == 405 and robot.call("GET", f"/api/v1/replays/{job['id']}")[1]["state"] == \
+        "running", st
+    for old in ("/api/v1/jobs", f"/api/v1/jobs/{job['id']}"):
+        assert robot.call("GET", old)[0] == 404, old
+    # stop it: REST POST .../stop
+    st, one = robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     assert st == 200 and one["state"] == "ended" and one["why"] == "stopped", one
     # as fast as possible, in a loop, one session only
     st, job = robot.call("POST", f"/api/v1/history/{key}/replay",
@@ -261,7 +273,7 @@ def run(a: App) -> None:
     t0 = time.monotonic()
     loop.run_until_complete(looped(job["port"]))
     assert time.monotonic() - t0 < 2.0
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("timed: as recorded with its gaps, as fast as possible, loop, one session  OK")
 
     # ---- request/response
@@ -286,14 +298,14 @@ def run(a: App) -> None:
         assert await read_until(r, 2) == b"A3"
         w.close()
     loop.run_until_complete(reply(job["port"]))
-    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    st, one = robot.call("GET", f"/api/v1/replays/{job['id']}")
     assert one["answered"] == 6 and one["unmatched"] >= 6, one
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     # one session: only its requests are known
     st, job = robot.call("POST", f"/api/v1/history/{key}/replay",
                          {"mode": "reply", "session": sids["s1"]})
     assert st == 201 and job["recorded"]["requests"] == 2, job
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     # a Modbus gateway's line: Modbus/TCP
     st, job = robot.call("POST", f"/api/v1/history/{gkey}/replay", {"mode": "reply"})
     assert st == 201 and job["modbus_tcp"] is True, job
@@ -309,7 +321,7 @@ def run(a: App) -> None:
         assert await read_until(r, 2) == bytes([0x83, modbus.GATEWAY_TARGET_FAILED])
         w.close()
     loop.run_until_complete(mb(job["port"]))
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("request/response: answers in turn, skipped bytes, one session, Modbus/TCP  OK")
 
     # nothing reached the line or the device
@@ -368,15 +380,15 @@ def run(a: App) -> None:
     # ---- refusals and permissions
     st, out = watch.call("POST", f"/api/v1/history/{key}/replay", {})
     assert st == 403, (st, out)
-    st, out = watch.call("GET", "/api/v1/jobs")
-    assert st == 200 and len(out["jobs"]) >= 6, out
+    st, out = watch.call("GET", "/api/v1/replays")
+    assert st == 200 and len(out["replays"]) >= 6, out
     # (a viewer sees no port or address: the port gives the recorded traffic away)
-    assert all(j["port"] is None and j["address"] is None for j in out["jobs"]), out
-    st, mine = robot.call("GET", "/api/v1/jobs")
-    assert all(j["port"] for j in mine["jobs"]), mine
-    st, out = watch.call("GET", f"/api/v1/jobs?line={gkey}")
-    assert st == 200 and [j["line"] for j in out["jobs"]] == [gkey], out
-    st, out = watch.call("DELETE", f"/api/v1/jobs/{out['jobs'][0]['id']}")
+    assert all(j["port"] is None and j["address"] is None for j in out["replays"]), out
+    st, mine = robot.call("GET", "/api/v1/replays")
+    assert all(j["port"] for j in mine["replays"]), mine
+    st, out = watch.call("GET", f"/api/v1/replays?line={gkey}")
+    assert st == 200 and [j["line"] for j in out["replays"]] == [gkey], out
+    st, out = watch.call("POST", f"/api/v1/replays/{out['replays'][0]['id']}/stop")
     assert st == 403, (st, out)
     for body, code in (({"mode": "both"}, "invalid"), ({"speed": -1}, "invalid"),
                        ({"from": "yesterday"}, "invalid"), ({"session": "x"}, "invalid"),
@@ -396,7 +408,7 @@ def run(a: App) -> None:
         assert st == 201, first
         st, out = robot.call("POST", f"/api/v1/history/{key}/replay", {})
         assert st == 409 and out["error"] == "busy", out
-        robot.call("DELETE", f"/api/v1/jobs/{first['id']}")
+        robot.call("POST", f"/api/v1/replays/{first['id']}/stop")
     print("refusals: viewer token, invalid input, nothing, unknown, port, busy  OK")
     # a deleted mapping: its history stays and replays on 127.0.0.1 only (its allow-list,
     # which refused 127.0.0.1 above, is gone with it)
@@ -414,7 +426,7 @@ def run(a: App) -> None:
         assert await read_until(r, 5) == b"hello"
         w.close()
     loop.run_until_complete(gone(out["port"]))
-    robot.call("DELETE", f"/api/v1/jobs/{out['id']}")
+    robot.call("POST", f"/api/v1/replays/{out['id']}/stop")
     assert "beta (m-b00000000001, deleted)" in audit(a), audit(a)[-1500:]
     print("a deleted mapping's history replays on 127.0.0.1 only  OK")
 
@@ -484,7 +496,7 @@ def run_review(a: App) -> None:
     assert st == 201, job
     worst, got = loop.run_until_complete(fast(job["port"], 8 * n))
     assert got == 8 * n and worst < 0.25, (worst, got)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     first_ns = job["recorded"]["first"]
     st, job = robot.call("POST", f"/api/v1/history/{one}/replay",
                          {"mode": "timed", "speed": 1, "loop": True,
@@ -507,7 +519,7 @@ def run_review(a: App) -> None:
     per_pass = sum(len(e.data) for e in events(a, one)
                    if e.type == R.FROM_DEVICE and e.ts == first_ns)
     assert worst < 0.1 and 0 < got <= per_pass * 11, (worst, got, per_pass)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("timed: the loop is never kept (speed 0, 40000 chunks; loop on one chunk)  OK")
 
     # ---- a client that leaves during a recorded gap frees its place at once (max 1)
@@ -527,7 +539,7 @@ def run_review(a: App) -> None:
         return got
     assert st == 201, job
     assert loop.run_until_complete(leave_and_come(job["port"])) == b"0000000\n"
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("timed: a client gone is let go at once (max_connections 1)  OK")
 
     # ---- reply mode: linear work on garbage, both of two requests in one read, a request
@@ -582,7 +594,7 @@ def run_review(a: App) -> None:
             return b""
     with mock.patch.object(replay_mod, "UNMATCHED_MAX", 256 * 1024):
         assert loop.run_until_complete(flood(job["port"])) == b""
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     assert a.state.replays.get(job["id"]).index is None   # (a finished job keeps no index)
     print("reply: linear on garbage, two requests in one read, unanswered not glued, a "
           "flooding client let go, a finished job drops its index  OK")
@@ -609,7 +621,7 @@ def run_review(a: App) -> None:
         assert await read_until(r, 2) == bytes([0x83, modbus.GATEWAY_TARGET_FAILED])
         w.close()
     loop.run_until_complete(mb(job["port"]))
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("modbus: frame by frame, an unanswered request stays unanswered  OK")
 
     # ---- the reply index counts its memory and stops at its cap; an answer is capped
@@ -628,7 +640,7 @@ def run_review(a: App) -> None:
         job["address"] == f"127.0.0.1:{job['port']}", job
     socks = [s.getsockname()[0] for s in a.state.replays.get(job["id"])._server.sockets]
     assert socks == ["127.0.0.1"], socks
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     st, outp = robot.call("POST", f"/api/v1/history/{out}/replay",
                           {"bind": "127.0.0.1", "allowed": ["127.0.0.1/32"]})
     assert st == 403 and outp["error"] == "forbidden", outp
@@ -647,7 +659,7 @@ def run_review(a: App) -> None:
         finally:
             w.close()
     assert loop.run_until_complete(refused(job["port"])) == b""   # (127.0.0.1 not allowed)
-    root.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    root.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("binding: connect-out on 127.0.0.1 only; an admin's bind + allowed IPs  OK")
 
     # ---- a replay ends when its mapping's allow-list changes or the mapping is deleted
@@ -849,7 +861,7 @@ def run_rereview(a: App, tls: bool) -> None:
     worst = loop.run_until_complete(crafted(job["port"]))
     took = time.monotonic() - t0
     assert worst < 0.1 and took < 20, (worst, took)
-    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    st, one = robot.call("GET", f"/api/v1/replays/{job['id']}")
     assert one["unmatched"] == 64 * 4096 and one["answered"] == 0, one
 
     async def prefixes(port: int) -> list[bytes]:
@@ -873,9 +885,9 @@ def run_rereview(a: App, tls: bool) -> None:
     got = loop.run_until_complete(prefixes(job["port"]))
     assert got == [b"LONG\r\n", b"SHORT\r\n", b"V1", b"V1", b"V1", b"V2", b"V1"], got
     loop.run_until_complete(asyncio.sleep(0.1))
-    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    st, one = robot.call("GET", f"/api/v1/replays/{job['id']}")
     assert one["unmatched"] == 64 * 4096 + 10, one
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     # (one request answered the same many times: one answer kept)
     sid = rline.open_session("raw", "10.0.0.8:1")
     for _ in range(3000):
@@ -928,7 +940,7 @@ def run_rereview(a: App, tls: bool) -> None:
     one, two = loop.run_until_complete(broadcast(job["port"]))
     assert one == modbus.build_tcp_adu(7, 0, modbus.write_single_coil_pdu(5, True)), one
     assert two == modbus.build_tcp_adu(8, 0, bytes([0x83, modbus.GATEWAY_TARGET_FAILED])), two
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print(f"modbus: unanswered requests hold nothing (build peak {peak / 1e6:.1f} MB); a "
           f"broadcast write gets its echo  OK")
 
@@ -950,7 +962,7 @@ def run_rereview(a: App, tls: bool) -> None:
     assert j.state == "ended" and j.why == "mapping changed", j.to_dict()
     st, job = robot.call("POST", f"/api/v1/history/{o2}/replay", {})
     assert st == 201 and job["local"] is False, job
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("binding: a disabled server mapping's replay is local; enabled, as the mapping  OK")
 
     # ---- an admin's explicit bind keeps a TLS mapping's TLS
@@ -971,7 +983,7 @@ def run_rereview(a: App, tls: bool) -> None:
             w.close()
             return got
         assert loop.run_until_complete(over_tls(job["port"])) == b"secret over tls"
-        root.call("DELETE", f"/api/v1/jobs/{job['id']}")
+        root.call("POST", f"/api/v1/replays/{job['id']}/stop")
         print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
     else:
         print("binding: TLS SKIPPED (no openssl)")
@@ -1041,7 +1053,7 @@ def run_round4(a: App, tls: bool) -> None:
     assert st == 201, job
     held, answered = loop.run_until_complete(flood(job["port"]))
     assert held <= 4 * len(big) and answered < n, (held, answered)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     note = f"plain (buffer {held // 1024} KB, {answered} of {n} answered while not read)"
     if tls:
         tkey = mapping_key(TL)
@@ -1061,7 +1073,7 @@ def run_round4(a: App, tls: bool) -> None:
         held, answered = loop.run_until_complete(flood(job["port"], ctx))
         # (asyncio's TLS transport buffers up to 512 KB of its own before it pauses)
         assert held <= 512 * 1024 + 4 * len(big) and answered < n, (held, answered)
-        root.call("DELETE", f"/api/v1/jobs/{job['id']}")
+        root.call("POST", f"/api/v1/replays/{job['id']}/stop")
         note += f", TLS (buffer {held // 1024} KB, {answered} answered)"
     print(f"reply: backpressure within a read: {note}  OK")
 
@@ -1137,7 +1149,7 @@ def run_round4(a: App, tls: bool) -> None:
             took = time.monotonic() - t0
     assert all(t < 1.5 for t in frees.values()), frees
     assert st == 201 and job["recorded"]["truncated"] is True and took < 5, (took, job)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print(f"reply builds: one at a time beside the timed reads (a start {started:.2f} s, "
           f"an end {stopped:.2f} s), given up at once ({frees}), bounded in time  OK")
 
@@ -1278,7 +1290,7 @@ def run_round4(a: App, tls: bool) -> None:
     with mock.patch.object(replay_mod, "REQUEST_GAP_S", 5.0):
         took, got = loop.run_until_complete(edges(job["port"]))
     assert took < 2 and got == b"<40><5><2>", (took, got)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print("matching: no wait after a taken request's tail; the right requests looked at  OK")
 
     # ---- a half-closed client that streams counts against max connections; one gone
@@ -1302,7 +1314,7 @@ def run_round4(a: App, tls: bool) -> None:
         w2.close()
         return second
     assert loop.run_until_complete(streams(job["port"])) == b""   # (max_connections 1)
-    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     gap_first = time.time_ns()
     dline.from_device(b"before the gap")
     time.sleep(0.3)

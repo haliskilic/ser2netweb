@@ -19,6 +19,10 @@
 <div class="banner notice" id="history-notice">
   <p><strong>{{ _("Traffic history is recording") }}</strong>: {{ ngettext("ser2netweb now keeps a circular history of who connected and what was sent and received on %(num)s mapping or CAN bus, up to %(size)s in all on this node’s disk.", "ser2netweb now keeps a circular history of who connected and what was sent and received on its %(num)s mappings and CAN buses, up to %(size)s in all on this node’s disk.", history_notice.lines, size=history_notice.reserved_text) }}
     {{ _("Each line keeps its newest records within its size; the sizes, or turning it off for a line, are under Settings → Traffic history.") }}</p>
+  {% if history_notice.fit %}{% set f = history_notice.fit %}
+  {#- the sizes don't fit the disk: Settings' own warning, with its numbers #}
+  <p class="warn-text" id="history-notice-fit">{{ _("The sizes add up to %(planned)s, but the disk has room for %(room)s of history (%(free)s free now): %(short)s short. The history never takes the disk below %(floor)s free: there it makes room by deleting the oldest records, whichever line they are on. Lower the sizes, or turn the history off for some lines.", planned=f.planned, room=f.room, free=f.free, floor=f.floor, short=f.short) }}</p>
+  {% endif %}
   <form method="post" action="{{ base }}/settings/history/notice" class="inline mt-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <a class="btn sm" href="{{ base }}/settings#traffic-history">{{ _("Settings → Traffic history") }}</a>

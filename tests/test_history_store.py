@@ -66,7 +66,7 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from ser2netweb import storage
+from ser2netweb import clockwatch, storage
 from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
 from ser2netweb.history import cli as history_cli
 from ser2netweb.history import pool as pool_module
@@ -910,6 +910,51 @@ def test_clock_step():
     print("a wall-clock step: a CLOCK record with the step  OK")
 
 
+def test_clock_step_across_restart():
+    """The wall clock set right while ser2netweb was stopped (the same boot): the start
+    after it writes a CLOCK record; another boot is not compared (its steady clock begins
+    again). The line's "newest" is its last record by the steady clock, not the largest
+    time (the records from before the step are later)."""
+    d = tmpdir()
+    clock = Clock()
+    day = 86400 * 10**9
+    saved = clockwatch.boot_id
+    clockwatch.boot_id = lambda: "boot-1"
+    try:
+        f = os.path.join(d, KEY)
+        clock.jump = 2 * day
+        st = store(f, clock=clock)
+        st.from_device(b"ahead")
+        st.flush().result(10)
+        st.close()
+        clock.jump = 0
+        st = store(f, clock=clock)
+        st.from_device(b"right")
+        st.flush().result(10)
+        evs = all_events(f)
+        steps = [e for e in evs if e.type == R.CLOCK]
+        assert len(steps) == 1 and steps[0].attrs["restart"] is True, steps
+        assert abs(steps[0].attrs["step_ns"] + 2 * day) < 10**9, steps
+        ahead = next(e for e in evs if e.data == b"ahead")
+        right = next(e for e in evs if e.data == b"right")
+        assert right.ts <= st.usage()["newest"] < ahead.ts, (st.usage(), right.ts)
+        st.close()
+        with HistoryReader(f) as r:
+            assert right.ts <= r.usage()["newest"] < ahead.ts, r.usage()
+        clockwatch.boot_id = lambda: "boot-2"
+        clock.jump = day
+        st = store(f, clock=clock)
+        st.from_device(b"next boot")
+        st.flush().result(10)
+        st.close()
+        assert len([e for e in all_events(f) if e.type == R.CLOCK]) == 1
+    finally:
+        clockwatch.boot_id = saved
+        shutil.rmtree(d, ignore_errors=True)
+    print("the wall clock set while stopped: a CLOCK record at the start (same boot only); "
+          "newest is the last record written  OK")
+
+
 def test_clock_back_in_time():
     d = tmpdir()
     clock = Clock()
@@ -1581,6 +1626,7 @@ if __name__ == "__main__":
     test_torn_tail_after_a_crash()
     test_restart_continuity()
     test_clock_step()
+    test_clock_step_across_restart()
     test_clock_back_in_time()
     test_given_times()
     test_clock_steps_by_time()

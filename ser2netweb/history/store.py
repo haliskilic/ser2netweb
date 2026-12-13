@@ -36,7 +36,9 @@ compress and write, one store at a time each:
     tries again; going on it begins a new segment with a GAP record and writes what it
     held;
   * a step of the wall clock (against clockwatch.steady(), as clockwatch.ClockWatch sees
-    them) ends the block and writes a CLOCK record;
+    them) ends the block and writes a CLOCK record; so does one made while ser2netweb was
+    stopped, found at the start within the same boot (clockwatch.boot_id: the footer, the
+    SNAPSHOT and the CLOCK records keep it with their steady time);
   * session ids go on across restarts (the next one after the newest segment's), and so do
     the record numbers (Event.no, the readers' cursors) and the hash chain;
   * chain_head() gives the chain value of everything written so far (the segment being
@@ -266,6 +268,11 @@ class HistoryStore:
         self._seg_opens = 0
         self._seg_min_ts: Optional[int] = None
         self._seg_max_ts: Optional[int] = None
+        # the newest block's largest time: "newest" (the last record by the steady clock,
+        # not the largest time: one before the wall clock was stepped back is larger)
+        self._last_ts: Optional[int] = None
+        # (wall ns, steady ns, boot id) the last run left (recovery: _clock_across_stop)
+        self._last_clock: Optional[tuple[int, int, str]] = None
         self._reopen: Optional[tuple[str, int]] = None   # (path, size): written on at start
         self._reopen_close = False
         self._renew: Optional[str] = None   # a newest segment without header: begun again
@@ -810,6 +817,7 @@ class HistoryStore:
         self._chain = self._anchor
         if segs:
             self._recover_newest(*segs[-1])
+            self._clock_across_stop()
         elif self._seq < self._anchor_seq - 1:
             self._seq = self._anchor_seq - 1
         self._closed_bytes = sum(s.size for s in self._closed)
@@ -904,6 +912,9 @@ class HistoryStore:
         older format or one with a damaged block is kept as it is (a footer is never cut
         off a segment with a damaged block)."""
         m = foot.meta
+        closed, closed_ref = meta_int(m, "closed_ns"), meta_int(m, "closed_ref_ns")
+        if closed and closed_ref is not None:   # (the clocks when it was closed)
+            self._last_clock = (closed, closed_ref, str(m.get("boot") or ""))
         self._next_sid = max(self._next_sid, _sid_of(meta_int(m, "next_sid", 1)))
         self._next_no = max(self._next_no, _no_of(meta_int(m, "next_no")))
         try:
@@ -920,6 +931,7 @@ class HistoryStore:
                 return
         self._closed.append(_Seg(seq, path, len(data), head.prev_chain, meta_int(m, "min_ts"),
                                  meta_int(m, "max_ts"), foot.body_end))
+        self._last_ts = blocks[-1].max_ts if blocks else meta_int(m, "max_ts")
         self._chain = foot.chain
         self._seq = seq
         if got is not None:   # (a damaged block)
@@ -941,6 +953,7 @@ class HistoryStore:
         self._unclean = True
         blocks, end, damaged, why = scan_resync(data, head.length)
         got = self._replay(data, head, blocks)
+        self._last_clock = got.clock
         damaged += [(r.offset, BLOCK_HEAD_LEN + r.comp_len) for r in got.damaged]
         self._take_over(seq, path, data, head, blocks, end, got)
         self._reopen = (path, end)
@@ -982,6 +995,10 @@ class HistoryStore:
                     attrs = R.Event(0, ts, rtype, sid, payload).attrs
                     got.sessions = _sessions_of(attrs.get("sessions"))
                     got.next_sid = max(got.next_sid, _sid_of(meta_int(attrs, "next_sid", 1)))
+                    got.saw_clock(ts, attrs)
+                elif rtype == R.CLOCK:
+                    attrs = R.Event(0, ts, rtype, sid, payload).attrs
+                    got.saw_clock(meta_int(attrs, "wall_ns"), attrs)
                 elif rtype == R.SESSION_OPEN:
                     attrs = dict(R.Event(0, ts, rtype, sid, payload).attrs)
                     attrs.pop("mono_ns", None)
@@ -1014,6 +1031,7 @@ class HistoryStore:
         self._seg_counts = got.counts
         self._seg_sx_keys, self._seg_sx_nos, self._seg_opens = got.keys, got.nos, got.opens
         self._seg_min_ts, self._seg_max_ts = got.min_ts, got.max_ts
+        self._last_ts = blocks[-1].max_ts if blocks else None
         self._next_no = max(self._next_no, got.next_no)
         self._next_sid = max(self._next_sid, got.next_sid)
         self._sessions = got.sessions
@@ -1521,8 +1539,29 @@ class HistoryStore:
         # is offset_before_ns or offset_after_ns: the side of the step it is on)
         self._control(R.CLOCK, {"step_ns": step, "wall_ns": wall, "ref_ns": ref,
                                 "ref_from_ns": last[1], "offset_before_ns": last[0] - last[1],
-                                "offset_after_ns": wall - ref, "ref": clockwatch.REFERENCE},
+                                "offset_after_ns": wall - ref, "ref": clockwatch.REFERENCE,
+                                "boot": clockwatch.boot_id()},
                       ts=wall)
+
+    def _clock_across_stop(self) -> None:
+        """At start: a step of the wall clock while ser2netweb was stopped gets a CLOCK
+        record, as one noticed while running does. The wall and steady times the last run
+        left (its newest segment's footer, else its newest SNAPSHOT or CLOCK record) are
+        compared with now; only within the same boot, since the steady clock counts from it
+        (no boot id, as on Windows: not compared)."""
+        last, self._last_clock = self._last_clock, None
+        boot = clockwatch.boot_id()
+        if last is None or not boot or last[2] != boot:
+            return
+        wall0, ref0 = last[0], last[1]
+        wall, ref = self._wall(), self._ref()
+        step = (wall - wall0) - (ref - ref0)
+        if ref < ref0 or abs(step) < self.STEP_MIN_NS:
+            return
+        self._start_records.append((_JSON, R.CLOCK, wall, 0, {
+            "step_ns": step, "wall_ns": wall, "ref_ns": ref, "ref_from_ns": ref0,
+            "offset_before_ns": wall0 - ref0, "offset_after_ns": wall - ref,
+            "ref": clockwatch.REFERENCE, "boot": boot, "restart": True, "mono_ns": ref}))
 
     def _tick(self) -> None:
         now = time.monotonic()
@@ -1643,7 +1682,8 @@ class HistoryStore:
             next_sid = self._next_sid
         return {"line": self.key, "label": self.label, "kind": self.kind, "seq": seq,
                 "ref_ns": self._ref(), "ref": clockwatch.REFERENCE,
-                "next_sid": next_sid, "limit": self._limit_now, "settings": self.settings,
+                "boot": clockwatch.boot_id(), "next_sid": next_sid, "limit": self._limit_now,
+                "settings": self.settings,
                 "sessions": {str(sid): s for sid, s in sorted(self._sessions.items())}}
 
     def _seal(self) -> None:
@@ -1683,6 +1723,7 @@ class HistoryStore:
             self._seg_min_ts = lo
         if self._seg_max_ts is None or hi > self._seg_max_ts:
             self._seg_max_ts = hi
+        self._last_ts = hi
         self._reset_block()
         self._update_stat()
 
@@ -1705,7 +1746,8 @@ class HistoryStore:
         with self._lock:
             next_sid = self._next_sid
         meta = {"key": self.key, "seq": self._seq, "created_ns": self._seg_created,
-                "closed_ns": self._wall(), "first_no": self._seg_first_no,
+                "closed_ns": self._wall(), "closed_ref_ns": self._ref(),
+                "boot": clockwatch.boot_id(), "first_no": self._seg_first_no,
                 "next_no": self._next_no, "records": self._next_no - self._seg_first_no,
                 "min_ts": self._seg_min_ts, "max_ts": self._seg_max_ts,
                 "next_sid": next_sid,
@@ -2050,7 +2092,7 @@ class HistoryStore:
             pending = sum(size for _p, size in self._pending) if self._pending else 0
         oldest = first.min_ts if first is not None and first.min_ts is not None \
             else self._seg_min_ts
-        newest = self._seg_max_ts
+        newest = self._last_ts if self._last_ts is not None else self._seg_max_ts
         if newest is None and last is not None:
             newest = last.max_ts
         self._stat = {
@@ -2171,6 +2213,13 @@ class _Replay:
         self.min_ts: Optional[int] = None
         self.max_ts: Optional[int] = None
         self.damaged: list[BlockRef] = []
+        self.clock: Optional[tuple[int, int, str]] = None   # the newest (wall, steady, boot)
+
+    def saw_clock(self, wall: Any, attrs: Any) -> None:
+        """A SNAPSHOT's or CLOCK record's wall time with its steady time and boot id."""
+        ref = meta_int(attrs, "ref_ns")
+        if isinstance(wall, int) and wall and ref is not None:
+            self.clock = (wall, ref, str(attrs.get("boot") or ""))   # (meta_int: a dict)
 
 
 _I64 = struct.Struct("<q")

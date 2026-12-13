@@ -1174,8 +1174,10 @@ def _notice_path(state: AppState) -> str:
 
 async def upgrade_notice(state: AppState) -> Optional[dict[str, Any]]:
     """The dashboard's one-time notice for admins that every line records its traffic:
-    {"lines", "reserved" (bytes the limits add up to), "text"}; None once an admin read
-    it (data/history/notice.json) or while there is no line."""
+    {"lines", "reserved" (bytes the limits add up to), "reserved_text", "fit" (None, or
+    when the histories don't fit the disk the texts of Settings' warning: planned, room,
+    free, floor, short)}; None once an admin read it (data/history/notice.json) or while
+    there is no line."""
     if await asyncio.to_thread(os.path.exists, _notice_path(state)):
         return None
     hs = state.config.history
@@ -1185,8 +1187,14 @@ async def upgrade_notice(state: AppState) -> Optional[dict[str, Any]]:
     if not limits:
         return None
     reserved = sum(limits) * 1024 * 1024
+    fit = None
+    t = await state.history.totals()
+    if t["free"] is not None and not t["fits"]:   # (the numbers Settings' warning gives)
+        fit = {k: storage.size_text(v) for k, v in (
+            ("planned", t["planned"]), ("room", max(t["free"] + t["used"] - t["floor"], 0)),
+            ("free", t["free"]), ("floor", t["floor"]), ("short", t["short"]))}
     return {"lines": len(limits), "reserved": reserved,
-            "reserved_text": storage.size_text(reserved)}
+            "reserved_text": storage.size_text(reserved), "fit": fit}
 
 
 async def dismiss_notice(state: AppState, user: str) -> None:

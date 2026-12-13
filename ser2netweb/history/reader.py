@@ -485,12 +485,14 @@ class HistoryReader:
     # ---------------------------------------------------------------- usage
     def usage(self) -> dict[str, Any]:
         """used (bytes of the folder's files), segments, oldest / newest (ns of the first
-        and last record kept; None: none), first_seq / last_seq."""
+        and last record kept, newest: the last block's largest time, the last record by the
+        steady clock; None: none), first_seq / last_seq."""
         infos = self.segments()
         return {"used": self._src.used(), "segments": len(infos),
                 "oldest": next((i.min_ts for i in infos if i.min_ts is not None), None),
-                "newest": next((i.max_ts for i in reversed(infos) if i.max_ts is not None),
-                               None),
+                "newest": (infos[-1].blocks[-1].max_ts if infos and infos[-1].blocks else
+                           next((i.max_ts for i in reversed(infos) if i.max_ts is not None),
+                                None)),
                 "first_seq": infos[0].seq if infos else None,
                 "last_seq": infos[-1].seq if infos else None,
                 "records": (infos[-1].blocks[-1].last_no if infos and infos[-1].blocks

@@ -200,8 +200,12 @@ def _run_child(mode):
 
 def test_service_managers_wait_long_enough():
     from ser2netweb.bootenv import power, service
+    # the longest a stop takes (runtime's comment), with a margin to the service managers'
+    # limits (#222: 179 s against 180 s before)
     longest = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
-               + service.STOP_SAVE_S + power.STOP_MAX_S)
+               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+    assert longest <= 170, longest
+    longest += runtime.SHUTDOWN_MARGIN_S
 
     def read(*parts):
         with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:

@@ -468,14 +468,17 @@ _service_name = ""   # (and the service's name, for the Settings page's hints)
 # The most a stop takes (only a device, broker or client that stops answering makes it
 # take long): the admin UI's responses still under way, then everything else — and on top
 # of that the bootloader environment's waits (bootenv.save_wait_budget: up to 30 s for a
-# saveenv answer, up to 120 s for power-on requests). docker-compose.yml's
-# stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it.
+# saveenv answer, up to 110 s for power-on requests) and the traffic history's own close
+# (SHUTDOWN_HISTORY_TIMEOUT_S): 5 + 20 + 30 + 110 + 4 = 169 s at most. docker-compose.yml's
+# stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it with a
+# margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both).
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
 # ... and when that ran out before the traffic history was closed, it gets this long of its
 # own: what the lines recorded is closed with its footer (traffic that can't be written in
 # time is counted, a GAP)
 SHUTDOWN_HISTORY_TIMEOUT_S = 4.0
+SHUTDOWN_MARGIN_S = 10.0   # (the stop's longest time stays this far under the 180 s)
 # The admin UI's address can't be used at start-up (another program has the port, or the
 # address is not on this machine yet): the mappings run meanwhile, and the UI tries again
 # after a backoff of at most this many seconds (as a mapping's listener does)

@@ -43,6 +43,7 @@ from _asgi import App, cookies
 
 import _history_data as data
 
+from ser2netweb import storage
 from ser2netweb.config import NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, AppConfig
 from ser2netweb.history.reader import HistoryReader, verify_path
 from ser2netweb.history.segment import read_manifest, write_manifest
@@ -410,6 +411,18 @@ def test_pages_and_notice(a, sessions):
     assert st == 404, st
     st, page, _ = ui(a, admin, "GET", "/")
     assert 'id="history-notice"' in page and "history.js" in page, "the admin's notice"
+    assert 'id="history-notice-fit"' not in page, "the sizes fit this disk"
+    # a disk too small for the sizes: the notice warns as Settings does, with its numbers
+    saved = storage.space
+    storage.space = lambda _p: (300 * 1024 * 1024, 1024 * 1024 * 1024)
+    try:
+        st, page, _ = ui(a, admin, "GET", "/")
+        st, settings_page, _ = ui(a, admin, "GET", "/settings")
+    finally:
+        storage.space = saved
+    fit = page.split('id="history-notice-fit">', 1)[1].split("</p>", 1)[0]
+    assert "short" in fit and "300 MB free now" in fit and "below 256 MB free" in fit, fit
+    assert fit in settings_page, "the same sentence and numbers as Settings"
     st, page, _ = ui(a, view, "GET", "/")
     assert 'id="history-notice"' not in page
     st, rows, _ = ui(a, view, "GET", "/api/status")
