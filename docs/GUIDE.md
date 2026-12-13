@@ -1405,7 +1405,10 @@ kind, its address (`ip:port`), the user, its role and whether it may write, and 
 closes why and how many bytes went each way (*in*: what it sent towards the device, *out*:
 what it was sent). A party that connected while the line had no history yet (the history
 turned on later, off and on again, a slow start) gets its session with its first recorded
-bytes, marked `resumed`: what it sends is never recorded as session 0.
+bytes (or, for one that only watches, with the first it is shown), marked `resumed`: what
+it sends is never recorded as session 0. The close of a resumed session has `resumed_at`:
+its byte counts are those of the whole connection. A history turned on starts with its
+`history-on` event.
 
 | Kind | Who | User |
 |---|---|---|
@@ -1443,7 +1446,7 @@ account that is merely named so shows its own `auth`.
 | `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
 | `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name; `serial-settings-restored` after it left |
 | `break` | a serial BREAK (a telnet client's, the web console's) |
-| `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; how many were held back (`held`) and from how many addresses is recorded with the next one, or when the minute is over (`why`: `held back`), so senders that are not let in can't fill the history |
+| `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; how many were held back (`held`) and from how many addresses is recorded with the next one, or when the minute is over (`why`: `held back`, with `repeated` and `repeats`: the addresses that retried most), so senders that are not let in can't fill the history |
 | `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen |
 | `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live; also by an import, a reload of config.json and a backup restore: `via`), started, stopped, restarted; a save of the form with nothing changed records nothing |
 | `save-default`, `revert` | a live change saved as default or put back |
@@ -1477,8 +1480,10 @@ once, and their indexes and what they keep in memory share 64 MB.
   as possible (*Speed* 0); with *Loop* again and again (a pass takes 0.1 s at least). The
   range is fixed when the replay starts. It is read from the history as it plays, once for
   all its clients and passes (up to 8 MB of it is kept; a longer range is read on by each
-  client), and paced by what the client takes. What the client sends is ignored; a client
-  that closes its sending side (`nc -N`, `socat -u`) still gets the stream.
+  client), and paced by what the client takes; records due within 10 ms of each other go
+  out together. What the client sends is ignored; a client that closes its sending side
+  (`nc -N`, `socat -u`) still gets the stream, and counts against the max connections while
+  it does; one that got nothing for the idle time since it stopped sending is let go.
 - **Request/response:** for polled protocols. What went to the device from one session, up
   to the device's answer, is a request (its chunks less than 50 ms apart, at most 4 KB),
   what came back before the next request or a second's silence the answer (at most 64 KB);
@@ -1489,9 +1494,12 @@ once, and their indexes and what they keep in memory share 64 MB.
   requests in one packet are both answered; bytes no request starts with are skipped; a
   request that no longer one begins with is answered at once, one that begins a longer
   request waits 0.2 s for the rest; a client that sends 1 MB that matches nothing is
-  disconnected. Matching takes the same short time for every byte a client sends, whatever
-  was recorded. The requests are indexed when the replay starts (at most 32 MB of memory,
-  each different answer kept once; a longer range indexes its first part and says so). On
+  disconnected; a client that reads its answers more slowly than it asks gets them as fast
+  as it reads. Matching takes the same short time for every byte a client sends, whatever
+  was recorded. The requests are indexed when the replay starts, one replay at a time on a
+  node (at most 32 MB of memory, each different answer kept once, 30 seconds and 64 MB of
+  recorded traffic; a longer range indexes its first part and says so; a start given up
+  stops its indexing). On
   a Modbus gateway's line the port speaks Modbus/TCP: each recorded request (the unit the
   master sent, the PDU) is paired with the reply that went to the same session and
   transaction; a request without one (an offline unit, a broadcast, a timeout) stays
@@ -1507,8 +1515,10 @@ once, and their indexes and what they keep in memory share 64 MB.
   client IPs instead (a TLS mapping's replay keeps its TLS). The replay closes when no
   client has been connected for the idle time (10 minutes by default), after its time limit
   (1 hour by default, 24 hours at most), when its mapping is deleted, enabled or disabled,
-  or changes where it listens (address, allowed client IPs, TLS), and when a mapping is set
-  to its port.
+  or changes where it listens (address, allowed client IPs, TLS), when a mapping is set to
+  its port, when the line's history is deleted, and when the history no longer has the start
+  of what it plays (a smaller size, or the history going round): what it keeps in memory
+  never outlives the history.
   *Port* 0 takes any free port; a port of the web UI, a port pool, a CAN bus's service,
   another mapping or another replay is refused.
 - **Where:** the Replay box of a mapping's History tab (a session or the range shown can be

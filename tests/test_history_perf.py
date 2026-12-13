@@ -14,9 +14,15 @@ once the writers have caught up with the burst, and how long that took is printe
 Checked (the test fails on these only):
   * every run byte-exact both ways;
   * with the history on, each line's history holds exactly what its bridge carried, in
-    order, both directions and both phases, and no GAP record: the writer pool's memory
-    budget is set below the run's traffic (WRITER_BUDGET), so a writer that falls behind
-    loses bytes and fails the test.
+    order, both directions and both phases, every byte to the device in its client's
+    session (never session 0), and no GAP record: the writer pool's memory budget is set
+    below the run's traffic (WRITER_BUDGET), so a writer that falls behind loses bytes and
+    fails the test;
+  * the capture side hands each line's traffic over in batches: at most bytes /
+    BATCH_BYTES + seconds / TICK_S + HANDOVER_SLACK hand-overs per line (an operation
+    count, not a time: a capture point that handed over per chunk fails);
+  * the event loop's thread CPU time with the history at most LOOP_CPU_FACTOR times
+    without plus LOOP_CPU_SLACK_S, per pair of runs (a loose bound, not under coverage).
 Printed, not checked (a shared runner's neighbours move wall-clock times far more than
 the history does): throughput, round-trip latency (median, 95th percentile), and the CPU
 time of the process and of the event loop's thread during the burst, against the lane's
@@ -37,6 +43,7 @@ import tempfile
 import threading
 import time
 from contextlib import suppress
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -48,6 +55,7 @@ if not hasattr(os, "openpty"):
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.supervisor import Supervisor
+from ser2netweb.history import capture
 from ser2netweb.history import records as R
 from ser2netweb.history.capture import Recorder
 from ser2netweb.history.manager import Line
@@ -65,6 +73,9 @@ MB = 1024 * 1024
 # up (and above N x Recorder.BATCH_BYTES, what the lines may hand over at once)
 WRITER_BUDGET = (16 if FULL else 4) * MB
 TARGET_RATIO, TARGET_MEDIAN_S = 0.9, 0.0001   # the lane's targets (printed)
+HANDOVER_SLACK = 20                 # hand-overs a line makes for its control records
+LOOP_CPU_FACTOR, LOOP_CPU_SLACK_S = 1.5, 0.3
+TRACED = bool(os.environ.get("COVERAGE_PROCESS_START"))   # (coverage.py: no CPU bound)
 
 
 def cli_pattern(i):
@@ -151,6 +162,11 @@ class Lines:
             line.store.close()
         self.pool.stop()
 
+    def sid0(self, mapping_id: str) -> int:
+        """Records to the device in session 0 (the client's bytes must be in its own)."""
+        with HistoryReader(self.lines[mapping_id].store.folder) as r:
+            return sum(1 for e in r.iter_events() if e.type == R.TO_DEVICE and not e.sid)
+
     def recorded(self, mapping_id: str) -> tuple[bytes, bytes, int]:
         """(the bytes to the device, the bytes from it, bytes a GAP record says are
         missing) of one line, in order."""
@@ -184,6 +200,15 @@ def latency(sock, master, samples: int) -> list[float]:
 async def scenario(history: bool) -> dict:
     tmp = tempfile.mkdtemp(prefix="s2n_hist_perf_")
     lines = Lines(tmp) if history else None
+    began = time.monotonic()
+    handovers: dict[int, int] = {}
+    real_hand_over = capture.hand_over
+
+    def counting(store, records):
+        handovers[id(store)] = handovers.get(id(store), 0) + 1
+        return real_hand_over(store, records)
+    patch = mock.patch.object(capture, "hand_over", counting)
+    patch.start()
     ptys = [raw_pty() for _ in range(N)]
     masters = [m for m, _s in ptys]
     ports = [free_port() for _ in range(N)]
@@ -255,16 +280,24 @@ async def scenario(history: bool) -> dict:
                   "p95": sorted(rtts)[int(len(rtts) * 0.95) - 1]}
         if lines is not None:
             lines.close()
-            exact, gap = 0, 0
+            seconds = time.monotonic() - began
+            exact, gap, sid0, most = 0, 0, 0, 0
             for i, m in enumerate(maps):
                 to, frm, lost = lines.recorded(m.id)
                 gap += lost
+                sid0 += lines.sid0(m.id)
                 want_to = cli_pattern(i) + (b"p" * SAMPLES if i == 0 else b"")
                 want_from = dev_pattern(i) + (b"q" * SAMPLES if i == 0 else b"")
                 exact += to == want_to and frm == want_from
-            result.update(exact=exact, gap=gap)
+                made = handovers.get(id(lines.lines[m.id].store), 0)
+                bound = (len(want_to) + len(want_from)) // Recorder.BATCH_BYTES + \
+                    int(seconds / Recorder.TICK_S) + 1 + HANDOVER_SLACK
+                assert made <= bound, (m.name, made, bound)
+                most = max(most, made)
+            result.update(exact=exact, gap=gap, sid0=sid0, handovers=most)
         return result
     finally:
+        patch.stop()
         await sup.stop_all()
         for m, s in ptys:
             for fd in (m, s):
@@ -279,10 +312,10 @@ def run(name: str) -> dict:
           f"(loop {r['loop_cpu']:.2f} s), byte-exact {r['ok_cli']}/{N} + {r['ok_dev']}/{N}, "
           f"latency p50 {r['p50'] * 1e3:.3f} ms p95 {r['p95'] * 1e3:.3f} ms"
           + (f", writers caught up in {r['drained']:.2f} s, lines exact {r['exact']}/{N}, "
-             f"gap {r['gap']}" if name == "on" else ""))
+             f"gap {r['gap']}, hand-overs <= {r['handovers']} a line" if name == "on" else ""))
     assert r["ok"], r
     if name == "on":
-        assert r["exact"] == N and r["gap"] == 0, r
+        assert r["exact"] == N and r["gap"] == 0 and r["sid0"] == 0, r
     return r
 
 
@@ -293,8 +326,18 @@ def main() -> int:
         run(name)
     runs: dict[str, list[dict]] = {"off": [], "on": []}
     for _ in range(PAIRS):
+        pair: dict[str, list[dict]] = {"off": [], "on": []}
         for name in ("off", "on", "on", "off"):
-            runs[name].append(run(name))
+            r = run(name)
+            runs[name].append(r)
+            pair[name].append(r)
+        loop_off = statistics.mean(r["loop_cpu"] for r in pair["off"])
+        loop_on = statistics.mean(r["loop_cpu"] for r in pair["on"])
+        print(f"event loop thread CPU: off {loop_off:.2f} s, on {loop_on:.2f} s (bound "
+              f"{LOOP_CPU_FACTOR} x off + {LOOP_CPU_SLACK_S} s"
+              + (", not checked under coverage)" if TRACED else ")"))
+        if not TRACED:
+            assert loop_on <= LOOP_CPU_FACTOR * loop_off + LOOP_CPU_SLACK_S, (loop_on, loop_off)
     med = {name: {k: statistics.median(r[k] for r in rs)
                   for k in ("mb_s", "p50", "p95", "cpu", "loop_cpu")}
            for name, rs in runs.items()}

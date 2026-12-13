@@ -1459,8 +1459,11 @@ yeniden başlatmalardan sonra da sürer); 0 numaralı oturum cihaz tarafının k
 oturum türünü, adresini (`ip:port`), kullanıcıyı, rolünü ve yazıp yazamayacağını; kapanınca
 da nedenini ve iki yönde kaç bayt geçtiğini kaydeder (*in*: cihaza doğru gönderdiği, *out*:
 ona gönderilen). Hattın henüz geçmişi yokken bağlanmış bir taraf (geçmiş sonradan açıldı,
-kapatılıp yeniden açıldı, yavaş bir başlangıç) oturumunu ilk kaydedilen baytlarıyla alır,
-`resumed` olarak işaretli: gönderdikleri hiçbir zaman 0 numaralı oturum olarak kaydedilmez.
+kapatılıp yeniden açıldı, yavaş bir başlangıç) oturumunu ilk kaydedilen baytlarıyla (yalnızca
+izleyen biri ona gösterilen ilk şeyle) alır, `resumed` olarak işaretli: gönderdikleri hiçbir
+zaman 0 numaralı oturum olarak kaydedilmez. Sürdürülen bir oturumun kapanışında `resumed_at`
+vardır: bayt sayıları bağlantının tamamınındır. Açılan bir geçmiş `history-on` olayıyla
+başlar.
 
 | Tür | Kim | Kullanıcı |
 |---|---|---|
@@ -1499,7 +1502,7 @@ değerini gösterir.
 | `port-open`, `port-close`, `port-error` | seri port açıldı (cihaz, ayarlar), kapandı, açılamadı ya da gitti (`lost`); başarısız bir açma her denemede değil, hata başına bir kez kaydedilir |
 | `serial-setting` | bir RFC 2217 istemcisi bir ayarı ya da hattı değiştirdi (ayar, değer, önceki değer; port almadıysa `refused`), oturumunun adına; o ayrıldıktan sonra `serial-settings-restored` |
 | `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun) |
-| `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
+| `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`; en çok yeniden deneyen adreslerle `repeated` ve `repeats`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
 | `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi |
 | `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması ve bir yedekten geri yükleme ile de: `via`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
 | `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
@@ -1534,8 +1537,10 @@ paylaşır.
   (*Hız* 0); *Döngü* ile tekrar tekrar (bir tur en az 0,1 s sürer). Aralık oynatma
   başlarken sabitlenir. Oynatıldıkça geçmişten, bütün istemcileri ve turları için bir kez
   okunur (en çok 8 MB'ı tutulur; daha uzun bir aralığı her istemci kendisi okur) ve
-  istemcinin aldığı kadar hızla gider. İstemcinin gönderdiği yok sayılır; gönderme yönünü
-  kapatan bir istemci (`nc -N`, `socat -u`) yayını yine alır.
+  istemcinin aldığı kadar hızla gider; birbirine 10 ms'den yakın kayıtlar birlikte gider.
+  İstemcinin gönderdiği yok sayılır; gönderme yönünü kapatan bir istemci (`nc -N`, `socat
+  -u`) yayını yine alır ve aldığı sürece en çok bağlantı sayısından sayılır; göndermeyi
+  bıraktıktan sonra boşta kalma süresi boyunca hiçbir şey almayan istemci bırakılır.
 - **İstek/yanıt:** yoklamalı protokoller için. Bir oturumdan cihaza giden, cihazın yanıtına
   kadar bir istektir (parçaları arasında 50 ms'den az, en çok 4 KB), bir sonraki isteğe ya
   da bir saniyelik sessizliğe kadar geri gelen de yanıtı (en çok 64 KB); cihazın
@@ -1545,10 +1550,13 @@ paylaşır.
   kaydedildiği sırayla döner), ardından gönderdiğindeki bir sonraki istek: tek pakette gelen
   iki istek de yanıtlanır; hiçbir isteğin başlamadığı baytlar atlanır; daha uzun bir isteğin
   başlamadığı bir istek hemen yanıtlanır, daha uzun birinin başı olan gerisi için 0,2 s
-  bekler; eşleşmeyen 1 MB gönderen istemcinin bağlantısı kesilir. Eşleştirme, ne kaydedilmiş
-  olursa olsun, istemcinin gönderdiği her bayt için aynı kısa süreyi alır. İstekler oynatma
-  başlarken dizinlenir (en çok 32 MB bellek, her farklı yanıt bir kez tutulur; daha uzun bir
-  aralık ilk kısmını dizinler ve bunu söyler). Bir Modbus geçidinin hattında port Modbus/TCP
+  bekler; eşleşmeyen 1 MB gönderen istemcinin bağlantısı kesilir; yanıtlarını sorduğundan
+  yavaş okuyan bir istemci onları okuduğu hızda alır. Eşleştirme, ne kaydedilmiş olursa
+  olsun, istemcinin gönderdiği her bayt için aynı kısa süreyi alır. İstekler oynatma
+  başlarken, bir düğümde bir oynatma için bir seferde dizinlenir (en çok 32 MB bellek, her
+  farklı yanıt bir kez tutulur, 30 saniye ve kaydedilmiş 64 MB trafik; daha uzun bir aralık
+  ilk kısmını dizinler ve bunu söyler; vazgeçilen bir başlatma dizinlemesini durdurur). Bir
+  Modbus geçidinin hattında port Modbus/TCP
   konuşur: kaydedilen her istek (master'ın gönderdiği unit, PDU) aynı oturuma ve işleme giden
   yanıtla eşleşir; yanıtı olmayan bir istek (çevrimdışı bir unit, bir yayın, bir zaman aşımı)
   yanıtsız kalır; bir istemcinin isteği kaydedilen yanıtı kendi işlem numarasıyla alır, bir
@@ -1564,7 +1572,9 @@ paylaşır.
   oynatması TLS'ini korur). Oynatma; boşta kalma süresi boyunca (varsayılan 10 dakika) hiçbir
   istemci bağlı değilse, süre sınırında (varsayılan 1 saat, en çok 24 saat), eşlemesi
   silinince, etkinleştirilince ya da devre dışı bırakılınca veya dinlediği yer değişince
-  (adres, izin verilen istemci IP'leri, TLS) ve portuna bir eşleme konunca kapanır. *Port* 0 boştaki herhangi bir portu alır; web
+  (adres, izin verilen istemci IP'leri, TLS), portuna bir eşleme konunca, hattın geçmişi
+  silinince ve geçmişte oynattığının başı artık kalmayınca (daha küçük bir boyut ya da
+  dönen geçmiş) kapanır: bellekte tuttuğu hiçbir zaman geçmişten uzun yaşamaz. *Port* 0 boştaki herhangi bir portu alır; web
   arayüzünün, bir port havuzunun, bir CAN hattının bir hizmetinin, başka bir eşlemenin ya
   da başka bir oynatmanın portu geri çevrilir.
 - **Nereden:** bir eşlemenin Geçmiş sekmesindeki Oynatma kutusu (oradan bir oturum ya da
