@@ -28,11 +28,12 @@ of a line ends the older one, and a page whose client went away ends too. Reads 
 run in the history's own few threads (never on the event loop, never in the default pool), at
 most USER_READS / USER_DOWNLOADS per user and ALL_READS / ALL_DOWNLOADS for everybody (else
 429), DOWNLOADS_RESERVED of the downloads' places for operators and admins only, a viewer's
-session lists in places of their own (USER_LISTS / ALL_LISTS). Reading never seals the block a
-line is collecting; a download does at most once in FLUSH_EVERY_S. A download that can't be
-made whole breaks off (GuardMiddleware lets the error end the connection), so does one whose
-client takes less than SLOW_RATE for SLOW_WINDOW_S, and one whose client went away stops at
-the next block."""
+session lists in places of their own (USER_LISTS / ALL_LISTS), all the calls of one History:
+read token together TOKEN_USERS times one user's places, under half of everybody's (acting()).
+Reading never seals the block a line is collecting; a download does at most once in
+FLUSH_EVERY_S. A download that can't be made whole breaks off (GuardMiddleware lets the error
+end the connection), so does one whose client takes less than SLOW_RATE for SLOW_WINDOW_S, and
+one whose client went away stops at the next block."""
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +46,8 @@ import weakref
 from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
+from typing import (TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, NamedTuple,
+                    Optional)
 
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
@@ -160,19 +162,31 @@ def claimed_actor(request: Request, who: Who) -> str:
     return plain_text(raw, ACTING_MAX)
 
 
-TOKEN_USERS = 2   # a token another node reads for its users: their places, in one user's
+TOKEN_USERS = 2   # a History: read token's calls: their places, in one user's (Work)
 
 
-def acting(request: Request, who: Who) -> tuple[str, str]:
-    """Whose call it is, for the history's places and running pages (Work): (user, group).
-    A History: read token another node reads with acts for the users of that node it names
-    (claimed_actor): each has a user's places and pages of their own ("<token>|<user>"),
-    all of them together TOKEN_USERS times one user's (group: the token) - the name is a
-    claim, so it never adds up to more."""
+class Place(NamedTuple):
+    """Whose call it is, for the history's places and running pages (Work, acting())."""
+    user: str
+    group: str = ""           # a History: read token: all of its calls together (Work._take)
+    privileged: bool = False  # an operator's or admin's: may take the download place kept
+    #                           for them (DOWNLOADS_RESERVED)
+
+
+def acting(request: Request, who: Who) -> Place:
+    """Whose call it is, for the history's places and running pages (Work). A History: read
+    token (the kind another node reads with, or a collector) is one group: all of its calls
+    together have at most TOKEN_USERS times one user's places, and never half of
+    everybody's or more. When another node reads with it for its users (claimed_actor),
+    each of them has a user's places and pages of their own ("<token>|<user>") within that
+    - the name is a claim, so it never adds up to more. An operator or admin (a session,
+    or a token without scopes) may take the download place kept for them, which no such
+    token takes."""
+    privileged = who.rank >= ROLE_RANK["operator"] and not who.scope and not who.scopes
+    if not (who.rest and ("history-read" in who.scopes or who.scope == "history-read")):
+        return Place(who.user, "", privileged)
     claimed = claimed_actor(request, who)
-    if not claimed:
-        return who.user, ""
-    return f"{who.user}|{claimed}", who.user
+    return Place(f"{who.user}|{claimed}" if claimed else who.user, who.user, privileged)
 
 
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -283,12 +297,14 @@ class Work:
 
     def _take(self, kind: str, user: str, group: str = "", privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
+        team = (kind, "\x00" + group)   # (a History: read token's calls together: acting())
+        # (a token's calls: TOKEN_USERS times one user's, less than half of everybody's)
+        team_max = max(1, min(per_user * TOKEN_USERS, everybody // 2))
         if kind == "download" and not privileged:   # (the place kept for operators)
             everybody -= DOWNLOADS_RESERVED
-        team = (kind, "\x00" + group)   # (a token's users together: acting())
         with self._lock:
             if self._total[kind] >= everybody or self._held.get((kind, user), 0) >= per_user \
-                    or (group and self._held.get(team, 0) >= per_user * TOKEN_USERS):
+                    or (group and self._held.get(team, 0) >= team_max):
                 return False
             self._held[(kind, user)] = self._held.get((kind, user), 0) + 1
             if group:
@@ -299,9 +315,10 @@ class Work:
     async def enter(self, kind: str, user: str, group: str = "", privileged: bool = False,
                     wait_s: float = SLOT_WAIT_S) -> bool:
         """A place for a call of `user` (False: none came free in wait_s); leave() gives
-        it back. `group`: the token that `user` is one user of (acting()), whose users
-        together have TOKEN_USERS times one user's places; `privileged`: an operator's or
-        admin's (a download may take the place kept for them)."""
+        it back. `group`: the History: read token whose call it is (acting()), all of
+        whose calls together have TOKEN_USERS times one user's places at most;
+        `privileged`: an operator's or admin's (a download may take the place kept for
+        them)."""
         deadline = time.monotonic() + wait_s
         while not self._take(kind, user, group, privileged):
             if time.monotonic() >= deadline:
@@ -309,7 +326,7 @@ class Work:
             await asyncio.sleep(0.05)
         return True
 
-    def leave(self, kind: str, user: str, group: str = "") -> None:
+    def leave(self, kind: str, user: str, group: str = "", privileged: bool = False) -> None:
         with self._lock:
             for k in ((kind, user), (kind, "\x00" + group)) if group else ((kind, user),):
                 n = self._held.get(k, 0) - 1
@@ -895,9 +912,8 @@ class HistoryCalls:
         # (a HEAD a read's place; a viewer's session list a place of the viewers' own; the
         # place kept for operators and admins only theirs)
         kind = "read" if head_only else "download" if who.content else "list"
-        privileged = who.rank >= ROLE_RANK["operator"]
         slot = acting(request, who)
-        if not await self.work.enter(kind, *slot, privileged=privileged):
+        if not await self.work.enter(kind, *slot):
             return _busy()
         handed = False
         try:
@@ -915,8 +931,8 @@ class HistoryCalls:
             pieces = await self.work.run(kind, made, head)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
             shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
-            claimed = claimed_actor(request, who)
-            self._audit(who, "history_export",
+            claimed = json.dumps(claimed_actor(request, who), ensure_ascii=False)[1:-1]
+            self._audit(who, "history_export",   # (the claim quoted: \" and \\ escaped)
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
                         + (f" [{shown}]" if shown else "")
                         + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))

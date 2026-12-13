@@ -58,6 +58,7 @@ import urllib.request
 from typing import Callable
 
 from . import netinfo
+from .sockopts import end_reads
 from .. import user_agent
 from ..config import node_label, parse_cluster_peer, peer_host
 
@@ -306,13 +307,21 @@ class PeerStream:
             return None
         raise OSError("a streamed answer with a second head")
 
+    def wake(self) -> None:
+        """Ends a read under way in another thread at once (its socket shut down for
+        reading: sockopts.end_reads); close() it after, best on the thread that read."""
+        wake = getattr(self._resp, "wake", None)   # (a remote node's: fleetnet.Stream)
+        if callable(wake):
+            wake()
+            return
+        end_reads(getattr(getattr(getattr(self._resp, "fp", None), "raw", None), "_sock",
+                          None))
+
     def close(self) -> None:
-        """Ends it (from any thread): its socket is shut down first, so a read under way in
-        another thread returns at once."""
-        sock = getattr(getattr(getattr(self._resp, "fp", None), "raw", None), "_sock", None)
-        if sock is not None:
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
+        """Ends it: woken first (wake), so a read under way in another thread returns at
+        once - closing waits for that read."""
+        with contextlib.suppress(Exception):
+            self.wake()
         with contextlib.suppress(Exception):
             self._resp.close()
 

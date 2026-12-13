@@ -1764,7 +1764,8 @@ Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve ind
 iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
 denetimleri) ve 2 indirme, herkes için 8 ve 4; bu 4'ün biri operatörlere ve adminlere
 ayrılmıştır. Bir izleyicinin oturum listesi indirmelerinin kendi yerleri vardır (izleyici
-başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar. Bir indirme,
+başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar; bir Geçmiş:
+okuma token'ının tüm çağrıları birlikte en çok 4 okuma ve 2 indirme. Bir indirme,
 istemci hepsini alana kadar yerini tutar: istemcisi bir dakika boyunca 1 KB/sn'den azını alan
 bir indirme yarıda kesilir (web sunucusu da yaklaşık 10 saniye hiçbir şey almayan bir istemciyi
 keser: çok yavaş bir bağlantıda daha dar bir aralık ya da gzip seçin). Sınırların üstündeki bir
@@ -2025,8 +2026,9 @@ okuyarak gösterir:
   o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
   (`claimed by the calling node: "…"`; onun denetlediği token'dır ve yalnızca Geçmiş: okuma
   kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya okumaları ve indirmeleri
-  arasında kendi yerlerini ve kendi süren aramalarını verir — bir token'ın tüm kullanıcıları
-  birlikte bir kullanıcının yerlerinin iki katı (ad bir beyandır).
+  arasında kendi yerlerini ve kendi süren aramalarını verir — bir token'ın beyanlı ya da
+  beyansız tüm çağrıları birlikte token'ın yerleri kadar (4 okuma, 2 indirme: ad bir beyandır)
+  ve o düğümün operatörlerine ve adminlerine ayırdığı indirme yeri onlarda kalır.
 - **Bu düğüm de kendi kullanıcısının rolünü uygular**: buradaki bir viewer başka bir düğümün
   trafiğini görmez (bayt yok, onlarda arama yok, yalnızca oturum listesi indirilir), token
   okuyabilse bile; operatörler ve adminler (ve burada Geçmiş: okuma kapsamlı bir token) orada
@@ -2399,23 +2401,25 @@ durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` o
 bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
 düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
-`unreachable` / `forbidden` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
+`unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
 `detail`'i yalnızca bir adminin token'ı için, diğerlerine boş) ve onun `lines`'ını (`GET
 /history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
 `?nodes=local` yalnızca bu düğüm. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
 her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
 `all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
 eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
-saniyelik süresinde durdu; kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (orada şimdi ona yer yok) ya da
+`error` (yanıt yok); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
 `/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
 başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
 da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
 düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
 token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
 başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
-fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir. Başka
-bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi metni, diğerleri
-için sade bir metindir ("<node> does not answer").
+fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir.
+`/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
+yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
+metni, diğerleri için sade bir metindir ("<node> does not answer").
 
 ---
 

@@ -4161,6 +4161,7 @@
   "This node’s token for {0} can’t read its traffic history: give it the scope History: read there (Settings → REST API token → Scopes…) or re-enrol the node.": "Bu düğümün {0} için tuttuğu token onun trafik geçmişini okuyamıyor: orada ona Geçmiş: okuma kapsamını verin (Ayarlar → REST API token'ı → Kapsamlar…) ya da düğümü yeniden kaydedin.",
   "%(node)s does not answer: %(why)s": "%(node)s yanıt vermiyor: %(why)s",
   "%(node)s: %(why)s": "%(node)s: %(why)s",
+  "%(node)s is busy: try again in a moment.": "%(node)s meşgul: biraz sonra yeniden deneyin.",
   "{0} does not answer: {1}": "{0} yanıt vermiyor: {1}",
   "{0} did not answer for the history: {1}": "{0} geçmiş için yanıt vermedi: {1}",
   "There is no such node, or it is not one this node may read the history of.": "Böyle bir düğüm yok ya da bu düğümün geçmişini okuyabileceği bir düğüm değil.",
@@ -4169,5 +4170,5 @@
   "on %(node)s": "%(node)s üzerinde",
   "read through this node": "bu düğüm üzerinden okunur",
   "mapping": "eşleme",
-  "Not every node finished its search in time: search again, or narrow it.": "Her düğüm aramasını zamanında bitiremedi: yeniden arayın ya da aramayı daraltın."
+  "Not every node answered, or finished its search in time: search again, or narrow it.": "Bazı düğümler yanıt vermedi ya da aramasını zamanında bitiremedi: yeniden arayın ya da aramayı daraltın."
 }

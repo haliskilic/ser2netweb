@@ -343,6 +343,24 @@ def test_requests():
         except NodeError as e:
             assert e.code == "unreachable" and "within 1.5 s" in str(e), (e.code, str(e))
         assert time.monotonic() - began < 4, time.monotonic() - began
+        # over TLS too (the read side shut down: the read sees a clean end), and the thread
+        # it ran on makes its next call as before
+        from concurrent.futures import ThreadPoolExecutor
+        one = ThreadPoolExecutor(1)
+        try:
+            for _ in range(2):
+                try:
+                    one.submit(fleetnet.call, s.url, "GET", "/drip", pin=pin, timeout=1.0,
+                               deadline=1.5).result(10)
+                    raise AssertionError("a dripping answer was waited for (TLS)")
+                except NodeError as e:
+                    assert e.code == "unreachable" and "within 1.5 s" in str(e), \
+                        (e.code, str(e))
+                r = one.submit(fleetnet.call, s.url, "GET", "/api/v1/info", token="t",
+                               pin=pin).result(10)
+                assert r.status == 200, r
+        finally:
+            one.shutdown()
         # a user name and password never over plain HTTP (nothing is sent)
         n = len(h.seen)
         try:

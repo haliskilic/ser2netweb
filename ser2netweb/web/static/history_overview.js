@@ -61,6 +61,11 @@
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
   };
+  // a node that can't be read now, as a sentence (old, forbidden, unreachable, busy, error)
+  Overview.prototype.nodeNote = function (n) {
+    var key = {old: "old", forbidden: "forbidden", unreachable: "unreachable", busy: "busy"}[n.status] || "error";
+    return this.t(key, n.name, n.detail || n.status);
+  };
   Overview.prototype.size = function (n) {
     var u = ["B", "KB", "MB", "GB", "TB"], i = 0;
     n = Number(n) || 0;
@@ -111,10 +116,7 @@
     notes.textContent = "";
     var count = 0;
     nodes.forEach(function (n) {
-      if (n.status !== "ok") {
-        var key = {old: "old", forbidden: "forbidden", unreachable: "unreachable"}[n.status] || "error";
-        notes.appendChild(el("li", "tag-warn", self.t(key, n.name, n.detail || n.status)));
-      }
+      if (n.status !== "ok") notes.appendChild(el("li", "tag-warn", self.nodeNote(n)));
       (n.lines || []).forEach(function (l) {
         count++;
         var tr = el("tr", l.deleted ? "deleted" : "");
@@ -166,7 +168,7 @@
       if (r.data.complete === false) text += " · " + self.t("incomplete");
       else if (r.data.truncated) text += " · " + self.t("truncated");
       var off = (r.data.nodes || []).filter(function (n) { return n.status !== "ok"; });
-      if (off.length) text += " · " + off.map(function (n) { return n.name + ": " + (n.detail || n.status); }).join("; ");
+      if (off.length) text += " · " + off.map(function (n) { return self.nodeNote(n); }).join("; ");
       status.textContent = text;
       self.drawResults(r.data.sessions || []);
     });

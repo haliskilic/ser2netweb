@@ -38,6 +38,7 @@ import time
 import urllib.parse
 from typing import Any, Optional
 
+from ..engine.sockopts import end_reads
 from . import USER_AGENT
 
 TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
@@ -80,6 +81,8 @@ class Reply:
     date: Optional[float]        # the node's clock (its Date header), epoch seconds
     fingerprint: str             # its certificate's SHA-256 ("" over http://)
     tls: str                     # "pinned", "ca" (issued by a trusted CA), "" (http://)
+    headers: dict[str, str] = dataclasses.field(default_factory=dict)   # (lower-case
+    # names: Content-Type and Content-Disposition, what a HEAD of a download answers)
 
 
 @dataclasses.dataclass
@@ -165,7 +168,8 @@ def _connect(w: Where, pin: str, timeout: float) -> tuple[http.client.HTTPConnec
 
 class _Deadline:
     """Ends a request that is not done by its deadline: its connection's socket is shut
-    down (from a timer thread), which makes the read under way fail at once."""
+    down for reading (from a timer thread: sockopts.end_reads), which makes the read under
+    way end at once."""
 
     def __init__(self, seconds: float) -> None:
         self.end = time.monotonic() + seconds
@@ -182,12 +186,7 @@ class _Deadline:
 
     def _fire(self) -> None:
         self.fired = True
-        sock = getattr(self._conn, "sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        end_reads(getattr(self._conn, "sock", None))
 
     def left(self) -> float:
         return self.end - time.monotonic()
@@ -284,8 +283,13 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
             if end.left() <= 0:
                 raise NodeError("unreachable", "the answer took too long", status=status,
                                 fingerprint=seen)
+        if end.fired:   # (its end came from the deadline: the read side shut down)
+            raise NodeError("unreachable", "the answer took too long", status=status,
+                            fingerprint=seen)
         data = b"".join(parts)
         date = resp.getheader("Date")
+        kept = {k.lower(): v for k, v in resp.getheaders()
+                if k.lower() in ("content-type", "content-disposition")}
     except NodeError:
         raise
     except (OSError, http.client.HTTPException, ssl.SSLError) as e:
@@ -305,7 +309,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
             when = email.utils.parsedate_to_datetime(date).timestamp()
         except (TypeError, ValueError, IndexError, OverflowError):
             when = None
-    return Reply(status, parsed, when, seen, tls)
+    return Reply(status, parsed, when, seen, tls, kept)
 
 
 STREAM_READ_S = 120.0           # a streamed answer: each read waits this long, at most
@@ -330,15 +334,15 @@ class Stream:
         except Exception as e:  # (broken off, timed out, closed meanwhile by close())
             raise OSError(_reason(e)) from None
 
+    def wake(self) -> None:
+        """Ends a read under way in another thread at once (the connection shut down for
+        reading: sockopts.end_reads); close() it after, best on the thread that read."""
+        end_reads(getattr(self._conn, "sock", None))
+
     def close(self) -> None:
-        """Ends it (from any thread): the connection is shut down first, so a read under
-        way in another thread returns at once."""
-        sock = getattr(self._conn, "sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        """Ends it: woken first (wake), so a read under way in another thread returns at
+        once - closing waits for that read."""
+        self.wake()
         try:
             self._resp.close()
         finally:

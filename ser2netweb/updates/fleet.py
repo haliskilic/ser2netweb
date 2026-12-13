@@ -57,6 +57,9 @@ from .version import parse
 ACTIONS = ("refresh", "check", "approve", "install")
 RESULT_STATES = ("waiting", "running", "ok", "skipped", "failed")
 PARALLEL = 8                # nodes asked at a time
+HISTORY_PARALLEL = 4        # requests for remote nodes' traffic history at a time (3.6.0:
+#                             web/routes/history_nodes.py) - a gate and threads of their
+#                             own, so they never wait in front of this page's requests
 FRESH_S = 15.0              # a remote node's answers are reused this long by the page
 CHECK_PATH = "/api/cluster/update/check"       # (a cluster node's, signed; 3.5.0)
 APPROVE_PATH = "/api/cluster/update/approve"
@@ -146,6 +149,8 @@ class Fleet:
         self._scan: Optional[dict[str, Any]] = None
         self._scan_task: Optional[asyncio.Task] = None
         self._gate: Optional[asyncio.Semaphore] = None
+        self._history_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._history_gate: Optional[asyncio.Semaphore] = None
 
     async def _offload(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         if self._pool is None:
@@ -153,6 +158,18 @@ class Fleet:
                 max_workers=PARALLEL + 2, thread_name_prefix="fleet-http")
         return await asyncio.get_running_loop().run_in_executor(
             self._pool, functools.partial(fn, *args, **kwargs))
+
+    async def _history(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """fn(*args) for a remote node's traffic history: HISTORY_PARALLEL at a time, in
+        threads of their own (never this page's gate and threads)."""
+        if self._history_gate is None:
+            self._history_gate = asyncio.Semaphore(HISTORY_PARALLEL)
+        async with self._history_gate:
+            if self._history_pool is None:
+                self._history_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=HISTORY_PARALLEL, thread_name_prefix="fleet-history")
+            return await asyncio.get_running_loop().run_in_executor(
+                self._history_pool, functools.partial(fn, *args, **kwargs))
 
     # ------------------------------------------------------------------ remote nodes
     @property
@@ -177,19 +194,30 @@ class Fleet:
                                       body=body, limit=limit, headers=headers)
 
     async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX,
-                  headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
+                  headers: Optional[dict[str, str]] = None,
+                  method: str = "GET") -> fleetnet.Reply:
         """GET a path of a remote node's REST API with its token (3.6.0: its traffic
-        history, web/routes/history_nodes.py): its answer, read up to `limit`; `headers`:
-        X-Ser2net-* ones (fleetnet._extra). Raises NodeError."""
-        return await self._call(node, "GET", path, limit=limit, headers=headers)
+        history, web/routes/history_nodes.py; _history: a gate and threads of its own): its
+        answer, read up to `limit`; `headers`: X-Ser2net-* ones (fleetnet._extra). Raises
+        NodeError."""
+        return await self._history(fleetnet.call, node.url, method, path, token=node.token,
+                                   pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
+                                   limit=limit, headers=headers)
+
+    async def head(self, node: Any, path: str,
+                   headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
+        """HEAD of a download of a remote node (its status and headers: Reply.headers), as
+        get(). Raises NodeError."""
+        return await self.get(node, path, headers=headers, method="HEAD")
 
     async def stream(self, node: Any, path: str,
                      headers: Optional[dict[str, str]] = None) -> fleetnet.Stream:
         """GET a path of a remote node's REST API whose answer is a download, read as it
-        comes (fleetnet.open_stream; the caller closes it). Raises NodeError."""
-        return await self.offload(fleetnet.open_stream, node.url, path, token=node.token,
-                                  pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                  headers=headers, read_timeout=fleetnet.STREAM_READ_S)
+        comes (fleetnet.open_stream, opened as get()'s; the caller reads and closes it).
+        Raises NodeError."""
+        return await self._history(fleetnet.open_stream, node.url, path, token=node.token,
+                                   pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
+                                   headers=headers, read_timeout=fleetnet.STREAM_READ_S)
 
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its
@@ -535,9 +563,11 @@ class Fleet:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        pool, self._pool = self._pool, None
-        if pool is not None:   # (a request under way ends by its deadline)
-            pool.shutdown(wait=False, cancel_futures=True)
+        for name in ("_pool", "_history_pool"):
+            pool = getattr(self, name)
+            setattr(self, name, None)
+            if pool is not None:   # (a request under way ends by its deadline)
+                pool.shutdown(wait=False, cancel_futures=True)
 
     async def _run(self, action: str, plan: list[dict[str, Any]], version: str, force: bool,
                    by: str, ip: str) -> None:

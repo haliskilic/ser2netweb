@@ -1700,7 +1700,8 @@ Reading the history never holds up the bridges: pages, chain checks and download
 threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
 time and 8 and 4 for everybody, one of those 4 kept for operators and admins; a viewer's
 session-list downloads have places of their own (1 per viewer, 2 for all viewers), so they
-never hold an operator's. A download holds its place until the client has it all: one
+never hold an operator's; all the calls of one History: read token together have at
+most 4 reads and 2 downloads. A download holds its place until the client has it all: one
 whose client takes less than 1 KB/s for a minute is broken off (the web server itself cuts
 a client off that takes nothing for about 10 seconds: over a very slow link take a narrower
 range or gzip). A call over the limits waits up to 3 seconds and then answers `429`; the
@@ -1955,8 +1956,10 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
   a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
   checks, and only a History: read token's claim is written), and gives each such user
-  their own places among its reads and downloads and their own running searches - all users
-  of one token together twice one user's places (the name is a claim).
+  their own places among its reads and downloads and their own running searches - all the
+  calls of one token together, claimed or not, the token's places (4 reads, 2 downloads: the
+  name is a claim), and the download place that node keeps for its operators and admins
+  stays theirs.
 - **This node applies its user's role too**: a viewer here sees no traffic of another node
   (no bytes, no search in them, only the session lists to download), even where the token
   could read it; operators and admins (and a token with History: read here) see it as there.
@@ -2309,13 +2312,14 @@ as `line_next_try`, records of a block that can't be read as `damaged`.
 overview](#other-nodes-and-the-history-overview)): `GET /history/overview` lists every node
 (`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
 updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
-`forbidden` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
+`forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
 an admin's token only, empty for any other) with its `lines` (as `GET /history`, plus
 `archived`: the last upload to an archive destination, epoch seconds, or `null`);
 `?nodes=local` this node only. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
 searches the sessions of every node's lines (metadata only, newest first; `nodes`: `all`,
 `local` or node IDs; `truncated`: more matched than `limit` (at most 1000); `complete: false`
-(at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget;
+(at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget,
+or it did not run there - `status` `busy` (no place for it there now) or `error` (no answer);
 one search per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
 its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
 through this node: the token's role applies here too (a viewer token gets no traffic), and that
@@ -2323,6 +2327,7 @@ node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs
 <node>"), one that does not answer `502`; a remote node whose token has no History: read there
 `403`; an answer of another node larger than this node takes `413` (ask for fewer records);
 more than 8 downloads through this node at a time, or more than 3 of one user or token, `429`.
+A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
 The `detail` of another node's error is that node's own text for an admin's token, a plain
 one ("<node> does not answer") for any other.
 

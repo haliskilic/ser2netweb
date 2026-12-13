@@ -69,8 +69,9 @@ one without a fleet scope stops working there - none gets more than it had.
   nothing else: for a collector or a SIEM. The history's reads and downloads run in threads
   of their own, never holding up the bridges: at most 2 reads and 2 downloads per user and 8
   and 4 for everybody at a time (`429` beyond; one download place kept for operators and
-  admins, a viewer's session lists in places of their own, a client that takes less than
-  1 KB/s for a minute cut off); reading never cuts a line's blocks short.
+  admins, a viewer's session lists in places of their own, all the calls of one History:
+  read token 4 reads and 2 downloads in all, a client that takes less than 1 KB/s for a
+  minute cut off); reading never cuts a line's blocks short.
 - **Traffic history across the cluster and the fleet** (#204,
   [guide](docs/GUIDE.md#other-nodes-and-the-history-overview)): a cluster node's line opens
   its History tab from any node (**History** in the cluster panel), with its sessions, events,
