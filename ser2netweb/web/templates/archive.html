@@ -9,7 +9,7 @@
 {% set unchanged = _('•••••• (unchanged)') %}
 {% set state_labels = {
   'idle': _("waiting for its schedule"), 'uploading': _("sending"), 'ok': _("OK"),
-  'failing': _("failing"), 'host-key': _("host key to confirm"),
+  'failing': _("failing"), 'partial': _("some lines failed"), 'host-key': _("host key to confirm"),
   'unavailable': _("package missing"), 'off': _("switched off")} %}
 {% set protocol_labels = {
   'folder': _("Folder (this computer, a mounted share, a UNC path)"), 'sftp': _("SFTP (SSH)"),
@@ -23,6 +23,7 @@
   'changed': _("The server showed another host key than the confirmed one. If it was changed on purpose, compare the new fingerprint with the server’s own:"),
   'confirm': _("Confirm this host key"),
   'confirmed_new': _("The host key is confirmed when you save the destination."),
+  'changed_edit': _("A changed host key is confirmed only in the destination’s form: Edit, then Test connection there."),
   'preview_error': _("Not a file name:"),
   'no_change': _("Every file gets the same name (then “-2”, “-3” …): add {start}, {time} or {seq}.")} %}
 <section class="panel" id="archive-destinations" data-archive data-base="{{ base }}" data-texts="{{ texts|tojson|forceescape }}">
@@ -42,21 +43,26 @@
           <div class="sub mono">{{ d.where }}</div>
           <div class="sub">{{ schedule_labels.get(d.schedule, d.schedule) }} · {{ d.format }}{% if d.can_format %} / CAN {{ d.can_format }}{% endif %}{% if d.gzip %} · gzip{% endif %} · {% if d.lines %}{{ ngettext("%(num)s line", "%(num)s lines", d.lines|length) }}{% else %}{{ _("every line") }}{% endif %}{% if d.backups %} · {{ _("configuration backups") }}{% endif %}</div></td>
         <td data-label="{{ _('Status') }}">
-          <span class="{{ 'tag-ok' if st.state == 'ok' else ('tag-warn' if st.state in ['failing', 'host-key', 'unavailable'] else 'tag') }}">{{ state_labels.get(st.state, st.state) }}</span>
+          <span class="{{ 'tag-ok' if st.state == 'ok' else ('tag-warn' if st.state in ['failing', 'partial', 'host-key', 'unavailable'] else 'tag') }}">{{ state_labels.get(st.state, st.state) }}</span>
           {% if st.last_ok %}<div class="sub">{{ _("last upload %(ago)s ago", ago=st.last_ok|since) }}{% if st.last_file %} · <span class="mono">{{ st.last_file }}</span>{% endif %}</div>{% endif %}
           {% if st.error and st.state != 'ok' %}<div class="warn-small">⚠ {{ st.error }}{% if st.failures %} ({{ ngettext("%(num)s failure in a row", "%(num)s failures in a row", st.failures) }}){% endif %}</div>{% endif %}
+          {% for key, why in st.line_errors.items() %}<div class="warn-small">⚠ <span class="mono">{{ key }}</span>: {{ why }}</div>{% endfor %}
           {% if st.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=st.behind|join(', ')) }}</div>{% endif %}
           {% if st.missed %}<div class="warn-small">⚠ {{ ngettext("%(num)s record was dropped before it was sent (said in the next file)", "%(num)s records were dropped before they were sent (said in the next file)", st.missed) }}</div>{% endif %}
           {% set unsent = st.unsent.values()|sum %}
           {% if unsent %}<div class="sub">{{ _("not sent yet: %(size)s", size=unsent|bytesize) }}</div>{% endif %}
           {% if st.host_key %}
           <div class="warn-small">{% if st.host_key.changed %}{{ texts.changed }}{% else %}{{ texts.fingerprint }}{% endif %} <span class="mono">{{ st.host_key.fingerprint }}</span></div>
+          {% if st.host_key.changed %}
+          <div class="sub">{{ texts.changed_edit }}</div>
+          {% else %}
           <form method="post" action="{{ base }}/settings/archive/host-key" class="inline">
             <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
             <input type="hidden" name="id" value="{{ d.id }}">
             <input type="hidden" name="host_key" value="{{ st.host_key.key }}">
             <button class="btn sm" type="submit">{{ texts.confirm }}</button>
           </form>
+          {% endif %}
           {% endif %}
           {% if st.state == 'unavailable' %}<div class="sub mono">{{ st.error }}</div>{% endif %}
           <div class="sub" data-archive-result hidden></div>
@@ -139,6 +145,7 @@
         <option value="virtual"{% if f.s3_addressing == 'virtual' %} selected{% endif %}>{{ _("virtual-hosted (https://bucket.endpoint/…; AWS)") }}</option>
       </select></label>
     <label data-for="ftps webdav s3">{{ _("CA certificate file of this computer (a private CA; blank: the system’s CAs)") }} <input type="text" name="ca_file" value="{{ f.ca_file }}" spellcheck="false"></label>
+    <label class="chk" data-for="folder"><input type="checkbox" name="service_account" value="1" {% if f.service_account %}checked{% endif %}> {{ _("Authenticate as the service account (Windows, a UNC path to a server’s share: Windows signs in there with this computer’s own account; point it only at a server of your own)") }}</label>
     <label class="chk" data-for="ftp smb webdav s3"><input type="checkbox" name="plain_trusted" value="1" {% if f.plain_trusted %}checked{% endif %}> {{ _("I trust this network: plain FTP, SMB without encryption, an http:// address (the password and the files cross the network in clear)") }}</label>
     {% if f.protocol == 'sftp' and f.host_key %}
     <p class="muted" data-for="sftp">{{ _("Confirmed host key:") }} <span class="mono">{{ f.host_key_fingerprint }}</span> <span class="muted">({{ _("another server name or port has to be confirmed again") }})</span></p>
@@ -188,7 +195,7 @@
 
 <section class="panel panel-narrow" id="archive-passphrase">
   <div class="panel-head"><h2>{{ _("Backup passphrase") }}</h2></div>
-  <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted (AES-256-GCM, with a key derived from this passphrase). ser2netweb keeps only that key, never the passphrase: without the passphrase nobody can decrypt a backup. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
+  <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted to a key pair this passphrase gives (X25519 and AES-256-GCM). ser2netweb keeps only the public key: neither this node nor a copy of its configuration can decrypt a backup; only the passphrase can. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
   {% if crypto_missing %}
   <div class="banner warn">{{ _('Encrypted backups need <span class="mono">cryptography</span>: <span class="mono">%(command)s</span>', command=crypto_missing.hint) }}</div>
   {% endif %}

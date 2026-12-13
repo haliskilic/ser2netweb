@@ -44,8 +44,8 @@ from _optional import need
 
 from ser2netweb.config import ConfigError
 from ser2netweb.history.archive import crypto, manager as am, sigv4, template
-from ser2netweb.history.archive.protocols import (Destination, FolderDestination, UploadError,
-                                                  temp_name)
+from ser2netweb.history.archive.protocols import (Destination, FolderDestination, NameTaken,
+                                                  UploadError, allowed_name, temp_name)
 
 MID, BID = "a00000000001", "b00000000001"
 MKEY, BKEY = f"m-{MID}", f"c-{BID}"
@@ -98,14 +98,30 @@ def test_template():
             os.environ["TZ"] = "Asia/Tokyo"   # (+09:00, no summer time)
             time.tzset()
             local = template.render("{date}_{time}_{utc_time}", values, start)
-            assert local == "2026-12-14_075807_225807", local
+            assert local == "2026-12-14_075807_225807.log.gz", local
         finally:
             if old is None:
                 os.environ.pop("TZ", None)
             else:
                 os.environ["TZ"] = old
             time.tzset()
-    print("template: fields, safe names, folders, time zones, refusals, -n  OK")
+    # the format's extension, always (a template can't name a .bat or an .exe)
+    assert template.render("update.bat", {**values, "ext": "csv"}, start) == "update.bat.csv"
+    assert template.render("x/{line}.{ext}", {**values, "ext": "csv"}, start) == "x/Line_1_A.csv"
+    # lengths in UTF-8 bytes: a long name in letters of 3 bytes each still fits, the start,
+    # the times and the extension stay
+    long_cjk = {**values, "line": "測" * 70, "node": "節" * 90}
+    p = template.render(template.DEFAULT, long_cjk, start, end, tz=utc)
+    parts = p.split("/")
+    assert all(len(x.encode()) <= template.PART_MAX for x in parts), [len(x.encode()) for x in parts]
+    assert len(parts[-1].encode()) <= template.NAME_MAX and parts[-1].endswith(
+        "_20261213-225807_20261213-235812.log.gz"), parts[-1]
+    assert len(parts[1].encode()) <= template.FIELD_MAX, "a field's text is cut first"
+    long_ascii = template.render("{line}_" + "x" * 300 + "_{start}.{ext}", values, start, tz=utc)
+    assert long_ascii.endswith("_20261213-225807.log.gz") and "~" in long_ascii, long_ascii
+    assert len(long_ascii.encode()) <= template.NAME_MAX
+    print("template: fields, safe names, folders, time zones, refusals, -n, the extension "
+          "always, lengths in bytes  OK")
 
 
 # ---------------------------------------------------------------------------- crypto
@@ -113,25 +129,47 @@ def test_crypto():
     if not need("cryptography", what="encrypted configuration backups"):
         return
     secret = crypto.derive("correct horse battery", log2_n=10)
-    assert crypto.secret_problem(secret) is None and len(bytes.fromhex(secret["key"])) == 32
-    data = json.dumps({"secret_key": "x" * 64, "users": []}).encode()
+    assert crypto.secret_problem(secret) is None
+    assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public"}, "only the public key"
+    data = json.dumps({"users": [], "x": "y" * 40}).encode()
     blob = crypto.encrypt(data, secret)
     assert blob.startswith(crypto.MAGIC) and data not in blob
-    assert crypto.encrypt(data, secret) != blob, "a new nonce each time"
+    assert crypto.encrypt(data, secret) != blob, "a new ephemeral key each time"
     assert crypto.decrypt(blob, "correct horse battery") == data
-    for bad_pass, bad_blob, word in (("wrong passphrase!", blob, "wrong passphrase"),
-                                     ("correct horse battery",
-                                      blob[:12] + bytes([blob[12] ^ 1]) + blob[13:], ""),
-                                     ("correct horse battery", blob[:-1] + b"\x00", "wrong"),
-                                     ("correct horse battery", b"not a backup", "not an")):
+    # what config.json keeps decrypts nothing: none of its values is the key
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    head = crypto.HEADER.size
+    for value in secret.values():
+        if isinstance(value, str) and len(value) == 64:
+            try:
+                AESGCM(bytes.fromhex(value)).decrypt(blob[head - 12:head], blob[head:],
+                                                     blob[:head])
+            except InvalidTag:
+                continue
+            raise AssertionError("config.json's backup_secret decrypted a backup")
+    # an earlier draft's symmetric key is refused (it would decrypt on its own)
+    assert crypto.secret_problem({**secret, "key": "00" * 32})
+    for bad_pass, bad_blob, word in (
+            ("wrong passphrase!", blob, "wrong passphrase"),
+            ("correct horse battery", blob[:-1] + bytes([blob[-1] ^ 1]), "changed"),
+            ("correct horse battery", blob[:60] + bytes([blob[60] ^ 1]) + blob[61:], ""),
+            ("correct horse battery", b"not a backup", "not an"),
+            ("correct horse battery", b"S2NWBAK1" + bytes(200), "another format"),
+            # a header that asks for memory or time this version never uses (L1)
+            ("correct horse battery", blob[:9] + bytes([30]) + blob[10:], "parameters"),
+            ("correct horse battery", blob[:10] + bytes([0]) + blob[11:], "parameters"),
+            ("correct horse battery", blob[:11] + bytes([255]) + blob[12:], "parameters")):
         try:
             crypto.decrypt(bad_blob, bad_pass)
         except crypto.DecryptError as e:
-            assert word in str(e), e
+            assert word in str(e), (word, e)
         else:
             raise AssertionError("decrypted")
     assert crypto.passphrase_problem("short") and crypto.passphrase_problem(None)
     assert crypto.passphrase_problem("long enough passphrase") is None
+    stripped = crypto.without_session_key(json.dumps({"secret_key": "s" * 64, "a": 1}).encode())
+    assert b"secret_key" not in stripped and json.loads(stripped) == {"a": 1}
     with tempfile.TemporaryDirectory() as tmp:
         enc = os.path.join(tmp, "config-x.json.enc")
         with open(enc, "wb") as fh:
@@ -150,6 +188,10 @@ def test_crypto():
             fh.write("not the passphrase\n")
         assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force"]) == 1
         assert crypto.main(["decrypt", os.path.join(tmp, "none")]) == 2
+        tampered = os.path.join(tmp, "t.json.enc")
+        with open(tampered, "wb") as fh:
+            fh.write(blob[:9] + bytes([30]) + blob[10:])
+        assert crypto.main(["decrypt", tampered, "--passphrase-file", pw, "-o", "-"]) == 1
         # the command line, as a user runs it
         with open(pw, "w") as fh:
             fh.write("correct horse battery\n")
@@ -158,7 +200,8 @@ def test_crypto():
                             "decrypt", enc, "-o", "-", "--passphrase-file", pw],
                            capture_output=True, timeout=120)
         assert r.returncode == 0 and r.stdout == data, (r.returncode, r.stderr[-500:])
-    print("crypto: AES-256-GCM + scrypt round trip, refusals, ser2netweb backup decrypt  OK")
+    print("crypto: X25519 + HKDF + AES-256-GCM to a key the passphrase gives (only the public "
+          "key kept), refusals, tampered parameters, ser2netweb backup decrypt  OK")
 
 
 # ---------------------------------------------------------------------------- SigV4
@@ -240,6 +283,13 @@ def test_plan_and_schedule():
     assert (local.hour, local.minute, local.second) == (0, 0, 0) and 0 < daily - t <= 86400 + 30
     assert [am.backoff(n) for n in range(1, 10)] == [30, 60, 120, 300, 600, 1200, 1800, 1800,
                                                      1800]
+    # a history that began again: another identity, or a watermark above the newest record
+    assert not am.restarted({"no": 300, "gen": 5}, 5, segs)
+    assert am.restarted({"no": 300, "gen": 5}, 6, segs)
+    assert am.restarted({"no": 999, "gen": 5}, 5, segs)
+    assert not am.restarted({"gen": 5}, 6, segs) and not am.restarted(None, 6, segs)
+    p = am.plan(segs, {"gen": 6, "seq": 4}, False)
+    assert (p.after, p.upto, p.missed) == (100, 350, None), "a mark without a number: all"
     print("plan: no gap, no overlap, chunks, raw segments, missed; unsent, at risk; schedules, "
           "back-off  OK")
 
@@ -267,41 +317,74 @@ class _Recorder(Destination):
 
 def test_temp_and_rename():
     async def run(tmp):
-        dest = types.SimpleNamespace(protocol="folder", folder=os.path.join(tmp, "out"))
-        d = FolderDestination(dest)
+        dest = types.SimpleNamespace(protocol="folder", folder=os.path.join(tmp, "out"),
+                                     id="00000000000000aa")
+        d = FolderDestination(dest, salt="node-1")
         await d.connect()
         src = os.path.join(tmp, "src")
         with open(src, "wb") as fh:
             fh.write(b"hello")
         seen = []
-        real = os.rename
+        real_link, real_rename = os.link if hasattr(os, "link") else None, os.rename
 
         def spy(a, b):
             seen.append((os.path.basename(a), os.path.basename(b)))
-            return real(a, b)
+            return (real_link or real_rename)(a, b)
 
-        os.rename = spy
+        name = "link" if sys.platform != "win32" else "rename"
+        setattr(os, name, spy)
         try:
+            await d.put(src, "file.log")   # (no folder in the name: the base is made too)
             await d.put(src, "x/y/file.log")
         finally:
-            os.rename = real
-        assert seen == [(".file.log.part", "file.log")], seen
-        assert open(os.path.join(tmp, "out", "x", "y", "file.log"), "rb").read() == b"hello"
-        assert not os.path.exists(os.path.join(tmp, "out", "x", "y", ".file.log.part"))
-        assert await d.exists("x/y/file.log") and not await d.exists("x/y/other")
+            setattr(os, name, real_link if name == "link" else real_rename)
+        token = d.token("x/y/file.log")
+        assert len(token) == 8 and token != d.token("file.log"), "a token per file"
+        assert token != FolderDestination(dest, salt="node-2").token("x/y/file.log"), \
+            "two nodes never share a temporary name"
+        assert seen[-1] == (f".file.log.{token}.part", "file.log"), seen
+        out = os.path.join(tmp, "out", "x", "y", "file.log")
+        assert open(out, "rb").read() == b"hello"
+        assert not [n for n in os.listdir(os.path.dirname(out)) if n.endswith(".part")]
+        if os.name == "posix":
+            assert os.stat(out).st_mode & 0o777 == 0o640, oct(os.stat(out).st_mode)
+        assert await d.exists("x/y/file.log") and not await d.exists("x/y/other.log")
+        assert await d.size("x/y/file.log") == 5
         try:
             await d.put(b"other", "x/y/file.log")
-        except UploadError as e:
-            assert "exists" in str(e)
+        except NameTaken:
+            pass
         else:
             raise AssertionError("written over")
-        assert open(os.path.join(tmp, "out", "x", "y", "file.log"), "rb").read() == b"hello"
-        assert temp_name("a/b.log") == "a/.b.log.part" and temp_name("b") == ".b.part"
+        assert open(out, "rb").read() == b"hello"
+        # only the archive's extensions, never outside the folder (M4)
+        for bad in ("update.bat", "x/run.exe", "a.log.bat", ".log"):
+            try:
+                await d.put(b"x", bad)
+            except UploadError as e:
+                assert "not a file name of the archive" in str(e), e
+            else:
+                raise AssertionError(bad)
+        for good in ("a.csv.gz", "b.jsonl.sha256", "c.json.enc", "d.zip"):
+            assert allowed_name(good), good
+        if hasattr(os, "symlink"):
+            outside = os.path.join(tmp, "outside")
+            os.makedirs(outside)
+            os.symlink(outside, os.path.join(tmp, "out", "escape"))
+            try:
+                await d.put(b"x", "escape/a.log")
+            except UploadError as e:
+                assert "outside" in str(e), e
+            else:
+                raise AssertionError("written through a link out of the folder")
+            assert os.listdir(outside) == []
+        assert temp_name("a/b.log", "t1") == "a/.b.log.t1.part" and temp_name("b") == ".b.part"
         assert "folder" in await FolderDestination(dest).check()
 
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(run(tmp))
-    print("put: a temporary name, then renamed; a taken name is never written over  OK")
+    print("put: a temporary name per file and node, renamed without replacing (NameTaken), "
+          "0640, only archive extensions, never outside the folder  OK")
 
 
 # ---------------------------------------------------------------------------- the manager
@@ -620,8 +703,12 @@ def test_backup():
                           if n.endswith(".json.enc"))
             assert len(encs) == 1 and os.sep + "config" + os.sep in encs[0], encs
             blob = open(encs[0], "rb").read()
-            assert crypto.decrypt(blob, "backup passphrase 1") == open(a.state.store.path,
-                                                                       "rb").read()
+            plain = crypto.decrypt(blob, "backup passphrase 1")
+            config_json = open(a.state.store.path, "rb").read()
+            assert plain == crypto.without_session_key(config_json)
+            assert b'"secret_key"' in config_json and b'"secret_key"' not in plain, \
+                "the session key is never sent (as a downloaded backup leaves it out)"
+            assert "public" in json.loads(plain)["history"]["archive"]["backup_secret"]
             assert b"secret_key" not in blob
             side = open(encs[0] + ".sha256").read()
             assert side.startswith(hashlib.sha256(blob).hexdigest()) and "decrypt" in side
@@ -663,7 +750,238 @@ def test_config_section():
     assert "archive" not in AppConfig.from_dict(config()).history.to_dict(), \
         "no section while there is none"
     c.validate_for_save()
-    print("config: history.archive read with notes, written only when there is one  OK")
+    # SMB only with a user name and a password (never the machine's own sign-in); a path is
+    # this system's full path (C:\\x is none on Linux); a UNC folder only with the service
+    # account tick (Windows)
+    c = AppConfig.from_dict(config(history={"archive": {"destinations": [
+        {"name": "smb-anon", "protocol": "smb", "host": "nas", "folder": "share/x"},
+        {"name": "smb-ok", "protocol": "smb", "host": "nas", "folder": "share/x",
+         "username": "u", "credentials": {"password": "p"}},
+        {"name": "drive", "protocol": "folder", "folder": "C:\\archive"},
+        {"name": "unc", "protocol": "folder", "folder": "\\\\nas\\share"},
+        {"name": "unc-ok", "protocol": "folder", "folder": "\\\\nas\\share",
+         "service_account": True}]}}))
+    names = [d.name for d in c.history.archive.destinations]
+    notes = " ".join(c.load_notes)
+    assert "SMB needs a user name and a password" in notes, notes
+    if os.name == "nt":
+        assert names == ["smb-ok", "drive", "unc-ok"], names
+        assert "service account" in notes, notes
+    else:
+        assert names == ["smb-ok"], names
+        assert notes.count("full path") == 3, notes
+    print("config: history.archive read with notes, written only when there is one; SMB "
+          "needs its own account; this system's full paths; UNC only as the service "
+          "account  OK")
+
+
+def test_history_restart():
+    """H2: a line whose history is deleted and begun again (its record numbers restart):
+    the destination takes the new history from its first record, and says so."""
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 50)
+        dest = _add(a, lines=[MKEY])
+        arch = a.state.archive
+        assert a.loop.run_until_complete(arch.round(dest.id))
+        old = arch.status(dest.id)["lines"][MKEY]["no"]
+        h = a.state.history
+        a.loop.run_until_complete(h.set_line(MKEY, {"off": True}))
+        a.loop.run_until_complete(h.delete(MKEY))
+        a.loop.run_until_complete(h.set_line(MKEY, {}))
+        _traffic(a, MKEY, 10, seed=5)
+        new_records = _all_numbers(a, MKEY)
+        assert new_records[-1] < old, (new_records, old)   # (numbers below the watermark)
+        assert a.loop.run_until_complete(arch.round(dest.id))
+        out = os.path.join(a.tmp, "archive")
+        nos, files = _numbers(out)
+        assert len(files) == 2, files
+        assert [n for n in nos if n <= new_records[-1]][-len(new_records):] == new_records, \
+            "every record of the new history sent"
+        newest = max(files, key=lambda f: open(f + ".sha256").read().count("began again"))
+        assert "history began again" in open(newest + ".sha256").read()
+        st = arch.status(dest.id)
+        assert st["restarts"] == 1 and st["lines"][MKEY]["no"] == new_records[-1] + 1 or \
+            st["lines"][MKEY]["no"] >= new_records[-1], st
+        assert any("began again" in line for line in a.lines)
+        # and it goes on normally after
+        _traffic(a, MKEY, 5, seed=6)
+        assert a.loop.run_until_complete(arch.round(dest.id))
+        nos3, files3 = _numbers(out)
+        assert len(files3) == 3, files3
+        third = [f for f in files3 if f not in files]
+        with open(third[0], encoding="utf-8") as fh:
+            got = [json.loads(x)["no"] for x in fh if x.strip()]
+        assert got and got[0] > new_records[-1], (got, new_records)
+        assert arch.status(dest.id)["restarts"] == 1, "no restart seen again"
+        _stop(a)
+    print("history began again: sent from its first record, said in the next file, counted, "
+          "logged  OK")
+
+
+def test_output_cap_and_disk_room():
+    """H3: a file is at most FILE_OUTPUT_MAX bytes as written (an export cut there goes on in
+    the next file, no gap, no overlap), gzip-compressed while written, and never takes the
+    data disk below its floor: without room the round fails and nothing is deleted."""
+    real = (am.FILE_OUTPUT_MAX, am.FILE_OUTPUT_MIN, am.SPACE_CHECK_BYTES)
+    try:
+        am.FILE_OUTPUT_MAX, am.FILE_OUTPUT_MIN = 96 * 1024, 1024
+        with App(config()) as a:
+            _start(a)
+            _traffic(a, MKEY, 3000, size=40)
+            dest = _add(a, lines=[MKEY], format="jsonl", gzip=False)
+            arch = a.state.archive
+            assert a.loop.run_until_complete(arch.round(dest.id)), arch.status(dest.id)
+            out = os.path.join(a.tmp, "archive")
+            nos, files = _numbers(out)
+            assert len(files) >= 3, files
+            assert all(os.path.getsize(f) <= 96 * 1024 + 70 * 1024 for f in files), \
+                [os.path.getsize(f) for f in files]
+            assert sorted(nos) == _all_numbers(a, MKEY) and len(nos) == len(set(nos)), \
+                "cut files: no gap, no overlap"
+            # gzip: written compressed (the file in .archive-tmp is the .gz itself)
+            dest2 = _add(a, name="gz", lines=[MKEY], format="jsonl", gzip=True,
+                         folder=os.path.join(a.tmp, "gz"))
+            made = []
+            real_sink = am._Sink
+
+            class Spy(real_sink):
+                def __init__(self, path, gz, *args):
+                    made.append((path, gz))
+                    super().__init__(path, gz, *args)
+
+            am._Sink = Spy
+            try:
+                assert a.loop.run_until_complete(arch.round(dest2.id))
+            finally:
+                am._Sink = real_sink
+            assert made and all(gz for _p, gz in made), made
+            gzs = [os.path.join(d, n) for d, _s, ns in os.walk(os.path.join(a.tmp, "gz"))
+                   for n in ns if n.endswith(".gz")]
+            assert gzs and all(open(f, "rb").read(2) == b"\x1f\x8b" for f in gzs)
+            # not enough room above the floor: refused before a byte is written
+            _traffic(a, MKEY, 50, seed=8)
+            mark = arch.status(dest.id)["lines"][MKEY]["no"]
+            real_space = am.storage.space
+            total = 64 * 1024**3
+            am.storage.space = lambda _p: (am.storage.floor(total) + 1024 * 1024, total)
+            try:
+                assert a.loop.run_until_complete(arch.round(dest.id)) is False
+            finally:
+                am.storage.space = real_space
+            st = arch.status(dest.id)
+            assert st["state"] == "failing" and "free above its floor" in st["error"], st
+            assert st["lines"][MKEY]["no"] == mark and not os.listdir(arch.tmp)
+            # the disk filling up while a file is made: it stops, nothing left behind
+            am.SPACE_CHECK_BYTES = 1
+            rooms = iter([10**12] + [0] * 1000)
+            arch._room = lambda _dest_id: next(rooms)
+            try:
+                assert a.loop.run_until_complete(arch.round(dest.id)) is False
+            finally:
+                del arch._room
+            assert "almost full" in arch.status(dest.id)["error"]
+            assert not os.listdir(arch.tmp)
+            assert arch.status(dest.id)["lines"][MKEY]["no"] == mark
+            _stop(a)
+    finally:
+        am.FILE_OUTPUT_MAX, am.FILE_OUTPUT_MIN, am.SPACE_CHECK_BYTES = real
+    print("files: at most FILE_OUTPUT_MAX as written (cut files without gap or overlap), "
+          "gzip while written, never below the disk's floor  OK")
+
+
+def test_line_isolation():
+    """M1: a line that fails does not stop the others (the destination is partial)."""
+    with App(config()) as a:
+        _start(a)
+        notes = _Notes()
+        a.state.notifier = notes
+        _traffic(a, MKEY, 20)
+        a.state.history.line(BKEY).event("bus-state", state="error-active")
+        a.state.history.store(BKEY).flush().result(timeout=60)
+        out = os.path.join(a.tmp, "archive")
+        os.makedirs(out)
+        with open(os.path.join(out, "PLC_1"), "w") as fh:   # (the mapping's folder can't be)
+            fh.write("x")
+        dest = _add(a, template="{line}/{seq}.{ext}", format="csv")
+        arch = a.state.archive
+        for n in (1, 2, 3):
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+            st = arch.status(dest.id)
+            assert st["state"] == "partial" and MKEY in st["line_errors"], st
+            assert st["next_try"] is None, "no back-off: the healthy lines go on"
+        assert os.path.isfile(os.path.join(out, "bench", "000001.log")), "the CAN bus went"
+        failing = [x for x in notes.sent if x[0] == "archive_failing"]
+        assert len(failing) == 1 and failing[0][1] == f"{dest.id}:{MKEY}", failing
+        os.remove(os.path.join(out, "PLC_1"))
+        assert a.loop.run_until_complete(arch.round(dest.id)) is True
+        st = arch.status(dest.id)
+        assert st["state"] == "ok" and not st["line_errors"], st
+        _stop(a)
+    print("one failing line: the others go on, the destination partial, archive_failing "
+          "for that line from its 3rd failure  OK")
+
+
+def test_lost_answer_no_duplicate():
+    """M2: the file went up but the answer was lost: the next round finds it in place and
+    finishes it (watermark, .sha256) instead of sending it again."""
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 40)
+        dest = _add(a, lines=[MKEY])
+        arch = a.state.archive
+        real = FolderDestination._rename
+        calls = []
+
+        def lossy(self, old, new):
+            real(self, old, new)
+            if not calls:
+                calls.append(new)
+                raise ConnectionResetError("the answer got lost")
+
+        FolderDestination._rename = lossy
+        try:
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+        finally:
+            FolderDestination._rename = real
+        out = os.path.join(a.tmp, "archive")
+        nos, files = _numbers(out)
+        assert len(files) == 1 and calls, files
+        assert not os.path.exists(files[0] + ".sha256"), "no sidecar yet"
+        assert a.loop.run_until_complete(arch.round(dest.id)) is True
+        nos2, files2 = _numbers(out)
+        assert files2 == files and nos2 == nos, "not sent again"
+        assert os.path.exists(files[0] + ".sha256")
+        assert arch.status(dest.id)["lines"][MKEY]["no"] >= nos[-1]
+        assert any("in place already" in line for line in a.lines)
+        _stop(a)
+    print("a lost answer: the file found in place and finished, never sent twice  OK")
+
+
+def test_cancel():
+    """L7: stopping ends a copy and an export at once."""
+    import threading
+    stop = threading.Event()
+    stop.set()
+    with tempfile.TemporaryDirectory() as tmp:
+        sink = am._Sink(os.path.join(tmp, "f"), False, 10**6, lambda: None, stop)
+        try:
+            sink.write(b"x")
+        except UploadError as e:
+            assert "stopped" in str(e)
+        else:
+            raise AssertionError("written after the stop")
+        finally:
+            sink.close()
+        d = FolderDestination(types.SimpleNamespace(protocol="folder", folder=tmp, id="x"))
+        d.cancel = stop
+        try:
+            asyncio.run(d.put(b"data", "a.log"))
+        except UploadError as e:
+            assert "stopped" in str(e)
+        else:
+            raise AssertionError("copied after the stop")
+    print("stopping ends a copy and an export  OK")
 
 
 if __name__ == "__main__":
@@ -679,4 +997,9 @@ if __name__ == "__main__":
     test_half_trigger_behind_and_missed()
     test_failing_and_backoff()
     test_backup()
+    test_history_restart()
+    test_output_cap_and_disk_room()
+    test_line_isolation()
+    test_lost_answer_no_duplicate()
+    test_cancel()
     print("\nPASS: the traffic history's archive destinations")

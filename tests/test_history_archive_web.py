@@ -186,8 +186,18 @@ def test_secrets_and_changes(a, sessions):
     st, doc2, _ = change("PUT", f"/{did}/host-key", {
         "host_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"})
     assert st == 200 and doc2["host_key_fingerprint"].startswith("SHA256:"), (st, doc2)
-    st, doc2, _ = change("PUT", f"/{did}", {"host": "other.example"})
-    assert doc2["host_key"] == "", "another server: confirm again"
+    # a stored secret goes only to the destination it was saved for: another server, port,
+    # account or folder (in a test or an edit) needs it typed again
+    for other in ({"host": "attacker.example"}, {"port": 2222}, {"username": "other"},
+                  {"folder": "elsewhere"}, {"protocol": "ftps"}, {"plain_trusted": True}):
+        st, doc2, _ = change("POST", "/test", {"id": did, **other})
+        assert st == 400 and "type the password" in doc2["detail"], (other, st, doc2)
+        st, doc2, _ = change("PUT", f"/{did}", other)
+        assert st == 400 and "type the password" in doc2["detail"], (other, st, doc2)
+    assert a.state.config.history.archive.get(did).host == "sftp.example"
+    st, doc2, _ = change("PUT", f"/{did}", {"host": "other.example",
+                                            "credentials": {"password": SECRET}})
+    assert st == 200 and doc2["host_key"] == "", "another server: confirm again"
     st, doc2, _ = change("PUT", f"/{did}/host-key", {"host_key": "not a key"})
     assert st == 400, st
     # validation: nothing written
@@ -216,11 +226,17 @@ def test_secrets_and_changes(a, sessions):
     st, doc, _ = api(a, "GET", "/api/v1/history/archive/preview?template=%7Bbad%7D", admin)
     assert st == 200 and doc["error"] and not doc["path"], doc
     st, doc, _ = change("POST", "/test", {"id": did, "protocol": "folder", "name": "t",
-                                          "folder": "relative"})
+                                          "folder": "relative", "credentials": None})
     assert st == 200 and not doc["ok"] and "full path" in doc["detail"], doc
     st, doc, _ = change("POST", "/test", {"protocol": "folder", "name": "t",
                                           "folder": os.path.join(a.tmp, "t1")})
     assert st == 200 and doc["ok"], doc
+    # every test audited; at most 6 a minute for a user
+    assert "archive_test" in audit_text(a) and "(not saved)" not in audit_text(a)
+    codes = [change("POST", "/test", {"protocol": "folder", "name": f"t{n}",
+                                      "folder": os.path.join(a.tmp, "t1")})[0]
+             for n in range(6)]
+    assert codes == [200] * 5 + [429], codes
     # the passphrase: only its key kept, never answered
     real = crypto.derive.__defaults__
     crypto.derive.__defaults__ = (10, crypto.R, crypto.P, None)
@@ -230,9 +246,11 @@ def test_secrets_and_changes(a, sessions):
         if crypto.missing() is None:
             st, doc, _ = change("PUT", "/passphrase", {"passphrase": PASSPHRASE})
             assert st == 200 and doc == {"backup_passphrase": True}, (st, doc)
-            key = a.state.config.history.archive.backup_secret["key"]
+            secret = a.state.config.history.archive.backup_secret
+            assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public"}, \
+                "only the public key is kept"
             st, doc, _ = api(a, "GET", "/api/v1/history/archive", admin)
-            assert doc["backup_passphrase"] and key not in json.dumps(doc)
+            assert doc["backup_passphrase"] and secret["public"] not in json.dumps(doc)
             st, doc, _ = change("PUT", f"/{did}", {"backups": True})
             assert st == 200 and doc["backups"], doc
     finally:
@@ -245,6 +263,15 @@ def test_secrets_and_changes(a, sessions):
         no_secret(page, path)
     st, page, _ = ui(a, sessions["admin"], "GET", f"/settings/archive/{did}")
     assert "•••••• (unchanged)" in page and "sftp box" in page
+    # a changed host key is confirmed only in the destination's form, never in one click
+    st_ = a.state.archive._st(did)
+    for changed in (False, True):
+        st_.update(state="host-key", host_key={"key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqq"
+                                               "nkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+                                               "fingerprint": "SHA256:x", "changed": changed})
+        st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
+        assert ("/settings/archive/host-key" in page) == (not changed), changed
+    st_.update(state="idle", host_key=None)
     st, page, _ = ui(a, sessions["admin"], "GET", "/settings")
     assert "/settings/archive/" + did in page and "Archive destinations…" in page
     # audited, without secrets; never logged
@@ -287,9 +314,19 @@ def test_forms(a, sessions):
     st, _p, _ = ui(a, cookie, "POST", "/settings/archive/save", fields=edit)
     assert st == 303 and a.state.config.history.archive.get(d.id).secret("password") == SECRET
     assert a.state.config.history.archive.get(d.id).schedule == "hourly"
+    st, page, _ = ui(a, cookie, "POST", "/settings/archive/save",
+                     fields={**edit, "forget_secrets": "1"})
+    assert st == 400 and "SMB needs a user name and a password" in page, st
+    assert a.state.config.history.archive.get(d.id).secret("password") == SECRET
     st, _p, _ = ui(a, cookie, "POST", "/settings/archive/save",
-                   fields={**edit, "forget_secrets": "1"})
-    assert not a.state.config.history.archive.get(d.id).secret("password")
+                   fields={**edit, "forget_secrets": "1", "cred_password": "New-Smb-Pw-2"})
+    assert st == 303 and a.state.config.history.archive.get(d.id).secret("password") == \
+        "New-Smb-Pw-2", "forgotten, and the one typed kept"
+    # another server in the form: the password typed again, or refused
+    st, page, _ = ui(a, cookie, "POST", "/settings/archive/save",
+                     fields={**edit, "host": "evil.example"})
+    assert st == 400 and "type the password" in page, st
+    assert a.state.config.history.archive.get(d.id).host == "files.example"
     # a refused form: 400, what was typed shown again, never the secrets
     bad = {**fields, "name": "plain", "protocol": "ftp", "host": "ftp.example",
            "folder_remote": "in", "cred_password": SECRET}

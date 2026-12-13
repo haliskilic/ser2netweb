@@ -4105,6 +4105,8 @@ class ArchiveDestination:
     host_key   sftp: the server's host key an admin confirmed ("ssh-ed25519 AAAA...")
     ca_file    ftps, webdav, s3: a CA certificate file of this computer for a private CA
     plain_trusted   "I trust this network": plain FTP, unencrypted SMB, an http:// URL
+    service_account folder on Windows: a UNC path (\\\\server\\share) is allowed only with
+                    it ticked: Windows signs in there as this computer's service account
     credentials     {password, ssh_key, ssh_key_passphrase, secret_key}: secrets, never
                     shown or answered back (REDACTED), never logged
     format, can_format   the file format of serial / network lines and of CAN buses
@@ -4126,6 +4128,7 @@ class ArchiveDestination:
     host_key: str = ""
     ca_file: str = ""
     plain_trusted: bool = False
+    service_account: bool = False
     credentials: dict[str, str] = field(default_factory=dict)
     format: str = "text"
     can_format: str = "candump"
@@ -4165,7 +4168,7 @@ class ArchiveDestination:
                     ord(c) < 32 or ord(c) == 127 for c in value):
                 return _("{0}: text of at most {1} characters, no control characters.").format(
                     key, ARCHIVE_FIELD_MAX)
-        for flag in ("enabled", "plain_trusted", "gzip", "backups"):
+        for flag in ("enabled", "plain_trusted", "gzip", "backups", "service_account"):
             if not isinstance(getattr(self, flag), bool):
                 return _("{0}: use true or false (JSON booleans), not a string.").format(flag)
         if isinstance(self.port, bool) or not isinstance(self.port, int) or not \
@@ -4179,16 +4182,22 @@ class ArchiveDestination:
         p = self.protocol
         if p == "folder":
             folder = self.folder.strip()
-            if not folder or not (os.path.isabs(folder) or ntpath.isabs(folder)
-                                  or folder.startswith("\\\\")):
+            # (this system's own rule: C:\\x is no full path on Linux)
+            if not folder or not os.path.isabs(folder):
                 return _("The folder is a full path of this computer (/mnt/archive, "
                          "D:\\archive, \\\\server\\share\\folder).")
+            if folder.startswith(("\\\\", "//")) and not self.service_account:
+                return _("A UNC path signs in to its server as this computer’s service "
+                         "account: tick “Authenticate as the service account” to allow it.")
         if p in ("sftp", "ftps", "ftp", "smb"):
             host = self.host.strip()
             if not host or any(c in host for c in " /\\@") or len(host) > 253:
                 return _("The server’s host name or IP address is missing.")
         if p == "smb" and not self.folder.replace("\\", "/").strip("/"):
             return _("SMB needs the share (and a folder in it), as share/folder.")
+        if p == "smb" and (not self.username.strip() or not self.secret("password")):
+            return _("SMB needs a user name and a password (never this computer’s own "
+                     "sign-in).")
         if p in ("webdav", "s3"):
             u = urllib.parse.urlsplit(self.url.strip())
             if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
@@ -4236,9 +4245,10 @@ class ArchiveDestination:
 
 @dataclass
 class ArchiveSettings:
-    """history.archive: the destinations, and backup_secret: the key the admin's backup
-    passphrase gives (archive/crypto.py; {} while none is set, and no destination receives
-    the configuration backups then). Both are secrets where they hold one."""
+    """history.archive: the destinations, and backup_secret: the public key the admin's
+    backup passphrase gives, with its scrypt salt and parameters (archive/crypto.py; it
+    decrypts nothing; {} while none is set, and no destination receives the configuration
+    backups then). The destinations' credentials are secrets."""
     destinations: list[ArchiveDestination] = field(default_factory=list)
     backup_secret: dict[str, Any] = field(default_factory=dict)
 

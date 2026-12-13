@@ -221,7 +221,8 @@ class _HttpHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         for k, v in (headers or {}).items():
             self.send_header(k, v)
-        self.send_header("Content-Length", str(len(body)))
+        if "Content-Length" not in (headers or {}):
+            self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if body and self.command != "HEAD":
             self.wfile.write(body)
@@ -289,7 +290,10 @@ class _DavHandler(_HttpHandler):
             os.replace(f, target)
             self.reply(201)
         elif self.command == "HEAD":
-            self.reply(200 if os.path.isfile(f) else 404)
+            if os.path.isfile(f):
+                self.reply(200, headers={"Content-Length": str(os.path.getsize(f))})
+            else:
+                self.reply(404)
         elif self.command == "PROPFIND":
             self.body()
             self.reply(207 if os.path.exists(f) else 404, b"<multistatus/>",
@@ -361,8 +365,16 @@ class _S3Handler(_HttpHandler):
             self.reply(200 if self.command == "HEAD" else 405)
             return
         if self.command == "HEAD":
-            self.reply(200 if key in owner.objects else 404)
+            if owner.head_forbidden:   # (a key that may only write)
+                self._error(403, "AccessDenied")
+                return
+            self.reply(200 if key in owner.objects else 404,
+                       headers={"Content-Length": str(len(owner.objects.get(key, b"")))}
+                       if key in owner.objects else None)
         elif self.command == "PUT":
+            if self.headers.get("If-None-Match") == "*" and key in owner.objects:
+                self._error(412, "PreconditionFailed")
+                return
             owner.objects[key] = payload
             self.reply(200, b"", {"ETag": '"' + hashlib.md5(payload).hexdigest() + '"'})
         else:
@@ -378,6 +390,7 @@ class S3Server(_Threaded):
         self.objects: dict[str, bytes] = {}
         self.requests: list[tuple] = []
         self.checked = 0
+        self.head_forbidden = False
         self.server = _HttpTcp(("127.0.0.1", 0), _S3Handler)
         if tls_context is not None:
             self.server.socket = tls_context.wrap_socket(self.server.socket, server_side=True)

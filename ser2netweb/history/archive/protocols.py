@@ -1,52 +1,64 @@
 """The kinds of archive destination and how a file gets there.
 
-    dest = open_destination(config.ArchiveDestination)
+    dest = open_destination(config.ArchiveDestination, salt=<this node's id>)
     await dest.connect()                      # HostKeyUnknown / HostKeyChanged / UploadError
-    if not await dest.exists("a/b.log"): ...
+    await dest.size("a/b.log")                # None: not there; its size (-1: unknown)
     await dest.put("/tmp/x", "a/b.log")       # (also bytes) folders made, temp name, rename
-    await dest.close()
+    await dest.close()                        # NameTaken when a/b.log is there already
 
 Paths are relative to the destination's folder (its remote folder, S3 prefix, share
-folder) and use "/". put() makes the folders a file needs, writes it under a temporary
-name next to it (".<name>.part") and renames it into place where the protocol can rename
-(every kind but S3, where an object appears whole or not at all); a name that is taken is
-an error (the manager picks another before), so nothing is ever written over, and nothing
-is ever deleted.
+folder) and use "/"; a file's name must end in one of the archive's extensions (EXTENSIONS,
+then ".gz", then ".sha256"). put() makes the folders a file needs, writes it under a
+temporary name next to it (".<name>.<token>.part": the token is the same for every try of
+the same file from this node and destination, so a try after a failure writes over its
+own temporary file, and two nodes never share one) and renames it into place without
+replacing anything where the protocol can rename (every kind but S3, where a conditional
+PUT, If-None-Match: *, keeps an object from being replaced); a name that is taken raises
+NameTaken. Nothing is ever deleted or written over.
 
   folder   a folder of this computer: a disk, a mounted SMB / NFS share, a Windows UNC path
-           (\\\\server\\share\\folder)
-  sftp     SFTP over SSH (asyncssh, the "sftp" extra): the server's host key is pinned. With
-           none pinned yet, connect() raises HostKeyUnknown with the key and its
-           fingerprint, for an admin to confirm; another key than the pinned one raises
-           HostKeyChanged. Password or private key (OpenSSH / PEM, with its passphrase).
+           (\\\\server\\share\\folder: only with "authenticate as the service account", the
+           machine's own account signs in there). Files 0640, never outside the folder
+           (a symbolic link that leads out is refused)
+  sftp     SFTP over SSH (asyncssh, the "sftp" extra) in a thread and event loop of its own
+           (keys, the SSH crypto and the reading of the file never hold up the main loop).
+           The server's host key is pinned: with none pinned yet connect() raises
+           HostKeyUnknown with the key and its fingerprint, for an admin to confirm;
+           another key raises HostKeyChanged. Password or private key (OpenSSH, also with a
+           passphrase through bcrypt, or PEM). No agent, no ~/.ssh/config, no GSSAPI
   ftps     FTP with explicit TLS (AUTH TLS, the data channel protected too, its TLS
            session reused as servers such as vsftpd require), the certificate verified
            against the system's CAs or the destination's CA file
   ftp      plain FTP: the password and the files cross the network in clear (only with
            the destination's "I trust this network")
-  smb      SMB 2/3 (smbprotocol, the "smb" extra), encrypted unless the destination
-           trusts the network
+  smb      SMB 2/3 (smbprotocol, the "smb" extra) with a user name and password (never the
+           machine's own logon), encrypted unless the destination trusts the network
   webdav   WebDAV over HTTPS (PUT, MKCOL, MOVE without overwriting; basic authentication)
-  s3       S3-compatible storage (PUT signed with AWS Signature Version 4; path-style or
-           virtual-hosted addressing)
+  s3       S3-compatible storage (PUT signed with AWS Signature Version 4, If-None-Match: *;
+           path-style or virtual-hosted addressing)
 
-Blocking libraries (ftplib, smbprotocol, http.client, file I/O) run in a worker thread;
-asyncssh on the event loop.
+What a server says goes into the status only as a classified reason (refused, no answer,
+an FTP reply code, an HTTP status, an S3 error code), never as its own text. Blocking
+libraries (ftplib, smbprotocol, http.client, file I/O) run in a worker thread; every copy
+loop stops when `cancel` is set.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import contextlib
+import errno
 import ftplib
 import hashlib
 import http.client
 import io
 import os
 import posixpath
-import shutil
+import re
 import socket
 import ssl
+import sys
+import threading
 import urllib.parse
 from dataclasses import dataclass
 from typing import IO, Any, Optional, Union
@@ -54,7 +66,11 @@ from typing import IO, Any, Optional, Union
 from . import sigv4
 
 TIMEOUT_S = 30.0
+COPY_CHUNK = 1024 * 1024
 Source = Union[str, bytes]   # a local file's path, or the bytes themselves
+# the archive's file extensions (history/export.FORMATS' and the encrypted backups')
+EXTENSIONS = (".log", ".csv", ".jsonl", ".pcapng", ".asc", ".trc", ".blf", ".zip",
+              ".json.enc")
 
 
 @dataclass(frozen=True)
@@ -79,8 +95,12 @@ PROTOCOLS: dict[str, Protocol] = {p.name: p for p in (
 
 
 class UploadError(Exception):
-    """A destination that can't be reached or refuses (the text says why; never a
-    secret)."""
+    """A destination that can't be reached or refuses (the text says why, classified;
+    never a secret, never the server's own words)."""
+
+
+class NameTaken(UploadError):
+    """The file's name is taken on the destination (another one is picked)."""
 
 
 class HostKeyUnknown(UploadError):
@@ -119,16 +139,63 @@ def default_port(protocol: str) -> int:
     return p.port if p is not None else 0
 
 
-def _source(src: Source) -> tuple[IO[bytes], int]:
+def allowed_name(path: str) -> bool:
+    """Does a file's name end in an archive extension (then .gz, then .sha256)?"""
+    name = path.rsplit("/", 1)[-1]
+    for tail in (".sha256", ".gz"):
+        if name.endswith(tail):
+            name = name[:-len(tail)]
+    return any(name.endswith(ext) and len(name) > len(ext) for ext in EXTENSIONS)
+
+
+class _Reader(io.RawIOBase):
+    """A file (or bytes) read by a copy loop that stops when `cancel` is set."""
+
+    def __init__(self, fh: IO[bytes], cancel: threading.Event) -> None:
+        super().__init__()
+        self.fh, self.cancel = fh, cancel
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def read(self, n: int = -1) -> bytes:
+        if self.cancel.is_set():
+            raise UploadError("stopped")
+        return self.fh.read(n)
+
+    def readinto(self, b: Any) -> int:
+        data = self.read(len(b))
+        b[:len(data)] = data
+        return len(data)
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return self.fh.seek(offset, whence)
+
+    def tell(self) -> int:
+        return self.fh.tell()
+
+    def close(self) -> None:
+        self.fh.close()
+        super().close()
+
+
+def _source(src: Source, cancel: Optional[threading.Event] = None) -> tuple[IO[bytes], int]:
     if isinstance(src, (bytes, bytearray)):
-        return io.BytesIO(bytes(src)), len(src)
-    fh = open(src, "rb")
-    return fh, os.fstat(fh.fileno()).st_size
+        fh: IO[bytes] = io.BytesIO(bytes(src))
+        size = len(src)
+    else:
+        fh = open(src, "rb")
+        size = os.fstat(fh.fileno()).st_size
+    return (_Reader(fh, cancel) if cancel is not None else fh), size  # type: ignore[return-value]
 
 
-def temp_name(path: str) -> str:
+def temp_name(path: str, token: str = "") -> str:
     folder, _sep, name = path.rpartition("/")
-    return (folder + "/" if folder else "") + f".{name}.part"
+    return (folder + "/" if folder else "") + f".{name}" + (f".{token}" if token else "") \
+        + ".part"
 
 
 def _creds(dest: Any) -> dict[str, str]:
@@ -144,20 +211,53 @@ def tls_context(ca_file: str = "") -> ssl.SSLContext:
     return ctx
 
 
-def _reason(e: BaseException) -> str:
-    """A library's error as one line for the status (no secrets go into them)."""
+_SFTP_CODES = {2: "no such file or folder", 3: "permission denied", 4: "the server failed",
+               11: "the file is there already", 14: "no space left on the server",
+               15: "the server's quota is exceeded"}
+
+
+def reason(e: BaseException) -> str:
+    """An error as one classified line for the status and the notifications: what kind of
+    failure, a reply code or status, a local system error, never a server's own text."""
+    if isinstance(e, UploadError):
+        return str(e)
     if isinstance(e, ssl.SSLCertVerificationError):
-        return f"the server's certificate is not trusted: {e.verify_message or e}"
-    if isinstance(e, socket.timeout) or isinstance(e, TimeoutError):
+        return f"the server's certificate is not trusted: {e.verify_message or 'verify failed'}"
+    if isinstance(e, ssl.SSLError):
+        return f"TLS failed ({e.reason or type(e).__name__})"
+    if isinstance(e, (socket.timeout, TimeoutError, asyncio.TimeoutError)):
         return "no answer in time"
     if isinstance(e, ConnectionRefusedError):
         return "connection refused"
+    if isinstance(e, (ConnectionResetError, BrokenPipeError, ConnectionAbortedError,
+                      http.client.RemoteDisconnected)):
+        return "the connection was closed"
     if isinstance(e, socket.gaierror):
-        return f"unknown host: {e.strerror or e}"
-    if isinstance(e, OSError) and e.strerror:
-        return f"{e.strerror}" + (f": {e.filename}" if e.filename else "")
-    text = str(e).strip() or type(e).__name__
-    return text.splitlines()[0][:300]
+        return "unknown host"
+    if isinstance(e, ftplib.Error):
+        code = str(e)[:3]
+        return f"the server refused (FTP {code})" if code.isdigit() else "the server refused"
+    if isinstance(e, (http.client.HTTPException, EOFError)):
+        return "not the answer of the protocol expected"
+    mod = type(e).__module__ or ""
+    if mod.startswith("asyncssh"):
+        name = type(e).__name__
+        if name == "PermissionDenied":
+            return "the server refused the user name, password or key"
+        ssh_code: Any = getattr(e, "code", None)
+        if ssh_code is not None and name.startswith("SFTP"):
+            return "SFTP: " + _SFTP_CODES.get(ssh_code, f"error {ssh_code}")
+        if name in ("KeyImportError", "KeyEncryptionError"):
+            return f"the private key can't be read ({name})"
+        return f"the SSH connection failed ({name}" + (f" {ssh_code}" if ssh_code else "") + ")"
+    if isinstance(e, OSError):
+        if mod.startswith("smbprotocol") or mod.startswith("smbclient"):
+            status = getattr(e, "ntstatus", None)
+            return f"SMB: {e.strerror or 'failed'}" + (f" (0x{status:08X})" if isinstance(
+                status, int) else "")
+        if e.strerror:
+            return e.strerror + (f": {e.filename}" if e.filename else "")
+    return type(e).__name__
 
 
 class Destination:
@@ -165,15 +265,25 @@ class Destination:
 
     renames = True
 
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         self.dest = dest
         self.timeout = timeout
+        self.salt = salt or str(getattr(dest, "id", ""))
+        self.cancel = threading.Event()
+
+    def token(self, path: str) -> str:
+        """The temporary name's token of a file (see the module docstring)."""
+        return hashlib.sha256(f"{self.salt}|{getattr(self.dest, 'id', '')}|{path}"
+                              .encode("utf-8")).hexdigest()[:8]
 
     async def connect(self) -> None:
         raise NotImplementedError
 
-    async def exists(self, path: str) -> bool:
+    async def size(self, path: str) -> Optional[int]:
         raise NotImplementedError
+
+    async def exists(self, path: str) -> bool:
+        return await self.size(path) is not None
 
     async def put(self, src: Source, path: str) -> None:
         raise NotImplementedError
@@ -183,7 +293,7 @@ class Destination:
 
     async def check(self) -> str:
         """Test connection: connect, sign in and make sure the folder is there (made when
-        it is not); nothing is written. What was checked, as a line."""
+        it is not); nothing else is written. What was checked, as a line."""
         await self.connect()
         try:
             return await self._check()
@@ -193,6 +303,11 @@ class Destination:
     async def _check(self) -> str:
         raise NotImplementedError
 
+    def _checked_name(self, path: str) -> None:
+        if not allowed_name(path):
+            raise UploadError(f"{path.rsplit('/', 1)[-1]}: not a file name of the archive (it "
+                              "must end in its format's extension)")
+
 
 class _Blocking(Destination):
     """A destination of a blocking library: each call in a worker thread."""
@@ -200,10 +315,11 @@ class _Blocking(Destination):
     async def connect(self) -> None:
         await self._call(self._connect)
 
-    async def exists(self, path: str) -> bool:
-        return await self._call(self._exists, path)
+    async def size(self, path: str) -> Optional[int]:
+        return await self._call(self._size, path)
 
     async def put(self, src: Source, path: str) -> None:
+        self._checked_name(path)
         await self._call(self._put, src, path)
 
     async def close(self) -> None:
@@ -219,19 +335,18 @@ class _Blocking(Destination):
         except UploadError:
             raise
         except Exception as e:
-            raise UploadError(_reason(e)) from e
+            raise UploadError(reason(e)) from e
 
     def _put(self, src: Source, path: str) -> None:
         folder = path.rpartition("/")[0]
-        if folder:
-            self._makedirs(folder)
+        self._makedirs(folder)
         if not self.renames:
             self._write(src, path)
             return
-        tmp = temp_name(path)
+        tmp = temp_name(path, self.token(path))
         self._write(src, tmp)
-        if self._exists(path):
-            raise UploadError(f"{path} exists already")
+        if self._size(path) is not None:
+            raise NameTaken(f"{path} is there already")
         self._rename(tmp, path)
 
     def _check_sync(self) -> str:
@@ -243,7 +358,7 @@ class _Blocking(Destination):
     def _close(self) -> None:
         pass
 
-    def _exists(self, path: str) -> bool:
+    def _size(self, path: str) -> Optional[int]:
         raise NotImplementedError
 
     def _makedirs(self, folder: str) -> None:
@@ -258,33 +373,75 @@ class _Blocking(Destination):
 
 # ---------------------------------------------------------------------------- folder
 class FolderDestination(_Blocking):
+    def _base(self) -> str:
+        return str(self.dest.folder or "")
+
     def _path(self, rel: str) -> str:
-        base = str(self.dest.folder or "")
-        return os.path.join(base, *[p for p in rel.split("/") if p])
+        return os.path.join(self._base(), *[p for p in rel.split("/") if p])
+
+    def _inside(self, full: str) -> None:
+        """Refuse a path whose folder leads out of the destination's folder (a link)."""
+        base = os.path.realpath(self._base())
+        real = os.path.realpath(os.path.dirname(full))
+        if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
+            raise UploadError(f"{full}: outside the destination's folder (a link leads out)")
+
+    def _connect(self) -> None:
+        base = self._base()
+        if base.startswith("\\\\") and not getattr(self.dest, "service_account", False):
+            raise UploadError("a UNC path signs in as this computer's service account: tick "
+                              "“authenticate as the service account” to allow it")
 
     def _check_sync(self) -> str:
-        base = str(self.dest.folder or "")
+        base = self._base()
         os.makedirs(base, exist_ok=True)
         if not os.access(base, os.W_OK):
             raise UploadError(f"{base}: this computer's account of ser2netweb can't write there")
         return f"the folder {base} is there and can be written"
 
-    def _exists(self, path: str) -> bool:
-        return os.path.lexists(self._path(path))
+    def _size(self, path: str) -> Optional[int]:
+        try:
+            return os.lstat(self._path(path)).st_size
+        except FileNotFoundError:
+            return None
 
     def _makedirs(self, folder: str) -> None:
-        os.makedirs(self._path(folder), exist_ok=True)
+        full = self._path(folder)
+        os.makedirs(full, exist_ok=True)
+        self._inside(os.path.join(full, "x"))
 
     def _write(self, src: Source, path: str) -> None:
-        fh, _size = _source(src)
-        with fh, open(self._path(path), "wb") as out:
-            shutil.copyfileobj(fh, out, 1024 * 1024)
+        full = self._path(path)
+        self._inside(full)
+        fh, _size = _source(src, self.cancel)
+        fd = os.open(full, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NOFOLLOW", 0), 0o640)
+        with fh, os.fdopen(fd, "wb") as out:
+            while chunk := fh.read(COPY_CHUNK):
+                out.write(chunk)
             out.flush()
             with contextlib.suppress(OSError):
                 os.fsync(out.fileno())
 
     def _rename(self, old: str, new: str) -> None:
-        os.rename(self._path(old), self._path(new))   # (new was checked: not there)
+        src, dst = self._path(old), self._path(new)
+        self._inside(dst)
+        if sys.platform == "win32":   # (a rename never replaces a file on Windows)
+            try:
+                os.rename(src, dst)
+            except FileExistsError:
+                raise NameTaken(f"{new} is there already") from None
+            return
+        try:   # (a link never replaces a file; then the temporary name goes)
+            os.link(src, dst)
+        except FileExistsError:
+            raise NameTaken(f"{new} is there already") from None
+        except OSError:   # (no hard links there: a share, FAT)
+            if os.path.lexists(dst):
+                raise NameTaken(f"{new} is there already") from None
+            os.rename(src, dst)
+            return
+        os.unlink(src)
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
@@ -302,8 +459,8 @@ class _ReusingFTP_TLS(ftplib.FTP_TLS):
 
 
 class FtpDestination(_Blocking):
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
-        super().__init__(dest, timeout)
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
+        super().__init__(dest, timeout, salt)
         self.ftp: Optional[ftplib.FTP] = None
         self._made: set[str] = set()
 
@@ -334,10 +491,6 @@ class FtpDestination(_Blocking):
             if isinstance(ftp, ftplib.FTP_TLS):
                 ftp.prot_p()
             ftp.voidcmd("TYPE I")
-        except ftplib.error_perm as e:
-            with contextlib.suppress(Exception):
-                ftp.close()
-            raise UploadError(f"the server refused: {_reason(e)}") from e
         except BaseException:
             with contextlib.suppress(Exception):
                 ftp.close()
@@ -370,18 +523,18 @@ class FtpDestination(_Blocking):
         return (f"signed in to {self.dest.host}" + (" over TLS" if self.tls else "")
                 + (f"; the folder {base} is there" if base else ""))
 
-    def _exists(self, path: str) -> bool:
+    def _size(self, path: str) -> Optional[int]:
         ftp, full = self._f(), self._base(path)
         try:
-            ftp.size(full)
-            return True
+            return ftp.size(full)
         except ftplib.error_perm as e:
             if str(e)[:3] == "550":
                 folder, _sep, name = full.rpartition("/")
                 try:   # (a server that answers SIZE 550 for a folder, too)
-                    return name in [n.rsplit("/", 1)[-1] for n in ftp.nlst(folder or ".")]
+                    names = [n.rsplit("/", 1)[-1] for n in ftp.nlst(folder or ".")]
                 except ftplib.error_perm:
-                    return False
+                    return None
+                return -1 if name in names else None
             raise
 
     def _makedirs(self, folder: str) -> None:
@@ -401,7 +554,7 @@ class FtpDestination(_Blocking):
             self._made.add(p)
 
     def _write(self, src: Source, path: str) -> None:
-        fh, _size = _source(src)
+        fh, _size = _source(src, self.cancel)
         with fh:
             self._f().storbinary(f"STOR {self._base(path)}", fh, 64 * 1024)
 
@@ -415,8 +568,8 @@ class SmbDestination(_Blocking):
 
     client: Any = None   # (tests put a stand-in here)
 
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
-        super().__init__(dest, timeout)
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
+        super().__init__(dest, timeout, salt)
         self.cache: dict[str, Any] = {}
 
     def _smb(self) -> Any:
@@ -438,8 +591,11 @@ class SmbDestination(_Blocking):
         creds = _creds(self.dest)
         if not [p for p in str(self.dest.folder or "").replace("/", "\\").split("\\") if p]:
             raise UploadError("the share is missing (share/folder)")
-        self._smb().register_session(self.dest.host, username=self.dest.username or None,
-                                     password=creds.get("password") or None,
+        if not self.dest.username or not creds.get("password"):
+            # (without them Windows would sign in with this computer's own account)
+            raise UploadError("SMB needs a user name and a password")
+        self._smb().register_session(self.dest.host, username=self.dest.username,
+                                     password=creds["password"],
                                      port=self.dest.port or 445,
                                      encrypt=not self.dest.plain_trusted,
                                      connection_timeout=int(self.timeout),
@@ -453,25 +609,34 @@ class SmbDestination(_Blocking):
         self._smb().makedirs(self._unc(), exist_ok=True, **self._kw())
         return f"signed in to {self.dest.host}; {self._unc()} is there"
 
-    def _exists(self, path: str) -> bool:
-        return bool(self._smb().path.exists(self._unc(path), **self._kw()))
+    def _size(self, path: str) -> Optional[int]:
+        try:
+            return int(self._smb().stat(self._unc(path), **self._kw()).st_size)
+        except OSError as e:
+            if isinstance(e, FileNotFoundError) or e.errno == errno.ENOENT:
+                return None
+            raise
 
     def _makedirs(self, folder: str) -> None:
         self._smb().makedirs(self._unc(folder), exist_ok=True, **self._kw())
 
     def _write(self, src: Source, path: str) -> None:
-        fh, _size = _source(src)
+        fh, _size = _source(src, self.cancel)
         with fh, self._smb().open_file(self._unc(path), mode="wb", **self._kw()) as out:
-            shutil.copyfileobj(fh, out, 1024 * 1024)
+            while chunk := fh.read(COPY_CHUNK):
+                out.write(chunk)
 
     def _rename(self, old: str, new: str) -> None:
-        self._smb().rename(self._unc(old), self._unc(new), **self._kw())
+        try:
+            self._smb().rename(self._unc(old), self._unc(new), **self._kw())
+        except FileExistsError:
+            raise NameTaken(f"{new} is there already") from None
 
 
 # ---------------------------------------------------------------------------- HTTP (WebDAV, S3)
 class _Http(_Blocking):
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
-        super().__init__(dest, timeout)
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
+        super().__init__(dest, timeout, salt)
         self.conn: Optional[http.client.HTTPConnection] = None
 
     def _url(self) -> urllib.parse.SplitResult:
@@ -528,10 +693,17 @@ class _Http(_Blocking):
                     raise
         raise AssertionError("unreachable")
 
+    @staticmethod
+    def _length(hdrs: dict[str, str]) -> int:
+        try:
+            return int(hdrs.get("content-length", ""))
+        except ValueError:
+            return -1
+
 
 class WebDavDestination(_Http):
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
-        super().__init__(dest, timeout)
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
+        super().__init__(dest, timeout, salt)
         self._made: set[str] = set()
 
     def _path(self, rel: str = "") -> str:
@@ -563,12 +735,12 @@ class WebDavDestination(_Http):
             raise self._status_error("PROPFIND", status)
         return f"signed in to {self._host()[0]}; {self._path('') or '/'} is there"
 
-    def _exists(self, path: str) -> bool:
-        status, _h, _b = self._request("HEAD", self._path(path), self._headers())
+    def _size(self, path: str) -> Optional[int]:
+        status, hdrs, _b = self._request("HEAD", self._path(path), self._headers())
         if status in (200, 204):
-            return True
+            return self._length(hdrs)
         if status == 404:
-            return False
+            return None
         raise self._status_error("HEAD", status)
 
     def _makedirs(self, folder: str) -> None:
@@ -584,7 +756,7 @@ class WebDavDestination(_Http):
             self._made.add(p)
 
     def _write(self, src: Source, path: str) -> None:
-        fh, size = _source(src)
+        fh, size = _source(src, self.cancel)
         with fh:
             status, _h, _b = self._request("PUT", self._path(path), self._headers(
                 {"Content-Length": str(size), "Content-Type": "application/octet-stream"}), fh)
@@ -597,13 +769,20 @@ class WebDavDestination(_Http):
         status, _h, _b = self._request("MOVE", self._path(old), self._headers(
             {"Destination": dest, "Overwrite": "F"}))
         if status == 412:
-            raise UploadError(f"{new} exists already")
+            raise NameTaken(f"{new} is there already")
         if status not in (201, 204):
             raise self._status_error("MOVE", status)
 
 
+_S3_CODE = re.compile(r"[A-Za-z]{1,64}")
+
+
 class S3Destination(_Http):
-    renames = False   # (an object appears whole or not at all)
+    """S3: no rename (an object appears whole or not at all); every PUT is conditional
+    (If-None-Match: *), so an object is never replaced, also with a key that may not read
+    (HEAD answers 403 then, which counts as "not there")."""
+
+    renames = False
 
     def _base_host(self) -> str:
         return self._host_header()
@@ -649,7 +828,9 @@ class S3Destination(_Http):
                "InvalidAccessKeyId": "the access key is not known",
                "NoSuchBucket": "there is no such bucket",
                "AccessDenied": "not allowed",
-               "AuthorizationHeaderMalformed": "the region is wrong"}.get(code, code)
+               "AuthorizationHeaderMalformed": "the region is wrong"}.get(code)
+        if why is None:
+            why = code if _S3_CODE.fullmatch(code) else ""
         return UploadError(f"{what}: HTTP {status}" + (f" ({why})" if why else ""))
 
     def _check_sync(self) -> str:
@@ -661,38 +842,67 @@ class S3Destination(_Http):
             raise UploadError(f"the bucket: HTTP {status}" + (f" ({why})" if why else ""))
         return f"the bucket {self.dest.bucket} answers and takes this key"
 
-    def _exists(self, path: str) -> bool:
+    def _size(self, path: str) -> Optional[int]:
         p, headers = self._signed("HEAD", path, sigv4.EMPTY_SHA256)
-        status, _h, body = self._request("HEAD", p, headers)
+        status, hdrs, body = self._request("HEAD", p, headers)
         if status == 200:
-            return True
-        if status in (404, 403):   # (403: a key without s3:ListBucket can't tell)
-            return False
+            return self._length(hdrs)
+        if status in (404, 403):   # (403: a key without s3:GetObject can't tell)
+            return None
         raise self._error("HEAD", status, body)
 
     def _makedirs(self, folder: str) -> None:
         pass   # (no folders: the key has the "/")
 
     def _write(self, src: Source, path: str) -> None:
-        fh, size = _source(src)
+        fh, size = _source(src, self.cancel)
         with fh:
             digest = hashlib.sha256()
-            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            while chunk := fh.read(COPY_CHUNK):
                 digest.update(chunk)
             p, headers = self._signed("PUT", path, digest.hexdigest(), {
-                "content-length": str(size), "content-type": "application/octet-stream"})
+                "content-length": str(size), "content-type": "application/octet-stream",
+                "if-none-match": "*"})
             status, _h, body = self._request("PUT", p, headers, fh)
+        if status == 412:
+            raise NameTaken(f"{path} is there already")
         if status not in (200, 201, 204):
             raise self._error("PUT", status, body)
 
 
 # ---------------------------------------------------------------------------- SFTP
+class _SshLoop:
+    """A thread with an event loop of its own, where all of one SFTP destination's
+    asyncssh work runs (the main loop only waits for its results)."""
+
+    def __init__(self) -> None:
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._run, name="archive-sftp", daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+        self.loop.close()
+
+    async def run(self, coro: Any) -> Any:
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, self.loop))
+
+    def stop(self) -> None:
+        if self.loop.is_running():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(10)
+
+
 class SftpDestination(Destination):
-    def __init__(self, dest: Any, timeout: float = TIMEOUT_S) -> None:
-        super().__init__(dest, timeout)
+    """SFTP; every asyncssh call in an _SshLoop (see the module docstring)."""
+
+    def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
+        super().__init__(dest, timeout, salt)
         self.conn: Any = None
         self.sftp: Any = None
         self._made: set[str] = set()
+        self._ssh: Optional[_SshLoop] = None
 
     def _path(self, rel: str = "") -> str:
         base = str(self.dest.folder or "").replace("\\", "/").rstrip("/")
@@ -701,43 +911,57 @@ class SftpDestination(Destination):
             return rel or "."
         return posixpath.join(base, rel) if rel else base
 
+    async def _in_ssh(self, coro: Any) -> Any:
+        if self._ssh is None:
+            self._ssh = _SshLoop()
+        return await self._ssh.run(coro)
+
     async def fetch_key(self) -> tuple[str, str]:
         """The server's host key: (OpenSSH line "ssh-ed25519 AAAA...", "SHA256:...")."""
+        return await self._in_ssh(self._fetch_key())
+
+    async def _fetch_key(self) -> tuple[str, str]:
         import asyncssh
 
         try:
             key = await asyncio.wait_for(asyncssh.get_server_host_key(
                 self.dest.host, self.dest.port or 22, config=None), self.timeout)
-        except asyncio.TimeoutError:
-            raise UploadError("no answer in time") from None
-        except (OSError, asyncssh.Error) as e:
-            raise UploadError(_reason(e)) from e
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            raise UploadError(reason(e)) from e
         if key is None:
             raise UploadError("the server showed no host key")
         return key_line(key), key.get_fingerprint("sha256")
 
     async def connect(self) -> None:
+        await self._in_ssh(self._connect())
+
+    async def _connect(self) -> None:
         import asyncssh
 
         if not self.dest.host_key:
-            line, fp = await self.fetch_key()
+            line, fp = await self._fetch_key()
             raise HostKeyUnknown(line, fp)
         try:
             pinned = asyncssh.import_public_key(self.dest.host_key)
         except (asyncssh.KeyImportError, ValueError) as e:
-            raise UploadError(f"the pinned host key can't be read: {e}") from e
+            raise UploadError(f"the pinned host key can't be read ({type(e).__name__})") from e
         creds = _creds(self.dest)
         opts: dict[str, Any] = {
             "port": self.dest.port or 22, "username": self.dest.username or None,
             "known_hosts": ([pinned], [], []), "config": None, "agent_path": None,
             "client_keys": None, "password": creds.get("password") or None,
-            "connect_timeout": self.timeout, "keepalive_interval": 30}
+            "connect_timeout": self.timeout, "keepalive_interval": 30,
+            "gss_auth": False, "gss_kex": False, "x509_trusted_certs": None}
         if creds.get("ssh_key"):
             try:
                 opts["client_keys"] = [asyncssh.import_private_key(
                     creds["ssh_key"], creds.get("ssh_key_passphrase") or None)]
+            except asyncssh.KeyEncryptionError as e:
+                raise UploadError("the private key can't be decrypted: its passphrase is "
+                                  "wrong, or an encrypted OpenSSH key without bcrypt "
+                                  f"installed ({type(e).__name__})") from e
             except (asyncssh.KeyImportError, ValueError) as e:
-                raise UploadError(f"the private key can't be read: {e}") from e
+                raise UploadError(f"the private key can't be read ({type(e).__name__})") from e
         if opts["password"] is None:
             opts.pop("password")
         try:
@@ -745,22 +969,24 @@ class SftpDestination(Destination):
                                                self.timeout + 5)
             self.sftp = await asyncio.wait_for(self.conn.start_sftp_client(), self.timeout)
         except asyncssh.HostKeyNotVerifiable:
-            await self.close()
-            line, fp = await self.fetch_key()
+            await self._close()
+            line, fp = await self._fetch_key()
             raise HostKeyChanged(line, fp, f"the server showed another host key ({fp}) than "
                                  "the one confirmed: if it was changed on purpose, confirm "
                                  "the new one") from None
-        except asyncssh.PermissionDenied as e:
-            await self.close()
-            raise UploadError("the server refused the user name, password or key") from e
-        except asyncio.TimeoutError:
-            await self.close()
-            raise UploadError("no answer in time") from None
-        except (OSError, asyncssh.Error) as e:
-            await self.close()
-            raise UploadError(_reason(e)) from e
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            await self._close()
+            raise UploadError(reason(e)) from e
 
     async def close(self) -> None:
+        ssh, self._ssh = self._ssh, None
+        if ssh is None:
+            return
+        with contextlib.suppress(Exception):
+            await ssh.run(self._close())
+        await asyncio.to_thread(ssh.stop)
+
+    async def _close(self) -> None:
         sftp, conn, self.sftp, self.conn = self.sftp, self.conn, None, None
         if sftp is not None:
             with contextlib.suppress(Exception):
@@ -770,59 +996,85 @@ class SftpDestination(Destination):
                 conn.close()
                 await asyncio.wait_for(conn.wait_closed(), 5)
 
-    async def _do(self, coro: Any) -> Any:
+    async def _do(self, coro: Any, timeout: Optional[float] = None) -> Any:
         import asyncssh
 
         try:
-            return await asyncio.wait_for(coro, self.timeout)
-        except asyncio.TimeoutError:
-            raise UploadError("no answer in time") from None
-        except (OSError, asyncssh.Error) as e:
-            raise UploadError(_reason(e)) from e
+            return await asyncio.wait_for(coro, timeout or self.timeout)
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            raise UploadError(reason(e)) from e
 
     async def _check(self) -> str:
+        return await self._in_ssh(self._check_ssh())
+
+    async def _check_ssh(self) -> str:
         base = self._path()
         if base != ".":
-            await self._makedirs("")
+            await self._makedirs(base)
         return f"signed in to {self.dest.host}" + (f"; {base} is there" if base != "." else "")
 
-    async def exists(self, path: str) -> bool:
-        if self.sftp is None:
-            await self.connect()
-        return bool(await self._do(self.sftp.exists(self._path(path))))
+    async def size(self, path: str) -> Optional[int]:
+        return await self._in_ssh(self._size(path))
 
-    async def _makedirs(self, folder: str) -> None:
-        full = self._path(folder)
+    async def _size(self, path: str) -> Optional[int]:
+        import asyncssh
+
+        if self.sftp is None:
+            await self._connect()
+        try:
+            attrs = await asyncio.wait_for(self.sftp.stat(self._path(path)), self.timeout)
+        except asyncssh.SFTPNoSuchFile:
+            return None
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            raise UploadError(reason(e)) from e
+        return attrs.size if attrs.size is not None else -1
+
+    async def _makedirs(self, full: str) -> None:
         if full in self._made or full == ".":
             return
         await self._do(self.sftp.makedirs(full, exist_ok=True))
         self._made.add(full)
 
     async def put(self, src: Source, path: str) -> None:
+        self._checked_name(path)
+        await self._in_ssh(self._put(src, path))
+
+    async def _put(self, src: Source, path: str) -> None:
+        import asyncssh
+
         if self.sftp is None:
-            await self.connect()
+            await self._connect()
         folder = path.rpartition("/")[0]
-        if folder or self._path() != ".":
-            await self._makedirs(folder)
-        tmp = self._path(temp_name(path))
+        await self._makedirs(self._path(folder))
+        tmp = self._path(temp_name(path, self.token(path)))
+        cancel = self.cancel
+
+        def progress(_src: Any, _dst: Any, _done: int, _total: int) -> None:
+            if cancel.is_set():
+                raise UploadError("stopped")
+
         if isinstance(src, (bytes, bytearray)):
             async def write() -> None:
                 async with self.sftp.open(tmp, "wb") as fh:
                     await fh.write(bytes(src))
             await self._do(write())
         else:
-            await self._do_put(src, tmp)
-        if await self.exists(path):
-            raise UploadError(f"{path} exists already")
-        await self._do(self.sftp.rename(tmp, self._path(path)))
-
-    async def _do_put(self, local: str, remote: str) -> None:
-        import asyncssh
-
-        try:  # (a big file takes longer than one timeout: no limit, the keepalive notices)
-            await self.sftp.put(local, remote)
-        except (OSError, asyncssh.Error) as e:
-            raise UploadError(_reason(e)) from e
+            try:   # (a big file takes longer than one timeout: the keepalive notices)
+                await self.sftp.put(src, tmp, progress_handler=progress)
+            except UploadError:
+                raise
+            except (OSError, asyncssh.Error) as e:
+                raise UploadError(reason(e)) from e
+        if await self._size(path) is not None:
+            raise NameTaken(f"{path} is there already")
+        try:   # (SFTP's rename never replaces a file)
+            await asyncio.wait_for(self.sftp.rename(tmp, self._path(path)), self.timeout)
+        except asyncssh.SFTPFailure:
+            if await self._size(path) is not None:
+                raise NameTaken(f"{path} is there already") from None
+            raise UploadError("SFTP: the rename failed") from None
+        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+            raise UploadError(reason(e)) from e
 
 
 def key_line(key: Any) -> str:
@@ -848,10 +1100,11 @@ _KINDS = {"folder": FolderDestination, "sftp": SftpDestination, "ftps": FtpDesti
           "s3": S3Destination}
 
 
-def open_destination(dest: Any, timeout: float = TIMEOUT_S) -> Destination:
-    """The Destination of a config.ArchiveDestination (nothing connects yet)."""
+def open_destination(dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> Destination:
+    """The Destination of a config.ArchiveDestination (nothing connects yet); `salt`:
+    this node's id, for the temporary names."""
     try:
-        return _KINDS[dest.protocol](dest, timeout)
+        return _KINDS[dest.protocol](dest, timeout, salt)
     except KeyError:
         raise UploadError(f"no such kind of destination: {dest.protocol}") from None
 
@@ -876,6 +1129,7 @@ def describe(dest: Any) -> str:
     return f"{p}://{who}{dest.host}{port}/" + folder.lstrip("/")
 
 
-__all__ = ["PROTOCOLS", "Protocol", "UploadError", "HostKeyUnknown", "HostKeyChanged",
-           "Destination", "open_destination", "unavailable", "default_port", "describe",
-           "fingerprint", "key_line", "temp_name", "tls_context"]
+__all__ = ["PROTOCOLS", "Protocol", "UploadError", "NameTaken", "HostKeyUnknown",
+           "HostKeyChanged", "Destination", "open_destination", "unavailable", "default_port",
+           "describe", "fingerprint", "key_line", "temp_name", "tls_context", "reason",
+           "allowed_name", "EXTENSIONS"]

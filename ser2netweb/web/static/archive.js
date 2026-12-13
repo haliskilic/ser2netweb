@@ -72,10 +72,16 @@
       box.textContent = texts.testing;
       btn.disabled = true;
       call("POST", "/" + encodeURIComponent(id) + "/test").then(function (data) {
-        showResult(box, data, function (key) {
+        // (a changed key is confirmed only in the destination's form)
+        showResult(box, data, data.changed ? null : function (key) {
           call("PUT", "/" + encodeURIComponent(id) + "/host-key", {host_key: key})
             .then(function () { window.location.reload(); });
         });
+        if (data.changed) {
+          var note = document.createElement("div");
+          note.textContent = texts.changed_edit;
+          box.appendChild(note);
+        }
       }).catch(function (e) {
         showResult(box, {ok: false, detail: String(e)});
       }).then(function () { btn.disabled = false; });
@@ -129,7 +135,8 @@
       id: value("id"), name: value("name") || "test", protocol: k, host: value("host"),
       port: value("port") || 0, bucket: value("bucket"), region: value("region"),
       s3_addressing: value("s3_addressing") || "path", ca_file: value("ca_file"),
-      plain_trusted: checked("plain_trusted"), host_key: value("host_key"),
+      plain_trusted: checked("plain_trusted"), service_account: checked("service_account"),
+      host_key: value("host_key"),
       folder: value(folders[k] || "folder_remote"),
       url: (k === "webdav" || k === "s3") ? value("url_" + k) : "",
       username: value(k === "s3" ? "access_key" : "dest_username"),

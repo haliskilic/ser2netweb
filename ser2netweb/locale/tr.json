@@ -4054,7 +4054,6 @@
   "Set the backup passphrase below first: backups are never sent unencrypted.": "Önce aşağıda yedek parolasını belirle: yedekler hiçbir zaman şifrelenmeden gönderilmez.",
   "Test connection signs in and checks the folder (made when it is not there); it writes no file.": "Bağlantıyı sına oturum açar ve klasörü denetler (yoksa oluşturur); hiçbir dosya yazmaz.",
   "Backup passphrase": "Yedek parolası",
-  "Configuration backups go to a destination only encrypted (AES-256-GCM, with a key derived from this passphrase). ser2netweb keeps only that key, never the passphrase: without the passphrase nobody can decrypt a backup. To decrypt one: ser2netweb backup decrypt FILE.": "Yapılandırma yedekleri bir hedefe yalnızca şifrelenmiş olarak gider (AES-256-GCM, bu paroladan türetilen bir anahtarla). ser2netweb parolayı hiçbir zaman saklamaz, yalnızca o anahtarı saklar: parola olmadan hiç kimse bir yedeğin şifresini çözemez. Birinin şifresini çözmek için: ser2netweb backup decrypt DOSYA.",
   "Encrypted backups need <span class=\"mono\">cryptography</span>: <span class=\"mono\">%(command)s</span>": "Şifrelenmiş yedekler için <span class=\"mono\">cryptography</span> gerekir: <span class=\"mono\">%(command)s</span>",
   "set": "belirlendi",
   "not set": "belirlenmedi",
@@ -4096,7 +4095,6 @@
   "The file name template must end with a file name, not with “/”.": "Dosya adı şablonu “/” ile değil, bir dosya adıyla bitmeli.",
   "{0} is not a time format.": "{0} bir zaman biçimi değil.",
   "The file name template gives no file name.": "Dosya adı şablonu bir dosya adı vermiyor.",
-  "The file name is longer than {0} characters.": "Dosya adı {0} karakterden uzun.",
   "An archive destination needs an ID of 16 hex digits.": "Bir arşiv hedefinin 16 onaltılık basamaklı bir kimliği olmalı.",
   "A destination’s name is 1 to {0} characters, no control characters.": "Bir hedefin adı 1 ile {0} karakter arasındadır, denetim karakteri içermez.",
   "{0} is not a kind of archive destination (one of {1}).": "{0} bir arşiv hedefi türü değil ({1} türlerinden biri).",
@@ -4116,5 +4114,13 @@
   "{0} is not a format for serial and network lines (one of {1}).": "{0} seri ve ağ hatları için bir biçim değil ({1} biçimlerinden biri).",
   "{0} is not a format for CAN buses (one of {1}).": "{0} CAN hatları için bir biçim değil ({1} biçimlerinden biri).",
   "The schedule is hourly, daily or when a segment closes.": "Zamanlama saatlik, günlük ya da bir segment kapandığında olur.",
-  "The lines are all, or a list of line keys (m-… for a mapping, c-… for a CAN bus).": "Hatlar ya hepsidir ya da hat anahtarlarının bir listesidir (eşleme için m-…, CAN hattı için c-…)."
+  "The lines are all, or a list of line keys (m-… for a mapping, c-… for a CAN bus).": "Hatlar ya hepsidir ya da hat anahtarlarının bir listesidir (eşleme için m-…, CAN hattı için c-…).",
+  "A UNC path signs in to its server as this computer’s service account: tick “Authenticate as the service account” to allow it.": "Bir UNC yolu, sunucusunda bu bilgisayarın hizmet hesabıyla oturum açar: buna izin vermek için “Hizmet hesabıyla kimlik doğrula” seçeneğini işaretle.",
+  "A changed host key is confirmed only in the destination’s form: Edit, then Test connection there.": "Değişmiş bir ana makine anahtarı yalnızca hedefin formunda onaylanır: Düzenle, ardından orada Bağlantıyı sına.",
+  "Authenticate as the service account (Windows, a UNC path to a server’s share: Windows signs in there with this computer’s own account; point it only at a server of your own)": "Hizmet hesabıyla kimlik doğrula (Windows, bir sunucunun paylaşımına giden UNC yolu: Windows orada bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin)",
+  "Configuration backups go to a destination only encrypted to a key pair this passphrase gives (X25519 and AES-256-GCM). ser2netweb keeps only the public key: neither this node nor a copy of its configuration can decrypt a backup; only the passphrase can. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.": "Yapılandırma yedekleri bir hedefe yalnızca bu parolanın verdiği anahtar çiftine şifrelenmiş olarak gider (X25519 ve AES-256-GCM). ser2netweb yalnızca açık anahtarı saklar: ne bu düğüm ne de yapılandırmasının bir kopyası bir yedeğin şifresini çözebilir; yalnızca parola çözebilir. Oturum anahtarı yedeklere konmaz. Birinin şifresini çözmek için: ser2netweb backup decrypt DOSYA.",
+  "SMB needs a user name and a password (never this computer’s own sign-in).": "SMB için bir kullanıcı adı ve parola gerekir (hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz).",
+  "The file name is longer than {0} bytes.": "Dosya adı {0} bayttan uzun.",
+  "The server, its port, the account or the folder changed: type the password and keys again (a stored one goes only to where it was saved for).": "Sunucu, portu, hesap ya da klasör değişti: parolayı ve anahtarları yeniden yaz (saklanan bir sır yalnızca kaydedildiği yere gider).",
+  "some lines failed": "bazı hatlar başarısız"
 }

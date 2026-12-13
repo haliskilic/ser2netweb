@@ -25,7 +25,10 @@ A template is free text with fields in braces; "/" makes subfolders:
 Local time is this computer's time zone (`tz` for another). What a field gives and the free
 text are made safe for every kind of destination: each part of the path keeps letters,
 digits and . _ - + = @ , ( ) ~; anything else becomes "_" (also a part that is only dots,
-and Windows' reserved names such as CON or COM1). A file whose name is taken already gets
+and Windows' reserved names such as CON or COM1). A file's name always ends in its
+format's extension ({ext} is added when the template does not end with it). Lengths are
+counted in UTF-8 bytes: a field's text at most FIELD_MAX, a folder's name PART_MAX, a
+file's name NAME_MAX (the middle cut out, the start, the times and the extension stay). A file whose name is taken already gets
 "-2", "-3", ... before its extension (with_suffix): ser2netweb never writes over a file.
 Standard library only.
 """
@@ -47,8 +50,14 @@ BACKUP_FIELDS = ("node", "host", "date", "time", "utc_date", "utc_time", "seq", 
 # the fields that make one file's name differ from the one before
 CHANGING = frozenset({"time", "start", "end", "utc_time", "seq"})
 TEMPLATE_MAX = 500
-PART_MAX = 200          # one folder or file name, after rendering
-PATH_MAX = 1000
+# Lengths in UTF-8 bytes (what filesystems and protocols count: 255 for a name on most
+# filesystems and shares): a folder's name; a file's, with room for what is added to it
+# (".<name>.<token>.part", "-1000", ".sha256"); a field's own text; the whole path (an S3
+# key is at most 1024 bytes, with the destination's prefix)
+PART_MAX = 240
+NAME_MAX = 200
+FIELD_MAX = 64
+PATH_MAX = 900
 SUFFIX_MAX = 1000       # "-2" ... "-1000": then the upload fails
 _SAFE_PUNCT = frozenset("._-+=@,()~")
 _RESERVED = re.compile(r"(?i)(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?")
@@ -128,9 +137,40 @@ def safe_part(text: str) -> str:
         out = out.replace(".", "_") if out else "_"
     if _RESERVED.fullmatch(out):
         out = "_" + out
-    if len(out) > PART_MAX:
-        out = out[:PART_MAX]
-    return out
+    return fit(out, PART_MAX)
+
+
+def _cut(text: str, limit: int) -> str:
+    """The longest start of `text` of at most `limit` UTF-8 bytes (whole characters)."""
+    data = text.encode("utf-8")
+    if len(data) <= limit:
+        return text
+    return data[:limit].decode("utf-8", "ignore")
+
+
+def fit(part: str, limit: int, keep: str = "") -> str:
+    """A name of at most `limit` UTF-8 bytes: its middle cut out ("~" in its place), so the
+    start and the end (the times, `keep`: the extension) stay."""
+    if len(part.encode("utf-8")) <= limit:
+        return part
+    tail = keep if keep and part.endswith(keep) else ""
+    stem = part[:len(part) - len(tail)] if tail else part
+    room = limit - len(tail.encode("utf-8")) - 1
+    if room < 2:
+        return _cut(part, limit)
+    head = _cut(stem, room // 2)
+    end_room = room - len(head.encode("utf-8"))
+    end = stem[::-1]
+    end = _cut(end, end_room)[::-1] if end_room > 0 else ""
+    return head + "~" + end + tail
+
+
+def with_ext(path: str, ext: str) -> str:
+    """`path` ending in ".<ext>" (the format's extension: added when the template's name
+    does not end with it)."""
+    if not ext or path.endswith("." + ext):
+        return path
+    return path + "." + ext
 
 
 def _times(ns: Optional[int], tz: Optional[datetime.tzinfo]) -> tuple[datetime.datetime,
@@ -147,7 +187,8 @@ def values_of(start_ns: Optional[int], end_ns: Optional[int], values: dict[str, 
     local, utc = _times(start_ns, tz)
     local_end, _utc_end = _times(end_ns if end_ns is not None else start_ns, tz)
     seq = values.get("seq")
-    out = {k: "" if values.get(k) is None else str(values[k]) for k in FIELDS}
+    out = {k: "" if values.get(k) is None else _cut(str(values[k]), FIELD_MAX)
+           for k in FIELDS}
     out.update(date=local.strftime("%Y-%m-%d"), time=local.strftime("%H%M%S"),
                start=local.strftime("%Y%m%d-%H%M%S"), end=local_end.strftime("%Y%m%d-%H%M%S"),
                utc_date=utc.strftime("%Y-%m-%d"), utc_time=utc.strftime("%H%M%S"),
@@ -160,7 +201,8 @@ def values_of(start_ns: Optional[int], end_ns: Optional[int], values: dict[str, 
 
 def render(template: str, values: dict[str, Any], start_ns: Optional[int],
            end_ns: Optional[int] = None, tz: Optional[datetime.tzinfo] = None) -> str:
-    """The relative path ("a/b/c.log") a file goes to (see the module docstring). Raises
+    """The relative path ("a/b/c.log") a file goes to (see the module docstring), ending
+    in ".<ext>" (values["ext"]), each part within its length in bytes. Raises
     TemplateError."""
     pieces = parse(template)
     text = values_of(start_ns, end_ns, values, tz)
@@ -182,9 +224,11 @@ def render(template: str, values: dict[str, Any], start_ns: Optional[int],
     parts = [safe_part(p) for p in joined.split("/") if p.strip()]
     if not parts:
         raise TemplateError(_("The file name template gives no file name."))
+    ext = str(values.get("ext") or "")
+    parts[-1] = fit(with_ext(parts[-1], ext), NAME_MAX, "." + ext if ext else "")
     path = "/".join(parts)
-    if len(path) > PATH_MAX:
-        raise TemplateError(_("The file name is longer than {0} characters.").format(PATH_MAX))
+    if len(path.encode("utf-8")) > PATH_MAX:
+        raise TemplateError(_("The file name is longer than {0} bytes.").format(PATH_MAX))
     return path
 
 

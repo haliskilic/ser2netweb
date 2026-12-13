@@ -21,10 +21,16 @@ asyncssh's own server for SFTP):
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
 tests). Run: python3 tests/test_history_archive_protocols.py
 """
+import asyncio
 import hashlib
 import os
 import random
+import re
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import types
 
 from _asgi import App
@@ -150,6 +156,40 @@ def test_sftp():
                 dest.id))
             assert _round(a, dest) is True, arch.status(dest.id)
             assert "up/node-p/PLC/PLC_000002.csv" in _files(root)
+            # an OpenSSH key with a passphrase (bcrypt), loaded and used off the main loop
+            if need("bcrypt", what="OpenSSH private keys with a passphrase"):
+                threads, options = [], []
+                real_connect = asyncssh.connect
+
+                def spy(*args, **kw):
+                    threads.append(threading.get_ident())
+                    options.append(kw)
+                    return real_connect(*args, **kw)
+
+                _traffic(a, 10, seed=9)
+                a.loop.run_until_complete(arch.save_destination({"credentials": {
+                    "ssh_key": client_key.export_private_key(
+                        "openssh", passphrase="key-pass-123").decode(),
+                    "ssh_key_passphrase": "key-pass-123"}}, dest.id))
+                asyncssh.connect = spy
+                try:
+                    assert _round(a, dest) is True, arch.status(dest.id)
+                finally:
+                    asyncssh.connect = real_connect
+                assert threads and threading.get_ident() not in threads, \
+                    "asyncssh runs in a thread of its own"
+                kw = options[0]   # (no agent, no ssh config, no Kerberos, no X.509 trust)
+                assert (kw["gss_auth"], kw["gss_kex"], kw["agent_path"], kw["config"],
+                        kw["x509_trusted_certs"]) == (False, False, None, None, None), kw
+                assert "up/node-p/PLC/PLC_000003.csv" in _files(root)
+                a.loop.run_until_complete(arch.save_destination({"credentials": {
+                    "ssh_key_passphrase": "not-the-pass"}}, dest.id))
+                _traffic(a, 3, seed=10)
+                assert _round(a, dest) is False
+                assert "can't be decrypted" in arch.status(dest.id)["error"], \
+                    arch.status(dest.id)["error"]
+                a.loop.run_until_complete(arch.save_destination({"credentials": {
+                    "ssh_key_passphrase": "key-pass-123"}}, dest.id))
             # another host key than the confirmed one: stopped, and said
             _traffic(a, 5, seed=3)
             server.close()
@@ -162,7 +202,7 @@ def test_sftp():
             assert st["state"] == "host-key" and st["host_key"]["changed"], st
             assert st["host_key"]["fingerprint"] == other_key.get_fingerprint("sha256")
             assert "another host key" in st["error"], st["error"]
-            assert "up/node-p/PLC/PLC_000003.csv" not in _files(root)
+            assert not [f for f in _files(root) if f.endswith("PLC_000005.csv")]
             # a wrong password
             a.loop.run_until_complete(arch.save_destination(
                 {"credentials": {"ssh_key": None, "password": "wrong"},
@@ -175,7 +215,99 @@ def test_sftp():
             a.loop.run_until_complete(a.state.archive.close())
             a.loop.run_until_complete(a.state.history.close())
     print("SFTP: host key confirmed first, then temporary name + rename, .sha256; another "
-          "key stops it; password or private key  OK")
+          "key stops it; password, private key, OpenSSH key with a passphrase; asyncssh "
+          "in a thread of its own  OK")
+
+
+_SERVER = r"""
+import asyncio, sys
+import asyncssh
+root, keyfile = sys.argv[1], sys.argv[2]
+
+class Server(asyncssh.SSHServer):
+    def begin_auth(self, username):
+        return True
+    def password_auth_supported(self):
+        return True
+    def validate_password(self, username, password):
+        return password == "lag-pass"
+
+async def main():
+    key = asyncssh.import_private_key(open(keyfile).read())
+    srv = await asyncssh.create_server(
+        Server, "127.0.0.1", 0, server_host_keys=[key],
+        sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=root.encode()))
+    print(srv.sockets[0].getsockname()[1], flush=True)
+    await asyncio.Event().wait()
+
+asyncio.run(main())
+"""
+
+
+def test_sftp_off_the_loop():
+    """H4: an SFTP upload keeps the main event loop free: its lag stays below 50 ms (p99)
+    while a big file goes up (SER2NETWEB_ARCHIVE_LAG_MB, 64 MB by default; the server in
+    a process of its own)."""
+    if not need("asyncssh", what="SFTP destinations"):
+        return
+    import asyncssh
+
+    from ser2netweb.config import ArchiveDestination
+
+    mb = int(os.environ.get("SER2NETWEB_ARCHIVE_LAG_MB", "64"))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = os.path.join(tmp, "root")
+        os.mkdir(root)
+        host_key = asyncssh.generate_private_key("ssh-ed25519")
+        keyfile = os.path.join(tmp, "hk")
+        with open(keyfile, "w") as fh:
+            fh.write(host_key.export_private_key().decode())
+        proc = subprocess.Popen([sys.executable, "-c", _SERVER, root, keyfile],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            port = int(proc.stdout.readline())
+            big = os.path.join(tmp, "big.log")
+            with open(big, "wb") as fh:
+                for _ in range(mb):
+                    fh.write(os.urandom(1024 * 1024))
+            dest = ArchiveDestination(id="00000000000000b1", name="lag", protocol="sftp",
+                                      host="127.0.0.1", port=port, username="u",
+                                      host_key=P.key_line(host_key),
+                                      credentials={"password": "lag-pass"})
+
+            async def main():
+                d = P.open_destination(dest)
+                lags = []
+                stop = asyncio.Event()
+
+                async def ticker():
+                    while not stop.is_set():
+                        t = time.monotonic()
+                        await asyncio.sleep(0.01)
+                        lags.append(time.monotonic() - t - 0.01)
+
+                tick = asyncio.create_task(ticker())
+                await asyncio.sleep(0.05)
+                t0 = time.monotonic()
+                await d.connect()
+                await d.put(big, "big.log")
+                took = time.monotonic() - t0
+                await d.close()
+                stop.set()
+                await tick
+                return sorted(lags), took
+
+            lags, took = asyncio.run(main())
+            assert os.path.getsize(os.path.join(root, "big.log")) == mb * 1024 * 1024
+            p99 = lags[int(len(lags) * 0.99) - 1] if lags else 0
+            print(f"  ({mb} MB in {took:.1f} s; loop lag p50 {lags[len(lags) // 2] * 1000:.1f} "
+                  f"ms, p99 {p99 * 1000:.1f} ms, max {lags[-1] * 1000:.1f} ms, "
+                  f"{len(lags)} ticks)")
+            assert p99 < 0.050, f"the main loop lagged {p99 * 1000:.0f} ms (p99)"
+        finally:
+            proc.kill()
+            proc.wait(10)
+    print("SFTP: the upload runs off the main loop (its lag p99 below 50 ms)  OK")
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
@@ -196,7 +328,16 @@ def test_ftps_and_ftp():
                             credentials={"password": "ftp-pass"})
                 got = a.loop.run_until_complete(arch.test(dest))
                 assert not got["ok"] and "not trusted" in got["detail"], got
-                a.loop.run_until_complete(arch.save_destination({"ca_file": ca.path}, dest.id))
+                # (another CA file is another destination: the password typed again)
+                try:
+                    a.loop.run_until_complete(arch.save_destination({"ca_file": ca.path},
+                                                                    dest.id))
+                except Exception as e:
+                    assert "type the password" in str(e), e
+                else:
+                    raise AssertionError("the stored password went to another destination")
+                a.loop.run_until_complete(arch.save_destination(
+                    {"ca_file": ca.path, "credentials": {"password": "ftp-pass"}}, dest.id))
                 dest = arch.destination(dest.id)
                 got = a.loop.run_until_complete(arch.test(dest))
                 assert got["ok"] and "over TLS" in got["detail"], got
@@ -209,7 +350,7 @@ def test_ftps_and_ftp():
                                                               "RNTO")]
                 assert cmds[0] == ("AUTH", "TLS") and ("PROT", "P") in cmds, cmds
                 stor = [c[1] for c in cmds if c[0] == "STOR"]
-                assert stor[0].endswith("/.PLC_000001.csv.part"), stor
+                assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.part$", stor[0]), stor
                 assert ("RNTO", "in/node-p/PLC/PLC_000001.csv") in cmds, cmds
                 assert all(c[1] == "***" for c in server.requests if c[0] == "PASS")
                 data = open(os.path.join(root, files[0]), "rb").read()
@@ -236,7 +377,8 @@ def test_ftps_and_ftp():
             assert "node-p/PLC/PLC_000001.csv" in _files(root)
             bad = types.SimpleNamespace(**{**dest.__dict__, "credentials": {"password": "no"}})
             got = a.loop.run_until_complete(arch.test(bad))
-            assert not got["ok"] and "refused" in got["detail"], got
+            assert not got["ok"] and got["detail"] == "the server refused (FTP 530)", got
+            assert "wrong password" not in got["detail"], "never the server's own words"
         finally:
             server.close()
         a.loop.run_until_complete(arch.close())
@@ -271,7 +413,7 @@ def test_webdav():
             methods = [r[0] for r in server.requests]
             assert "MKCOL" in methods and "MOVE" in methods, methods
             puts = [r[1] for r in server.requests if r[0] == "PUT"]
-            assert puts[0].endswith("/.PLC_000001.csv.part"), puts
+            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.part$", puts[0]), puts
             data = open(os.path.join(root, files[0]), "rb").read()
             _sidecar_ok(data, open(os.path.join(root, files[1]), "rb").read(), "PLC_000001.csv")
             # MOVE never writes over a file: the name taken meanwhile is refused
@@ -279,8 +421,8 @@ def test_webdav():
             a.loop.run_until_complete(d.connect())
             try:
                 a.loop.run_until_complete(d.put(b"x", "node-p/PLC/PLC_000001.csv"))
-            except P.UploadError as e:
-                assert "exists" in str(e)
+            except P.NameTaken:
+                pass
             else:
                 raise AssertionError("written over")
             a.loop.run_until_complete(d.close())
@@ -292,7 +434,8 @@ def test_webdav():
             # https only, unless trusted
             try:
                 a.loop.run_until_complete(arch.save_destination(
-                    {"url": f"http://127.0.0.1:{server.port}/dav/"}, dest.id))
+                    {"url": f"http://127.0.0.1:{server.port}/dav/",
+                     "credentials": {"password": "dav-pass"}}, dest.id))
             except Exception as e:
                 assert "http://" in str(e), e
             else:
@@ -333,6 +476,29 @@ def test_s3():
             puts = [r for r in server.requests if r[0] == "PUT"]
             assert not any(".part" in r[1] for r in puts), "no rename on S3"
             _sidecar_ok(server.objects[keys[0]], server.objects[keys[1]], "PLC_000001.csv")
+            # never written over: every PUT is conditional (If-None-Match: *), also with a
+            # key that may only write (its HEAD is 403, "not there")
+            original = server.objects[keys[0]]
+            server.head_forbidden = True
+            d = P.open_destination(arch.destination(dest.id))
+            a.loop.run_until_complete(d.connect())
+            assert a.loop.run_until_complete(d.size("node-p/PLC/PLC_000001.csv")) is None
+            try:
+                a.loop.run_until_complete(d.put(b"other", "node-p/PLC/PLC_000001.csv"))
+            except P.NameTaken:
+                pass
+            else:
+                raise AssertionError("an object was written over")
+            a.loop.run_until_complete(d.close())
+            assert server.objects[keys[0]] == original
+            a.loop.run_until_complete(arch.save_destination({"template": "{line}.{ext}"},
+                                                            dest.id))
+            for seed in (11, 12):
+                _traffic(a, 3, seed=seed)
+                assert _round(a, dest) is True, arch.status(dest.id)
+            assert {"hist/PLC.csv", "hist/PLC-2.csv"} <= set(server.objects), sorted(
+                server.objects)
+            server.head_forbidden = False
             a.loop.run_until_complete(arch.save_destination(
                 {"credentials": {"secret_key": "wrong"}}, dest.id))
             _traffic(a, 5, seed=4)
@@ -383,6 +549,9 @@ class FakeSmb:
     def exists(self, unc, **kw):
         return os.path.exists(self._local(unc))
 
+    def stat(self, unc, **kw):
+        return os.stat(self._local(unc))   # (FileNotFoundError when it is not there)
+
     def open_file(self, unc, mode="rb", **kw):
         self.calls.append(("open", unc, mode))
         return open(self._local(unc), mode)
@@ -413,16 +582,17 @@ def test_smb_mocked():
             assert files == ["share/ser2netweb/node-p/PLC/PLC_000001.csv",
                              "share/ser2netweb/node-p/PLC/PLC_000001.csv.sha256"], files
             opens = [c for c in fake.calls if c[0] == "open"]
-            assert opens[0][1] == ("\\\\fileserver\\share\\ser2netweb\\node-p\\PLC\\"
-                                   ".PLC_000001.csv.part") and opens[0][2] == "wb", opens
-            assert ("rename", opens[0][1], opens[0][1].replace(".PLC_000001.csv.part",
-                                                               "PLC_000001.csv")) in fake.calls
+            assert re.fullmatch(r"\\\\fileserver\\share\\ser2netweb\\node-p\\PLC\\"
+                                r"\.PLC_000001\.csv\.[0-9a-f]{8}\.part", opens[0][1]) \
+                and opens[0][2] == "wb", opens
+            assert ("rename", opens[0][1], "\\\\fileserver\\share\\ser2netweb\\node-p"
+                    "\\PLC\\PLC_000001.csv") in fake.calls, fake.calls
             data = open(os.path.join(root, files[0]), "rb").read()
             _sidecar_ok(data, open(os.path.join(root, files[1]), "rb").read(), "PLC_000001.csv")
             assert ("reset",) in fake.calls, "its connections closed after the round"
             # unencrypted only when the network is trusted
             a.loop.run_until_complete(a.state.archive.save_destination(
-                {"plain_trusted": True}, dest.id))
+                {"plain_trusted": True, "credentials": {"password": "smb-pass"}}, dest.id))
             got = a.loop.run_until_complete(a.state.archive.test(
                 a.state.archive.destination(dest.id)))
             assert got["ok"] and fake.sessions[-1][1]["encrypt"] is False, (got, fake.sessions)
@@ -468,4 +638,5 @@ if __name__ == "__main__":
     test_webdav()
     test_ftps_and_ftp()
     test_sftp()
+    test_sftp_off_the_loop()
     print("\nPASS: archive destinations over SFTP, FTPS / FTP, WebDAV, S3 and SMB (mocked)")

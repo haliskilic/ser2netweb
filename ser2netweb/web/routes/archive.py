@@ -43,6 +43,7 @@ API_BASE = "/api/v1/history/archive"
 UI_BASE = "/api/history/archive"
 PAGE = "/settings/archive"
 FLASH_TTL_S = 300.0
+TESTS_PER_MINUTE = 6       # Test connection, per user
 
 
 def protocols_view() -> list[dict[str, Any]]:
@@ -85,6 +86,24 @@ class ArchiveCalls:
 
     def __init__(self, state: AppState) -> None:
         self.state = state
+        self._tests: dict[str, list[float]] = {}   # user -> the times of their tests
+
+    def _test_allowed(self, who: Who) -> bool:
+        """At most TESTS_PER_MINUTE tests a minute for each user (a test reaches out to a
+        server an admin names)."""
+        now = time.monotonic()
+        recent = [t for t in self._tests.get(who.label, []) if now - t < 60]
+        if len(recent) >= TESTS_PER_MINUTE:
+            self._tests[who.label] = recent
+            return False
+        self._tests[who.label] = [*recent, now]
+        return True
+
+    def _audit_test(self, who: Who, dest: Any, saved: bool, result: dict[str, Any]) -> None:
+        self.state.audit(who.ip, "archive_test",
+                         f"{dest.name or '(not saved)'} ({dest.protocol}, {describe(dest)})"
+                         + ("" if saved else " not saved") + ": "
+                         + ("ok" if result.get("ok") else "failed"), user=who.label)
 
     @property
     def archive(self) -> Any:
@@ -155,11 +174,16 @@ class ArchiveCalls:
         dest = self._dest(request)
         if dest is None:
             return _error(404, "not_found")
-        return JSONResponse(await self.archive.test(dest))
+        if not self._test_allowed(who):
+            return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
+        result = await self.archive.test(dest)
+        self._audit_test(who, dest, True, result)
+        return JSONResponse(result)
 
     async def test_new(self, request: Request, who: Who) -> Response:
         """Test a destination as an edit has it (not saved): `id` takes the stored one's
-        secrets for those left blank."""
+        secrets for those left blank — only while the server, port, account and folder are
+        the stored one's (destination_from: else they have to be typed again)."""
         body = await self._body(request)
         if not isinstance(body, dict):
             return _error(400, "invalid_request", "a destination (JSON object)")
@@ -170,7 +194,11 @@ class ArchiveCalls:
             return _error(400, "validation", str(e))
         if problem := dest.problem():
             return JSONResponse({"ok": False, "detail": problem})
-        return JSONResponse(await self.archive.test(dest))
+        if not self._test_allowed(who):
+            return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
+        result = await self.archive.test(dest)
+        self._audit_test(who, dest, False, result)
+        return JSONResponse(result)
 
     async def upload(self, request: Request, who: Who) -> Response:
         dest = self._dest(request)
@@ -323,7 +351,7 @@ def form_to_data(form: Any, lines_known: list[str]) -> dict[str, Any]:
     data["url"] = str(form.get("url_" + proto) or "") if proto in ("webdav", "s3") else ""
     data["username"] = str(form.get("access_key" if proto == "s3" else "dest_username") or "")
     data["port"] = str(form.get("port") or "").strip() or 0
-    for key in ("enabled", "plain_trusted", "gzip", "backups"):
+    for key in ("enabled", "plain_trusted", "gzip", "backups", "service_account"):
         data[key] = form.get(key) in ("1", "on", "true")
     if form.get("lines_mode") == "chosen":
         data["lines"] = [k for k in form.getlist("lines") if k in lines_known]
@@ -628,7 +656,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        "BadRequest", write=True, body=body(ref),
                        description="Connects, signs in and checks (or makes) the folder; "
                                    "writes no file. `id`: take a saved one's secrets for "
-                                   "those left blank." + never)},
+                                   "those left blank — only while its server, port, account "
+                                   "and folder stay the same (400: type them again). At most "
+                                   "6 tests a minute for a user (429); each is audited "
+                                   "(archive_test)." + never)},
         "/history/archive/passphrase": {
             "put": op("Set or remove the backup passphrase", ("200", "ArchiveDestinations",
                                                              "set"),
@@ -644,7 +675,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                         "changed"),
                       "BadRequest", "NotFound", write=True, parameters=[ident], body=body(ref),
                       description="The fields given change; secrets left out, \"\" or "
-                                  "REDACTED stay." + never),
+                                  "REDACTED stay — only while the server, port, account and "
+                                  "folder stay the same (else 400: type them again)." + never),
             "delete": op("Delete an archive destination", ("200", "ArchiveDestination",
                                                            "deleted"),
                          "NotFound", write=True, parameters=[ident],
@@ -653,7 +685,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "post": op("Test connection", ("200", "ArchiveTest", "the result"), "NotFound",
                        write=True, parameters=[ident],
                        description="An SFTP server whose host key is not confirmed answers "
-                                   "it with its fingerprint." + never)},
+                                   "it with its fingerprint. At most 6 tests a minute for a "
+                                   "user (429); each is audited (archive_test)." + never)},
         "/history/archive/{id}/upload": {
             "post": op("Upload now", ("202", "ArchiveDestination", "started"), "NotFound",
                        "Conflict", write=True, parameters=[ident], description=never.strip())},
