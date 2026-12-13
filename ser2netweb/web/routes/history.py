@@ -750,7 +750,7 @@ class HistoryCalls:
         def answer() -> bytes:
             page = reader.sessions(start, end, cursor, limit)
             return _dumps({"sessions": [session_view(s) for s in page["sessions"]],
-                           "next": page["next"]})
+                           "next": page["next"], "complete": page.get("complete", True)})
 
         if not await self.work.enter("read", who.user):
             return _busy()
@@ -1177,7 +1177,7 @@ def openapi_schemas() -> dict[str, Any]:
                                  "null: not checked since the start"},
         "broken_at": {"type": "integer", "nullable": True},
         "anchor": {"type": "object", "nullable": True,
-                   "description": "its newest chain head in the audit log"},
+                   "description": "its newest chain head in data/history/anchors.log"},
         "encoding": {"type": "string", "description": "a mapping's console encoding (the "
                                                       "text of its bytes)"},
         "modbus": {"type": "string", "enum": ["always", "option", ""],
@@ -1219,7 +1219,10 @@ def openapi_schemas() -> dict[str, Any]:
                                "opened / closed (ns), duration_s, open, reason, bytes_in, "
                                "bytes_out (frames for CAN)"}},
             "next": {"type": "string", "nullable": True, "description": "the cursor of the "
-                                                                        "next page"}}},
+                                                                        "next page"},
+            "complete": {"type": "boolean", "description": "false: the page was cut short "
+                                                           "(limit or the time budget): go "
+                                                           "on with next"}}},
         "HistoryEvents": {"type": "object", "properties": {
             "events": {"type": "array", "items": {"$ref": "#/components/schemas/"
                                                           "HistoryEvent"}},
@@ -1383,10 +1386,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                             "the result"),
                               "NotFound", parameters=[key],
                       description="Recomputes the chain from the manifest's anchor through "
-                                  "every segment and checks the newest chain head in the "
-                                  "audit log: edits and removals, also of the newest "
-                                  "segments, are found. It is no protection against "
-                                  "root."))},
+                                  "every segment and checks the newest chain head in "
+                                  "data/history/anchors.log (its SHA-256 is in the audit "
+                                  "log): edits and removals, also of the newest segments, "
+                                  "and a line whose files are all gone are found "
+                                  "(broken). It is no protection against root."))},
     }
 
 

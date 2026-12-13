@@ -305,9 +305,19 @@ def _value(v: Any) -> str:
     return json.dumps(v, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
+# a JSON record's attributes that are the engine's own book-keeping, not the event's:
+# the steady clock's time (JSON Lines keeps every field)
+ENGINE_ATTRS = frozenset({"mono_ns"})
+
+
+def shown_attrs(attrs: dict[str, Any]) -> dict[str, Any]:
+    """A JSON record's attributes without the engine's own (ENGINE_ATTRS)."""
+    return {k: v for k, v in attrs.items() if k not in ENGINE_ATTRS}
+
+
 def attrs_text(attrs: dict[str, Any], skip: Iterable[str] = ()) -> str:
-    """A JSON record's attributes as "key=value" words."""
-    left_out = set(skip)
+    """A JSON record's attributes as "key=value" words (not the engine's own)."""
+    left_out = set(skip) | ENGINE_ATTRS
     return " ".join(f"{k}={_value(v)}" for k, v in attrs.items() if k not in left_out)
 
 
@@ -330,6 +340,8 @@ def can_text(ev: Event) -> str:
     return out + ("".join(f" {x}" for x in extra))
 
 
+SESSIONS_KNOWN = 256    # sessions an export keeps looked up
+
 # ---------------------------------------------------------------------------- the line
 class _Line:
     """What every exporter knows of the line and its sessions."""
@@ -349,23 +361,25 @@ class _Line:
         self.now_ns = int(opts.get("now_ns") or time.time_ns())
         self.cancel: Optional[threading.Event] = opts.get("cancel")
         self.tmp_dir: Optional[str] = opts.get("tmp_dir")
-        # the reader's session table, not copied (HistoryReader._session_view): the closed
-        # segments' part is kept by the reader and never changed, the open one's is small
-        self._view: Optional[tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]] = None
-        self._view_at = 0.0
+        # the sessions looked up (reader.session: its index), a few hundred at most; one
+        # not known is looked up again after a second (it may have begun since)
+        self._known: dict[int, tuple[float, dict[str, Any]]] = {}
+        self._infos: Optional[tuple[float, Any]] = None   # (when, reader.segments())
 
     def session(self, sid: int) -> dict[str, Any]:
         if sid == 0:
             return {}
-        if self._view is None:
-            self._view, self._view_at = self.reader._session_view(), time.monotonic()
-        base, own = self._view
-        s = own.get(sid) or base.get(sid)
-        if s is None and time.monotonic() - self._view_at > 1.0:   # (one that began since)
-            self._view, self._view_at = self.reader._session_view(), time.monotonic()
-            base, own = self._view
-            s = own.get(sid) or base.get(sid)
-        return s or {}
+        now = time.monotonic()
+        hit = self._known.get(sid)
+        if hit is not None and (hit[1] or now - hit[0] < 1.0):
+            return hit[1]
+        if len(self._known) >= SESSIONS_KNOWN:
+            self._known.clear()
+        if self._infos is None or now - self._infos[0] > 1.0:   # (the folder listed once
+            self._infos = (now, self.reader.segments())         # a second, not per session)
+        s = self.reader.session(sid, self._infos[1]) or {}
+        self._known[sid] = (now, s)
+        return s
 
     def who(self, sid: int) -> str:
         """"#3 10.0.0.5:51234" ("#0 -" for the device side, "#7 ?" for one not kept)."""
@@ -397,13 +411,14 @@ _ALL_TYPES = [name for name in R.NAMES.values() if name != "meta"]
 
 def damage_of(ev: Event) -> Optional[str]:
     """Why the reader could not read the block an event stands for, when it is one of the
-    reader's own (HistoryReader._events_of: a GAP "damaged" with the segment and the
-    error), else None."""
+    reader's own (HistoryReader._events_of: a GAP "damaged", or "dropped" when the limit
+    dropped its segment while it was read, with the segment and the error), else None."""
     if ev.type != R.GAP or ev.sid != 0:
         return None
     a = ev.attrs
-    if a.get("why") == "damaged" and "seq" in a and "error" in a:
-        return f"segment {a['seq']}: {a['error']}"
+    if a.get("why") in ("damaged", "dropped") and "seq" in a and "error" in a:
+        return f"segment {a['seq']}: {a['error']}" + (" (dropped by the limit meanwhile)"
+                                                     if a.get("why") == "dropped" else "")
     return None
 
 
@@ -609,7 +624,8 @@ def _csv(line: _Line, start, end, filters) -> Iterator[bytes]:
         else:
             yield rows.row((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
                             s.get("user", ""), s.get("peer", ""), "", "", "", "", "", "",
-                            json.dumps(ev.attrs, ensure_ascii=False, separators=(",", ":"),
+                            json.dumps(shown_attrs(ev.attrs), ensure_ascii=False,
+                                       separators=(",", ":"),
                                        sort_keys=True)))
 
 
@@ -912,68 +928,26 @@ _SESSION_OWN = frozenset(SESSION_COLUMNS) | {"open_no", "close_no"}
 
 def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] = None,
                   cancel: Optional[threading.Event] = None) -> Iterator[dict[str, Any]]:
-    """The sessions open at some time in [start, end] (session_table()'s entries), in one
-    pass over the segments: each as soon as the history says it ended (within a segment
-    by sid), those still open at the history's end last (by sid). Only the sessions open
-    at a time are held, whatever the history's size. (session_table()'s rules,
-    HistoryReader._fold_segment, as a stream.)"""
-    def wanted(s: dict[str, Any]) -> bool:
-        opened, closed = s.get("opened"), s.get("closed")
-        if end is not None and opened is not None and opened > end:
-            return False
-        return not (start is not None and closed is not None and closed < start)
-
-    held: dict[int, dict[str, Any]] = {}
-    for n, info in enumerate(reader.segments()):
-        if cancel is not None and cancel.is_set():
-            raise ExportError("the session list was cancelled")
-        snap = reader._snapshot(info)
-        raw = snap.get("sessions")
-        listed: dict[str, Any] = raw if isinstance(raw, dict) else {}
-        if n == 0:
-            for k, attrs in listed.items():
-                try:
-                    sid = int(k)
-                except (TypeError, ValueError):
-                    continue
-                a = dict(attrs) if isinstance(attrs, dict) else {}
-                opened = a.pop("ts", None)
-                held[sid] = {"sid": sid, **a, "opened": opened, "closed": None,
-                             "open": True, "open_no": None, "close_no": None}
-        elif snap:
-            for sid in sorted(s for s in held if str(s) not in listed):
-                s = held.pop(sid)
-                s.update(open=False, closed=snap.get("ts"), reason="not-recorded")
-                if wanted(s):
-                    yield s
-        if info.footer is not None:
-            entries = info.footer.meta.get("sessions") or []
-        else:
-            entries = list(reader._open_summary(info).values())
-            if info.damage:   # (a block of the segment being written can't be read)
-                raise ExportError(f"the session list can't be read on ({info.damage}): what "
-                                  "was written so far is incomplete; `ser2netweb history "
-                                  "verify` checks the line")
-        for e in entries:
-            if not isinstance(e, dict) or not isinstance(e.get("sid"), int):
-                continue
-            sid = e["sid"]
-            if isinstance(e.get("open"), dict):
-                o = e["open"]
-                s = held.setdefault(sid, {"sid": sid})
-                s.update({k: v for k, v in o.items() if k not in ("ts", "no")},
-                         opened=o.get("ts"), open_no=o.get("no"), open=True,
-                         closed=None, close_no=None)
-            if isinstance(e.get("close"), dict):
-                c = e["close"]
-                s = held.pop(sid, {}) or {"sid": sid, "opened": None, "open_no": None}
-                s.update({k: v for k, v in c.items() if k not in ("ts", "no")},
-                         closed=c.get("ts"), close_no=c.get("no"), open=False)
-                if wanted(s):
-                    yield s
-    for sid in sorted(held):
-        if wanted(held[sid]):
-            yield held[sid]
+    """The sessions open at some time in [start, end], as HistoryReader.iter_sessions gives
+    them (one pass: each once it ended, those still open last; only the open ones held).
+    A block of a segment being written that can't be read (its sessions would be missing)
+    raises ExportError, so does `cancel` once set."""
+    from .reader import Cancelled
+    from .records import FormatError
+    for info in reader.segments():
+        if info.closed:   # (a closed segment's sessions are in its footer's index)
+            continue
+        for ref in info.blocks:
+            try:
+                reader._records(info, ref)
+            except (OSError, FormatError) as e:
+                raise ExportError(f"the session list can't be read on (segment {info.seq}: "
+                                  f"{e}): what was written so far is incomplete; "
+                                  "`ser2netweb history verify` checks the line") from e
+    try:
+        yield from reader.iter_sessions(start, end, cancel)
+    except Cancelled as e:
+        raise ExportError("the session list was cancelled") from e
 
 
 def session_row(s: dict[str, Any]) -> dict[str, Any]:

@@ -161,8 +161,12 @@ def main() -> None:
     write_history(srv.data)
     assert len(segments(srv.data)) >= SEGMENTS - 1, segments(srv.data)
     with srv:
-        test_whole_downloads(srv)
+        # (broken first: a whole download before it would leave the line's blocks in the
+        # process's block cache, and a segment deleted then would not be missed: what the
+        # export sends is still whole)
         test_broken_off(srv)
+        write_again(srv.data)
+        test_whole_downloads(srv)
         test_other_answers(srv)
     print("\nPASS: a download that fails on the way breaks off")
 

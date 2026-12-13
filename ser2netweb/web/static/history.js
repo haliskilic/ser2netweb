@@ -523,7 +523,7 @@
   };
   History.prototype.attrsText = function (a) {
     return Object.keys(a || {}).filter(function (k) {
-      return k !== "what" && k !== "user" && k !== "auth" && k !== "via";
+      return k !== "what" && k !== "user" && k !== "auth" && k !== "via" && k !== "mono_ns";
     }).map(function (k) {
       var v = a[k];
       return k + "=" + (typeof v === "object" ? JSON.stringify(v) : String(v));

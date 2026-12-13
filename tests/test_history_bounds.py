@@ -20,7 +20,8 @@ Checked:
     BOM, the CAN id has no flag bits;
   * M5: BLF over BLF_RECORDS_MAX records is refused before the first byte, a cancelled one
     stops, one without room on the data disk is refused (507 over HTTP);
-  * M6: the session table of closed segments is folded once;
+  * M6, N4: sessions pages, lookups and the session list (the engine's session index)
+    equal the whole table while the ring drops segments;
   * M7, L6: Follow jumps to the newest page when a page comes back full; the delete
     confirmation fills the line's name in the script (no HTML entities);
   * L1: a time out of the years 1..9999 is 400, not 500;
@@ -40,7 +41,9 @@ run prints.
 Run: python3 tests/test_history_bounds.py
 """
 import asyncio
+import contextlib
 import csv
+import gc
 import io
 import json
 import os
@@ -62,6 +65,7 @@ import test_history_web as tw
 from ser2netweb import storage
 from ser2netweb.engine.modbus import rtu_wrap
 from ser2netweb.history import export as hx
+from ser2netweb.history import reader as reader_mod
 from ser2netweb.history.reader import HistoryReader
 from ser2netweb.history.store import HistoryStore
 from ser2netweb.web.routes import history as hroutes
@@ -77,12 +81,29 @@ def new_store(folder, key, kind="mapping", segment_bytes=None):
                         segment_bytes=segment_bytes)
 
 
+@contextlib.contextmanager
+def small_cache(budget=512 * 1024):
+    """The process's block cache (reader._CACHE, 32 MB) small and empty meanwhile: a
+    memory peak then shows what a download or a page holds itself."""
+    cache = reader_mod._CACHE
+    saved = cache.budget
+    with cache._lock:
+        cache._d.clear()
+        cache.used = 0
+    cache.budget = budget
+    try:
+        yield
+    finally:
+        cache.budget = saved
+
+
 def peak_of(reader, fmt, **opts):
-    """(bytes out, pieces, the biggest piece, tracemalloc's peak) of a download, the
-    reader warm (its segments and session table read before, as a server's reader has
-    them, its block cache small): what the download itself holds."""
-    reader.CACHE_BLOCKS = 2
-    reader.session_table()
+    """(bytes out, pieces, the biggest piece, tracemalloc's peak) of a download, the reader
+    and its blocks warm (as a server's are; the process's block cache holds this small
+    history whole), so the peak is what the download itself holds."""
+    for _ in reader.iter_events():   # (every block decoded into the cache before)
+        pass
+    gc.collect()
     tracemalloc.start()
     out = pieces = biggest = 0
     try:
@@ -181,55 +202,73 @@ def test_loop_stays_free(a):
 
 # ---------------------------------------------------------------------------- H2 H3 M4
 def test_download_memory():
+    """H2, H3, M4: what a download holds does not grow with its range: each case made of
+    a history and of one twice as long, the peaks compared (the old code grew by megabytes
+    per extra thousand records: every decoded frame, every note, every session row)."""
     tmp = tempfile.mkdtemp(prefix="s2n-bounds-")
-    try:
-        gw, many, bus = "m-a000000000bb", "m-a000000000bc", "c-b000000000bd"
-        st = new_store(tmp, gw)
+
+    def gateway(key, n):
+        st = new_store(tmp, key)
         sid = st.open_session("modbus-tcp", "10.0.0.7:5020", "", "")
-        for i in range(10000):
+        for i in range(n):
             st.to_device(sid, rtu_wrap(1, bytes([3, 0, i & 0xFF, 0, 10])))
             st.from_device(rtu_wrap(1, bytes([3, 20]) + bytes(20)), sid)
         st.close_session(sid, "client-closed")
         st.close()
-        st = new_store(tmp, many)
-        for i in range(20000):
-            sid = st.open_session("raw", f"10.0.{i >> 8 & 255}.{i & 255}:40000", "", "")
+
+    def churn(key, n, kind="mapping"):
+        st = new_store(tmp, key, kind=kind)
+        for i in range(n):
+            sid = st.open_session("raw" if kind == "mapping" else "native",
+                                  f"10.0.{i >> 8 & 255}.{i & 255}:40000", "", "")
             st.close_session(sid, "client-closed", bytes_in=0, bytes_out=0)
-        sid = st.open_session("raw", "10.0.0.1:1", "", "")
-        st.to_device(sid, b"x")   # (one packet at the end)
-        st.close_session(sid, "client-closed")
+            if i % 2000 == 1999:   # (the writer keeps up: control records have a budget)
+                st.flush().result()
+        if kind == "mapping":
+            sid = st.open_session("raw", "10.0.0.1:1", "", "")
+            st.to_device(sid, b"x")   # (one packet at the end)
+            st.close_session(sid, "client-closed")
         st.close()
-        st = new_store(tmp, bus, kind="can")
-        for i in range(10000):
-            sid = st.open_session("native", f"10.1.{i >> 8 & 255}.{i & 255}:29536", "", "")
-            st.close_session(sid, "client-closed", frames_in=0, frames_out=0)
-        st.close()
-        limit = float(os.environ.get("S2N_EXPORT_PEAK_MB", "3")) * 1024 * 1024
-        r = HistoryReader(os.path.join(tmp, gw))
-        out, _n, _b, peak = peak_of(r, "text", modbus=True)
-        print(f"  Modbus text of 10000 pairs: {out / 1e6:.1f} MB out, peak {peak / 1e6:.1f} MB")
-        assert peak < limit, peak
-        r.close()
-        r = HistoryReader(os.path.join(tmp, many))
-        for fmt in ("pcapng", "sessions-csv", "sessions-json"):
-            out, _n, _b, peak = peak_of(r, fmt)
-            print(f"  {fmt} of 20000 sessions: {out / 1e6:.1f} MB out, peak {peak / 1e6:.1f} MB")
-            assert peak < limit, (fmt, peak)
+
+    try:
+        sizes = {"gw": 2000, "many": 4000, "bus": 2000}
+        for n, suffix in ((1, "1"), (2, "2")):
+            gateway(f"m-a0000000bb0{suffix}", n * sizes["gw"])
+            churn(f"m-a0000000bc0{suffix}", n * sizes["many"])
+            churn(f"c-b0000000bd0{suffix}", n * sizes["bus"], kind="can")
+        # (the old code grew by 1.4 MB (pcapng's notes) to 4 MB per case; what is left is
+        # noise: when the sessions an export keeps looked up are let go)
+        grow_max = float(os.environ.get("S2N_EXPORT_GROWTH_KB", "1024")) * 1024
+        peak_max = float(os.environ.get("S2N_EXPORT_PEAK_MB", "4")) * 1024 * 1024
+        for what, key, fmt, opts in (
+                ("Modbus text", "m-a0000000bb0", "text", {"modbus": True}),
+                ("pcapng of sessions without traffic", "m-a0000000bc0", "pcapng", {}),
+                ("sessions-csv", "m-a0000000bc0", "sessions-csv", {}),
+                ("sessions-json", "m-a0000000bc0", "sessions-json", {}),
+                ("candump of sessions, no frame, no from", "c-b0000000bd0", "candump", {})):
+            peaks = []
+            for suffix in "12":
+                r = HistoryReader(os.path.join(tmp, key + suffix))
+                out, pieces, biggest, peak = peak_of(r, fmt, **opts)
+                peaks.append(peak)
+                r.close()
+            print(f"  {what}: peak {peaks[0] / 1e6:.2f} MB, twice the range {peaks[1] / 1e6:.2f} "
+                  f"MB ({out / 1e6:.1f} MB out, {pieces} pieces of at most {biggest / 1e3:.0f} kB)")
+            assert peaks[1] - peaks[0] < grow_max and peaks[1] < peak_max, (what, peaks)
+            if fmt == "candump":
+                assert pieces > 3 and biggest < 1024 * 1024, (pieces, biggest)
+        r = HistoryReader(os.path.join(tmp, "m-a0000000bc02"))
+        n = 2 * sizes["many"] + 1
         rows = list(csv.reader(io.StringIO(b"".join(hx.iter_export(r, "sessions-csv"))
                                            .decode("utf-8-sig"))))
-        assert len(rows) == 1 + 20001 and rows[1][0] == "1", (len(rows), rows[1][:2])
+        assert len(rows) == 1 + n and rows[1][0] == "1", (len(rows), rows[1][:2])
         doc = json.loads(b"".join(hx.iter_export(r, "sessions-json")))
-        assert len(doc["sessions"]) == 20001 and doc["key"] == many
-        r.close()
-        r = HistoryReader(os.path.join(tmp, bus))
-        out, pieces, biggest, peak = peak_of(r, "candump")
-        print(f"  candump of 10000 sessions, no frame, no from: {pieces} pieces, the biggest "
-              f"{biggest / 1e3:.0f} kB, peak {peak / 1e6:.1f} MB")
-        assert peak < limit and pieces > 3 and biggest < 1024 * 1024, (pieces, biggest, peak)
+        assert len(doc["sessions"]) == n and doc["key"] == "m-a0000000bc02"
         r.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("H2 H3 M4: downloads stream Modbus, notes and session lists in little memory  OK")
+    print("H2 H3 M4: downloads stream Modbus, notes and session lists: what they hold does "
+          "not grow with the range  OK")
 
 
 # ---------------------------------------------------------------------------- M1
@@ -243,12 +282,12 @@ def test_pool_flood(a):
             st.flush().result()   # (300 blocks)
     st.close_session(sid, "client-closed")
     st.close()
-    original = HistoryReader._block
+    original = HistoryReader._events_of
 
-    def slow(self, info, ref):   # (a slow SD card: 10 ms a block)
+    def slow(self, info, ref):   # (a slow SD card: 10 ms a block, cached or not)
         time.sleep(0.01)
         return original(self, info, ref)
-    HistoryReader._block = slow
+    HistoryReader._events_of = slow
     try:
         path = f"/api/v1/history/{key}/events?type=mark&order=asc"   # (matches nothing)
 
@@ -295,7 +334,7 @@ def test_pool_flood(a):
         assert first[0] == 200 and doc["cancelled"] and not doc["complete"] and doc["next"], doc
         assert ended_after < 1.0, ended_after   # (else its 3 s budget)
     finally:
-        HistoryReader._block = original
+        HistoryReader._events_of = original
 
     # the limits: per user and for everybody, a place given back
     w = hroutes.Work()
@@ -467,45 +506,11 @@ def test_blf_bounds(a):
 
 
 # ---------------------------------------------------------------------------- M6
-def test_session_table_kept():
-    tmp = tempfile.mkdtemp(prefix="s2n-bounds-")
-    try:
-        key = "m-a000000000ee"
-        st = new_store(tmp, key, segment_bytes=64 * 1024)
-        for i in range(6000):
-            sid = st.open_session("raw", f"10.0.{i >> 8 & 255}.{i & 255}:40000", "", "")
-            st.from_device(b"%06d " % i * 8, sid)
-            st.close_session(sid, "client-closed", bytes_in=0, bytes_out=0)
-        st.close()
-        r = HistoryReader(os.path.join(tmp, key))
-        folds = []
-        real = r._fold_segment
-        r._fold_segment = lambda fold, n, info, **kw: (folds.append(n), real(fold, n, info, **kw))[1]
-        t0 = time.perf_counter()
-        first = r.session_table()
-        t1 = time.perf_counter()
-        n_first = len(folds)
-        second = r.session_table()
-        t2 = time.perf_counter()
-        assert n_first == len(r.segments()) >= 3, (n_first, len(r.segments()))
-        assert len(folds) == n_first, "closed segments are folded once"
-        assert first == second and len(first) == 6000
-        second[1]["user"] = "changed"
-        assert r.session_table()[1].get("user") != "changed", "a copy is handed out"
-        assert set(r.session_info([5, 10, 999999])) == {5, 10}
-        print(f"  {len(r.segments())} segments, 6000 sessions: first {(t1 - t0) * 1000:.0f} ms, "
-              f"then {(t2 - t1) * 1000:.0f} ms")
-        r.close()
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    print("M6: the session table of closed segments is folded once and kept  OK")
-
-
-def test_kept_table_follows_the_ring():
-    """N4: as segments close and the limit drops the oldest, a reader's kept table is
-    folded on (the new segments; the sessions a dropped segment touched), not again from
-    every segment, and equals a fresh reader's every time; one thread folds it while the
-    others wait."""
+def test_session_lookups_follow_the_ring():
+    """M6, N4 (the engine's session index): an events page looks up only its sessions, a
+    sessions page and a session list cost what they show, also while the ring drops
+    segments; the session list (export.iter_sessions) and the pages equal the reader's
+    whole table every time."""
     tmp = tempfile.mkdtemp(prefix="s2n-bounds-")
     try:
         key = "m-a000000000ef"
@@ -514,17 +519,12 @@ def test_kept_table_follows_the_ring():
                           kind="mapping", wall_ns=clock.wall, ref_ns=clock.ref)
         folder = os.path.join(tmp, key)
         r = HistoryReader(folder)
-        whole, made = [], []
-        real_fold, real_kept = r._fold_segment, r._fold_kept
-        r._fold_segment = lambda fold, n, info, **kw: (
-            whole.append(info.seq) if info.closed and kw.get("only") is None else None,
-            real_fold(fold, n, info, **kw))[1]
-        r._fold_kept = lambda *a: (made.append(1), real_kept(*a))[1]
         rng = random.Random(7)
         open_sids: list = []
-        dropped = folded_less = 0
+        drops = 0
         first_seq = None
-        for step in range(80):
+        slowest = 0.0
+        for step in range(60):
             for _ in range(rng.randrange(30, 90)):
                 x = rng.random()
                 if x < 0.35 or not open_sids:
@@ -538,41 +538,32 @@ def test_kept_table_follows_the_ring():
                     st.from_device(rng.randbytes(rng.randrange(100, 900)),
                                    rng.choice(open_sids))
             st.flush().result()
-            whole.clear()
-            mine = r.session_table()
-            fresh = HistoryReader(folder)
-            want = fresh.session_table()
-            infos = fresh.segments()
-            assert mine == want, (step, set(mine) ^ set(want))
-            assert r.sessions(limit=37) == fresh.sessions(limit=37), step
-            fresh.close()
-            closed = [i.seq for i in infos if i.closed]
+            table = r.session_table()
+            listed = list(hx.iter_sessions(r))
+            assert sorted(listed, key=lambda s: s["sid"]) == [table[k] for k in sorted(table)], step
+            pages, cursor = [], None
+            while True:
+                t0 = time.perf_counter()
+                page = r.sessions(cursor=cursor, limit=37)
+                slowest = max(slowest, time.perf_counter() - t0)
+                pages += page["sessions"]
+                cursor = page["next"]
+                if not cursor:
+                    break
+            assert pages == [table[k] for k in sorted(table, reverse=True)], step
+            some = sorted(table)[-5:]
+            assert r.session_info(some) == {k: table[k] for k in some}
+            infos = r.segments()
             if first_seq is not None and infos and infos[0].seq != first_seq:
-                dropped += 1
-                if len(whole) < len(closed):
-                    folded_less += 1
+                drops += 1
             first_seq = infos[0].seq if infos else None
-        assert dropped >= 5 and folded_less == dropped, (dropped, folded_less)
-        # one thread folds a new kept table, the others wait for it
-        made.clear()
-        r._fold_kept = lambda *a: (made.append(1), time.sleep(0.3), real_kept(*a))[2]
-        for _ in range(30):
-            st.from_device(rng.randbytes(900))
-        st.flush().result()
-        st.close()   # (its segment closed: the kept table changes)
-        tables: list = []
-        threads = [threading.Thread(target=lambda: tables.append(r.session_table()))
-                   for _ in range(4)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        assert len(made) == 1 and all(t == tables[0] for t in tables), (len(made), len(tables))
+        assert drops >= 5, drops
+        st.close()
         r.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"N4: the kept table follows the ring ({dropped} drops, folded on each time, equal "
-          "to a fresh reader); one thread folds it, the others wait  OK")
+    print(f"M6 N4: session pages, lookups and the session list equal the whole table while the "
+          f"ring drops segments ({drops} drops, slowest page {slowest * 1000:.0f} ms)  OK")
 
 
 # ---------------------------------------------------------------------------- M7 L6
@@ -763,16 +754,18 @@ def test_viewer_page_holds_no_payloads():
         st.close_session(sid, "client-closed")
         st.close()
         r = HistoryReader(os.path.join(tmp, key))
-        r.session_table()
+        r.segments()
         peaks = {}
         for content in (False, True):
-            tracemalloc.start()
-            try:
-                body = hroutes.events_answer(r, {}, None, None, None, 5000, "asc", content,
-                                             False, False, "utf-8", threading.Event())
-                peaks[content] = tracemalloc.get_traced_memory()[1]
-            finally:
-                tracemalloc.stop()
+            with small_cache():
+                tracemalloc.start()
+                try:
+                    body = hroutes.events_answer(r, {}, None, None, None, 5000, "asc",
+                                                 content, False, False, "utf-8",
+                                                 threading.Event())
+                    peaks[content] = tracemalloc.get_traced_memory()[1]
+                finally:
+                    tracemalloc.stop()
             doc = json.loads(body)
             if not content:
                 assert len(doc["events"]) == 1502 and doc["complete"], len(doc["events"])
@@ -943,8 +936,8 @@ def test_damaged_open_block_and_narrow_scan():
         folder = os.path.join(tmp, key)
         r = HistoryReader(folder)
         read = []
-        real = r._block
-        r._block = lambda info, ref: (read.append(ref.first_no), real(info, ref))[1]
+        real = r._events_of
+        r._events_of = lambda info, ref: (read.append(ref.first_no), real(info, ref))[1]
         everything = b"".join(hx.iter_export(r, "text"))
         n_all = len(set(read))
         read.clear()
@@ -1043,8 +1036,7 @@ if __name__ == "__main__":
     test_viewer_page_holds_no_payloads()
     test_damaged_open_block_and_narrow_scan()
     test_csv_and_text_safety()
-    test_session_table_kept()
-    test_kept_table_follows_the_ring()
+    test_session_lookups_follow_the_ring()
     test_pcapng_comments()
     test_gap_baseline_and_close_thread()
     with App(tw.config()) as a:

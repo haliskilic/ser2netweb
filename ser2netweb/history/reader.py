@@ -774,7 +774,8 @@ class HistoryReader:
                     cursor: Optional[str] = None, order: str = "asc",
                     deadline: Optional[float] = None,
                     scan: Optional[_Scan] = None,
-                    cancel: Optional[threading.Event] = None) -> Iterator[Event]:
+                    cancel: Optional[threading.Event] = None,
+                    blocks: Optional[tuple[int, int]] = None) -> Iterator[Event]:
         """Every event that matches, in record order ("asc", oldest first) or the other way
         ("desc"), after (asc) / before (desc) `cursor`: what the exporters read. Filters
         (all of the given ones must hold):
@@ -795,7 +796,9 @@ class HistoryReader:
         The content filters (text, hex, can_id) keep only records that match them. A match
         across two records is not found. Raises ValueError for a filter that is no filter.
         `deadline` (time.monotonic()) and `cancel` (a threading.Event someone sets) end the
-        scan at the next block, matching or not (scan.stopped then)."""
+        scan at the next block, matching or not (scan.stopped then). `blocks` (lo, hi):
+        only the blocks with records numbered within lo..hi are read (from the index; the
+        events of a block read are given as the other filters say)."""
         match, lo_no, hi_no, needle, folded = self._filter(
             session, direction, types, text, hex, can_id, can_mask)
         asc = order != "desc"
@@ -814,6 +817,8 @@ class HistoryReader:
                 if at is not None and (ref.last_no <= at if asc else ref.first_no >= at):
                     continue
                 if ref.last_no < lo_no or ref.first_no > hi_no:
+                    continue
+                if blocks is not None and (ref.last_no < blocks[0] or ref.first_no > blocks[1]):
                     continue
                 if deadline is not None and scan.last is not None and time.monotonic() > deadline:
                     scan.stopped = True

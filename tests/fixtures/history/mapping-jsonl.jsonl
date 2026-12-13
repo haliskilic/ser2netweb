@@ -1,56 +1,56 @@
-{"no":2,"ts":1800000000002000000,"type":"line_event","sid":0,"attrs":{"what":"port-open","user":"","port":"/dev/ttyUSB0"},"time":"2027-01-15T08:00:00.002000000Z"}
-{"no":3,"ts":1800000000003000000,"type":"session_open","sid":1,"attrs":{"kind":"raw","peer":"10.0.0.5:51234","user":"ali","role":"operator","may_write":true},"time":"2027-01-15T08:00:00.003000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"}}
-{"no":4,"ts":1800000000004000000,"type":"to_device","sid":1,"dir":"to","len":12,"hex":"6c6f67696e3a20616c690d0a","time":"2027-01-15T08:00:00.004000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"},"text":"login: ali␍␊"}
-{"no":5,"ts":1800000000005000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"50617373776f72643a20","time":"2027-01-15T08:00:00.005000000Z","text":"Password: "}
-{"no":6,"ts":1800000000006000000,"type":"to_device","sid":1,"dir":"to","len":13,"hex":"7333637265742d706173730d0a","time":"2027-01-15T08:00:00.006000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"},"text":"s3cret-pass␍␊"}
-{"no":7,"ts":1800000000007000000,"type":"from_device","sid":0,"dir":"from","len":16,"hex":"1b5b33326d4f4b1b5b306d20c3bc0d0a","time":"2027-01-15T08:00:00.007000000Z","text":"·[32mOK·[0m ü␍␊"}
-{"no":8,"ts":1800000000008000000,"type":"session_close","sid":1,"attrs":{"reason":"client-closed","bytes_in":26,"bytes_out":22},"time":"2027-01-15T08:00:00.008000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"}}
-{"no":9,"ts":1800000000009000000,"type":"session_open","sid":2,"attrs":{"kind":"telnet","peer":"10.0.0.6:40000","user":"","role":"","may_write":true},"time":"2027-01-15T08:00:00.009000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
-{"no":10,"ts":1800000000010000000,"type":"to_device","sid":2,"dir":"to","len":8,"hex":"010300100002c5ce","time":"2027-01-15T08:00:00.010000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""},"text":"······��","modbus":[{"proto":"rtu","unit":1,"fc":3,"function":"Read Holding Registers","kind":"request","address":16,"count":2,"crc":"ok","summary":"RTU unit 1 FC03 Read Holding Registers addr 16 count 2"}]}
-{"no":11,"ts":1800000000011000000,"type":"from_device","sid":0,"dir":"from","len":4,"hex":"01030400","time":"2027-01-15T08:00:00.011000000Z","text":"····"}
-{"no":12,"ts":1800000000012000000,"type":"from_device","sid":0,"dir":"from","len":5,"hex":"0700098bf4","time":"2027-01-15T08:00:00.012000000Z","text":"··␉��","modbus":[{"proto":"rtu","unit":1,"fc":3,"function":"Read Holding Registers","kind":"response","byte_count":4,"values":[7,9],"crc":"ok","summary":"RTU unit 1 FC03 Read Holding Registers response addr 16 values 7 9 in 2.0 ms","pieces":2,"request_no":10,"rtt_ms":2.0,"address":16}]}
-{"no":13,"ts":1800000000013000000,"type":"gap","sid":0,"attrs":{"why":"queue-full","bytes":12},"time":"2027-01-15T08:00:00.013000000Z"}
-{"no":14,"ts":1800000000014000000,"type":"line_event","sid":2,"attrs":{"what":"baud-change","user":"veli","baudrate":19200},"time":"2027-01-15T08:00:00.014000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
-{"no":15,"ts":1800000000015000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030300d0a","time":"2027-01-15T08:00:00.015000000Z","text":"tick 000␍␊"}
-{"no":16,"ts":1800000000016000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030310d0a","time":"2027-01-15T08:00:00.016000000Z","text":"tick 001␍␊"}
-{"no":17,"ts":1800000000017000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030320d0a","time":"2027-01-15T08:00:00.017000000Z","text":"tick 002␍␊"}
-{"no":18,"ts":1800000000018000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030330d0a","time":"2027-01-15T08:00:00.018000000Z","text":"tick 003␍␊"}
-{"no":19,"ts":1800000000019000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030340d0a","time":"2027-01-15T08:00:00.019000000Z","text":"tick 004␍␊"}
-{"no":20,"ts":1800000000020000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030350d0a","time":"2027-01-15T08:00:00.020000000Z","text":"tick 005␍␊"}
-{"no":21,"ts":1800000000021000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030360d0a","time":"2027-01-15T08:00:00.021000000Z","text":"tick 006␍␊"}
-{"no":22,"ts":1800000000022000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030370d0a","time":"2027-01-15T08:00:00.022000000Z","text":"tick 007␍␊"}
-{"no":23,"ts":1800000000023000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030380d0a","time":"2027-01-15T08:00:00.023000000Z","text":"tick 008␍␊"}
-{"no":24,"ts":1800000000024000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030390d0a","time":"2027-01-15T08:00:00.024000000Z","text":"tick 009␍␊"}
-{"no":25,"ts":1800000000025000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031300d0a","time":"2027-01-15T08:00:00.025000000Z","text":"tick 010␍␊"}
-{"no":26,"ts":1800000000026000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031310d0a","time":"2027-01-15T08:00:00.026000000Z","text":"tick 011␍␊"}
-{"no":27,"ts":1800000000027000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031320d0a","time":"2027-01-15T08:00:00.027000000Z","text":"tick 012␍␊"}
-{"no":28,"ts":1800000000028000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031330d0a","time":"2027-01-15T08:00:00.028000000Z","text":"tick 013␍␊"}
-{"no":29,"ts":1800000000029000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031340d0a","time":"2027-01-15T08:00:00.029000000Z","text":"tick 014␍␊"}
-{"no":30,"ts":1800000000030000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031350d0a","time":"2027-01-15T08:00:00.030000000Z","text":"tick 015␍␊"}
-{"no":31,"ts":1800000000031000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031360d0a","time":"2027-01-15T08:00:00.031000000Z","text":"tick 016␍␊"}
-{"no":32,"ts":1800000000032000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031370d0a","time":"2027-01-15T08:00:00.032000000Z","text":"tick 017␍␊"}
-{"no":33,"ts":1800000000033000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031380d0a","time":"2027-01-15T08:00:00.033000000Z","text":"tick 018␍␊"}
-{"no":34,"ts":1800000000034000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031390d0a","time":"2027-01-15T08:00:00.034000000Z","text":"tick 019␍␊"}
-{"no":35,"ts":1800000000035000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032300d0a","time":"2027-01-15T08:00:00.035000000Z","text":"tick 020␍␊"}
-{"no":36,"ts":1800000000036000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032310d0a","time":"2027-01-15T08:00:00.036000000Z","text":"tick 021␍␊"}
-{"no":37,"ts":1800000000037000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032320d0a","time":"2027-01-15T08:00:00.037000000Z","text":"tick 022␍␊"}
-{"no":38,"ts":1800000000038000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032330d0a","time":"2027-01-15T08:00:00.038000000Z","text":"tick 023␍␊"}
-{"no":39,"ts":1800000000039000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032340d0a","time":"2027-01-15T08:00:00.039000000Z","text":"tick 024␍␊"}
-{"no":40,"ts":1800000000040000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032350d0a","time":"2027-01-15T08:00:00.040000000Z","text":"tick 025␍␊"}
-{"no":41,"ts":1800000000041000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032360d0a","time":"2027-01-15T08:00:00.041000000Z","text":"tick 026␍␊"}
-{"no":42,"ts":1800000000042000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032370d0a","time":"2027-01-15T08:00:00.042000000Z","text":"tick 027␍␊"}
-{"no":43,"ts":1800000000043000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032380d0a","time":"2027-01-15T08:00:00.043000000Z","text":"tick 028␍␊"}
-{"no":44,"ts":1800000000044000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032390d0a","time":"2027-01-15T08:00:00.044000000Z","text":"tick 029␍␊"}
-{"no":45,"ts":1800000000045000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033300d0a","time":"2027-01-15T08:00:00.045000000Z","text":"tick 030␍␊"}
-{"no":46,"ts":1800000000046000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033310d0a","time":"2027-01-15T08:00:00.046000000Z","text":"tick 031␍␊"}
-{"no":47,"ts":1800000000047000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033320d0a","time":"2027-01-15T08:00:00.047000000Z","text":"tick 032␍␊"}
-{"no":48,"ts":1800000000048000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033330d0a","time":"2027-01-15T08:00:00.048000000Z","text":"tick 033␍␊"}
-{"no":49,"ts":1800000000049000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033340d0a","time":"2027-01-15T08:00:00.049000000Z","text":"tick 034␍␊"}
-{"no":50,"ts":1800000000050000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033350d0a","time":"2027-01-15T08:00:00.050000000Z","text":"tick 035␍␊"}
-{"no":51,"ts":1800000000051000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033360d0a","time":"2027-01-15T08:00:00.051000000Z","text":"tick 036␍␊"}
-{"no":52,"ts":1800000000052000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033370d0a","time":"2027-01-15T08:00:00.052000000Z","text":"tick 037␍␊"}
-{"no":53,"ts":1800000000053000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033380d0a","time":"2027-01-15T08:00:00.053000000Z","text":"tick 038␍␊"}
-{"no":54,"ts":1800000000054000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033390d0a","time":"2027-01-15T08:00:00.054000000Z","text":"tick 039␍␊"}
-{"no":55,"ts":1800000000055000000,"type":"session_open","sid":3,"attrs":{"kind":"console","peer":"192.0.2.10:6000","user":"admin","role":"admin"},"time":"2027-01-15T08:00:00.055000000Z","session":{"kind":"console","user":"admin","peer":"192.0.2.10:6000","role":"admin"}}
-{"no":56,"ts":1800000000055000000,"type":"session_close","sid":2,"attrs":{"reason":"shutdown"},"time":"2027-01-15T08:00:00.055000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
-{"no":57,"ts":1800000000055000000,"type":"session_close","sid":3,"attrs":{"reason":"shutdown"},"time":"2027-01-15T08:00:00.055000000Z","session":{"kind":"console","user":"admin","peer":"192.0.2.10:6000","role":"admin"}}
+{"no":2,"ts":1800000000003000000,"type":"line_event","sid":0,"attrs":{"what":"port-open","user":"","port":"/dev/ttyUSB0","mono_ns":1800000000003000000},"time":"2027-01-15T08:00:00.003000000Z"}
+{"no":3,"ts":1800000000004000000,"type":"session_open","sid":1,"attrs":{"kind":"raw","peer":"10.0.0.5:51234","user":"ali","role":"operator","may_write":true,"mono_ns":1800000000004000000},"time":"2027-01-15T08:00:00.004000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"}}
+{"no":4,"ts":1800000000005000000,"type":"to_device","sid":1,"dir":"to","len":12,"hex":"6c6f67696e3a20616c690d0a","time":"2027-01-15T08:00:00.005000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"},"text":"login: ali␍␊"}
+{"no":5,"ts":1800000000006000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"50617373776f72643a20","time":"2027-01-15T08:00:00.006000000Z","text":"Password: "}
+{"no":6,"ts":1800000000007000000,"type":"to_device","sid":1,"dir":"to","len":13,"hex":"7333637265742d706173730d0a","time":"2027-01-15T08:00:00.007000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"},"text":"s3cret-pass␍␊"}
+{"no":7,"ts":1800000000008000000,"type":"from_device","sid":0,"dir":"from","len":16,"hex":"1b5b33326d4f4b1b5b306d20c3bc0d0a","time":"2027-01-15T08:00:00.008000000Z","text":"·[32mOK·[0m ü␍␊"}
+{"no":8,"ts":1800000000009000000,"type":"session_close","sid":1,"attrs":{"reason":"client-closed","bytes_in":26,"bytes_out":22,"mono_ns":1800000000009000000},"time":"2027-01-15T08:00:00.009000000Z","session":{"kind":"raw","user":"ali","peer":"10.0.0.5:51234","role":"operator"}}
+{"no":9,"ts":1800000000010000000,"type":"session_open","sid":2,"attrs":{"kind":"telnet","peer":"10.0.0.6:40000","user":"","role":"","may_write":true,"mono_ns":1800000000010000000},"time":"2027-01-15T08:00:00.010000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
+{"no":10,"ts":1800000000011000000,"type":"to_device","sid":2,"dir":"to","len":8,"hex":"010300100002c5ce","time":"2027-01-15T08:00:00.011000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""},"text":"······��","modbus":[{"proto":"rtu","unit":1,"fc":3,"function":"Read Holding Registers","kind":"request","address":16,"count":2,"crc":"ok","summary":"RTU unit 1 FC03 Read Holding Registers addr 16 count 2"}]}
+{"no":11,"ts":1800000000012000000,"type":"from_device","sid":0,"dir":"from","len":4,"hex":"01030400","time":"2027-01-15T08:00:00.012000000Z","text":"····"}
+{"no":12,"ts":1800000000013000000,"type":"from_device","sid":0,"dir":"from","len":5,"hex":"0700098bf4","time":"2027-01-15T08:00:00.013000000Z","text":"··␉��","modbus":[{"proto":"rtu","unit":1,"fc":3,"function":"Read Holding Registers","kind":"response","byte_count":4,"values":[7,9],"crc":"ok","summary":"RTU unit 1 FC03 Read Holding Registers response addr 16 values 7 9 in 2.0 ms","pieces":2,"request_no":10,"rtt_ms":2.0,"address":16}]}
+{"no":13,"ts":1800000000014000000,"type":"gap","sid":0,"attrs":{"why":"queue-full","bytes":12,"mono_ns":1800000000014000000},"time":"2027-01-15T08:00:00.014000000Z"}
+{"no":14,"ts":1800000000015000000,"type":"line_event","sid":2,"attrs":{"what":"baud-change","user":"veli","baudrate":19200,"mono_ns":1800000000015000000},"time":"2027-01-15T08:00:00.015000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
+{"no":15,"ts":1800000000016000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030300d0a","time":"2027-01-15T08:00:00.016000000Z","text":"tick 000␍␊"}
+{"no":16,"ts":1800000000017000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030310d0a","time":"2027-01-15T08:00:00.017000000Z","text":"tick 001␍␊"}
+{"no":17,"ts":1800000000018000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030320d0a","time":"2027-01-15T08:00:00.018000000Z","text":"tick 002␍␊"}
+{"no":18,"ts":1800000000019000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030330d0a","time":"2027-01-15T08:00:00.019000000Z","text":"tick 003␍␊"}
+{"no":19,"ts":1800000000020000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030340d0a","time":"2027-01-15T08:00:00.020000000Z","text":"tick 004␍␊"}
+{"no":20,"ts":1800000000021000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030350d0a","time":"2027-01-15T08:00:00.021000000Z","text":"tick 005␍␊"}
+{"no":21,"ts":1800000000022000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030360d0a","time":"2027-01-15T08:00:00.022000000Z","text":"tick 006␍␊"}
+{"no":22,"ts":1800000000023000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030370d0a","time":"2027-01-15T08:00:00.023000000Z","text":"tick 007␍␊"}
+{"no":23,"ts":1800000000024000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030380d0a","time":"2027-01-15T08:00:00.024000000Z","text":"tick 008␍␊"}
+{"no":24,"ts":1800000000025000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203030390d0a","time":"2027-01-15T08:00:00.025000000Z","text":"tick 009␍␊"}
+{"no":25,"ts":1800000000026000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031300d0a","time":"2027-01-15T08:00:00.026000000Z","text":"tick 010␍␊"}
+{"no":26,"ts":1800000000027000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031310d0a","time":"2027-01-15T08:00:00.027000000Z","text":"tick 011␍␊"}
+{"no":27,"ts":1800000000028000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031320d0a","time":"2027-01-15T08:00:00.028000000Z","text":"tick 012␍␊"}
+{"no":28,"ts":1800000000029000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031330d0a","time":"2027-01-15T08:00:00.029000000Z","text":"tick 013␍␊"}
+{"no":29,"ts":1800000000030000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031340d0a","time":"2027-01-15T08:00:00.030000000Z","text":"tick 014␍␊"}
+{"no":30,"ts":1800000000031000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031350d0a","time":"2027-01-15T08:00:00.031000000Z","text":"tick 015␍␊"}
+{"no":31,"ts":1800000000032000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031360d0a","time":"2027-01-15T08:00:00.032000000Z","text":"tick 016␍␊"}
+{"no":32,"ts":1800000000033000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031370d0a","time":"2027-01-15T08:00:00.033000000Z","text":"tick 017␍␊"}
+{"no":33,"ts":1800000000034000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031380d0a","time":"2027-01-15T08:00:00.034000000Z","text":"tick 018␍␊"}
+{"no":34,"ts":1800000000035000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203031390d0a","time":"2027-01-15T08:00:00.035000000Z","text":"tick 019␍␊"}
+{"no":35,"ts":1800000000036000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032300d0a","time":"2027-01-15T08:00:00.036000000Z","text":"tick 020␍␊"}
+{"no":36,"ts":1800000000037000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032310d0a","time":"2027-01-15T08:00:00.037000000Z","text":"tick 021␍␊"}
+{"no":37,"ts":1800000000038000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032320d0a","time":"2027-01-15T08:00:00.038000000Z","text":"tick 022␍␊"}
+{"no":38,"ts":1800000000039000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032330d0a","time":"2027-01-15T08:00:00.039000000Z","text":"tick 023␍␊"}
+{"no":39,"ts":1800000000040000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032340d0a","time":"2027-01-15T08:00:00.040000000Z","text":"tick 024␍␊"}
+{"no":40,"ts":1800000000041000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032350d0a","time":"2027-01-15T08:00:00.041000000Z","text":"tick 025␍␊"}
+{"no":41,"ts":1800000000042000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032360d0a","time":"2027-01-15T08:00:00.042000000Z","text":"tick 026␍␊"}
+{"no":42,"ts":1800000000043000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032370d0a","time":"2027-01-15T08:00:00.043000000Z","text":"tick 027␍␊"}
+{"no":43,"ts":1800000000044000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032380d0a","time":"2027-01-15T08:00:00.044000000Z","text":"tick 028␍␊"}
+{"no":44,"ts":1800000000045000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203032390d0a","time":"2027-01-15T08:00:00.045000000Z","text":"tick 029␍␊"}
+{"no":45,"ts":1800000000046000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033300d0a","time":"2027-01-15T08:00:00.046000000Z","text":"tick 030␍␊"}
+{"no":46,"ts":1800000000047000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033310d0a","time":"2027-01-15T08:00:00.047000000Z","text":"tick 031␍␊"}
+{"no":47,"ts":1800000000048000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033320d0a","time":"2027-01-15T08:00:00.048000000Z","text":"tick 032␍␊"}
+{"no":48,"ts":1800000000049000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033330d0a","time":"2027-01-15T08:00:00.049000000Z","text":"tick 033␍␊"}
+{"no":49,"ts":1800000000050000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033340d0a","time":"2027-01-15T08:00:00.050000000Z","text":"tick 034␍␊"}
+{"no":50,"ts":1800000000051000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033350d0a","time":"2027-01-15T08:00:00.051000000Z","text":"tick 035␍␊"}
+{"no":51,"ts":1800000000052000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033360d0a","time":"2027-01-15T08:00:00.052000000Z","text":"tick 036␍␊"}
+{"no":52,"ts":1800000000053000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033370d0a","time":"2027-01-15T08:00:00.053000000Z","text":"tick 037␍␊"}
+{"no":53,"ts":1800000000054000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033380d0a","time":"2027-01-15T08:00:00.054000000Z","text":"tick 038␍␊"}
+{"no":54,"ts":1800000000055000000,"type":"from_device","sid":0,"dir":"from","len":10,"hex":"7469636b203033390d0a","time":"2027-01-15T08:00:00.055000000Z","text":"tick 039␍␊"}
+{"no":55,"ts":1800000000056000000,"type":"session_open","sid":3,"attrs":{"kind":"console","peer":"192.0.2.10:6000","user":"admin","role":"admin","mono_ns":1800000000056000000},"time":"2027-01-15T08:00:00.056000000Z","session":{"kind":"console","user":"admin","peer":"192.0.2.10:6000","role":"admin"}}
+{"no":56,"ts":1800000000056000000,"type":"session_close","sid":2,"attrs":{"reason":"shutdown","mono_ns":1800000000056000000},"time":"2027-01-15T08:00:00.056000000Z","session":{"kind":"telnet","user":"","peer":"10.0.0.6:40000","role":""}}
+{"no":57,"ts":1800000000056000000,"type":"session_close","sid":3,"attrs":{"reason":"shutdown","mono_ns":1800000000056000000},"time":"2027-01-15T08:00:00.056000000Z","session":{"kind":"console","user":"admin","peer":"192.0.2.10:6000","role":"admin"}}
