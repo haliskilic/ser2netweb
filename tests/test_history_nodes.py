@@ -938,6 +938,9 @@ def _clients_leave(a, owner, path):
         _leave(opened[2][1], rst=True)
         _leave(opened[3][1], rst=False)
         assert _wait_relays(a, 2).get("", 0) == 2, hn.relays(a.state)
+        # (and their downloads ended on the owning node at once - the connection closed, its
+        # handling cancelled there: their places back while its making still waits)
+        assert _wait_held(work, "download", 2) == 2, work.held("download")
         time.sleep(0.3)
         go.set()
         for (_st, conn, resp), first in zip(opened[:2], firsts[:2]):
@@ -956,10 +959,11 @@ def _clients_leave(a, owner, path):
 
 
 def test_tls_relays(n):
-    """Downloads of other nodes over TLS - a remote node, and a cluster node with Admin TLS -
-    while some of their clients go away half-way: the others' come whole, and so do the
-    downloads after (a client gone ends its read with the read side shut down, on a thread
-    of its own: no TLS error is left behind for another download to get)."""
+    """Downloads of other nodes - a cluster node over HTTP and with Admin TLS, a remote node -
+    while some of their clients go away half-way: those end on the owning node at once (the
+    handling cancelled here and there), the others' come whole, and so do the downloads
+    after (a client gone ends its read with the read side shut down, on a thread of its own:
+    no TLS error is left behind for another download to get)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from ser2netweb.web.routes import history as hroutes
@@ -971,7 +975,8 @@ def test_tls_relays(n):
     peer = f"https://127.0.0.1:{e.port}"
     a.state.config.cluster.peers.append(peer)
     try:
-        for owner, node_id in ((e, "e5e5e5e5e5e5e5e5"), (n["c"], n["c_key"])):
+        for owner, node_id in ((n["b"], IDS["b"]), (e, "e5e5e5e5e5e5e5e5"),
+                               (n["c"], n["c_key"])):
             work = hroutes.calls_of(owner.state).work
             kept = dict(work.limits), work.pools["download"]
             # (the owning node's own limits and threads: not what is tested here)
@@ -989,8 +994,43 @@ def test_tls_relays(n):
         e.close()
     broke = [ln for ln in a.lines if "broke off" in ln and "node-" in ln and "Broken pipe" in ln]
     assert not broke, broke[-3:]
-    print("downloads of a TLS cluster node and a remote node: two of four clients gone "
-          "half-way (RST, FIN), the other two whole, and the downloads after it too  OK")
+    print("downloads of a cluster node (HTTP, TLS) and a remote node: two of four clients "
+          "gone half-way (RST, FIN) end there at once, the other two whole, and the "
+          "downloads after it too  OK")
+
+
+def test_slow_client_through(n):
+    """A client that takes a download through this node slower than SLOW_RATE for
+    SLOW_WINDOW_S is broken off, as one of this node's own downloads is: it holds neither
+    this node's relay place nor the owning node's download place for long."""
+    from ser2netweb.history import export as hx
+    from ser2netweb.web.routes import history as hroutes
+    from ser2netweb.web.routes import history_nodes as hn
+
+    a = n["a"]
+    real, kept = hx.iter_export, (hroutes.SLOW_RATE, hroutes.SLOW_WINDOW_S)
+
+    def fake(reader, fmt, *args, **kwargs):
+        def gen():
+            for _ in range(400):   # (more than the sockets' buffers take)
+                yield b"x" * 65536
+        return gen()
+    try:
+        hx.iter_export = fake
+        hroutes.SLOW_RATE, hroutes.SLOW_WINDOW_S = 10 ** 9, 1.0
+        for owner, node_id in ((n["b"], IDS["b"]), (n["c"], n["c_key"])):
+            work = hroutes.calls_of(owner.state).work
+            st, conn, resp = _open(a, f"/history/nodes/{node_id}/{K}/export?format=csv",
+                                   TOKENS["operator"])
+            assert st == 200 and resp.read1(1) == b"x"   # (then nothing taken)
+            assert _wait_relays(a, 0, timeout=20) == {}, hn.relays(a.state)
+            assert _wait_held(work, "download", 0, timeout=20) == 0, work.held("download")
+            conn.close()
+    finally:
+        hx.iter_export = real
+        hroutes.SLOW_RATE, hroutes.SLOW_WINDOW_S = kept
+    print("a client too slow for a download through this node is broken off: neither this "
+          "node's relay place nor the owning node's download place stays held  OK")
 
 
 def test_search_busy_nodes(n):
@@ -1532,6 +1572,7 @@ def main():
         test_remote_search_and_errors(nodes)
         test_remote_keepalive(nodes)
         test_tls_relays(nodes)
+        test_slow_client_through(nodes)
         test_search_busy_nodes(nodes)
         test_token_places(nodes)
         test_head_through(nodes)

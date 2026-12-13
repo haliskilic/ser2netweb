@@ -59,7 +59,6 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Optional
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
 from starlette.routing import BaseRoute, Route
 
 from ...config import ROLE_RANK, ROLES, history_key_kind, node_label
@@ -672,11 +671,37 @@ async def node_export(state: AppState, node: Node, who: H.Who, key: str,
     name = _filename(disposition) or hx.filename(key, "text", None, None, False)
     state.audit(who.ip, ("api_" if who.rest else "") + "history_export",
                 f"{node.name}: {key} {_shown(query)}", user=who.label)
-    return StreamingResponse(_relay(state, node, reader, read, done),
-                             media_type=_media(media),
-                             headers={"Content-Disposition": H._disposition(name),
-                                      "X-Content-Type-Options": "nosniff"},
-                             background=BackgroundTask(done))
+    return _Passed(_relay(state, node, reader, read, done), done, media_type=_media(media),
+                   headers={"Content-Disposition": H._disposition(name),
+                            "X-Content-Type-Options": "nosniff"})
+
+
+class _Passed(StreamingResponse):
+    """A download passed on as it comes - another node's through this one (node_export),
+    or this node's framed for another node (_framed_response) - metered as routes/history.py's
+    own downloads are (a client that takes less than SLOW_RATE for SLOW_WINDOW_S is broken
+    off, so it never holds a place there and here for long), with `on_end` run once however
+    it ends: done, failed, the client gone (GuardMiddleware's until_gone cancels the
+    handling then), even before its first piece."""
+
+    def __init__(self, content: Any, on_end: Callable[[], None], **kw: Any) -> None:
+        self._on_end: Optional[Callable[[], None]] = on_end
+        super().__init__(content, **kw)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        meter = H._Meter()
+
+        async def metered(message: Any) -> None:
+            if message.get("type") == "http.response.body" and message.get("body"):
+                await meter.send(send, message)
+            else:
+                await send(message)
+        try:
+            await super().__call__(scope, receive, metered)
+        finally:
+            on_end, self._on_end = self._on_end, None
+            if on_end is not None:
+                on_end()
 
 
 async def node_head(state: AppState, node: Node, who: H.Who, key: str,
@@ -1062,10 +1087,10 @@ def _finish(resp: Response) -> None:
 
 def _framed_response(resp: StreamingResponse, signer: Any,
                      headers: Optional[dict[str, str]] = None) -> StreamingResponse:
-    """`resp`'s download as a signed stream (_framed); it ends `resp` also when it never
-    starts (the asking node went away first)."""
-    return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE,
-                             headers=headers, background=BackgroundTask(_finish, resp))
+    """`resp`'s download as a signed stream (_framed); it ends `resp` however it ends, also
+    when it never starts (the asking node went away first)."""
+    return _Passed(_framed(resp, signer), lambda: _finish(resp),
+                   media_type=_cluster.STREAM_TYPE, headers=headers)
 
 
 async def _framed(resp: StreamingResponse, signer: Any) -> AsyncIterator[bytes]:
