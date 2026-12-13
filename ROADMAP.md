@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.5.0**. CI is green across Linux + Windows × Python 3.10–3.14.
+> Current release: **v3.6.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -327,13 +327,29 @@
   monitor and update); HTTPS with a pinned certificate (plain HTTP only on a network the
   admin trusts); an admin-started scan of a subnet (at most a /24) finds nodes without mDNS.
 
+### v3.6.0 — traffic history (issues [#191](https://github.com/haliskilic/ser2netweb/issues/191)–[#194](https://github.com/haliskilic/ser2netweb/issues/194), [#197](https://github.com/haliskilic/ser2netweb/issues/197), [#199](https://github.com/haliskilic/ser2netweb/issues/199), [#201](https://github.com/haliskilic/ser2netweb/issues/201), [#204](https://github.com/haliskilic/ser2netweb/issues/204), [#205](https://github.com/haliskilic/ser2netweb/issues/205), [#221](https://github.com/haliskilic/ser2netweb/issues/221), PR [#224](https://github.com/haliskilic/ser2netweb/pull/224))
+- **Traffic history:** every mapping and CAN bus keeps a circular, hash-chained history of
+  its sessions, events and traffic (100 MB a line by default, on after the upgrade): the
+  History tab with filters, search and Modbus decoded, downloads (text, CSV, JSON Lines,
+  pcapng, candump, ASC, TRC, BLF, raw), the REST API and a *History: read* token scope; across
+  the LAN cluster and the fleet with a History overview; archive destinations (folder, SFTP,
+  FTPS, SMB, WebDAV, S3) and encrypted configuration backups.
+- **Replay:** a serial line's range as a virtual device on a TCP port (timed or
+  request/response, Modbus/TCP for a gateway); a CAN bus's range to the bus.
+- **Change history:** configuration versions with their authors, differences, and a restore
+  of one mapping or CAN bus.
+- **Console commands and sequences** on the server, XMODEM / YMODEM; **content alerts**.
+- **Bootloader environment (preview):** read, compare and write U-Boot environments with
+  profiles, snapshots, rollback, webhook resets through a queue per PDU.
+- Python 3.15; stop timeouts of 180 s in the service definitions.
+
 ---
 
 ## Planned
 
 ### Later
-- Change history: compare a configuration backup with the current configuration, and
-  restore one mapping or CAN bus from a backup.
+- A shared CPU budget for concurrent traffic history work (downloads, search, archive,
+  replay); content-alert matches in the history.
 
 ### When hardware is at hand
 - RTU inter-frame tuning for the Modbus gateway

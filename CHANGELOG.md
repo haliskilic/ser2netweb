@@ -5,6 +5,8 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+
+## [3.6.0] — 2026-12-14
 **Traffic history.** Every mapping and CAN bus now keeps a circular history of who connected,
 when and from where, what went to the device and what came back, and what happened on the
 line, in a store of a size per line with a hash chain (#191): a History tab with filters,
@@ -2250,7 +2252,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.5.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.0...HEAD
+[3.6.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.0
 [3.5.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.5.0
 [3.4.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.1
 [3.4.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.0
