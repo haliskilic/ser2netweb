@@ -131,16 +131,22 @@ def test_crypto():
     secret = crypto.derive("correct horse battery", log2_n=10)
     assert crypto.secret_problem(secret) is None
     assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
-        "the public key and the recovery key, nothing that decrypts"
-    auth = bytes.fromhex(secret["auth"])
+        "the public key and the authentication key, nothing that decrypts"
     data = json.dumps({"users": [], "x": "y" * 40}).encode()
-    blob = crypto.encrypt(data, secret)
-    assert blob.startswith(b"S2NWBAK3") and data not in blob
+    blob = crypto.encrypt(data, secret, "4157000000000002", 1_797_000_000 * 10**9, 7)
+    assert blob.startswith(b"S2NWBAK4") and data not in blob
     assert crypto.encrypt(data, secret) != blob, "a new ephemeral key each time"
-    assert crypto.decrypt(blob, "correct horse battery", auth) == data
-    # a new passphrase keeps the recovery key (what an admin wrote down stays good)
-    again = crypto.derive("another passphrase!", log2_n=10, auth=secret["auth"])
-    assert again["auth"] == secret["auth"] and again["public"] != secret["public"]
+    # T1: the passphrase alone decrypts (both keys come from it again)
+    assert crypto.decrypt(blob, "correct horse battery") == data
+    h = crypto.header_of(blob)
+    assert (h["node"], h["made_ns"], h["number"]) == ("4157000000000002",
+                                                       1_797_000_000 * 10**9, 7), h
+    assert "backup #7 of node 4157000000000002" in crypto.made_text(h)
+    # the same passphrase (and salt) gives the same keys; a new passphrase new ones (T6)
+    same = crypto.derive("correct horse battery", log2_n=10, salt=bytes.fromhex(secret["salt"]))
+    assert same == secret
+    other = crypto.derive("another passphrase!", log2_n=10)
+    assert other["auth"] != secret["auth"] and other["public"] != secret["public"]
     # what config.json keeps decrypts nothing: none of its values is the key
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -154,23 +160,30 @@ def test_crypto():
                 continue
             raise AssertionError("config.json's backup_secret decrypted a backup")
     # N1: whoever reads the backups (every header shows the public key) can't make one: a
-    # backup made with the right public key but another recovery key is refused
-    h = crypto.header_of(blob)
+    # backup made with the right public key but another authentication key is refused
     forged_secret = {"kdf": "scrypt", "salt": h["salt"], "log2_n": h["log2_n"], "r": h["r"],
                      "p": h["p"], "public": h["public"], "auth": "11" * 32}
     forged = crypto.encrypt(b'{"users": [{"username": "evil"}]}', forged_secret)
-    # ... and with the header's recovery key id copied in too (the tag says no)
-    rid = crypto.HEADER.size - 12 - 32 - 8
-    forged_id = forged[:rid] + blob[rid:rid + 8] + forged[rid + 8:]
-    for bad in (forged, forged_id):
+    # ... and with the header's authentication key id copied in too (the tag says no)
+    aid = 8 + 4 + 16 + 32
+    forged_id = forged[:aid] + blob[aid:aid + 8] + forged[aid + 8:]
+    for bad, word in ((forged, "wrong passphrase"), (forged_id, "tag")):
         try:
-            crypto.decrypt(bad, "correct horse battery", auth)
+            crypto.decrypt(bad, "correct horse battery")
         except crypto.DecryptError as e:
-            assert "recovery key" in str(e), e
+            assert word in str(e), (word, e)
         else:
-            raise AssertionError("a backup made without the recovery key decrypted")
-    # an earlier draft's symmetric key, one without a recovery key, parameters decrypt
-    # does not take (N16): refused before any backup is made with them
+            raise AssertionError("a backup made without the authentication key decrypted")
+    # T12: the node, the time and the number are authenticated: a changed one is refused
+    for off in (aid + 8, aid + 16, aid + 24):
+        try:
+            crypto.decrypt(blob[:off] + bytes([blob[off] ^ 1]) + blob[off + 1:],
+                           "correct horse battery")
+        except crypto.DecryptError:
+            pass
+        else:
+            raise AssertionError(f"a changed header byte {off} decrypted")
+    # an earlier draft's keys, parameters decrypt does not take: refused before any backup
     assert crypto.secret_problem({**secret, "key": "00" * 32})
     assert crypto.secret_problem({k: v for k, v in secret.items() if k != "auth"})
     for k, v in (("r", 16), ("p", 2), ("log2_n", 30), ("log2_n", 9), ("auth", "zz")):
@@ -178,42 +191,31 @@ def test_crypto():
     # N16: the passphrase as typed in either Unicode form (a web form, a terminal)
     import unicodedata
     nfc = unicodedata.normalize("NFC", "Şifre-çok-gizli-ğüş")
-    s2 = crypto.derive(nfc, log2_n=10)
-    b2 = crypto.encrypt(b"{}", s2)
-    assert crypto.decrypt(b2, unicodedata.normalize("NFD", nfc),
-                          bytes.fromhex(s2["auth"])) == b"{}"
-    for bad_pass, bad_blob, bad_auth, word in (
-            ("wrong passphrase!", blob, auth, "wrong passphrase"),
-            ("correct horse battery", blob, b"\x22" * 32, "recovery key"),
-            ("correct horse battery", blob[:-1] + bytes([blob[-1] ^ 1]), auth, "changed"),
-            ("correct horse battery", blob[:60] + bytes([blob[60] ^ 1]) + blob[61:], auth, ""),
-            ("correct horse battery", b"not a backup", auth, "not an"),
-            ("correct horse battery", b"S2NWBAK2" + bytes(200), auth, "another format"),
-            ("correct horse battery", blob[:head + 3], auth, "cut short"),
-            ("correct horse battery", blob[:3], auth, "not an"),
+    b2 = crypto.encrypt(b"{}", crypto.derive(nfc, log2_n=10))
+    assert crypto.decrypt(b2, unicodedata.normalize("NFD", nfc)) == b"{}"
+    for bad_pass, bad_blob, word in (
+            ("wrong passphrase!", blob, "wrong passphrase"),
+            ("correct horse battery", blob[:-1] + bytes([blob[-1] ^ 1]), "changed"),
+            ("correct horse battery", blob[:60] + bytes([blob[60] ^ 1]) + blob[61:], ""),
+            ("correct horse battery", b"not a backup", "not an"),
+            ("correct horse battery", b"S2NWBAK3" + bytes(200), "another format"),
+            ("correct horse battery", blob[:head + 3], "cut short"),
+            ("correct horse battery", blob[:3], "not an"),
             # a header that asks for memory or time this version never uses (L1)
-            ("correct horse battery", blob[:9] + bytes([30]) + blob[10:], auth, "parameters"),
-            ("correct horse battery", blob[:10] + bytes([0]) + blob[11:], auth, "parameters"),
-            ("correct horse battery", blob[:11] + bytes([255]) + blob[12:], auth,
-             "parameters"),
+            ("correct horse battery", blob[:9] + bytes([30]) + blob[10:], "parameters"),
+            ("correct horse battery", blob[:10] + bytes([0]) + blob[11:], "parameters"),
+            ("correct horse battery", blob[:11] + bytes([255]) + blob[12:], "parameters"),
+            # a changed salt: said as a wrong passphrase or a changed file (T16)
+            ("correct horse battery", blob[:12] + bytes([blob[12] ^ 1]) + blob[13:],
+             "or a changed file"),
             # an all-zero ephemeral key (a low-order point)
-            ("correct horse battery", blob[:head - 44] + bytes(32) + blob[head - 12:], auth,
-             "")):
+            ("correct horse battery", blob[:head - 44] + bytes(32) + blob[head - 12:], "")):
         try:
-            crypto.decrypt(bad_blob, bad_pass, bad_auth)
+            crypto.decrypt(bad_blob, bad_pass)
         except crypto.DecryptError as e:
             assert word in str(e), (word, e)
         else:
             raise AssertionError("decrypted")
-    assert crypto.parse_recovery(crypto.recovery_text(secret).upper()) == auth
-    assert crypto.parse_recovery(" ".join(crypto.recovery_text(secret).split("-"))) == auth
-    for bad in ("", "12", "zz" * 32):
-        try:
-            crypto.parse_recovery(bad)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(bad)
     assert crypto.passphrase_problem("short") and crypto.passphrase_problem(None)
     assert crypto.passphrase_problem("long enough passphrase") is None
     stripped = crypto.without_session_key(json.dumps({"secret_key": "s" * 64, "a": 1}).encode())
@@ -225,64 +227,45 @@ def test_crypto():
         pw = os.path.join(tmp, "pw")
         with open(pw, "w") as fh:
             fh.write("correct horse battery\n")
-        rk = os.path.join(tmp, "rk")
-        with open(rk, "w") as fh:
-            fh.write(crypto.recovery_text(secret) + "\n")
-        cfg = os.path.join(tmp, "config.json")
-        with open(cfg, "w") as fh:
-            json.dump({"history": {"archive": {"backup_secret": secret}}}, fh)
-        other = os.path.join(tmp, "other.json")
-        with open(other, "w") as fh:
-            json.dump({"history": {"archive": {"backup_secret": forged_secret}}}, fh)
-        # the recovery key: from a file, from a config.json that has it (the node's own by
-        # default), refused from one that has another; none at all: said (exit 2)
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw,
-                            "--recovery-key-file", rk]) == 0
+        assert crypto.main(["decrypt", enc, "--passphrase-file", pw]) == 0
         out = os.path.join(tmp, "config-x.json")
         with open(out, "rb") as fh:
             assert fh.read() == data
         if os.name == "posix":
             assert os.stat(out).st_mode & 0o777 == 0o600, oct(os.stat(out).st_mode)
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--config", cfg]) == 2, \
-            "exists: no -f"
+        assert crypto.main(["decrypt", enc, "--passphrase-file", pw]) == 2, "exists: no -f"
         if os.name == "posix":   # (N16: --force replaces it: a 0644 file becomes 0600)
             os.chmod(out, 0o644)
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force"],
-                           default_config=cfg) == 0
+        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force"]) == 0
         if os.name == "posix":
             assert os.stat(out).st_mode & 0o777 == 0o600, oct(os.stat(out).st_mode)
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force",
-                            "--config", other]) == 1
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force", "-o", "-"],
-                           default_config=os.path.join(tmp, "none.json")) == 2
-        assert crypto.main(["recovery-key"], default_config=cfg) == 0
-        assert crypto.main(["recovery-key", "--config", os.path.join(tmp, "none")]) == 2
         with open(pw, "w") as fh:
             fh.write("not the passphrase\n")
-        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force",
-                            "--config", cfg]) == 1
+        assert crypto.main(["decrypt", enc, "--passphrase-file", pw, "--force"]) == 1
         assert crypto.main(["decrypt", os.path.join(tmp, "none")]) == 2
         tampered = os.path.join(tmp, "t.json.enc")
         with open(tampered, "wb") as fh:
             fh.write(blob[:9] + bytes([30]) + blob[10:])
-        assert crypto.main(["decrypt", tampered, "--passphrase-file", pw, "--config", cfg,
-                            "-o", "-"]) == 1
-        # the command line, as a user runs it
+        assert crypto.main(["decrypt", tampered, "--passphrase-file", pw, "-o", "-"]) == 1
+        os.remove(tampered)
+        # the command line, as a user runs it: it says which backup it is, and that a newer
+        # one of the same node lies next to it (an old one put under a new name, T12)
         with open(pw, "w") as fh:
             fh.write("correct horse battery\n")
+        with open(os.path.join(tmp, "config-y.json.enc"), "wb") as fh:
+            fh.write(crypto.encrypt(data, secret, "4157000000000002", 0, 9))
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
         r = subprocess.run([sys.executable, os.path.join(root, "ser2netweb.py"), "backup",
-                            "decrypt", enc, "-o", "-", "--passphrase-file", pw,
-                            "--recovery-key-file", rk],
+                            "decrypt", enc, "-o", "-", "--passphrase-file", pw],
                            capture_output=True, timeout=120)
         assert r.returncode == 0 and r.stdout == data, (r.returncode, r.stderr[-500:])
-        r = subprocess.run([sys.executable, os.path.join(root, "ser2netweb.py"), "backup",
-                            "recovery-key", "--config", cfg], capture_output=True, text=True,
-                           timeout=120)
-        assert r.returncode == 0 and r.stdout.strip() == crypto.recovery_text(secret), r
-    print("crypto: X25519 to a key the passphrase gives, sealed with the recovery key "
-          "(HKDF over the shared secret and it, the header as AAD): a backup made from a "
-          "header alone is refused; NFC; refusals; ser2netweb backup decrypt / recovery-key  OK")
+        said = r.stderr.decode()
+        assert "backup #7 of node 4157000000000002" in said and "authenticated" in said, said
+        assert "config-y.json.enc" in said and "#9" in said, said
+    print("crypto: X25519 to a key the passphrase gives, sealed with an authentication key it "
+          "gives too (HKDF over the shared secret and it, the header as AAD): the passphrase "
+          "alone decrypts, a backup made from a header alone is refused; node, time and "
+          "number authenticated; NFC; refusals; ser2netweb backup decrypt  OK")
 
 
 # ---------------------------------------------------------------------------- SigV4
@@ -784,8 +767,9 @@ def test_backup():
                           if n.endswith(".json.enc"))
             assert len(encs) == 1 and os.sep + "config" + os.sep in encs[0], encs
             blob = open(encs[0], "rb").read()
-            auth = bytes.fromhex(secret["auth"])
-            plain = crypto.decrypt(blob, "backup passphrase 1", auth)
+            plain = crypto.decrypt(blob, "backup passphrase 1")
+            h1 = crypto.header_of(blob)
+            assert h1["node"] == "4157000000000002" and h1["number"] == 1, h1
             config_json = open(a.state.store.path, "rb").read()
             assert plain == crypto.without_session_key(config_json)
             assert b'"secret_key"' in config_json and b'"secret_key"' not in plain, \
@@ -794,30 +778,25 @@ def test_backup():
             assert b"secret_key" not in blob
             side = open(encs[0] + ".sha256").read()
             assert side.startswith(hashlib.sha256(blob).hexdigest()) and "decrypt" in side
-            assert crypto.recovery_id(auth).hex() in side and secret["auth"] not in side, \
-                "the .sha256 names the keys, never the recovery key itself"
+            assert crypto.auth_id(bytes.fromhex(secret["auth"])).hex() in side and \
+                secret["auth"] not in side, "the .sha256 names the keys, never one itself"
+            assert "backup #1 of" in side, side
             assert a.loop.run_until_complete(arch.round(dest.id))
             assert len([1 for _d, _s, ns in os.walk(out) for n in ns
                         if n.endswith(".json.enc")]) == 1, "unchanged: not sent again"
             a.loop.run_until_complete(arch.save_destination({"schedule": "daily"}, dest.id))
             assert a.loop.run_until_complete(arch.round(dest.id))
-            assert len([1 for _d, _s, ns in os.walk(out) for n in ns
-                        if n.endswith(".json.enc")]) == 2, "config.json changed: sent"
-            # a new passphrase keeps the recovery key; the recovery key is shown only for
-            # the passphrase (audited)
+            encs = sorted((os.path.join(d, n) for d, _s, ns in os.walk(out) for n in ns
+                           if n.endswith(".json.enc")), key=os.path.getmtime)
+            assert len(encs) == 2, "config.json changed: sent"
+            assert crypto.header_of(open(encs[-1], "rb").read())["number"] == 2, \
+                "one number more for each config.json backed up"
+            # T6: a new passphrase gives both keys anew; the older backups still open with
+            # the old passphrase (and only with it)
             a.loop.run_until_complete(arch.set_passphrase("backup passphrase 2"))
             secret2 = a.state.config.history.archive.backup_secret
-            assert secret2["auth"] == secret["auth"] and secret2["public"] != secret["public"]
-            shown = a.loop.run_until_complete(arch.recovery_key("backup passphrase 2"))
-            assert crypto.parse_recovery(shown) == auth
-            try:
-                a.loop.run_until_complete(arch.recovery_key("backup passphrase 1"))
-            except ConfigError:
-                pass
-            else:
-                raise AssertionError("shown for an old passphrase")
-            assert any(r.get("action") == "archive_recovery_key" and "refused" in r.get("detail", "")
-                       for r in a.state.read_audit())
+            assert secret2["auth"] != secret["auth"] and secret2["public"] != secret["public"]
+            assert crypto.decrypt(blob, "backup passphrase 1")
             # N16: two passphrase changes at once run their scrypt one after the other
             running, most = [0], [0]
             real_derive = crypto.derive
@@ -1273,17 +1252,22 @@ def test_own_threads():
         finally:
             del arch._make, arch._measure
             FolderDestination._put = real_put
-        for what in ("make", "put"):
-            assert seen[what] and all(n.startswith("history-archive-upload")
+        for what, pool in (("make", "make"), ("put", "upload"), ("measure", "check")):
+            assert seen[what] and all(n.startswith(f"history-archive-{pool}")
                                       for n in seen[what]), seen
-        assert all(n.startswith("history-archive-check") for n in seen["measure"]), seen
-        assert set(arch._pools) == {"upload", "check"}
+        # T8: a Test connection and the passphrase in the admin's own thread
+        got = a.loop.run_until_complete(arch.test(dest))
+        assert got["ok"], got
+        assert set(arch._pools) == {"upload", "make", "check", "admin"}
+        assert arch._pools["make"]._max_workers == am.THREADS["make"] == 1, \
+            "one file made at a time (T3)"
         assert arch._pools["upload"]._max_workers == am.THREADS["upload"]
         a.loop.run_until_complete(arch.close())
         assert arch._pools == {}, "close() lets its threads go"
         _stop(a)
-    print("the archive's own threads: files made and sent in history-archive-upload, the "
-          "watcher in history-archive-check, let go at close()  OK")
+    print("the archive's own threads: files made one at a time (history-archive-make), sent "
+          "in history-archive-upload, the watcher in history-archive-check, an admin's calls "
+          "in history-archive-admin, let go at close()  OK")
 
 
 def test_blf_records_cap():
@@ -1474,7 +1458,7 @@ def test_intent_names_the_file_tried():
             FolderDestination._size = real_size
         nos, files = _numbers(out)
         assert len(files) == 2 and sorted(set(nos)) == _all_numbers(a, MKEY), files
-        assert any("size is not told" in x for x in a.lines)
+        assert any("be told to be this file" in x for x in a.lines)
         _stop(a)
     print("the intent names the file before each try; a size not told: sent again (a "
           "duplicate, not a gap)  OK")
@@ -1646,6 +1630,224 @@ def test_windows_folder_rule():
     print("Windows: only a drive's path without the service-account tick  OK")
 
 
+def test_retry_rounds():
+    """T2 / T11: a back-off that is over starts its own round (a failing destination, a
+    failing line), whatever the schedule; the deadlines run on monotonic time (a clock set
+    back does not hold them up)."""
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 20)
+        a.state.history.line(BKEY).event("bus-state", state="error-active")
+        a.state.history.store(BKEY).flush().result(timeout=60)
+        arch = a.state.archive
+        started = []
+        real_run = arch._run
+
+        async def recording(dest_id, reasons):
+            started.append((dest_id, list(reasons)))
+            await real_run(dest_id, reasons)
+
+        arch._run = recording
+        blocked = os.path.join(a.tmp, "a-file")
+        with open(blocked, "w") as fh:
+            fh.write("x")
+        real_now = am._now
+        am._now = lambda: real_now() - 86400   # (the clock is set back a day)
+        try:
+            dest = _add(a, lines=[MKEY], folder=os.path.join(blocked, "sub"),
+                        schedule="daily")
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+        finally:
+            am._now = real_now
+        st = arch._st(dest.id)
+        assert st["state"] == "failing" and st["retry"], st
+        assert abs(st["retry_at"] - am._mono() - am.backoff(1)) < 5, "monotonic deadline"
+        due = {dest.id: float("inf")}
+        a.loop.run_until_complete(arch._check(due, False))
+        assert not started, "within its back-off: nothing"
+        st["retry_at"] = am._mono() - 1   # (its back-off is over)
+        a.loop.run_until_complete(arch._check(due, False))
+        assert started and "retry" in started[-1][1], started
+        a.loop.run_until_complete(arch._workers.get(dest.id) or asyncio.sleep(0))
+        # a failing line of a partial destination: its own retry round
+        started.clear()
+        out = os.path.join(a.tmp, "archive")
+        os.makedirs(out)
+        with open(os.path.join(out, "PLC_1"), "w") as fh:
+            fh.write("x")
+        d2 = _add(a, name="two", template="{line}/{seq}.{ext}", schedule="daily")
+        assert a.loop.run_until_complete(arch.round(d2.id)) is False
+        assert arch.status(d2.id)["state"] == "partial"
+        due[d2.id] = float("inf")
+        a.loop.run_until_complete(arch._check(due, False))
+        assert not [x for x in started if x[0] == d2.id], "the line still waits"
+        arch._st(d2.id)["line_errors"][MKEY]["retry_at"] = am._mono() - 1
+        os.remove(os.path.join(out, "PLC_1"))
+        a.loop.run_until_complete(arch._check(due, False))
+        assert [x for x in started if x[0] == d2.id and "retry" in x[1]], started
+        a.loop.run_until_complete(arch._workers.get(d2.id) or asyncio.sleep(0))
+        assert arch.status(d2.id)["state"] == "ok", arch.status(d2.id)
+        del arch._run
+        _stop(a)
+    print("a back-off that is over starts its own round (destination, line); monotonic "
+          "deadlines  OK")
+
+
+def test_damaged_block_passed_over():
+    """T4: a block the history can't read stops neither the line nor the records before it:
+    they go, the damaged block's records are said (the next file, the status), the rest
+    after it goes on."""
+    with App(config(history={"default_mb": 100, "lines": {MKEY: {"mb": 1}}})) as a:
+        _start(a)
+        arch = a.state.archive
+        _traffic(a, MKEY, 6000, size=60)
+        reader = a.state.history.reader(MKEY)
+        infos = [i for i in reader.segments() if i.blocks]
+        closed = [i for i in infos if i.closed]
+        assert closed and len(closed[0].blocks) >= 3, [len(i.blocks) for i in infos]
+        victim = closed[0]
+        ref = victim.blocks[len(victim.blocks) // 2]
+        path = os.path.join(a.state.history.folder, MKEY, victim.name)
+        with open(path, "r+b") as fh:   # (one flipped byte in a block's compressed data)
+            fh.seek(ref.offset + 40)
+            b = fh.read(1)
+            fh.seek(ref.offset + 40)
+            fh.write(bytes([b[0] ^ 0xFF]))
+        reader._cache.clear()
+        dest = _add(a, lines=[MKEY], format="text", gzip=False,
+                    template="{line}/{seq}.{ext}")
+        assert a.loop.run_until_complete(arch.round(dest.id)) is True, arch.status(dest.id)
+        st = arch.status(dest.id)
+        assert st["state"] == "ok" and st["damaged"] == ref.nrec, st
+        assert st["lines"][MKEY]["no"] == _all_numbers(a, MKEY)[-1] or \
+            st["lines"][MKEY]["no"] >= infos[-1].blocks[-1].last_no - 5, st["lines"]
+        out = os.path.join(a.tmp, "archive", "PLC_1")
+        files = sorted(os.listdir(out))
+        logs = [f for f in files if f.endswith(".log")]
+        assert len(logs) >= 2, files
+        later = open(os.path.join(out, logs[1]), encoding="utf-8").read()
+        assert f"records {ref.first_no}-{ref.last_no}" in later and "can't be read" in later, \
+            later[:400]
+        side = open(os.path.join(out, logs[1] + ".sha256"), encoding="utf-8").read()
+        assert "can't be read" in side, side
+        assert any("can't be read" in x for x in a.lines)
+        _stop(a)
+    print("a damaged block: the records before and after it go, its records said  OK")
+
+
+def test_backup_when_lines_fail_and_snapshots():
+    """T5: the configuration backup goes when every line fails; T15: a range that holds a
+    snapshot alone makes no file; T10: a line taken off a destination drops its error."""
+    if not need("cryptography", what="encrypted configuration backups"):
+        return
+    real_n = crypto.LOG2_N
+    crypto.LOG2_N = 10
+    try:
+        with App(config()) as a:
+            _start(a)
+            _traffic(a, MKEY, 20)
+            a.state.history.line(BKEY).event("bus-state", state="error-active")
+            a.state.history.store(BKEY).flush().result(timeout=60)
+            arch = a.state.archive
+            a.loop.run_until_complete(arch.set_passphrase("backup passphrase 1"))
+            out = os.path.join(a.tmp, "archive")
+            os.makedirs(out)
+            with open(os.path.join(out, "PLC_1"), "w") as fh:
+                fh.write("x")
+            dest = _add(a, lines=[MKEY], backups=True, template="{line}/{seq}.{ext}")
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+            st = arch.status(dest.id)
+            assert st["state"] == "failing" and st["backup_at"], st
+            encs = [n for _d, _s, ns in os.walk(out) for n in ns if n.endswith(".json.enc")]
+            assert len(encs) == 1, encs
+            # T10: the failing line taken off (the bus only now): its error goes
+            d2 = _add(a, name="two", folder=os.path.join(a.tmp, "two"),
+                      template="{line}/{seq}.{ext}")
+            os.makedirs(os.path.join(a.tmp, "two"))
+            with open(os.path.join(a.tmp, "two", "PLC_1"), "w") as fh:
+                fh.write("x")
+            assert a.loop.run_until_complete(arch.round(d2.id)) is False
+            assert arch.status(d2.id)["state"] == "partial"
+            a.loop.run_until_complete(arch.save_destination({"lines": [BKEY]}, d2.id))
+            assert MKEY not in arch.status(d2.id)["line_errors"]
+            assert a.loop.run_until_complete(arch.round(d2.id, ["asked"])) is True
+            assert arch.status(d2.id)["state"] == "ok", arch.status(d2.id)
+            # T15: a snapshot alone is no file
+            reader = a.state.history.reader(MKEY)
+            snaps = [ev.no for ev in reader.iter_events(types=["snapshot"])]
+            if snaps:
+                p = am.Plan(after=snaps[-1] - 1, upto=snaps[-1], missed=None, seqs=None,
+                            more=False)
+                made = arch._make(reader, MKEY, "PLC 1", "jsonl", False, p, None,
+                                  am.FILE_OUTPUT_MAX, dest.id)
+                os.remove(made.path)
+                assert made.count == 0, made
+            _stop(a)
+    finally:
+        crypto.LOG2_N = real_n
+    print("the configuration backup goes when every line fails; a snapshot alone makes no "
+          "file; a line taken off drops its error  OK")
+
+
+def test_broken_transfer_leaves_no_part():
+    """T9: a transfer that broke off leaves its temporary file only until the next round
+    (which may give the file another name): then it goes."""
+    with App(config()) as a:
+        _start(a)
+        _traffic(a, MKEY, 30)
+        dest = _add(a, lines=[MKEY])
+        arch = a.state.archive
+        real_write = FolderDestination._write
+
+        def broken(self, src, path):
+            full = self._path(path)
+            with open(full, "wb") as fh:
+                fh.write(b"half")
+            raise ConnectionResetError("the link went")
+
+        FolderDestination._write = broken
+        try:
+            assert a.loop.run_until_complete(arch.round(dest.id)) is False
+        finally:
+            FolderDestination._write = real_write
+        out = os.path.join(a.tmp, "archive")
+        parts = [n for _d, _s, ns in os.walk(out) for n in ns if n.endswith(".part")]
+        assert len(parts) == 1, parts
+        _traffic(a, MKEY, 10, seed=5)   # (the next file holds more: another name)
+        assert a.loop.run_until_complete(arch.round(dest.id, ["asked"])) is True
+        parts = [n for _d, _s, ns in os.walk(out) for n in ns if n.endswith(".part")]
+        assert not parts, parts
+        _stop(a)
+    print("a broken transfer's temporary file goes at the next round  OK")
+
+
+def test_finish_intent_checks_digest():
+    """T16: a file in place with the size of the intent but another SHA-256 (S3 tells it)
+    is not taken as ours: made again."""
+    async def run():
+        arch = am.ArchiveManager(types.SimpleNamespace(
+            data_dir=tempfile.gettempdir(), log=lambda *a: None))
+        arch._save = lambda: asyncio.sleep(0)
+
+        class Told(_Recorder):
+            async def size(self, path):
+                return 4
+
+            async def digest(self, path):
+                return "ff" * 32
+
+        intent = {"path": "a/b.log", "upto": 9, "seq": 1, "size": 4, "sha256": "aa" * 32,
+                  "gen": 1, "sidecar": "x"}
+        arch._marks["d"] = {"lines": {"k": {"no": 3, "intent": intent}}}
+        dest = types.SimpleNamespace(id="d", name="d")
+        done = await arch._finish_intent(dest, Told(), "k",
+                                         arch._marks["d"]["lines"]["k"], 1, [])
+        assert done is False and "intent" not in arch._marks["d"]["lines"]["k"]
+        assert arch._marks["d"]["lines"]["k"]["no"] == 3, "the watermark stays"
+    asyncio.run(run())
+    print("an intent's file with another SHA-256 is made again  OK")
+
+
 if __name__ == "__main__":
     test_template()
     test_crypto()
@@ -1675,4 +1877,9 @@ if __name__ == "__main__":
     test_host_key_change_needs_secrets()
     test_no_import_at_start()
     test_windows_folder_rule()
+    test_retry_rounds()
+    test_damaged_block_passed_over()
+    test_backup_when_lines_fail_and_snapshots()
+    test_broken_transfer_leaves_no_part()
+    test_finish_intent_checks_digest()
     print("\nPASS: the traffic history's archive destinations")

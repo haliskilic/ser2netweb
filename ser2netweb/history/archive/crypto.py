@@ -1,45 +1,49 @@
 """The configuration backups an archive destination receives: encrypted and authenticated,
-never in clear, and nothing on this node can decrypt them.
+never in clear; nothing on this node can decrypt them, and only the passphrase is needed to.
 
-An admin sets a passphrase (Settings -> Traffic history -> Archive destinations). It is
-turned into an X25519 key pair (scrypt: a random salt, N = 2^17, r = 8, p = 1, of the
-passphrase in Unicode NFC; the 32 bytes it gives are the private key); ser2netweb keeps
-**only the public key** (config.json's history.archive.backup_secret, with the salt and
-scrypt's parameters) and forgets the passphrase and the private key. Next to it the node
-keeps its **recovery key**: 32 random bytes made once (a new passphrase keeps it), a secret
-of config.json, so it leaves the node only inside the encrypted backups. Each backup is
-encrypted to the public key as `age` does — a new ephemeral X25519 key and its shared
-secret with the public key — but the AES-256-GCM key comes from HKDF-SHA256 of the shared
-secret *and the recovery key*, with the whole header in HKDF's info and as the associated
-data. So a backup can't be read without the passphrase, and can't be made (or changed)
-without the recovery key: whoever reads the backups on a destination sees the public key
-in every header, but can't make one that decrypts. A file is
+An admin sets a passphrase (Settings -> Traffic history -> Archive destinations). scrypt (a
+random salt, N = 2^17, r = 8, p = 1, of the passphrase in Unicode NFC) turns it into a seed,
+and HKDF-SHA256 the seed into two keys of their own: an X25519 private key and the
+authentication key K_auth. ser2netweb keeps the **public key and K_auth** (config.json's
+history.archive.backup_secret, with the salt and scrypt's parameters) and forgets the
+passphrase, the seed and the private key. Each backup is encrypted to the public key as
+`age` does — a new ephemeral X25519 key and its shared secret with the public key — but its
+AES-256-GCM key is HKDF-SHA256 of the shared secret *and* K_auth, with the whole header in
+HKDF's info and as the associated data. So:
 
-    "S2NWBAK3" | kdf 1 (scrypt) | log2(N) | r | p | salt (16) | recipient public key (32)
-    | recovery key id (8) | ephemeral public key (32) | nonce (12) | ciphertext | tag (16)
+  * decrypting needs the private key: only the passphrase gives it (config.json, a copy of
+    the data folder, a downloaded backup can't decrypt one);
+  * making a backup that decrypts needs K_auth: whoever reads the backups on a destination
+    (each header shows the public key) can't forge one; config.json can, as the node itself
+    can;
+  * the passphrase alone decrypts (it gives both keys again): nothing else has to be kept
+    for the day the node is lost. A new passphrase gives both keys anew.
 
-Decrypting needs the passphrase and the recovery key:
+The header also names the node (config.json's instance_id), when the backup was made and its
+number (one more for each change of config.json the node backed up), all authenticated: an
+older backup put under a newer name is told apart. A file is
+
+    "S2NWBAK4" | kdf 1 (scrypt) | log2(N) | r | p | salt (16) | recipient public key (32)
+    | K_auth id (8) | node (8) | made (ns, i64) | number (u64) | ephemeral public key (32)
+    | nonce (12) | ciphertext | tag (16)
+
+and decrypted with
 
     ser2netweb backup decrypt config-....json.enc [-o config.json] [--passphrase-file F]
-        [--recovery-key-file F | --config config.json]
 
-The recovery key comes from a file, from a config.json that has it (the node's own, while
-it still has it: the default), or is asked for. For the day the node is lost, keep the
-passphrase and the recovery key (`ser2netweb backup recovery-key`, or Settings -> Archive
-destinations -> Show the recovery key) somewhere safe, apart from the backups: without both
-nobody, not ser2netweb either, can read a backup. Whoever has config.json (the node itself, a
-copy of its data folder, a decrypted backup) can make backups that decrypt; nobody else can.
-The session key (secret_key) is left out of what is sent, as a downloaded backup leaves it
-out.
+which says which node made it, when and its number (and whether a newer one lies next to
+it). The session key (secret_key) is left out of what is sent, as a downloaded backup leaves
+it out. Without the passphrase nobody, not ser2netweb either, can read a backup: keep it
+somewhere safe, apart from the backups.
 """
 from __future__ import annotations
 
 import argparse
+import datetime
 import getpass
 import hashlib
 import json
 import os
-import re
 import secrets
 import struct
 import sys
@@ -47,23 +51,24 @@ import tempfile
 import unicodedata
 from typing import Any, Optional
 
-MAGIC = b"S2NWBAK3"
+MAGIC = b"S2NWBAK4"
 KDF_SCRYPT = 1
 LOG2_N, R, P = 17, 8, 1
 # what a file may ask of decrypt (a changed header must not make it allocate or spin)
 LOG2_N_RANGE = (10, 18)
-SALT_LEN, KEY_LEN, NONCE_LEN, TAG_LEN, ID_LEN = 16, 32, 12, 16, 8
-HEADER = struct.Struct(">8sBBBB16s32s8s32s12s")
-INFO = b"ser2netweb configuration backup v3"
-ID_INFO = b"ser2netweb backup recovery key id"
+SALT_LEN, KEY_LEN, NONCE_LEN, TAG_LEN, ID_LEN, NODE_LEN = 16, 32, 12, 16, 8, 8
+HEADER = struct.Struct(">8sBBBB16s32s8s8sqQ32s12s")
+INFO = b"ser2netweb configuration backup v4"
+INFO_PRIVATE = b"ser2netweb backup x25519 v4"
+INFO_AUTH = b"ser2netweb backup auth v4"
+INFO_ID = b"ser2netweb backup auth id v4"
 PASSPHRASE_MIN, PASSPHRASE_MAX = 10, 1024
 BACKUP_MAX = 64 * 1024 * 1024       # a config.json is far smaller: larger is no backup
 EXTENSION = "json.enc"
 
 
 class DecryptError(ValueError):
-    """Not a backup file of ser2netweb, the wrong passphrase or recovery key, or a changed
-    file."""
+    """Not a backup file of ser2netweb, the wrong passphrase, or a changed file."""
 
 
 def missing() -> Optional[Any]:
@@ -84,27 +89,24 @@ def passphrase_problem(passphrase: Any) -> Optional[str]:
     return None
 
 
-def _seed(passphrase: str, salt: bytes, log2_n: int, r: int, p: int) -> bytes:
+def _hkdf(ikm: bytes, info: bytes, salt: Optional[bytes] = None) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    return HKDF(algorithm=hashes.SHA256(), length=KEY_LEN, salt=salt, info=info).derive(ikm)
+
+
+def _keys(passphrase: str, salt: bytes, log2_n: int) -> tuple[Any, bytes]:
+    """(the X25519 private key, K_auth) a passphrase gives: one scrypt, then HKDF with an
+    info of each (neither key tells anything of the other)."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
     text = unicodedata.normalize("NFC", passphrase)   # (a web form and a terminal agree)
-    return Scrypt(salt=salt, length=KEY_LEN, n=1 << log2_n, r=r, p=p).derive(
+    seed = Scrypt(salt=salt, length=KEY_LEN, n=1 << log2_n, r=R, p=P).derive(
         text.encode("utf-8"))
-
-
-def _private(passphrase: str, salt: bytes, log2_n: int, r: int, p: int) -> Any:
-    """The X25519 private key a passphrase gives (scrypt). Raises DecryptError for
-    parameters this version does not take."""
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-
-    if not (LOG2_N_RANGE[0] <= log2_n <= LOG2_N_RANGE[1]) or (r, p) != (R, P):
-        raise DecryptError("an encrypted backup with scrypt parameters this version does not "
-                           "take (a newer ser2netweb, or a changed file)")
-    try:
-        seed = _seed(passphrase, salt, log2_n, r, p)
-    except (ValueError, MemoryError) as e:
-        raise DecryptError(f"the key can't be derived: {e}") from None
-    return X25519PrivateKey.from_private_bytes(seed)
+    return (X25519PrivateKey.from_private_bytes(_hkdf(seed, INFO_PRIVATE)),
+            _hkdf(seed, INFO_AUTH))
 
 
 def _raw_public(key: Any) -> bytes:
@@ -113,35 +115,29 @@ def _raw_public(key: Any) -> bytes:
     return key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
 
 
-def recovery_id(auth: bytes) -> bytes:
-    """The 8 bytes a backup's header names its recovery key by (decrypts nothing)."""
-    return hashlib.sha256(ID_INFO + auth).digest()[:ID_LEN]
+def auth_id(auth: bytes) -> bytes:
+    """The 8 bytes a backup's header names its K_auth by (a quick "wrong passphrase")."""
+    return hashlib.sha256(INFO_ID + auth).digest()[:ID_LEN]
 
 
-def derive(passphrase: str, log2_n: Optional[int] = None, salt: Optional[bytes] = None,
-           auth: Optional[str] = None) -> dict[str, Any]:
+def derive(passphrase: str, log2_n: Optional[int] = None,
+           salt: Optional[bytes] = None) -> dict[str, Any]:
     """What config.json keeps of a passphrase (the backup_secret): {"kdf": "scrypt",
-    "salt", "log2_n", "r", "p", "public", "auth"} (hex) — the public key, nothing that
-    decrypts, and the recovery key `auth` (kept from the passphrase before, else new).
-    Blocking: about a second of CPU and 128 MB. Needs cryptography."""
-    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
-
+    "salt", "log2_n", "r", "p", "public", "auth"} (hex): the public key and K_auth, nothing
+    that decrypts. Blocking: about a second of CPU and 128 MB. Needs cryptography."""
     log2_n = LOG2_N if log2_n is None else log2_n
     salt = salt if salt is not None else secrets.token_bytes(SALT_LEN)
-    seed = _seed(passphrase, salt, log2_n, R, P)
-    public = _raw_public(X25519PrivateKey.from_private_bytes(seed).public_key())
-    if auth is None or _auth_of(auth) is None:
-        auth = secrets.token_bytes(KEY_LEN).hex()
+    private, auth = _keys(passphrase, salt, log2_n)
     return {"kdf": "scrypt", "salt": salt.hex(), "log2_n": log2_n, "r": R, "p": P,
-            "public": public.hex(), "auth": auth}
+            "public": _raw_public(private.public_key()).hex(), "auth": auth.hex()}
 
 
-def _auth_of(value: Any) -> Optional[bytes]:
+def _hex_of(value: Any, length: int) -> Optional[bytes]:
     try:
         raw = bytes.fromhex(value) if isinstance(value, str) else b""
     except ValueError:
         return None
-    return raw if len(raw) == KEY_LEN else None
+    return raw if len(raw) == length else None
 
 
 def secret_problem(secret: Any) -> Optional[str]:
@@ -152,45 +148,36 @@ def secret_problem(secret: Any) -> Optional[str]:
     if "key" in secret:
         return "a key of an earlier draft that decrypts on its own: set the passphrase again"
     try:
-        salt, public = bytes.fromhex(secret["salt"]), bytes.fromhex(secret["public"])
         log2_n, r, p = int(secret["log2_n"]), int(secret["r"]), int(secret["p"])
     except (KeyError, TypeError, ValueError):
         return "not a backup key"
-    if len(salt) != SALT_LEN or len(public) != KEY_LEN or not (
+    if _hex_of(secret.get("salt"), SALT_LEN) is None or \
+            _hex_of(secret.get("public"), KEY_LEN) is None or not (
             LOG2_N_RANGE[0] <= log2_n <= LOG2_N_RANGE[1]) or (r, p) != (R, P):
         return "not a backup key"
-    if _auth_of(secret.get("auth")) is None:
-        return "a key of an earlier draft without a recovery key: set the passphrase again"
+    if _hex_of(secret.get("auth"), KEY_LEN) is None:
+        return "a key of an earlier draft: set the passphrase again"
     return None
 
 
-def recovery_text(secret: dict[str, Any]) -> str:
-    """The recovery key as an admin writes it down: 64 hex digits in groups of 8."""
-    raw = secret["auth"].lower()
-    return "-".join(raw[i:i + 8] for i in range(0, len(raw), 8))
-
-
-def parse_recovery(text: str) -> bytes:
-    """A recovery key as typed (groups, spaces, upper case). Raises ValueError."""
-    raw = re.sub(r"[\s\-:]", "", text or "")
-    auth = _auth_of(raw)
-    if auth is None:
-        raise ValueError("a recovery key has 64 hexadecimal digits")
-    return auth
+def node_bytes(node: str) -> bytes:
+    """A node's id as the header keeps it (config.json's instance_id: 16 hex digits)."""
+    raw = _hex_of(node, NODE_LEN)
+    return raw if raw is not None else hashlib.sha256(node.encode("utf-8")).digest()[:NODE_LEN]
 
 
 def _aead_key(shared: bytes, auth: bytes, ephemeral: bytes, recipient: bytes,
               header: bytes) -> bytes:
-    from cryptography.hazmat.primitives import hashes
-    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-
-    return HKDF(algorithm=hashes.SHA256(), length=KEY_LEN, salt=ephemeral + recipient,
-                info=INFO + header).derive(shared + auth)
+    return _hkdf(shared + auth, INFO + header, salt=ephemeral + recipient)
 
 
-def encrypt(data: bytes, secret: dict[str, Any]) -> bytes:
-    """`data` encrypted to the backup_secret's public key and authenticated with its
-    recovery key (see the module docstring). Needs cryptography."""
+def encrypt(data: bytes, secret: dict[str, Any], node: str = "", made_ns: int = 0,
+            number: int = 0) -> bytes:
+    """`data` encrypted to the backup_secret's public key and authenticated with its K_auth,
+    the header naming `node`, when it was made (`made_ns`, default now) and its `number`
+    (see the module docstring). Needs cryptography."""
+    import time
+
     from cryptography.hazmat.primitives.asymmetric.x25519 import (X25519PrivateKey,
                                                                   X25519PublicKey)
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -205,14 +192,16 @@ def encrypt(data: bytes, secret: dict[str, Any]) -> bytes:
     nonce = secrets.token_bytes(NONCE_LEN)
     header = HEADER.pack(MAGIC, KDF_SCRYPT, int(secret["log2_n"]), int(secret["r"]),
                          int(secret["p"]), bytes.fromhex(secret["salt"]), recipient,
-                         recovery_id(auth), eph_public, nonce)
+                         auth_id(auth), node_bytes(node), made_ns or time.time_ns(),
+                         max(0, number), eph_public, nonce)
     key = _aead_key(shared, auth, eph_public, recipient, header)
     return header + AESGCM(key).encrypt(nonce, data, header)
 
 
 def header_of(blob: bytes) -> dict[str, Any]:
-    """What a backup's header says (no passphrase needed): {"log2_n", "r", "p", "public",
-    "recovery_id"} (hex). Raises DecryptError when it is no backup of this version."""
+    """What a backup's header says (no passphrase needed; authenticated only once it is
+    decrypted): {"log2_n", "r", "p", "salt", "public", "auth_id", "node", "made_ns",
+    "number"}. Raises DecryptError when it is no backup of this version."""
     if blob[:len(MAGIC) - 1] != MAGIC[:-1]:
         raise DecryptError("not an encrypted ser2netweb configuration backup")
     if blob[:len(MAGIC)] != MAGIC:
@@ -220,17 +209,17 @@ def header_of(blob: bytes) -> dict[str, Any]:
                            "ser2netweb)")
     if len(blob) < HEADER.size + TAG_LEN:
         raise DecryptError("the file is cut short (not a whole encrypted backup)")
-    _magic, kdf, log2_n, r, p, salt, recipient, rid, _eph, _nonce = \
-        HEADER.unpack(blob[:HEADER.size])
+    (_magic, kdf, log2_n, r, p, salt, recipient, aid, node, made_ns, number, _eph,
+     _nonce) = HEADER.unpack(blob[:HEADER.size])
     if kdf != KDF_SCRYPT:
         raise DecryptError("an encrypted backup of an unknown kind (a newer ser2netweb?)")
     return {"log2_n": log2_n, "r": r, "p": p, "salt": salt.hex(), "public": recipient.hex(),
-            "recovery_id": rid.hex()}
+            "auth_id": aid.hex(), "node": node.hex(), "made_ns": made_ns, "number": number}
 
 
-def decrypt(blob: bytes, passphrase: str, auth: bytes) -> bytes:
-    """A backup file decrypted with the passphrase and the recovery key (raw bytes,
-    parse_recovery). Raises DecryptError. Needs cryptography."""
+def decrypt(blob: bytes, passphrase: str) -> bytes:
+    """A backup file decrypted with the passphrase alone (it gives the private key and
+    K_auth again). Raises DecryptError. Needs cryptography."""
     from cryptography.exceptions import InvalidTag
     from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -238,29 +227,41 @@ def decrypt(blob: bytes, passphrase: str, auth: bytes) -> bytes:
     if len(blob) > BACKUP_MAX:
         raise DecryptError("too large to be a configuration backup")
     head = header_of(blob)
-    _m, _k, log2_n, r, p, salt, recipient, rid, eph_public, nonce = \
-        HEADER.unpack(blob[:HEADER.size])
-    if recovery_id(auth) != rid:
-        raise DecryptError("the recovery key is not the one this backup was made with (it "
-                           f"names the key {head['recovery_id']})")
-    private = _private(passphrase, salt, log2_n, r, p)
-    if _raw_public(private.public_key()) != recipient:
-        raise DecryptError("wrong passphrase (it gives another key than the one this backup "
-                           "was encrypted to)")
+    fields = HEADER.unpack(blob[:HEADER.size])
+    salt, recipient, aid, eph_public, nonce = (fields[5], fields[6], fields[7], fields[11],
+                                               fields[12])
+    if not (LOG2_N_RANGE[0] <= head["log2_n"] <= LOG2_N_RANGE[1]) or \
+            (head["r"], head["p"]) != (R, P):
+        raise DecryptError("an encrypted backup with scrypt parameters this version does not "
+                           "take (a newer ser2netweb, or a changed file)")
+    try:
+        private, auth = _keys(passphrase, salt, head["log2_n"])
+    except (ValueError, MemoryError) as e:
+        raise DecryptError(f"the key can't be derived: {e}") from None
+    if _raw_public(private.public_key()) != recipient or auth_id(auth) != aid:
+        raise DecryptError("wrong passphrase, or a changed file (the passphrase gives other "
+                           "keys than the ones this backup names)")
     header = blob[:HEADER.size]
     try:
         shared = private.exchange(X25519PublicKey.from_public_bytes(eph_public))
         key = _aead_key(shared, auth, eph_public, recipient, header)
         return AESGCM(key).decrypt(nonce, blob[HEADER.size:], header)
     except (InvalidTag, ValueError, OverflowError):
-        raise DecryptError("the file was changed, or not made with this recovery key (its "
-                           "tag does not match)") from None
+        raise DecryptError("the file was changed, or not made by a node of this passphrase "
+                           "(its tag does not match)") from None
+
+
+def made_text(head: dict[str, Any]) -> str:
+    """"backup #n of node <id>, made <local time>" of a header."""
+    when = datetime.datetime.fromtimestamp(head["made_ns"] / 1e9).astimezone()
+    return (f"backup #{head['number']} of node {head['node']}, made "
+            f"{when.isoformat(timespec='seconds')}")
 
 
 def key_names(secret: dict[str, Any]) -> str:
     """The keys a backup is made with, as its .sha256 names them (no secret in it)."""
-    return (f"public key {secret['public'][:16]}, recovery key id "
-            f"{recovery_id(bytes.fromhex(secret['auth'])).hex()}")
+    return (f"public key {secret['public'][:16]}, authentication key id "
+            f"{auth_id(bytes.fromhex(secret['auth'])).hex()}")
 
 
 def without_session_key(data: bytes) -> bytes:
@@ -277,22 +278,28 @@ def without_session_key(data: bytes) -> bytes:
 
 
 # ---------------------------------------------------------------------------- the command
-def _secret_in(config_path: str) -> Optional[dict[str, Any]]:
-    """config.json's backup_secret (None when it has none, or can't be read)."""
+def _newer_next_to(path: str, head: dict[str, Any]) -> Optional[tuple[str, dict[str, Any]]]:
+    """A backup of the same node with a higher number in the same folder (its header only:
+    not authenticated until it is decrypted itself)."""
+    folder = os.path.dirname(os.path.abspath(path))
+    best: Optional[tuple[str, dict[str, Any]]] = None
     try:
-        with open(config_path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-        secret = doc["history"]["archive"]["backup_secret"]
-    except (OSError, ValueError, KeyError, TypeError):
+        names = sorted(os.listdir(folder))
+    except OSError:
         return None
-    return secret if isinstance(secret, dict) and _auth_of(secret.get("auth")) else None
-
-
-def _read_line(path: str) -> str:
-    if path == "-":
-        return sys.stdin.readline().rstrip("\r\n")
-    with open(path, encoding="utf-8") as fh:
-        return fh.readline().rstrip("\r\n")
+    for name in names:
+        full = os.path.join(folder, name)
+        if not name.endswith("." + EXTENSION) or os.path.samefile(full, path):
+            continue
+        try:
+            with open(full, "rb") as fh:
+                other = header_of(fh.read(HEADER.size + TAG_LEN))
+        except (OSError, DecryptError):
+            continue
+        if other["node"] == head["node"] and other["number"] > head["number"] and (
+                best is None or other["number"] > best[1]["number"]):
+            best = (name, other)
+    return best
 
 
 def _write_private(out: str, data: bytes) -> None:
@@ -302,7 +309,7 @@ def _write_private(out: str, data: bytes) -> None:
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".backup.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as fh:
-            if os.name == "posix":
+            if sys.platform != "win32":
                 os.fchmod(fh.fileno(), 0o600)
             fh.write(data)
             fh.flush()
@@ -313,52 +320,28 @@ def _write_private(out: str, data: bytes) -> None:
             os.unlink(tmp)
 
 
-def main(argv: list[str], default_config: Optional[str] = None) -> int:
-    """`ser2netweb backup decrypt FILE [-o OUT] [--passphrase-file F] [--recovery-key-file F
-    | --config C] [--force]` and `ser2netweb backup recovery-key [--config C]`: 0 done, 1
-    wrong passphrase or recovery key / not a backup / a changed file, 2 usage, a file that
-    can't be read or written, no recovery key, or cryptography missing. default_config: the
-    node's config.json (cli: <data dir>/config.json)."""
+def main(argv: list[str]) -> int:
+    """`ser2netweb backup decrypt FILE [-o OUT] [--passphrase-file F] [--force]`: 0 done, 1
+    wrong passphrase / not a backup / a changed file, 2 usage, a file that can't be read or
+    written, or cryptography missing."""
     ap = argparse.ArgumentParser(
         prog="ser2netweb backup",
         description="Configuration backups an archive destination received (encrypted).")
     sub = ap.add_subparsers(dest="command", required=True)
-    dec = sub.add_parser("decrypt", help="decrypt a backup with the backup passphrase and "
-                         "the recovery key",
+    dec = sub.add_parser("decrypt", help="decrypt a backup with the backup passphrase",
                          description="Decrypt a configuration backup (.json.enc) that "
-                         "ser2netweb sent to an archive destination. It needs the backup "
-                         "passphrase and the node's recovery key.")
+                         "ser2netweb sent to an archive destination: the backup passphrase "
+                         "is all it needs.")
     dec.add_argument("file", help="the encrypted backup (.json.enc)")
     dec.add_argument("-o", "--output", help="where to write the configuration (default: the "
                      "file's name without .enc; - for the standard output)")
     dec.add_argument("--passphrase-file", help="read the passphrase from this file's first "
                      "line (- for the standard input) instead of asking for it")
-    dec.add_argument("--recovery-key-file", help="read the recovery key from this file's "
-                     "first line (- for the standard input)")
-    dec.add_argument("--config", help="take the recovery key from this config.json (default: "
-                     "this node's, when it has the key the backup was made with)")
     dec.add_argument("--force", action="store_true", help="write over an existing output")
-    rec = sub.add_parser("recovery-key", help="show this node's recovery key",
-                         description="Show the recovery key of config.json's backup "
-                         "passphrase: keep it with the passphrase, apart from the backups.")
-    rec.add_argument("--config", help="the config.json (default: this node's)")
     args = ap.parse_args(argv)
-    config_path = args.config or default_config
-    if args.command == "recovery-key":
-        secret = _secret_in(config_path) if config_path else None
-        if secret is None:
-            print(f"ser2netweb backup: {config_path or 'config.json'} has no backup "
-                  "passphrase (so no recovery key)", file=sys.stderr)
-            return 2
-        print(recovery_text(secret))
-        return 0
     problem = missing()
     if problem is not None:
         print(f"ser2netweb backup: {problem}", file=sys.stderr)
-        return 2
-    if args.passphrase_file == "-" and args.recovery_key_file == "-":  # noqa: S105
-        print("ser2netweb backup: only one of the passphrase and the recovery key can come "
-              "from the standard input", file=sys.stderr)
         return 2
     try:
         if os.path.getsize(args.file) > BACKUP_MAX:
@@ -380,62 +363,43 @@ def main(argv: list[str], default_config: Optional[str] = None) -> int:
         print(f"ser2netweb backup: {out} exists (--force writes over it, -o names another "
               "file)", file=sys.stderr)
         return 2
-    # the recovery key: a file, a config.json that has the one of the backup, or asked for
-    auth: Optional[bytes] = None
     try:
-        if args.recovery_key_file:
-            auth = parse_recovery(_read_line(args.recovery_key_file))
-        else:
-            secret = _secret_in(config_path) if config_path else None
-            if secret is not None and recovery_id(bytes.fromhex(secret["auth"])).hex() == \
-                    head["recovery_id"]:
-                auth = bytes.fromhex(secret["auth"])
-            elif args.config:
-                print(f"ser2netweb backup: {args.config} has not the recovery key this backup "
-                      f"was made with (id {head['recovery_id']})", file=sys.stderr)
-                return 1
-            elif sys.stdin.isatty() and args.passphrase_file != "-":  # noqa: S105
-                auth = parse_recovery(getpass.getpass(
-                    f"Recovery key (id {head['recovery_id']}): "))
-            else:
-                print("ser2netweb backup: no recovery key: --recovery-key-file names the file "
-                      "it is kept in, --config a config.json that has it", file=sys.stderr)
-                return 2
-    except ValueError as e:
-        print(f"ser2netweb backup: the recovery key: {e}", file=sys.stderr)
-        return 2
-    except (OSError, EOFError, KeyboardInterrupt) as e:
-        print(f"ser2netweb backup: no recovery key: {e}", file=sys.stderr)
-        return 2
-    try:
-        if args.passphrase_file:
-            passphrase = _read_line(args.passphrase_file)
+        if args.passphrase_file == "-":  # noqa: S105 - a file name, not a password
+            passphrase = sys.stdin.readline().rstrip("\r\n")
+        elif args.passphrase_file:
+            with open(args.passphrase_file, encoding="utf-8") as fh:
+                passphrase = fh.readline().rstrip("\r\n")
         else:
             passphrase = getpass.getpass("Backup passphrase: ")
     except (OSError, EOFError, KeyboardInterrupt) as e:
         print(f"ser2netweb backup: no passphrase: {e}", file=sys.stderr)
         return 2
     try:
-        data = decrypt(blob, passphrase, auth)
+        data = decrypt(blob, passphrase)
     except DecryptError as e:
         print(f"ser2netweb backup: {args.file}: {e}", file=sys.stderr)
         return 1
+    said = f"{made_text(head)} (authenticated: made by a node of this passphrase)"
+    newer = _newer_next_to(args.file, head)
+    if newer is not None:
+        said += (f"; NOTE: {newer[0]} next to it says it is backup #{newer[1]['number']} "
+                 "of the same node, a newer one")
     if out == "-":
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
+        print(f"ser2netweb backup: {said}", file=sys.stderr)
         return 0
     try:
         _write_private(out, data)   # (secrets inside)
     except OSError as e:
         print(f"ser2netweb backup: {out}: {e.strerror or e}", file=sys.stderr)
         return 2
-    print(f"{out}: the configuration ({len(data)} bytes), made by a node that had this "
-          "recovery key and encrypted to this passphrase. To use it, put it in place of "
-          "config.json while ser2netweb is stopped (it has no session key: a new one is "
+    print(f"{out}: the configuration ({len(data)} bytes), {said}. To use it, put it in place "
+          "of config.json while ser2netweb is stopped (it has no session key: a new one is "
           "made at the start, and everyone signs in again).", file=sys.stderr)
     return 0
 
 
 __all__ = ["MAGIC", "EXTENSION", "DecryptError", "missing", "passphrase_problem", "derive",
-           "secret_problem", "encrypt", "decrypt", "header_of", "recovery_id",
-           "recovery_text", "parse_recovery", "key_names", "without_session_key", "main"]
+           "secret_problem", "encrypt", "decrypt", "header_of", "auth_id", "made_text",
+           "key_names", "node_bytes", "without_session_key", "main"]

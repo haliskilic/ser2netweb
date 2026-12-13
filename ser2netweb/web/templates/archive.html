@@ -195,8 +195,7 @@
 
 <section class="panel panel-narrow" id="archive-passphrase">
   <div class="panel-head"><h2>{{ _("Backup passphrase") }}</h2></div>
-  <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted to a key pair this passphrase gives (X25519 and AES-256-GCM). ser2netweb keeps only the public key: neither this node nor a copy of its configuration can decrypt a backup; only the passphrase can. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
-  <p class="muted mb-sm">{{ _("Each backup is also sealed with this node's recovery key, made once and kept in its configuration: whoever can read the backups on a destination can't make one that decrypts. Decrypting needs the passphrase and the recovery key, so keep both somewhere safe, apart from the backups: on a node that is lost, nothing else opens them.") }}</p>
+  <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted and sealed with two keys this passphrase gives (X25519, HKDF-SHA256 and AES-256-GCM). ser2netweb keeps the public key and the sealing key: neither this node nor a copy of its configuration can decrypt a backup, and whoever reads the backups on a destination can't make one that decrypts. The passphrase alone decrypts one, so keep it somewhere safe, apart from the backups. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
   {% if crypto_missing %}
   <div class="banner warn">{{ _('Encrypted backups need <span class="mono">cryptography</span>: <span class="mono">%(command)s</span>', command=crypto_missing.hint) }}</div>
   {% endif %}
@@ -209,22 +208,11 @@
   </form>
   {% if passphrase %}
   <form method="post" action="{{ base }}/settings/archive/passphrase" class="authform mt-sm"
-        data-confirm="{{ _('Remove the backup passphrase? No destination receives the configuration backups then.') }}">
+        data-confirm="{{ _('Remove the backup passphrase? No destination receives the configuration backups then; those sent so far still decrypt with it.') }}">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="remove" value="1">
     <button class="btn danger" type="submit">{{ _("Remove the passphrase") }}</button>
   </form>
-  <h3 class="mt-sm" id="archive-recovery">{{ _("Recovery key") }}</h3>
-  {% if recovery_key %}
-  <div class="banner warn">{{ _("Write this recovery key down and keep it with the passphrase, apart from the backups. It is not shown again unless the passphrase is typed:") }}
-    <p class="mono">{{ recovery_key }}</p></div>
-  {% else %}
-  <form method="post" action="{{ base }}/settings/archive/recovery-key" class="authform">
-    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
-    <label>{{ _("The backup passphrase") }} <input type="password" name="passphrase" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore required></label>
-    <button class="btn" type="submit">{{ _("Show the recovery key") }}</button>
-  </form>
-  {% endif %}
   {% endif %}
 </section>
 {% endblock %}

@@ -319,6 +319,15 @@ class Destination:
     async def put(self, src: Source, path: str) -> None:
         raise NotImplementedError
 
+    async def digest(self, path: str) -> Optional[str]:
+        """The SHA-256 the destination keeps of a file, where it keeps one (S3's
+        x-amz-meta-sha256), else None."""
+        return None
+
+    async def discard(self, path: str) -> None:
+        """Remove this node's temporary file of `path` that a transfer broke off left
+        behind (best effort; never anything else)."""
+
     async def close(self) -> None:
         pass
 
@@ -356,6 +365,11 @@ class _Blocking(Destination):
     async def close(self) -> None:
         with contextlib.suppress(Exception):
             await self.blocking(self._close)
+
+    async def discard(self, path: str) -> None:
+        if self.renames:
+            with contextlib.suppress(Exception):
+                await self._call(self._remove, temp_name(path, self.token(path)))
 
     async def _check(self) -> str:
         return await self._call(self._check_sync)
@@ -515,8 +529,11 @@ class FolderDestination(_Blocking):
         import stat
 
         full = self._path(tmp)
-        if stat.S_ISREG(os.lstat(full).st_mode):
-            os.unlink(full)
+        try:
+            if stat.S_ISREG(os.lstat(full).st_mode):
+                os.unlink(full)
+        except FileNotFoundError:
+            pass
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
@@ -1000,6 +1017,15 @@ class S3Destination(_Http):
         if status not in (200, 201, 204):
             raise self._error("PUT", status, body)
 
+    async def digest(self, path: str) -> Optional[str]:
+        return await self._call(self._digest, path)
+
+    def _digest(self, path: str) -> Optional[str]:
+        p, headers = self._signed("HEAD", path, sigv4.EMPTY_SHA256)
+        status, hdrs, _body = self._request("HEAD", p, headers)
+        return (hdrs.get("x-amz-meta-sha256") or "").lower() or None if status == 200 \
+            else None
+
     def _ours(self, path: str, sha256: str) -> bool:
         """Is the object at `path` this very file (its x-amz-meta-sha256)? False when it
         can't be told (a key that may not read: then the file goes under another name, a
@@ -1177,6 +1203,15 @@ class SftpDestination(Destination):
     async def put(self, src: Source, path: str) -> None:
         self._checked_name(path)
         await self._in_ssh(self._put(src, path))
+
+    async def discard(self, path: str) -> None:
+        async def remove() -> None:
+            if self.sftp is None:
+                await self._connect()
+            await asyncio.wait_for(self.sftp.remove(self._path(temp_name(path, self.token(
+                path)))), self.timeout)
+        with contextlib.suppress(Exception):
+            await self._in_ssh(remove())
 
     async def _put(self, src: Source, path: str) -> None:
         import asyncssh

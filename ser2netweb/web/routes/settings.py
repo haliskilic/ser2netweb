@@ -2107,7 +2107,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         2.8) restores everything else, as before. The traffic-history settings stay as
         they are unless `history` is ticked (an older backup's smaller sizes would delete
         history); with it, each change is applied and recorded as an admin's change of
-        them (HistoryManager.changing)."""
+        them (HistoryManager.changing). The archive destinations and the backup passphrase
+        (history.archive) always stay as they are: a backup would bring back an old SFTP
+        host key with its stored password, deleted destinations with their credentials, or
+        take the passphrase away (they are set on their own page)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2144,6 +2147,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      "scoped_api_tokens", "fleet"}
         if not with_history:
             keep.add("history")
+        archive_differs = False
         notes: list[str] = []
         moved: list[str] = []
         dropped: list[tuple[str, str]] = []
@@ -2163,9 +2167,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
                 moved = restored.find_moved_tls_files(state.data_dir)
+                kept_archive = cur.history.archive
                 for f in dataclasses.fields(AppConfig):
                     if f.name not in keep | {"mappings", "can_buses"}:
                         setattr(cur, f.name, getattr(restored, f.name))
+                if with_history:   # (never the archive destinations: see above)
+                    archive_differs = cur.history.archive != kept_archive
+                    cur.history.archive = kept_archive
                 # the backup's mappings and CAN buses are the new defaults: what has no live
                 # change runs them (one it has as it is keeps its object, its runner's), a
                 # live change stays (live.rebase)
@@ -2239,6 +2247,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   _("User accounts, the REST API token and the cluster key were kept."))
         if not with_history and restored.history != cur.history:
             ok.append(_("Its traffic-history settings were not restored."))
+        elif with_history and archive_differs:
+            ok.append(_("Its archive destinations and backup passphrase were not restored: "
+                        "they stay as they are (Settings → Traffic history → Archive "
+                        "destinations)."))
         if changes:
             ok.append(_("Access-related changes: {0}.").format("; ".join(changes)))
         resp = await _tls_answer(request, "backups", switched, ok=" ".join(ok + notes))

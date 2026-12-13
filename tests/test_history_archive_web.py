@@ -248,42 +248,24 @@ def test_secrets_and_changes(a, sessions):
             assert st == 200 and doc == {"backup_passphrase": True}, (st, doc)
             secret = a.state.config.history.archive.backup_secret
             assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
-                "only the public key (and the recovery key) is kept"
+                "only the public key and the authentication key are kept"
             st, doc, _ = api(a, "GET", "/api/v1/history/archive", admin)
             assert doc["backup_passphrase"] and secret["public"] not in json.dumps(doc)
-            assert secret["auth"] not in json.dumps(doc), "the recovery key is never listed"
+            assert secret["auth"] not in json.dumps(doc), "the keys are never listed"
             st, doc, _ = change("PUT", f"/{did}", {"backups": True})
             assert st == 200 and doc["backups"], doc
-            # the recovery key: only for the passphrase, in the admin's session, audited;
-            # never to a token (an admin's neither)
-            st, doc, _ = change("POST", "/recovery-key", {"passphrase": "not it at all"})
-            assert st == 400 and secret["auth"][:8] not in json.dumps(doc), (st, doc)
-            st, doc, _ = change("POST", "/recovery-key", {"passphrase": PASSPHRASE})
-            assert st == 200 and crypto.parse_recovery(doc["recovery_key"]) == \
-                bytes.fromhex(secret["auth"]), (st, doc)
-            assert any(r.get("action") == "archive_recovery_key" and r.get("detail") == "shown"
-                       for r in a.state.read_audit()), audit_text(a)[-600:]
-            st, doc, _ = api(a, "POST", "/api/v1/history/archive/recovery-key", admin,
-                             {"passphrase": PASSPHRASE})
-            assert st == 403 and "recovery_key" not in doc, (st, doc)
-            # the page: the form, then the key shown once (no redirect, not in a flash)
+            # no recovery key any more (T1): its calls are gone
+            st, _doc, _ = change("POST", "/recovery-key", {"passphrase": PASSPHRASE})
+            assert st in (404, 405), st
             st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
-            assert "settings/archive/recovery-key" in page and \
-                crypto.recovery_text(secret) not in page
-            st, page, _ = ui(a, sessions["admin"], "POST", "/settings/archive/recovery-key",
-                             fields={"_csrf": CSRF, "passphrase": PASSPHRASE})
-            assert st == 200 and crypto.recovery_text(secret) in page, st
-            st, page, _ = ui(a, sessions["admin"], "POST", "/settings/archive/recovery-key",
-                             fields={"_csrf": CSRF, "passphrase": "not it at all"})
-            assert st == 400 and crypto.recovery_text(secret) not in page, st
-            st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
-            assert crypto.recovery_text(secret) not in page, "shown once only"
+            assert "recovery" not in page.lower(), "no recovery key on the page"
     finally:
         crypto.LOG2_N = real
     # a failing line's own back-off is on the page and in the status
     import time as _time
     a.state.archive._st(did)["line_errors"] = {
-        "m-a00000000001": {"failures": 2, "error": "boom", "next_try": _time.time() + 120}}
+        "m-a00000000001": {"failures": 2, "error": "boom", "next_try": _time.time() + 120,
+                           "retry_at": _time.monotonic() + 120}}
     st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
     assert st == 200 and "boom" in page and "tried again in" in page, st
     st, doc, _ = api(a, "GET", f"/api/v1/history/archive/{did}", admin)
@@ -409,6 +391,38 @@ def test_api_docs_metrics_events(a):
           "notification events, off by default  OK")
 
 
+def test_restore_keeps_archive(a, sessions):
+    """T13: restoring a local backup with "history" ticked never brings back the archive
+    destinations or takes the backup passphrase away: an old SFTP host key with the stored
+    password, a deleted destination with its credentials."""
+    arch = a.state.archive
+    k1 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+    k2 = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOj7FVwPMpb6tp75jpnj/BKB/7bpLjggbdG1TGT6CXoj"
+    d = a.loop.run_until_complete(arch.save_destination({
+        "name": "restore-nas", "protocol": "sftp", "host": "127.0.0.1", "port": 2222,
+        "username": "archive", "credentials": {"password": SECRET}, "host_key": k1},
+        user="admin"))
+    a.loop.run_until_complete(arch.save_destination(
+        {"host_key": k2, "credentials": {"password": SECRET}}, d.id))
+    target = None
+    for name in a.state.store.backup_names():
+        doc = json.loads(a.state.store.read_backup(name))
+        dd = ((doc.get("history") or {}).get("archive") or {}).get("destinations") or []
+        if any(x.get("host_key") == k1 for x in dd):
+            target = name
+    assert target, a.state.store.backup_names()
+    secret_before = dict(a.state.config.history.archive.backup_secret or {})
+    st, _page, _ = ui(a, sessions["admin"], "POST", "/settings/backups/restore",
+                      fields={"_csrf": CSRF, "name": target, "history": "1"})
+    assert st in (200, 303), st
+    now = a.state.config.history.archive.get(d.id)
+    assert now is not None and now.host_key == k2, "the old host key never comes back"
+    assert dict(a.state.config.history.archive.backup_secret or {}) == secret_before
+    a.loop.run_until_complete(arch.delete_destination(d.id))
+    print("a restore with the traffic-history settings keeps the archive destinations and "
+          "the backup passphrase as they are  OK")
+
+
 if __name__ == "__main__":
     with App(config()) as a:
         sessions = {u: sign_in(a, u) for u in ("admin", "op", "view")}
@@ -416,4 +430,5 @@ if __name__ == "__main__":
         test_secrets_and_changes(a, sessions)
         test_forms(a, sessions)
         test_api_docs_metrics_events(a)
+        test_restore_keeps_archive(a, sessions)
     print("\nPASS: the archive destinations in the web layer")

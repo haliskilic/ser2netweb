@@ -254,19 +254,6 @@ class ArchiveCalls:
         return JSONResponse({"backup_passphrase": bool(
             self.state.config.history.archive.backup_secret)})
 
-    async def recovery_key(self, request: Request, who: Who) -> Response:
-        body = await self._body(request)
-        if not isinstance(body, dict) or set(body) != {"passphrase"} or not isinstance(
-                body["passphrase"], str):
-            return _error(400, "invalid_request", "body {\"passphrase\": \"...\"} (the backup "
-                          "passphrase)")
-        try:
-            key = await self.archive.recovery_key(body["passphrase"], user=who.label,
-                                                  ip=who.ip)
-        except ConfigError as e:
-            return _error(400, "validation", str(e))
-        return JSONResponse({"recovery_key": key})
-
 
 # (method, path under the base, ArchiveCalls method); the fixed paths before /{id}. Only
 # READS are open to a token (an admin's); the others are an admin's web session's.
@@ -276,7 +263,6 @@ CALLS: tuple[tuple[str, str, str], ...] = (
     ("GET", "/preview", "preview"),
     ("POST", "/test", "test_new"),
     ("PUT", "/passphrase", "passphrase"),
-    ("POST", "/recovery-key", "recovery_key"),
     ("GET", "/{id}", "get"),
     ("PUT", "/{id}", "change"),
     ("DELETE", "/{id}", "delete"),
@@ -401,8 +387,7 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
 
     async def render(request: Request, *, edit: Any = None, new: Optional[str] = None,
                      error: str = "", ok: str = "", status_code: int = 200,
-                     submitted: Optional[dict[str, Any]] = None,
-                     recovery: str = "") -> Response:
+                     submitted: Optional[dict[str, Any]] = None) -> Response:
         if request.method == "GET" and (done := flash.take(browser(request), me(request))):
             ok, error = done.get("ok") or "", done.get("error") or ""
         a = state.config.history.archive
@@ -427,7 +412,7 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
             fields=template.FIELDS, default_template=template.DEFAULT, form=form,
             lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
             describe=describe, now=time.time(), passphrase_min=crypto.PASSPHRASE_MIN,
-            page_url=PAGE, recovery_key=recovery)
+            page_url=PAGE)
 
     async def page(request: Request) -> Response:
         if deny := ctx.require_role(request, "admin"):
@@ -544,23 +529,9 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
                                                ip=ctx.client_ip(request))
         except ConfigError as e:
             return done(request, error=str(e))
-        return done(request, ok=_("The backup passphrase was set. Keep it safe, and the "
-                                  "recovery key too (Show the recovery key): a backup is "
-                                  "decrypted only with both."))
-
-    async def recovery_key(request: Request) -> Response:
-        if deny := ctx.require_role(request, "admin"):
-            return deny
-        form = await read_form(request)
-        if not auth.csrf_token_matches(request, form.get("_csrf")):
-            return csrf_failed()
-        try:
-            key = await state.archive.recovery_key(str(form.get("passphrase") or ""),
-                                                   user=ctx.actor(request),
-                                                   ip=ctx.client_ip(request))
-        except ConfigError as e:
-            return await render(request, error=str(e), status_code=400)
-        return await render(request, recovery=key)   # (shown once, never redirected to)
+        return done(request, ok=_("The backup passphrase was set. Keep it safe, apart from "
+                                  "the backups: it is all a backup is decrypted with, and "
+                                  "nobody can decrypt one without it."))
 
     return [
         Route(PAGE, page),
@@ -570,7 +541,6 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         Route(PAGE + "/upload", upload, methods=["POST"]),
         Route(PAGE + "/host-key", host_key, methods=["POST"]),
         Route(PAGE + "/passphrase", passphrase, methods=["POST"]),
-        Route(PAGE + "/recovery-key", recovery_key, methods=["POST"]),
         Route(PAGE + "/{id}", edit_page),
     ]
 
@@ -651,10 +621,6 @@ def openapi_schemas() -> dict[str, Any]:
         "ArchivePreview": {"type": "object", "properties": {
             "path": {"type": "string"}, "error": {"type": "string"},
             "changes": {"type": "boolean"}, "line": {"type": "string"}}},
-        "ArchiveRecoveryKey": {"type": "object", "properties": {
-            "recovery_key": {"type": "string", "description": "64 hexadecimal digits in "
-                             "groups of 8: keep it with the passphrase, apart from the "
-                             "backups (`ser2netweb backup decrypt --recovery-key-file`)"}}},
     }
 
 
@@ -704,18 +670,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                       "BadRequest", write=True,
                       body=body({"type": "object", "properties": {
                           "passphrase": {"type": "string", "nullable": True}}}),
-                      description="Only the public key it gives (scrypt) is kept, and the "
-                                  "node's recovery key (made once, kept by a new passphrase); "
-                                  "null removes both and every destination's backups."
+                      description="Only the public key and the authentication key it "
+                                  "gives (scrypt, HKDF) are kept; a new passphrase gives both "
+                                  "anew; null removes them and every destination's backups."
                                   + never)},
-        "/history/archive/recovery-key": {
-            "post": op("Show the recovery key", ("200", "ArchiveRecoveryKey", "the key"),
-                       "BadRequest", write=True,
-                       body=body({"type": "object", "required": ["passphrase"],
-                                  "properties": {"passphrase": {"type": "string"}}}),
-                       description="The recovery key a backup is decrypted with (with the "
-                                   "passphrase), for an admin who types the backup "
-                                   "passphrase; audited (archive_recovery_key)." + never)},
         "/history/archive/{id}": {
             "get": op("One archive destination", ("200", "ArchiveDestination", "it"),
                       "NotFound", operator=True, parameters=[ident], description=admin),

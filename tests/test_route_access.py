@@ -143,7 +143,6 @@ ROUTES = {
     ("POST", "/settings/archive/upload"): (ADMIN, FORM),
     ("POST", "/settings/archive/host-key"): (ADMIN, FORM),
     ("POST", "/settings/archive/passphrase"): (ADMIN, FORM),
-    ("POST", "/settings/archive/recovery-key"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
     ("POST", "/settings/users/{username}/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/signout"): (ADMIN, FORM),
@@ -250,7 +249,6 @@ ROUTES = {
     ("GET", "/api/v1/history/archive/preview"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/history/archive/test"): (TOKEN_NONE, NONE),
     ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_NONE, NONE),
-    ("POST", "/api/v1/history/archive/recovery-key"): (TOKEN_NONE, NONE),
     ("GET", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN_READ, NONE),
     ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
     ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
@@ -517,7 +515,6 @@ ROUTES = {
     ("GET", "/api/history/archive/preview"): (ADMIN, NONE),
     ("POST", "/api/history/archive/test"): (ADMIN, HEADER),
     ("PUT", "/api/history/archive/passphrase"): (ADMIN, HEADER),
-    ("POST", "/api/history/archive/recovery-key"): (ADMIN, HEADER),
     ("GET", "/api/history/archive/{id}"): (ADMIN, NONE),
     ("PUT", "/api/history/archive/{id}"): (ADMIN, HEADER),
     ("DELETE", "/api/history/archive/{id}"): (ADMIN, HEADER),
