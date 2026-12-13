@@ -76,11 +76,13 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
+import gc
 import json
 import os
 import re
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, Optional
@@ -134,6 +136,8 @@ KEY_FILES = frozenset({"tls_key", "client_key"})
 SUMMARY_WAIT_S = 1.0
 # the versions read for a comparison that are kept parsed (each can be megabytes)
 PARSED_KEPT = 3
+# the summaries' pass gives the event loop the GIL between versions for this long
+PASS_YIELD_S = 0.005
 # audit records that are no change of the configuration (the fallback `who` of a version
 # leaves them out): sign-ins, reads, downloads, exports, refusals
 _NOT_CHANGES = re.compile(r"^(login|logout|oidc_login|audit_|view|console)|_failed$|"
@@ -296,6 +300,41 @@ def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
         raise UnreadableVersion(str(e) or type(e).__name__) from None
 
 
+# Reading a version builds a few hundred thousand objects (a big configuration's JSON, its
+# dataclasses, the normalized dict). They hold no cycles and go with their references, but
+# while they live, every full collection of the cyclic GC walks them with the GIL held:
+# the event loop (and every bridge on it) stood still for a quarter of a second at a time
+# while the summaries' pass read 500 mappings' versions. So the collector waits while a
+# worker thread reads and compares versions (_quiet); what the rest of the process made
+# meanwhile is collected once it runs again.
+_GC_LOCK = threading.Lock()
+_GC_QUIET = [0, False]   # [readers now, whether the collector was on before the first]
+
+
+@contextlib.contextmanager
+def _quiet() -> Iterator[None]:
+    """The cyclic GC off while this (and any other reader at the same time) runs."""
+    with _GC_LOCK:
+        if _GC_QUIET[0] == 0:
+            _GC_QUIET[1] = gc.isenabled()
+            gc.disable()
+        _GC_QUIET[0] += 1
+    try:
+        yield
+    finally:
+        with _GC_LOCK:
+            _GC_QUIET[0] -= 1
+            if _GC_QUIET[0] == 0 and _GC_QUIET[1]:
+                gc.enable()
+
+
+def _diff_quiet(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
+                mapping: Optional[str] = None, can_bus: Optional[str] = None) -> Diff:
+    """diff() in a worker thread, the collector waiting (_quiet)."""
+    with _quiet():
+        return diff(old, new, role, mapping=mapping, can_bus=can_bus)
+
+
 # the last versions read, normalized, by (path, size, mtime): read them, never change them
 _PARSED: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 _PARSED_LOCK = threading.Lock()
@@ -310,8 +349,9 @@ def _load(state: AppState, name: str) -> dict[str, Any]:
         if key in _PARSED:
             _PARSED.move_to_end(key)
             return _PARSED[key]
-    text, doc = _read_backup(state, name)
-    out = normalized(doc, text)
+    with _quiet():
+        text, doc = _read_backup(state, name)
+        out = normalized(doc, text)
     with _PARSED_LOCK:
         _PARSED[key] = out
         while len(_PARSED) > PARSED_KEPT:
@@ -671,6 +711,8 @@ _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
 _FILLERS: dict[str, asyncio.Future] = {}
 # per backups folder: the backups found unreadable ((name, size and mtime)): shown so
 _UNREADABLE: dict[str, set[tuple]] = {}
+# the states shutting down: their summaries' pass stops at the next version
+_STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
 def _pair_summary(state: AppState, older: str, newer: str,
@@ -715,15 +757,21 @@ def _summaries(state: AppState, names: list[str]) -> None:
     what is done), read as configurations as compare() reads them (so the list and a
     difference agree); the pairs of backups gone since are dropped. Kept by the two files'
     names, sizes and modification times (a backup is written once: remove_account gives the
-    ones it rewrites a new modification time). Blocking."""
+    ones it rewrites a new modification time). The collector waits meanwhile (_quiet), the
+    event loop gets its turn after each version, and a state shutting down stops it at the
+    next one (stop_background). Blocking."""
     store = state.store
     known = _SUMMARIES.setdefault(store.backup_dir, {})
     pairs = _pairs(state, names)
     read: dict[str, Optional[dict]] = {}
-    for i, pair in enumerate(pairs):
-        if pair not in known:
-            known[pair] = _pair_summary(state, names[i + 1], names[i], read)
-        read.pop(names[i], None)   # (the next pair takes i + 1 and i + 2)
+    with _quiet():   # (the versions read stay alive from one pair to the next)
+        for i, pair in enumerate(pairs):
+            if state in _STOPPED:   # (shutting down: stop_background)
+                return
+            if pair not in known:
+                known[pair] = _pair_summary(state, names[i + 1], names[i], read)
+                time.sleep(PASS_YIELD_S)   # (the event loop's turn)
+            read.pop(names[i], None)   # (the next pair takes i + 1 and i + 2)
     wanted = set(pairs)
     _SUMMARIES[store.backup_dir] = {k: v for k, v in known.items() if k in wanted}
     there = set(names)
@@ -781,7 +829,7 @@ async def _summaries_now(state: AppState, names: list[str]) -> list[tuple[Option
     pairs = _pairs(state, names)
     for _round in range(2):   # (a task started for an older list: once more for the rest)
         known = _SUMMARIES.get(key, {})
-        if all(p in known for p in pairs):
+        if all(p in known for p in pairs) or state in _STOPPED:
             break
         task = _FILLERS.get(key)
         if task is None or task.done():
@@ -794,6 +842,16 @@ async def _summaries_now(state: AppState, names: list[str]) -> list[tuple[Option
     known = _SUMMARIES.get(key, {})
     out = [(known.get(p), p not in known) for p in pairs]
     return out + [(None, False)] if names else []
+
+
+async def stop_background(state: AppState) -> None:
+    """At shutdown (AppState.stop_engine): the summaries' pass stops at its next version, and
+    is waited for (a version at most); none starts again for this state."""
+    _STOPPED.add(state)
+    task = _FILLERS.get(state.store.backup_dir)
+    if task is not None and not task.done():
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(task), 30)
 
 
 def _local_dates(times: list[float]) -> set[str]:
@@ -913,7 +971,7 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
         if disk is not None:
             try:
                 out[1].changes = await asyncio.to_thread(
-                    lambda: Summary.of(diff(_load(state, names[0]), disk)))
+                    lambda: Summary.of(_diff_quiet(_load(state, names[0]), disk)))
             except (UnknownVersion, UnreadableVersion):
                 pass
         out[1].current = current
@@ -974,7 +1032,7 @@ async def compare(state: AppState, old: str, new: str, role: str = "admin", *,
     `role` sees it. UnknownVersion, UnreadableVersion."""
     a = await load(state, old)
     b = await load(state, new)
-    return await asyncio.to_thread(diff, a, b, role, mapping=mapping, can_bus=can_bus)
+    return await asyncio.to_thread(_diff_quiet, a, b, role, mapping=mapping, can_bus=can_bus)
 
 
 def label(version: str) -> str:

@@ -1057,11 +1057,46 @@ def test_lazy_summaries() -> None:
             n = len(calls)
             run(a, changes.versions(a.state, "admin"))
             assert len(calls) == n, "known summaries are not worked out again"
+            import gc
+            assert gc.isenabled(), "the collector runs again after the pass"
             print("summaries: one task for concurrent listings, pending until done, not "
-                  "worked out again  OK")
+                  "worked out again; the collector runs again after the pass  OK")
     finally:
         at(None)
         changes._summaries, changes.SUMMARY_WAIT_S = real_summaries, real_wait
+
+    # at shutdown the pass stops at its next version, and none starts again
+    real_pair = changes._pair_summary
+    done = []
+
+    def slow(state, older, newer, read):
+        time.sleep(0.2)
+        done.append(newer)
+        return real_pair(state, older, newer, read)
+    try:
+        with App(config()) as a:
+            t0 = time.time() - 3600
+            for k in range(8):
+                at(t0 + k * 60)
+                a.state.config.session_timeout_s = 600 + k
+                run(a, a.state.write_config())
+            at(None)
+            changes._pair_summary = slow
+            changes.SUMMARY_WAIT_S = 0.05
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert any(v.pending for v in vs)
+            started = time.monotonic()
+            run(a, changes.stop_background(a.state))
+            took, n = time.monotonic() - started, len(done)
+            assert took < 1.0 and n < 7, (took, n)
+            time.sleep(0.5)
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert len(done) == n and any(v.pending for v in vs), "no pass after the stop"
+            print("summaries: at shutdown the pass stops at its next version, none starts "
+                  "again  OK")
+    finally:
+        at(None)
+        changes._pair_summary, changes.SUMMARY_WAIT_S = real_pair, real_wait
 
 
 def main() -> None:
