@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Soru ve fikirler / Questions and ideas
+    url: https://github.com/haliskilic/ser2netweb/discussions
+    about: Kurulum, kullanım ve fikirler için Discussions. / Setup, usage and ideas go to Discussions.
   - name: Güvenlik açığı bildirimi / Report a security vulnerability
     url: https://github.com/haliskilic/ser2netweb/security/advisories/new
     about: Özel olarak bildirin; herkese açık issue açmayın. / Report privately, not as a public issue.

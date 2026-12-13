@@ -76,3 +76,10 @@ body:
       label: Log
       description: "Veri klasöründeki `all.log` ile ilgili eşlemenin log'undan ilgili satırlar. Göndermeden önce bakın: log'larda IP adresleri, kullanıcı adları ve host adı vardır; bunları biçimi koruyarak maskeleyin (ör. 10.0.x.x, user1). Parola, API token'ı ya da cluster anahtarını asla yapıştırmayın. / Relevant lines from all.log in the data directory and the mapping's log. Check before posting: logs show IP addresses, user names and the host name; mask them, keeping the format (e.g. 10.0.x.x, user1). Never paste passwords, the API token or the cluster key."
       render: text
+  - type: checkboxes
+    id: coc
+    attributes:
+      label: Davranış Kuralları / Code of Conduct
+      options:
+        - label: Bu projenin [Davranış Kuralları](https://github.com/haliskilic/ser2netweb/blob/main/CODE_OF_CONDUCT.md)'na uyacağımı kabul ediyorum. / I agree to follow this project's [Code of Conduct](https://github.com/haliskilic/ser2netweb/blob/main/CODE_OF_CONDUCT.md).
+          required: true
