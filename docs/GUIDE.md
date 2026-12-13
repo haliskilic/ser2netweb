@@ -1954,8 +1954,9 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   (give it the scope there, or re-enrol the node). Each request names the user acting here
   (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
   a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
-  checks, and only a History: read token's claim is written), and gives each such user a
-  search of their own (a few per token at most).
+  checks, and only a History: read token's claim is written), and gives each such user
+  their own places among its reads and downloads and their own running searches - all users
+  of one token together twice one user's places (the name is a claim).
 - **This node applies its user's role too**: a viewer here sees no traffic of another node
   (no bytes, no search in them, only the session lists to download), even where the token
   could read it; operators and admins (and a token with History: read here) see it as there.

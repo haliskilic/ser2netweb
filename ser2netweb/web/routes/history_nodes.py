@@ -50,7 +50,6 @@ import contextlib
 import json
 import re
 import secrets
-import threading
 import time
 import urllib.parse
 import weakref
@@ -249,15 +248,9 @@ def who_anonymous(who: H.Who) -> bool:
 
 
 # ---------------------------------------------------------------------------- local calls
-_CALLS: "weakref.WeakKeyDictionary[Any, H.HistoryCalls]" = weakref.WeakKeyDictionary()
-
-
-def calls_of(state: AppState) -> H.HistoryCalls:
-    """The history calls this module makes for this node (one set per app)."""
-    calls = _CALLS.get(state)
-    if calls is None:
-        calls = _CALLS[state] = H.HistoryCalls(state)
-    return calls
+class SearchBusy(Exception):
+    """No place for a session search now (routes/history.py Work: the caller's or
+    everybody's reads)."""
 
 
 def sub_request(request: Request, key: str, query: str) -> Request:
@@ -271,10 +264,12 @@ def sub_request(request: Request, key: str, query: str) -> Request:
 async def local_call(state: AppState, request: Request, who: H.Who, op: str, key: str,
                      query: str) -> Response:
     """One of routes/history.py's reading calls on this node, as `who`."""
-    calls = calls_of(state)
-    if op == "search":
-        return JSONResponse(await local_search(
-            state, query, slot=H.search_slot(request, who, "session-search:")))
+    calls = H.calls_of(state)   # (the threads, limits and running pages of this node's
+    if op == "search":          # history, shared with its own REST API and web UI)
+        try:
+            return JSONResponse(await local_search(state, query, request, who))
+        except SearchBusy:
+            return H._busy()
     if op == "lines":
         return JSONResponse({"lines": await overview_lines(state)})
     method = {"line": calls.line, "sessions": calls.sessions, "events": calls.events,
@@ -347,18 +342,24 @@ _SESSION_FIELDS = ("sid", "kind", "user", "peer", "role", "tls_subject", "opened
                    "open", "reason", "bytes_in", "bytes_out", "frames_in", "frames_out")
 
 
-async def local_search(state: AppState, query: str,
-                       slot: Optional[tuple[str, str, int]] = None) -> dict[str, Any]:
+async def local_search(state: AppState, query: str, request: Optional[Request] = None,
+                       who: Optional[H.Who] = None) -> dict[str, Any]:
     """The sessions of this node's lines that match (search_query; metadata only), newest
     first: {"sessions": [{key, label, line_kind, deleted, the session's fields,
     duration_s}], "truncated": more matched than the limit, or not every line was read,
-    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S, and a caller
-    has one at a time (`slot`: routes/history.py search_slot - a newer one ends the one
-    before, as its searches in the traffic). Raises ValueError."""
+    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S, in the
+    history's read threads and with a read's place of the caller (routes/history.py Work,
+    acting(): another node's users each their own, a few per token), and a caller has one
+    at a time (a newer one ends the one before, as its events pages). Raises ValueError,
+    SearchBusy."""
     f = search_query(query)
-    items = await state.history.lines()
-    searches = calls_of(state).searches
-    cancel = searches.begin(*slot) if slot else threading.Event()
+    work = H.calls_of(state).work
+    user, group = H.acting(request, who) if request is not None and who is not None \
+        else ("", "")
+    if not await work.enter("read", user, group):
+        raise SearchBusy()
+    what = ("session-search", user)
+    cancel = work.begin(what)
     deadline = time.monotonic() + SEARCH_BUDGET_S
 
     def run() -> dict[str, Any]:
@@ -389,10 +390,11 @@ async def local_search(state: AppState, query: str,
         return {"sessions": found[:f["limit"]],
                 "truncated": len(found) > f["limit"] or not complete, "complete": complete}
     try:
-        return await asyncio.to_thread(run)
+        items = await state.history.lines()
+        return await work.run("read", run)
     finally:
-        if slot:
-            searches.end(slot[0], cancel)
+        work.end(what, cancel)
+        work.leave("read", user, group)
 
 
 # ---------------------------------------------------------------------------- remote calls
@@ -785,9 +787,12 @@ class NodeCalls:
         async def one(node: Node) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             view = node.view(full)
             if node.kind == "self":
-                body: Any = await local_search(
-                    self.state, query, slot=H.search_slot(request, who, "session-search:"))
-                status = 200
+                try:
+                    body: Any = await local_search(self.state, query, request, who)
+                    status = 200
+                except SearchBusy:
+                    body, status = {"error": "busy", "detail": "too many at a time: try "
+                                    "again in a moment"}, 429
             else:
                 status, body = await node_json(self.state, node, who, "search", "", query)
             if status != 200 or not isinstance(body, dict):
@@ -864,7 +869,7 @@ def _framed_for_remote(request: Request, who: H.Who, op: str, resp: Response) ->
             or not isinstance(resp, StreamingResponse):
         return resp
     signer = _cluster.StreamSigner(token, nonce, "fleet")
-    return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE)
+    return _framed_response(resp, signer)
 
 
 def _query(request: Request, drop: tuple[str, ...] = ()) -> str:
@@ -901,8 +906,8 @@ async def peer_answer(state: AppState, request: Request, auth: Any, form: Any, a
         if signer is None:
             return reply(auth, {"status": 403, "body": {"error": "forbidden",
                                                         "detail": "signed requests only"}})
-        return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE,
-                                 headers={_cluster.AUTH_HEADER: _cluster.AUTH_SCHEME})
+        return _framed_response(resp, signer,
+                                headers={_cluster.AUTH_HEADER: _cluster.AUTH_SCHEME})
     raw = bytes(resp.body or b"null")
     if len(raw) > PEER_REPLY_MAX:   # (more than the asking node takes: not built at all)
         return reply(auth, {"status": 413, "body": {
@@ -913,6 +918,23 @@ async def peer_answer(state: AppState, request: Request, auth: Any, form: Any, a
     answer = Response(out, media_type="application/json")
     answer.headers[_cluster.AUTH_HEADER] = state.cluster.reply_auth(auth, 200, out)
     return answer
+
+
+def _finish(resp: Response) -> None:
+    """The end of a download whose pieces another response passed on (routes/history.py
+    _Download.finish: its making stopped, its place given back), once."""
+    finish = getattr(resp, "finish", None)
+    if callable(finish):
+        with contextlib.suppress(Exception):
+            finish()
+
+
+def _framed_response(resp: StreamingResponse, signer: Any,
+                     headers: Optional[dict[str, str]] = None) -> StreamingResponse:
+    """`resp`'s download as a signed stream (_framed); it ends `resp` also when it never
+    starts (the asking node went away first)."""
+    return StreamingResponse(_framed(resp, signer), media_type=_cluster.STREAM_TYPE,
+                             headers=headers, background=BackgroundTask(_finish, resp))
 
 
 async def _framed(resp: StreamingResponse, signer: Any) -> AsyncIterator[bytes]:
@@ -948,6 +970,7 @@ async def _framed(resp: StreamingResponse, signer: Any) -> AsyncIterator[bytes]:
         if aclose is not None:
             with contextlib.suppress(Exception):
                 await aclose()
+        _finish(resp)
 
 
 # ---------------------------------------------------------------------------- the routes

@@ -2024,8 +2024,9 @@ okuyarak gösterir:
   istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
   o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
   (`claimed by the calling node: "…"`; onun denetlediği token'dır ve yalnızca Geçmiş: okuma
-  kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya kendi aramasını verir (token
-  başına en çok birkaç).
+  kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya okumaları ve indirmeleri
+  arasında kendi yerlerini ve kendi süren aramalarını verir — bir token'ın tüm kullanıcıları
+  birlikte bir kullanıcının yerlerinin iki katı (ad bir beyandır).
 - **Bu düğüm de kendi kullanıcısının rolünü uygular**: buradaki bir viewer başka bir düğümün
   trafiğini görmez (bayt yok, onlarda arama yok, yalnızca oturum listesi indirilir), token
   okuyabilse bile; operatörler ve adminler (ve burada Geçmiş: okuma kapsamlı bir token) orada

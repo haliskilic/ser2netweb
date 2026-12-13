@@ -711,12 +711,37 @@ def test_relay_admission(n):
     arrive at once from 4 callers exactly RELAY_MAX (8) run, each caller at most
     RELAY_PER_CALLER (3); one caller's 4th is refused while another's goes through; every
     place comes back when the downloads end."""
-    from ser2netweb.web.routes import history_nodes as hn
 
     a = n["a"]
     base = f"/history/nodes/{IDS['b']}/{K}/export"
     callers = [(TOKENS["operator"], "csv"), (TOKENS["reader"], "csv"), (ADMIN, "csv"),
                (TOKENS["viewer"], "sessions-csv")]
+    from ser2netweb.web.routes import history as hroutes
+    from concurrent.futures import ThreadPoolExecutor
+    owner = hroutes.calls_of(n["b"].state).work
+    kept_limits, kept_pool = dict(owner.limits), owner.pools["download"]
+    # (B's own limits and threads: not what is tested here)
+    owner.limits["download"] = (16, 32)
+    owner.pools["download"] = ThreadPoolExecutor(20, thread_name_prefix="test-download")
+    try:
+        _admission(a, base, callers)
+        # (the owning node gave every download's place back: passed on framed, ended)
+        end = time.monotonic() + 10
+        while owner.held("download") and time.monotonic() < end:
+            time.sleep(0.05)
+        assert owner.held("download") == 0, owner.held("download")
+    finally:
+        owner.limits.update(kept_limits)
+        owner.pools["download"].shutdown(wait=False)
+        owner.pools["download"] = kept_pool
+    print("relayed downloads: counted when admitted (16 at once from 4 callers: exactly 8 "
+          "run, at most 3 per caller, 8 refused with 429); a caller's 4th refused while "
+          "another's runs; every place given back  OK")
+
+
+def _admission(a, base, callers):
+    from ser2netweb.web.routes import history_nodes as hn
+
     with _held_exports() as go:
         results, lock = [], threading.Lock()
 
@@ -735,7 +760,8 @@ def test_relay_admission(n):
             [r[1] for r in results]
         for token, _fmt in callers:
             assert sum(1 for r in ok if r[0] == token) <= hn.RELAY_PER_CALLER, token
-        assert _wait_relays(a, hn.RELAY_MAX).get("", 0) == hn.RELAY_MAX
+        got = _wait_relays(a, hn.RELAY_MAX)
+        assert got.get("", 0) == hn.RELAY_MAX, (got, [ln for ln in a.lines if "broke off" in ln][-5:])
         for r in busy:
             r[2].close()
         go.set()
@@ -759,9 +785,6 @@ def test_relay_admission(n):
             m[2].read()
             m[1].close()
         assert _wait_relays(a, 0) == {}, hn.relays(a.state)
-    print("relayed downloads: counted when admitted (16 at once from 4 callers: exactly 8 "
-          "run, at most 3 per caller, 8 refused with 429); a caller's 4th refused while "
-          "another's runs; every place given back  OK")
 
 
 def test_remote_search_and_errors(n):
@@ -787,7 +810,8 @@ def test_remote_search_and_errors(n):
     st, doc = rest(a, "GET", f"/history/search?nodes={n['c_key']}", ADMIN)
     assert doc["complete"] is True and doc["nodes"][0]["complete"] is True, doc
 
-    # ---- the slot of a search: per claimed user of a History: read token, at most 4
+    # ---- the places of a History: read token another node reads for its users: each
+    # claimed user their own, all of them together TOKEN_USERS times one user's
     def request(claim):
         headers = [(b"x-ser2net-acting-user", urllib.parse.quote(claim).encode())] \
             if claim else []
@@ -796,17 +820,26 @@ def test_remote_search_and_errors(n):
     collector = hroutes.Who("api-token:for-a", "viewer", "api-token:for-a", "x", True,
                             "fleet-monitor", ("fleet-monitor", "history-read"))
     plain = hroutes.Who("api-token:viewer", "viewer", "api-token:viewer", "x", True)
-    assert hroutes.search_slot(request("node-a/ali"), plain) == ("api-token:viewer", "", 0)
-    searches = hroutes._Searches()
-    events = {}
-    for name in ("ali", "veli", "ayse", "fatma", "zeynep"):
-        slot = hroutes.search_slot(request(f"node-a/{name}"), collector)
-        assert slot[1] == "api-token:for-a" and slot[2] == hroutes.SEARCHES_PER_TOKEN, slot
-        events[name] = searches.begin(*slot)
-    assert events["ali"].is_set() and not any(
-        events[k].is_set() for k in ("veli", "ayse", "fatma", "zeynep")), events
-    again = searches.begin(*hroutes.search_slot(request("node-a/veli"), collector))
-    assert events["veli"].is_set() and not again.is_set()   # (one per user, as before)
+    assert hroutes.acting(request("node-a/ali"), plain) == ("api-token:viewer", "")
+    assert hroutes.acting(request("node-a/ali"), collector) == (
+        "api-token:for-a|node-a/ali", "api-token:for-a")
+    work = hroutes.Work()
+    try:
+        per_user = work.limits["read"][0]
+
+        async def places():
+            got = []
+            for name in ("ali", "veli", "ayse", "fatma"):
+                user, group = hroutes.acting(request(f"node-a/{name}"), collector)
+                for _ in range(per_user):
+                    got.append(await work.enter("read", user, group, wait_s=0.05))
+            return got
+        got = asyncio.run(places())
+        assert got.count(True) == per_user * hroutes.TOKEN_USERS, got   # (the token's share)
+        assert got[:per_user * hroutes.TOKEN_USERS] == [True] * per_user * hroutes.TOKEN_USERS
+        assert asyncio.run(work.enter("read", "local-user", wait_s=0.05))   # (others still)
+    finally:
+        work.close()
 
     # ---- the claimed user: plain text, capped, only for History: read tokens, a claim
     nasty = "node-x/al‮ice ​\x07" + "y" * 400
@@ -859,8 +892,9 @@ def test_remote_search_and_errors(n):
         assert st == 413 and doc["error"] == "too_large", (st, doc)
     finally:
         hn.REMOTE_REPLY_MAX = kept_max
-    print("a remote node's search says when it did not read every line; its slots are per "
-          "claimed user of the token, 4 at most; its errors (here a changed certificate) "
+    print("a remote node's search says when it did not read every line; a token another "
+          "node reads for its users has places per claimed user, twice one user's in all; "
+          "its errors (here a changed certificate) "
           "reach admins only, others a plain text; the claimed user is plain text, capped, "
           "recorded only for History: read tokens and marked as a claim; a long name's "
           "header cut, not dropped; a remote answer too large: 413  OK")
@@ -890,6 +924,11 @@ def test_remote_keepalive(n):
     finally:
         hx.iter_export = real
         fleetnet.STREAM_READ_S, cl.STREAM_KEEPALIVE_S = kept
+    from ser2netweb.web.routes import history as hroutes
+    work, end = hroutes.calls_of(n["c"].state).work, time.monotonic() + 10
+    while work.held("download") and time.monotonic() < end:
+        time.sleep(0.05)
+    assert work.held("download") == 0, work.held("download")   # (its place given back)
     print("a remote node's download with a quiet stretch longer than the read timeout goes "
           "through (framed, keep-alives)  OK")
 
@@ -909,16 +948,6 @@ def test_open_access(n):
     finally:
         a.state.config.admin_ui.require_login = True
     print("open access: this node's history only  OK")
-
-
-def _pure_asgi() -> bool:
-    """Does an exception in a response's body reach the client as a broken download? Not
-    while GuardMiddleware is a BaseHTTPMiddleware, which ends the body as complete and
-    raises after (Starlette); history/ui makes it a pure ASGI middleware (#211)."""
-    from starlette.middleware.base import BaseHTTPMiddleware
-
-    from ser2netweb.web import server as web_server
-    return not issubclass(web_server.GuardMiddleware, BaseHTTPMiddleware)
 
 
 def _fetch(node, path, token):
@@ -1000,7 +1029,6 @@ def test_broken_downloads(n):
     tok = TOKENS["operator"]
     path_b = f"/history/nodes/{IDS['b']}/{K}/export?format=jsonl"
     path_c = f"/history/nodes/{n['c_key']}/{K}/export?format=jsonl"
-    aborts = _pure_asgi()
     with _export_pieces():
         for path in (path_b, path_c):
             st, body, err = _fetch(a, path, tok)
@@ -1010,22 +1038,20 @@ def test_broken_downloads(n):
             st, body, err = _fetch(a, path_b, tok)
             assert st == 200 and b"PIECE-1" in body and b"PIECE-2" not in body and \
                 b"PIECE-3" not in body, body          # (the altered frame never passed on)
-            assert err or not aborts, "an altered download ended as complete"
+            assert err, "an altered download ended as complete"
         with _owner_frames(lambda frames: frames[:-1]):      # (no end frame: cut off)
             st, body, err = _fetch(a, path_b, tok)
-            assert st == 200 and (err or not aborts), "a cut-off download ended as complete"
+            assert st == 200 and err, "a cut-off download ended as complete"
     with _export_pieces(fail=True):
         for path in (path_b, path_c):
             st, body, err = _fetch(a, path, tok)
             assert st == 200 and b"PIECE-1" in body and b"PIECE-2" not in body, (path, body)
-            assert err or not aborts, f"{path}: a failed download ended as complete"
+            assert err, f"{path}: a failed download ended as complete"
     assert any("history download from node-b broke off" in ln and "not signed" in ln
                for ln in a.lines), "the altered frame was not noticed"
-    print("broken downloads through this node: an altered frame is never passed on; "
-          + ("the client sees every broken download (altered, cut off, the owning node "
-             "failing: cluster and remote) as incomplete  OK" if aborts else
-             "(SKIPPED: the client's view of the abort waits for GuardMiddleware as a pure "
-             "ASGI middleware, history/ui #211)  OK"))
+    print("broken downloads through this node: an altered frame is never passed on; the "
+          "client sees every broken download (altered, cut off, the owning node failing: "
+          "cluster and remote) as incomplete, never as complete  OK")
 
 
 def test_token_rules(n):
