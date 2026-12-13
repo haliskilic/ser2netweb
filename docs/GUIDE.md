@@ -1625,7 +1625,8 @@ timed captures and CAN recordings, which stay as they are.
   record. Below the data disk's floor (where trace files pause too) the oldest segments of
   all lines are deleted first to make room, a line's newest one kept.
 - **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
-  every hour each line's chain head goes into the audit log (`history_anchor`). A check
+  every hour each line's chain head goes into `data/history/anchors.log`, whose length and
+  SHA-256 go into the audit log (`history_anchors`). A check
   (**Verify** on the History tab, daily by itself, `GET /api/v1/history/<line>/verify`,
   `ser2netweb history verify`) finds a segment changed, put in or removed, also in the
   middle and also the newest ones: the tab shows **verified** or **broken at segment N**
