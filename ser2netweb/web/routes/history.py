@@ -1190,10 +1190,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     roles = (" A viewer token gets no traffic (no hex, text, modbus, can_id; a search in "
              "the traffic is 403); operator and admin tokens and the scope History: read "
              "(a token that reaches the history calls only) do.")
-    busy = {"description": "busy: too many traffic history calls run now (a user's 2 reads "
-                           "and 2 downloads, everybody's 8 and 4); try again after "
-                           "Retry-After", "content": {"application/json": {"schema": {
-                               "$ref": "#/components/schemas/Error"}}}}
+    busy = {"$ref": "#/components/responses/HistoryBusy"}
 
     def limited(o: dict[str, Any]) -> dict[str, Any]:
         o["responses"]["429"] = busy
@@ -1281,9 +1278,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "403": {"$ref": "#/components/responses/Forbidden"},
                         "404": {"$ref": "#/components/responses/NotFound"},
                         "429": busy,
-                        "507": {"description": "no room on the data disk for a BLF file",
-                                "content": {"application/json": {"schema": {
-                                    "$ref": "#/components/schemas/Error"}}}},
+                        "507": {"$ref": "#/components/responses/InsufficientStorage"},
                         "503": {"$ref": "#/components/responses/SetupIncomplete"}}}},
         "/history/{key}/verify": {
             "get": limited(op("Check a line's hash chain", ("200", "HistoryVerify",

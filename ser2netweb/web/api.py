@@ -1315,6 +1315,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "TooManyRequests": _json("Error", "Too many failed attempts from this address or for "
                                           "this user name, or too many at the same time "
                                           "(too_many_attempts, busy): wait a few minutes."),
+        "HistoryBusy": {**_json("Error", "Too many traffic history reads or downloads run "
+                                         "now, the caller's own or everybody's (busy): try "
+                                         "again after Retry-After seconds."),
+                        "headers": {"Retry-After": {"description": "seconds to wait",
+                                                    "schema": {"type": "integer"}}}},
+        "InsufficientStorage": _json("Error", "No room on the data disk for what the call "
+                                              "makes (insufficient_storage): a traffic "
+                                              "history download in BLF."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
