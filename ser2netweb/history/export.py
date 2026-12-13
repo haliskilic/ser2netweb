@@ -5,7 +5,10 @@
                                   kinds it fits, whether it holds the traffic itself)
     iter_export(reader, fmt, start, end, filters, gzip=False, **opts) -> Iterator[bytes]
                                   the file, piece by piece (raises ValueError /
-                                  FormatUnavailable before the first piece)
+                                  FormatUnavailable / storage.LowSpace before the first
+                                  piece; ExportError on the way when the history can't
+                                  be read on, or the export is cancelled: the file is then
+                                  incomplete and must not be taken as whole)
     filename(label, fmt, start, end, gzip)   a file name for it
     media_type(fmt, gzip)         its Content-Type
 
@@ -16,7 +19,10 @@ The formats:
                    (sessions, line events and gaps on lines of their own; Modbus decoded
                    after " | " with modbus=True)
     csv            one row per event: UTC time, epoch ns, record no, type, session, its kind,
-                   user and address, direction, length, CAN id, hex, text, info
+                   user and address, direction, length, CAN id (as candump writes it) and
+                   flags, hex, text, info. UTF-8 with a BOM (a spreadsheet then reads it as
+                   UTF-8); a text cell that begins with = + - @ TAB or CR gets a ' in front
+                   (no spreadsheet runs it as a formula: the hex column has the bytes)
     jsonl          one JSON object per event, every field (scripts, SIEM)
     pcapng         Wireshark: one interface for the line, a packet per data record with its
                    direction (EPB flags) and ns time stamp; the session, its address and
@@ -29,18 +35,28 @@ The formats:
     raw            the segments and manifest.json as stored (.zip, reader.write_archive):
                    `ser2netweb history verify` checks it offline, `history export` converts it
     sessions-csv, sessions-json
-                   the session list only (no traffic: a viewer may download it)
+                   the session list only (no traffic: a viewer may download it), made in
+                   one pass (iter_sessions: the sessions a segment ends after it, those
+                   still open last)
 
 opts: key / label (the line; default: what its manifest.json says), encoding (the text of a
 mapping's bytes: its console_encoding), modbus (decode Modbus in text, csv and jsonl),
 content ("hex" | "text" | "both": a text line's bytes), utc (times in UTC instead of this
 computer's local time), head (raw: the line's chain head for the archive's manifest), node
-(this node's name for the headers), now_ns (the export's time in the headers; default now).
+(this node's name for the headers), now_ns (the export's time in the headers; default now),
+cancel (a threading.Event: once set, the export ends at the next block with ExportError),
+tmp_dir (where a BLF file is made before it is sent: the data folder, kept above
+storage.floor(); default the system's temporary folder). A BLF file is made whole first
+(python-can writes its header last): at most BLF_RECORDS_MAX records of the range.
 
 filters: what reader.iter_events() takes (session, direction, types, text, hex, can_id,
 can_mask); a raw archive takes whole segments of the time range and no filter. Every
-exporter reads the history as it goes (blocking file I/O: iterate it off the event loop,
-Starlette's StreamingResponse does) and keeps little in memory, whatever the range.
+exporter reads the history as it goes (blocking file I/O: iterate it off the event loop)
+and keeps little in memory, whatever the range: Modbus is decoded as a stream, at most
+NOTES_PER_PACKET comments wait for a packet, the session lists hold only the sessions
+open at a time. Text that could start a line or turn it around (C0 and C1 controls,
+U+2028 / U+2029, bidi controls) is written as \\uXXXX in text and JSON lines, as a
+symbol in a mapping's text.
 
 Standard library only (python-can for BLF, imported only then).
 """
@@ -157,23 +173,51 @@ def filename(label: str, fmt: str, start: Optional[int] = None, end: Optional[in
     stem = _UNSAFE.sub("_", label).strip("._") or "line"
     parts = [stem[:64], "sessions" if fmt.startswith("sessions") else "history"]
     for ns in (start, end):
-        if ns is not None:
+        if ns is not None and TIME_MIN_NS <= ns <= TIME_MAX_NS:
             parts.append(time.strftime("%Y%m%d-%H%M%S", time.gmtime(ns // 1_000_000_000)))
     return "_".join(parts) + FORMATS[fmt].extension + (".gz" if gzip else "")
 
 
 # ---------------------------------------------------------------------------- text helpers
-_TEXT_TABLE = {**{i: "·" for i in range(32)}, 0x7F: "·", 0x0D: "␍", 0x0A: "␊", 0x09: "␉"}
+# What can start a line or turn text around where a text line, a log reader or a
+# spreadsheet shows it: C0 and C1 controls, DEL, U+2028 / U+2029 (line / paragraph
+# separators) and the bidi embeddings, overrides and isolates
+_UNSAFE_CHARS = [*range(32), 0x7F, *range(0x80, 0xA0), 0x2028, 0x2029,
+                 *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
+_TEXT_TABLE = {**{c: "·" for c in _UNSAFE_CHARS}, 0x0D: "␍", 0x0A: "␊", 0x09: "␉"}
+# ... in a text line or a JSON line of an export: as \uXXXX (readable, and nothing breaks)
+_LINE_TABLE = {c: f"\\u{c:04x}" for c in _UNSAFE_CHARS}
 
 
 def text_of(data: bytes, encoding: str = "utf-8") -> str:
     """Bytes as text in `encoding` (bytes it does not have as U+FFFD), control characters
-    as visible symbols (␍ ␊ ␉, the others ·): one line, safe to show."""
+    as visible symbols (␍ ␊ ␉, the others ·, also the C1 controls, the line separators
+    and the bidi controls): one line, safe to show."""
     try:
         s = data.decode(encoding, "replace")
     except LookupError:
         s = data.decode("utf-8", "replace")
     return s.translate(_TEXT_TABLE)
+
+
+def safe_line(text: str) -> str:
+    """A line of a text or JSON Lines export with nothing in it that starts another line or
+    turns the text around (as \\uXXXX)."""
+    return text.translate(_LINE_TABLE)
+
+
+# a cell a spreadsheet would run as a formula: = + - @ (also full width), TAB, CR
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\uff1d", "\uff0b", "\uff0d", "\uff20")
+
+
+def csv_cell(value: Any) -> Any:
+    """A CSV cell that no spreadsheet runs as a formula: text that begins with = + - @,
+    TAB or CR gets a ' in front (the hex column keeps the bytes exactly); controls and
+    line separators as in safe_line."""
+    if not isinstance(value, str):
+        return value
+    value = safe_line(value)
+    return "'" + value if value.startswith(_FORMULA_START) else value
 
 
 def time_text(ns: int, utc: bool = False) -> str:
@@ -198,6 +242,9 @@ def iso_utc(ns: Optional[int]) -> str:
     return f"{t:%Y-%m-%dT%H:%M:%S}.{rem:09d}Z"
 
 
+# the times a REST call or the command line may name: the years 1..9999 (ns since 1970)
+TIME_MIN_NS = -62135596800 * 1_000_000_000
+TIME_MAX_NS = 253402300799 * 1_000_000_000 + 999_999_999
 _RFC3339 = re.compile(r"(\d{4})-(\d\d)-(\d\d)[Tt ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d{1,9}))?)?"
                       r"\s*(Z|z|[+-]\d\d:?\d\d)?")
 
@@ -213,6 +260,8 @@ def parse_time(text: Any) -> Optional[int]:
     if not t:
         return None
     if t.lstrip("-").isdigit():
+        if len(t) > 22 or not TIME_MIN_NS <= int(t) <= TIME_MAX_NS:
+            raise ValueError(f"not a time of the years 1 to 9999: {t!r}")
         return int(t)
     m = _RFC3339.fullmatch(t)
     if m is None:
@@ -235,7 +284,10 @@ def parse_time(text: Any) -> Optional[int]:
     except (ValueError, OverflowError) as e:
         raise ValueError(f"not a time: {t!r} ({e})") from None
     delta = dt - datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
-    return (delta.days * 86400 + delta.seconds) * 1_000_000_000 + int(frac)
+    ns = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + int(frac)
+    if not TIME_MIN_NS <= ns <= TIME_MAX_NS:
+        raise ValueError(f"not a time of the years 1 to 9999: {t!r}")
+    return ns
 
 
 def _value(v: Any) -> str:
@@ -290,25 +342,32 @@ class _Line:
         self.utc = bool(opts.get("utc"))
         self.node = str(opts.get("node") or "")
         self.now_ns = int(opts.get("now_ns") or time.time_ns())
-        self._sessions: Optional[dict[int, dict[str, Any]]] = None
-
-    @property
-    def sessions(self) -> dict[int, dict[str, Any]]:
-        if self._sessions is None:
-            self._sessions = self.reader.session_table()
-        return self._sessions
+        self.cancel: Optional[threading.Event] = opts.get("cancel")
+        self.tmp_dir: Optional[str] = opts.get("tmp_dir")
+        # the reader's session table, not copied (HistoryReader._session_view): the closed
+        # segments' part is kept by the reader and never changed, the open one's is small
+        self._view: Optional[tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]]]] = None
+        self._view_at = 0.0
 
     def session(self, sid: int) -> dict[str, Any]:
         if sid == 0:
             return {}
-        return self.sessions.get(sid) or {}
+        if self._view is None:
+            self._view, self._view_at = self.reader._session_view(), time.monotonic()
+        base, own = self._view
+        s = own.get(sid) or base.get(sid)
+        if s is None and time.monotonic() - self._view_at > 1.0:   # (one that began since)
+            self._view, self._view_at = self.reader._session_view(), time.monotonic()
+            base, own = self._view
+            s = own.get(sid) or base.get(sid)
+        return s or {}
 
     def who(self, sid: int) -> str:
         """"#3 10.0.0.5:51234" ("#0 -" for the device side, "#7 ?" for one not kept)."""
         if sid == 0:
             return "#0 -"
-        s = self.sessions.get(sid)
-        if s is None:
+        s = self.session(sid)
+        if not s:
             return f"#{sid} ?"
         return f"#{sid} {s.get('peer') or s.get('kind') or '-'}"
 
@@ -320,7 +379,12 @@ class _Line:
                  f"range: {span}; exported {time_text(self.now_ns, self.utc)}",
                  "times: " + ("UTC" if self.utc else "this computer's local time with "
                               "its UTC offset")]
-        return lines
+        return [safe_line(h) for h in lines]
+
+    def cancelled(self) -> None:
+        """Raise ExportError when whoever reads the file went away (opts["cancel"] set)."""
+        if self.cancel is not None and self.cancel.is_set():
+            raise ExportError(f"the export of {self.key} was cancelled")
 
 
 _ALL_TYPES = [name for name in R.NAMES.values() if name != "meta"]
@@ -343,14 +407,15 @@ def _events(line: _Line, start: Optional[int], end: Optional[int],
     """The events of the range that match the filters, in order. A block the reader can't
     read (damaged, or its segment deleted meanwhile) raises ExportError, also where the
     filters would have left its place out: the file would be incomplete without a word.
-    (So the filters are applied here, after the reader, on every record of the range.)"""
+    (So the filters are applied here, after the reader, on every record of the range.)
+    The scan stops at the next block once opts["cancel"] is set (ExportError)."""
     match = None
     if filters:
         match = line.reader._filter(filters.get("session"), filters.get("direction"),
                                     filters.get("types"), filters.get("text"),
                                     filters.get("hex"), filters.get("can_id"),
                                     filters.get("can_mask"))[0]
-    for ev in line.reader.iter_events(start, end, types=_ALL_TYPES):
+    for ev in line.reader.iter_events(start, end, types=_ALL_TYPES, cancel=line.cancel):
         why = damage_of(ev)
         if why is not None:
             raise ExportError(f"the history of {line.key} can't be read on ({why}): what was "
@@ -361,10 +426,13 @@ def _events(line: _Line, start: Optional[int], end: Optional[int],
                 yield ev
         elif match(ev):
             yield ev
+    line.cancelled()
 
 
 def _modbus_of(line: _Line) -> Optional[ModbusDecoder]:
-    return ModbusDecoder(tcp=True) if line.modbus else None
+    """A streaming decoder (it keeps no frame: a download of any length holds only the
+    pieces and requests waiting)."""
+    return ModbusDecoder(tcp=True, keep=False) if line.modbus else None
 
 
 def _chunks(pieces: Iterable[bytes]) -> Iterator[bytes]:
@@ -409,7 +477,8 @@ def _direction_word(ev: Event, kind: str) -> str:
 
 
 def event_line(line: _Line, ev: Event, frames: Optional[list[dict[str, Any]]] = None) -> str:
-    """One event as a line of the text format (no line end)."""
+    """One event as a line of the text format (no line end; nothing in it starts another
+    line: safe_line)."""
     head = f"{time_text(ev.ts, line.utc)} {line.who(ev.sid)}"
     t = ev.type
     if t in R.DATA_TYPES:
@@ -426,30 +495,31 @@ def event_line(line: _Line, ev: Event, frames: Optional[list[dict[str, Any]]] = 
             body += " {" + attrs_text(ev.meta) + "}"
         if frames:
             body += " | " + " ; ".join(f["summary"] for f in frames)
-        return f"{head} {word} {body}"
+        return safe_line(f"{head} {word} {body}")
     a = ev.attrs
     if t == R.SESSION_OPEN:
-        return f"{head} open {attrs_text(a, ('peer',))}".rstrip()
-    if t == R.SESSION_CLOSE:
-        return f"{head} close {attrs_text(a)}".rstrip()
-    if t == R.LINE_EVENT:
-        what = a.get("what", "")
-        return f"{head} event {what} {attrs_text(a, ('what',))}".rstrip()
-    if t == R.GAP:
+        out = f"{head} open {attrs_text(a, ('peer',))}"
+    elif t == R.SESSION_CLOSE:
+        out = f"{head} close {attrs_text(a)}"
+    elif t == R.LINE_EVENT:
+        out = f"{head} event {a.get('what', '')} {attrs_text(a, ('what',))}"
+    elif t == R.GAP:
         counts = ", ".join(f"{a[u]} {u}" for u in ("bytes", "frames", "records")
                            if isinstance(a.get(u), int))
         why = a.get("why", "")
-        return (f"{head} !! not recorded: {counts or 'traffic'}"
-                + (f" ({why})" if why else "")
-                + (" " + attrs_text(a, ("bytes", "frames", "records", "why"))
-                   if set(a) - {"bytes", "frames", "records", "why"} else "")).rstrip()
-    if t == R.CLOCK:
+        out = (f"{head} !! not recorded: {counts or 'traffic'}"
+               + (f" ({why})" if why else "")
+               + (" " + attrs_text(a, ("bytes", "frames", "records", "why"))
+                  if set(a) - {"bytes", "frames", "records", "why"} else ""))
+    elif t == R.CLOCK:
         step = a.get("step_ns")
         shown = f"{step / 1e9:+.3f} s" if isinstance(step, (int, float)) else "?"
-        return f"{head} clock step {shown} {attrs_text(a, ('step_ns',))}".rstrip()
-    if t == R.MARK:
-        return f"{head} mark {attrs_text(a)}".rstrip()
-    return f"{head} {ev.name} {attrs_text(a)}".rstrip()
+        out = f"{head} clock step {shown} {attrs_text(a, ('step_ns',))}"
+    elif t == R.MARK:
+        out = f"{head} mark {attrs_text(a)}"
+    else:
+        out = f"{head} {ev.name} {attrs_text(a)}"
+    return safe_line(out.rstrip())
 
 
 def _text(line: _Line, start, end, filters) -> Iterator[bytes]:
@@ -464,22 +534,49 @@ def _text(line: _Line, start, end, filters) -> Iterator[bytes]:
 
 # ---------------------------------------------------------------------------- CSV
 CSV_COLUMNS = ("time_utc", "ts_ns", "no", "type", "session", "kind", "user", "address",
-               "direction", "length", "can_id", "hex", "text", "info")
+               "direction", "length", "can_id", "can_flags", "hex", "text", "info")
+BOM = "﻿".encode("utf-8")   # (a spreadsheet opened from the file then reads UTF-8)
+
+
+def can_id_text(can_id: Optional[int]) -> str:
+    """A CAN identifier as the text and candump formats write it ("123", "18FF50E5x"),
+    without its flag bits."""
+    if can_id is None:
+        return ""
+    from ..can.frame import CAN_EFF_FLAG, CAN_EFF_MASK, CAN_SFF_MASK
+    if can_id & CAN_EFF_FLAG:
+        return f"{can_id & CAN_EFF_MASK:08X}x"
+    return f"{can_id & CAN_SFF_MASK:03X}"
+
+
+def can_flags_text(ev: Event) -> str:
+    """A CAN record's flags as words: FD BRS ESI RTR ERR."""
+    from ..can.frame import CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD
+    cid, flags = ev.can_id or 0, ev.can_flags
+    words = [w for bit, w in ((F_FD, "FD"), (F_BRS, "BRS"), (F_ESI, "ESI")) if flags & bit]
+    words += [w for bit, w in ((CAN_RTR_FLAG, "RTR"), (CAN_ERR_FLAG, "ERR")) if cid & bit]
+    return " ".join(words)
+
+
+class _CsvRows:
+    """Rows into CSV bytes, every text cell through csv_cell."""
+
+    def __init__(self) -> None:
+        self._out = io.StringIO()
+        self._w = csv.writer(self._out, lineterminator="\r\n")
+
+    def row(self, cells: Iterable[Any]) -> bytes:
+        self._w.writerow([csv_cell(c) for c in cells])
+        data = self._out.getvalue().encode("utf-8")
+        self._out.seek(0)
+        self._out.truncate()
+        return data
 
 
 def _csv(line: _Line, start, end, filters) -> Iterator[bytes]:
-    out = io.StringIO()
-    w = csv.writer(out, lineterminator="\r\n")
-    w.writerow(CSV_COLUMNS)
+    rows = _CsvRows()
+    yield BOM + rows.row(CSV_COLUMNS)
     dec = _modbus_of(line)
-
-    def take() -> bytes:
-        data = out.getvalue().encode("utf-8")
-        out.seek(0)
-        out.truncate()
-        return data
-
-    yield take()
     for ev in _events(line, start, end, filters):
         s = line.session(ev.sid)
         t = ev.type
@@ -492,18 +589,17 @@ def _csv(line: _Line, start, end, filters) -> Iterator[bytes]:
                 info.append(attrs_text(ev.meta))
             if dec is not None:
                 info += [f["summary"] for _no, f in dec.feed(ev)]
-            cid = ev.can_id
-            w.writerow((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
-                        s.get("user", ""), s.get("peer", ""), ev.direction, len(data),
-                        "" if cid is None else f"{cid:08X}", data.hex(),
-                        "" if t in R.CAN_TYPES else text_of(data, line.encoding),
-                        " ; ".join(info)))
+            can = t in R.CAN_TYPES
+            yield rows.row((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
+                            s.get("user", ""), s.get("peer", ""), ev.direction, len(data),
+                            can_id_text(ev.can_id), can_flags_text(ev) if can else "",
+                            data.hex(), "" if can else text_of(data, line.encoding),
+                            " ; ".join(info)))
         else:
-            w.writerow((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
-                        s.get("user", ""), s.get("peer", ""), "", "", "", "", "",
-                        json.dumps(ev.attrs, ensure_ascii=False, separators=(",", ":"),
-                                   sort_keys=True)))
-        yield take()
+            yield rows.row((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
+                            s.get("user", ""), s.get("peer", ""), "", "", "", "", "", "",
+                            json.dumps(ev.attrs, ensure_ascii=False, separators=(",", ":"),
+                                       sort_keys=True)))
 
 
 # ---------------------------------------------------------------------------- JSON Lines
@@ -523,40 +619,72 @@ def event_json(line: _Line, ev: Event, frames: Optional[list[dict[str, Any]]] = 
     return d
 
 
+def json_line(d: Any) -> bytes:
+    """One JSON Lines line: compact, UTF-8, with the line separators and controls escaped
+    (a reader that splits on them stays in step)."""
+    return (safe_line(json.dumps(d, ensure_ascii=False, separators=(",", ":")))
+            + "\n").encode("utf-8")
+
+
 def _jsonl(line: _Line, start, end, filters) -> Iterator[bytes]:
     dec = _modbus_of(line)
     for ev in _events(line, start, end, filters):
         frames = [f for _no, f in dec.feed(ev)] if dec is not None and ev.is_data else None
-        yield (json.dumps(event_json(line, ev, frames), ensure_ascii=False,
-                          separators=(",", ":")) + "\n").encode("utf-8")
+        yield json_line(event_json(line, ev, frames))
 
 
 # ---------------------------------------------------------------------------- pcapng
+def utf8_cut(text: str, n: int) -> bytes:
+    """`text` as UTF-8, at most n bytes, never cut inside a character."""
+    data = text.encode("utf-8", "replace")
+    if len(data) <= n:
+        return data
+    return data[:n].decode("utf-8", "ignore").encode("utf-8")
+
+
+class _Notes:
+    """The events between two packets, for the next packet's comments: the first
+    NOTES_PER_PACKET kept, the others counted."""
+
+    def __init__(self) -> None:
+        self.kept: list[str] = []
+        self.more = 0
+
+    def add(self, text: str) -> None:
+        if len(self.kept) < NOTES_PER_PACKET:
+            self.kept.append(text)
+        else:
+            self.more += 1
+
+    def take(self) -> list[str]:
+        out = self.kept + ([f"... {self.more} more events (see a text export)"]
+                           if self.more else [])
+        self.kept, self.more = [], 0
+        return out
+
+
 def _pcapng_bytes(line: _Line, start, end, filters) -> Iterator[bytes]:
     """A mapping's bytes: LINKTYPE_USER0, one interface for the line."""
     from ..can.formats.pcapng import (BYTE_ORDER_MAGIC, EPB, EPB_FLAGS, FLAG_INBOUND,
                                       FLAG_OUTBOUND, IDB, IF_DESCRIPTION, IF_NAME,
                                       IF_TSRESOL, OPT_COMMENT, OPT_END, SHB, SHB_USERAPPL,
                                       _block, _option)
-    shb_opts = (_option(OPT_COMMENT, ("; ".join(line.header(start, end))).encode()[:1024])
+    shb_opts = (_option(OPT_COMMENT, utf8_cut("; ".join(line.header(start, end)), 1024))
                 + _option(SHB_USERAPPL, b"ser2netweb") + _option(OPT_END, b""))
     yield _block(SHB, struct.pack("<IHHq", BYTE_ORDER_MAGIC, 1, 0, -1) + shb_opts)
-    if_opts = (_option(IF_NAME, line.label.encode("utf-8", "replace")[:255])
-               + _option(IF_DESCRIPTION, f"ser2netweb traffic history of {line.label} "
-                                         f"({line.key}): the serial / network payload"
-                         .encode("utf-8", "replace")[:1024])
+    if_opts = (_option(IF_NAME, utf8_cut(line.label, 255))
+               + _option(IF_DESCRIPTION, utf8_cut(f"ser2netweb traffic history of {line.label} "
+                                                  f"({line.key}): the serial / network "
+                                                  "payload", 1024))
                + _option(IF_TSRESOL, b"\x09") + _option(OPT_END, b""))
     yield _block(IDB, struct.pack("<HHI", LINKTYPE_USER0, 0, 262144) + if_opts)
-    notes: list[str] = []
+    notes = _Notes()
     dec = _modbus_of(line)
 
     def packet(ts: int, data: bytes, flags: int, comments: list[str]) -> bytes:
         opts = _option(EPB_FLAGS, struct.pack("<I", flags)) if flags else b""
-        for c in comments[:NOTES_PER_PACKET]:
-            opts += _option(OPT_COMMENT, c.encode("utf-8", "replace")[:1024])
-        if len(comments) > NOTES_PER_PACKET:
-            opts += _option(OPT_COMMENT, f"... {len(comments) - NOTES_PER_PACKET} more "
-                                         "events (see a text export)".encode())
+        for c in comments:
+            opts += _option(OPT_COMMENT, utf8_cut(c, 1024))
         ts = max(0, ts)
         body = struct.pack("<IIIII", 0, ts >> 32, ts & 0xFFFFFFFF, len(data), len(data)) \
             + data + b"\x00" * (-len(data) % 4) + opts + _option(OPT_END, b"")
@@ -566,21 +694,22 @@ def _pcapng_bytes(line: _Line, start, end, filters) -> Iterator[bytes]:
     for ev in _events(line, start, end, filters):
         last_ts = ev.ts
         if not ev.is_data:
-            notes.append(event_line(line, ev))
+            notes.add(event_line(line, ev))
             continue
         d = ev.direction
         flags = FLAG_OUTBOUND if d in ("to", "A>B") else FLAG_INBOUND
         s = line.session(ev.sid)
         who = line.who(ev.sid) + (f" {s['user']}" if s.get("user") else "")
-        comments = notes + [f"{who} {_direction_word(ev, line.kind)}"]
+        own = f"{who} {_direction_word(ev, line.kind)}"
         if ev.meta:
-            comments[-1] += " {" + attrs_text(ev.meta) + "}"
+            own += " {" + attrs_text(ev.meta) + "}"
+        comments = [safe_line(own)]   # (the packet's own first: never the one left out)
         if dec is not None:
             comments += [f["summary"] for _no, f in dec.feed(ev)]
-        notes = []
-        yield packet(ev.ts, ev.data, flags, comments)
-    if notes:   # (what came after the last packet: on a packet without data)
-        yield packet(last_ts, b"", 0, notes)
+        yield packet(ev.ts, ev.data, flags, comments + notes.take())
+    rest = notes.take()
+    if rest:   # (what came after the last packet: on a packet without data)
+        yield packet(last_ts, b"", 0, rest)
 
 
 def _frame_of(ev: Event) -> Any:
@@ -604,8 +733,8 @@ def _can_note(line: _Line, ev: Event) -> Optional[str]:
         return None
     if ev.type == R.CAN_TX:
         s = line.session(ev.sid)
-        return (f"{line.who(ev.sid)}" + (f" {s['user']}" if s.get("user") else "")
-                + f" tx {ev.can_result}")
+        return safe_line(f"{line.who(ev.sid)}" + (f" {s['user']}" if s.get("user") else "")
+                         + f" tx {ev.can_result}")
     return event_line(line, ev)
 
 
@@ -617,36 +746,72 @@ def _can_encoded(line: _Line, fmt: str, start, end, filters) -> Iterator[bytes]:
         opts.update(descriptions={bus: f"ser2netweb traffic history of {line.label} "
                                        f"({line.key})"})
     enc = encoder(fmt, **opts)
+    header = line.header(start, end)
     if start is not None:
         enc.start_ns = start
-    for h in line.header(start, end):
-        yield enc.note(h)
     for ev in _events(line, start, end, filters):
+        if enc.start_ns is None:   # (the file's start: its first record's time, so no note
+            enc.start_ns = ev.ts   # waits in memory for a first frame)
+        if header:
+            yield b"".join(enc.note(h) for h in header)
+            header = []
         note = _can_note(line, ev)
         if note is not None:
             yield enc.note(note)
         if ev.type in R.CAN_TYPES:
             yield enc.encode([_frame_of(ev)], bus)
+    if header:   # (nothing in the range)
+        if enc.start_ns is None:
+            enc.start_ns = line.now_ns
+        yield b"".join(enc.note(h) for h in header)
     yield enc.tail()
 
 
+# a BLF file is made whole in a temporary file before its first byte goes out (python-can
+# writes its header at the end): at most this many records of the range, and the temporary
+# file kept above the data disk's floor
+BLF_RECORDS_MAX = 500_000
+BLF_SPACE_CHECK = 50_000   # frames between two looks at the free space
+
+
+def records_in(reader: Any, start: Optional[int], end: Optional[int]) -> int:
+    """How many records the blocks of the range hold, at most (from the block index: no
+    block is read)."""
+    lo = start if start is not None else -(1 << 63)
+    hi = end if end is not None else (1 << 63)
+    return sum(ref.nrec for info in reader.segments() for ref in info.blocks
+               if ref.max_ts >= lo and ref.min_ts <= hi)
+
+
 def _blf(line: _Line, start, end, filters) -> Iterator[bytes]:
+    from .. import storage
     from ..can.formats import open_writer
     bus = _bus_name(line)
-    with tempfile.TemporaryFile() as fh:
+    where = line.tmp_dir
+    with tempfile.TemporaryFile(dir=where) as fh:
         w = open_writer("blf", fh, buses=[bus])
-        batch = []
+        batch: list[Any] = []
+        done = 0
         for ev in _events(line, start, end, filters):
             if ev.type in R.CAN_TYPES:
                 batch.append(_frame_of(ev))
                 if len(batch) >= 1024:
                     w.write(batch, bus)
+                    done += len(batch)
                     batch = []
+                    line.cancelled()
+                    if where is not None and done % BLF_SPACE_CHECK < 1024:
+                        try:
+                            storage.check_space(where)
+                        except storage.LowSpace as e:
+                            raise ExportError(f"the BLF file of {line.key} was not made "
+                                              f"whole: {e}") from e
         if batch:
             w.write(batch, bus)
         w.close()
         fh.seek(0)
         while True:
+            line.cancelled()
             piece = fh.read(CHUNK)
             if not piece:
                 break
@@ -706,7 +871,11 @@ def _raw(line: _Line, start, end, head: Optional[dict[str, Any]]) -> Iterator[by
     t.start()
     try:
         while True:
-            item = out.q.get()
+            try:
+                item = out.q.get(timeout=0.5)
+            except queue.Empty:
+                line.cancelled()
+                continue
             if item is done:
                 break
             yield item
@@ -730,52 +899,112 @@ SESSION_COLUMNS = ("sid", "kind", "user", "role", "peer", "tls_subject", "may_wr
 _SESSION_OWN = frozenset(SESSION_COLUMNS) | {"open_no", "close_no"}
 
 
+def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] = None,
+                  cancel: Optional[threading.Event] = None) -> Iterator[dict[str, Any]]:
+    """The sessions open at some time in [start, end] (session_table()'s entries), in one
+    pass over the segments: each as soon as the history says it ended (within a segment
+    by sid), those still open at the history's end last (by sid). Only the sessions open
+    at a time are held, whatever the history's size. (session_table()'s rules,
+    HistoryReader._fold_segment, as a stream.)"""
+    def wanted(s: dict[str, Any]) -> bool:
+        opened, closed = s.get("opened"), s.get("closed")
+        if end is not None and opened is not None and opened > end:
+            return False
+        return not (start is not None and closed is not None and closed < start)
+
+    held: dict[int, dict[str, Any]] = {}
+    for n, info in enumerate(reader.segments()):
+        if cancel is not None and cancel.is_set():
+            raise ExportError("the session list was cancelled")
+        snap = reader._snapshot(info)
+        raw = snap.get("sessions")
+        listed: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        if n == 0:
+            for k, attrs in listed.items():
+                try:
+                    sid = int(k)
+                except (TypeError, ValueError):
+                    continue
+                a = dict(attrs) if isinstance(attrs, dict) else {}
+                opened = a.pop("ts", None)
+                held[sid] = {"sid": sid, **a, "opened": opened, "closed": None,
+                             "open": True, "open_no": None, "close_no": None}
+        elif snap:
+            for sid in sorted(s for s in held if str(s) not in listed):
+                s = held.pop(sid)
+                s.update(open=False, closed=snap.get("ts"), reason="not-recorded")
+                if wanted(s):
+                    yield s
+        if info.footer is not None:
+            entries = info.footer.meta.get("sessions") or []
+        else:
+            entries = list(reader._open_summary(info).values())
+        for e in entries:
+            if not isinstance(e, dict) or not isinstance(e.get("sid"), int):
+                continue
+            sid = e["sid"]
+            if isinstance(e.get("open"), dict):
+                o = e["open"]
+                s = held.setdefault(sid, {"sid": sid})
+                s.update({k: v for k, v in o.items() if k not in ("ts", "no")},
+                         opened=o.get("ts"), open_no=o.get("no"), open=True,
+                         closed=None, close_no=None)
+            if isinstance(e.get("close"), dict):
+                c = e["close"]
+                s = held.pop(sid, {}) or {"sid": sid, "opened": None, "open_no": None}
+                s.update({k: v for k, v in c.items() if k not in ("ts", "no")},
+                         closed=c.get("ts"), close_no=c.get("no"), open=False)
+                if wanted(s):
+                    yield s
+    for sid in sorted(held):
+        if wanted(held[sid]):
+            yield held[sid]
+
+
+def session_row(s: dict[str, Any]) -> dict[str, Any]:
+    """A session as a row of the session list (no traffic)."""
+    opened, closed = s.get("opened"), s.get("closed")
+    row = {k: s.get(k) for k in SESSION_COLUMNS if k in s}
+    row.update(opened=iso_utc(opened), opened_ns=opened, closed=iso_utc(closed),
+               closed_ns=closed,
+               duration_s=(round((closed - opened) / 1e9, 3)
+                           if opened is not None and closed is not None else None),
+               open=bool(s.get("open")))
+    other = {k: v for k, v in s.items() if k not in _SESSION_OWN}
+    if other:
+        row["other"] = other
+    return row
+
+
 def session_rows(reader: Any, start: Optional[int] = None,
                  end: Optional[int] = None) -> list[dict[str, Any]]:
-    """The sessions open at some time in the range, oldest first, as rows of the session
-    list (no traffic)."""
-    out: list[dict[str, Any]] = []
-    cursor = None
-    while True:
-        page = reader.sessions(start, end, cursor=cursor, limit=10000)
-        out.extend(page["sessions"])
-        cursor = page["next"]
-        if not cursor:
-            break
-    rows = []
-    for s in sorted(out, key=lambda s: s["sid"]):
-        opened, closed = s.get("opened"), s.get("closed")
-        row = {k: s.get(k) for k in SESSION_COLUMNS if k in s}
-        row.update(opened=iso_utc(opened), opened_ns=opened, closed=iso_utc(closed),
-                   closed_ns=closed,
-                   duration_s=(round((closed - opened) / 1e9, 3)
-                               if opened is not None and closed is not None else None),
-                   open=bool(s.get("open")))
-        other = {k: v for k, v in s.items() if k not in _SESSION_OWN}
-        if other:
-            row["other"] = other
-        rows.append(row)
-    return rows
+    """Every row of iter_sessions() as a list (small histories, tests)."""
+    return [session_row(s) for s in iter_sessions(reader, start, end)]
 
 
-def _sessions_csv(reader: Any, start, end) -> Iterator[bytes]:
-    out = io.StringIO()
-    w = csv.writer(out, lineterminator="\r\n")
-    w.writerow(SESSION_COLUMNS)
-    for r in session_rows(reader, start, end):
-        w.writerow(["" if r.get(k) is None else
-                    json.dumps(r[k], ensure_ascii=False, sort_keys=True)
-                    if isinstance(r.get(k), (dict, list)) else
-                    ("yes" if r[k] else "no") if isinstance(r.get(k), bool) else r[k]
-                    for k in SESSION_COLUMNS])
-    yield out.getvalue().encode("utf-8")
+def _sessions_csv(line: _Line, start, end) -> Iterator[bytes]:
+    rows = _CsvRows()
+    yield BOM + rows.row(SESSION_COLUMNS)
+    for s in iter_sessions(line.reader, start, end, line.cancel):
+        r = session_row(s)
+        yield rows.row(["" if r.get(k) is None else
+                        json.dumps(r[k], ensure_ascii=False, sort_keys=True)
+                        if isinstance(r.get(k), (dict, list)) else
+                        ("yes" if r[k] else "no") if isinstance(r.get(k), bool) else r[k]
+                        for k in SESSION_COLUMNS])
 
 
-def _sessions_json(reader: Any, line: _Line, start, end) -> Iterator[bytes]:
-    doc = {"key": line.key, "label": line.label, "from": iso_utc(start) or None,
-           "to": iso_utc(end) or None, "exported": iso_utc(line.now_ns),
-           "sessions": session_rows(reader, start, end)}
-    yield (json.dumps(doc, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+def _sessions_json(line: _Line, start, end) -> Iterator[bytes]:
+    head = {"key": line.key, "label": line.label, "from": iso_utc(start) or None,
+            "to": iso_utc(end) or None, "exported": iso_utc(line.now_ns)}
+    yield (safe_line(json.dumps(head, ensure_ascii=False))[:-1]
+           + ', "sessions": [').encode("utf-8")
+    first = True
+    for s in iter_sessions(line.reader, start, end, line.cancel):
+        yield (("\n  " if first else ",\n  ")
+               + safe_line(json.dumps(session_row(s), ensure_ascii=False))).encode("utf-8")
+        first = False
+    yield b"\n ]\n}\n"
 
 
 # ---------------------------------------------------------------------------- the API
@@ -799,6 +1028,13 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
     if flt:   # (a filter that is no filter is refused now, not in the middle of the file)
         reader._filter(flt.get("session"), flt.get("direction"), flt.get("types"),
                        flt.get("text"), flt.get("hex"), flt.get("can_id"), flt.get("can_mask"))
+    if fmt == "blf" and line.tmp_dir is not None:
+        from .. import storage
+        storage.check_space(line.tmp_dir)   # (LowSpace: refused before the first byte)
+    if fmt == "blf" and records_in(reader, start, end) > BLF_RECORDS_MAX:
+        raise ValueError(f"a BLF file of this range would be made whole before it is sent: "
+                         f"choose a range of at most {BLF_RECORDS_MAX} records, or take "
+                         "candump or ASC, which are sent as they are made")
     makers: dict[str, Callable[[], Iterator[bytes]]] = {
         "text": lambda: _chunks(_text(line, start, end, flt)),
         "csv": lambda: _chunks(_csv(line, start, end, flt)),
@@ -811,8 +1047,8 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
         "trc": lambda: _chunks(_can_encoded(line, "trc", start, end, flt)),
         "blf": lambda: _blf(line, start, end, flt),
         "raw": lambda: _raw(line, start, end, opts.get("head")),
-        "sessions-csv": lambda: _sessions_csv(reader, start, end),
-        "sessions-json": lambda: _sessions_json(reader, line, start, end),
+        "sessions-csv": lambda: _chunks(_sessions_csv(line, start, end)),
+        "sessions-json": lambda: _chunks(_sessions_json(line, start, end)),
     }
     pieces = makers[fmt]()
     return _gzip(pieces) if gzip else pieces
@@ -829,7 +1065,9 @@ def write_export(reader: Any, fmt: str, out: Any, start: Optional[int] = None,
     return sum(out.write(p) for p in pieces)
 
 
-__all__ = ["FORMATS", "CONTENT_MODES", "CSV_COLUMNS", "SESSION_COLUMNS", "ExportError",
-           "ExportFormat", "FormatUnavailable", "check", "damage_of", "event_json",
-           "event_line", "filename", "formats_for", "iso_utc", "iter_export", "line_kind", "media_type",
-           "parse_time", "session_rows", "text_of", "time_text", "write_export"]
+__all__ = ["FORMATS", "BLF_RECORDS_MAX", "CONTENT_MODES", "CSV_COLUMNS", "SESSION_COLUMNS",
+           "ExportError", "ExportFormat", "FormatUnavailable", "can_flags_text", "can_id_text",
+           "check", "csv_cell", "damage_of", "event_json", "event_line", "filename",
+           "formats_for", "iso_utc", "iter_export", "iter_sessions", "json_line", "line_kind",
+           "media_type", "parse_time", "records_in", "safe_line", "session_row",
+           "session_rows", "text_of", "time_text", "utf8_cut", "write_export"]
