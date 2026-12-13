@@ -720,7 +720,10 @@ def test_with_boards():
                 return time.monotonic() - t0
             took = r.run(server_stop())
             assert all(pdu.outlet[n] == "on" for n in vs), pdu.outlet
-            # (the admin's 4 s gap kept: six fit the stop's time — re-review N8)
+            # (the admin's 4 s gap kept: six fit the stop's budget — re-review N8, and
+            # #222's verification V-1: never squeezed into a fixed window)
+            ons = sorted(h["start"] for h in pdu.hits if h["path"] in {f"/on/{n}" for n in vs})
+            assert len(ons) == 6 and min(b - a for a, b in zip(ons, ons[1:])) >= 3.9, ons
             assert took < 45, took
             assert not disk_records(r) and not bootenv.power.store.items()
             # (back to normal for the rest: a stop's mode is for the end of a process)

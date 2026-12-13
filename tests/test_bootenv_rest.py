@@ -399,6 +399,26 @@ def _checks(a, sims):
     gone_token = a.state.bootenv.power.store.get("gone_map")["token"]
     st, out = admin.call("DELETE", f"/mappings/gone_map/bootenv/power-on?token={gone_token}")
     assert st == 200 and out["cancelled"], out
+    # (#222's verification V-2: a key in the URL's path never reaches a view; the requests
+    # are shown — the PDU and a URL fingerprint — only when a re-target is offered; N-b: a
+    # stale confirmation's 409 carries what is there now)
+    a.state.bootenv.power.store.arm("pk", {**resetq.record_of(
+        mapping="pk", mapping_name="pk", profile="pdu2", values={}, outlet="o",
+        on=resetq.HookRequest(step="on", url="http://pdu.lan/api/webhook/OLD-pathkey",
+                              method="POST", body=""), job="j", by="admin"),
+        "state": "pending"})
+    st, out = admin.call("GET", "/bootenv/settings")
+    seen = out["power_on_pending"]["pk"]
+    assert seen["current_digest"] and seen["request_shown"]["url"] == "http://pdu.lan:80/…" \
+        == seen["current_shown"]["url"], seen
+    assert "pathkey" not in json.dumps(out) and "sekret" not in json.dumps(out), out
+    st, out = admin.call("POST", "/mappings/pk/bootenv/power-on",
+                         {"use_current": True, "token": seen["token"], "expect": "x"})
+    assert st == 409 and out["error"] == "changed", out
+    assert out["power_on_pending"]["current_digest"] == seen["current_digest"], out
+    assert "pathkey" not in json.dumps(out), out
+    st, out = admin.call("DELETE", f"/mappings/pk/bootenv/power-on?token={seen['token']}")
+    assert st == 200 and out["cancelled"], out
     admin.call("DELETE", "/bootenv/profiles/pdu2")
     # an unreadable power-on store: an alarm an admin acknowledges (audited)
     st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")

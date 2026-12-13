@@ -98,9 +98,12 @@ def test_rereview():
             pdu.actions["/on/n6"] = lambda: (setattr(sims["n6"], "state", "prompt"),
                                              sims["n6"].say("\r\n=> "))
             shown = bootenv.power_pending("n6", True)
-            assert shown["current_digest"] and shown["current_shown"]["url"].endswith("/on/n6")
-            assert "/on/n6" in shown["current_shown"]["url"] and "127.0.0.1" in \
-                shown["request_shown"]["url"]
+            # (the PDUs and a fingerprint of each URL: never a URL's path — verification V-2)
+            assert shown["current_digest"] and shown["current_shown"]["url"] == \
+                resetq.target_of(pdu.url) + "/…", shown
+            assert shown["request_shown"]["url"] == f"http://127.0.0.1:{banner.port}/…"
+            assert shown["request_shown"]["url_mark"] != shown["current_shown"]["url_mark"]
+            assert "/on/" not in json.dumps(shown), shown
             old, new = r.run(bootenv.power.adopt("n6", shown["token"], shown["current_digest"]))
             assert old == f"http://127.0.0.1:{banner.port}" and new == resetq.target_of(pdu.url)
             assert r.run(bootenv.power.retry("n6", {"ip": "local"})) == 200
@@ -267,6 +270,13 @@ def test_third_review():
                 else:
                     raise AssertionError("a stale confirmation re-targeted")
             assert bootenv.power.store.get("m3")["request"]["url"] == slow.url + "/on/m3"
+            # (verification N-b: looking again shows what the profile resolves to now —
+            # worked out on the GET, not at the last try —, and that confirmation goes)
+            fresh = bootenv.power_pending("m3", True)
+            assert fresh["current_digest"] != shown["current_digest"], (fresh, shown)
+            r.run(bootenv.power.adopt("m3", fresh["token"], fresh["current_digest"]))
+            assert bootenv.power.store.get("m3")["request"]["url"] == \
+                pdu.url + "/on/elsewhere-m3"
             r.run(bootenv.power.cancel("m3", shown["token"]))
             pdu.status = slow.status = 200
             # ---- L3 / L4: a Host header change is no rotated token; operators see no
@@ -353,21 +363,26 @@ def test_third_review():
             bootenv._saving["other"] = asyncio.Event()   # (never answers)
 
             async def server_stop():
+                from ser2netweb.bootenv import service as servicemod
                 t0 = time.monotonic()
                 bootenv.power.begin_stop()
-                await bootenv.wait_stop_first()
+                keep_save, servicemod.STOP_SAVE_S = servicemod.STOP_SAVE_S, 4.0
+                try:
+                    await bootenv.wait_stop_first()   # (the saveenv wait: 4 s here)
+                finally:
+                    servicemod.STOP_SAVE_S = keep_save
                 keep_stop = jobsmod.STOP_WAIT_S
                 jobsmod.STOP_WAIT_S = 0.5
                 try:
                     await r.state.sequences.stop_all()
                 finally:
                     jobsmod.STOP_WAIT_S = keep_stop
-                await bootenv.wait_power_on(2.0)
+                await bootenv.wait_power_on()
                 return t0, time.monotonic() - t0
             t0, took = r.run(server_stop())
             on = [h for h in pdu.hits if h["path"] == "/on/st"]
             assert on and on[0]["start"] - t0 < 3, (on, t0)   # (not after the saveenv wait)
-            assert pdu.outlet["st"] == "on" and took <= powermod.STOP_S + 4, took
+            assert pdu.outlet["st"] == "on" and 3.5 <= took <= 12, took
             assert not job.running
             bootenv._saving.pop("other", None)
             assert not os.path.exists(os.path.join(folder, POWER_FILE)) or \
@@ -382,12 +397,140 @@ def test_third_review():
           "bounded  OK")
 
 
+def test_verification():
+    """#222's verification: V-2 a path-keyed webhook URL (Home Assistant's
+    /api/webhook/<id>) never reaches an admin's view, and the requests are shown only when
+    a re-target is offered; N-a a 200 whose record can't be removed (a full disk) says so
+    and is no re-target; V-1 a server stop sends 20 kept power-ons on one PDU (0.6 s each)
+    with the admin's gap, in a tail after the mappings and ports stopped (the real
+    runtime.stop_engine, a saveenv wait before the jobs)."""
+    from ser2netweb import runtime
+    from ser2netweb.bootenv import service as servicemod
+    with Rig({}) as r:
+        bootenv = r.state.bootenv
+        r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
+        pdu = Pdu(r, {}, delay={"on": 0.6, "off": 0.0})
+        logs: list[str] = []
+        real_log = r.state.log
+        r.state.log = lambda text, *a, **k: (logs.append(text), real_log(text, *a, **k))
+
+        def keep(mid, profile, url):
+            bootenv.power.store.arm(mid, {**resetq.record_of(
+                mapping=mid, mapping_name=mid, profile=profile, values={"n": mid},
+                outlet=f"o-{mid}", on=resetq.HookRequest(step="on", url=url, method="POST",
+                                                         body="", header="X-Key: k9"),
+                job="j", by="admin"), "state": "pending"})
+        try:
+            # ---- V-2: the webhook's key sits in the URL's path
+            ha = two_step(pdu, off_s=1)
+            ha["credentials"]["webhook_on_url"] = pdu.url + "/on/NEW-s3cr3t-{n}"
+            r.add_profile("ha", ha)
+            keep("v2a", "ha", pdu.url + "/on/OLD-s3cr3t-v2a")   # (re-target offered)
+            keep("v2b", "ha", pdu.url + "/on/NEW-s3cr3t-v2b")   # (the same request)
+            seen = bootenv.power_pending("v2a", True)
+            assert "s3cr3t" not in json.dumps(seen) and seen["current_digest"], seen
+            assert seen["request_shown"]["url"] == seen["current_shown"]["url"] == \
+                resetq.target_of(pdu.url) + "/…", seen
+            assert seen["request_shown"]["url_mark"] != seen["current_shown"]["url_mark"]
+            same = bootenv.power_pending("v2b", True)
+            assert not same["current_differs"] and same["target"], same
+            for field in ("request_shown", "current_shown", "current_digest"):
+                assert field not in same, (field, same)
+            assert "s3cr3t" not in json.dumps(bootenv.power.all_pending(True))
+            assert "s3cr3t" not in json.dumps(bootenv.power.all_pending(False))
+            # (the digest is keyed with this node's secret key: not a plain hash)
+            import hashlib
+            cur = resetq.build(sect.normalized(r.state.config.bootenv["profiles"]["ha"])[
+                "options"]["reset"], ha["credentials"], {"n": "v2a"})[-1]
+            plain = hashlib.sha256(f"POST\n{cur.url}\n\nx-key".encode()).hexdigest()[:16]
+            assert seen["current_digest"] == resetq.request_digest(
+                cur, r.state.config.secret_key) != plain
+            for mid in ("v2a", "v2b"):
+                r.run(bootenv.power.cancel(mid, bootenv.power.store.get(mid)["token"]))
+            # ---- N-a: the PDU answers 200, but the record can't be removed (a full
+            # disk): said as such — no "re-targeted" —, the record stays, and once the disk
+            # has room again it goes
+            r.add_profile("plain2", two_step(pdu, off_s=1))
+            keep("na", "plain2", pdu.url + "/on/na")
+            full = [True]
+            real_write = bootenv.power.store._write
+
+            def write(items):
+                if full[0] and "na" not in items:
+                    raise OSError(28, "No space left on device")
+                real_write(items)
+            bootenv.power.store._write = write
+            try:
+                r.run(bootenv.power.retry("na", {"ip": "local", "user": "admin"}))
+            except powermod.PowerOnFailed as e:
+                assert e.answered and "HTTP 200 (the board is on)" in str(e) and \
+                    "No space left" in str(e) and "re-target" not in str(e), e
+            else:
+                raise AssertionError("a record that could not be removed went unsaid")
+            assert pdu.paths("na") == ["/on/na"] and bootenv.power.store.get("na")
+            assert any("could not be written" in ln for ln in logs) and not any(
+                "re-target" in ln for ln in logs), logs[-3:]
+            full[0] = False
+            wait_until(r, lambda: bootenv.power.store.get("na") is None, 30, "removed")
+            bootenv.power.store._write = real_write
+            # ---- V-1: 20 boards off on one PDU, 0.6 s per request, the admin's gap
+            # 0.2 s: the real server stop — a saveenv that never answers (its wait 1 s
+            # here), the jobs, the mappings and ports, then the power-ons' tail — sends all
+            boards = [f"v1-{i:02d}" for i in range(20)]
+            for mid in boards:
+                keep(mid, "gone-profile", pdu.url + f"/on/{mid}")
+            marks: dict[str, tuple[float, int]] = {}
+
+            def answered():
+                return len([h for h in pdu.hits if h["path"].startswith("/on/v1-")
+                            and h["status"] == 200])
+
+            def mark(name, real):
+                async def step(*a, **k):
+                    marks[name] = (time.monotonic(), answered())
+                    return await real(*a, **k)
+                return step
+            r.state.supervisor.stop_all = mark("supervisor", r.state.supervisor.stop_all)
+            r.state.ports.stop = mark("ports", r.state.ports.stop)
+            bootenv._saving["x"] = asyncio.Event()
+            keep_save, servicemod.STOP_SAVE_S = servicemod.STOP_SAVE_S, 1.0
+            try:
+                budget = bootenv.power.stop_budget()
+                assert budget == powermod.STOP_MIN_S + 20 * (0.2 + 3.0), budget
+                assert bootenv.save_wait_budget() == 1.0 + budget   # (added to the 20 s)
+                t0 = time.monotonic()
+                r.run(runtime.stop_engine(r.state))
+                took = time.monotonic() - t0
+            finally:
+                servicemod.STOP_SAVE_S = keep_save
+                bootenv._saving.pop("x", None)
+            assert answered() == 20 and not bootenv.power.store.items(), pdu.paths()
+            assert not any("exiting anyway" in ln for ln in logs), logs[-3:]
+            # (the mappings and ports stopped first, not starved: right after the saveenv
+            # wait, while the power-ons still went)
+            for name in ("supervisor", "ports"):
+                at, done = marks[name]
+                assert at - t0 < 8 and done < 20, (name, at - t0, done)
+            starts = sorted(h["start"] for h in pdu.hits if h["path"].startswith("/on/v1-"))
+            gaps = [b - a for a, b in zip(starts, starts[1:])]
+            assert min(gaps) >= 0.75, gaps   # (0.6 s each and the admin's 0.2 s between)
+            assert 15 <= took < 40, took     # (more than the 14 s a fixed window gave)
+        finally:
+            r.state.log = real_log
+            pdu.close()
+    print("verification: a path-keyed webhook URL never reaches a view, the requests are "
+          "shown only when a re-target is offered (PDU and fingerprint, keyed digest); a "
+          "200 whose record can't be removed says so; a stop sends 20 power-ons with the "
+          "admin's gap in a tail after the mappings and ports  OK")
+
+
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
         print("skipped: needs POSIX pseudo-terminals")
         return
     test_rereview()
     test_third_review()
+    test_verification()
 
 
 if __name__ == "__main__":
