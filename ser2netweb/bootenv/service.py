@@ -62,6 +62,7 @@ from ..sequences.regexwork import LIMIT_S as REGEX_LIMIT_S
 from ..sequences.regexwork import POOL as REGEX_POOL
 from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable, check_params
 from . import envtext
+from . import power as powermod
 from . import resetq
 from . import section as sect
 from .device import KILL_LINE, Console
@@ -79,7 +80,6 @@ BULK_CONCURRENCY = 16            # a bulk's boards talked to at once
 CLAIM_WAIT_S = 600.0             # a bulk by serial#: for every board's identity
 SAVE_HOLD_S = 90.0               # a mapping's restart waits this long for saveenv's answer
 STOP_SAVE_S = 30.0               # a server stop, for every saveenv under way
-POWER_STOP_S = 20.0              # a server stop, for the power-on requests under way
 POWER_FILE = "power-on.json"     # (in SNAP_DIR) power-on requests not answered yet
 QUIET_RESET_S = 60.0             # no reset within this long of someone's input
 UNSAVED = ("saveenv's outcome on this board is unknown (it was sent and did not report "
@@ -93,10 +93,6 @@ CSV_LINE_MAX = 64 * 1024
 CSV_FIELD_MAX = 1024
 OPS = ("pull", "apply", "factory", "get", "set", "delete")
 STEPS = ("reach", "probe", "backup", "check", "write", "verify", "save", "reboot")
-
-
-class PowerOnFailed(Exception):
-    """A power-on request got no success (it stays kept: BootEnv.power_pending)."""
 
 
 @dataclass
@@ -187,9 +183,8 @@ class BootEnv:
         # (resetq.py): a board is never left powered off
         self.resetq = resetq.ResetQueue(lambda: sect.reset_queue(self.section),
                                         self._audit_request)
-        self.power = resetq.PowerOnStore(os.path.join(data_dir, SNAP_DIR, POWER_FILE)
-                                         if data_dir else None)
-        self._powering: dict[str, asyncio.Task[int]] = {}
+        self.power = powermod.PowerOns(self, resetq.PowerOnStore(
+            os.path.join(data_dir, SNAP_DIR, POWER_FILE) if data_dir else None))
         supervisor = getattr(state, "supervisor", None)
         if supervisor is not None and hasattr(supervisor, "before_stop"):
             supervisor.before_stop = self.wait_saved
@@ -215,13 +210,29 @@ class BootEnv:
         if gone:
             self.state.log(f"bootloader environment: the snapshots of {gone} mapping(s) that "
                            "no longer exist were deleted")
-        # power-on requests a two-step reset had not got answered when ser2netweb stopped:
-        # sent now, before any job runs on those mappings (power_on_first waits for them)
-        for mid, record in (await asyncio.to_thread(self.power.load)).items():
+        # power-on requests of two-step resets not answered when ser2netweb stopped: sent
+        # now, before any job runs on those mappings (power_on_first waits for them); a
+        # store that can't be read is an alarm (every job refused until an admin says so)
+        store = self.power.store
+        for mid, record in (await asyncio.to_thread(store.load)).items():
             self.state.log(f"bootloader environment: {record.get('mapping_name') or mid}: a "
                            "power-on request of a two-step reset was not answered before "
                            "ser2netweb stopped: it is sent now")
-            self._power_task(mid, record, {"ip": "local", "user": ""})
+        if store.unreadable:
+            self.power_alarm(store.unreadable)
+        self.power.start_all()
+
+    def power_alarm(self, why: str) -> None:
+        """power-on.json could not be read: logged loudly and notified (power.py)."""
+        text = (f"{why}: a board may have been left powered off by a two-step reset. Every "
+                "bootloader environment job is refused until an admin has checked the "
+                "boards' power and acknowledged it (the Bootloader page, or DELETE "
+                "/api/v1/bootenv/power-on/unreadable)")
+        self.state.log(f"bootloader environment: ALARM: {text}")
+        notifier = getattr(self.state, "notifier", None)
+        if notifier is not None:
+            with contextlib.suppress(Exception):
+                notifier.emit(powermod.EVENT, "power:unreadable", "-", text)
 
     # ---------------- webhook resets (resetq.py)
     def _audit_request(self, req: resetq.HookRequest, outcome: str,
@@ -240,89 +251,35 @@ class BootEnv:
         return float(sect.reset_queue(self.section)["wait_max_s"]) \
             + resetq.REQUEST_TIMEOUT_S + 5
 
-    def power_pending(self, mid: str) -> Optional[dict[str, Any]]:
+    def power_pending(self, mid: str, admin: bool = False) -> Optional[dict[str, Any]]:
         """A two-step reset's power-on request for this mapping not answered yet (no
-        secrets): the mapping is marked until it is."""
-        record = self.power.get(mid)
-        if record is None:
-            return None
-        req = record.get("request") or {}
-        return {"since": record.get("since"), "job": record.get("job", ""),
-                "by": record.get("by", ""), "target": resetq.target_of(str(req.get("url"))),
-                "tries": record.get("tries", 0), "error": record.get("error", ""),
-                "sending": mid in self._powering}
+        secrets; the PDU's address for admins): the mapping is marked until it is."""
+        return self.power.pending(mid, admin)
 
-    def _power_task(self, mid: str, record: dict[str, Any], ctx: dict[str, Any],
-                    position: Optional[Any] = None) -> "asyncio.Task[int]":
-        """The power-on request of `mid` in its own task (it outlives the job that asked:
-        a stop or a cancellation never cuts it off); one at a time per mapping."""
-        task = self._powering.get(mid)
-        if task is not None and not task.done():
-            return task
-        task = asyncio.ensure_future(self._send_on(mid, record, ctx, position))
-        self._powering[mid] = task
-
-        def gone(t: "asyncio.Task[int]") -> None:
-            if self._powering.get(mid) is t:
-                del self._powering[mid]
-            if not t.cancelled():
-                t.exception()   # (retrieved: its failure is kept in the store and said)
-        task.add_done_callback(gone)
-        return task
-
-    async def _send_on(self, mid: str, record: dict[str, Any], ctx: dict[str, Any],
-                       position: Optional[Any]) -> int:
-        req = resetq.HookRequest.from_dict(record.get("request") or {})
-        ctx = {**ctx, "mapping": mid, "mapping_name": record.get("mapping_name") or mid,
-               "job": ctx.get("job") or record.get("job", "")}
-        name = record.get("mapping_name") or mid
+    async def power_on_first(self, mid: str) -> Optional[int]:
+        """Before a job on `mid`: a power-on request still kept there is sent (or the try
+        under way waited for); its HTTP status, None when there was none. Raises StepFailed
+        when it fails again (the job does nothing else) or the store is unreadable."""
         try:
-            status = await asyncio.wait_for(
-                self.resetq.run(req, position=position, context=ctx), self.hook_bound())
-        except resetq.QueueTimeout as e:
-            error = str(e)
-        except (OSError, ValueError, asyncio.TimeoutError) as e:
-            error = f"no answer ({type(e).__name__})"
-        else:
-            if 200 <= status < 300:
-                await asyncio.to_thread(self.power.disarm, mid)
-                return status
-            error = f"HTTP {status}"
-        record = {**record, "tries": int(record.get("tries") or 0) + 1, "error": error}
-        with contextlib.suppress(OSError):
-            await asyncio.to_thread(self.power.arm, mid, record)
-        self.state.log(f"bootloader environment: {name}: the power-on request failed "
-                       f"({error}): the board may be powered off; it is sent again before the "
-                       "next job on this mapping and at the next start")
-        raise PowerOnFailed(error)
-
-    async def power_on_first(self, mid: str, ctx: dict[str, Any],
-                             position: Optional[Any] = None) -> Optional[int]:
-        """Before a job on `mid`: a power-on request still pending there is sent (or the
-        one under way waited for). Raises StepFailed when it fails again."""
-        record = self.power.get(mid)
-        if record is None and mid not in self._powering:
-            return None
-        task = self._powering.get(mid) or self._power_task(mid, record or {}, ctx, position)
-        try:
-            return await asyncio.shield(task)
-        except PowerOnFailed as e:
+            return await self.power.before_job(mid)
+        except resetq.StoreUnreadable as e:
+            raise StepFailed("reset", f"{e}: a board may have been left powered off by a "
+                                      "two-step reset, so no bootloader environment job runs "
+                                      "until an admin has checked the boards' power and "
+                                      "acknowledged it (the Bootloader page, or DELETE "
+                                      "/api/v1/bootenv/power-on/unreadable)") from None
+        except powermod.PowerOnFailed as e:
             raise StepFailed("reset", f"the power-on request of an earlier two-step reset is "
                                       f"still not answered ({e}): the board may be powered "
-                                      "off, so nothing else was done; it is sent again "
-                                      "before the next job") from None
+                                      "off, so nothing else was done. It is retried in the "
+                                      "background; an admin can send it again or cancel it "
+                                      "after checking the board's power (the mapping's "
+                                      "bootloader pane, the Bootloader page, or POST / DELETE "
+                                      f"/api/v1/mappings/{mid}/bootenv/power-on)") from None
 
     async def wait_power_on(self, limit: float = 0.0) -> None:
-        """At a server stop (after the jobs were stopped): the power-on requests under way
-        get their answer, at most POWER_STOP_S; one left is sent at the next start."""
-        tasks = [t for t in self._powering.values() if not t.done()]
-        if not tasks:
-            return
-        self.state.log(f"bootloader environment: {len(tasks)} power-on request(s) under way: "
-                       "the stop waits for them")
-        with contextlib.suppress(asyncio.TimeoutError, Exception):
-            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True),
-                                   limit or POWER_STOP_S)
+        """At a server stop (after the jobs were stopped): power.PowerOns.wait_all."""
+        await self.power.wait_all(limit)
 
     # ---------------- looking
     @property
@@ -492,7 +449,7 @@ class BootEnv:
         """How long a server stop may wait for saveenv answers and power-on requests
         (runtime.stop_engine adds it to its own limit)."""
         return (STOP_SAVE_S if self._saving else 0.0) + (
-            POWER_STOP_S if self._powering or self.power.items() else 0.0)
+            max(self.power.stop_budget(), 10.0) if self.power.busy() else 0.0)
 
     async def wait_all_saved(self, limit: float = 0.0) -> None:
         """At a server stop (AppState.stop_engine, before the jobs are stopped): every job
@@ -532,6 +489,17 @@ class BootEnv:
             return {"type": "uboot", "vars": {}, "params": [], "options": default_options(),
                     "credentials": {}}
         return sect.normalized(item)
+
+    def profile_for_reset(self, item: dict[str, Any]) -> str:
+        """The saved profile whose reset (options and credentials) `item` has — what a
+        kept power-on request is made from later ("" when none)."""
+        reset = (item.get("options") or {}).get("reset")
+        for name, raw in (self.section.get("profiles") or {}).items():
+            norm = sect.normalized(raw)
+            if (norm.get("options") or {}).get("reset") == reset \
+                    and (norm.get("credentials") or {}) == (item.get("credentials") or {}):
+                return name
+        return ""
 
     # ---------------- what an apply writes
     def resolve(self, mid: str, source: Source, values: Any, *, partial: bool = False
@@ -873,6 +841,7 @@ class _Run:
         self.prior_dirty: Optional[dict[str, Any]] = None   # (the mark before this job's)
         self.identity: Optional[dict[str, str]] = None      # (the board's, from the backup)
         self.ack_unsaved = ack_unsaved   # (a reset may lose a RAM copy saveenv left unknown)
+        self.power_restored = -1         # (a kept power-on request restored power: _reach)
         self.new_board = new_board       # (an admin: a never-saved board's "bad CRC" is fine)
         self.resynced = False
         job.steps_total = len(STEPS)
@@ -941,10 +910,9 @@ class _Run:
         written before the first RAM change stays, with why; then it goes on."""
         try:
             try:
-                # (a two-step reset's power-on request still pending here goes first: the
+                # (a two-step reset's power-on request still kept here goes first: the
                 # board may be powered off)
-                await self.env.power_on_first(self.job.mapping_id, self._ctx(),
-                                              self._queue_pos)
+                await self._power_first()
                 return await work()
             except Exception as e:   # (StepFailed, and a bug's: the result is kept)
                 if self.claims is not None and not self.claimed:
@@ -1003,8 +971,47 @@ class _Run:
         return {"ip": self.job.who.ip, "user": self.job.who.label, "job": self.job.id,
                 "mapping": self.job.mapping_id, "mapping_name": m.name if m else ""}
 
+    async def _power_first(self) -> None:
+        """A power-on request kept for this mapping goes before anything else (the job
+        waits for its answer — a stop ends the wait, not the request); once it restored
+        power, the board's boot is caught as after a reset (_reach)."""
+        mid = self.job.mapping_id
+        if self.env.power.store.get(mid) is None and not self.env.power.store.unreadable:
+            return
+        self.s.transcript.add("note", "a power-on request of an earlier two-step reset is "
+                                      "still kept for this board: it is sent first (the job "
+                                      "waits for its answer; a stop ends the wait, not the "
+                                      "request)")
+        self.job.progress = {**(self.job.progress or {}), "power_on": "waiting"}
+        mark = self.s.inbox.end
+        try:
+            status = await self.s.race(self.env.power_on_first(mid))
+        finally:
+            self.job.progress = {k: v for k, v in (self.job.progress or {}).items()
+                                 if k != "power_on"}
+        if status is not None:
+            self.s.transcript.add("note", f"the kept power-on request answered HTTP {status}: "
+                                          "the board's boot is caught as after a reset")
+            self.power_restored = mark
+
+    def _reset_budget(self) -> float:
+        """The longest a reset of this profile may legally take (a rollback's limit): a
+        two-step webhook's two requests (queue included), its time without power, the
+        autoboot wait and the settling."""
+        o = self.options
+        r = o.get("reset") or {}
+        boot = float((o.get("autoboot") or {}).get("timeout_s") or 30) \
+            + float(r.get("settle_s") or 0) + 30
+        if r.get("method") != "webhook":
+            return max(120.0, boot)
+        hooks = self.env.hook_bound() * (2 if r.get("webhook_mode") == "two_step" else 1)
+        return hooks + float(r.get("off_s") or 0) + boot
+
     def _queue_pos(self, ahead: Optional[int]) -> None:
-        """The job's place in the reset queue, in its progress (and its transcript once)."""
+        """The job's place in the reset queue, in its progress (and its transcript once);
+        nothing once the job has ended (a power-on request it left runs on)."""
+        if not self.job.running:
+            return
         progress = {k: v for k, v in (self.job.progress or {}).items() if k != "queue"}
         if ahead is not None:
             progress["queue"] = ahead
@@ -1014,14 +1021,15 @@ class _Run:
                                               f"PDU ({ahead} request(s) before it)")
         self.job.progress = progress
 
-    async def _hook(self, req: resetq.HookRequest, started: Optional[Any] = None) -> int:
+    async def _hook(self, req: resetq.HookRequest, started: Optional[Any] = None,
+                    handle: Optional[dict[str, Any]] = None) -> int:
         """A webhook request through the queue; a stop of the job ends its wait there (a
-        request already sent runs on). Raises StepFailed."""
+        request already sent runs on: its future in `handle`). Raises StepFailed."""
         what = "the reset webhook" if req.step == "single" else f"the {req.step} request"
         try:
             status = await self.con.s.race(self.env.resetq.run(
-                req, position=self._queue_pos, started=started, context=self._ctx()),
-                timeout=self.env.hook_bound())
+                req, position=self._queue_pos, started=started, context=self._ctx(),
+                handle=handle), timeout=self.env.hook_bound())
         except resetq.QueueTimeout as e:
             raise StepFailed("reset", str(e)) from None
         except (OSError, ValueError, asyncio.TimeoutError) as e:
@@ -1046,42 +1054,74 @@ class _Run:
             status = await self._hook(reqs[0])
             self.con.note(f"reset: the webhook answered HTTP {status}")
             return
-        off, on = reqs
+        off, _on = reqs
         mid = self.job.mapping_id
         m = self.env.state.config.get_mapping(mid)
-        record = resetq.record_of(on, job=self.job.id, by=self.job.who.label,
-                                  mapping_name=m.name if m else mid)
+        outlet = resetq.outlet_of(reqs)
+        lock = self.env.power.outlet_lock(outlet)
+        if lock.locked():
+            self.con.note("reset: another reset of the same outlet (another mapping's) is "
+                          "under way: this one waits for it")
+        # (one reset of an outlet at a time, across mappings; a stop ends this wait)
+        await self.con.s.race(lock.acquire())
         try:
-            await asyncio.to_thread(self.env.power.arm, mid, record)
-        except OSError as e:
-            raise StepFailed("reset", f"the power-on request can't be kept on disk ({e}), so "
-                                      "the board was not powered off") from None
-        sent: list[bool] = []
-        wait = float(r.get("off_s", resetq.OFF_S_DEFAULT))
-        try:
-            status = await self._hook(off, started=lambda: sent.append(True))
-            self.con.note(f"reset: the power-off request answered HTTP {status}; power on in "
-                          f"{wait:g} s")
-            await self.con.s.delay(wait)
-        except BaseException:
-            # (stopped, failed or cancelled after the off went out: the on goes anyway)
-            if sent:
-                await self._power_on(mid, record, quiet=True)
-            else:
-                await asyncio.to_thread(self.env.power.disarm, mid)
-            raise
-        await self._power_on(mid, record)
+            name = self.env.profile_for_reset(self.item)
+            if not name:   # (its power-on request is made from the saved profile: power.py)
+                raise StepFailed("reset", "this reset's profile is not a saved profile, so "
+                                          "its power-on request could not be kept: the board "
+                                          "was not powered off")
+            record = resetq.record_of(
+                mapping=mid, mapping_name=m.name if m else mid, profile=name,
+                values=self.con.hook_values, outlet=outlet, target=reqs[-1].target,
+                job=self.job.id, by=self.job.who.label)
+            try:
+                await asyncio.to_thread(self.env.power.arm, record)
+            except OSError as e:
+                raise StepFailed("reset", f"the power-on request can't be kept on disk ({e}), "
+                                          "so the board was not powered off") from None
+            handle: dict[str, Any] = {}
+            wait = float(r.get("off_s", resetq.OFF_S_DEFAULT))
+            try:
+                try:
+                    status = await self._hook(off, handle=handle)
+                except StepFailed as e:
+                    if "fut" in handle and e.reason == "reset" and " answered HTTP 4" in e.detail:
+                        # (a definite refusal: the PDU most likely switched nothing)
+                        self.con.note("reset: the PDU refused the power-off request, so the "
+                                      "board was most likely not switched off; its power-on "
+                                      "request goes all the same")
+                    raise
+                self.con.note(f"reset: the power-off request answered HTTP {status}; power on "
+                              f"in {wait:g} s")
+                await self.con.s.delay(wait)
+            except BaseException:
+                # (stopped, failed or cancelled after the off went out: the on goes anyway,
+                # once the off has ended)
+                if "fut" in handle:
+                    await self._power_on(record, handle["fut"], quiet=True)
+                else:
+                    await asyncio.to_thread(self.env.power.disarm, mid, record["token"])
+                raise
+            await self._power_on(record, handle["fut"])
+        finally:
+            lock.release()
 
-    async def _power_on(self, mid: str, record: dict[str, Any], quiet: bool = False) -> None:
-        """The power-on request (its own task: a stop or a cancellation never cuts it off).
-        `quiet`: a failure is said, not raised (another error is on its way)."""
-        task = self.env._power_task(mid, record, self._ctx(), self._queue_pos)
+    async def _power_on(self, record: dict[str, Any], after: "asyncio.Future[int]",
+                        quiet: bool = False) -> None:
+        """The reset's power-on request: once the board's off request has ended, ahead in
+        the queue; the job waits for its answer (a stop does not cut it off: it is said);
+        a failure goes on being retried in the background. `quiet`: a failure is said, not
+        raised (another error is on its way)."""
+        self.con.note("reset: waiting for the power-on request (a stop does not cut it off)")
+        outcome = self.env.power.first(record, after=after, position=self._queue_pos,
+                                       ctx=self._ctx())
         try:
-            status = await asyncio.shield(task)
-        except PowerOnFailed as e:
+            status = await asyncio.shield(outcome)
+        except powermod.PowerOnFailed as e:
             self.out["power_on_pending"] = True
             text = (f"the power-on request failed ({e}): the board may be powered off — it is "
-                    "sent again before the next job on this mapping and at the next start")
+                    "retried in the background until it is answered; an admin can send it "
+                    "again or cancel it after checking the board's power")
             self.con.note(f"reset: {text}")
             if not quiet:
                 raise StepFailed("reset", text) from None
@@ -1179,7 +1219,7 @@ class _Run:
             if con.can_reset() and con.mode == "uboot" and self.reset_ok:
                 con.note("rollback: reset the board (its RAM environment is then the stored "
                          "one)")
-                await asyncio.wait_for(con.reset_and_stop(), 120)
+                await asyncio.wait_for(con.reset_and_stop(), self._reset_budget())
                 con.prompt = self.options.get("prompt") or ""
                 if not await asyncio.wait_for(con.find_prompt(), 30):
                     raise StepFailed("prompt", "no prompt after the reset")
@@ -1242,10 +1282,25 @@ class _Run:
 
     async def _reach(self, want: str = "uboot") -> str:
         self.step("reach")
+        caught = False
+        if self.power_restored >= 0 and want != "linux":
+            # (power came back just now: the board boots — caught as after a reset)
+            start, self.power_restored = self.power_restored, -1
+            try:
+                await self.con.catch_boot(start)
+            except StepFailed as e:
+                if self.s.failure is not None or e.reason != "autoboot":
+                    raise
+                self.con.note(f"{e.detail}: looking for the prompt instead")
+            else:
+                caught = True
+                self.out["warnings"].append("power came back just now (a kept power-on "
+                                            "request): the board's boot was stopped")
+                await self._after_reset()
         self.reset_ok, silent, why = self.may_reset()
         mode = await self.con.reach(want, may_reset=self.reset_ok, silent_reset=silent,
                                     silent_why=why)
-        if self.con.was_reset:
+        if self.con.was_reset and not caught:
             self.out["warnings"].append("the board was reset to reach its bootloader")
             await self._after_reset()
         if mode == "login":

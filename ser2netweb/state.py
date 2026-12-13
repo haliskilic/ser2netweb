@@ -1608,10 +1608,14 @@ class AppState:
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
         # (a bootloader environment job waiting for saveenv's answer gets it first, at most
         # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
+        # (the power-on requests of two-step resets go first: the queue's stop gap, every
+        # kept one tried at once)
+        self.bootenv.power.begin_stop()
         await self.bootenv.wait_all_saved()
         await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         # (a two-step reset stopped between its power-off and power-on requests: its
-        # power-on request goes out, at most bootenv.POWER_STOP_S; else at the next start)
+        # power-on request goes out, within bootenv.power's stop budget — scaled to how
+        # many there are; else at the next start, first)
         await self.bootenv.wait_power_on()
         await self.updates.stop()
         await self.captures.stop()

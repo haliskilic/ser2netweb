@@ -553,6 +553,19 @@ class Console:
         finally:
             inbox.unsubscribe(ev)
 
+    async def catch_boot(self, start: int) -> None:
+        """After power came back (a kept power-on request answered): the boot since inbox
+        position `start` is caught as after a reset — the autoboot stopped, the boot text
+        looked at; the RAM environment is the stored one."""
+        self.s.wait_mark = start
+        self.logged_in = False
+        self.was_reset = True
+        await self.stop_autoboot()
+        self.default_env_seen = bool(_DEFAULT_ENV.search(self.s.inbox.since(start)))
+        if self.default_env_seen:
+            self.note("U-Boot started with its default environment (bad CRC, or its "
+                      "storage could not be read): its stored environment was not loaded")
+
     async def stop_autoboot(self) -> None:
         """Wait for the autoboot text and stop it (the key, or the keyed stop string)."""
         a = self.o.get("autoboot") or {}

@@ -272,8 +272,7 @@
       var d = r.data;
       P.def = d.default;
       if (d.power_on_pending) {   // (a two-step reset's power-on request not answered)
-        var pw = d.power_on_pending;
-        P.info.appendChild(el("p", "err", t("power_pending", "", pw.target || "", pw.error || "…")));
+        P.info.appendChild(powerLine(d.power_on_pending, P.mid, P.admin, function () { showDefault(withDiff); }));
       }
       if (d.dirty) {
         var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
@@ -468,6 +467,31 @@
     loadSettings();
     loadJobs();
   }
+  // a kept power-on request: what failed, when it is tried again; an admin sends it again
+  // or cancels it (after checking the board's power)
+  function powerLine(pw, mid, admin, done) {
+    var box = el("div", "be-power");
+    var text = t("power_pending", "", pw.mapping_name || mid, pw.error || t("power_sending"), String(pw.tries || 0));
+    if (pw.next_try) text += " " + t("power_next", "", when(pw.next_try));
+    box.appendChild(el("p", "err", text));
+    if (admin) {
+      var res = el("span", "muted");
+      box.appendChild(row(btn(t("power_retry"), "", function () {
+        res.textContent = t("loading");
+        api("POST", "/mappings/" + enc(mid) + "/bootenv/power-on").then(function (r) {
+          res.textContent = !r.ok ? why(r) : (r.data.sent ? t("power_sent", "", r.data.status) : r.data.error);
+          if (r.ok && r.data.sent && done) done();
+        });
+      }), btn(t("power_cancel"), "danger", function () {
+        if (!window.confirm(t("q_power_cancel"))) return;
+        api("DELETE", "/mappings/" + enc(mid) + "/bootenv/power-on").then(function (r) {
+          res.textContent = r.ok ? "" : why(r);
+          if (r.ok && done) done();
+        });
+      }), res));
+    }
+    return box;
+  }
   // the webhook resets' queue per PDU (an admin's settings; operators see them)
   function loadSettings() {
     var box = section("settings");
@@ -483,10 +507,16 @@
       box.appendChild(el("p", "muted", t("queue_intro")));
       box.appendChild(row(field(t("queue_in_flight"), inflight), field(t("queue_gap"), gap),
                           field(t("queue_wait_max"), waitMax)));
+      if (r.data.power_store_unreadable) {   // (an alarm: every job refused until an admin says so)
+        box.appendChild(el("p", "err", t("power_unreadable", "", r.data.power_store_unreadable)));
+        if (G.admin) box.appendChild(row(btn(t("power_ack"), "danger", function () {
+          if (!window.confirm(t("q_power_ack"))) return;
+          api("DELETE", "/bootenv/power-on/unreadable").then(function () { loadSettings(); });
+        })));
+      }
       var pending = r.data.power_on_pending || {};
       Object.keys(pending).forEach(function (mid) {
-        var pw = pending[mid] || {};
-        box.appendChild(el("p", "err", t("power_pending_map", "", mid, pw.target || "", pw.error || "…")));
+        box.appendChild(powerLine(pending[mid] || {}, mid, G.admin, loadSettings));
       });
       var res = el("p");
       if (G.admin) box.appendChild(row(btn(t("save"), "primary", function () {

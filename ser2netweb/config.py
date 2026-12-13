@@ -3543,7 +3543,10 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "update_available", "update_installed", "update_failed",
                  # a mapping's content rule matched its traffic, or was switched off because
                  # its regular expression took too long (ser2netweb/contentwatch.py)
-                 "content_match", "content_rule_off")
+                 "content_match", "content_rule_off",
+                 # a two-step reset's power-on request failed: a board may be powered off
+                 # (ser2netweb/bootenv/power.py)
+                 "board_power_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
 NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")

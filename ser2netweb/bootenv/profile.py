@@ -424,6 +424,14 @@ def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
     unused = names - used
     if unused:
         warnings.append(f"parameters not used in any value: {', '.join(sorted(unused))}")
+    reset = out["options"]["reset"]
+    if reset["method"] == "webhook":   # (a webhook reset without its URLs could not run)
+        needed = (("webhook_off_url", "webhook_on_url") if reset["webhook_mode"] == "two_step"
+                  else ("webhook_url",))
+        for key in needed:
+            if not out["credentials"].get(key):
+                raise SequenceError(f"{p}credentials.{key}", _(
+                    "is needed for this webhook reset"))
     if out["options"]["method"] == "C" and kind == "custom":
         raise SequenceError(f"{p}options.method", _("a custom profile writes with its "
                                                     "templates (method B)"))

@@ -113,6 +113,7 @@ def title(event: str) -> str:
         "can_alert_cleared": _("CAN bus alert over"),
         "content_match": _("traffic content matched"),
         "content_rule_off": _("content rule switched off"),
+        "board_power_off": _("board may be powered off"),
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),

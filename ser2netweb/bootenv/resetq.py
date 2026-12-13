@@ -12,32 +12,34 @@ a URL's path and query, never in its scheme or host, JSON strings in a JSON body
 first one goes out, so a reset whose power-on request can't be made never powers off.
 
 **Queue.** Every webhook request goes through ResetQueue, one queue per target (scheme,
-host, port): first in, first out; at most `in_flight` requests at a time to a target (1)
-and `gap_s` seconds between a request to a target and the start and the end of the one
-before it (1 s); a request that waited `wait_max_s` (300 s) fails with QueueTimeout (the
-reset step fails with it, nothing was sent). Requests to different targets don't wait for
-each other. The settings are an admin's (config.json's bootenv.reset_queue, section.py).
-A two-step reset queues its off and on requests separately; the board's wait is outside
-the queue, so other boards' requests go out meanwhile, and its on request is queued only
-once its off request was answered (it always follows it). A request that was sent is
-never cut off: a stop or a cancellation of the job that waits for it leaves it running,
-its end frees the target's slot, and every request's outcome is audited (target, step,
-status). Command and DTR/RTS resets don't use it.
+host, port — compared as written: one PDU by name and by address, or over http and https,
+is two targets): first in, first out, but a power-on request goes ahead of the others; at
+most `in_flight` requests at a time to a target (1) and `gap_s` seconds between a request
+to a target and the start and the end of the one before it (1 s; STOP_GAP_S at most while
+the server stops). A request other than a power-on that waited `wait_max_s` (300 s) fails
+with QueueTimeout (nothing sent); a power-on request is never timed out. The settings are
+an admin's (config.json's bootenv.reset_queue, section.py), read again on every turn.
+Requests to different targets don't wait for each other. A request that was sent is never
+cut off: a stop or a cancellation of the job that waits for it leaves it running (its
+future: `handle`), its end frees the target's slot, and every request's outcome is audited
+(target, step, status). Command and DTR/RTS resets don't use it.
 
-**Never left off.** Before a two-step reset sends its off request, its on request is
-written to PowerOnStore (atomically, owner-only: it holds the secret header). It is
-removed once the on request was answered with success; until then the mapping is marked
-(BootEnv.power_pending), a job on it sends it first, and a start of ser2netweb sends it
-before any job runs there.
+**Never left off** (power.py): before a two-step reset sends its off request, a record of
+its power-on request is written to PowerOnStore; the on request is queued only once the
+board's own off request has ended, and retried in the background until it is answered or
+an admin cancels it.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import hashlib
 import json
 import os
 import threading
 import time
+import uuid
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -47,9 +49,11 @@ from typing import Any, Callable, Optional
 from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webhook_url
 
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
-           "QueueTimeout", "ResetQueue", "build", "send", "settings_of", "target_of"]
+           "QueueTimeout", "ResetQueue", "StoreUnreadable", "build", "outlet_of", "record_of",
+           "send", "settings_of", "target_of"]
 STEPS = ("single", "off", "on")
 REQUEST_TIMEOUT_S = 10.0
+STOP_GAP_S = 0.2           # a server stop: the gap between requests at most
 QUEUE_DEFAULTS: dict[str, float] = {"in_flight": 1, "gap_s": 1.0, "wait_max_s": 300.0}
 QUEUE_LIMITS: dict[str, tuple[float, float]] = {"in_flight": (1, 16), "gap_s": (0, 60),
                                                 "wait_max_s": (5, 3600)}
@@ -140,7 +144,8 @@ def send(req: HookRequest, timeout: float = REQUEST_TIMEOUT_S) -> int:
     if req.header:
         k, _sep, v = req.header.partition(":")
         r.add_unredirected_header(k.strip(), v.strip())
-    opener = urllib.request.build_opener(_NoRedirect)
+    # (no proxy: the header and the URL are secrets, sent to the admin's host only)
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
     try:
         with opener.open(r, timeout=timeout) as resp:
             return int(resp.status)
@@ -160,9 +165,16 @@ def settings_of(raw: Any) -> dict[str, float]:
     return out
 
 
+class _Entry:
+    __slots__ = ("priority",)
+
+    def __init__(self, priority: bool) -> None:
+        self.priority = priority
+
+
 class _Target:
     def __init__(self) -> None:
-        self.waiting: list[object] = []
+        self.waiting: list[_Entry] = []
         self.running = 0
         self.last = float("-inf")      # the last request's start or end (loop time)
         self.changed = asyncio.Event()
@@ -171,6 +183,15 @@ class _Target:
         """Wake every waiter (the next one checks whether it may go)."""
         self.changed.set()
         self.changed = asyncio.Event()
+
+    def enqueue(self, entry: _Entry) -> None:
+        """First come first served — but a power-on request goes ahead of every request
+        that is not one (behind the power-on requests before it)."""
+        if entry.priority:
+            at = sum(1 for e in self.waiting if e.priority)
+            self.waiting.insert(at, entry)
+        else:
+            self.waiting.append(entry)
 
 
 class ResetQueue:
@@ -183,30 +204,48 @@ class ResetQueue:
         self.audit = audit
         self.sender = sender
         self._targets: dict[str, _Target] = {}
+        self.stopping = False   # (a server stop: STOP_GAP_S between requests at most)
 
     def waiting(self) -> dict[str, dict[str, int]]:
         """Per target: requests sent and not answered, requests waiting."""
         return {k: {"running": t.running, "waiting": len(t.waiting)}
                 for k, t in self._targets.items() if t.running or t.waiting}
 
+    def stop_mode(self) -> None:
+        """A server stop: the gap shrinks to STOP_GAP_S (the power-on requests go out
+        before the process ends; they are ahead of the rest anyway)."""
+        self.stopping = True
+        for t in self._targets.values():
+            t.poke()
+
+    def _conf(self) -> dict[str, float]:
+        conf = settings_of(self.settings())
+        if self.stopping:
+            conf["gap_s"] = min(float(conf["gap_s"]), STOP_GAP_S)
+        return conf
+
     async def run(self, req: HookRequest, *,
                   position: Optional[Callable[[int], None]] = None,
                   started: Optional[Callable[[], None]] = None,
-                  context: Optional[dict[str, Any]] = None) -> int:
+                  context: Optional[dict[str, Any]] = None, priority: bool = False,
+                  handle: Optional[dict[str, Any]] = None) -> int:
         """Send `req` in its turn: its HTTP status. `position(n)`: the requests before it
-        (sent and waiting), each time it changes; `started()`: just before it is sent.
-        Raises QueueTimeout (nothing sent), OSError / ValueError (sent, no answer)."""
+        (sent and waiting), each time it changes; `started()`: just before it is sent;
+        `handle["fut"]`: the request's future once sent (it runs on when the caller gives
+        up: a later step waits for it). `priority`: a power-on request — ahead of the
+        others and never timed out. The settings are read again on every turn (an admin's
+        change reaches requests already waiting). Raises QueueTimeout (nothing sent),
+        OSError / ValueError (sent, no answer)."""
         loop = asyncio.get_running_loop()
-        conf = settings_of(self.settings())
         key = req.target
         t = self._targets.setdefault(key, _Target())
-        entry = object()
-        t.waiting.append(entry)
+        entry = _Entry(priority)
+        t.enqueue(entry)
         start = loop.time()
-        deadline = start + float(conf["wait_max_s"])
         shown = -1
         try:
             while True:
+                conf = self._conf()
                 ahead = t.running + t.waiting.index(entry)
                 if position is not None and ahead != shown:
                     shown = ahead
@@ -216,12 +255,15 @@ class ResetQueue:
                 first = t.waiting[0] is entry and t.running < int(conf["in_flight"])
                 if first and now >= ready:
                     break
+                deadline = float("inf") if priority else start + float(conf["wait_max_s"])
                 if now >= deadline:
+                    why = (f"{ahead} request(s) before it" if ahead else
+                           "it waited for the gap after the request before it")
                     raise QueueTimeout(
                         f"the {req.step} request waited {now - start:.1f} s in the reset queue "
-                        f"for its PDU ({ahead} request(s) before it; at most "
-                        f"{conf['wait_max_s']:g} s) and was not sent")
-                wait = deadline - now
+                        f"for its PDU ({why}; at most {conf['wait_max_s']:g} s) and was not "
+                        "sent")
+                wait = min(deadline - now, 1.0)   # (a settings change: seen within a second)
                 if first:
                     wait = min(wait, ready - now)
                 event = t.changed
@@ -241,6 +283,8 @@ class ResetQueue:
         if started is not None:
             started()
         fut = loop.run_in_executor(None, self.sender, req, REQUEST_TIMEOUT_S)
+        if handle is not None:
+            handle["fut"] = fut
         ctx = dict(context or {})
 
         def done(f: asyncio.Future[int]) -> None:
@@ -261,75 +305,132 @@ class ResetQueue:
         return await asyncio.shield(fut)
 
 
+class StoreUnreadable(Exception):
+    """power-on.json could not be read (it was moved aside; PowerOnStore.unreadable)."""
+
+
 class PowerOnStore:
     """The power-on requests of two-step resets not answered yet, per mapping (module
-    docstring): one JSON file, written atomically, readable by the owner only."""
+    docstring): one JSON file. Every change is one read-modify-write under one lock that
+    covers the map in memory and the file's atomic write (tmp, fsync, replace, the folder's
+    fsync), so changes from several threads never lose each other's records. A record
+    holds no URL and no header: the request is made from the current profile when it is
+    sent (power.py). A file that can't be read is moved aside (never overwritten) and
+    `unreadable` says why: an alarm until an admin acknowledges it."""
 
     def __init__(self, path: Optional[str]) -> None:
         self.path = path
         self._lock = threading.Lock()
         self._items: dict[str, dict[str, Any]] = {}
+        self.unreadable = ""          # why the file could not be read ("" when it could)
 
     def load(self) -> dict[str, dict[str, Any]]:
-        if self.path is None:
-            return dict(self._items)
-        try:
-            with open(self.path, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except FileNotFoundError:
-            data = {}
-        except (OSError, ValueError):
-            data = {}
-        self._items = {k: v for k, v in data.items()
-                       if isinstance(k, str) and isinstance(v, dict)
-                       and isinstance(v.get("request"), dict)} if isinstance(data, dict) else {}
-        return dict(self._items)
+        with self._lock:
+            if self.path is None:
+                return copy.deepcopy(self._items)
+            try:
+                with open(self.path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict) or not all(
+                        isinstance(k, str) and isinstance(v, dict) for k, v in data.items()):
+                    raise ValueError("not an object of records")
+            except FileNotFoundError:
+                data = {}
+            except (OSError, ValueError) as e:
+                aside = f"{self.path}.bad-{time.strftime('%Y%m%d-%H%M%S')}"
+                n = 1
+                while os.path.exists(aside):
+                    n += 1
+                    aside = f"{self.path}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}"
+                try:
+                    os.replace(self.path, aside)
+                    where = f"moved aside as {os.path.basename(aside)}"
+                except OSError:
+                    where = "left as it is"
+                self.unreadable = f"{os.path.basename(self.path)} could not be read " \
+                                  f"({type(e).__name__}: {str(e)[:120]}; {where})"
+                data = {}
+            self._items = data
+            return copy.deepcopy(data)
 
-    def get(self, mid: str) -> Optional[dict[str, Any]]:
-        return self._items.get(mid)
+    def get(self, key: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            item = self._items.get(key)
+            return copy.deepcopy(item) if item is not None else None
 
     def items(self) -> dict[str, dict[str, Any]]:
-        return dict(self._items)
+        with self._lock:
+            return copy.deepcopy(self._items)
 
-    def arm(self, mid: str, record: dict[str, Any]) -> None:
-        """Keep `record` (raises OSError when it can't be written: then nothing is kept)."""
-        items = {**self._items, mid: record}
-        self._write(items)
-        self._items = items
-
-    def disarm(self, mid: str) -> None:
-        if mid not in self._items:
-            return
-        items = {k: v for k, v in self._items.items() if k != mid}
-        with contextlib.suppress(OSError):
+    def update(self, key: str, change: Callable[[Optional[dict[str, Any]]],
+                                                Optional[dict[str, Any]]]
+               ) -> Optional[dict[str, Any]]:
+        """`change(record or None)` → the new record (None: removed), written: one
+        read-modify-write under the lock. Raises OSError when it can't be written (then
+        nothing changed)."""
+        with self._lock:
+            old = copy.deepcopy(self._items.get(key))
+            new = change(old)
+            items = dict(self._items)
+            if new is None:
+                if key not in items:
+                    return None
+                items.pop(key)
+            else:
+                items[key] = new
             self._write(items)
-        self._items = items
+            self._items = items
+            return copy.deepcopy(new)
+
+    def arm(self, key: str, record: dict[str, Any]) -> None:
+        self.update(key, lambda _old: record)
+
+    def disarm(self, key: str, token: str = "") -> bool:
+        """Remove `key`'s record (only the one with `token`, when given: a newer one
+        stays). False when it can't be written (it stays)."""
+        try:
+            self.update(key, lambda old: None if old is None or not token
+                        or old.get("token") == token else old)
+        except OSError:
+            return False
+        return True
 
     def _write(self, items: dict[str, dict[str, Any]]) -> None:
         if self.path is None:
             return
         folder = os.path.dirname(self.path)
-        with self._lock:
-            os.makedirs(folder, exist_ok=True)
-            if not items:
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(self.path)
-                return
-            tmp = self.path + ".tmp"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(items, fh)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
-            if os.name == "posix":   # (the rename itself, on disk)
-                dfd = os.open(folder, os.O_RDONLY)
-                try:
-                    os.fsync(dfd)
-                finally:
-                    os.close(dfd)
+        os.makedirs(folder, exist_ok=True)
+        if not items:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(self.path)
+            return
+        tmp = self.path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(items, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, self.path)
+        if os.name == "posix":   # (the rename itself, on disk)
+            dfd = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
 
 
-def record_of(req: HookRequest, *, job: str, by: str, mapping_name: str) -> dict[str, Any]:
-    return {"request": req.to_dict(), "since": time.time(), "job": job, "by": by,
-            "mapping_name": mapping_name, "tries": 0, "error": ""}
+def outlet_of(reqs: list[HookRequest]) -> str:
+    """Which outlet a reset switches: its requests' resolved URLs (a digest: they hold
+    secrets). Two mappings whose resets resolve alike switch the same outlet."""
+    text = "\n".join(f"{r.method} {r.url}" for r in reqs)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def record_of(*, mapping: str, mapping_name: str, profile: str, values: dict[str, str],
+              outlet: str, target: str, job: str, by: str) -> dict[str, Any]:
+    """A two-step reset's power-on record, kept before its power-off request goes out
+    (state "armed": its job sends it; "pending": the background does)."""
+    return {"token": uuid.uuid4().hex, "state": "armed", "mapping": mapping,
+            "mapping_name": mapping_name, "profile": profile, "values": dict(values),
+            "outlet": outlet, "target": target, "since": time.time(), "job": job, "by": by,
+            "tries": 0, "error": "", "off_status": None, "next_try": None}
