@@ -130,9 +130,10 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   own now, with the same answer on every Python: on Windows a drive's path (`D:\updates`) or
   a share's (`\\server\share…`, also `\\?\UNC\…` and `\\?\D:\…`), never `\x`, `/x`, `C:x`
   or an NT path `\??\…` (which Python 3.13 already refused); elsewhere a path beginning
-  with `/` (a Windows path is no longer taken on Linux: such a source in a configuration
-  copied over is left out at the start, with a note). The archive destinations' folders use
-  the same rule.
+  with `/`. A folder of another system (a Windows path on Linux, a POSIX one on Windows, or
+  `\updates`, from a configuration copied over) is not used, with a note in the log and on
+  Settings → Updates, and stays in `config.json` as it was. The archive destinations'
+  folders use the same rule.
 - **A download that fails on the way breaks off instead of looking complete.** An answer
   streamed as it is made (a traffic history download, also the other streamed downloads of
   the web UI and the REST API) whose making failed in the middle ended as a complete `200`:

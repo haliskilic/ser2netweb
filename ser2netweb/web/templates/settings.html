@@ -738,6 +738,7 @@
   </ul>
   {% endif %}
   {% for problem in u.problems %}<div class="banner warn">{{ problem }}</div>{% endfor %}
+  {% if u.elsewhere %}<div class="banner warn" id="update-elsewhere">{{ _("Not used on this computer: %(sources)s. It is no full path here (a folder of another system, from a configuration copied over); it stays in config.json, and a computer it belongs to uses it.", sources=u.elsewhere|join(', ')) }}</div>{% endif %}
   {% if u.sources %}
   <p class="muted">{{ _("Sources:") }} {% for x in u.sources %}<span class="mono">{{ x.kind }}{% if x.where %} {{ x.where }}{% endif %}</span> {% if x.state == 'answered' %}{{ _("answered") }}{% else %}{{ _("failed: %(error)s", error=x.error or '?') }}{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>
   {% endif %}

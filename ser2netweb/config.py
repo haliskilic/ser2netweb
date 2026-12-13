@@ -131,6 +131,16 @@ def full_path(path: str, windows: bool = os.name == "nt") -> bool:
     return path.startswith("/")
 
 
+def elsewhere_folder(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` no full path of this system but one of a system a config.json may come
+    from (a Windows path on Linux, a POSIX one on Windows, \\x as Python before 3.13 took
+    it on Windows)? Such an update folder is kept in config.json and not used here."""
+    if not path or len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
+        return False
+    return not full_path(path, windows) and (full_path(path, not windows)
+                                             or path[:1] in ("\\", "/"))
+
+
 def archive_folder_problem(folder: str, service_account: bool,
                            windows: bool = os.name == "nt") -> Optional[str]:
     """Why a folder archive destination's path can't be used (None when it can): a full
@@ -3697,6 +3707,10 @@ class UpdateSettings:
     # (3.5.0; a release before it notes them as unknown and leaves them out when it saves)
     ring: str = "main"
     ring_wait_days: int = 0
+    # folder sources of another system (elsewhere_folder: a config.json copied over from
+    # Windows, say): not used here, written back to config.json after `sources` as they
+    # were, so a config copied back or read by another release keeps them
+    elsewhere: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def active(self) -> bool:
@@ -3719,7 +3733,7 @@ class UpdateSettings:
         d = dict(d)
         raw_sources, raw_window = d.get("sources"), d.get("window")
         u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
-                                          skip=("sources", "window")))
+                                          skip=("sources", "window", "elsewhere")))
         mode = u.mode.strip().lower()
         if mode not in UPDATE_MODES:
             said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
@@ -3734,7 +3748,7 @@ class UpdateSettings:
                         f"hours: {used} is used")
             u.check_every_h = used
         if "sources" in d:
-            u.sources = _update_sources(raw_sources, path, notes, said)
+            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
         ring = u.ring.strip().lower()
@@ -3753,7 +3767,8 @@ class UpdateSettings:
         return u
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
+        return {"mode": self.mode,
+                "sources": [s.to_dict() for s in self.sources] + [dict(e) for e in self.elsewhere],
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
                 "allow_peer_install": self.allow_peer_install,
@@ -3797,11 +3812,13 @@ class UpdateSettings:
         self.window.validate()
 
 
-def _update_sources(raw: Any, path: str, notes: list[FieldNote],
-                    said: list[str]) -> list[UpdateSource]:
+def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str],
+                    elsewhere: Optional[list[dict[str, str]]] = None) -> list[UpdateSource]:
     """updates.sources from config.json: the usable entries, in order; a note for each one
-    left out. Unreadable as a whole: none (nothing is contacted then; Settings -> Updates
-    says so), never GitHub in its place."""
+    left out. A folder of another system (elsewhere_folder) goes to `elsewhere` instead:
+    not used, but kept in config.json. Unreadable as a whole: none (nothing is contacted
+    then; Settings -> Updates says so), never GitHub in its place."""
+    elsewhere = [] if elsewhere is None else elsewhere
     where = f"{path}sources"
     if isinstance(raw, (str, dict)):
         raw = [raw]
@@ -3831,6 +3848,12 @@ def _update_sources(raw: Any, path: str, notes: list[FieldNote],
                                               else ""} if own else {}))
         with i18n.english():  # (the log's language)
             problem = source.problem()
+        if problem and kind == "folder" and elsewhere_folder(source.path):
+            if source.to_dict() not in elsewhere and len(elsewhere) < UPDATE_SOURCES_MAX:
+                elsewhere.append(source.to_dict())
+            said.append(f"{at}: {problem.rstrip('.')} on this computer: not used, kept in "
+                        "config.json (a folder of another system)")
+            continue
         if problem:
             said.append(f"{at}: {problem.rstrip('.')}: left out")
             continue

@@ -27,8 +27,8 @@ import _server  # noqa: F401  (the repo root on sys.path)
 from ser2netweb import i18n
 from ser2netweb.config import (
     NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, UPDATE_SOURCES_MAX, AppConfig, ConfigError,
-    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, full_path, update_folder_problem,
-    update_source_from_line,
+    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, elsewhere_folder, full_path,
+    update_folder_problem, update_source_from_line,
 )
 
 ABS = "C:\\updates" if os.name == "nt" else "/srv/updates"
@@ -369,6 +369,38 @@ def test_folder_full_paths():
         assert update_source_from_line(f"folder {ABS}").where() == ABS
     finally:
         ntpath.isabs, posixpath.isabs = saved
+    # a folder of another system: not used here, but kept in config.json (a configuration
+    # copied between computers, or read again by another release, keeps its data)
+    other = "C:\\updates" if os.name != "nt" else "/srv/updates"
+    assert elsewhere_folder(other) and not elsewhere_folder(ABS)
+    assert elsewhere_folder("\\\\nas\\updates", windows=False)
+    assert elsewhere_folder("\\updates", windows=True), "\\x: as Python before 3.13 took it"
+    for path in ("relative/dir", "", "C:x", ABS + "\x00"):
+        assert not elsewhere_folder(path, windows=os.name == "nt"), path
+    raw = {"updates": {"sources": [{"kind": "folder", "path": other}, "github",
+                                   {"kind": "folder", "path": "relative/dir"}]}}
+    cfg = AppConfig.from_dict(raw)
+    notes = "\n".join(cfg.load_notes)
+    assert [s.kind for s in cfg.updates.sources] == ["github"], cfg.updates.sources
+    assert cfg.updates.elsewhere == [{"kind": "folder", "path": other}], cfg.updates
+    assert "sources[0]" in notes and "kept in config.json" in notes, notes
+    assert "sources[2]" in notes and "left out" in notes, "a relative path is still dropped"
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ConfigStore(os.path.join(tmp, "config.json"))
+        store.save(cfg)
+        on_disk = json.load(open(store.path, encoding="utf-8"))
+        assert on_disk["updates"]["sources"] == ["github", {"kind": "folder", "path": other}] \
+            or on_disk["updates"]["sources"] == [{"kind": "github"},
+                                                 {"kind": "folder", "path": other}], on_disk
+        again = store.load()
+        assert again.updates.elsewhere == [{"kind": "folder", "path": other}]
+        store.save(again)   # (a second rewrite keeps it too)
+        assert {"kind": "folder", "path": other} in json.load(
+            open(store.path, encoding="utf-8"))["updates"]["sources"]
+    # only such a folder: the section is still written (it is no default)
+    only = AppConfig.from_dict({"updates": {"sources": [{"kind": "folder", "path": other}]}})
+    assert only.updates.sources == [] and only.updates.elsewhere, only.updates
+    assert only.updates.to_dict()["sources"] == [{"kind": "folder", "path": other}]
     print("update folders: a drive's or a share's path on Windows (a share's root too), "
           "\\x, /x, C:x and \\??\\ none; '/...' elsewhere; the same on every Python  OK")
 

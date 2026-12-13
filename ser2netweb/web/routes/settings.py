@@ -1914,7 +1914,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         try:
             async with state.edit_config():
-                state.config.updates = new = _updates_from_form(form)
+                new = _updates_from_form(form)
+                # (another system's folders are not in the form: they stay in config.json)
+                new.elsewhere = [dict(e) for e in state.config.updates.elsewhere]
+                state.config.updates = new
         except ConfigError as e:
             return await _failed(request, "updates", str(e), updates=_updates_sent(form))
         state.updates.settings_changed()
