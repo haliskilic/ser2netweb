@@ -1916,27 +1916,58 @@ sıfırlaması (`options.reset.method` `"webhook"`) ya **tek bir istektir** (`we
 — *Güç kapatma webhook URL'si*, `off_method`, `off_body` —, ardından `off_s` saniye güçsüz
 (0–300, varsayılan 5), ardından bir güç açma isteği — *Güç açma webhook URL'si*,
 `on_method`, `on_body`); iki adım da profilin başlık satırını ve yukarıdaki parametre
-kurallarını kullanır. Her istek hedefinin (şema, ana bilgisayar ve port) **sıfırlama
-kuyruğundan** geçer: PDU başına aynı anda bir istek ve önceki istekten (başlangıcından ve
-bitişinden) en az bir saniye sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir
-PDU'ya on isteği birlikte göndermez; farklı PDU'lara giden istekler yan yana gider. Bir
-yönetici ikisini de Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT
-/api/v1/bootenv/settings`, `config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı
-bir ayar değildir), bir isteğin ne kadar bekleyebileceğini de (varsayılan 300 sn): daha uzun
-bekleyen istek sıfırlama adımını başarısız kılar ("… sıfırlama kuyruğunda … bekledi ve
-gönderilmedi"). İşin ilerlemesi kuyruktaki yerini gösterir. İki adımlı bir sıfırlama güç
-kapatma ve güç açma isteklerini ayrı ayrı kuyruğa koyar — kartın beklemesi kuyruğun
-dışındadır, böylece arada başka kartların istekleri gider — ve güç açma isteği her zaman
-güç kapatma isteğinin ardından gelir. **Bir kart asla güçsüz bırakılmaz:** güç açma isteği,
-güç kapatma isteği gönderilmeden önce veri klasörüne yazılır (atomik olarak, yalnızca
-ser2netweb'in hesabı okuyabilir: başlık satırını tutar) ve kapatma isteği gittiyse ne olursa
-olsun gönderilir — kapatma başarısız oldu, iş beklerken durduruldu ya da başarısız oldu
-(o zaman hemen, kuyruğun aralığından sonra) ya da ser2netweb duruyor (durdurma onu 20 sn'ye
-kadar bekler). Başarıyla yanıtlanmayan istek saklı kalır: eşlemenin bölmesi bunu söyler,
-o eşlemedeki bir sonraki iş onu önce gönderir ve o yanıtlanana kadar başka bir şey yapmaz,
-ser2netweb'in bir sonraki başlangıcı da onu orada herhangi bir iş çalışmadan önce gönderir.
-Her webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef ve HTTP
-durumu). Komut ve DTR / RTS sıfırlamaları kuyruğu kullanmaz.
+kurallarını kullanır; URL'leri olmayan bir webhook sıfırlaması profil kaydedilirken
+reddedilir. `off_s`, PDU'nun kendi eklediği her gecikmeden ("gecikmeli kapatma" ya da
+sıralama ayarı) uzun olmalıdır, yoksa güç açma isteği önce gelebilir.
+
+Her istek hedefinin (şema, ana bilgisayar ve port, yazıldığı gibi: adıyla ve adresiyle ya da
+http ve https üzerinden aynı PDU iki hedeftir) **sıfırlama kuyruğundan** geçer: PDU başına
+aynı anda bir istek ve önceki istekten (başlangıcından ve bitişinden) en az bir saniye
+sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir PDU'ya on isteği birlikte
+göndermez; farklı PDU'lara giden istekler yan yana gider. Bir yönetici ikisini de
+Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT /api/v1/bootenv/settings`,
+`config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı bir ayar değildir; bir
+değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
+(varsayılan 300 sn): daha uzun bekleyen istek sıfırlama adımını başarısız kılar ("…
+sıfırlama kuyruğunda … bekledi ve gönderilmedi"). İşin ilerlemesi kuyruktaki yerini
+gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerini ayrı ayrı kuyruğa
+koyar — kartın beklemesi kuyruğun dışındadır, böylece arada başka kartların istekleri
+gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı: iki konsollu tek bir
+kart) iki eşleme onu sırayla sıfırlar.
+
+**Bir kart asla güçsüz bırakılmaz.** Güç kapatma isteği gitmeden önce, güç açma isteğinin
+bir kaydı veri klasörüne yazılır (`bootenv/power-on.json`, atomik olarak, yalnızca
+ser2netweb'in hesabı okuyabilir; aynı anda birçok sıfırlama birbirinin kaydını kaybettirmez).
+Eşlemeyi, profilin adını ve parametre değerlerini tutar, asla bir URL ya da başlık satırı
+değil: güç açma isteği profilin **gönderildiği andaki** hâlinden yapılır; böylece düzeltilmiş
+bir token ya da taşınmış bir PDU gider ve eski bir gizli bilgi asla eski bir ana bilgisayara
+gitmez. Güç açma isteği, kartın kendi güç kapatma isteği *bittikten* sonra gider — aynı anda
+iki isteğe izin verilse de —, ne olursa olsun: kapatma başarısız oldu (bir ret, 4xx, kartın
+büyük olasılıkla kapatılmadığı anlamına gelir — bu söylenir —, ama açma yine de gider), iş
+beklerken durduruldu ya da başarısız oldu (o zaman hemen, kuyruğun aralığından sonra) ya da
+ser2netweb duruyor. Güç açma istekleri kuyrukta diğerlerinin **önüne** geçer ve orada
+**asla zaman aşımına uğramaz**. Başarıyla yanıtlanmayan istek **arka planda yeniden
+denenir**: 5 sn sonra, sonra 10, 20 … 5 dakikada bire kadar, sonsuza dek, yanıtlanana ya da
+bir yönetici iptal edene kadar; her başarısızlık günlüğe yazılır, *Kartın gücü kapalı
+olabilir* (`board_power_off`) bildirimi olarak gönderilir ve eşlemenin önyükleyici bölmesinde
+ve Önyükleyici sayfasında gösterilir; orada bir yönetici onu hemen **yeniden gönderebilir**
+ya da kartın gücünü denetledikten sonra **iptal edebilir** (`POST` / `DELETE
+/api/v1/mappings/<id>/bootenv/power-on`, denetim kaydına geçer). O zamana kadar o eşlemedeki
+bir sonraki iş onu önce gönderir ve yanıtlanana kadar başka bir şey yapmaz — bir durdurma
+işin beklemesini bitirir, isteği değil — ve güç geri geldiyse iş kartın açılışını bir
+sıfırlamadan sonraki gibi yakalar; işin reddi nedenini ve nasıl temizleneceğini söyler.
+Silinmiş bir eşlemenin güç açma isteği bir kez daha denenir, sonra bırakılır. Bir **sunucu
+durdurmasında** kuyruğun aralığı 0,2 sn'ye iner ve saklanan her güç açma isteği hemen
+gönderilir; durdurma onları bekler (10 sn artı en yoğun PDU'ya giden istek başına 3,2 sn,
+en fazla 2 dakika — ser2netweb'i daha erken sonlandıran bir hizmet yöneticisi ya da
+konteyner bunu kısaltır). Yanıtlanmayan her şey diskte kalır ve bir sonraki başlangıçta,
+eşlemesinde herhangi bir iş çalışmadan önce gönderilir. Okunamayan bir `power-on.json` bir
+**alarmdır**: kenara taşınır (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe
+yazılır ve bildirilir; bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici
+sayfası, `DELETE /api/v1/bootenv/power-on/unreadable`) hiçbir önyükleyici ortamı işi
+çalışmaz. Her webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım,
+hedef ve HTTP durumu). Komut ve DTR / RTS sıfırlamaları kuyruğu kullanmaz; webhook istekleri
+asla bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
 
 **Bir uygulama sırasıyla şunları yapar** (her adım işin ilerlemesinde görünür):
 1. **Komut istemine ulaşma:** önce dinlenir — yazdırmayı sürdüren bir kart (açılış, flash
@@ -2510,7 +2541,12 @@ eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırla
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
 yanıtlanmamış güç açma isteği); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
 (`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`
-bekleyen güç açma isteklerini ve yöneticiler için hedef başına süren istekleri de verir); `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
+saklanan güç açma isteklerini — PDU'nun adresi yalnızca yöneticilere —,
+`power_store_unreadable` alanını ve yöneticiler için hedef başına süren istekleri de verir);
+`POST` / `DELETE /mappings/<id>/bootenv/power-on` (bir yönetici) saklanan bir güç açma
+isteğini hemen yeniden gönderir (profilin şimdiki hâlinden) ya da kartın gücünü denetledikten
+sonra iptal eder; `DELETE /bootenv/power-on/unreadable` (bir yönetici) okunamayan güç açma
+kaydını onaylar; `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
 sıfırlandıktan sonra kaydedilmemiş değişiklik işaretini kaldırır. Anlık görüntüler: `GET /bootenv/snapshots[?mapping=]`, `GET/DELETE
 /bootenv/snapshots/<id>`; `POST /bootenv/diff` iki tarafı karşılaştırır (`{"snapshot"}`,
 `{"latest": eşleme}`, `{"profile"}`, `{"default": eşleme}`, `{"vars"}`, `{"text"}`). Birçok
