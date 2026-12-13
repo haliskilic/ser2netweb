@@ -506,13 +506,18 @@ def test_probe():
         begun = time.monotonic()
         slow, untested = prober.slow(many)
         capped = time.monotonic() - begun
-        assert not slow and untested and capped < 0.8 + 1.8, (slow, untested, capped)
+        if TIMER:
+            assert not slow and untested and capped < 0.8 + 1.8, (slow, untested, capped)
+        else:   # (no CPU timer: the first one stalls twice, 2 x kill_s, and is refused)
+            assert list(slow) == many[:1] and untested == many[1:] and \
+                capped < 0.8 + 4 * contentworker.REFUSE_S + 2, (slow, untested, capped)
         assert not any(p in contentrules.PROBED for p in many)
         try:
             asyncio.run(ops.check_content_rules(mapping(
                 [{"match": "regex", "pattern": p} for p in many])))
         except ConfigError as e:
-            assert "its regular expression could not be tested within 0.8 s" in str(e), str(e)
+            assert ("its regular expression could not be tested within 0.8 s" if TIMER else
+                    "on this machine") in str(e), str(e)
         else:
             raise AssertionError("an untested pattern was taken")
     finally:
