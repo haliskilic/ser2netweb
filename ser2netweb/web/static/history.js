@@ -16,10 +16,14 @@
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute("content") : "";
   }
+  // what could turn a cell's text around or break it (controls, line separators, bidi
+  // controls: a user name, an address, a line event's text) shown as a symbol
+  var UNSAFE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+  function clean(s) { return String(s).replace(UNSAFE, "\u00b7"); }
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
-    if (text !== undefined && text !== null) e.textContent = String(text);
+    if (text !== undefined && text !== null) e.textContent = clean(text);
     return e;
   }
   function pad(n, w) { n = String(n); while (n.length < (w || 2)) n = "0" + n; return n; }
@@ -69,6 +73,7 @@
     this.olderCursor = null;
     this.newerCursor = null;
     this.followCursor = null;
+    this.behind = null;
     this.continueAt = null;
     this.events = [];
     this.sessions = {};
@@ -426,7 +431,7 @@
     return this.api("GET", "/events?" + parts.join("&")).then(function (r) {
       self.busy = false;
       if (!r.ok || !r.data) { if (mode !== "follow") self.failed(r); return; }
-      self.notice("");
+      if (mode !== "follow") self.notice("");
       self.eventsLoaded = true;
       var d = r.data, evs = d.events || [];
       Object.keys(d.sessions || {}).forEach(function (k) { self.sessions[k] = d.sessions[k]; });
@@ -434,6 +439,13 @@
       var nos = evs.map(function (e) { return e.no; });
       var lo = nos.length ? Math.min.apply(null, nos) : null, hi = nos.length ? Math.max.apply(null, nos) : null;
       if (mode === "follow") {
+        // a full page: the line brings more than Follow shows; it would fall further
+        // behind for good, so it jumps to the newest page and says how much it skipped
+        if (!d.complete && (d.full || evs.length >= self.page) && hi !== null) {
+          self.behind = hi;
+          self.load("newest");
+          return;
+        }
         if (evs.length) {
           self.events = self.events.concat(evs);
           if (self.events.length > 4 * self.page) self.events = self.events.slice(-4 * self.page);
@@ -455,7 +467,7 @@
       // a search cut short by the time limit (or ended by a newer one): where to go on
       var cont = self.q("[data-h-continue]");
       if (cont) {
-        var cut = !d.complete && evs.length < self.page && d.next;
+        var cut = !d.complete && !d.full && evs.length < self.page && d.next;
         cont.hidden = !cut;
         if (cut) {
           self.continueAt = d.next;
@@ -464,6 +476,10 @@
         }
       }
       if (status) status.textContent = self.t("shown", evs.length);
+      if (mode === "newest" && self.behind !== null) {
+        if (lo !== null && lo > self.behind + 1) self.notice(self.t("follow_skipped", lo - self.behind - 1));
+        self.behind = null;
+      }
       self.rangeButton();
       self.render(mode === "newest");
     });
@@ -605,7 +621,7 @@
   };
   History.prototype.remove = function () {
     var self = this;
-    if (!window.confirm(this.t("confirm_delete"))) return;
+    if (!window.confirm(this.t("confirm_delete", this.label))) return;
     return this.api("DELETE", "").then(function (r) {
       if (!r.ok || !r.data) { self.failed(r); return; }
       self.notice(r.data.done === "deleted" ? self.t("deleted_done") : self.t("cleared_done"), "ok");
