@@ -88,6 +88,11 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   so such a failure aborts the connection (the client sees an incomplete download) and
   all.log says `broken off`; the history's exporters raise on a block or segment they can't
   read instead of leaving it out. Every other answer is as before.
+- **A CAN bus's live pcapng stream no longer ends after about 2 seconds on Python 3.10.**
+  The live capture of a bus (`/api/v1/can/buses/<id>/pcap` and its web UI twin, since 3.2)
+  waited for frames with a timeout whose error it did not catch on Python 3.10 (where
+  asyncio's TimeoutError is a class of its own): the stream stopped at the first quiet
+  2 seconds and looked complete. It now runs until the reader stops it.
 
 ## [3.5.0] — 2026-12-11
 **Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main
