@@ -158,7 +158,9 @@ container with this command finds its data.)
   answering: an admin UI response under way gets 5 s, the mappings stop side by side in
   at most 15 s, and output a serial device has not taken 2 s after its port closes is
   dropped. (Docker's default is 10 s, after which unsent trace data and the last log
-  lines may be lost.)
+  lines may be lost.) Only the power-on requests of two-step bootloader webhook resets
+  still unanswered at the very end of a stop may be cut off: they stay on disk and go
+  first at the next start ([guide](GUIDE.md#bootloader-environment)).
 - To build the image yourself, run `docker build -t ser2netweb .` in a checkout and use
   `ser2netweb` as the image name.
 

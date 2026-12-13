@@ -77,13 +77,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   off goes out (owner-only), so the outlet switched off is the one switched on (a rotated
   token is picked up by itself; another target only by an admin's explicit choice); it goes
   once the board's own power-off ended, ahead in the queue and never timed out, whatever
-  happens (a stop, a failure, a server stop — which sends no new power-off and waits for
-  the kept power-ons first, ending a running reset's wait, within Docker's 30 s —; else
-  first at the next start); one not answered is retried in the
-  background until it is or an admin cancels it, notified as *Board may be powered off* (on
-  by default), and blocks only its own mapping's and outlet's jobs. A job on a mapping whose
-  profile resets by webhook holds its outlet for its whole run (one board, two consoles).
-  Every request is audited. Command and DTR / RTS resets are unchanged.
+  happens (a stop, a failure, a server stop — which sends no new power-off, sends the kept
+  power-ons first, ending a running reset's wait, and gives the ones still unanswered a last
+  wait at its very end, up to 2 minutes with the admin's gap —; else first at the next
+  start); one not answered is retried in the background until it is or an admin cancels
+  it, notified as *Board may be powered off* (on by default), and blocks only its own
+  mapping's and outlet's jobs. A job on a mapping whose profile resets by webhook holds its
+  outlet for its whole run (one board, two consoles). Every request is audited. Command and
+  DTR / RTS resets are unchanged.
 - **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
   [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
   and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the

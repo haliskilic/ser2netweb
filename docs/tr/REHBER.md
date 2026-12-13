@@ -1952,13 +1952,18 @@ farklıysa (yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka he
 URL, gövde ya da yöntem, başka bir başlık adı ya da isteği başka yere yönlendirebilecek bir
 başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş ya da artık iki adımlı olmayan bir
 profil — sabitlenmiş isteği tutar ve bunu bölmede ve sayfada söyler (PDU'nun adresi yalnızca
-yöneticilere); bir yönetici açıkça **profilin şimdiki isteğini kullanabilir**: pencere iki
-isteği tam gösterir — yöntem, URL (sorgu değerleri gizlenmiş) ve gövde —, yönetici onaylar ve
-kayıt ya da profil sayfa onları gösterdiğinden beri değiştiyse sunucu reddeder (409, "yeniden
-bakın") (`{"use_current": true, "token": …, "expect": …}` ile — bir yöneticinin `GET`'inin
-verdiği gibi — `POST /api/v1/mappings/<id>/bootenv/power-on`; iki hedefle denetim kaydına
-geçer). Eski isteğin o sırada süren bir denemesi yeniden hedeflenen kaydı asla silmez: yeni
-istek ardından gönderilir ve yöneticinin aldığı yanıt onun yanıtıdır.
+yöneticilere; karşılaştırma bir sayfa her açıldığında yeniden yapılır, böylece son denemeden
+beri düzenlenmiş bir profil hemen görülür); bir yönetici açıkça **profilin şimdiki isteğini
+kullanabilir**: pencere iki isteği gösterir — yöntem, PDU (şema, ana makine ve port), URL'nin
+parmak izi (`#…`, aynı URL için aynı; profil sayfalarında olduğu gibi bir webhook URL'sinin
+yolu ve sorgusu asla gösterilmez: anahtarlar oralarda da durur, Home Assistant'ın
+`/api/webhook/<id>`'si gibi) ve gövde —, yönetici onaylar ve kayıt ya da profil sayfa onları
+gösterdiğinden beri değiştiyse sunucu reddeder (409, "yeniden bakın", kaydın şimdiki
+hâliyle; böylece yeniden onaylamak başarılı olabilir) (`{"use_current": true, "token": …,
+"expect": …}` ile — bir yöneticinin `GET`'inin verdiği gibi; istekler ve özet yalnızca bir
+yeniden hedefleme önerilirken vardır — `POST /api/v1/mappings/<id>/bootenv/power-on`; iki
+hedefle denetim kaydına geçer). Eski isteğin o sırada süren bir denemesi yeniden hedeflenen
+kaydı asla silmez: yeni istek ardından gönderilir ve yöneticinin aldığı yanıt onun yanıtıdır.
 
 Güç açma isteği, kartın kendi güç kapatma isteği *bittikten* sonra gider — aynı anda iki
 isteğe izin verilse de —, ne olursa olsun: kapatma başarısız oldu (bir ret, 4xx, kartın büyük
@@ -1992,14 +1997,20 @@ Bir **sunucu durdurmasında** güç açma istekleri önce gider: `off_s` bekleme
 sıfırlama onu hemen bitirir ve güç açma isteğini gönderir (güçsüz kalınan sürenin kısalması,
 güçsüz bırakılan bir karttan iyidir), saklananlar gönderilir ve yeni bir güç kapatma gitmez
 (bir kartı kapatmak üzere olan bir sıfırlama temiz biçimde başarısız olur: "ser2netweb
-duruyor"). Sığıyorlarsa yöneticinin aralığını, sığmıyorlarsa daha kısasını (en az 0,5 sn)
-kullanırlar ve — saveenv yanıtını bekleyen işlerle yan yana — en fazla 12 sn yeniden
-denenirler; sonra işler durdurulur; böylece tüm durdurma Docker'ın 30 sn'si içinde kalır
-(`docker-compose.yml`'deki `stop_grace_period`: 5 sn HTTP durdurması, geri kalanı için 20 sn).
-O zamana kadar yanıt vermeyen bir saveenv işiyle birlikte kesilir (kartı işaretli kalır).
-Yanıtlanmayan her şey diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş
-çalışmadan önce gönderilir. **Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara
-taşınır (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
+duruyor"). Durdurmanın geri kalanıyla yan yana sürerler — saveenv yanıtını bekleyen işler
+önce onu alır (en fazla 30 sn; o zamana kadar yanıt vermeyen bir saveenv işiyle birlikte
+kesilir ve kartı işaretli kalır), sonra işler, eşlemeler ve portlar durur — ve o zamana kadar
+yanıtlanmayanlar en sonda son bir bekleme alır: PDU başına her biri için yaklaşık 3 sn ve
+yöneticinin aralığı, artı 10 sn, en fazla 2 dakika. Buna sığıyorlarsa yöneticinin aralığını,
+sığmıyorlarsa daha kısasını (en az 0,5 sn) kullanırlar. İki bekleme de durdurmanın geri
+kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), böylece hiçbiri onu
+kısaltmaz. systemd (bir durdurmayı öldürmeden önce varsayılan olarak 90 sn), Windows ve düz
+bir başlatmada bu, birkaç düzine kart için yeterli süredir; Docker'da (`docker-compose.yml`'deki
+`stop_grace_period: 30s`) önce giden güç açma istekleri çok önceden biter ve son bekleme
+sırasındaki bir öldürme kalanları diskte bırakır. Yanıtlanmayan her şey diskte kalır ve bir
+sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce gönderilir.
+**Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara taşınır
+(`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
 içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
 denetledikten sonra gönderilir ya da iptal edilir — yeniden başlatmalarda kalırlar, işlenmiş
 olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici

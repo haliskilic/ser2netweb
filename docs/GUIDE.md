@@ -1887,13 +1887,19 @@ header line's value differs (a rotated token) the new one is used by itself; any
 difference — another URL, body or method, another header name, or a header that can route
 the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a profile deleted or no longer
 two-step — keeps the pinned request and says so on the pane and the page (the PDU's address
-for admins only), and an admin may explicitly **use the profile's current request** instead:
-the dialog shows both requests in full — method, URL (its query values masked) and body —,
-the admin confirms, and the server refuses (409, "look again") when the record or the
-profile changed since the page showed them (`POST /api/v1/mappings/<id>/bootenv/power-on`
-with `{"use_current": true, "token": …, "expect": …}` as an admin's `GET` gave them; audited
-with both targets). A try of the older request still under way then never removes the
-re-targeted record: the new request is sent next, and the admin's answer is its answer.
+for admins only; the comparison is made again whenever a page is opened, so a profile
+edited since the last try is seen at once), and an admin may explicitly **use the profile's
+current request** instead: the dialog shows both requests — the method, the PDU (scheme,
+host and port), a fingerprint of the URL (`#…`, the same for the same URL; a webhook URL's
+path and query are never shown, as on the profile pages: keys sit there too, like Home
+Assistant's `/api/webhook/<id>`) and the body —, the admin confirms, and the server refuses
+(409, "look again", with the record as it is now, so confirming again can succeed) when the
+record or the profile changed since the page showed them (`POST
+/api/v1/mappings/<id>/bootenv/power-on` with `{"use_current": true, "token": …, "expect": …}`
+as an admin's `GET` gave them — the requests and the digest only while a re-target is
+offered; audited with both targets). A try of the older request still under way then never
+removes the re-targeted record: the new request is sent next, and the admin's answer is its
+answer.
 
 The power-on request goes once the board's own power-off request has *ended* — also when
 two requests at a time are allowed — whatever happens next: the off failed (a refusal, 4xx,
@@ -1923,14 +1929,19 @@ was deleted stays (listed on the Bootloader page, retried) until an admin cancel
 At a **server stop** the power-on requests go first: a reset still in its `off_s` wait ends
 it at once and sends its power-on (a shorter time without power beats a board left off),
 the kept ones are sent, and no new power-off goes out (a reset about to switch a board off
-fails cleanly: "ser2netweb is stopping"). They keep the admin's gap when they fit and a
-shorter one (at least 0.5 s) when they don't, and are tried again — side by side with the
-jobs that wait for saveenv's answer — for at most 12 s; then the jobs are stopped, so the
-whole stop stays inside Docker's 30 s (`stop_grace_period` in `docker-compose.yml`: 5 s of
-HTTP stop, 20 s for the rest). A saveenv that has not answered by then is cut off with its
-job (its board stays marked). Whatever is not answered stays on disk and goes first at the
-next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
-is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
+fails cleanly: "ser2netweb is stopping"). They go on beside the rest of the stop — the jobs
+that wait for saveenv's answer get it first (at most 30 s; one that has not answered by
+then is cut off with its job, and its board stays marked), then the jobs, the mappings and
+the ports stop — and the ones not answered by then get a last wait at the very end: per
+PDU about 3 s and the admin's gap each, plus 10 s, at most 2 minutes. They keep the admin's
+gap when they fit that and a shorter one (at least 0.5 s) when they don't. Both waits come
+on top of the 20 s the rest of the stop has (5 s of HTTP stop before it), so neither cuts
+it short. With systemd (90 s by default before it kills a stop), Windows and a plain start
+that is time enough for several dozen boards; in Docker (`stop_grace_period: 30s` in
+`docker-compose.yml`) the power-ons that went first are done long before, and a kill during
+the last wait leaves the rest on disk. Whatever is not answered stays on disk and goes first
+at the next start, before any job runs on its mapping. A `power-on.json` that can't be
+**parsed** is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
 and notified; the records that can still be read from it are written back for an admin's
 review (send or cancel each, after checking the board — they survive restarts, and one that
 was handled does not come back); jobs that can reset a board by webhook are refused until an
