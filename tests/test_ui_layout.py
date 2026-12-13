@@ -1154,6 +1154,35 @@ def can_checks(browser, base, problems, config_path):
     problems.extend(f"CAN page: {e}" for e in errors)
 
 
+def threads_of(pid, wait_s=1.0):
+    """Linux: a process's threads as [state, kernel wait channel, CPU ticks used over
+    wait_s] (busiest first), for a failure's message: what a node that does not answer is
+    doing. "" elsewhere."""
+    base = f"/proc/{pid}/task"
+    if not os.path.isdir(base):
+        return ""
+
+    def ticks():
+        out = {}
+        for tid in os.listdir(base):
+            try:
+                with open(f"{base}/{tid}/stat", encoding="ascii") as fh:
+                    f = fh.read().rsplit(")", 1)[1].split()
+                with open(f"{base}/{tid}/wchan", encoding="ascii") as fh:
+                    wchan = fh.read().strip()
+                out[tid] = (f[0], wchan, int(f[11]) + int(f[12]))
+            except (OSError, IndexError, ValueError):
+                pass
+        return out
+
+    first = ticks()
+    time.sleep(wait_s)
+    second = ticks()
+    rows = sorted(((second[t][2] - first[t][2], second[t][0], second[t][1])
+                   for t in second if t in first), reverse=True)
+    return f"{len(rows)} threads (cpu ticks, state, wchan): {rows[:20]}"
+
+
 def running(page, url, config_path="", key=""):
     """The mappings and CAN buses as they run (a change of one is live until it is saved as
     default: ser2netweb/live.py, so config.json does not have it): {"mappings", "can_buses"}
@@ -1597,6 +1626,13 @@ def main():
                                      ("replay", CAN_IDS[0])):
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
+                    # replay from the traffic history: its dialog, opened from the Replay tab
+                    page.click("#rp-history")
+                    page.wait_for_selector("dialog#history-replay[open]")
+                    page.click("#hr-src-session")
+                    page.wait_for_timeout(200)
+                    check(f"{lang} CAN bus history replay @{w}")
+                    page.click("#hr-cancel")
                     can_bittiming()
                     check(f"{lang} CAN bit timing @{w}")
                     can_timeline()
@@ -1857,12 +1893,34 @@ def main():
                      f"http://127.0.0.1:{ui_b}", key)):
                 cfg_path = os.path.join(tmp, "config.json")
                 before = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                last_save = "none yet"
                 for sink in form_cases.mappings():
                     url = url_of(sink["id"])
-                    sent = page.request.get(base + url, headers={"X-CSRF-Token": token}).text()
+                    answer = page.request.get(base + url, headers={"X-CSRF-Token": token})
+                    sent = answer.text()
                     page.evaluate("u => htmx.ajax('GET', u, {target: '#form-panel', "
                                   "swap: 'innerHTML'})", url)
-                    page.wait_for_selector(f"#form-panel input[name=name][value='{sink['name']}']")
+                    try:
+                        page.wait_for_selector(
+                            f"#form-panel input[name=name][value='{sink['name']}']")
+                    except Exception:   # (what came instead: for the failure's message)
+                        panel = page.evaluate(
+                            "() => { const p = document.querySelector('#form-panel'); "
+                            "if (!p) return 'no #form-panel'; const n = p.querySelector("
+                            "'input[name=name]'); return [n ? n.outerHTML : 'no name input', "
+                            "getComputedStyle(p).display, p.innerHTML.slice(0, 1500)]; }")
+                        tails = []
+                        for _proc, node_tmp, _log in nodes:
+                            try:
+                                with open(os.path.join(node_tmp, "server.log"), "rb") as fh:
+                                    tails.append(fh.read()[-5000:].decode("utf-8", "replace"))
+                            except OSError as e:
+                                tails.append(str(e))
+                        raise AssertionError(
+                            f"{sink['name']} on {where}: the form did not show; GET {url} -> "
+                            f"{answer.status}, {sent[:400]!r}; #form-panel: {panel!r}; the save "
+                            f"before: {last_save}\n--- this node's log (end):\n{tails[0]}\n"
+                            f"--- the peer's log (end):\n{tails[1]}") from None
                     page.wait_for_timeout(200)
                     real = [tuple(x) for x in page.evaluate(form_data)]
                     if real != browser_post(sent):
@@ -1875,9 +1933,17 @@ def main():
                         problems.append(f"{sink['name']} on {where}: the browser refuses "
                                         f"{refused}")
                         continue
+                    t_save = time.monotonic()
                     with page.expect_response(lambda r: r.request.method == "POST"
                                               and "save" in r.url) as saved:
                         page.click("#form-panel button[type=submit]")
+                    banner = page.evaluate(
+                        "() => (document.querySelector('#form-panel .banner.error') || {})"
+                        ".textContent || ''")
+                    last_save = (f"{sink['name']}: {saved.value.status} after "
+                                 f"{time.monotonic() - t_save:.1f} s, banner {banner!r}")
+                    if banner and node_key:   # (the peer did not answer: what it does)
+                        last_save += f"; the peer: {threads_of(nodes[1][0].pid)}"
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")

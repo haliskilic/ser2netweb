@@ -473,6 +473,7 @@
     var spec = {speed: number(form, "speed") || 1, loops: number(form, "loops"), start_s: number(form, "start_s") || 0,
                 end_s: number(form, "end_s") || 0, ids: val(form, "ids"), exclude: checked(form, "exclude"),
                 direction: val(form, "direction") || "all", step: checked(form, "step")};
+    if (checked(form, "asap")) spec.asap = true;
     if (spec.loops === undefined) spec.loops = 1;
     var remap = val(form, "remap");
     if (remap) {
@@ -483,6 +484,7 @@
       });
     }
     ["gap_ms", "loop_gap_ms", "late_ms", "max_age_ms"].forEach(function (k) { var n = number(form, k); if (n !== undefined) spec[k] = n; });
+    if (spec.asap) delete spec.gap_ms;   // (as fast as possible: no fixed gap either)
     var b = val(form, "bus");
     if (b) spec.bus = b;
     return spec;
@@ -528,23 +530,29 @@
       if (running) {
         var bar = el("progress", "job-progress");
         bar.max = 100;
-        if (prog.percent !== null && prog.percent !== undefined) bar.value = prog.percent;
+        // (a history replay's total is an estimate until its first loop is over: no value)
+        if (!r.estimated && prog.percent !== null && prog.percent !== undefined) bar.value = prog.percent;
         bar.setAttribute("aria-label", t("rp_progress", "Progress"));
         c.appendChild(bar);
       }
       var lines = el("ul", "cell-list rec-lines");
       function line(text) { lines.appendChild(el("li", "", text)); }
-      line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1) || r.frames || 0,
-             r.loop || 0, (+(r.position_s || 0)).toFixed(3), (+(r.duration_s || 0)).toFixed(3)));
-      line(t("rp_timing", "{0} late (at most {1} ms); on the bus {2} ms after their time on average, {3} ms at most.", r.late || 0,
-             r.max_late_ms || 0, r.lag_avg_ms === null || r.lag_avg_ms === undefined ? "–" : r.lag_avg_ms, r.lag_max_ms || 0));
+      if (r.estimated) line(t("rp_stats_about", "{0} frames sent (loop {1}), at {2} s; the range holds at most about {3} records.", r.sent || 0,
+                              r.loop || 0, (+(r.position_s || 0)).toFixed(3), r.frames || 0));
+      else line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1) || r.frames || 0,
+                  r.loop || 0, (+(r.position_s || 0)).toFixed(3), (+(r.duration_s || 0)).toFixed(3)));
+      var lagAvg = r.lag_avg_ms === null || r.lag_avg_ms === undefined ? "–" : r.lag_avg_ms;
+      if (p.asap) line(t("rp_timing_asap", "On the bus {0} ms after they were handed over on average, {1} ms at most.", lagAvg, r.lag_max_ms || 0));
+      else line(t("rp_timing", "{0} late (at most {1} ms); on the bus {2} ms after their time on average, {3} ms at most.", r.late || 0,
+                  r.max_late_ms || 0, lagAvg, r.lag_max_ms || 0));
       var refused = Object.keys(r.refused || {});
       if (refused.length || r.expired || r.failed)
         line(t("rp_refused", "Not sent: {0}", refused.map(function (k) { return CAN.resultText(k) + " × " + r.refused[k]; })
           .concat(r.expired ? [CAN.resultText("expired") + " × " + r.expired] : []).concat(r.failed ? [CAN.resultText("failed") + " × " + r.failed] : []).join(", ")));
-      line(t("rp_settings", "Speed ×{0}, loops {1}{2}.", p.speed, p.loops === 0 ? "∞" : p.loops,
-             (p.ids ? " · " + t("rp_ids", "IDs {0}", (p.exclude ? "¬ " : "") + p.ids) : "") +
-             (p.remap && Object.keys(p.remap).length ? " · " + t("rp_remap", "remap {0}", Object.keys(p.remap).map(function (a) { return a + "→" + p.remap[a]; }).join(", ")) : "")));
+      var more = (p.ids ? " · " + t("rp_ids", "IDs {0}", (p.exclude ? "¬ " : "") + p.ids) : "") +
+                 (p.remap && Object.keys(p.remap).length ? " · " + t("rp_remap", "remap {0}", Object.keys(p.remap).map(function (a) { return a + "→" + p.remap[a]; }).join(", ")) : "");
+      if (p.asap) line(t("rp_settings_asap", "As fast as possible, loops {0}{1}.", p.loops === 0 ? "∞" : p.loops, more));
+      else line(t("rp_settings", "Speed ×{0}, loops {1}{2}.", p.speed, p.loops === 0 ? "∞" : p.loops, more));
       if (r.stopped_by) line(t("rp_stopped_by", "Stopped by {0}.", r.stopped_by));
       c.appendChild(lines);
       if (j.error) c.appendChild(el("div", "banner error", j.error.detail || j.error.code));
@@ -630,6 +638,7 @@
       });
     });
     CAN.whileShown(panel, "replay", 1000, list.refresh);
+    document.addEventListener("can:replay-started", list.refresh);   // (from the history)
     document.addEventListener("can:tab", function (e) { if (e.detail === "replay") loadFiles(); });
     if (!panel.hidden) loadFiles();
   }

@@ -1462,6 +1462,17 @@ hattın değişiklikleri (formu, başlatma ve durdurma, sayfasında ayarlanan ad
 varsayılan olarak kaydedilene kadar bir eşlemeninki gibi canlıdır
 ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)).
 
+Her eşleme gibi her hat da bir **trafik geçmişi** tutar (varsayılan 100 MB): taşıdığı her
+çerçeve, bir oturumun gönderdiği her çerçeve ve sonucu (gönderildi, reddedildi, süresi
+doldu, başarısız), hattı kimlerin kullandığı (kullanıcısı, adresi, giren ve çıkan
+çerçeveleriyle oturumlar) ve hatta ne olduğu (hat durumu ve bus-off, ayarlanan bit
+zamanlaması, kilitler, ödünç vermeler, oynatmalar ve diğer işler, canlı değişiklikler,
+başlatma ve durdurma; her biri kimin yaptığıyla). Tutamadığı çerçeveler sessizce düşmez,
+boşluk olarak sayılır. Geçmişin bir zaman aralığı ya da tek bir oturumu, bir kaydın
+oynatılmasıyla aynı oynatma, gönderim kuralları ve kilitlerle, operatör olarak **hatta
+yeniden oynatılabilir** (Oynatma sekmesinde *Geçmişten oynat…*):
+[`docs/CAN.md`](../CAN.md#traffic-history) (İngilizce).
+
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
 kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
 araçlar için socketcand, SLCAN, cannelloni ve pcapng servisleriyle ulaşır. İstemcide bir

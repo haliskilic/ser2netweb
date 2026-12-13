@@ -14,6 +14,7 @@
   <script src="{{ base }}/static/can-signals.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-record.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-history-replay.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% include "_can_texts.html" %}
@@ -461,5 +462,9 @@
     {% endif %}
   </div>
   {% endif %}
+
+  {# replay from the traffic history: one dialog for the page (the Replay tab's button, the
+     History tab's), outside the tab panels so it shows from any of them #}
+  {% include "_can_history_replay.html" %}
 </section>
 {% endblock %}

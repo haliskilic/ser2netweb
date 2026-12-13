@@ -285,6 +285,9 @@ PORTABLE = [
     "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
     "test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
     "test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
+    "test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
+    "test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
+    "test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

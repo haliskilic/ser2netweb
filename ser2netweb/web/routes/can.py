@@ -349,6 +349,27 @@ class CanCalls:
     def _log(self, c: Caller, text: str) -> None:
         self.state.log(f"{'api' if c.rest else 'web'}: {text} (by {c.label})")
 
+    @staticmethod
+    def _who(c: Caller) -> dict[str, Any]:
+        """The user of a LINE_EVENT by the caller: as the bus's sessions and locks name it
+        (an account, api-token:<name>), and the token it came with when that says more
+        (a personal access token's audit name, "ali (token:laptop)")."""
+        return {"user": c.user, **({"token": c.label} if c.label != c.user else {})}
+
+    async def _note(self, bus_id: str, what: str, c: Caller, **details: Any) -> None:
+        """A LINE_EVENT by the caller in the bus's traffic history, its store opened first
+        when the history is on (a new bus): live-change (change: added, changed, removed),
+        start, stop, restart, as the mappings' (history/capture.py)."""
+        from ...can.history import bus_event
+        history = getattr(self.state, "history", None)
+        if history is not None:
+            from ...history.manager import bus_key
+            try:
+                await history.ensure(bus_key(bus_id))
+            except Exception:  # (bus_event() records nothing when there is no store)
+                pass
+        bus_event(self.state, bus_id, what, **self._who(c), **details)
+
     def _session(self, hub: CanHub, c: Caller, sink: Any = None) -> Session:
         """A session for one call (closed by the caller): it takes no frames, only the
         events of what it does."""
@@ -439,6 +460,7 @@ class CanCalls:
         failed = await self._apply()
         self._log(c, f"CAN bus created: {bus.label()}")
         self._audit(c, "can_bus_create", f"{bus.label()} (live)")
+        await self._note(bus.id, "live-change", c, change="added", name=bus.label())
         resp = self._edited(bus, failed, 201)
         resp.headers["Location"] = proxy.url(request, f"{API_BASE if c.rest else UI_BASE}"
                                                       f"/buses/{bus.id}")
@@ -474,13 +496,17 @@ class CanCalls:
                 except _BAD_INPUT as e:
                     return _error(400, "validation", str(e))
                 _keep_secrets(bus, existing, cleared)
-                same = existing.to_dict() == bus.to_dict()
+                was, now = existing.to_dict(), bus.to_dict()
+                same = was == now
                 if not same:
                     if problem := cfg.can_bus_problem(bus):
                         raise ConfigError(problem)
                     cfg.can_buses[cfg.can_buses.index(existing)] = bus
         except ConfigError as e:
             return _not_saved(e)
+        if not same:   # (before the hub follows: it may start afresh)
+            await self._note(bid, "live-change", c, change="changed", sections=sorted(
+                k for k in set(was) | set(now) if was.get(k) != now.get(k)))
         failed = [] if same else await self._apply()
         if not same:
             self._log(c, f"CAN bus {'patched' if patch else 'updated'}: {bus.label()}")
@@ -499,11 +525,16 @@ class CanCalls:
         bid = request.path_params["bid"]
         cfg = self.state.config
         gone: Optional[CanBusConfig] = None
+        from ...can.history import bus_event
         try:
             async with self.state.edit_config():
                 gone = cfg.get_can_bus(bid) if valid_mapping_id(bid) else None
                 if gone is not None:
                     cfg.can_buses.remove(gone)
+                    # (now, while its line is open: its history stays, the manifest says
+                    # deleted)
+                    bus_event(self.state, bid, "live-change", **self._who(c),
+                              change="removed")
         except ConfigError as e:
             return _not_saved(e)
         if gone is None:
@@ -526,6 +557,8 @@ class CanCalls:
             return _not_found(c)
         was_running = self._hub(bus) is not None
         if action == "restart":
+            if bus.enabled and not self.state.can.lend.is_lent(bus.id):   # (it will run)
+                await self._note(bus.id, "restart", c)
             why = await self.state.can.restart(bus.id)
             if why:
                 return _error(409, "conflict", why if c.rest else _(
@@ -533,6 +566,7 @@ class CanCalls:
             changed = True
         else:
             stop = action == "stop"
+            flipped = False
             try:
                 async with self.state.edit_config(backup=False):
                     stored = self.state.config.get_can_bus(bus.id)
@@ -541,8 +575,11 @@ class CanCalls:
                     bus = stored
                     if bus.enabled == stop:
                         bus.enabled = not stop
+                        flipped = True
             except ConfigError as e:  # (refused: nothing changed; nothing is written)
                 return _not_saved(e)
+            if flipped:   # (before the hub follows: its stop / start come after)
+                await self._note(bus.id, action, c)
             await self._apply()
             changed = was_running == stop
         self._log(c, f"CAN bus {action}: {bus.label()}")
@@ -816,6 +853,8 @@ class CanCalls:
                 stored.tx.periodic.append(job)
         except ConfigError as e:
             return _not_saved(e)
+        await self._note(bus.id, "live-change", c, change="changed", sections=["tx"],
+                         periodic="add", can_id=job.can_id, period_ms=job.period_ms)
         failed = await self._apply()
         detail = f"{bus.label()}: {job.can_id} every {job.period_ms:g} ms"
         self._log(c, f"CAN periodic frame added: {detail}")
@@ -848,6 +887,8 @@ class CanCalls:
         except ConfigError as e:
             return _not_saved(e)
         if gone is not None:
+            await self._note(bus.id, "live-change", c, change="changed", sections=["tx"],
+                             periodic="remove", can_id=gone.can_id, period_ms=gone.period_ms)
             await self._apply()
             detail = f"{bus.label()}: {gone.can_id} every {gone.period_ms:g} ms"
             self._log(c, f"CAN periodic frame removed: {detail}")

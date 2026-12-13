@@ -59,7 +59,7 @@ def test_record_matches_the_files():
     # the CAN pages' scripts
     assert statics - recorded == {"app.css", "app.js", "theme.js", "points.js", "can.js",
                                   "can-trace.js", "can-signals.js", "can-tools.js",
-                                  "can-record.js"}, \
+                                  "can-record.js", "can-history-replay.js"}, \
         "every third-party file is recorded"
     print(f"vendor/npm/package.json records {len(recorded)} files of {len(pkgs)} packages  OK")
 

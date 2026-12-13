@@ -1406,6 +1406,15 @@ frames are acknowledged at all. A bus's changes (its form, start and stop, the a
 settings set on its page) are live like a mapping's until saved as default
 ([Live and default settings](#live-and-default-settings)).
 
+Like every mapping, every bus keeps a **traffic history** (100 MB by default): every frame
+it carried, every frame a session sent with its result (sent, refused, expired, failed), who
+used the bus (sessions with their user, address, frames in and out) and what happened to it
+(bus state and bus-off, bit timing set, locks, leases, replays and other jobs, live changes,
+start and stop, each with who did it); frames it could not keep are counted as gaps, never
+dropped silently. A time range or one session of it can be **replayed to the bus**, as an
+operator, through the same replay, transmit policy and locks as a recording
+(*Replay from the history…* on the Replay tab): [`docs/CAN.md`](CAN.md#traffic-history).
+
 From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
 log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
 cansend-like `send`, `pcap` for `| wireshark -k -i -`, the bit rate, locks), a python-can
