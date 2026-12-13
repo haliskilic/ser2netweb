@@ -350,6 +350,23 @@ def build_api_routes(state: AppState) -> list[Route]:
         body.pop("status", None)     # read-only fields
         body.pop("live_change", None)
         body.pop("saved", None)
+        # the probe of the new regular expressions before the lock (it may take seconds:
+        # every other change would wait); under it, a rule still untested means the mapping
+        # changed meanwhile (412: send it again)
+        tested: set[str] = set()
+        before = state.config.get_mapping(mid)
+        if before is not None:
+            try:
+                ahead = MappingConfig.from_dict({**merge_patch(before.to_dict(), body),
+                                                 "id": mid})
+            except _BAD_INPUT:
+                ahead = None   # (refused under the lock, with the reason)
+            if ahead is not None:
+                try:
+                    tested = await ops.check_content_rules(ahead, before)
+                except ConfigError as e:
+                    return JSONResponse({"error": "validation", "detail": str(e)},
+                                        status_code=400)
         try:
             async with state.edit_config():
                 existing = state.config.get_mapping(mid)
@@ -373,9 +390,10 @@ def build_api_routes(state: AppState) -> list[Route]:
                     mapping.validate()
                     mapping.validate_input()
                     await _check_tls_files(mapping)
-                    await ops.check_content_rules(mapping, existing)
                 except _BAD_INPUT as e:  # ConfigError is a ValueError
                     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
+                if ops.unprobed_rules(mapping, existing, tested):
+                    raise ops.StaleRevision(mid)
                 same = existing.to_dict() == mapping.to_dict()
                 if not same:
                     state.config.mappings[state.config.mappings.index(existing)] = mapping
@@ -915,16 +933,17 @@ _NOTES = {
     ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
                               "syntax; refused when it doesn't compile, matches an empty text "
                               "or, new or changed, one search of a test text takes more than "
-                              "1 s on this node, twice; a shape that can take very long, such "
+                              "1 s on this node, twice, or its test can't be finished within "
+                              "the 5 s an edit's test may take; a shape that can take very long, such "
                               "as (a+)+, or one whose test search took more than 25 ms gets a "
                               "`warnings` entry; it runs in a process of its own, one search "
                               "reads at most 1024 characters, and a rule with a search over "
                               "100 ms of processor time in three batches within 10 minutes is "
                               "switched off); hex: bytes such as \"02 FF 10\". Text and regex "
                               "are matched line by line (CR or LF ends a line; a line once it "
-                              "is complete, what the device sends also after 1 s without new "
-                              "traffic, such as a prompt) in the mapping's console_encoding, "
-                              "hex in the raw bytes.",
+                              "is complete, and after a pause without new traffic: 1 s for "
+                              "what the device sends, such as a prompt, 5 s for what is sent "
+                              "to it) in the mapping's console_encoding, hex in the raw bytes.",
     ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
                                         "(enabled false; notification content_rule_off). "
                                         "Cleared when the rule is enabled again.",

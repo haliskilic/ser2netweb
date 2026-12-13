@@ -9,8 +9,10 @@ two lines. A line is searched when it is complete (Lines): once its line end cam
 while it grows past LINE_MAX characters, in parts (each beginning with the last LINE_MAX -
 STEP characters of the one before). What a device sends is also searched once it got no
 new traffic for IDLE_S (a prompt such as "login:" waits for no line end); what is sent to
-a device only at its line end (a typed command takes effect on Enter: a pause in typing is
-no line end). A line is never searched while it is still arriving (OK$ is not matched by
+a device once it got none for TX_IDLE_S (past a pause in typing, but a command sent without
+a line end, by MQTT or a poll string, is searched too). The pauses are measured on the
+monotonic clock (time.monotonic_ns of each read), so a step of the system clock changes
+nothing. A line is never searched while it is still arriving (OK$ is not matched by
 "status OK" of "status OK, but degraded"), and each occurrence is counted once: a match
 that reached the end of a line searched at a pause is not counted again when the line goes
 on (its excerpt shows the line up to the pause). A regular expression reads at most WINDOW characters per search: a line
@@ -63,6 +65,7 @@ STEP = LINE_MAX // 2       # ... and how much of a part the next one begins with
 WINDOW = 1024              # characters one regex search reads at most (contentworker)
 WINDOW_STEP = WINDOW // 2  # ... and how far apart the windows of a longer line are
 IDLE_S = 1.0               # a device's line that got no new traffic this long is searched
+TX_IDLE_S = 5.0            # ... and what is sent to a device (past a pause in typing)
 LIMIT_S = 0.1              # processor time one regex search of a line (or window) may take
 STRIKES = 3                # searches over it within STRIKE_WINDOW_S switch the rule off
 STRIKE_WINDOW_S = 600.0
@@ -432,17 +435,18 @@ class Segment(NamedTuple):
     line that stopped growing (idle: its end counts as the line's end), or the stable part
     of a line longer than LINE_MAX (`cut1`: it goes on). `cut0`: it begins inside a line
     whose beginning was searched before; a match ending at or before `skip` was found
-    then. `marks`: (end offset, time ns) of the reads it came from, in order. `defer`: a
-    match ending in the last `defer` characters is left to the next segment, which begins
-    with them and more (a part of a long line: what goes on may change such a match), so
-    each match is counted once, by where it ends."""
+    then. `marks`: (end offset, time ns[, monotonic ns]) of the reads it came from, in
+    order. `defer`: a match ending in the last `defer` characters is left to the next
+    segment, which begins with them and more (a part of a long line: what goes on may
+    change such a match), so each match is counted once, by where it ends."""
     text: str
     cut0: bool
     cut1: bool
     skip: int
-    marks: tuple[tuple[int, int], ...]
+    marks: tuple[tuple[int, ...], ...]
     defer: int = 0
     base: int = 0      # where text[0] is in its direction's text (Lines.base)
+    start0: int = -1   # where its first line began in that text (-1: at text[0])
 
     @property
     def last(self) -> int:
@@ -459,21 +463,34 @@ class Segment(NamedTuple):
         """text[at:end] as a segment of its own (split)."""
         if at == 0 and end == len(self.text):
             return self
-        marks: list[tuple[int, int]] = []
-        for e, t in self.marks:
-            if e > at:
-                marks.append((e - at, t))
-                if e >= end:
+        marks: list[tuple[int, ...]] = []
+        for mark in self.marks:
+            if mark[0] > at:
+                marks.append((mark[0] - at, *mark[1:]))
+                if mark[0] >= end:
                     break
         return Segment(self.text[at:end], self.cut0 and at == 0,
                        self.cut1 and end == len(self.text), max(0, self.skip - at),
                        tuple(marks), self.defer if end == len(self.text) else 0,
-                       self.base + at)
+                       self.base + at, self.start0 if at == 0 else self.base + at)
+
+    def line_start(self, pos: int) -> int:
+        """Where (in the direction's text, as base) the line holding `pos` began."""
+        lo = self.text.rfind("\n", 0, pos) + 1
+        return self.start0 if lo == 0 and self.start0 >= 0 else self.base + lo
+
+    def _mark(self, pos: int) -> tuple[int, ...]:
+        at = bisect.bisect_right([mark[0] for mark in self.marks], pos)
+        return self.marks[min(at, len(self.marks) - 1)] if self.marks else (0, 0)
 
     def time_at(self, pos: int) -> int:
         """When the traffic at `pos` came (time.time_ns() of its read)."""
-        at = bisect.bisect_right([end for end, _ts in self.marks], pos)
-        return self.marks[min(at, len(self.marks) - 1)][1] if self.marks else 0
+        return self._mark(pos)[1]
+
+    def mono_at(self, pos: int) -> int:
+        """... on the monotonic clock (time.monotonic_ns(); its time_ns where none came)."""
+        mark = self._mark(pos)
+        return mark[2] if len(mark) > 2 else mark[1]
 
     def excerpt(self, start: int, end: int) -> str:
         """The match's line (or the part of it in this segment) around it."""
@@ -524,39 +541,52 @@ class Lines:
         self.window = window
         self.idle_s = idle_s
         self.pending = ""            # the line so far (no LF in it)
-        self.marks: list[tuple[int, int]] = []
+        self.marks: list[tuple[int, ...]] = []
         self.cut = False             # its beginning was dropped (a part was searched)
         self.seen = 0                # characters of it searched already (idle, a part)
+        self.mono = 0                # the last read (time.monotonic_ns())
         Lines._bases += 1
         self.base = Lines._bases << 48
+        self.start = self.base       # where the line so far began (parts drop its start)
 
     def reset(self) -> None:
         """Start afresh (a gap): what comes next doesn't follow on from the line so far."""
         self.base += len(self.pending) + 1
+        self.start = self.base
         self.pending, self.marks, self.cut, self.seen = "", [], False, 0
+
+    @property
+    def waiting(self) -> bool:
+        """A line that will get a look once it got no new traffic (idle_s)."""
+        return self.idle_s is not None and bool(self.pending) and \
+            self.seen < len(self.pending)
 
     def _segment(self, n: int, cut1: bool, keep: int) -> Segment:
         """pending[:n] as a segment; what is kept of pending from then on: pending[n -
         keep:] (keep: the context a part of a long line leaves; the matches ending in its
         second half are the next part's)."""
         seg = Segment(self.pending[:n], self.cut, cut1, self.seen,
-                      tuple(self.marks[:bisect.bisect_left([e for e, _t in self.marks], n)
-                                       + 1]), keep // 2, self.base)
+                      tuple(self.marks[:bisect.bisect_left([m[0] for m in self.marks], n)
+                                       + 1]), keep // 2, self.base, self.start)
         drop = n - keep
         self.pending = self.pending[drop:]
-        self.marks = [(e - drop, t) for e, t in self.marks if e - drop > 0]
+        self.marks = [(m[0] - drop, *m[1:]) for m in self.marks if m[0] - drop > 0]
         self.base += drop
+        if not cut1:
+            self.start = self.base   # (a new line begins)
         return seg
 
-    def feed(self, chunks: list[tuple[str, int]]) -> list[Segment]:
-        """The segments the new text (normalized: normalize) gives: (text, time ns) per
-        read."""
+    def feed(self, chunks: list[tuple[Any, ...]]) -> list[Segment]:
+        """The segments the new text (normalized: normalize) gives: (text, time ns[,
+        monotonic ns]) per read."""
         parts, size = [self.pending], len(self.pending)
-        for text, ts in chunks:   # (joined once: a long batch of small reads stays linear)
+        for chunk in chunks:   # (joined once: many small reads stay linear)
+            text, ts = chunk[0], chunk[1]
             if text:
                 parts.append(text)
                 size += len(text)
-                self.marks.append((size, ts))
+                self.mono = chunk[2] if len(chunk) > 2 else ts
+                self.marks.append((size, ts, self.mono))
         self.pending = "".join(parts)
         out = []
         k = self.pending.rfind("\n")
@@ -573,26 +603,27 @@ class Lines:
         return out
 
     def idle(self, now_ns: Optional[int] = None) -> Optional[Segment]:
-        """The line so far, when it got no new traffic for idle_s by `now_ns` (time.time_ns();
-        None: at once, as before a gap) and not all of it was searched: its end counts as the
-        line's end (a prompt). None else, and always for a Lines without idle_s unless
-        `now_ns` is None."""
+        """The line so far, when it got no new traffic for idle_s by `now_ns`
+        (time.monotonic_ns(), as the reads' own; None: at once, as before a gap) and not all
+        of it was searched: its end counts as the line's end (a prompt). None else, and
+        always for a Lines without idle_s unless `now_ns` is None."""
         if not self.pending or self.seen >= len(self.pending):
             return None
         if now_ns is not None and (self.idle_s is None or not self.marks or
-                                   now_ns - self.marks[-1][1] < self.idle_s * 1e9):
+                                   now_ns - self.mono < self.idle_s * 1e9):
             return None
         seg = Segment(self.pending, self.cut, False, self.seen, tuple(self.marks), 0,
-                      self.base)
+                      self.base, self.start)
         self.seen = len(self.pending)
         return seg
 
 
 class Found(NamedTuple):
     """What a rule found in one look: how many matches, and the first `samples` of them
-    (time ns, excerpt), in order."""
+    (time ns, excerpt), in order, with their reads' monotonic times (`monos`)."""
     total: int
     samples: list[tuple[int, str]]
+    monos: tuple[int, ...] = ()
 
 
 def find_text(segs: list[Segment], pattern: str, samples: int) -> Found:
@@ -602,6 +633,7 @@ def find_text(segs: list[Segment], pattern: str, samples: int) -> Found:
     is the next segment's)."""
     count = 0
     out: list[tuple[int, str]] = []
+    monos: list[int] = []
     n = len(pattern)
     for seg in segs:
         text, last = seg.text, seg.last
@@ -615,8 +647,9 @@ def find_text(segs: list[Segment], pattern: str, samples: int) -> Found:
         while i != -1 and len(out) < samples:
             if i + n > seg.skip:
                 out.append((seg.time_at(i), seg.excerpt(i, i + n)))
+                monos.append(seg.mono_at(i))
             i = text.find(pattern, i + n, last)
-    return Found(count, out)
+    return Found(count, out, tuple(monos))
 
 
 class HexMatcher:
@@ -632,25 +665,27 @@ class HexMatcher:
         self.tail = b""
         self.free = 0      # where in tail a match may begin: after the last one
 
-    def feed(self, chunks: list[tuple[bytes, int]], samples: int) -> Found:
-        """(bytes, time ns) per read."""
-        data = b"".join(b for b, _t in chunks)
+    def feed(self, chunks: list[tuple[Any, ...]], samples: int) -> Found:
+        """(bytes, time ns[, monotonic ns]) per read."""
+        data = b"".join(c[0] for c in chunks)
         if not data:
             return Found(0, [])
         n = len(self.needle)
         buf = self.tail + data
         marks, at = [], len(self.tail)
-        for b, ts in chunks:
-            at += len(b)
-            marks.append((at, ts))
+        for chunk in chunks:
+            at += len(chunk[0])
+            marks.append((at, chunk[1], chunk[2] if len(chunk) > 2 else chunk[1]))
         start = max(self.free, len(self.tail) - (n - 1))
         count = buf.count(self.needle, start)
         out: list[tuple[int, str]] = []
+        monos: list[int] = []
         after = start
         i = buf.find(self.needle, start) if count else -1
         while i != -1 and len(out) < samples:
-            k = bisect.bisect_right([e for e, _t in marks], i)
-            out.append((marks[min(k, len(marks) - 1)][1], hex_excerpt(buf, i, i + n)))
+            mark = marks[min(bisect.bisect_right([m[0] for m in marks], i), len(marks) - 1)]
+            out.append((mark[1], hex_excerpt(buf, i, i + n)))
+            monos.append(mark[2])
             after = i + n
             i = buf.find(self.needle, after)
         if count > len(out):   # (the last occurrence's end: none may begin before it)
@@ -658,7 +693,7 @@ class HexMatcher:
         keep = buf[-max(n - 1, EXCERPT_CONTEXT):]
         cut = len(buf) - len(keep)
         self.tail, self.free = keep, max(0, after - cut)
-        return Found(count, out)
+        return Found(count, out, tuple(monos))
 
 
 def decoder(encoding: str) -> Any:

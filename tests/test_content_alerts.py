@@ -34,6 +34,7 @@ Run: python3 tests/test_content_alerts.py
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import email
 import email.policy
@@ -45,6 +46,7 @@ import signal
 import socket
 import socketserver
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -187,19 +189,32 @@ def test_boundaries():
         f = Feed("regex", pattern)
         total = f.feed(parts[0]).total + f.idle().total + f.feed(parts[1]).total
         assert total == want, (pattern, total)
-    # ... a look at the pause only once the line got no new traffic for IDLE_S; what is sent
-    # to a device (Lines without idle_s) only at its line end: a pause in typing is none
+    # L9: a greedy match that reached a pause in a line longer than a window, counted once
+    line = ("x" * 51 + "ERROR") * 80
+    one = Feed("regex", r"ERROR.*")
+    whole = one.feed(line + "\n").total
+    paused = Feed("regex", r"ERROR.*")
+    total = paused.feed(line[:4000]).total + paused.idle().total
+    total += paused.feed(line[4000:] + "\n").total
+    assert total == whole, (total, whole)
+    # ... a look at the pause only once the line got no new traffic for IDLE_S, on the
+    # monotonic clock (L1: the reads' time.time_ns may step); what is sent to a device after
+    # TX_IDLE_S (L5: past a pause in typing, but a command sent without a line end is found)
     lines = Lines()
-    lines.feed([("reboot", 1_000_000_000)])
+    lines.feed([("reboot", 10 ** 18, 1_000_000_000)])
     assert lines.idle(1_000_000_000 + int(contentrules.IDLE_S * 1e9) - 1) is None
     assert lines.idle(1_000_000_000 + int(contentrules.IDLE_S * 1e9)) is not None
-    typed = Lines(idle_s=None)
-    typed.feed([("reboot", 1)])
-    assert typed.idle(10 ** 15) is None and typed.idle() is not None, "(a gap: searched)"
+    typed = Lines(idle_s=contentrules.TX_IDLE_S)
+    typed.feed([("REBOOT", 1, 1)])
+    assert typed.idle(1 + int(contentrules.IDLE_S * 1e9) * 2) is None
+    assert typed.idle(1 + int(contentrules.TX_IDLE_S * 1e9)) is not None
+    never = Lines(idle_s=None)
+    never.feed([("reboot", 1)])
+    assert never.idle(10 ** 15) is None and never.idle() is not None, "(a gap: searched)"
     print("line boundaries: OK$, ERR(?!OR), \\bFAIL\\b no false match; TEMP=(\\d+) and \\d{3,} "
-          "whole; one occurrence counts once; a prompt found once it got no new traffic for "
-          f"{contentrules.IDLE_S:g} s, a match at a pause not counted again; what is sent to a "
-          "device searched at its line end only  OK")
+          "whole; one occurrence counts once (a greedy match at a pause too); a prompt found "
+          f"once it got no new traffic for {contentrules.IDLE_S:g} s (monotonic), what is sent "
+          f"to a device after {contentrules.TX_IDLE_S:g} s  OK")
 
 
 class SpyRegex:
@@ -223,7 +238,7 @@ def search(spy, segs) -> contentworker._Search:
     """The worker's search of segments, in this process (no time limit)."""
     s = contentworker._Search(spy, spy.regex.pattern, SAMPLES, False, 10.0, Quiet())
     for i, seg in enumerate(segs):
-        s.segment(i, [seg.text, seg.cut0, seg.cut1, seg.skip, seg.defer, seg.base],
+        s.segment(i, [seg.text, seg.cut0, seg.cut1, seg.skip, seg.defer, seg.base, seg.start0],
                   contentworker._line_ranges(seg.text), False)
     return s
 
@@ -295,6 +310,25 @@ def test_line_cap():
     assert s.count == 0, "a lookahead saw the next line"
     s = search(SpyRegex(r"(?<=FATAL\n)x"), Lines().feed([("FATAL\nx\n", 1)]))
     assert s.count == 0, "a lookbehind saw the line before"
+    s = search(SpyRegex(r"FAIL\z"), Lines().feed([("FAIL\nok FAIL\n", 1)]))
+    assert s.count == 2, "\\z is a line's end"
+    # L8: an expression with a lookaround: each line its own subject, one time limit for a
+    # group of them (not a guarded search per line)
+    spy = SpyRegex(r"ERROR(?= \d)")
+    s = search(spy, Lines().feed([("ERROR 1 x\n" * 300, 1)]))
+    assert s.count == 300 and len(spy.lengths) == 300, (s.count, len(spy.lengths))
+    # L3: an earlier look's lines and windows are not searched again
+    lines = Lines()
+    lines.feed([("q" * 3000 + "NEEDLE-1 ", 1, 1)])
+    first = lines.idle()
+    rest = lines.feed([("NEEDLE-2\n", 2, 2)])
+    spy = SpyRegex(r"NEEDLE-\d")
+    a = search(spy, [first])
+    looked = len(spy.lengths)
+    spy.lengths.clear()
+    b = search(spy, rest)
+    assert (a.count, b.count) == (1, 1) and looked >= 5 and len(spy.lengths) <= 2, \
+        (a.count, b.count, looked, spy.lengths)
     # where a long line was cut, ^ is no line start
     a = Feed("regex", "^START")
     assert a.feed("q" * (contentrules.LINE_MAX + 10)).total == 0
@@ -391,14 +425,18 @@ def test_probe():
     searches takes many times the limit (REFUSE_S), measured twice (the process warmed up
     first); one over the limit or near it is warned about, on this machine; only fast
     verdicts are kept (at most PROBED_MAX); only new or changed patterns are probed, so a
-    rule already stored never holds up an edit."""
+    rule already stored never holds up an edit. L10: texts made of the pattern's own
+    characters ((b+)+$). L2: a test the process could not finish refuses, and keeps nothing.
+    M2: one edit's test takes at most PROBE_S; a pattern not tested by then is refused."""
     prober = contentworker.Prober()
-    pats = [r"(a+)+$", r".*a.*b", r"^(\w+\s)*\w+$", r"TEMP=(\d+)", r"\w+=\d+", r"[0-9]+x"]
+    pats = [r"(a+)+$", r"(b+)+$", r".*a.*b", r"^(\w+\s)*\w+$", r"TEMP=(\d+)", r"\w+=\d+",
+            r"[0-9]+x"]
     assert max(len(t) for t in contentworker._probe_lines()) == WINDOW
+    assert contentworker._pattern_lines(r"(b+)+$")[0] == "b" * 47 + "!"
     begun = time.monotonic()
-    slow = prober.slow(pats)
+    slow, untested = prober.slow(pats, budget=60.0)   # (two refusals take 2 s each)
     took = time.monotonic() - begun
-    assert set(slow) == {r"(a+)+$"}, slow
+    assert set(slow) == {r"(a+)+$", r"(b+)+$"} and not untested, (slow, untested)
     assert r"(a+)+$" not in contentrules.PROBED, "a slow verdict is not kept"
     assert contentrules.regex_warning(r"^(\w+\s)*\w+$"), "warned about, but not slow"
     # what the probe measured is kept for the edit's warning; \w+=\d+ and [0-9]+x take a
@@ -412,7 +450,8 @@ def test_probe():
         "ms on this machine, more than the 100 ms a search may take: traffic like it would " \
         "switch the rule off." in over[0], over
     begun = time.monotonic()
-    assert prober.slow(pats[1:]) == {} and time.monotonic() - begun < 0.05, "kept per pattern"
+    assert prober.slow(pats[2:]) == ({}, []) and time.monotonic() - begun < 0.05, \
+        "kept per pattern"
     m = mapping([{"match": "regex", "pattern": r"(a+)+$"},
                  {"name": "Words", "match": "regex", "pattern": r"^(\w+\s)*\w+$"},
                  {"match": "regex", "pattern": r"(a|a)*b", "enabled": False}])
@@ -449,6 +488,32 @@ def test_probe():
         raise AssertionError("a rule switched on was not probed")
     del m.options.content_rules[0]
     asyncio.run(ops.check_content_rules(m))   # (the disabled (a|a)*b is not tried)
+    # M2: one edit's test is bounded; what it could not get to is refused, and not kept
+    many = [rf".{{0,55}}.{{0,55}}.{{0,55}}x{i}" for i in range(16)]
+    budget = contentworker.PROBE_S
+    contentworker.PROBE_S = 1.5
+    try:
+        begun = time.monotonic()
+        slow, untested = prober.slow(many)
+        capped = time.monotonic() - begun
+        assert not slow and untested and capped < 1.5 + 1.5, (slow, untested, capped)
+        assert not any(p in contentrules.PROBED for p in untested)
+        try:
+            asyncio.run(ops.check_content_rules(mapping(
+                [{"match": "regex", "pattern": p + "y"} for p in many])))
+        except ConfigError as e:
+            assert "its regular expression could not be tested within 1.5 s" in str(e), str(e)
+        else:
+            raise AssertionError("an untested pattern was taken")
+    finally:
+        contentworker.PROBE_S = budget
+    # L2: a test the process can't finish (held up twice): refused, nothing kept
+    with worker_module():
+        held = contentworker.Prober("s2n_test_workers:hang")
+        held.kill_s = 0.3
+        slow, untested = held.slow([r"HELD (\d+)"])
+        assert list(slow) == [r"HELD (\d+)"] and "its test did not finish" in slow[r"HELD (\d+)"] \
+            and r"HELD (\d+)" not in contentrules.PROBED, (slow, untested)
     # N11: the kept verdicts are bounded
     most = contentrules.PROBED_MAX
     contentrules.PROBED_MAX = 3
@@ -458,11 +523,11 @@ def test_probe():
             contentrules.PROBED
     finally:
         contentrules.PROBED_MAX = most
-    print(f"edit-time probe ({WINDOW}-character windows): (a+)+$ refused (twice over "
-          f"{contentworker.REFUSE_S:g} s; {took:.1f} s for six patterns), .*a.*b warned about "
-          "(over the limit on this machine), ^(\\w+\\s)*\\w+$ warned about, \\w+=\\d+ and "
-          "[0-9]+x fast; only new or changed patterns probed; only fast verdicts kept, at "
-          "most PROBED_MAX  OK")
+    print(f"edit-time probe ({WINDOW}-character windows and the pattern's own characters): "
+          f"(a+)+$ and (b+)+$ refused ({took:.1f} s for seven patterns), .*a.*b warned about "
+          "(over the limit here), \\w+=\\d+ and [0-9]+x fast; only new or changed patterns "
+          f"probed; one edit's test capped ({capped:.1f} s with a 1.5 s cap, the rest refused); "
+          "a held-up test refuses; only fast verdicts kept, at most PROBED_MAX  OK")
 
 
 # ------------------------------------------------------------------------------ config
@@ -623,8 +688,8 @@ async def watcher_checks():
     seen: list = []                      # the recorders: every match
     reported: list[ContentMatch] = []    # the notifications: once per the rule's interval
     report = cw.report
-    cw.report = lambda match, token=None: (   # type: ignore[method-assign]
-        reported.append(match), report(match, token))
+    cw.report = lambda match, token=None, logged=False: (   # type: ignore[method-assign]
+        reported.append(match), report(match, token, logged))
     remove = cw.add_recorder(seen.append)
     cw.add_recorder(lambda match: 1 / 0)
     await cw.start()
@@ -721,9 +786,13 @@ async def watcher_history():
     new match needed); notifications still go once per the rule's interval."""
     m = mapping([{"name": "Err", "pattern": "ERR", "min_interval_s": 3600}], id="cw0000000004")
     st = FakeState([m])
-    clock = [10 ** 18]
-    wall = contentwatch.wall_ns
-    contentwatch.wall_ns = lambda: clock[0]
+    clock, mono = [10 ** 18], [10 ** 12]
+    wall, monotonic = contentwatch.wall_ns, contentwatch.mono_ns
+
+    def tick(ns: int) -> None:
+        clock[0] += ns
+        mono[0] += ns
+    contentwatch.wall_ns, contentwatch.mono_ns = (lambda: clock[0]), (lambda: mono[0])
     cw = ContentWatch(st)
     seen: list = []
     cw.add_recorder(seen.append)
@@ -731,14 +800,14 @@ async def watcher_history():
     try:
         runner = st.runners[m.id]
         for i in range(25):
-            clock[0] += 1000
+            tick(1000)
             runner.send(FROM_DEVICE, f"ERR {i}\n".encode())
         assert await until(lambda: len(seen) == contentwatch.HISTORY_MAX), seen
         await asyncio.sleep(0.3)
         assert [s.excerpt for s in seen] == [f"ERR {i}" for i in range(10)], seen
         times = [s.time_ns for s in seen]
         assert times == sorted(times) and len(set(times)) == 10, "each its read's time"
-        clock[0] += int(contentwatch.HISTORY_WINDOW_S * 1e9)   # (the window closes)
+        tick(int(contentwatch.HISTORY_WINDOW_S * 1e9))   # (the window closes)
         assert await until(lambda: len(seen) == 11, 3), seen
         off = seen[-1]
         assert isinstance(off, contentwatch.ContentSuppressed) and off.suppressed == 15 and \
@@ -749,8 +818,17 @@ async def watcher_history():
         assert seen[-1].excerpt == "ERR last", seen[-1]
         notified = [e for e in st.notifier.emitted if e[0] == "content_match"]
         assert len(notified) == 1 and ":\nERR 0\n" in notified[0][3], notified
+        # L1: the system clock steps back an hour: the windows follow the monotonic clock
+        clock[0] -= 3600 * 10 ** 9
+        tick(int(contentwatch.HISTORY_WINDOW_S * 1e9))
+        n = len(seen)
+        for i in range(3):
+            tick(1000)
+            runner.send(FROM_DEVICE, f"ERR after {i}\n".encode())
+        assert await until(lambda: len(seen) == n + 3), seen[n:]
+        assert [s.excerpt for s in seen[n:]] == [f"ERR after {i}" for i in range(3)]
     finally:
-        contentwatch.wall_ns = wall
+        contentwatch.wall_ns, contentwatch.mono_ns = wall, monotonic
         await cw.stop()
     # the time of each match is that of its read, not the batch's
     lines = Lines()
@@ -787,6 +865,7 @@ async def watcher_batches():
                           for i, r in enumerate(m.options.content_rules)))
     rules = list(enumerate(m.options.content_rules))
     w = cw._build(m, rules, sig, None)
+    cw._watched[m.id] = w
     gap = contentwatch._GAP
 
     async def scan(items) -> list:
@@ -802,7 +881,8 @@ async def watcher_batches():
     try:
         got = await scan([(1, TO_DEVICE, b"xAx")])
         assert sorted(s.rule for s in got) == ["to lab", "to ops"], got
-        w = cw._build(m, rules + [(4, ContentRule(name="q", pattern="Q"))], sig + ("x",), w)
+        w = cw._build(m, rules + [(5, ContentRule(name="q", pattern="Q"))], sig + ("x",), w)
+        cw._watched[m.id] = w
         now[0] += 2
         got = await scan([(2, TO_DEVICE, b"A"), (3, TO_DEVICE, b"xAB")])
         for name in ("to ops", "to lab"):   # (each its own matcher: no text twice)
@@ -818,12 +898,26 @@ async def watcher_batches():
         assert sorted((s.rule, s.direction) for s in got if s.rule in ("alarm", "text")) == [
             ("alarm", "from_device"), ("alarm", "to_device"), ("text", "from_device"),
             ("text", "to_device")], got
-        # N9: at a gap a device's line in progress is searched first; a command typed but not
-        # entered is not
+        # N9 / L5: at a gap the lines in progress are searched first, both directions (a
+        # command sent without a line end, by MQTT or a poll string, is not lost)
+        now[0] += 2
         got = await scan([(8, FROM_DEVICE, b"PANIC: watchdog"), (8, TO_DEVICE, b"PANIC x"),
                           (0, gap, b"")])
-        assert [(s.rule, s.direction, s.excerpt) for s in got if s.rule == "panic"] == [
-            ("panic", "from_device", "PANIC: watchdog")], got
+        assert sorted((s.rule, s.direction, s.excerpt) for s in got if s.rule == "panic") == [
+            ("panic", "from_device", "PANIC: watchdog"), ("panic", "to_device", "PANIC x")], got
+        # L4: pieces queued for the regular expressions use the rules the mapping has when
+        # they are searched: none once the mapping is gone, the new ones after a change
+        now[0] += 2
+        n = len(seen)
+        w.tap._items = [(9, FROM_DEVICE, b"ALARM 1\n")]
+        await asyncio.to_thread(cw._scan, w)
+        cw._watched.pop(m.id, None)
+        for jobs in list(cw._jobs.values()):
+            while jobs:
+                job, side, segs, _size = jobs.popleft()
+                await asyncio.to_thread(cw._regex_job, job, side, segs)
+        await asyncio.sleep(0.05)
+        assert [s.rule for s in seen[n:] if s.rule == "alarm"] == [], seen[n:]
     finally:
         cw.worker.stop()
     print("two rules alike: kept apart by a rebuild, each counts once; after a gap neither "
@@ -1211,6 +1305,8 @@ def test_watcher():
     asyncio.run(watcher_limits())
     asyncio.run(regex_fairness())
     asyncio.run(fair_budget())
+    asyncio.run(line_strikes())
+    asyncio.run(suppressed_once())
     asyncio.run(loop_share())
 
 
@@ -1241,6 +1337,22 @@ def slow_restart():
     from ser2netweb.contentworker import worker_main
     return worker_main()
 """
+
+
+@contextlib.contextmanager
+def worker_module():
+    """TEST_WORKERS as the module s2n_test_workers, importable by a worker process."""
+    import shutil
+    import sys as _sys
+    folder = tempfile.mkdtemp(prefix="s2n_content_workers_")
+    with open(os.path.join(folder, "s2n_test_workers.py"), "w", encoding="utf-8") as fh:
+        fh.write(TEST_WORKERS)
+    _sys.path.insert(0, folder)
+    try:
+        yield folder
+    finally:
+        _sys.path.remove(folder)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def test_worker_verdicts():
@@ -1323,6 +1435,10 @@ def test_strike_scope():
         res = w.run(Lines().feed([(text, 1)]), [contentworker.Rule("x", r"(a+)+$|PANIC \d")])
         assert res[0].found.total == 2 and res[0].strike and res[0].unsearched == 0, res
         many = (slow + "\n") * 5 + "PANIC 3\n"
+        # L6: a slow search of a group of short lines, each of them fast: no strike
+        group = w.run(Lines().feed([("abc def\n" * 400, 1)]),
+                      [contentworker.Rule("g", r"[^,]{0,1000}[^,]{0,1000}ERRX")])
+        assert group[0].strike == "" and group[0].found.total == 0, group
         res = w.run(Lines().feed([(many, 1)]), [contentworker.Rule("x", r"(a+)+$|PANIC \d")])
         assert res[0].found.total == 0 and res[0].strike and \
             len(many) - 3 * (len(slow) + 1) <= res[0].unsearched <= len(many) - len(slow), res
@@ -1501,14 +1617,14 @@ async def budgets():
 
 
 async def fair_budget():
-    """N1: the content notifications' budget is shared fairly: a rule sends at most
-    RULE_PER_MINUTE a minute, the rules that notified within RARE_S share REPEAT_SHARE of
-    NOTIFY_PER_MINUTE, so a rare rule (a PANIC) finds room however many regular rules match;
-    a notification held back, or one the notifier could not queue, doesn't start the rule's
-    interval (its matches go into its next one)."""
-    rules = [{"name": f"c{i}", "pattern": f"C{i:02d}", "min_interval_s": 60} for i in range(11)]
-    rules += [{"name": "beat", "pattern": "HB", "min_interval_s": 1},
-              {"name": "panic", "pattern": "PANIC", "min_interval_s": 600}]
+    """N1 / M1 / L11: the content notifications' budget is shared fairly: a rule sends at
+    most RULE_PER_MINUTE a minute, the rules that notified within RARE_S share REPEAT_SHARE
+    of NOTIFY_PER_MINUTE. A notification held back waits, its match logged at once; the
+    content thread tries the waiting ones every tick, the rule whose last notification is the
+    oldest first, so a burst of first alerts all go out within a minute or two, and chatty
+    rules can't starve a regular one. One the notifier could not queue waits the same way."""
+    rules = [{"name": f"r{i:02d}", "pattern": f"R{i:02d}", "min_interval_s": 60}
+             for i in range(12)]
     m = mapping(rules, id="cw0000000009")
     st = FakeState([m])
     st.config.notifications.enabled = True
@@ -1516,54 +1632,155 @@ async def fair_budget():
     now = [1000.0]
     cw = ContentWatch(st, clock=lambda: now[0])
 
-    def notified(name: str = "") -> list:
-        return [e for e in st.notifier.emitted
+    def notified(name: str = "", events=None) -> list:
+        return [e for e in (st.notifier.emitted if events is None else events)
                 if e[0] == "content_match" and (not name or e[4]["extra"]["rule"] == name)]
-
-    async def send(data: bytes, count: int) -> None:
-        st.runners[m.id].send(FROM_DEVICE, data)
-        assert await until(lambda: len(notified()) >= count, 3), (count, notified())
-        await asyncio.sleep(0.3)
-        assert len(notified()) == count, (count, [e[4]["extra"]["rule"] for e in notified()])
-    everything = "".join(f"C{i:02d}\n" for i in range(11)).encode()
     await cw.start()
     try:
-        # the eleven rules' first alerts in a minute: ten go out, the eleventh waits
-        await send(everything, 10)
-        assert not notified("c10") and any("content rule 11 (c10): its notification is held "
-                                           "back" in ln for ln in st.logs), st.logs
-        # a minute later: the ten regular ones share six; c10, and the rare PANIC, go out
+        # twelve rules' first alerts in one second: ten go out, two wait (their matches
+        # logged at once) and go out when the budget has room, with no further match
+        st.runners[m.id].send(FROM_DEVICE,
+                              "".join(f"R{i:02d} up\n" for i in range(12)).encode())
+        assert await until(lambda: len(notified()) == 10), notified()
+        await asyncio.sleep(0.3)
+        assert len(notified()) == 10
+        for name in ("r10", "r11"):
+            assert any(f"content rule '{name}' matched what the device sent: R{name[1:]} up "
+                       "(its notification waits" in ln for ln in st.logs), st.logs
         now[0] += 61
-        await send(everything, 10 + 6 + 1)
-        assert len(notified("c10")) == 1
-        await send(b"PANIC: watchdog\n", 18)
-        # the heartbeat: its first goes out, then it is a regular rule (the share is used up)
-        await send(b"HB\n", 19)
-        for _ in range(3):
-            now[0] += 1.5
-            await send(b"HB\n", 19)
-        # held back, not dropped: a held rule's next notification counts what it missed
-        now[0] += 61
-        await send(b"C09\n", 20)
-        assert notified("c9")[-1][4]["extra"]["more_matches"] == 1, notified("c9")
-        # one the notifier can't queue gives the interval back
+        assert await until(lambda: len(notified()) == 12, 3), notified()
+        assert [e[4]["extra"]["excerpt"] for e in notified()[10:]] == ["R10 up", "R11 up"]
+        # one the notifier can't queue waits again and goes out on a later tick
+        refusals = [2]
 
         def refuse(event, key, name, detail="", **kw):
             st.notifier.emitted.append((event, key, name, detail, kw))
-            return False
+            if refusals[0]:
+                refusals[0] -= 1
+                return False
+            return True
         st.notifier.emit = refuse   # type: ignore[method-assign]
-        await send(b"HB\n", 21)
-        del st.notifier.emit
-        await send(b"HB\n", 22)
-        refused, again = (e[4]["extra"]["more_matches"] for e in notified("beat")[-2:])
-        assert (refused, again) == (3, 4), (refused, again)   # (3 held back, then +1)
-        assert any("not queued: content_match line rule 'beat'" in ln for ln in st.logs)
+        now[0] += 61
+        st.runners[m.id].send(FROM_DEVICE, b"R00 again\n")
+        assert await until(lambda: len(notified("r00")) == 4, 5), notified("r00")
+        assert all(e[4]["extra"]["excerpt"] == "R00 again" for e in notified("r00")[1:])
+        assert any("not queued: content_match line rule 'r00' (it is tried again)" in ln
+                   for ln in st.logs), st.logs
     finally:
+        st.notifier.__dict__.pop("emit", None)
         await cw.stop()
+    # an hour of two chatty rules (a match every second) and a regular one (every 90 s),
+    # driven directly (a fake clock, the ticks by hand): the regular one is notified at
+    # each match, within its interval of the last
+    m2 = mapping([{"name": "hb0", "pattern": "HB0", "min_interval_s": 1},
+                  {"name": "hb1", "pattern": "HB1", "min_interval_s": 1},
+                  {"name": "door", "pattern": "DOOR", "min_interval_s": 60}], id="cw0000000010")
+    st2 = FakeState([m2])
+    st2.config.notifications.enabled = True
+    st2.config.notifications.events = ["content_match"]
+    clock = [0.0]
+    cw2 = ContentWatch(st2, clock=lambda: clock[0])
+    cw2.loop = asyncio.get_running_loop()
+    sig = ("utf-8", "net", ())
+    w = cw2._build(m2, list(enumerate(m2.options.content_rules)), sig, None)
+    cw2._watched[m2.id], cw2._view = w, (w,)
+    hb0, hb1, door = w.rules
+    sent: list[tuple[float, str]] = []
+    cw2.report = lambda match, token=None, logged=False: sent.append(   # type: ignore[method-assign]
+        (clock[0], match.rule))
+    for second in range(3600):
+        clock[0] = float(second)
+        for r in (hb0, hb1) + ((door,) if second % 90 == 30 else ()):
+            cw2._found(w, r, FROM_DEVICE, Found(1, [(second, r.label)]))
+        with cw2._lock:
+            cw2._serve(clock[0])
+        await asyncio.sleep(0)
+    doors = [t for t, name in sent if name == "door"]
+    gaps = [b - a for a, b in zip(doors, doors[1:], strict=False)]
+    assert len(doors) == 40 and max(gaps) <= 120, (len(doors), max(gaps))
+    counts = {name: sum(1 for _t, n in sent if n == name) for name in ("hb0", "hb1")}
+    assert all(c <= contentwatch.RULE_PER_MINUTE * 60 for c in counts.values()), counts
     print(f"fair budget: {contentwatch.NOTIFY_PER_MINUTE} a minute, the regular rules sharing "
-          f"{contentwatch.REPEAT_SHARE}, one rule {contentwatch.RULE_PER_MINUTE}: a rare PANIC "
-          "goes out among eleven chatty rules; what is held back or not queued counts in the "
-          "rule's next one  OK")
+          f"{contentwatch.REPEAT_SHARE}, one rule {contentwatch.RULE_PER_MINUTE}: twelve first "
+          "alerts in a second all out within 61 s, their matches logged at once; one not "
+          "queued goes out on a later tick; beside two chatty rules a regular one got all "
+          f"{len(doors)} of its notifications, at most {max(gaps):.0f} s apart  OK")
+
+
+async def line_strikes():
+    """L3: a line searched again (a look at a pause, the line's end) gives one strike, however
+    often its search is slow; a line that ends where a look reached is not searched again."""
+    if not TIMER:   # (without a CPU timer a search can't be stopped, only the process)
+        print("line strikes: no CPU timer here  SKIP")
+        return
+    m = mapping([{"name": "b", "match": "regex", "pattern": "(b+)+$", "min_interval_s": 1}],
+                id="cw0000000011")
+    st = FakeState([m])
+    mono = [10 ** 12]
+    monotonic = contentwatch.mono_ns
+    contentwatch.mono_ns = lambda: mono[0]
+    cw = ContentWatch(st)
+    await cw.start()
+    try:
+        runner = st.runners[m.id]
+        runner.send(FROM_DEVICE, b"b" * 40 + b"!")
+        await asyncio.sleep(0.3)
+        mono[0] += 2 * 10 ** 9   # (a pause: the line gets its look)
+        assert await until(lambda: strikes(cw, m.id, 0) == 1, 5), st.logs
+        for _ in range(3):   # (more of the line, more looks: each search slow again)
+            runner.send(FROM_DEVICE, b".")
+            await asyncio.sleep(0.3)
+            mono[0] += 2 * 10 ** 9
+            await asyncio.sleep(0.6)
+        runner.send(FROM_DEVICE, b"\n")
+        await asyncio.sleep(0.6)
+        assert strikes(cw, m.id, 0) == 1 and m.options.content_rules[0].enabled is True, \
+            (strikes(cw, m.id, 0), st.logs)
+        runner.send(FROM_DEVICE, b"b" * 40 + b"!\n")   # (another line: its own strike)
+        assert await until(lambda: strikes(cw, m.id, 0) == 2, 5), st.logs
+    finally:
+        contentwatch.mono_ns = monotonic
+        await cw.stop()
+    print("line strikes: a slow line looked at four times, then ended, gave one strike; the "
+          "next slow line its own  OK")
+
+
+async def suppressed_once():
+    """L7: a regex rule's history window is closed (its ContentSuppressed record given) only
+    once the regular expressions have searched what is queued, so a late match of that window
+    makes no second record of it."""
+    m = mapping([{"name": "re", "match": "regex", "pattern": "E", "min_interval_s": 3600}],
+                id="cw0000000012")
+    st = FakeState([m])
+    cw = ContentWatch(st)
+    cw.loop = asyncio.get_running_loop()
+    w = cw._build(m, list(enumerate(m.options.content_rules)), ("utf-8", "net", ()), None)
+    cw._watched[m.id], cw._view = w, (w,)
+    seen: list = []
+    cw.add_recorder(seen.append)
+    mono = [10 ** 12]
+    monotonic = contentwatch.mono_ns
+    contentwatch.mono_ns = lambda: mono[0]
+    try:
+        r = w.rules[0]
+        start = mono[0]
+        cw._emit(cw._found(w, r, FROM_DEVICE, Found(
+            25, [(i, f"E{i}") for i in range(10)], tuple(start + i for i in range(10)))))
+        mono[0] += int(contentwatch.HISTORY_WINDOW_S * 1e9) + 1
+        w.backlog = 100   # (the regex thread is behind: a piece of that window waits)
+        cw._close_windows((w,))
+        late = cw._found(w, r, FROM_DEVICE, Found(5, [(20, "E late")], (start + 20,)))
+        cw._emit(late)
+        w.backlog = 0
+        cw._close_windows((w,))
+        cw._close_windows((w,))
+        await asyncio.sleep(0.05)
+    finally:
+        contentwatch.mono_ns = monotonic
+    offs = [s for s in seen if isinstance(s, contentwatch.ContentSuppressed)]
+    assert [o.suppressed for o in offs] == [20], offs
+    print("history: a window's ContentSuppressed record once, after the queued pieces, "
+          "with all it left out  OK")
 
 
 # ------------------------------------------------------------------------------ upgrade
@@ -1762,6 +1979,27 @@ def test_rest_and_form():
         for change in ({"serial": {"baudrate": 115200}}, {"name": "stored-2"}):
             st, doc = call(srv.base, "PATCH", "/api/v1/mappings/stored000001", change)
             assert st == 200, ("a stored rule held up an unrelated edit", change, st, doc)
+        # M2: a PATCH whose new regular expressions take a while to test holds up no other
+        # edit (the test runs before the configuration lock is taken)
+        slow_rules = [{"match": "regex", "pattern": rf".{{0,55}}.{{0,55}}.{{0,55}}z{i}"}
+                      for i in range(3)]
+        result: dict = {}
+
+        def slow_patch() -> None:
+            begun = time.monotonic()
+            result["a"] = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}",
+                               {"options": {"content_rules": slow_rules}})
+            result["took"] = time.monotonic() - begun
+        thread = threading.Thread(target=slow_patch)
+        thread.start()
+        time.sleep(0.3)
+        begun = time.monotonic()
+        st, doc = call(srv.base, "PATCH", "/api/v1/mappings/stored000001",
+                       {"serial": {"baudrate": 57600}})
+        other = time.monotonic() - begun
+        thread.join(60)
+        assert st == 200 and result["a"][0] == 200, (st, doc, result)
+        assert other < 1.0 and result["took"] > other, (other, result["took"])
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "regex", "pattern": r"^(\w+\s)*\w+$"}]}})
         assert st == 200 and any(w.startswith("Content rule 1: a repeated group")

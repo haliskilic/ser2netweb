@@ -116,22 +116,33 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
 
 
-async def check_content_rules(m: MappingConfig,
-                              stored: Optional[MappingConfig] = None) -> None:
-    """An edit's test of the mapping's new regular expression rules (contentworker.PROBE):
-    each enabled one whose pattern `stored` (the mapping as it is, when one is edited) has
-    not as an enabled regular expression rule. One whose search of a test text takes many
-    times the worker's limit (contentworker.REFUSE_S, twice) is refused with ConfigError (it
-    would be switched off at once); a rule already stored never holds up an edit. One near
-    the limit or over it, and the shapes that may take long, are warned about
-    (MappingConfig.input_warnings). The form, a cluster peer's save, the REST API (POST,
-    PUT, PATCH)."""
+def unprobed_rules(m: MappingConfig, stored: Optional[MappingConfig] = None,
+                   tested: Iterable[str] = ()) -> list[tuple[int, ContentRule]]:
+    """The rules of `m` an edit's probe tests: the enabled regular expressions whose pattern
+    `stored` (the mapping as it is, when one is edited) has not as an enabled regular
+    expression rule, nor `tested` (probed by this request already)."""
     had = {r.pattern for r in (stored.options.content_rules if stored is not None else [])
            if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True}
-    rules = [(i, r) for i, r in enumerate(m.options.content_rules)
-             if r.match == "regex" and r.enabled is True and isinstance(r.pattern, str)
-             and r.pattern not in had and contentrules.regex_problem(r.pattern) is None]
-    slow = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    had.update(tested)
+    return [(i, r) for i, r in enumerate(m.options.content_rules)
+            if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True
+            and isinstance(r.pattern, str) and r.pattern not in had
+            and contentrules.regex_problem(r.pattern) is None]
+
+
+async def check_content_rules(m: MappingConfig,
+                              stored: Optional[MappingConfig] = None) -> set[str]:
+    """An edit's test of the mapping's new regular expression rules (unprobed_rules;
+    contentworker.PROBE), never under the config lock (it may take seconds: every other
+    change would wait), at most contentworker.PROBE_S. One whose search of a test text takes
+    many times the worker's limit (contentworker.REFUSE_S, twice) is refused with
+    ConfigError (it would be switched off at once), as is one the test could not get to in
+    time; a rule already stored never holds up an edit. One near the limit or over it, and
+    the shapes that may take long, are warned about (MappingConfig.input_warnings). The
+    patterns it tested (and passed). The form, a cluster peer's save, the REST API (POST,
+    PUT, PATCH)."""
+    rules = unprobed_rules(m, stored)
+    slow, untested = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
     for i, r in rules:
         if r.pattern in slow:
             raise ConfigError(content_rule_text(i, r, _(
@@ -139,6 +150,13 @@ async def check_content_rules(m: MappingConfig,
                 "may take {1} ms), so the rule would be switched off at once; make the "
                 "regular expression simpler").format(
                     f"{contentworker.REFUSE_S:g}", f"{contentrules.LIMIT_S * 1000:g}")))
+    for i, r in rules:
+        if r.pattern in untested:
+            raise ConfigError(content_rule_text(i, r, _(
+                "its regular expression could not be tested within {0} s (the test of an "
+                "edit's new regular expressions may take that long); save fewer new ones at "
+                "a time, or make them simpler").format(f"{contentworker.PROBE_S:g}")))
+    return {r.pattern for _i, r in rules}
 
 
 def edit_conflict(config: AppConfig, m: MappingConfig) -> str:
