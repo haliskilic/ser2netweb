@@ -144,7 +144,10 @@ def test_requests_and_settings():
     def record(i):
         return resetq.record_of(mapping=f"m{i}", mapping_name=f"M{i}", profile="p",
                                 values={"outlet": str(i)}, outlet=f"o{i}",
-                                target="http://pdu:80", job=f"j{i}", by="admin")
+                                on=resetq.HookRequest(step="on", url=f"http://pdu/on/{i}",
+                                                      method="POST", body="",
+                                                      header="X-Key: s3cret"),
+                                job=f"j{i}", by="admin")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "bootenv", "power-on.json")
         store = resetq.PowerOnStore(path)
@@ -154,7 +157,9 @@ def test_requests_and_settings():
         again = resetq.PowerOnStore(path)
         kept = again.load()["m1"]
         assert kept["profile"] == "p" and kept["values"] == {"outlet": "1"}
-        assert "url" not in json.dumps(kept) and "header" not in kept   # (no secrets kept)
+        # (the power-on request pinned as resolved, secret header included: owner-only)
+        assert kept["request"]["url"] == "http://pdu/on/1" and kept["target"] == "http://pdu:80"
+        assert kept["request"]["header"] == "X-Key: s3cret"
         assert not os.path.exists(path + ".tmp")
         assert not again.disarm("m1", "another token") or again.get("m1")   # (a newer one)
         assert again.disarm("m1", kept["token"]) and again.get("m1") is None
@@ -187,20 +192,47 @@ def test_requests_and_settings():
                 th.join()
             lost += len(resetq.PowerOnStore(path).load()) + len(store.items())
         assert lost == 0, lost
-        # review M5: a file that can't be read is an alarm, moved aside, never overwritten
+        # review M5 / re-review N7: a file that can't be parsed is an alarm, moved aside
+        # (never overwritten), its readable records kept for an admin's review; the alarm
+        # lasts across restarts until acknowledged
+        cut = '{"m1": ' + json.dumps(record(1)) + ', "m2": {"token": "x", "requ'
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write('{"m1": {"profile": "p"')   # (cut off)
+            fh.write(cut)
         bad = resetq.PowerOnStore(path)
-        assert bad.load() == {} and "could not be read" in bad.unreadable, bad.unreadable
+        got = bad.load()
+        assert "could not be parsed" in bad.unreadable, bad.unreadable
+        assert list(got) == ["m1"] and got["m1"]["state"] == "review", got
         aside = [n for n in os.listdir(os.path.dirname(path)) if ".bad-" in n]
         assert len(aside) == 1 and not os.path.exists(path), aside
         bad.arm("m2", record(2))
         with open(os.path.join(os.path.dirname(path), aside[0]), encoding="utf-8") as fh:
-            assert fh.read() == '{"m1": {"profile": "p"'   # (kept as it was)
+            assert fh.read() == cut   # (kept as it was)
+        restarted = resetq.PowerOnStore(path)
+        restarted.load()
+        assert "not acknowledged" in restarted.unreadable, restarted.unreadable
+        assert restarted.get("m1")["state"] == "review" and restarted.get("m2")
+        assert restarted.acknowledge() == aside and not restarted.unreadable
+        again = resetq.PowerOnStore(path)
+        again.load()
+        # (the records under review stay until each is sent or cancelled)
+        assert not again.unreadable and again.get("m1")["state"] == "review" and again.get("m2")
+        # a file that can't be *read* (permissions): alarmed, never moved, never written over
+        if os.name == "posix" and os.geteuid() != 0:
+            os.chmod(path, 0)
+            try:
+                locked = resetq.PowerOnStore(path)
+                assert locked.load() == {} and locked.transient, locked.unreadable
+                assert "could not be read" in locked.unreadable and os.path.exists(path)
+                raises(locked.arm, "m3", record(3), exc=OSError)
+                assert not locked.reload()
+            finally:
+                os.chmod(path, 0o600)
+            assert locked.reload() and locked.get("m2") and not locked.unreadable
     print("requests: two steps with their own URL, method and body; parameters encoded, "
           "never in a host; nothing made without the on; URLs needed; secrets REDACTED; "
-          "settings; the power-on store (no secrets, concurrent arms lose nothing, an "
-          "unreadable file an alarm)  OK")
+          "settings; the power-on store (the request pinned, owner-only; concurrent arms "
+          "lose nothing; a file that can't be parsed an alarm until acknowledged, its "
+          "records for review; one that can't be read never moved or written over)  OK")
 
 
 def test_queue():
@@ -308,6 +340,25 @@ def test_queue():
         handle: dict = {}
         await q.run(req("http://pdu10/x"), handle=handle)
         assert handle["fut"].done() and handle["fut"].result() == 200
+        # re-review N8: once a stop began only power-on requests go out; they keep the
+        # admin's gap when they fit the stop's time, else less (at least the floor)
+        conf.update({"in_flight": 1, "gap_s": 2.0})
+        q.stop_mode({"http://pdu11:80": 2}, 100.0)
+        e = None
+        try:
+            await q.run(req("http://pdu11/off", "off"))
+        except resetq.QueueStopping as err:
+            e = err
+        assert e is not None and "stopping" in str(e), e
+        await asyncio.gather(*(q.run(req(f"http://pdu11/on{i}", "on"), priority=True)
+                               for i in range(2)))
+        r11 = starts["http://pdu11:80"]
+        assert r11[1][0] - r11[0][1] >= 1.95, r11   # (the admin's 2 s: they fit)
+        q.stop_mode({"http://pdu12:80": 40}, 100.0)
+        assert q.stop_gaps["http://pdu12:80"] == resetq.STOP_GAP_FLOOR_S   # (40 don't fit)
+        q.stopping = False
+        q.stop_gaps.clear()
+        conf.update({"in_flight": 1, "gap_s": 0.2})
         # a cancelled wait leaves the queue; a cancelled send runs on (its slot held)
         t = asyncio.ensure_future(q.run(req("http://pdu6/slow")))
         await asyncio.sleep(0.01)
@@ -586,7 +637,7 @@ def test_with_boards():
             for j in (ja, jb):
                 r.finish(j, 60)
             assert pdu.paths("shared") == ["/off/shared", "/on/shared"] * 2, pdu.paths("shared")
-            assert "another reset of the same outlet" in r.transcript(jb), r.transcript(jb)
+            assert "switches the same outlet" in r.transcript(jb), r.transcript(jb)
             # ---- review M1: a server stop with more boards off than 20 s of gaps allows:
             # every power-on goes before the stop ends (the stop's gap, a scaled budget)
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 4})
@@ -614,10 +665,12 @@ def test_with_boards():
                 return time.monotonic() - t0
             took = r.run(server_stop())
             assert all(pdu.outlet[n] == "on" for n in vs), pdu.outlet
-            assert took < 15, took   # (not six times the 4 s gap)
+            # (the admin's 4 s gap kept: six fit the stop's time — re-review N8)
+            assert took < 45, took
             assert not disk_records(r) and not bootenv.power.store.items()
             # (back to normal for the rest: a stop's mode is for the end of a process)
             bootenv.power.stopping = bootenv.resetq.stopping = False
+            bootenv.resetq.stop_gaps.clear()
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
             # ---- a crash between off and on: the record kept on disk is sent at the next
             # start, made from the profile as it is now, before any job runs on that mapping;
@@ -626,7 +679,9 @@ def test_with_boards():
             assign(r, "crash", "crashp")
             bootenv.power.store.arm("crash", resetq.record_of(
                 mapping="crash", mapping_name="crash", profile="crashp",
-                values={"n": "crash"}, outlet="o-crash", target=resetq.target_of(pdu2.url),
+                values={"n": "crash"}, outlet="o-crash",
+                on=resetq.HookRequest(step="on", url=pdu2.url + "/on/crash", method="POST",
+                                      body="", header="X-Key: k9"),
                 job="j0", by="admin"))
             sims["crash"].power_off()
             heard = {}
@@ -658,7 +713,9 @@ def test_with_boards():
             pending = bootenv.power_pending("late")
             assert pending and pending["tries"] == 1 and "503" in pending["error"], pending
             assert "target" not in pending and "target" in bootenv.power_pending("late", True)
-            assert any(e[0] == "board_power_off" and e[1] == "power:late" for e in notes)
+            target = resetq.target_of(pdu.url)
+            assert any(e[0] == "board_power_off" and e[1] == f"power:{target}"
+                       and "late" in e[3] for e in notes), notes   # (one per PDU)
             heard_before = len(sims["late"].heard)
             res = r.failed(r.apply("late", "plain"), "reset", 60)
             assert "still not answered" in res["detail"] and "HTTP 503" in res["detail"], res
@@ -690,29 +747,44 @@ def test_with_boards():
                 sims["tok"].state = "prompt"
                 sims["tok"].say("\r\n=> ")
             pdu.actions["/on/tok"] = tok_on
-            status = r.run(bootenv.power.retry("tok"))   # (an admin: send it again now)
+            # (an admin: send it again now — the pinned request; the profile's new header
+            # is adopted by itself since only the header differs; the audit names the admin)
+            status = r.run(bootenv.power.retry("tok", {"ip": "10.9.9.9", "user": "alice"}))
             assert status == 200 and bootenv.power_pending("tok") is None
             assert [h["key"] for h in pdu.hits if h["path"] == "/on/tok"][-1] == "good"
             assert pdu.outlet["tok"] == "on"
-            # ... and an admin cancels one that can't be sent (its profile is gone)
-            bootenv.power.store.arm("tok", resetq.record_of(
+            assert any("tok: on request to" in ln and "alice" in ln and "HTTP 200" in ln
+                       for ln in audit_lines(r)), audit_lines(r)[-3:]
+            # ... a record whose profile is gone keeps its pinned request (said); an admin
+            # cancels it after checking the board's power
+            pdu.status = 503
+            bootenv.power.store.arm("tok", {**resetq.record_of(
                 mapping="tok", mapping_name="tok", profile="gone-profile", values={},
-                outlet="o", target="", job="j", by="admin"))
+                outlet="o", on=resetq.HookRequest(step="on", url=pdu.url + "/on/tok",
+                                                  method="POST", body="", header="X-Key: good"),
+                job="j", by="admin"), "state": "pending"})
             res = r.failed(r.apply("tok", "plain"), "reset", 60)
-            assert "is gone" in res["detail"], res
-            assert bootenv.power.cancel("tok") and bootenv.power_pending("tok") is None
+            assert "HTTP 503" in res["detail"], res
+            assert "is gone" in bootenv.power_pending("tok")["current_differs"]
+            assert r.run(bootenv.power.cancel("tok")) and bootenv.power_pending("tok") is None
+            pdu.status = 200
             r.ok(r.apply("tok", "plain"), 60)
             pdu.key = None
-            # ---- review M5: an unreadable store: an alarm, every job refused, notified
+            # ---- review M5 / re-review N7: a store that can't be parsed: an alarm that
+            # refuses the jobs that can reset by webhook (only those), notified, and lasts
+            # across a restart until an admin acknowledges it
             path = os.path.join(r.state.data_dir, SNAP_DIR, POWER_FILE)
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("{not json")
             r.run(bootenv.load())
-            assert "could not be read" in bootenv.power.store.unreadable
-            res = r.failed(r.apply("x1", "plain"), "reset", 60)
-            assert "could not be read" in res["detail"] and "acknowledged" in res["detail"]
+            assert "could not be parsed" in bootenv.power.store.unreadable
+            res = r.failed(r.apply("x1", "plain"), "reset", 60)   # (x1: a webhook default)
+            assert "could not be parsed" in res["detail"] and "acknowledged" in res["detail"]
             assert any(e[0] == "board_power_off" and e[1] == "power:unreadable" for e in notes)
-            bootenv.power.store.unreadable = ""   # (an admin acknowledged it: REST test)
+            r.ok(r.apply("sv", "plain"), 60)   # (sv: no webhook reset anywhere — L-e)
+            r.run(bootenv.load())   # (a restart: still on)
+            assert "not acknowledged" in bootenv.power.store.unreadable
+            bootenv.power.store.acknowledge()   # (an admin acknowledged it: REST test)
             r.ok(r.apply("x1", "plain"), 60)
         finally:
             for p in (pdu, pdu2, pdu3):

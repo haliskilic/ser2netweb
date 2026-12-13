@@ -355,7 +355,8 @@ def _checks(a, sims):
         assert st == 403, (method, st, out)
     a.state.bootenv.power.store.arm(B, resetq.record_of(
         mapping=B, mapping_name="b", profile="pdu2", values={}, outlet="o",
-        target="http://pdu.lan:80", job="j", by="admin"))
+        on=resetq.HookRequest(step="on", url="http://pdu.lan/on?key=sekret", method="POST",
+                              body="", header="X-Key: sekret"), job="j", by="admin"))
     st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
     assert out["power_on_pending"]["profile"] == "pdu2" and "target" not in \
         out["power_on_pending"], out
@@ -363,8 +364,29 @@ def _checks(a, sims):
     assert out["power_on_pending"][B]["target"] == "http://pdu.lan:80", out
     st, out = op.call("GET", "/bootenv/settings")
     assert "target" not in out["power_on_pending"][B], out
+    assert "sekret" not in json.dumps(out), out   # (the pinned request is never shown)
+    # (a newer record came meanwhile: the token shown is not the record's — refused)
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token=stale")
+    assert st == 409, out
+    # (a reset's own job still owns it: refused, with why)
+    a.state.bootenv.power._owners[B] = "job-x"
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on")
+    assert st == 409 and "job" in json.dumps(out), out
     st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on")
+    assert st == 409, out
+    del a.state.bootenv.power._owners[B]
+    token = a.state.bootenv.power.store.get(B)["token"]
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={token}")
     assert st == 200 and out["cancelled"] and a.state.bootenv.power_pending(B) is None, out
+    # a deleted mapping's record stays listed and can be cancelled by its id
+    a.state.bootenv.power.store.arm("gone_map", {**resetq.record_of(
+        mapping="gone_map", mapping_name="old board", profile="pdu2", values={},
+        outlet="o", on=resetq.HookRequest(step="on", url="http://pdu.lan/on", method="POST",
+                                          body=""), job="j", by="admin"), "state": "pending"})
+    st, out = admin.call("GET", "/bootenv/settings")
+    assert out["power_on_pending"]["gone_map"]["mapping_gone"] is True, out
+    st, out = admin.call("DELETE", "/mappings/gone_map/bootenv/power-on")
+    assert st == 200 and out["cancelled"], out
     admin.call("DELETE", "/bootenv/profiles/pdu2")
     # an unreadable power-on store: an alarm an admin acknowledges (audited)
     st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")

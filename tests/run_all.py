@@ -67,6 +67,7 @@ PORTABLE = [
     "test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
     "test_bootenv_sim3.py",   # ... the final check's findings and the preview's defaults
     "test_bootenv_resetq.py",  # ... webhook resets: one/two steps, the queue per PDU (#221)
+    "test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
