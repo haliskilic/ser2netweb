@@ -18,7 +18,8 @@ Everything is read off the event loop. What changed into each backup is worked o
 pair of files (kept by name, size and mtime), by one task per backups folder that concurrent
 listings share (single flight); a listing waits for it at most SUMMARY_WAIT_S and shows the
 rest as pending (Version.pending); each is read as a configuration, as compare() reads
-it, so the list and a difference agree. A listing reads the backups' first bytes only
+it, so the list and a difference agree; the pass runs in a short-lived process of its own
+(worker_main), so its parsing shares neither the GIL nor the cyclic GC with the event loop. A listing reads the backups' first bytes only
 (version_infos), not each whole file; a backup that can't be read is shown so, it never
 fails the list.
 
@@ -76,18 +77,20 @@ import contextlib
 import contextvars
 import copy
 import dataclasses
-import gc
 import json
 import os
 import re
+import subprocess
+import sys
+import tempfile
 import threading
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
-from . import clock, live
+from . import clock, live, workerproc
 from .config import (
     REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
     valid_mapping_id,
@@ -136,8 +139,11 @@ KEY_FILES = frozenset({"tls_key", "client_key"})
 SUMMARY_WAIT_S = 1.0
 # the versions read for a comparison that are kept parsed (each can be megabytes)
 PARSED_KEPT = 3
-# the summaries' pass gives the event loop the GIL between versions for this long
-PASS_YIELD_S = 0.005
+# the summaries' pass runs in a process of its own (worker_main): started with this argument
+# by a frozen build (cli.main hands it over), else with the Python that runs this one
+WORKER_ARG = "--change-history-worker"
+# for tests: the pass waits this long after each version (a pass that takes its time)
+PASS_DELAY_S = 0.0
 # audit records that are no change of the configuration (the fallback `who` of a version
 # leaves them out): sign-ins, reads, downloads, exports, refusals
 _NOT_CHANGES = re.compile(r"^(login|logout|oidc_login|audit_|view|console)|_failed$|"
@@ -198,6 +204,10 @@ def acting(user: str, via: Optional[str] = None) -> Iterator[None]:
         yield
     finally:
         _AUTHOR.reset(token)
+
+
+# what a read of one backup file by the summaries' pass found (_read_file)
+_OK, _BAD, _AGAIN = "ok", "unreadable", "again"
 
 
 class _Missing:
@@ -300,41 +310,6 @@ def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
         raise UnreadableVersion(str(e) or type(e).__name__) from None
 
 
-# Reading a version builds a few hundred thousand objects (a big configuration's JSON, its
-# dataclasses, the normalized dict). They hold no cycles and go with their references, but
-# while they live, every full collection of the cyclic GC walks them with the GIL held:
-# the event loop (and every bridge on it) stood still for a quarter of a second at a time
-# while the summaries' pass read 500 mappings' versions. So the collector waits while a
-# worker thread reads and compares versions (_quiet); what the rest of the process made
-# meanwhile is collected once it runs again.
-_GC_LOCK = threading.Lock()
-_GC_QUIET = [0, False]   # [readers now, whether the collector was on before the first]
-
-
-@contextlib.contextmanager
-def _quiet() -> Iterator[None]:
-    """The cyclic GC off while this (and any other reader at the same time) runs."""
-    with _GC_LOCK:
-        if _GC_QUIET[0] == 0:
-            _GC_QUIET[1] = gc.isenabled()
-            gc.disable()
-        _GC_QUIET[0] += 1
-    try:
-        yield
-    finally:
-        with _GC_LOCK:
-            _GC_QUIET[0] -= 1
-            if _GC_QUIET[0] == 0 and _GC_QUIET[1]:
-                gc.enable()
-
-
-def _diff_quiet(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
-                mapping: Optional[str] = None, can_bus: Optional[str] = None) -> Diff:
-    """diff() in a worker thread, the collector waiting (_quiet)."""
-    with _quiet():
-        return diff(old, new, role, mapping=mapping, can_bus=can_bus)
-
-
 # the last versions read, normalized, by (path, size, mtime): read them, never change them
 _PARSED: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
 _PARSED_LOCK = threading.Lock()
@@ -349,9 +324,8 @@ def _load(state: AppState, name: str) -> dict[str, Any]:
         if key in _PARSED:
             _PARSED.move_to_end(key)
             return _PARSED[key]
-    with _quiet():
-        text, doc = _read_backup(state, name)
-        out = normalized(doc, text)
+    text, doc = _read_backup(state, name)
+    out = normalized(doc, text)
     with _PARSED_LOCK:
         _PARSED[key] = out
         while len(_PARSED) > PARSED_KEPT:
@@ -628,6 +602,17 @@ class Summary:
                    [(b.id, b.name, b.change) for b in d.can_buses],
                    [s.section for s in d.settings])
 
+    def raw(self) -> dict[str, Any]:
+        """As JSON, to come back from the pass's process (from_raw)."""
+        return {"mappings": [list(x) for x in self.mappings],
+                "can_buses": [list(x) for x in self.can_buses], "settings": list(self.settings)}
+
+    @classmethod
+    def from_raw(cls, d: dict[str, Any]) -> Summary:
+        return cls([(str(i), str(n), str(c)) for i, n, c in d.get("mappings") or []],
+                   [(str(i), str(n), str(c)) for i, n, c in d.get("can_buses") or []],
+                   [str(x) for x in d.get("settings") or []])
+
     def names(self, kind: str, item_id: str) -> bool:
         """Whether it names that mapping (CAN bus)."""
         return any(i == item_id for i, _n, _c in
@@ -715,34 +700,136 @@ _UNREADABLE: dict[str, set[tuple]] = {}
 _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 
 
-def _pair_summary(state: AppState, older: str, newer: str,
-                  read: dict[str, Optional[dict]]) -> Optional[Summary]:
-    """What changed from backup `older` to `newer`, as compare() tells it (both read as
-    configurations: normalized); None when one can't be read (noted in _UNREADABLE).
-    `read`: the backups read already ({name: normalized, or None}: each is read once for its
-    two pairs). Never raises: a file nothing can make sense of is one that can't be read.
-    Blocking."""
-    for name in (older, newer):
-        if name not in read:
-            try:
-                text, doc = _read_backup(state, name)
-                read[name] = normalized(doc, text)
-            except (UnknownVersion, UnreadableVersion):
-                read[name] = None
-            except Exception as e:   # (whatever a file holds: never the whole list's 500)
-                state.log(f"change history: backup {name} can't be compared: {e!r}")
-                read[name] = None
-            if read[name] is None:
-                path = os.path.join(state.store.backup_dir, name)
-                _UNREADABLE.setdefault(state.store.backup_dir, set()).add((name, _stamp(path)))
-    a, b = read[older], read[newer]
-    if a is None or b is None:
-        return None
+# per backups folder: the pass's process now (stop_background ends it)
+_PROCS: dict[str, subprocess.Popen] = {}
+
+
+def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
+    """A backup file read as a configuration for the pass: (its normalized settings, _OK);
+    (None, _BAD) when its content is none (the same next time: kept so); (None, _AGAIN)
+    when reading it failed for now - in use, a permission, memory: tried again at the next
+    pass."""
     try:
-        return Summary.of(diff(a, b))
-    except Exception as e:   # (as above)
-        state.log(f"change history: {older} and {newer} can't be compared: {e!r}")
-        return None
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except UnicodeDecodeError:
+        return None, _BAD
+    except Exception:   # (OSError, MemoryError ...)
+        return None, _AGAIN
+    try:
+        return normalized(json.loads(text), text), _OK
+    except (ValueError, RecursionError):   # (UnreadableVersion is a ValueError)
+        return None, _BAD
+    except Exception:
+        return None, _AGAIN
+
+
+def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, Any]], None],
+          stopped: Callable[[], bool] = lambda: False, delay: float = 0.0) -> None:
+    """Work out what changed in each (older, newer) pair of backup files in `folder`, as
+    compare() tells it (both read as configurations), handing each result to `emit`:
+    {"older", "newer", "summary": Summary.raw() or None, "files": {name: _OK | _BAD |
+    _AGAIN}}. Each file is read once for its two pairs (at most two are alive). In the
+    pass's own process (worker_main), or in a worker thread when that can't be started."""
+    read: dict[str, tuple[Optional[dict[str, Any]], str]] = {}
+    for older, newer in jobs:
+        if stopped():
+            return
+        for name in (older, newer):
+            if name not in read:
+                read[name] = _read_file(os.path.join(folder, name))
+        (a, sa), (b, sb) = read[older], read[newer]
+        summary = None
+        if a is not None and b is not None:
+            try:
+                summary = Summary.of(diff(a, b)).raw()
+            except Exception:   # (whatever a file holds: never the whole list's failure)
+                sa = sb = _BAD
+        emit({"older": older, "newer": newer, "summary": summary,
+              "files": {older: sa, newer: sb}})
+        for name in [n for n in read if n != older]:   # (the next pair takes `older`)
+            del read[name]
+        if delay:
+            time.sleep(delay)
+
+
+def worker_main() -> int:
+    """The summaries' pass's own process: the request from stdin ({"folder", "jobs":
+    [[older, newer], ...], "delay"}), one JSON line per pair to stdout (_pass). Its cyclic
+    GC and its GIL are its own: the server's event loop doesn't wait for them."""
+    workerproc.ignore_stop_signals()   # (the server stops it: workerproc.py)
+    try:
+        req = json.loads(sys.stdin.buffer.read())
+        folder = str(req["folder"])
+        jobs = [(str(a), str(b)) for a, b in req["jobs"]]
+        delay = float(req.get("delay") or 0)
+    except (ValueError, KeyError, TypeError):
+        return 2
+    if not all(backup_epoch(n) is not None and os.path.basename(n) == n
+               for job in jobs for n in job):
+        return 2
+    out = sys.stdout
+
+    def emit(msg: dict[str, Any]) -> None:
+        out.write(json.dumps(msg) + "\n")
+        out.flush()
+    _pass(folder, jobs, emit, delay=delay)
+    return 0
+
+
+def worker_command() -> list[str]:
+    """The command line of the pass's process (workerproc.command: in a frozen build it
+    runs from the server's own unpacked bundle)."""
+    return workerproc.command(WORKER_ARG, "ser2netweb.changes:worker_main")
+
+
+def _run_pass_process(state: AppState, folder: str, jobs: list[tuple[str, str]],
+                      emit: Callable[[dict[str, Any]], None]) -> bool:
+    """The pass in a process of its own, its results to `emit` as they come. False when
+    that process could not be started or gave nothing back (the caller does the pass
+    itself). Blocking."""
+    err = tempfile.TemporaryFile()
+    try:   # (a bare environment, the temp folder, a kill-on-close job on Windows)
+        proc = workerproc.popen(worker_command(), stderr=err)
+    except OSError as e:
+        err.close()
+        state.log(f"change history: the summaries' process could not be started ({e}): "
+                  "they are worked out in a thread")
+        return False
+    _PROCS[folder] = proc
+    got = 0
+    try:
+        if proc.stdin is None or proc.stdout is None:   # (never: both are pipes)
+            return False
+        try:
+            proc.stdin.write(json.dumps({"folder": folder, "jobs": jobs,
+                                         "delay": PASS_DELAY_S}).encode())
+            proc.stdin.close()
+        except OSError:
+            pass   # (it is gone already: told below)
+        for line in proc.stdout:
+            if state in _STOPPED:
+                break
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                continue
+            emit(msg)
+            got += 1
+        code = proc.wait() if state not in _STOPPED else 0
+        if code and not got:
+            err.seek(0)
+            tail = err.read()[-400:].decode("utf-8", "replace").strip()
+            state.log(f"change history: the summaries' process stopped (exit status {code})"
+                      f"{': ' + tail if tail else ''}: they are worked out in a thread")
+            return False
+    finally:
+        _PROCS.pop(folder, None)
+        if proc.poll() is None:
+            workerproc.kill(proc)
+        workerproc.close_pipes(proc)
+        err.close()
+    return True
 
 
 def _pairs(state: AppState, names: list[str]) -> list[tuple]:
@@ -755,28 +842,43 @@ def _summaries(state: AppState, names: list[str]) -> None:
     """Work out what changed into each backup (newest first) from the one before it, newest
     pair first, into _SUMMARIES (each as it is done, so a listing that waits no longer shows
     what is done), read as configurations as compare() reads them (so the list and a
-    difference agree); the pairs of backups gone since are dropped. Kept by the two files'
-    names, sizes and modification times (a backup is written once: remove_account gives the
-    ones it rewrites a new modification time). The collector waits meanwhile (_quiet), the
-    event loop gets its turn after each version, and a state shutting down stops it at the
-    next one (stop_background). Blocking."""
+    difference agree), in a process of its own (_run_pass_process: no GIL or GC shared with
+    the event loop; else here); the pairs of backups gone since are dropped. Kept by the two
+    files' names, sizes and modification times (a backup is written once: remove_account
+    gives the ones it rewrites a new modification time). A file whose content is no
+    configuration is kept as unreadable; one that failed to read for now is tried again at
+    the next pass (and shown as unreadable meanwhile). A state shutting down stops it
+    (stop_background). Blocking."""
     store = state.store
-    known = _SUMMARIES.setdefault(store.backup_dir, {})
-    pairs = _pairs(state, names)
-    read: dict[str, Optional[dict]] = {}
-    with _quiet():   # (the versions read stay alive from one pair to the next)
-        for i, pair in enumerate(pairs):
-            if state in _STOPPED:   # (shutting down: stop_background)
-                return
-            if pair not in known:
-                known[pair] = _pair_summary(state, names[i + 1], names[i], read)
-                time.sleep(PASS_YIELD_S)   # (the event loop's turn)
-            read.pop(names[i], None)   # (the next pair takes i + 1 and i + 2)
+    folder = store.backup_dir
+    known = _SUMMARIES.setdefault(folder, {})
+    keys = {n: (n, _stamp(os.path.join(folder, n))) for n in names}
+    pairs = [(keys[names[i]], keys[names[i + 1]]) for i in range(len(names) - 1)]
+    jobs = [(names[i + 1], names[i]) for i, pair in enumerate(pairs) if pair not in known]
+    unreadable = _UNREADABLE.setdefault(folder, set())
+
+    def emit(msg: dict[str, Any]) -> None:
+        files = msg.get("files") or {}
+        for name, status in files.items():
+            if name not in keys:
+                continue
+            if status == _OK:   # (read now: not unreadable, whatever it was before)
+                for x in [x for x in unreadable if x[0] == name]:
+                    unreadable.discard(x)
+            else:
+                unreadable.add(keys[name])
+        if _AGAIN in files.values():
+            return   # (tried again at the next pass)
+        if msg.get("newer") in keys and msg.get("older") in keys:
+            raw = msg.get("summary")
+            known[(keys[msg["newer"]], keys[msg["older"]])] = (
+                Summary.from_raw(raw) if isinstance(raw, dict) else None)
+    if jobs and state not in _STOPPED and not _run_pass_process(state, folder, jobs, emit):
+        _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S)
     wanted = set(pairs)
-    _SUMMARIES[store.backup_dir] = {k: v for k, v in known.items() if k in wanted}
+    _SUMMARIES[folder] = {k: v for k, v in known.items() if k in wanted}
     there = set(names)
-    _UNREADABLE[store.backup_dir] = {x for x in _UNREADABLE.get(store.backup_dir, set())
-                                     if x[0] in there}
+    _UNREADABLE[folder] = {x for x in unreadable if x[0] in there}
 
 
 _WRITTEN_BY = re.compile(rb'"written_by"\s*:\s*"([^"\\]{0,40})"')
@@ -844,14 +946,23 @@ async def _summaries_now(state: AppState, names: list[str]) -> list[tuple[Option
     return out + [(None, False)] if names else []
 
 
-async def stop_background(state: AppState) -> None:
-    """At shutdown (AppState.stop_engine): the summaries' pass stops at its next version, and
-    is waited for (a version at most); none starts again for this state."""
+def halt_background(state: AppState) -> None:
+    """At shutdown (AppState.stop_engine, first): the summaries' pass stops now (its process
+    is ended); none starts again for this state."""
     _STOPPED.add(state)
+    proc = _PROCS.get(state.store.backup_dir)
+    if proc is not None and proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.kill()
+
+
+async def stop_background(state: AppState) -> None:
+    """halt_background, then the pass's thread waited for (a few seconds at most)."""
+    halt_background(state)
     task = _FILLERS.get(state.store.backup_dir)
     if task is not None and not task.done():
         with contextlib.suppress(Exception):
-            await asyncio.wait_for(asyncio.shield(task), 30)
+            await asyncio.wait_for(asyncio.shield(task), 5)
 
 
 def _local_dates(times: list[float]) -> set[str]:
@@ -971,7 +1082,7 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
         if disk is not None:
             try:
                 out[1].changes = await asyncio.to_thread(
-                    lambda: Summary.of(_diff_quiet(_load(state, names[0]), disk)))
+                    lambda: Summary.of(diff(_load(state, names[0]), disk)))
             except (UnknownVersion, UnreadableVersion):
                 pass
         out[1].current = current
@@ -1032,7 +1143,7 @@ async def compare(state: AppState, old: str, new: str, role: str = "admin", *,
     `role` sees it. UnknownVersion, UnreadableVersion."""
     a = await load(state, old)
     b = await load(state, new)
-    return await asyncio.to_thread(_diff_quiet, a, b, role, mapping=mapping, can_bus=can_bus)
+    return await asyncio.to_thread(diff, a, b, role, mapping=mapping, can_bus=can_bus)
 
 
 def label(version: str) -> str:
@@ -1095,22 +1206,105 @@ def secret_plan(kind: str, version: dict[str, Any], current: Optional[dict[str, 
     return values, missing
 
 
-def transmit_plan(version: dict[str, Any], live_now: Optional[dict[str, Any]]) -> list[str]:
-    """What of a CAN bus's own sending a restore from its version (`version`, its JSON) turns
-    off, so that the bus never starts sending by itself (`live_now`: the bus as it runs now,
-    None: it doesn't): a periodic frame the version has on that doesn't run now
-    ("tx.periodic[<id>]"), the rest-bus simulation's start with the bus
-    ("signals.autostart") and transmission itself ("tx.enabled") when they are off now. A
-    user starts them again (the bus page)."""
+@dataclasses.dataclass
+class Sending:
+    """What a CAN bus sends now (sending_now), beside its live settings."""
+    runs: bool = False        # its hub runs
+    takes_part: bool = False  # it runs and the adapter takes part in the bus
+    own: bool = False         # it sends its own periodic frames now (CanHub.sends_own_frames)
+    jobs: dict[str, tuple] = dataclasses.field(default_factory=dict)   # the frames it sends
+    restbus: bool = False     # the rest-bus simulation runs
+
+
+def sending_now(state: AppState, bus_id: str) -> Sending:
+    """What CAN bus `bus_id` sends now (nothing when it doesn't run)."""
+    out = Sending()
+    can = getattr(state, "can", None)
+    if can is None:
+        return out
+    try:
+        hub = can.hub(bus_id)
+        if hub is None or hub.state != "running":
+            return out
+        out.runs = True
+        out.own = bool(hub.sends_own_frames())
+        out.takes_part = hub.takes_part()
+        out.jobs = dict(hub.sched.owned_jobs())
+        extras = can.extras(bus_id)
+        restbus = getattr(extras, "restbus", None) if extras is not None else None
+        out.restbus = bool(restbus is not None and restbus.running)
+    except Exception:   # (a hub going away meanwhile: it sends nothing)
+        return Sending()
+    return out
+
+
+def _job_label(job: dict[str, Any]) -> str:
+    """A periodic frame in transmit_off: its id and identifier ("tx.periodic[p1] (0x123)")."""
+    ident = str(job.get("can_id") or "").strip()
+    return (f"tx.periodic[{job.get('id') or ident}]"
+            + (f" (0x{ident.upper().removeprefix('0X')})" if ident else ""))
+
+
+def _job_spec(job: dict[str, Any]) -> Optional[tuple]:
+    """What the bus's scheduler would run for a periodic frame of a version (None: it can't
+    be sent)."""
+    from .can.config import PeriodicJob
+    from .can.hub import periodic_spec
+    try:
+        return periodic_spec(PeriodicJob(
+            str(job.get("id") or ""), str(job.get("can_id") or ""), str(job.get("data") or ""),
+            job.get("fd") is True, job.get("brs") is True, float(job.get("period_ms") or 0)))
+    except (ValueError, TypeError, ConfigError):
+        return None
+
+
+_FRAME_KEYS = ("can_id", "data", "fd", "brs", "period_ms")
+
+
+def transmit_plan(version: dict[str, Any], live_now: Optional[dict[str, Any]],
+                  sending: Optional[Sending] = None) -> list[str]:
+    """What of a CAN bus's own sending a restore from its version (`version`, its JSON) keeps
+    off, so that the bus never sends by itself anything it doesn't send now (`live_now`: the
+    bus's live settings, None: it has none; `sending`: what it sends now, sending_now):
+    - "bus.listen_only": the version takes part in the bus, the bus doesn't now (it only
+      listens: it stays so);
+    - "bus.loopback": loopback is on live and the version's is off (it stays on);
+    - "tx.periodic[<id>] (<identifier>)": a periodic frame the version has on that the bus
+      doesn't send now exactly so (the same id, identifier, data, FD, BRS and interval); when
+      the bus sends no frames of its own now (it doesn't run, only listens, or transmission
+      is off), one the live settings have on exactly so stays on (the restore changes
+      nothing of it): one stopped by hand while the bus sends comes back off;
+    - "signals.autostart": the version starts the rest-bus simulation with the bus, it
+      doesn't run now, and the restore would start it (the version's signals settings
+      differ from the live ones, or it isn't started with the bus live);
+    - "tx.enabled": transmission is on in the version and off now (it stays off).
+    A user starts them again (the bus page)."""
     now = live_now or {}
+    sent = sending or Sending()
+    off: list[str] = []
+    ver_bus, now_bus = version.get("bus") or {}, now.get("bus") or {}
+    if live_now is not None and not ver_bus.get("listen_only") and (
+            not sent.takes_part if sent.runs else bool(now_bus.get("listen_only"))):
+        off.append("bus.listen_only")
+    if live_now is not None and now_bus.get("loopback") and not ver_bus.get("loopback"):
+        off.append("bus.loopback")
     now_tx, ver_tx = now.get("tx") or {}, version.get("tx") or {}
-    running = {job.get("id") for job in now_tx.get("periodic") or []
-               if isinstance(job, dict) and job.get("enabled") and job.get("id")}
-    off = [f"tx.periodic[{job.get('id') or job.get('can_id')}]"
-           for job in ver_tx.get("periodic") or []
-           if isinstance(job, dict) and job.get("enabled") and job.get("id") not in running]
-    if (version.get("signals") or {}).get("autostart") and not (
-            now.get("signals") or {}).get("autostart"):
+    live_jobs = {job.get("id"): job for job in now_tx.get("periodic") or []
+                 if isinstance(job, dict) and job.get("enabled") and job.get("id")}
+    for job in ver_tx.get("periodic") or []:
+        if not isinstance(job, dict) or not job.get("enabled"):
+            continue
+        if sent.own:   # (it sends: only what it sends now, exactly so)
+            spec = _job_spec(job)
+            keep = spec is not None and sent.jobs.get(str(job.get("id"))) == spec
+        else:          # (it sends nothing of its own now: the live settings' own frames)
+            mine = live_jobs.get(job.get("id"))
+            keep = mine is not None and all(mine.get(k) == job.get(k) for k in _FRAME_KEYS)
+        if not keep:
+            off.append(_job_label(job))
+    ver_sig, now_sig = version.get("signals") or {}, now.get("signals") or {}
+    if ver_sig.get("autostart") and not sent.restbus and (live_now is None
+                                                          or ver_sig != now_sig):
         off.append("signals.autostart")
     if ver_tx.get("enabled") and not now_tx.get("enabled"):
         off.append("tx.enabled")
@@ -1118,10 +1312,14 @@ def transmit_plan(version: dict[str, Any], live_now: Optional[dict[str, Any]]) -
 
 
 def _transmit_off(bus: Any, off: list[str]) -> None:
-    """Turn off on `bus` (a CanBusConfig) what transmit_plan named."""
+    """Keep off on `bus` (a CanBusConfig) what transmit_plan named."""
     for job in bus.tx.periodic:
-        if f"tx.periodic[{job.id or job.can_id}]" in off:
+        if any(x.startswith(f"tx.periodic[{job.id or job.can_id}]") for x in off):
             job.enabled = False
+    if "bus.listen_only" in off:
+        bus.bus.listen_only = True
+    if "bus.loopback" in off:
+        bus.bus.loopback = True
     if "signals.autostart" in off:
         bus.signals.autostart = False
     if "tx.enabled" in off:
@@ -1145,8 +1343,9 @@ def preview(state: AppState, kind: str, version_item: dict[str, Any]) -> dict[st
     _values, missing = secret_plan(kind, version_item,
                                    holder.to_dict() if holder is not None else None)
     return {"as_new": now is None and default is None, "secrets_missing": missing,
-            "transmit_off": transmit_plan(version_item, now.to_dict() if now is not None
-                                          else None) if kind == CAN_BUS else []}
+            "transmit_off": transmit_plan(
+                version_item, now.to_dict() if now is not None else None,
+                sending_now(state, item_id)) if kind == CAN_BUS else []}
 
 
 def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
@@ -1191,7 +1390,10 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     out = Restored(kind, item_id, name, version)
 
     def settle() -> Any:
-        """The secrets (and running state) of what there is now; the live item."""
+        """`item`: the version's, with the secrets (and running state) of what there is
+        now, made afresh each time (what changed live meanwhile counts); the live item."""
+        nonlocal item
+        item = copy.deepcopy(found)
         now, default = _current(state, kind, item_id)
         holder = now if now is not None else default
         values, out.secrets_missing = secret_plan(
@@ -1200,10 +1402,13 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
             setattr(getattr(item, section), key, value)
         if now is not None:
             item.enabled = now.enabled
-        if kind == CAN_BUS:   # (never sends by itself: what it would start comes back off)
+        if kind == CAN_BUS:   # (never sends by itself: what it would start stays off)
             out.transmit_off = transmit_plan(version_d, now.to_dict() if now is not None
-                                             else None)
+                                             else None, sending_now(state, item_id))
             _transmit_off(item, out.transmit_off)
+            if out.databases_left:
+                item.signals.databases = [n for n in item.signals.databases
+                                          if n not in out.databases_left]
         out.as_new = now is None and default is None
         return now
 

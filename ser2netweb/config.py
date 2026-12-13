@@ -5923,16 +5923,18 @@ class ConfigStore:
     def remove_author(self, username: str) -> int:
         """Take the notes of what the account named `username` wrote out of AUTHORS_FILE: as
         itself, with one of its access tokens ("NAME (token:…)") or through another cluster
-        node ("cluster-peer:NODE/NAME"), in any letter case (an LDAP / SSO name is matched so:
-        the spelling typed at a sign-in is noted); and the name out of the requests the
-        others' notes keep ("POST /settings/users/NAME/delete" -> ".../…/delete"). Returns
+        node ("cluster-peer:NODE/NAME"), in any letter case (an LDAP name is matched so: the
+        spelling typed at a sign-in is noted; an OIDC account that differs from another only
+        in letter case loses that one's notes too - more erased, never less); and the name
+        out of the requests the others' notes keep ("POST /settings/users/NAME/delete" -> ".../…/delete"). Returns
         how many notes went. Blocking."""
         name = username.casefold()
 
         def mine(author: dict[str, Any]) -> bool:
             user = str(author.get("user") or "").casefold()
             return (user == name or user.startswith(f"{name} (")
-                    or (user.startswith("cluster-peer:") and user.rpartition("/")[2] == name))
+                    # (NODE has no "/": the user after the first one, which may have more)
+                    or (user.startswith("cluster-peer:") and user.partition("/")[2] == name))
 
         def redacted(author: dict[str, Any]) -> dict[str, Any]:
             what = str(author.get("what") or "")
@@ -6076,28 +6078,31 @@ class ConfigStore:
 
 
 def _item_identity(key: str, item: dict) -> str:
-    """What names a mapping (CAN bus) of a config.json that has no id: its kind and name (a
-    nameless one: its device and port / adapter), as fill_missing_ids derives its id from."""
+    """What names a mapping (CAN bus) of a config.json that has no id, as fill_missing_ids
+    derives its id from: a mapping's kind, name, serial port(s) and network port; a CAN
+    bus's name and adapter (backend, channel, USB identity). Two items alike in all of these
+    would clash on their ports anyway; the order only tells such twins apart."""
     def part(section: str, name: str) -> Any:
         value = item.get(section)
         return value.get(name) if isinstance(value, dict) else None
-    name = item.get("name")
     if key == "mappings":
-        what = [item.get("kind") or "net", name] if name else [
-            item.get("kind") or "net", part("serial", "port"), part("network", "port")]
+        what = [item.get("kind") or "net", item.get("name"), part("serial", "port"),
+                part("serial_b", "port"), part("network", "port")]
     else:
-        what = [name] if name else [part("adapter", "backend"), part("adapter", "channel")]
+        what = [item.get("name"), part("adapter", "backend"), part("adapter", "channel"),
+                part("adapter", "match")]
     return json.dumps([key, *what], sort_keys=True, default=str)
 
 
 def fill_missing_ids(doc: Any) -> bool:
     """Give each mapping and CAN bus of a config.json's JSON (`doc`) that has no id one
-    derived from itself, in place: from its kind and name (a nameless one: its device and
-    port / adapter), and among several alike from their order. So every reading of a file
-    names it alike (the start, a reload, a whole backup restored, the change history reading
-    a version), also after edits of other items or settings; a change of its own name (or of
-    the order of items alike) gives it another. Else from_dict makes a random one each time.
-    Returns whether it gave any."""
+    derived from itself, in place (_item_identity: a mapping's kind, name, serial ports and
+    network port; a CAN bus's name and adapter), and among items alike in all of these from
+    their order. So every reading of a file names it alike (the start, a reload, a whole
+    backup restored, the change history reading a version), also after edits of other items
+    or settings; a change of one of those settings gives it another. Else from_dict makes a
+    random one each time. (A CAN bus's periodic frames and alert rules without an id get one
+    from their content: can/config.py.) Returns whether it gave any."""
     if not isinstance(doc, dict):
         return False
     filled = False

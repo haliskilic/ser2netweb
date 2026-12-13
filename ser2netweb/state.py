@@ -1582,7 +1582,7 @@ class AppState:
 
     async def stop_engine(self) -> None:
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
-        await changes.stop_background(self)  # (the change history's summaries: stop at once)
+        changes.halt_background(self)  # (the change history's summaries: stop at once)
         for task in (self._maint_task, self._requests_task):
             if task is not None:
                 task.cancel()
@@ -1603,3 +1603,4 @@ class AppState:
         await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
         await self.supervisor.stop_all()
         await self.ports.stop()
+        await changes.stop_background(self)   # (halted above: its thread is done by now)

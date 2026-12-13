@@ -1634,14 +1634,15 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   yüklenmesi (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da bir
   sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi, başka bir şey değişmediyse
   kendi sürümünü almaz (en yeni sürümü günceller; o sürüm zamanını ve yazanını korur). Elle
-  `id`'siz yazılmış bir eşleme ya da CAN hattı kendi türünden ve adından (adsız biri
-  cihazından ve portundan ya da adaptöründen; birbirinin aynısı olanlar sıralarından)
-  türetilen bir kimlik alır: açılışta, yeniden yüklemede, geri yüklenen bir yedekte ve
-  geçmişte aynıdır, dosyanın geri kalanı düzenlense de; böylece sürümleri aynı şekilde
-  karşılaştırılır ve geri yüklenir; adını değiştirmek ona başka bir kimlik verir. Burada
-  kaydedilen her değişiklik kimlikleri `config.json`'a yazar. Her sürümde
-  neyin değiştiği bir kez, arka planda hesaplanır: açılıştan hemen sonra büyük bir
-  yapılandırmanın eski sürümleri birkaç saniye *Hesaplanıyor* gösterir. Bu düğümün kimliği
+  `id`'siz yazılmış bir eşleme türünden, adından, seri port(lar)ından ve ağ portundan
+  türetilen bir kimlik alır (bir CAN hattı adından ve adaptöründen; periyodik bir çerçeve
+  ya da alarm kuralı içeriğinden): açılışta, yeniden yüklemede, geri yüklenen bir yedekte
+  ve geçmişte aynıdır, diğer öğeler düzenlense ya da silinse de; böylece sürümleri aynı
+  şekilde karşılaştırılır ve geri yüklenir; bu ayarlardan birini değiştirmek ona başka bir
+  kimlik verir. Burada kaydedilen her değişiklik kimlikleri `config.json`'a yazar. Her
+  sürümde neyin değiştiği bir kez, arka planda, kısa ömürlü ayrı bir süreçte hesaplanır:
+  açılıştan hemen sonra büyük bir yapılandırmanın eski sürümleri birkaç saniye
+  *Hesaplanıyor* gösterir. Bu düğümün kimliği
   (`instance_id`) ve oturum anahtarı ayar değildir, fark olarak hiç görünmez.
 - **Farklar:** *Ne değişti* bir sürümü bir öncekiyle, *Canlıyla karşılaştır* şu an
   çalışanla karşılaştırır; herhangi iki sürüm de seçilebilir. Eşleme, CAN hattı ve ayar
@@ -1666,12 +1667,18 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   (yalnızca canlıda silinmişse) — alınır, o da yalnızca sürüm aynı uç noktayı kullanıyorsa
   (MQTT broker'ının adresi, portu, kullanıcısı, TLS'i, ad denetimi ve CA dosyası; istemci
   anahtarı; TLS anahtar dosyası): başka bir broker'a bağlanan ya da onu daha az denetleyen
-  bir sürümü geri yüklemek, mevcut parolayı oraya göndermek yerine parolayı boş bırakır. Bir
-  CAN hattı hiçbir zaman kendiliğinden göndermeye başlamaz: sürümde açık olup şu an
-  çalışmayan bir periyodik çerçeve, rest-bus simülasyonunun hatla birlikte başlaması ve
-  (şu an kapalıysa) gönderimin kendisi, biri sayfasında başlatana kadar kapalı gelir; sayfa
-  hangilerinin olduğunu geri yüklemeden önce ve sonra söyler (REST yanıtında
-  `transmit_off`). Yeni olarak geri gelende boş kalırlar. Sayfa (geri
+  bir sürümü geri yüklemek, mevcut parolayı oraya göndermek yerine parolayı boş bırakır. Geri
+  yüklenen bir CAN hattı şu an göndermediği hiçbir şeyi kendiliğinden göndermez; buna
+  yalnızca ayarlarına değil, hattın şu an ne yaptığına bakılarak karar verilir: şu an açık
+  olan listen-only ve loopback açık kalır; sürümde açık olup hattın şu an tam öyle
+  (aynı tanımlayıcı, veri ve aralıkla) göndermediği periyodik bir çerçeve (elle durdurulmuş
+  biri ya da aynı kimlikli başka bir çerçeve) kapalı gelir — hat şu an kendi çerçevelerinden
+  hiçbirini göndermiyorsa (durmuş, listen-only, gönderim kapalı), canlı ayarlarda tam öyle
+  açık olan olduğu gibi kalır; rest-bus simülasyonunun hatla birlikte başlaması, simülasyon
+  şu an çalışmıyorsa ve geri yükleme onu başlatacaksa kapalı gelir; gönderimin kendisi şu an
+  kapalıysa kapalı kalır. Biri onları sayfasında yeniden başlatır; sayfa hangilerinin
+  olduğunu geri yüklemeden önce ve sonra söyler (REST yanıtında `transmit_off`). Yeni olarak
+  geri gelende boş kalırlar. Sayfa (geri
   yüklemeden önce ve sonra) ile REST yanıtı (`secrets_missing`: alan ve neden: `none` ya da
   farklı ayarlarla `endpoint`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
   (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
@@ -1814,8 +1821,8 @@ olmayan bir kimlik için `404`, okunamayan bir yedek için `409`. Gizli bilgiler
 uç noktayı kullanıyorsa mevcut öğeninkiler olarak kalır; `secrets_missing`, sürümde ayarlı
 olup şu an boş olan ve doldurulması gereken alanları sayar (bir `PATCH` ile): `{"field",
 "reason": "none" | "endpoint", "differs": [...]}`; `transmit_off` bir CAN hattının
-gönderiminden neyin kapalı geldiğini (`tx.periodic[<id>]`, `signals.autostart`,
-`tx.enabled`). `GET /config/versions`'ta
+gönderiminden neyin kapalı geldiğini (`bus.listen_only`, `bus.loopback`,
+`tx.periodic[<id>] (0x<tanımlayıcı>)`, `signals.autostart`, `tx.enabled`). `GET /config/versions`'ta
 `"pending": true`, `changes`'i henüz hesaplanmamış bir sürümü işaretler (sonraki bir çağrı
 onu getirir).
 ```bash

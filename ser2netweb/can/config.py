@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib.util
+import json
 import math
 import re
 from dataclasses import asdict, dataclass, field
@@ -659,31 +660,52 @@ def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:
         notes.append(FieldNote(path, "invalid", raw, [], "list"))
         return []
     out: list[PeriodicJob] = []
+    seen: dict[str, int] = {}
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
             continue
         job = PeriodicJob(**_read_fields(PeriodicJob, item, notes, f"{path}[{i}].",
                                          skip=("id",)))
-        # (derived from what is there, so the id is the same at every load; one id per job)
-        job.id = _mapping_id_from(item.get("id"))
-        if any(j.id == job.id for j in out):
-            job.id = _mapping_id_from(f"{path}[{i}] {job.id}")
+        job.id = _entry_id(item, out, seen)
         out.append(job)
     return out
+
+
+def _entry_id(item: dict[str, Any], out: list[Any], seen: dict[str, int]) -> str:
+    """The id of a list entry (a periodic frame, an alert rule): its own when it has one
+    (one that is no valid id: derived from it), else one derived from its content (and,
+    among entries alike, their order): the same at every load of the same entries, also
+    after edits of the others (a change of its own content gives it another). One id per
+    entry of the list."""
+    given = item.get("id")
+    if given:
+        entry_id = _mapping_id_from(given)
+    else:
+        content = json.dumps({k: v for k, v in item.items() if k != "id"}, sort_keys=True,
+                             default=str)
+        n = seen.get(content, 0)
+        seen[content] = n + 1
+        entry_id = _mapping_id_from(f"{content} #{n}")
+    k = 0
+    while any(o.id == entry_id for o in out):
+        k += 1
+        entry_id = _mapping_id_from(f"{entry_id} #{k}")
+    return entry_id
 
 
 def _objects(cls: Any, raw: Any, notes: list[FieldNote], path: str, *,
              with_id: bool = False) -> list[Any]:
     """A JSON list of objects read as `cls` (an entry that is no object is left out, with
-    a note); `with_id`: each gets an id derived from what is there (the same at every load,
-    one per entry), as the periodic list's."""
+    a note); `with_id`: each gets an id (_entry_id: the same at every load, one per entry),
+    as the periodic list's."""
     if raw is None:
         return []
     if not isinstance(raw, list):
         notes.append(FieldNote(path, "invalid", raw, [], "list"))
         return []
     out: list[Any] = []
+    seen: dict[str, int] = {}
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
@@ -691,9 +713,7 @@ def _objects(cls: Any, raw: Any, notes: list[FieldNote], path: str, *,
         obj = cls(**_read_fields(cls, item, notes, f"{path}[{i}].",
                                  skip=("id",) if with_id else ()))
         if with_id:
-            obj.id = _mapping_id_from(item.get("id"))
-            if any(o.id == obj.id for o in out):
-                obj.id = _mapping_id_from(f"{path}[{i}] {obj.id}")
+            obj.id = _entry_id(item, out, seen)
         out.append(obj)
     return out
 

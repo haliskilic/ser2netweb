@@ -720,6 +720,9 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
     if argv[:1] == ["--console-regex-worker"]:  # a frozen build's console regex process
         from .sequences import regexwork
         return regexwork.worker_main()
+    if argv[:1] == ["--change-history-worker"]:  # a frozen build's change history process
+        from . import changes
+        return changes.worker_main()
     if argv[:1] == ["helper"]:
         return run_helper(argv[1:])
     args = parse_args(argv)

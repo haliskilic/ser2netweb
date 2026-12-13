@@ -832,6 +832,16 @@ def test_store_authors() -> None:
                        for v in store.authors().values()), store.authors()
         assert [v["what"] for v in store.authors().values() if v.get("user") == "admin"] == [
             "POST /settings/users/…/delete"], store.authors()
+        # a name with "/" through another node: NODE ends at the first "/" (R5)
+        for k, user in enumerate(("cluster-peer:node-b/ops/alice", "cluster-peer:node-b/alice")):
+            at(1_800_000_450.0 + k)
+            cfg.session_timeout_s = 950 + k
+            store.save(cfg, author={"user": user, "via": "cluster"})
+        assert store.remove_author("ops/alice") == 1
+        assert [v["user"] for v in store.authors().values() if "alice" in v.get("user", "")] == [
+            "cluster-peer:node-b/alice"], store.authors()
+        assert store.remove_author("alice") == 1 and not any(
+            "alice" in v.get("user", "") for v in store.authors().values())
         # age-pruned backups take their notes with them at once (L1)
         for i in range(4):
             at(1_800_000_500.0 + i)
@@ -876,6 +886,40 @@ def test_versions_without_ids() -> None:
     assert ids(edited)[1:3] == first_ids[:2]
     clash = [{"id": first_ids[0], "name": "x"}, {"name": "t"}]
     assert len(set(ids(clash))) == 2
+    # R2: same-named items on other ports have ids of their own: deleting the first leaves
+    # the second's id as it was (never shifted onto the deleted one); one whose id another
+    # item takes (a saved derived id) keeps its own when that one goes
+    def twin(port, net):
+        return {"name": "twin", "serial": {"port": port}, "network": {"port": net}}
+    pair = ids([twin("/dev/t1", 1), twin("/dev/t2", 2)])
+    assert pair[0] != pair[1] and ids([twin("/dev/t2", 2)]) == [pair[1]], pair
+    saved = ids([twin("/dev/t1", 1)])[0]
+    both = ids([{**twin("/dev/t1", 1), "id": saved}, twin("/dev/t2", 2)])
+    assert both[1] == ids([twin("/dev/t2", 2)])[0] == pair[1], (both, pair)
+    buses = {"can_buses": [{"name": "lab", "adapter": {"backend": "sim", "channel": "a"}},
+                           {"name": "lab", "adapter": {"backend": "sim", "channel": "b"}}]}
+    config_module.fill_missing_ids(buses)
+    alone = {"can_buses": [{"name": "lab", "adapter": {"backend": "sim", "channel": "b"}}]}
+    config_module.fill_missing_ids(alone)
+    assert alone["can_buses"][0]["id"] == buses["can_buses"][1]["id"], (alone, buses)
+    # R3: a CAN bus's periodic frames and alert rules without an id: the same ids at every
+    # reading, also after an edit or a deletion of another entry; twins told apart
+    from ser2netweb.can.config import CanBusConfig
+
+    def entry_ids(periodic, rules):
+        bus = CanBusConfig.from_dict({"id": BUS, "name": "x", "tx": {"periodic": periodic},
+                                      "alerts": {"rules": rules}})
+        return [j.id for j in bus.tx.periodic], [r.id for r in bus.alerts.rules]
+    frames = [{"can_id": "123", "data": "01", "period_ms": 100},
+              {"can_id": "124", "data": "02", "period_ms": 100},
+              {"can_id": "124", "data": "02", "period_ms": 100}]
+    rules = [{"name": "hot", "kind": "signal"}, {"name": "cold", "kind": "signal"}]
+    p1, r1 = entry_ids(frames, rules)
+    assert (p1, r1) == entry_ids(frames, rules) and len(set(p1)) == 3, (p1, r1)
+    p2, r2 = entry_ids([{**frames[0], "data": "FF"}, *frames[1:]], rules[1:])
+    assert p2[1:] == p1[1:] and r2 == r1[1:], (p1, p2, r1, r2)
+    print("derived ids: same-named items on other ports and id-less periodic frames / "
+          "alert rules keep their ids when others change or go  OK")
     try:
         with App(config()) as a:
             at(time.time() - 3600)
@@ -1005,17 +1049,180 @@ def test_can_restore_sends_nothing() -> None:
             admin = Client(a, user="admin")
             st, page, _h = admin.call("GET", f"/changes?a={first}&b=live&can_bus={BUS}")
             assert "it sends nothing by itself: these come back off until someone starts " \
-                   "them on its page: tx.periodic[p1], signals.autostart, tx.enabled." in page, \
+                   "them on its page: tx.periodic[p1] (0x123), signals.autostart, tx.enabled." in page, \
                 page[-3000:]
             st, out, _h = Client(a, ADMIN_T).call("POST", "/api/v1/config/restore",
                                                   {"version": first, "can_bus": BUS})
             assert st == 200 and out["transmit_off"] == [
-                "tx.periodic[p1]", "signals.autostart", "tx.enabled"], out
+                "tx.periodic[p1] (0x123)", "signals.autostart", "tx.enabled"], out
             b = a.state.config.get_can_bus(BUS)
             assert len(b.tx.periodic) == 1 and b.tx.periodic[0].enabled is False and \
                 b.signals.autostart is False and b.tx.enabled is False, b.tx
             print("restore: a CAN bus comes back sending nothing by itself (periodic frames, "
                   "the rest-bus start, transmission), said before and after  OK")
+    finally:
+        at(None)
+
+
+def _sim_bus(channel: str, *, listen_only: bool = False, can_id: str = "123") -> dict:
+    return {"id": BUS, "name": "lab", "enabled": True,
+            "adapter": {"backend": "sim", "channel": channel},
+            "bus": {"bitrate": 125000, "listen_only": listen_only},
+            "tx": {"enabled": True, "periodic": [{"id": "p1", "can_id": can_id, "data": "01",
+                                                  "period_ms": 100, "enabled": True}]}}
+
+
+def _sent(a: App) -> dict | None:
+    """The bus's own periodic frames the scheduler runs now (None: no hub)."""
+    hub = a.state.can.hub(BUS)
+    return hub.sched.owned_jobs() if hub is not None else None
+
+
+def _wait(a: App, check, seconds: float = 5.0) -> bool:
+    """Run the event loop until check() holds (or the time is up)."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if check():
+            return True
+        run(a, asyncio.sleep(0.05))
+    return check()
+
+
+def test_can_restore_follows_what_runs() -> None:
+    """A CAN bus restore never makes the bus send anything it doesn't send now (R1), judged
+    by what the bus sends, not by its live settings' flags: listen-only stays (the version
+    took part), a periodic frame under the same id with another identifier comes back off,
+    one stopped by hand stays stopped, one that runs exactly so keeps running; loopback and
+    the rest-bus simulation (stopped now) are kept so too. The simulated backend runs in
+    this process."""
+    # what the plan says, from settings alone
+    ver = {"bus": {"listen_only": False, "loopback": False},
+           "tx": {"enabled": True, "periodic": [
+               {"id": "p1", "can_id": "123", "data": "01", "period_ms": 100, "enabled": True},
+               {"id": "p2", "can_id": "18DAF110x", "data": "02", "period_ms": 50,
+                "enabled": True}]},
+           "signals": {"autostart": True, "databases": ["a.dbc"]}}
+    live_d = {"bus": {"listen_only": False, "loopback": True},
+              "tx": {"enabled": True, "periodic": [
+                  {"id": "p1", "can_id": "123", "data": "01", "period_ms": 100,
+                   "enabled": True},
+                  {"id": "p2", "can_id": "18DAF110x", "data": "02", "period_ms": 50,
+                   "enabled": True}]},
+              "signals": {"autostart": True, "databases": []}}
+    from ser2netweb.can.hub import periodic_spec
+    from ser2netweb.can.config import PeriodicJob
+    p1 = periodic_spec(PeriodicJob("p1", "123", "01", False, False, 100.0))
+    sends_p1 = changes.Sending(runs=True, takes_part=True, own=True, jobs={"p1": p1})
+    assert changes.transmit_plan(ver, live_d, sends_p1) == [
+        "bus.loopback", "tx.periodic[p2] (0x18DAF110X)", "signals.autostart"], \
+        changes.transmit_plan(ver, live_d, sends_p1)
+    # the rest-bus simulation runs now: its start stays; the same signals: nothing restarts it
+    assert "signals.autostart" not in changes.transmit_plan(
+        ver, live_d, changes.Sending(runs=True, takes_part=True, own=True, jobs={"p1": p1},
+                                     restbus=True))
+    same_sig = {**live_d, "signals": ver["signals"]}
+    assert "signals.autostart" not in changes.transmit_plan(ver, same_sig, sends_p1)
+    # it sends nothing of its own now (it doesn't run): the live settings' frames, exactly so
+    assert changes.transmit_plan(ver, {**live_d, "bus": {"loopback": False},
+                                       "signals": ver["signals"]}, changes.Sending()) == []
+    other = {**live_d, "bus": {"listen_only": True}, "signals": ver["signals"],
+             "tx": {"enabled": True, "periodic": [
+                 {"id": "p1", "can_id": "7DF", "data": "01", "period_ms": 100,
+                  "enabled": True}]}}
+    assert changes.transmit_plan(ver, other, changes.Sending()) == [
+        "bus.listen_only", "tx.periodic[p1] (0x123)", "tx.periodic[p2] (0x18DAF110X)"], \
+        changes.transmit_plan(ver, other, changes.Sending())
+    from ser2netweb.can.config import CanBusConfig
+    bus_cfg = CanBusConfig.from_dict({**ver, "id": BUS, "name": "x"})
+    changes._transmit_off(bus_cfg, ["bus.listen_only", "bus.loopback",
+                                    "tx.periodic[p2] (0x18DAF110X)", "signals.autostart"])
+    assert bus_cfg.bus.listen_only is True and bus_cfg.bus.loopback is True and \
+        [j.enabled for j in bus_cfg.tx.periodic] == [True, False] and \
+        bus_cfg.signals.autostart is False, bus_cfg
+    print("transmit plan: listen-only, loopback, a frame not sent exactly so, the rest-bus "
+          "start (stopped now) stay off  OK")
+
+    try:
+        # L1: live switched to listen-only (it sends nothing); the version took part
+        with App(config(can_buses=[_sim_bus("s2n-r1-l1")])) as a:
+            run(a, a.state.can.start_all())
+            assert _wait(a, lambda: _sent(a) and "p1" in _sent(a)), _sent(a)
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            at(None)
+            admin_t = Client(a, ADMIN_T)
+            st, out, _h = admin_t.call("PATCH", f"/api/v1/can/buses/{BUS}",
+                                       {"bus": {"listen_only": True}})
+            assert st == 200, (st, out)
+            assert _wait(a, lambda: _sent(a) == {}), _sent(a)
+            import threading
+            real_preview, where = changes.preview, []
+
+            def preview(*args):   # (R4: the page's previews off the event loop)
+                where.append(threading.current_thread() is threading.main_thread())
+                return real_preview(*args)
+            changes.preview = preview
+            try:
+                st, page, _h = Client(a, user="admin").call(
+                    "GET", f"/changes?a={first}&b=live&can_bus={BUS}")
+            finally:
+                changes.preview = real_preview
+            assert where == [False], f"the previews run in a worker thread {where}"
+            assert "these come back off until someone starts them on its page: " \
+                   "bus.listen_only." in page, page[-3000:]
+            st, out, _h = admin_t.call("POST", "/api/v1/config/restore",
+                                       {"version": first, "can_bus": BUS})
+            assert st == 200 and out["transmit_off"] == ["bus.listen_only"], out
+            assert a.state.config.get_can_bus(BUS).bus.listen_only is True
+            run(a, asyncio.sleep(0.5))
+            assert _sent(a) == {}, f"listen-only: it sends nothing after the restore {_sent(a)}"
+
+        # L2: the version's p1 sent 0x7DF, the live p1 sends 0x123
+        with App(config(can_buses=[_sim_bus("s2n-r1-l2", can_id="7DF")])) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            at(None)
+            run(a, a.state.can.start_all())
+            admin_t = Client(a, ADMIN_T)
+            st, out, _h = admin_t.call("PATCH", f"/api/v1/can/buses/{BUS}", {"tx": {
+                "periodic": [{"id": "p1", "can_id": "123", "data": "01", "period_ms": 100,
+                              "enabled": True}]}})
+            assert st == 200, (st, out)
+            assert _wait(a, lambda: (_sent(a) or {}).get("p1", (0,))[0] == 0x123), _sent(a)
+            st, out, _h = admin_t.call("POST", "/api/v1/config/restore",
+                                       {"version": first, "can_bus": BUS})
+            assert st == 200 and out["transmit_off"] == ["tx.periodic[p1] (0x7DF)"], out
+            run(a, asyncio.sleep(0.5))
+            assert _sent(a) == {}, f"0x7DF is never sent {_sent(a)}"
+            job = a.state.config.get_can_bus(BUS).tx.periodic[0]
+            assert job.can_id == "7DF" and job.enabled is False, job
+
+        # the same frame running exactly so keeps running (nothing changes); stopped by
+        # hand, it stays stopped
+        with App(config(can_buses=[_sim_bus("s2n-r1-l3")])) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            at(None)
+            run(a, a.state.can.start_all())
+            assert _wait(a, lambda: _sent(a) and "p1" in _sent(a)), _sent(a)
+            admin_t = Client(a, ADMIN_T)
+            st, out, _h = admin_t.call("POST", "/api/v1/config/restore",
+                                       {"version": first, "can_bus": BUS})
+            assert st == 200 and out["transmit_off"] == [] and out["changed"] is False, out
+            assert "p1" in (_sent(a) or {})
+            a.state.can.hub(BUS).sched.remove_job("p1")   # (an admin's stop on the bus page)
+            a.state.config.get_can_bus(BUS).notes = "edited"
+            st, out, _h = admin_t.call("POST", "/api/v1/config/restore",
+                                       {"version": first, "can_bus": BUS})
+            assert st == 200 and out["transmit_off"] == ["tx.periodic[p1] (0x123)"], out
+            run(a, asyncio.sleep(0.5))
+            assert _sent(a) == {}, f"stopped by hand, it stays stopped {_sent(a)}"
+        print("restore: a CAN bus sends nothing it doesn't send now (listen-only kept, a "
+              "frame under the same id with another identifier off, one stopped by hand "
+              "stays stopped, one running exactly so runs on)  OK")
     finally:
         at(None)
 
@@ -1065,38 +1272,167 @@ def test_lazy_summaries() -> None:
         at(None)
         changes._summaries, changes.SUMMARY_WAIT_S = real_summaries, real_wait
 
-    # at shutdown the pass stops at its next version, and none starts again
-    real_pair = changes._pair_summary
-    done = []
+    # the pass runs in a process of its own (no GIL or cyclic GC shared with the event loop)
+    real_proc, real_cmd = changes._run_pass_process, changes.worker_command
+    used = []
 
-    def slow(state, older, newer, read):
-        time.sleep(0.2)
-        done.append(newer)
-        return real_pair(state, older, newer, read)
+    def watching(state, folder, jobs, emit):
+        ok = real_proc(state, folder, jobs, emit)
+        used.append(ok)
+        return ok
     try:
         with App(config()) as a:
-            t0 = time.time() - 3600
-            for k in range(8):
-                at(t0 + k * 60)
-                a.state.config.session_timeout_s = 600 + k
-                run(a, a.state.write_config())
-            at(None)
-            changes._pair_summary = slow
+            _versions(a, 4)
+            changes._run_pass_process = watching
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert used == [True] and not any(v.pending for v in vs) and all(
+                v.changes is not None and v.changes.settings == ["general"]
+                for v in vs[2:-1]), (used, [(v.id, v.pending, v.changes) for v in vs])
+        # a process that can't start, or stops without an answer: worked out in a thread
+        for command in (["/nonexistent/s2n-no-such-python"],
+                        [sys.executable, "-c", "raise SystemExit(3)"]):
+            used.clear()
+            changes.worker_command = lambda c=command: list(c)
+            with App(config()) as a:
+                _versions(a, 3)
+                vs = run(a, changes.versions(a.state, "admin"))
+                assert used == [False] and all(
+                    v.changes is not None and v.changes.settings == ["general"]
+                    for v in vs[2:-1]), (command, used, [(v.id, v.changes) for v in vs])
+        print("summaries: worked out in a process of their own; in a thread when it can't "
+              "start or stops  OK")
+    finally:
+        changes._run_pass_process, changes.worker_command = real_proc, real_cmd
+
+    # at shutdown the pass stops (its process ended), and none starts again
+    real_delay = changes.PASS_DELAY_S
+    try:
+        with App(config()) as a:
+            _versions(a, 8)
+            changes.PASS_DELAY_S = 0.3
             changes.SUMMARY_WAIT_S = 0.05
             vs = run(a, changes.versions(a.state, "admin"))
             assert any(v.pending for v in vs)
             started = time.monotonic()
             run(a, changes.stop_background(a.state))
-            took, n = time.monotonic() - started, len(done)
+            took = time.monotonic() - started
+            n = len(changes._SUMMARIES.get(a.state.store.backup_dir, {}))
             assert took < 1.0 and n < 7, (took, n)
+            assert not changes._PROCS, "the pass's process is gone"
             time.sleep(0.5)
             vs = run(a, changes.versions(a.state, "admin"))
-            assert len(done) == n and any(v.pending for v in vs), "no pass after the stop"
-            print("summaries: at shutdown the pass stops at its next version, none starts "
-                  "again  OK")
+            assert len(changes._SUMMARIES.get(a.state.store.backup_dir, {})) == n and any(
+                v.pending for v in vs), "no pass after the stop"
+            print("summaries: at shutdown the pass stops, none starts again  OK")
     finally:
-        at(None)
-        changes._pair_summary, changes.SUMMARY_WAIT_S = real_pair, real_wait
+        changes.PASS_DELAY_S, changes.SUMMARY_WAIT_S = real_delay, real_wait
+
+
+def _versions(a: App, n: int) -> None:
+    """n versions an hour ago, a minute apart, each with another session time-out."""
+    t0 = time.time() - 3600
+    for k in range(n):
+        at(t0 + k * 60)
+        a.state.config.session_timeout_s = 600 + k
+        run(a, a.state.write_config())
+    at(None)
+
+
+def test_failed_reads_are_tried_again() -> None:
+    """A backup whose read failed for now (in use, a permission) is tried again at the next
+    pass, and is readable again once it reads; one whose content is no configuration stays
+    unreadable (R6)."""
+    folder = tempfile.mkdtemp(prefix="s2n-hist-read-")
+    good = os.path.join(folder, "config-20261201T000000Z.json")
+    with open(good, "w", encoding="utf-8") as fh:
+        json.dump({"version": 1}, fh)
+    bad = os.path.join(folder, "config-20261201T000100Z.json")
+    with open(bad, "w", encoding="utf-8") as fh:
+        fh.write("{not json")
+    binary = os.path.join(folder, "config-20261201T000200Z.json")
+    with open(binary, "wb") as fh:
+        fh.write(b"\xff\xfe\x00")
+    os.mkdir(os.path.join(folder, "config-20261201T000300Z.json"))   # (no file: an OSError)
+    assert changes._read_file(good)[1] == changes._OK
+    assert changes._read_file(bad) == (None, changes._BAD)
+    assert changes._read_file(binary) == (None, changes._BAD)
+    assert changes._read_file(os.path.join(folder, "config-20261201T000300Z.json")) == (
+        None, changes._AGAIN)
+
+    # the pass says a file failed for now: unreadable meanwhile, its pairs not kept; read
+    # at the next pass: readable, its pairs worked out
+    real_proc = changes._run_pass_process
+    failing = {"on": True}
+
+    def flaky(state, folder, jobs, emit):
+        def emit_flaky(msg):
+            if failing["on"] and names[1] in msg["files"]:
+                msg = {**msg, "summary": None, "files": {
+                    k: (changes._AGAIN if k == names[1] else v) for k, v in msg["files"].items()}}
+            emit(msg)
+        return real_proc(state, folder, jobs, emit_flaky)
+    try:
+        with App(config()) as a:
+            _versions(a, 3)
+            names = a.state.store.backup_names()
+            changes._run_pass_process = flaky
+            admin = Client(a, ADMIN_T)
+            st, out, _h = admin.call("GET", "/api/v1/config/versions")
+            rows = {v["id"]: v for v in out["versions"]}
+            assert rows[names[1]]["readable"] is False and rows[names[0]]["pending"] is True, \
+                [(v["id"], v["readable"], v.get("pending")) for v in out["versions"]]
+            failing["on"] = False
+            st, out, _h = admin.call("GET", "/api/v1/config/versions")
+            rows = {v["id"]: v for v in out["versions"]}
+            assert all(rows[n]["readable"] for n in names) and all(
+                rows[n]["changes"] is not None and not rows[n].get("pending")
+                for n in names[:2]), \
+                [(v["id"], v["readable"], v.get("pending"), v["changes"])
+                 for v in out["versions"]]
+        if os.name == "posix" and os.geteuid() != 0:   # (a real failing read: permissions)
+            changes._run_pass_process = real_proc
+            with App(config()) as a:
+                _versions(a, 3)
+                names = a.state.store.backup_names()
+                path = os.path.join(a.state.store.backup_dir, names[1])
+                os.chmod(path, 0)
+                admin = Client(a, ADMIN_T)
+                st, out, _h = admin.call("GET", "/api/v1/config/versions")
+                rows = {v["id"]: v for v in out["versions"]}
+                assert rows[names[1]]["readable"] is False, rows[names[1]]
+                os.chmod(path, 0o600)
+                st, out, _h = admin.call("GET", "/api/v1/config/versions")
+                rows = {v["id"]: v for v in out["versions"]}
+                assert rows[names[1]]["readable"] is True and \
+                    rows[names[1]]["changes"] is not None, rows[names[1]]
+        print("summaries: a read that failed for now is tried again, readable once it "
+              "reads; content that is no configuration stays unreadable  OK")
+    finally:
+        changes._run_pass_process = real_proc
+
+    # the pass's process as a frozen build starts it: the command line's first argument
+    import subprocess
+    sys.frozen = True   # type: ignore[attr-defined]
+    try:
+        assert changes.worker_command() == [sys.executable, changes.WORKER_ARG]
+    finally:
+        del sys.frozen   # type: ignore[attr-defined]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
+             f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
+    names = [os.path.basename(good), os.path.basename(bad)]
+    done = subprocess.run(entry, input=json.dumps({"folder": folder, "jobs": [names]}),
+                          capture_output=True, text=True, cwd=here, timeout=60)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert [json.loads(line) for line in done.stdout.splitlines()] == [
+        {"older": names[0], "newer": names[1], "summary": None,
+         "files": {names[0]: changes._OK, names[1]: changes._BAD}}], done.stdout
+    done = subprocess.run(entry, input=json.dumps({"folder": folder,
+                                                   "jobs": [["../x.json", names[1]]]}),
+                          capture_output=True, text=True, cwd=here, timeout=60)
+    assert done.returncode == 2 and not done.stdout, (done.returncode, done.stdout)
+    print("summaries: the pass's process answers through the command line's entry, only "
+          "for backup names  OK")
 
 
 def main() -> None:
@@ -1109,8 +1445,10 @@ def main() -> None:
     test_capture_keeps_the_version_time()
     test_versions_without_ids()
     test_lazy_summaries()
+    test_failed_reads_are_tried_again()
     test_list_agrees_with_diff()
     test_can_restore_sends_nothing()
+    test_can_restore_follows_what_runs()
     print("\nPASS: change history: versions, differences, restore")
 
 

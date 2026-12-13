@@ -1494,29 +1494,34 @@ class CanHub:
             # a stored list this release can't read: nothing is allowed rather than all
             return [(-1, -1)]
 
+    def sends_own_frames(self) -> bool:
+        """Whether the bus sends its own periodic frames now: it runs, transmission is on
+        and the adapter takes part in the bus."""
+        return bool(self.bus.tx.enabled) and self.takes_part()
+
+    def takes_part(self) -> bool:
+        """Whether the bus runs and its adapter takes part in it (not listen-only)."""
+        return self._state == "running" and not self._listen_only()
+
     def _sync_jobs(self) -> None:
         """The hub's own periodic jobs follow tx.periodic of the bus config while
         transmission is allowed."""
         wanted: dict[str, tuple[Any, ...]] = {}
-        if self.bus.tx.enabled and self._state == "running" and not self._listen_only():
+        if self.sends_own_frames():
             for job in self.bus.tx.periodic:
                 if not job.enabled:
                     continue
                 try:
-                    can_id = parse_id(job.can_id)
-                    data = hex_bytes(job.data)
+                    spec = periodic_spec(job)
                 except (ValueError, ConfigError):
                     self.log.warning("CAN bus %s: periodic frame %s is not a valid frame; "
                                      "skipped", self.bus.label(), job.id)
                     continue
-                flags = (F_FD if job.fd else 0) | (F_BRS if job.fd and job.brs else 0)
-                period = int(float(job.period_ms) * 1e6)
-                if frame_problem(can_id, flags, len(data), data) or not \
-                        PERIOD_MIN_NS <= period <= PERIOD_MAX_NS:
+                if spec is None:
                     self.log.warning("CAN bus %s: periodic frame %s can't be sent; skipped",
                                      self.bus.label(), job.id)
                     continue
-                wanted[job.id] = (can_id, flags, data, period, job.note)
+                wanted[job.id] = (*spec, job.note)
         have = self.sched.owned_jobs()
         for job_id, spec in have.items():
             if wanted.get(job_id, (None,))[:4] != spec:
@@ -1623,3 +1628,17 @@ class CanHub:
             shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
             more = " …" if len(ids) > 8 else ""
             self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)
+
+
+def periodic_spec(job: Any) -> Optional[tuple[int, int, bytes, int]]:
+    """What the scheduler runs for periodic frame `job` (a PeriodicJob): (identifier, flags,
+    data, period in ns), as TxScheduler.owned_jobs() tells it; None when it can't be sent.
+    Raises ValueError (ConfigError) for an identifier or data that is none."""
+    can_id = parse_id(job.can_id)
+    data = hex_bytes(job.data)
+    flags = (F_FD if job.fd else 0) | (F_BRS if job.fd and job.brs else 0)
+    period = int(float(job.period_ms) * 1e6)
+    if frame_problem(can_id, flags, len(data), data) or not \
+            PERIOD_MIN_NS <= period <= PERIOD_MAX_NS:
+        return None
+    return can_id, flags, data, period

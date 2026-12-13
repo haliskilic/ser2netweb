@@ -22,6 +22,7 @@ bus's page.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import urllib.parse
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -176,7 +177,7 @@ def _item_name(state: AppState, kind: str, item_id: str) -> str:
 
 
 def routes(ctx: Ctx) -> list[BaseRoute]:
-    state, render, require_role = ctx.state, ctx.render, ctx.require_role
+    state, require_role = ctx.state, ctx.require_role
     current_user = ctx.current_user
     # what a restore said, for the page its redirect leads to (Post/Redirect/Get, as
     # Settings does), by the browser's CSRF token and the account
@@ -214,17 +215,25 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # secrets stay empty?), told before it is asked
                 left = await changes.load(state, a) if restorable else {}
 
-                def view(x: changes.ItemDiff) -> dict[str, Any]:
-                    items = left.get("mappings" if x.kind == changes.MAPPING
-                                     else "can_buses") or []
-                    mine = next((d for d in items if d.get("id") == x.id), None)
-                    return _item_view(x, hide, changes.preview(state, x.kind, mine)
-                                      if mine is not None else None)
+                def views() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+                    # (in a worker thread: hundreds of items' previews and rows)
+                    by_id = {kind_: {d.get("id"): d for d in left.get(key) or []
+                                     if isinstance(d, dict)}
+                             for kind_, key in ((changes.MAPPING, "mappings"),
+                                                (changes.CAN_BUS, "can_buses"))}
+
+                    def view(x: changes.ItemDiff) -> dict[str, Any]:
+                        mine = by_id[x.kind].get(x.id)
+                        return _item_view(x, hide, changes.preview(state, x.kind, mine)
+                                          if mine is not None else None)
+                    return ([view(x) for x in found.mappings],
+                            [view(x) for x in found.can_buses])
+                async with state.config_lock:   # (a consistent view of what runs)
+                    mapping_views, bus_views = await asyncio.to_thread(views)
                 diff = {"a": a, "b": b, "a_label": _version_label(a),
                         "b_label": _version_label(b), "same": found.same,
                         "hidden": found.hidden, "restorable": restorable,
-                        "mappings": [view(x) for x in found.mappings],
-                        "can_buses": [view(x) for x in found.can_buses],
+                        "mappings": mapping_views, "can_buses": bus_views,
                         "settings": [{"section": s.section, "title": section_label(s.section),
                                       "label": change_label(s.change),
                                       "rows": _field_rows(s.fields, hide)}
@@ -240,20 +249,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "author": _author_row(v.author, role),
                  "more": v.more, "lines": _summary_lines(v.changes, role),
                  "summary": v.changes, "pending": v.pending} for v in listed]
-        return render(request, "changes.html", status_code=status_code, ok=ok, error=error,
-                      versions=rows, diff=diff, params=params,
-                      item={"kind": kind, "id": item_id,
-                            "name": _item_name(state, kind, item_id)} if kind and item_id
-                      else None,
-                      sees_who=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
-                      sees_values=not hide,
-                      sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
-                      may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
-                      may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
-                      choices=[(v.id, _version_label(v.id)) for v in listed
-                               if v.kind != changes.BACKUP or v.readable],
-                      page_url=None if request.method == "GET" else _query(params),
-                      me=me)
+        # (rendered in a worker thread: a difference of hundreds of items is a big page)
+        return await ctx.arender(
+            request, "changes.html", status_code=status_code, ok=ok, error=error,
+            versions=rows, diff=diff, params=params,
+            item={"kind": kind, "id": item_id, "name": _item_name(state, kind, item_id)}
+            if kind and item_id else None,
+            sees_who=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
+            sees_values=not hide,
+            sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+            may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
+            may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+            choices=[(v.id, _version_label(v.id)) for v in listed
+                     if v.kind != changes.BACKUP or v.readable],
+            page_url=None if request.method == "GET" else _query(params),
+            me=me)
 
     def _params(source: Any) -> dict[str, str]:
         return {k: str(source.get(k) or "")[:80] for k in ("a", "b", "mapping", "can_bus")}
@@ -570,11 +580,13 @@ def openapi_schemas() -> dict[str, Any]:
                                "description": "a CAN bus's database files that are no "
                                               "longer stored (left out)"},
             "transmit_off": {"type": "array", "items": {"type": "string"},
-                             "description": "a CAN bus never starts sending by itself: what "
-                                            "the version has on and the bus does not run now "
+                             "description": "a restored CAN bus never sends by itself what "
+                                            "it does not send now: what the version has on "
+                                            "and the bus does not send now (exactly so) "
                                             "comes back off until someone starts it "
-                                            "(tx.periodic[<id>], signals.autostart, "
-                                            "tx.enabled)"},
+                                            "(bus.listen_only, bus.loopback, "
+                                            "tx.periodic[<id>] (0x<identifier>), "
+                                            "signals.autostart, tx.enabled)"},
             "saved": {"type": "boolean", "description": "false: a live change"},
             "live_change": {"type": "string", "nullable": True},
             "warnings": {"type": "array", "items": {"type": "string"},

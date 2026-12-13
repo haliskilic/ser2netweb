@@ -1576,13 +1576,15 @@ restart runs):
   records of its live changes. A reload of `config.json` (SIGHUP, `--reload`, *Reload
   config.json*) keeps the file it applied as a version too. A timed capture's begin and end
   take no version of their own when nothing else changed (they update the newest, which
-  keeps its time and author). A mapping or CAN bus written by hand without an `id` gets one
-  derived from its own kind and name (a nameless one: from its device and port, or its
-  adapter; several alike: by their order), the same at the start, at a reload, in a restored
-  backup and in the history, also after edits of the rest of the file, so its versions
-  compare and restore alike; renaming it gives it another id. Any change saved here writes
-  the ids into `config.json`. What changed into each version is worked out once, in the background: right after a
-  start, a big configuration's older versions show *Being worked out* for a few seconds.
+  keeps its time and author). A mapping written by hand without an `id` gets one derived
+  from its kind, name, serial port(s) and network port (a CAN bus: from its name and
+  adapter; a periodic frame or alert rule: from its content), the same at the start, at a
+  reload, in a restored backup and in the history, also after edits or deletions of the
+  other items, so its versions compare and restore alike; changing one of those settings
+  gives it another id. Any change saved here writes the ids into `config.json`. What changed
+  into each version is worked out once, in the background, in a short-lived process of its
+  own: right after a start, a big configuration's older versions show *Being worked out*
+  for a few seconds.
   This node's identity (`instance_id`) and session key are no settings and never show as a
   difference.
 - **Differences:** *What changed* compares a version with the one before it, *Compare with
@@ -1605,11 +1607,17 @@ restart runs):
   never from the old version, and only where the version uses the same endpoint (the MQTT
   broker's host, port, user, TLS, hostname check and CA file; the client key; the TLS key
   file): restoring a version that pointed at another broker, or checked it less, leaves the
-  password empty rather than sending the current one there. A CAN bus never starts sending
-  by itself: a periodic frame the version has on that doesn't run now, the rest-bus
-  simulation's start with the bus and transmission itself (when off now) come back off until
-  someone starts them on its page; the page says which before and after the restore
-  (`transmit_off` in the REST answer). One restored as new has them empty. The page (before and after the restore) and
+  password empty rather than sending the current one there. A restored CAN bus never sends
+  by itself anything it doesn't send now, judged by what the bus does, not only by its
+  settings: listen-only and loopback stay on when they are on now; a periodic frame the
+  version has on that the bus doesn't send now exactly so (the same identifier, data and
+  interval: one stopped by hand, or another frame under the same id) comes back off — when
+  the bus sends nothing of its own now (stopped, listen-only, transmission off), one the
+  live settings have on exactly so stays as it is; the rest-bus simulation's start with the
+  bus comes back off when the simulation doesn't run now and the restore would start it;
+  transmission itself stays off when it is off now. Someone starts them again on its page;
+  the page says which before and after the restore (`transmit_off` in the REST answer). One
+  restored as new has them empty. The page (before and after the restore) and
   the REST answer (`secrets_missing`: the field, and why: `none`, or `endpoint` with the
   settings that differ) name the fields to fill in. A CAN bus's database files that are no
   longer stored are left out
@@ -1746,7 +1754,8 @@ or an id it doesn't have, `409` for a backup that can't be read. The secrets sta
 current item's where the version uses the same endpoint; `secrets_missing` lists those the
 version has set that are empty now and must be filled in (a `PATCH`): `{"field", "reason":
 "none" | "endpoint", "differs": [...]}`; `transmit_off` what of a CAN bus's sending comes
-back off (`tx.periodic[<id>]`, `signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
+back off (`bus.listen_only`, `bus.loopback`, `tx.periodic[<id>] (0x<identifier>)`,
+`signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
 version whose `changes` are not worked out yet (a later call has them).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
