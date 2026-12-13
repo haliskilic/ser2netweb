@@ -14,7 +14,9 @@ Checked, on the web app in this process (tests/_asgi.py) with the history runnin
     stays, manifest.json says deleted=true and keeps its label, the lines list it deleted;
     a renamed mapping's manifest takes the new name;
   * history.capture: record_event / mapping_event / Session for other features, peer_user,
-    RepeatGate.
+    RepeatGate;
+  * a REST call with the token of api_token_hash behind a public URL's path is recorded as
+    api-token (auth token); a CAN bus's save-default by a token is recorded with its auth.
 
 Run: python3 tests/test_history_events.py
 """
@@ -32,6 +34,8 @@ from _server import free_port
 
 from _formsubmit import browser_post
 
+from starlette.requests import Request
+
 from ser2netweb import reload
 from ser2netweb.history import capture
 from ser2netweb.history import records as R
@@ -40,11 +44,14 @@ from ser2netweb.history.reader import HistoryReader
 from ser2netweb.history.segment import read_manifest
 from ser2netweb.web.auth import hash_password, hash_token
 from ser2netweb.web.routes import ops
+from ser2netweb.web.routes.common import acting_user
 
 PW = "hist-events-pass-1"
 CSRF = "hist-events-csrf"
 OP_T = "s2n_hist-op"
+ADMIN_T = "s2n_hist-admin"
 A = "a00000000001"
+BUS = "b00000000009"
 
 
 def config() -> dict:
@@ -52,10 +59,16 @@ def config() -> dict:
              for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
     return {"users": users,
             "api_tokens": [{"id": "00000000000000e2", "name": "robot", "sha256": hash_token(OP_T),
-                            "role": "operator", "created": time.time(), "expires": 0}],
+                            "role": "operator", "created": time.time(), "expires": 0},
+                           {"id": "00000000000000e3", "name": "root",
+                            "sha256": hash_token(ADMIN_T), "role": "admin",
+                            "created": time.time(), "expires": 0}],
             "mappings": [{"id": A, "name": "alpha", "enabled": False,
                           "serial": {"port": "/dev/s2n-hist-ev-missing"},
-                          "network": {"bind_ip": "127.0.0.1", "port": free_port()}}]}
+                          "network": {"bind_ip": "127.0.0.1", "port": free_port()}}],
+            "can_buses": [{"id": BUS, "name": "lab", "enabled": False,
+                           "adapter": {"backend": "sim", "channel": "s2n-hist-ev"},
+                           "bus": {"bitrate": 125000, "listen_only": True}}]}
 
 
 class Client:
@@ -252,12 +265,40 @@ def test_helpers() -> None:
     class State:
         history = None
     capture.record_event(State(), "m-x", "anything")   # (no history: nothing, no error)
-    print("helpers: peer_user, RepeatGate, NULL_LINE, Session  OK")
+    # the token of api_token_hash (no named token, no user): behind a public URL's path too
+    for root, path in (("", "/api/v1/mappings"), ("/x", "/x/api/v1/mappings")):
+        req = Request({"type": "http", "method": "POST", "path": path, "root_path": root,
+                       "headers": [], "query_string": b"", "state": {}})
+        who = acting_user(req)
+        assert who == "api-token" and who.auth == "token", (path, who, who.auth)
+    print("helpers: peer_user, RepeatGate, NULL_LINE, Session, acting_user under a public "
+          "path  OK")
+
+
+def test_can_actor() -> None:
+    """A CAN bus's save-default by a REST token is recorded with how it acts (can.py passes
+    the actor to live.py, as the mappings' routes do)."""
+    with App(config()) as a:
+        a.loop.run_until_complete(a.state.write_config())
+        a.loop.run_until_complete(a.state.history.start())
+        try:
+            root = Client(a, token=ADMIN_T)   # (a CAN bus's settings: admins')
+            st, body = root.call("PATCH", f"/api/v1/can/buses/{BUS}", {"notes": "x"})
+            assert st == 200, body
+            st, body = root.call("POST", f"/api/v1/can/buses/{BUS}/save-default")
+            assert st == 200, body
+            saved = line_events(events(a, f"c-{BUS}"), "save-default")
+            assert len(saved) == 1 and saved[0].attrs["user"] == "api-token:root" and \
+                saved[0].attrs.get("auth") == "token", [e.attrs for e in saved]
+        finally:
+            a.loop.run_until_complete(a.state.history.close())
+    print("a CAN bus's save-default by a token: recorded with auth token  OK")
 
 
 def main() -> int:
     test_helpers()
     test_events()
+    test_can_actor()
     print("\nPASS")
     return 0
 

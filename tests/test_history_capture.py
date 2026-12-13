@@ -18,6 +18,14 @@ own:
   * MQTT writes (<base_topic>/tx) are a session of kind mqtt, a refused one a LINE_EVENT;
   * openstr and the poll string are TO_DEVICE of session 0 (ser2netweb itself).
 
+Through the production wiring (the web app's AppState: MappingLines, the Recorder in front
+of each mapping's line, HistoryManager): traffic collected before a new size, history off
+and a clear is written before them (a clear removes a password typed just before it);
+what is sent while the history is off is not recorded; after it is on again a client's
+bytes are in a resumed session of their own, never session 0. A UDP mapping gives at most
+UDP_NEW_SESSIONS_PER_S new senders a second a session of their own (the others share one);
+refusals held back past the line's cap are said when the minute is over.
+
 Run: python3 tests/test_history_capture.py
 """
 import asyncio
@@ -32,15 +40,16 @@ from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from _asgi import App
 from _device import FakeDevice, _fast_pause, until
 from _server import free_port, free_udp_port
 
 from ser2netweb.config import MappingConfig
-from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.engine import bridge, serial_io, serial_link
 from ser2netweb.engine.bridge import MappingRunner
 from ser2netweb.history import capture
 from ser2netweb.history import records as R
-from ser2netweb.history.manager import Line
+from ser2netweb.history.manager import Line, mapping_key
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import HistoryReader
 from ser2netweb.history.store import HistoryStore
@@ -87,8 +96,12 @@ def mapping(port: int, **net) -> MappingConfig:
 
 
 @contextlib.asynccontextmanager
-async def running(m: MappingConfig, device, hist: Hist, wait_open: bool = True):
-    runner = MappingRunner(m, logger=lambda _msg: None, history=hist.line)
+async def running(m: MappingConfig, device, hist: Hist, wait_open: bool = True,
+                  line=None):
+    """A started runner recording into `hist`'s line (or `line`: a Recorder in front of
+    it, as MappingLines gives runners)."""
+    runner = MappingRunner(m, logger=lambda _msg: None,
+                           history=line if line is not None else hist.line)
     with mock.patch.object(serial_io, "open_serial", device.open), \
             mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
         await runner.start()
@@ -463,22 +476,27 @@ async def t_openstr() -> None:
 async def t_late_store() -> None:
     """A client that came while its line had no store (history turned on later, a slow
     start) gets a session of its own with its first bytes, never session 0; so does one
-    whose line's store was replaced (history off and on)."""
+    whose line's store was replaced (history off and on). Through a Recorder, as runners
+    record: what it collected goes to the store it was collected for, within its tick
+    too; nothing is collected while the line has no store."""
     hist, other, device = Hist(), Hist(), await FakeDevice().start()
     store = hist.store
     hist.line.store = None
+    rec = capture.Recorder(hist.line)
     try:
-        async with running(mapping(free_port()), device, hist) as runner:
+        async with running(mapping(free_port()), device, hist, line=rec) as runner:
             r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
             await until(lambda: runner.status.client_count == 1)
-            hist.line.store = store            # the history is turned on
-            w.write(b"PASSWORD=secret\r\n")
-            await w.drain()
-            await until(lambda: bytes(device.heard).endswith(b"secret\r\n"))
-            hist.line.store = other.store      # ... off and on again: another store
-            w.write(b"again\r\n")
-            await w.drain()
-            await until(lambda: bytes(device.heard).endswith(b"again\r\n"))
+
+            async def send(data: bytes) -> None:
+                w.write(data)
+                await w.drain()
+                await until(lambda: bytes(device.heard).endswith(data))
+            await send(b"BEFORE-ON\r\n")         # (no store: not recorded)
+            hist.line.store = store                # the history is turned on
+            await send(b"PASSWORD=secret\r\n")
+            hist.line.store = other.store          # ... off and on again, within the tick
+            await send(b"again\r\n")
             w.close()
             await until(lambda: runner.status.client_count == 0)
         for h, data in ((hist, b"PASSWORD=secret\r\n"), (other, b"again\r\n")):
@@ -491,16 +509,194 @@ async def t_late_store() -> None:
         closes = of(other.events(), R.SESSION_CLOSE)
         assert len(closes) == 1 and closes[0].attrs["reason"] == "closed by peer", closes
         print("a client that came before its line's store gets a session with its first "
-              "bytes (also after a store change), never session 0  OK")
+              "bytes (also after a store change, within the Recorder's tick), never "
+              "session 0  OK")
     finally:
         await device.close()
         hist.close()
         other.close()
 
 
+W = "f00000000001"
+
+
+def _wired_events(a: App, key: str) -> list:
+    capture.line_of(a.state, key).flush()
+    store = a.state.history.store(key)
+    if store is not None:
+        store.flush().result(10)
+    with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
+        return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
+
+
+async def _wired(a: App, port: int) -> None:
+    device = await FakeDevice().start()
+    key, hist = mapping_key(W), a.state.history
+    with mock.patch.object(serial_io, "open_serial", device.open), \
+            mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
+        await a.state.supervisor.apply_mapping(a.state.config.get_mapping(W))
+        runner = a.state.supervisor.get_runner(W)
+        # (the runner records through the mapping's Recorder, as in production)
+        assert isinstance(runner.history, capture.Recorder), runner.history
+        await until(lambda: runner._link.is_open and device.is_open)
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        await until(lambda: runner.status.client_count == 1)
+
+        async def send(data: bytes) -> None:
+            w.write(data)
+            await w.drain()
+            await until(lambda: bytes(device.heard).endswith(data))
+        try:
+            # each step right after the traffic (well within the Recorder's tick)
+            await send(b"T1\r\n")
+            await hist.set_line(key, {"mb": 50}, user="admin")
+            await send(b"T2\r\n")
+            await send(b"BEFORE-OFF\r\n")
+            await hist.set_line(key, {"off": True}, user="admin")
+            await send(b"WHILE-OFF\r\n")
+            await hist.set_line(key, {}, user="admin")
+            await send(b"AFTER-ON\r\n")
+            evs = _wired_events(a, key)
+            rows = [e.data if e.type == R.TO_DEVICE else
+                    ("open", e.sid, e.attrs.get("resumed")) if e.type == R.SESSION_OPEN else
+                    e.attrs.get("what") for e in evs
+                    if e.type in (R.TO_DEVICE, R.SESSION_OPEN, R.LINE_EVENT)]
+            at = {v: i for i, v in enumerate(rows) if not isinstance(v, tuple)}
+            assert at[b"T1\r\n"] < at["history-limit"] < at[b"T2\r\n"] < \
+                at[b"BEFORE-OFF\r\n"] < at["history-off"] < at["history-on"] < \
+                at[b"AFTER-ON\r\n"], rows
+            assert b"WHILE-OFF\r\n" not in at, rows        # (no history then)
+            to = [(e.sid, e.data) for e in evs if e.type == R.TO_DEVICE]
+            assert all(sid for sid, _d in to), to         # never session 0
+            first = next(sid for sid, d in to if d == b"T1\r\n")
+            after = next(sid for sid, d in to if d == b"AFTER-ON\r\n")
+            assert [sid for sid, d in to if d != b"AFTER-ON\r\n"] == [first] * 3, to
+            resumed = [v for v in rows if isinstance(v, tuple) and v[1] == after]
+            assert after != first and resumed == [("open", after, True)], rows
+            assert rows.index(resumed[0]) < at[b"AFTER-ON\r\n"], rows
+            # a clear right after a password: nothing of it is left
+            await send(b"PASSWORD=secret\r\n")
+            assert await hist.delete(key, user="admin") == "cleared"
+            await send(b"LATER\r\n")
+            evs = _wired_events(a, key)
+            assert not [e for e in evs if e.is_data and b"secret" in e.payload], evs
+            later = [e for e in evs if e.type == R.TO_DEVICE]
+            assert [e.data for e in later] == [b"LATER\r\n"] and later[0].sid == after, later
+        finally:
+            w.close()
+            await a.state.supervisor.stop_all()
+            await device.close()
+
+
+def test_wired() -> None:
+    port = free_port()
+    with App({"mappings": [{"id": W, "name": "wired", "enabled": True,
+                            "serial": {"port": "/dev/s2n-hist-wired"},
+                            "network": {"bind_ip": "127.0.0.1", "port": port}}]}) as a:
+        a.loop.run_until_complete(a.state.write_config())
+        a.loop.run_until_complete(a.state.history.start())
+        try:
+            a.loop.run_until_complete(_wired(a, port))
+        finally:
+            a.loop.run_until_complete(a.state.history.close())
+    print("production wiring: traffic before a new size, history off and a clear is "
+          "written before them; nothing while off; a resumed session after, never "
+          "session 0  OK")
+
+
+async def t_refusal_summary() -> None:
+    """The refusals held back past the line's cap are recorded when the minute is over,
+    also when no refusal comes after them (a scan that stopped)."""
+    hist, device = Hist(), await FakeDevice().start()
+    try:
+        with mock.patch.object(capture.RefusalLimiter, "PER_MINUTE", 1), \
+                mock.patch.object(capture.RefusalLimiter, "EVERY_S", 0.3):
+            m = mapping(free_port(), allowed_client_ips=["10.9.9.9"])
+            async with running(m, device, hist) as runner:
+                for _ in range(6):
+                    r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+                    await until_closed(r)
+                    w.close()
+                await asyncio.sleep(0.5)
+                evs = hist.events()
+        refused = line_events(evs, "refused")
+        assert len(refused) == 2 and refused[0].attrs["why"] == "allow-list", refused
+        assert refused[1].attrs["held"] == 5 and refused[1].attrs["addresses"] == 1 and \
+            refused[1].attrs["why"] == "held back", refused[1].attrs
+        print("refusals: those held back are said when the minute is over  OK")
+    finally:
+        await device.close()
+        hist.close()
+
+
+async def t_udp_many() -> None:
+    """A host that rotates its source port: at most UDP_NEW_SESSIONS_PER_S new senders a
+    second get a session of their own, the others' datagrams share one (counted); every
+    datagram reaches the device."""
+    hist, device = Hist(), await FakeDevice().start()
+    port = free_udp_port()
+    n = 100
+    try:
+        async with running(mapping(port, mode="udp"), device, hist, line=capture.Recorder(
+                hist.line)) as runner:
+            socks = []
+            for i in range(n):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.bind(("127.0.0.1", 0))
+                s.sendto(b"d%03d;" % i, ("127.0.0.1", port))
+                socks.append(s)
+            await until(lambda: len(device.heard) == 5 * n)
+            udp = runner._udp
+            assert len(udp._senders) <= bridge.UDP_NEW_SESSIONS_PER_S * 2, len(udp._senders)
+            for s in socks:
+                s.close()
+        evs = hist.events()
+        opened = of(evs, R.SESSION_OPEN, kind="udp")
+        many = [e for e in opened if e.attrs.get("many")]
+        own = [e for e in opened if not e.attrs.get("many")]
+        assert len(many) == 1 and many[0].attrs["peer"] == "many senders", opened
+        assert len(own) < n and len(own) <= bridge.UDP_NEW_SESSIONS_PER_S * 2, len(own)
+        closed = {e.sid: e.attrs for e in of(evs, R.SESSION_CLOSE)}
+        assert closed[many[0].sid]["datagrams"] == n - len(own), closed[many[0].sid]
+        got = b"".join(e.data for e in evs if e.type == R.TO_DEVICE)
+        assert sorted(got.split(b";")[:-1]) == [b"d%03d" % i for i in range(n)], got
+        print("udp: new senders past the rate share one session (counted), all recorded  OK")
+    finally:
+        await device.close()
+        hist.close()
+
+
+def t_batch_near_budget() -> None:
+    """The capture stopgap near the writers' budget: a batch that does not fit whole is
+    taken record by record (only what does not fit is lost, as with per-record calls)."""
+    hist = Hist()
+    try:
+        pool, store = hist.pool, hist.store
+        hist.store.flush().result(10)
+        with pool._mem:
+            room = min(pool.budget - pool.queued, pool.line_max - store._queued)
+        fits = 3 * (1000 + store.RECORD_COST)
+        assert pool.reserve(store, room - fits)       # (the budget nearly used up)
+        try:
+            capture.hand_over(store, [(R.FROM_DEVICE, time.time_ns(), 0,
+                                       (b"%d" % i) * 1000, None) for i in range(1, 6)])
+        finally:
+            pool.release(store, room - fits)
+        hist.store.flush().result(10)
+        evs = hist.events()
+        kept = [e.data[:1] for e in evs if e.type == R.FROM_DEVICE]
+        gaps = [e for e in evs if e.type == R.GAP]
+        assert kept == [b"1", b"2", b"3"], kept
+        assert gaps and gaps[0].attrs.get("bytes") == 2000, [g.attrs for g in gaps]
+        print("capture stopgap: near the budget only what does not fit is lost  OK")
+    finally:
+        hist.close()
+
+
 def t_refusal_limit() -> None:
     """Refusals from many addresses can't fill a line's history: at most PER_MINUTE a
-    minute in all; the next one after the minute says how many were held back."""
+    minute in all; the next one after the minute says how many were held back (no
+    summary without a loop to time it: a later refusal says it)."""
     gate = capture.RefusalLimiter(per_minute=20, every_s=0.3)
     let = [gate((f"10.0.{i // 250}.{i % 250}", "allow-list")) for i in range(30000)]
     through = [d for d in let if d is not None]
@@ -590,9 +786,11 @@ async def t_recorder() -> None:
 def main() -> int:
     for t in (t_raw, t_telnet_break, t_rfc2217_setting, t_refusals_kicks, t_connect_out,
               t_udp, t_serial_pair, t_port_events, t_mqtt_writes, t_openstr, t_recorder,
-              t_late_store):
+              t_late_store, t_refusal_summary, t_udp_many):
         asyncio.run(t())
     t_refusal_limit()
+    t_batch_near_budget()
+    test_wired()
     print("\nPASS")
     return 0
 

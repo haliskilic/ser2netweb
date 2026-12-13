@@ -259,7 +259,7 @@ class ModbusGatewayRunner:
         self.log = logger
         # the mapping's traffic history line (see the module docstring)
         self.history = history if history is not None else NULL_LINE
-        self._refusals = RefusalLimiter()   # refusals recorded: per address and in all
+        self._refusals = RefusalLimiter(summary=self._refusals_held)   # refusals recorded: per address and in all
         self._sessions: dict[str, Session] = {}  # mqtt / sparkplug -> their session
         self._write_counts: dict[str, int] = {}  # ... and the writes made for each
         self._reply_to: tuple[Any, Optional[dict]] = (None, None)  # the request on the bus
@@ -444,6 +444,7 @@ class ModbusGatewayRunner:
     async def stop(self) -> None:
         self._closing = True  # MQTT / Sparkplug writes are refused from now on
         self._stop.set()
+        self._refusals.cancel()
         if self._server is not None:
             self._server.close()
         for c in list(self._clients):
@@ -1655,6 +1656,11 @@ class ModbusGatewayRunner:
                       f"({len(self._clients)} total)")
             master.session.close(reason, bytes_in=master.bytes_in, bytes_out=master.bytes_out,
                                  **({"refused": master.refused} if master.refused else {}))
+
+    def _refusals_held(self, details: dict) -> None:
+        """The minute's refusals held back past the line's cap, recorded when it is over
+        (capture.RefusalLimiter: a scan that stopped is said too)."""
+        self.history.event("refused", why="held back", **details)
 
     def _refused(self, ip: str, label: str, why: str) -> None:
         """A LINE_EVENT for a connection turned away, as the bridge's (at most one a minute

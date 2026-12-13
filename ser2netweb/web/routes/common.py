@@ -263,7 +263,7 @@ def acting_user(request: HTTPConnection) -> Actor:
     token = getattr(request.state, "api_token", None)
     if token is not None:
         return Actor(token.audit_label, "token")
-    if request.url.path.startswith("/api/v1/"):
+    if proxy.route_path(request).startswith("/api/v1/"):   # (also under a public URL's path)
         return Actor("api-token", "token")
     user = current_user(request)
     return Actor(Ctx.actor(request), (user.source or "local") if user is not None else "")

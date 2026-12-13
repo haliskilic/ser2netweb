@@ -79,13 +79,20 @@ class Recorder:
     over first, so the records keep their order. The time of each chunk is taken when it
     is given, so the batching moves no timestamp.
 
+    What is collected belongs to the store the line had when it was collected (its session
+    ids are that store's): it is handed to that store, also when the line has another one by
+    then (the history turned off and on), and never to another; while the line has no store
+    nothing is collected (its history is not on). The history manager has it handed over
+    before it acts on the store (Line.settle: a clear, a new size, history off, a close),
+    so those come after the traffic before them.
+
     Only the event loop's thread collects: a call from another thread (or without a running
     loop) goes to the line at once. Has the Line API (it can stand where a Line does)."""
 
     TICK_S = 0.25
     BATCH_BYTES = 128 * 1024
 
-    __slots__ = ("line", "_buf", "_size", "_timer", "_loop")
+    __slots__ = ("line", "_buf", "_size", "_timer", "_loop", "_store")
 
     def __init__(self, line: Any) -> None:
         self.line = line
@@ -93,6 +100,7 @@ class Recorder:
         self._size = 0
         self._timer: Optional[asyncio.TimerHandle] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._store: Any = None             # the store what is collected belongs to
 
     @property
     def key(self) -> str:
@@ -108,13 +116,19 @@ class Recorder:
 
     # ---- traffic (collected)
     def _add(self, rtype: int, sid: int, data: bytes, meta: Optional[dict]) -> None:
+        store = self.line.store
+        if store is None:   # (no history on the line now: nothing to collect)
+            return
         loop = asyncio_running_loop()
         if loop is None:  # (a thread without a loop: at once)
-            hand_over(self.line.store, [(rtype, time.time_ns(), sid, data, meta)])
+            hand_over(store, [(rtype, time.time_ns(), sid, data, meta)])
             return
         if loop is not self._loop:  # (the first chunk, or a new loop: a test's next run)
             self._buf, self._size, self._timer = [], 0, None
             self._loop = loop
+        elif store is not self._store and self._buf:
+            self.flush()    # (what was collected for the store before goes to that one)
+        self._store = store
         self._buf.append((rtype, time.time_ns(), sid, data, meta))
         self._size += len(data)
         if self._size >= self.BATCH_BYTES:
@@ -135,8 +149,8 @@ class Recorder:
             self._add(_PAIR, 0, R.pair_payload(tag, data), None)
 
     def flush(self) -> None:
-        """Hand what was collected to the line's store now (on the loop's thread; from
-        another one nothing: the loop's tick does it)."""
+        """Hand what was collected to the store it belongs to now (on the loop's thread;
+        from another one nothing: the loop's tick does it)."""
         if self._loop is None or asyncio_running_loop() is not self._loop:
             return
         timer, self._timer = self._timer, None
@@ -144,7 +158,7 @@ class Recorder:
             timer.cancel()
         if self._buf:
             buf, self._buf, self._size = self._buf, [], 0
-            hand_over(self.line.store, buf)
+            hand_over(self._store, buf)
 
     # ---- the rest: at once, after the traffic collected before it
     def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "",
@@ -235,9 +249,21 @@ def _queue_batch(store: Any, records: list[tuple], items: tuple[int, int]) -> No
     rec_item, meta_item = items
     size = sum(len(r[3]) for r in records)
     if not store._pool.reserve(store, size + len(records) * store.RECORD_COST):
-        with store._lock:
-            store._lost["bytes"] += size
-        return
+        # (near the budget: record by record, so only what does not fit is lost, as with
+        # the store's own calls)
+        kept = []
+        lost = 0
+        for r in records:
+            if store._pool.reserve(store, len(r[3]) + store.RECORD_COST):
+                kept.append(r)
+            else:
+                lost += len(r[3])
+        if lost:
+            with store._lock:
+                store._lost["bytes"] += lost
+        records = kept
+        if not records:
+            return
     queued = [(meta_item, rtype, ts, sid, payload, meta) if meta else
               (rec_item, rtype, ts, sid, payload)
               for rtype, ts, sid, payload, meta in records]
@@ -282,6 +308,8 @@ class Later:
         items, self.items = self.items, []
         for line, store, what, user, details in items:
             if store is None or getattr(line, "store", None) is store:
+                if not isinstance(line, Recorder):   # (a Recorder adds them itself)
+                    details = {**actor_fields(user), **details}
                 line.event(what, user, **details)
             else:  # (the line was closed meanwhile: into the store it had)
                 flush = getattr(line, "flush", None)
@@ -434,18 +462,28 @@ class RefusalLimiter:
     were held back meanwhile and from how many addresses, so senders that are not let in
     (a scan, spoofed datagrams from many addresses) can't fill the line's history.
     __call__(key) is None to hold this one back, else the details to record with it
-    (repeated: held back for its key; held / addresses: held back by the line's cap)."""
+    (repeated: held back for its key; held / addresses: held back by the line's cap).
+
+    `summary(details)`: called when the minute in which some were held back is over and no
+    refusal has said so since (a scan that stopped): what to record then (held, addresses;
+    on the event loop of the refusals, when they came on one)."""
 
     PER_MINUTE = 20
+    EVERY_S = 60.0
     ADDRESSES_MAX = 4096    # distinct addresses counted while held back
 
-    def __init__(self, per_minute: int = PER_MINUTE, every_s: float = 60.0) -> None:
+    def __init__(self, per_minute: Optional[int] = None, every_s: Optional[float] = None,
+                 summary: Optional[Any] = None) -> None:
+        per_minute = self.PER_MINUTE if per_minute is None else per_minute
+        every_s = self.EVERY_S if every_s is None else every_s
         self.gate = RepeatGate(every_s)
         self._limit, self._every = per_minute, every_s
         self._window = -every_s
         self._used = 0
         self._held = 0
         self._addresses: set = set()
+        self._summary = summary
+        self._timer: Optional[asyncio.TimerHandle] = None
 
     def __call__(self, key: Any) -> Optional[dict[str, int]]:
         now = time.monotonic()
@@ -455,6 +493,11 @@ class RefusalLimiter:
             self._held += 1
             if len(self._addresses) < self.ADDRESSES_MAX:
                 self._addresses.add(key[0] if isinstance(key, tuple) else key)
+            if self._summary is not None and self._timer is None:
+                loop = asyncio_running_loop()
+                if loop is not None:
+                    self._timer = loop.call_later(
+                        max(0.0, self._window + self._every - now) + 0.01, self._say)
             return None
         repeated = self.gate(key)
         if repeated is None:
@@ -462,10 +505,30 @@ class RefusalLimiter:
         self._used += 1
         out: dict[str, int] = {"repeated": repeated} if repeated else {}
         if self._held:
-            out.update(held=self._held, addresses=len(self._addresses))
-            self._held = 0
-            self._addresses.clear()
+            out.update(self._take_held())
         return out
+
+    def _take_held(self) -> dict[str, int]:
+        out = {"held": self._held, "addresses": len(self._addresses)}
+        self._held = 0
+        self._addresses.clear()
+        return out
+
+    def _say(self) -> None:
+        """The minute is over: what was held back since the last record is recorded."""
+        self._timer = None
+        if self._held and self._summary is not None:
+            details = self._take_held()
+            try:
+                self._summary(details)
+            except Exception:  # (a line that is gone: nothing to record into)
+                pass
+
+    def cancel(self) -> None:
+        """No summary any more (the runner stops)."""
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            timer.cancel()
 
 
 class MappingLines:
@@ -484,7 +547,10 @@ class MappingLines:
         runners, its consoles and the operations on it record through it)."""
         rec = self._recorders.get(mapping_id)
         if rec is None:
-            rec = self._recorders[mapping_id] = Recorder(self.manager.line(f"m-{mapping_id}"))
+            line = self.manager.line(f"m-{mapping_id}")
+            rec = self._recorders[mapping_id] = Recorder(line)
+            if hasattr(line, "settle"):  # (the manager has it hand over before it acts)
+                line.settle = rec.flush
         return rec
 
     async def ready(self, mapping_id: str) -> None:

@@ -67,6 +67,7 @@ with how many were held back) and refused MQTT writes.
 from __future__ import annotations
 
 import asyncio
+import collections
 import concurrent.futures
 import contextlib
 import errno
@@ -127,9 +128,13 @@ CLIENT_QUEUE_MAX = 2048  # outbound chunks buffered per client before it's dropp
 UDP_BACKLOG_MAX = 64 * 1024
 # a UDP mapping's senders are traffic history sessions (one per address and port): one
 # ends after this long without a datagram from it (the peer timeout, when that is
-# shorter), and at most this many are open (the one quiet the longest makes room)
+# shorter), and at most this many are open (the one quiet the longest makes room); at most
+# UDP_NEW_SESSIONS_PER_S new senders a second get a session of their own, the datagrams of
+# the others share one ("many senders", counted): a host that rotates its source port
+# can't make a session (and its records) of every datagram
 UDP_SESSION_IDLE_S = 120.0
 UDP_SESSIONS_MAX = 256
+UDP_NEW_SESSIONS_PER_S = 20
 # a client connection's graceful close (and the flush before a closeon close) gets this
 # long; a peer that keeps the connection up but reads nothing is then cut off, instead of
 # holding one of the mapping's connection slots for as long as TCP takes to give up
@@ -1188,7 +1193,7 @@ class MappingRunner:
         self.log = logger
         # the mapping's traffic history line (see the module docstring)
         self.history = history if history is not None else NULL_LINE
-        self._refusals = RefusalLimiter()   # refused connections recorded: per address too
+        self._refusals = RefusalLimiter(summary=self._refusals_held)   # refused connections recorded: per address too
         self._mqtt_writes: Optional[Session] = None  # the session of the MQTT writes
         self._server: Optional[netguard.Listener] = None
         self._serial_task: Optional[asyncio.Task] = None
@@ -1439,6 +1444,7 @@ class MappingRunner:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._refusals.cancel()
         # Stop accepting new connections first (but do NOT await wait_closed yet).
         if self._server is not None:
             self._server.close()
@@ -2007,6 +2013,11 @@ class MappingRunner:
             **extra)
         return client
 
+    def _refusals_held(self, details: dict) -> None:
+        """The minute's refusals held back past the line's cap, recorded when it is over
+        (capture.RefusalLimiter: a scan that stopped is said too)."""
+        self.history.event("refused", why="held back", **details)
+
     def _refused(self, ip: str, label: str, why: str) -> None:
         """A LINE_EVENT for a connection turned away (``why``: allow-list, max-connections,
         port-not-open): at most one a minute per address and reason and a few a minute in
@@ -2351,15 +2362,18 @@ def _udp_label(addr) -> str:
 class _Sender:
     """A UDP mapping's sender: its traffic history session, its last datagram
     (time.monotonic()), the bytes of its datagrams waiting for the port, and why its
-    session ends once they are written ("" while it goes on)."""
+    session ends once they are written ("" while it goes on). The shared sender of the
+    senders past UDP_NEW_SESSIONS_PER_S counts the datagrams it took (`datagrams`)."""
 
-    __slots__ = ("session", "last", "queued", "reason")
+    __slots__ = ("session", "last", "queued", "reason", "datagrams")
 
     def __init__(self, session: Session, last: float) -> None:
         self.session, self.last, self.queued, self.reason = session, last, 0, ""
+        self.datagrams = 0
 
     def close(self) -> None:
-        self.session.close(self.reason, bytes_in=self.session.bytes_in, bytes_out=0)
+        self.session.close(self.reason, bytes_in=self.session.bytes_in, bytes_out=0,
+                           **({"datagrams": self.datagrams} if self.datagrams else {}))
 
 
 class _UdpPeer:
@@ -2409,9 +2423,14 @@ class _UdpBridge(asyncio.DatagramProtocol):
         self._target_addrs: set = set()  # where the targets are sent (as the socket needs)
         self._queue: list[tuple[_Sender, bytes]] = []  # (its sender, the datagram)
         self._queued = 0  # bytes waiting: queued, or being written by run()
-        # the traffic history sessions of the senders, by "ip:port" (_Sender); each ends
-        # after UDP_SESSION_IDLE_S without a datagram (the peer timeout, when shorter)
-        self._senders: dict[str, _Sender] = {}
+        # the traffic history sessions of the senders, by "ip:port" (_Sender), the one
+        # heard from longest ago first; each ends after UDP_SESSION_IDLE_S without a
+        # datagram (the peer timeout, when shorter); the shared one of the senders past
+        # UDP_NEW_SESSIONS_PER_S
+        self._senders: collections.OrderedDict[str, _Sender] = collections.OrderedDict()
+        self._many: Optional[_Sender] = None
+        self._new_since = 0.0   # the second in which ...
+        self._new_count = 0     # ... this many senders got a session of their own
         self._idle = min(self.timeout, UDP_SESSION_IDLE_S) if self.timeout else \
             UDP_SESSION_IDLE_S
         self._wake = asyncio.Event()
@@ -2499,17 +2518,30 @@ class _UdpBridge(asyncio.DatagramProtocol):
 
     # ---- the senders' traffic history sessions ----
     def _sender(self, addr) -> "_Sender":
-        """A datagram's sender (its history session made with its first datagram)."""
+        """A datagram's sender (its history session made with its first datagram; past
+        UDP_NEW_SESSIONS_PER_S new ones a second, the shared one). O(1) a datagram."""
         label = _udp_label(addr)
         sender = self._senders.get(label)
         now = time.monotonic()
         if sender is not None:
             sender.last = now
+            self._senders.move_to_end(label)
             return sender
         r = self.runner
+        if now - self._new_since >= 1.0:
+            self._new_since, self._new_count = now, 0
+        if self._new_count >= UDP_NEW_SESSIONS_PER_S:
+            many = self._many
+            if many is None:
+                many = self._many = _Sender(Session(
+                    r.history, "udp", "many senders", many=True,
+                    may_write=not r.mapping.network.read_only), now)
+            many.last = now
+            many.datagrams += 1
+            return many
+        self._new_count += 1
         if len(self._senders) >= UDP_SESSIONS_MAX:  # the one quiet the longest makes room
-            oldest = min(self._senders, key=lambda k: self._senders[k].last)
-            self._end_sender(oldest, "too many senders")
+            self._end_sender(next(iter(self._senders)), "too many senders")
         ip = str(addr[0])
         sender = self._senders[label] = _Sender(Session(
             r.history, "udp", label,
@@ -2522,20 +2554,35 @@ class _UdpBridge(asyncio.DatagramProtocol):
         sender = self._senders.pop(label, None)
         if sender is None:
             return
+        self._let_go(sender, reason)
+
+    @staticmethod
+    def _let_go(sender: "_Sender", reason: str) -> None:
         sender.reason = reason
         if not sender.queued:
             sender.close()
 
     def _expire_sessions(self) -> None:
         now = time.monotonic()
-        for label in [k for k, e in self._senders.items() if now - e.last >= self._idle]:
-            self._end_sender(label, f"no datagram for {fmt_duration(self._idle)}")
+        why = f"no datagram for {fmt_duration(self._idle)}"
+        while self._senders:   # (the one heard from longest ago first)
+            label, sender = next(iter(self._senders.items()))
+            if now - sender.last < self._idle:
+                break
+            self._end_sender(label, why)
+        many = self._many
+        if many is not None and now - many.last >= self._idle:
+            self._many = None
+            self._let_go(many, why)
 
     def close_sessions(self, reason: str) -> None:
         """The mapping stops: every sender's session ends (also those of senders let go
         whose datagrams were still queued)."""
         for label in list(self._senders):
             self._end_sender(label, reason)
+        many, self._many = self._many, None
+        if many is not None:
+            self._let_go(many, reason)
         for sender, _data in self._queue:
             sender.queued = 0
             if sender.reason:
@@ -2607,7 +2654,7 @@ class _UdpBridge(asyncio.DatagramProtocol):
         With a peer timeout, also forgets a sender that went quiet."""
         r = self.runner
         while True:
-            if self.timeout or self._senders:
+            if self.timeout or self._senders or self._many is not None:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), timeout=1.0)
                 self._expired()
