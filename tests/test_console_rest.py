@@ -35,6 +35,7 @@ from _device import FakeDevice, _fast_pause
 from test_console_xmodem import Receiver
 
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.sequences import engine as engine_mod
 from ser2netweb.sequences import hooks
 from ser2netweb.sequences import jobs as jobs_mod
 from ser2netweb.sequences import library as lib_mod
@@ -465,13 +466,30 @@ def _checks(a, devices, ports):
                                                             "repeat_s": 0.2},
                                                 "mapping": A, "repeat_for_s": 1})
     assert st == 200 and body["job"]["result"]["detail"] == "repeated for 1 s as asked", body
-    assert time.monotonic() - t0 < 5 and 3 <= body["job"]["progress"]["sent"] <= 7, body
+    assert time.monotonic() - t0 < 5 and 3 <= body["job"]["progress"]["sent"] <= 6, body
+    # a pause that ends early (as one did on a Windows runner) never makes it send faster:
+    # each send waits on the monotonic clock until it is due
+    real_delay = engine_mod.Session.delay
+
+    async def early(self, seconds):
+        await real_delay(self, min(seconds, 0.005))
+
+    t0 = time.monotonic()
+    with mock.patch.object(engine_mod.Session, "delay", early):
+        st, body = op.call("POST", "/run?wait=10", {"command": {"name": "tack", "text": "tack",
+                                                                "repeat_s": 0.2},
+                                                    "mapping": A, "repeat_for_s": 1})
+    took = time.monotonic() - t0
+    sent = body["job"]["progress"]["sent"]
+    assert st == 200 and body["job"]["result"]["detail"] == "repeated for 1 s as asked", body
+    assert 0.9 <= took < 5 and 1 <= sent <= 6, (took, body)
     for bad in ({"repeat_for_s": 86401}, {"repeat_for_s": 0}, {"repeat_count": 0},
                 {"repeat_count": "3"}):
         st, body = op.call("POST", "/run", {"command": {"name": "x", "text": "x",
                                                         "repeat_s": 1}, "mapping": A, **bad})
         assert st == 400 and body["error"] == "invalid", (bad, body)
-    print("a repeat ends after the count or the time chosen (default 1 h, at most 24 h)  OK")
+    print("a repeat ends after the count or the time chosen (default 1 h, at most 24 h); "
+          "pauses that end early don't make it send faster  OK")
 
     # ---- finished jobs on disk: read back, listed after a restart, interrupted ones
     folder = a.state.sequences.store.folder

@@ -531,7 +531,10 @@ class Jobs:
         (REPEAT_FOR_DEFAULT_S when not given, at most REPEAT_FOR_MAX_S) and, when given, at
         most `repeat_count` times; until stopped. It writes like any client (no hold), so
         it is refused while a job holds the port. Raises JobRefused ("invalid": a limit
-        out of range)."""
+        out of range). A repeat never sends faster than asked, whatever a pause does on a
+        platform: each send waits on the monotonic clock until it is due — the n-th at the
+        start + n × repeat_s at the soonest, and a repeat_s after the one before it — so
+        it sends at most once per repeat_s since the start."""
         mapping, runner = self._target(mapping_id)
         self._busy(runner)
         self._room()
@@ -566,8 +569,9 @@ class Jobs:
             sent = missed = 0
             action = actions[0]
             job.step = 0
-            loop = asyncio.get_running_loop()
-            end = loop.time() + for_s
+            start = time.monotonic()
+            end = start + for_s
+            last = start - cmd.repeat_s       # (when the last send began)
             job.progress["ends_at"] = round(time.time() + for_s, 3)
             job.transcript.add("note", f"sending “{action.shown}” every {cmd.repeat_s:g} s "
                                        f"for {for_s:g} s" + (f", at most {count} times"
@@ -578,9 +582,15 @@ class Jobs:
                     if count and sent + missed >= count:
                         why = f"sent {count} times as asked"
                         break
-                    if loop.time() >= end:
+                    now = time.monotonic()
+                    if now >= end:
                         why = f"repeated for {for_s:g} s as asked"
                         break
+                    due = max(start + (sent + missed) * cmd.repeat_s, last + cmd.repeat_s)
+                    if now < due:     # (looked at again after the pause: it may end early)
+                        await session.delay(min(due, end) - now)
+                        continue
+                    last = now
                     if not self.may_still_write(job.who):
                         raise StepFailed("stopped", f"{job.who.label} may no longer write to "
                                                     "the device (signed out of the account, "
@@ -599,9 +609,6 @@ class Jobs:
                             raise
                         missed += 1
                     job.progress.update(sent=sent, missed=missed)
-                    if count and sent + missed >= count:
-                        continue   # (no pause after the last one)
-                    await session.delay(min(cmd.repeat_s, max(0.0, end - loop.time())))
                 job.transcript.add("note", why)
                 job.result = {"state": "done", "reason": "", "detail": why, "step": None,
                               "bytes_sent": session.bytes_sent}
