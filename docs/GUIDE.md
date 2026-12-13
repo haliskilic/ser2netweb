@@ -1808,9 +1808,11 @@ default environments and the recent jobs.
 
 **Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
-is U-Boot's own variable reference and stays as it is. A profile is written by hand,
-imported from a text (`printenv`, `fw_printenv` or `env export -t` output) or saved from a
-snapshot. Its options say how the board is reached and written: the method, the RAM address
+is U-Boot's own variable reference and stays as it is; `{{name}}` is the text `{name}`. A
+profile is written by hand, imported from a text (`fw_printenv` output as it is; U-Boot's
+`printenv` and `env export -t` escape a backslash as `\\`: give those with the export
+format) or saved from a snapshot or a text — then its values mean exactly what they say
+(their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how the board is reached and written: the method, the RAM address
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
 protected variables, the prompt (learnt when empty), pauses per character and line, the echo
 check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
@@ -1822,22 +1824,33 @@ Linux password, the webhook's URL and header line — are kept like the other pa
 `config.json` (`bootenv.profiles.<name>.credentials`), never shown (REDACTED in the pages,
 the REST API and the change history; an empty field keeps the stored one). The webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
-or the URL. The job's
+or the URL. Parameters in the webhook's URL (its path and query only: never its scheme or
+host) and body are the **mapping's default environment's values** — an admin's, never an
+operator's, who would choose the outlet that is switched — URL-encoded in the URL, as JSON
+strings in a JSON body (whose parameters must be inside its strings), URL-encoded in
+another body. The job's
 transcript shows the stop string and the password as `******`; the traffic history records
 the bytes as they were sent.
 
 **What an apply does**, in order (each step is shown with the job's progress):
 1. **Reach the prompt:** first listen — a board that keeps printing (a boot, a flash write)
-   is left alone and nothing is sent — then Enter (Ctrl-C only when that gave no prompt);
-   if nothing answers, or the board runs Linux and method A or B was chosen, reset it the
-   profile's way, catch the autoboot text and send the stop key or string. A read resets a
-   board only when asked to (`reset=true`); an apply does unless a network client is
-   connected to the mapping (a colleague's flashing tool) or `reset` is false.
+   is left alone and nothing is sent — then **Ctrl-U** (what someone left typed at the
+   console is dropped, not run) and a **blank line** (an empty command). Never a bare
+   Enter, which U-Boot reads as "repeat the last command" (`run`, `sf`, `nand`, `env`,
+   `tftpboot` … repeat), except at a login prompt; never Ctrl-C, which would stop a command
+   that runs quietly. If nothing answers, or the board runs Linux and method A or B was
+   chosen, reset it the profile's way, catch the autoboot text and send the stop key or
+   string. A read resets a board only when asked to (`reset=true`); an apply does unless
+   someone else uses the board — a network client or a web console that types to it — or
+   `reset` is false.
 2. **Probe:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
    the parser (hush or the simple one), the environment's size and limit, `bdinfo` (DRAM,
    relocaddr, the stack).
 3. **Backup:** `printenv`, kept as a **snapshot** with the board's identity (serial#,
-   ethaddr, board, version); restoring it is an exact apply of that snapshot.
+   ethaddr, board, version); restoring it is an exact apply of that snapshot. U-Boot
+   prints its environment escaped (a backslash as `\\`, a line break as a backslash at the
+   end of the line) and ends it with "Environment size": both are read so, and a printenv
+   without that line (cut short) stops the job before anything is written.
 4. **Checks**, before anything is written: the environment's size after the apply, the
    board's identity (an expected `serial#`), protected and write-once variables, the RAM
    address inside DRAM and below U-Boot's own memory (method A only with a known DRAM or an
@@ -1856,21 +1869,32 @@ the bytes as they were sent.
    address, else B; a board found in Linux takes C.
 6. **Read it all back** and compare with what was meant — every variable, not only the
    profile's: a difference stops here, before `saveenv`.
-7. **`saveenv`**: its answer must end with OK or done and hold no error; a failed one is
-   tried once more after another read-back (a board without stored environment shows
-   "applied, not persistent"); optionally **reset and check again**.
+7. **`saveenv`**: its answer is read as U-Boot's sources print it for each medium and
+   version (2018.03 and later end with OK or `Failed (n)`; older ones end with the
+   medium's own lines — NOR flash's "Protected 1 sectors", a redundant SPI flash's "Valid
+   environment: 2", nothing at all for an EEPROM; a NAND's "Skipping bad block" is no
+   error). Only an explicit failure fails it, and it is tried once more after another
+   read-back; an answer that is neither is taken as stored with a warning once the
+   read-back matched (a reset checks it: *verify after a reset*). A board without stored
+   environment shows "applied, not persistent". Optionally **reset and check again**: when
+   that check fails, the job says the environment was stored (by saveenv) and the check
+   after it failed. While a job waits for saveenv's answer, the mapping is not restarted
+   (closing the port drops DTR and RTS, which reset a board wired for it).
 
-**Nothing is stored before `saveenv`, and a failure is rolled back:** when a job fails or
-is stopped after it changed the board's RAM environment, the board is reset (when the
-profile has a way to and the job may) or what changed is put back from the backup, and
-checked. When that can't be done, the mapping is marked as having **unsaved changes**
-(shown on the console's pane): no job runs `saveenv` there — it would store them too —
-until a job reset the board (*Reset the board first*, `"reset_first": true`), the board was
-found running Linux, or an admin clears the mark after resetting it. When `saveenv` was
-sent and did not answer OK (a flash error, a timeout, a stop), the job says the stored
-environment is **unknown**: do not reset or power off the board — its RAM environment is
-right — run `saveenv` again (another apply, or at the console), or restore the backup
-snapshot. A power cut *during* `saveenv` on a board with a single environment copy makes
+**Nothing is stored before `saveenv`, and a failure is rolled back:** before a job first
+changes the board's RAM environment, the mapping is marked on disk as having **unsaved
+changes** (shown on the console's pane); the mark goes when `saveenv` stored them or the
+job rolled them back. When a job fails or is stopped after its first change, the board is
+reset (when the profile has a way to and the job may) or what changed is put back from the
+backup (a variable is deleted only when the backup proves it was not there), and checked.
+When that can't be done — or ser2netweb stops, crashes or loses power in the middle — the
+mark stays, also across a restart: no job runs `saveenv` there — it would store those
+changes too — until a job reset the board (*Reset the board first*, `"reset_first":
+true`), the board was found running Linux, or an admin clears the mark after resetting it.
+When `saveenv` was sent and did not report success (a flash error, a timeout, a stop), the
+job says the stored environment is **unknown**: do not reset or power off the board — its
+RAM environment is right — run `saveenv` at the console (the mark stays until it is stored
+or an admin clears it), or restore the backup snapshot. A power cut *during* `saveenv` on a board with a single environment copy makes
 U-Boot start with its default environment ("bad CRC"): restore the backup snapshot;
 redundant environments are safe.
 
@@ -1878,8 +1902,13 @@ redundant environments are safe.
 (not starting with `-` or `#`, which `setenv` reads as a flag and `env import` as a
 comment) and quoted on every command line; a single variable is read from the whole
 `printenv`, never named in a command; values never hold a control character (Ctrl-C, Esc,
-a line break); a custom profile's "none" quoting passes plain values only; the reset
-command is a fixed command without parameters; a reset webhook's redirect is not followed.
+a line break); a value with a backslash or a single quote is written by method A (env
+import) only — U-Boot's parsers read a backslash even inside single quotes; a custom
+profile's quoting is for the command line its templates drive — `single` (no single quote
+or backslash), `double` (`\ " $` and backticks escaped, no `!`), `backslash`, `none` (plain
+values only) — and its values never start with `-` (an option to the template's command);
+the reset command is a fixed command without parameters; a reset webhook's redirect is not
+followed.
 
 **Modes:** **merge** (only the listed variables change), **exact** (the others are deleted,
 except the protected ones and what U-Boot sets while it runs — `ver`, `stdout`, `filesize`,
@@ -1900,8 +1929,8 @@ the default* shows how the board's last snapshot differs from it.
 once; the values per board from a table or a CSV whose rows are keyed by **mapping** (id or
 name) or by the board's **serial#** — then each board takes the row of the serial# it
 reports, and one without a row stops before writing; every board reads its serial# before
-any of them writes, and two boards that report the same one both stop (cloned
-environments).
+any of them writes (at most 10 minutes; a board whose job ended before it began is not
+waited for), and two boards that report the same one both stop (cloned environments).
 
 **Who may do what:**
 
@@ -2293,8 +2322,8 @@ variable,
 factory, "method": auto | A | B | C, "verify": "reboot", "save": false, "reset": true |
 false, "reset_first": true, "force": true, "ram_addr", "expect": {"serial#": ...}}`), a
 text — a multipart form with
-`file` and the same fields, a `text/plain` body with them in the query (`values.<name>=`),
-or `"text"` in JSON (`"profile"` then names the profile whose connection settings are used,
+`file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
+JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose connection settings are used,
 `"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, and `dirty`, in `GET`);
