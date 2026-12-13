@@ -164,7 +164,8 @@ one without a fleet scope stops working there - none gets more than it had.
   get an error result, RFC 2217 line-setting changes and BREAKs are not applied, and the
   start dialog lists them first; everyone keeps receiving. Jobs show each step's result and a
   downloadable transcript, are audited, are a session of kind `job` in the line's traffic
-  history in the name of who started them (also a bootloader environment job), and are
+  history in the name of who started them (also a bootloader environment job: its start and
+  end, the DTR / RTS lines it sets, what other writers lost while it held the port), and are
   kept on disk across restarts (`jobs/`: the last 500 or 200 MB; one cut short by a stop of
   ser2netweb shows as interrupted); copying a mapping copies its commands. Files of up to
   64 MB go out with XMODEM (checksum / CRC-16), XMODEM-1K or YMODEM (batch), with retries

@@ -19,7 +19,10 @@ mapping stops or restarts; a repeating command started from the web console also
 few seconds after its user's last console of that mapping closed (console_closed). Every
 job is audited when it starts and ends (console_run, console_repeat, console_transfer,
 console_program; api_... from the REST API) and logged in the mapping's log; hooks.py tells
-listeners (the traffic history) about it.
+listeners about it. In the line's traffic history a job is a session of kind "job" in its
+starter's name (port.attach; its id, kind, title and item with it), with a job-start and
+a job-end event (the end: its state, reason, detail, bytes sent, what other writers lost
+meanwhile); what it sends is recorded in that session's name.
 
 A running job is in memory, with at most engine.TRANSCRIPT_MAX of recent transcript; once
 it ended its status and transcript go to disk (store.py: data/jobs/, the last 500 jobs or
@@ -127,6 +130,7 @@ class Job:
         self.steps_total = steps_total
         self.run: Optional[SequenceRun] = None
         self.session: Optional[Session] = None
+        self.history: Any = None   # its session in the line's traffic history (port.attach)
         self.result: dict[str, Any] = {}
         self.progress: dict[str, Any] = {}
         self.discarded: dict[str, Any] = {"bytes": 0, "sources": []}
@@ -787,7 +791,13 @@ class Jobs:
                 try:
                     async with attach(runner, self._label(job), exclusive=exclusive, job=job.id,
                                       encoding=console_encoding(mapping.options),
-                                      who=job.who) as port:
+                                      who=job.who, keep_session=True,
+                                      meta={"job_kind": job.kind, "title": job.title,
+                                            "item": job.item},
+                                      start={"job": job.id, "job_kind": job.kind,
+                                             "title": job.title, "item": job.item,
+                                             "exclusive": exclusive}) as port:
+                        job.history = port.session
                         job.state = "running"
                         self._started(job, runner)
                         if self.store is not None:   # (found at the next start if it never
@@ -846,6 +856,7 @@ class Jobs:
             # nothing of the device stays with the job: its session (the inbox, the link and
             # through it the runner) and its run go (a bulk run keeps only its summary)
             job.session, job.run = None, None
+            self._history_end(job)
             self._ended(job)
             await self._persist(job)
             bulk = self._bulks.get(job.bulk) if job.bulk else None
@@ -895,6 +906,23 @@ class Jobs:
                         + (f", {', '.join(f'{k}={v}' for k, v in job.params.items())}"
                            if job.params and job.kind == "sequence" else ""))
         hooks.emit(hooks.JobEvent("start", job.status(steps=False)))
+
+    @staticmethod
+    def _history_end(job: Job) -> None:
+        """The job-end event and the close of the job's traffic history session (once its
+        result is known). Never raises: the history only queues."""
+        hs, job.history = job.history, None
+        if hs is None:
+            return
+        r = job.result
+        try:
+            hs.event("job-end", hs.user, job=job.id, state=job.state,
+                     reason=r.get("reason", ""), detail=str(r.get("detail") or "")[:500],
+                     bytes_sent=r.get("bytes_sent", 0),
+                     discarded=(job.discarded or {}).get("bytes", 0))
+            hs.close(job.state)
+        except Exception:
+            pass
 
     def _ended(self, job: Job) -> None:
         text = summary(job.status(steps=False))

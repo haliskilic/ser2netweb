@@ -1531,14 +1531,16 @@ değerini gösterir.
 | Olay | Ne zaman |
 |---|---|
 | `port-open`, `port-close`, `port-error` | seri port açıldı (cihaz, ayarlar), kapandı, açılamadı ya da gitti (`lost`); başarısız bir açma her denemede değil, hata başına bir kez kaydedilir |
-| `serial-setting` | bir RFC 2217 istemcisi bir ayarı ya da hattı değiştirdi (ayar, değer, önceki değer; port almadıysa `refused`), oturumunun adına; o ayrıldıktan sonra `serial-settings-restored` |
-| `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun) |
+| `serial-setting` | bir RFC 2217 istemcisi bir ayarı ya da hattı değiştirdi (ayar, değer, önceki değer; port almadıysa `refused`), oturumunun adına, ya da bir iş DTR veya RTS'yi ayarladı (bir kartın sıfırlanması), işin adına; istemci ayrıldıktan sonra `serial-settings-restored` |
+| `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun, bir işin) |
 | `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`; en çok yeniden deneyen adreslerle `repeated` ve `repeats`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
-| `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi |
-| `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması ve bir yedekten geri yükleme ile de: `via`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
+| `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi; bir iş portu tutarken atılan baytlar ya da bir BREAK (`why` `held`, `job`: kimliği, `source`, `bytes`), oturum ve iş başına bir kez: toplamlar işin `hold-end`'inde |
+| `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması, bir yedekten geri yükleme ve değişiklik geçmişinden geri yükleme ile de: `via`, `version`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
 | `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
 | `capture-start`, `capture-end` | süreli bir kayıt başladı, durduruldu ya da süresi doldu |
 | `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
+| `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
+| `hold-start`, `hold-end` | bir iş portu yalnızca kendisi için aldı ya da bıraktı; bitiş, o arada diğer yazanların gönderip kaybettiklerini söyler (`discarded`: bayt; `sources`: kimden, bayt, BREAK, ayar değişikliği, mesaj sayısıyla) |
 
 Bir yapılandırma değişikliğinin olayları config.json değişikliği aldıktan sonra yazılır:
 başarısız bir silme ya da kaydetme bir şey kaydetmez. Bir silmeyi varsayılan olarak kaydetmek

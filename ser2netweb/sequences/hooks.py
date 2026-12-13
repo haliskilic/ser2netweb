@@ -1,5 +1,6 @@
 """Listeners told about every job (command, sequence, repeat, file transfer, program) as
-it runs: the traffic history (#191, ser2netweb/history/) records them with this.
+it runs. (The traffic history does not need one: a job is a session of its own there,
+opened by port.attach and closed with the job's end by jobs.py.)
 
     from ser2netweb.sequences import hooks
 

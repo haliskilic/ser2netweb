@@ -1784,6 +1784,10 @@ class MappingRunner:
         if held is not None and hold is not held:
             held.discard(source, len(data))
             self._drop(len(data), f"{held.label} holds the serial port")
+            if held.first_time((sid, source, "data")):   # (the totals: the hold's end)
+                self.history.event("write-refused", sid=sid, why="held", refused="data",
+                                   by=held.label, job=held.job, source=source,
+                                   bytes=len(data))
             return False
         w = self._link.writer
         if w is None or w.is_closing():
@@ -1831,6 +1835,9 @@ class MappingRunner:
         held = self._hold
         if held is not None and hold is not held:
             held.refuse_break(who)
+            if held.first_time((sid, who, "break")):
+                self.history.event("write-refused", user, sid, why="held", refused="break",
+                                   by=held.label, job=held.job, source=who)
             self._break_log(f"serial BREAK from {who} not sent: {held.label} holds the serial "
                             "port")
             return False

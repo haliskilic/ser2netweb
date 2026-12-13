@@ -1474,14 +1474,16 @@ account that is merely named so shows its own `auth`.
 | Event | When |
 |---|---|
 | `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
-| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name; `serial-settings-restored` after it left |
-| `break` | a serial BREAK (a telnet client's, the web console's) |
+| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name, or a job set DTR or RTS (a board's reset), in the job's; `serial-settings-restored` after the client left |
+| `break` | a serial BREAK (a telnet client's, the web console's, a job's) |
 | `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; how many were held back (`held`) and from how many addresses is recorded with the next one, or when the minute is over (`why`: `held back`, with `repeated` and `repeats`: the addresses that retried most), so senders that are not let in can't fill the history |
-| `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen |
-| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live; also by an import, a reload of config.json and a backup restore: `via`), started, stopped, restarted; a save of the form with nothing changed records nothing |
+| `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen; bytes or a BREAK discarded while a job holds the port (`why` `held`, `job`: its id, `source`, `bytes`), once per session and job: the totals are in the job's `hold-end` |
+| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live; also by an import, a reload of config.json, a backup restore and a restore from the change history: `via`, `version`), started, stopped, restarted; a save of the form with nothing changed records nothing |
 | `save-default`, `revert` | a live change saved as default or put back |
 | `capture-start`, `capture-end` | a timed capture began, was stopped or ran out |
 | `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
+| `job-start`, `job-end` | a console command, sequence, file transfer or bootloader environment job began or ended, in its session (`job`, `job_kind`, `title`; the end: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
+| `hold-start`, `hold-end` | a job took the port for itself or let it go; the end says what the other writers sent meanwhile and lost (`discarded`: bytes; `sources`: by whom, with bytes, BREAKs, setting changes, messages) |
 
 The events of a change of the configuration are written once config.json has the change: a
 deletion or a save that fails records nothing. Saving a deletion as default records nothing

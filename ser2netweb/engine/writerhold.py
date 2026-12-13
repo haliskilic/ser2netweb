@@ -25,6 +25,8 @@ from typing import Any
 
 # the sources kept apart at most (the rest count under "others")
 SOURCES_MAX = 64
+# the sessions whose first refusal is noted in the traffic history, at most (first_time)
+NOTED_MAX = 256
 # what is counted besides bytes: serial BREAKs, line-setting requests, refused messages
 COUNTS = ("breaks", "settings", "messages")
 
@@ -33,7 +35,7 @@ class WriterHold:
     """Who holds the port (`label`, for the log and the other writers' refusals; `job`:
     the id of the job, when one does) and what the others sent meanwhile, by source."""
 
-    __slots__ = ("label", "job", "since", "discarded", "counts", "total", "written")
+    __slots__ = ("label", "job", "since", "discarded", "counts", "total", "written", "noted")
 
     def __init__(self, label: str, job: str = "") -> None:
         self.label = label
@@ -43,6 +45,7 @@ class WriterHold:
         self.counts: dict[str, dict[str, int]] = {}      # source -> {breaks|settings|messages: n}
         self.total = 0                                   # bytes in all
         self.written = 0                                 # bytes the owner wrote
+        self.noted: set = set()                          # (first_time)
 
     def _key(self, table: dict, source: str) -> str:
         source = source or "other"
@@ -67,6 +70,15 @@ class WriterHold:
 
     def refuse_break(self, source: str) -> None:
         self.refuse(source, "breaks")
+
+    def first_time(self, key: object) -> bool:
+        """Is this the first refusal of `key` (a traffic history session and what was
+        refused) during the hold? Each is written to the line's history once, as a
+        write-refused event; the totals by source go with the hold's end (report)."""
+        if key in self.noted or len(self.noted) >= NOTED_MAX:
+            return False
+        self.noted.add(key)
+        return True
 
     def report(self) -> dict:
         """What was discarded or refused, for a job's result: {"bytes": n, "sources":

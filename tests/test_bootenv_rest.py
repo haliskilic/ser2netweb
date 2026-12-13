@@ -200,16 +200,21 @@ def _multi_scope(a, sims):
           "mode and reaches its other scope's routes, nothing else  OK")
 
 
+def _line_events(a, mid):
+    """What the mapping's traffic history holds now (its Recorder and store flushed)."""
+    key = mapping_key(mid)
+    capture.line_of(a.state, key).flush()
+    store = a.state.history.store(key)
+    assert store is not None, f"{mid} records its traffic"
+    store.flush().result(10)
+    with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
+        return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
+
+
 def _job_sessions(a):
     """The bootloader jobs above wrote to map_a as sessions of kind "job" in its traffic
     history, in the name of who started them (never session 0, ser2netweb's own)."""
-    key = mapping_key(A)
-    capture.line_of(a.state, key).flush()
-    store = a.state.history.store(key)
-    assert store is not None, "map_a records its traffic"
-    store.flush().result(10)
-    with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
-        evs = [e for e in r.iter_events() if e.type != R.SNAPSHOT]
+    evs = _line_events(a, A)
     jobs = {e.sid: e.attrs for e in evs if e.type == R.SESSION_OPEN
             and e.attrs.get("kind") == "job"}
     users = {(s.get("user"), s.get("auth")) for s in jobs.values()}
@@ -221,11 +226,24 @@ def _job_sessions(a):
         [(e.sid, bytes(e.data[:20])) for e in sent if e.sid not in jobs][:5]
     by_job = {sid: sum(len(e.data) for e in sent if e.sid == sid) for sid in jobs}
     closes = {e.sid: e.attrs for e in evs if e.type == R.SESSION_CLOSE and e.sid in jobs}
-    assert closes and all(c.get("reason") == "job ended" and c.get("bytes_in") == by_job[sid]
+    assert closes and all(c.get("reason") == "done" and c.get("bytes_in") == by_job[sid]
                           for sid, c in closes.items()), (closes, by_job)
-    assert all(s.get("job") and s.get("peer") == "127.0.0.1" for s in jobs.values()), jobs
-    print("traffic history: what a bootloader job sends is a session of kind job in its "
-          "starter's name (the token, its address), its bytes counted at its close  OK")
+    assert all(s.get("job") and s.get("peer") == "127.0.0.1" and s.get("job_kind") == "bootenv"
+               and s.get("title") for s in jobs.values()), jobs
+    # each job: job-start, hold-start (it holds the port), hold-end (what others lost
+    # meanwhile), job-end (its result), in its session, by its user
+    line_events = [e for e in evs if e.type == R.LINE_EVENT and e.sid in jobs]
+    for sid, s in jobs.items():
+        mine = [e.attrs.get("what") for e in line_events if e.sid == sid]
+        mine = [w for w in mine if w in ("job-start", "hold-start", "hold-end", "job-end")]
+        assert mine == ["job-start", "hold-start", "hold-end", "job-end"], (sid, mine)
+        end = next(e.attrs for e in line_events if e.sid == sid
+                   and e.attrs.get("what") == "job-end")
+        assert end.get("state") == "done" and end.get("job") == s["job"] and \
+            end.get("user") == s["user"] and end.get("discarded") == 0, end
+    print("traffic history: a bootloader job is a session of kind job in its starter's name "
+          "(the token, its address, the job's id, kind and title): job-start, its hold, "
+          "job-end with its result; every byte it sent is its own, counted at its close  OK")
 
 
 def _checks(a, sims):
@@ -578,6 +596,15 @@ def _checks(a, sims):
     assert sims[C].stored["k"] == "v" and sims[C].boots > boots
     st, text = op.call("GET", f"/bootenv/jobs/{out['job']}/transcript")
     assert st == 200 and "DTR pulse" in text and "hunter2" not in text, text[:2000]
+    # the pulse is in the line's traffic history, in the job's session, as an RFC 2217
+    # client's line change would be
+    evs = _line_events(a, C)
+    sid = next(e.sid for e in evs if e.type == R.SESSION_OPEN
+               and e.attrs.get("job") == out["job"])
+    pulse = [(e.attrs.get("value"), e.attrs.get("user")) for e in evs
+             if e.type == R.LINE_EVENT and e.sid == sid
+             and e.attrs.get("what") == "serial-setting" and e.attrs.get("setting") == "dtr"]
+    assert pulse == [(True, "api-token:robot"), (False, "api-token:robot")], pulse
 
     # ---- bulk with targets; the pages' calls
     st, out = ui_op.call("POST", "/bootenv/apply-bulk?wait=60", {
