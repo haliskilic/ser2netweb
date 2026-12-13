@@ -1610,6 +1610,9 @@ class AppState:
         # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
         await self.bootenv.wait_all_saved()
         await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
+        # (a two-step reset stopped between its power-off and power-on requests: its
+        # power-on request goes out, at most bootenv.POWER_STOP_S; else at the next start)
+        await self.bootenv.wait_power_on()
         await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()

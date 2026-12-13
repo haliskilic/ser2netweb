@@ -398,7 +398,8 @@ class BootenvCalls:
         latest = await asyncio.to_thread(store.latest, m.id) if store is not None else None
         out: dict[str, Any] = {"mapping": m.id, "name": m.name, "default": d, "latest": None,
                                "diff": None, "problem": self._default_problem(d) if d else "",
-                               "dirty": self.state.bootenv.dirty_of(m.id)}
+                               "dirty": self.state.bootenv.dirty_of(m.id),
+                               "power_on_pending": self.state.bootenv.power_pending(m.id)}
         if latest is not None:
             out["latest"] = {k: v for k, v in latest.items() if k != "vars"}
         if d is not None and latest is not None and not out["problem"]:
@@ -897,6 +898,40 @@ class BootenvCalls:
                         "default_mode": d.get("mode") if d else None})
         return JSONResponse({"mappings": out})
 
+    async def settings_get(self, request: Request, who: Who) -> Response:
+        """The bootloader environment's settings (the webhook resets' queue per PDU), the
+        requests under way per target (admins see the targets) and the mappings whose
+        power-on request is still pending."""
+        env = self.state.bootenv
+        out: dict[str, Any] = {"reset_queue": sect.reset_queue(self._section()),
+                               "power_on_pending": {mid: env.power_pending(mid)
+                                                    for mid in env.power.items()}}
+        if _real_admin(who):
+            out["queue"] = env.resetq.waiting()
+        return JSONResponse(out)
+
+    async def settings_put(self, request: Request, who: Who) -> Response:
+        """An admin's settings: {"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}."""
+        body, bad = await _json(request)
+        if bad is not None:
+            return bad
+        unknown = sorted(set(body) - {"reset_queue"})
+        if unknown:
+            return _error(400, "validation", f"unknown fields: {', '.join(unknown)}")
+        try:
+            queue = sect.parse_reset_queue(body.get("reset_queue") or {})
+        except SequenceError as e:
+            return _invalid(e)
+        try:
+            async with self.state.edit_config():
+                self._section()["reset_queue"] = queue
+        except ConfigError as e:
+            return _not_saved(e)
+        self._audit(who, "bootenv_settings_set",
+                    "reset queue: {in_flight} at a time per PDU, {gap_s:g} s apart, at most "
+                    "{wait_max_s:g} s waiting".format(**queue))
+        return JSONResponse({"reset_queue": queue})
+
     async def preview(self, request: Request, who: Who) -> Response:
         """The variables a profile writes with these values (nothing is sent)."""
         body, bad = await _json(request)
@@ -930,6 +965,8 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("DELETE", "/bootenv/snapshots/{sid}", "config", "snapshot_delete", 0),
     ("POST", "/bootenv/diff", "operator", "diff", JSON_MAX),
     ("GET", "/bootenv/defaults", "operator", "defaults_list", 0),
+    ("GET", "/bootenv/settings", "operator", "settings_get", 0),
+    ("PUT", "/bootenv/settings", "config", "settings_put", JSON_MAX),
     ("GET", "/bootenv/mappings", "operator", "mappings", 0),
     ("POST", "/bootenv/apply-bulk", "operator", "bulk", JSON_MAX),
     ("GET", "/bootenv/jobs", "operator", "jobs_list", 0),
@@ -1047,7 +1084,13 @@ def openapi_schemas() -> dict[str, Any]:
             "settle_s}, linux {user, shell_prompt, sudo, fw_printenv, fw_setenv, tmp_dir}), "
             "`custom` (type custom: set, delete, save, read, read_regex, factory, quote, "
             "errors), `credentials` (stop_string, login_password, webhook_url, "
-            "webhook_header: REDACTED when set; sending REDACTED keeps one, \"\" clears it). "
+            "webhook_off_url, webhook_on_url, webhook_header: REDACTED when set; sending "
+            "REDACTED keeps one, \"\" clears it). A webhook reset (options.reset: method "
+            "webhook) is one request (webhook_mode single: webhook_url, webhook_method, "
+            "webhook_body) or two (two_step: webhook_off_url, off_method, off_body, then "
+            "off_s seconds — 0–300, default 5 —, then webhook_on_url, on_method, on_body), "
+            "each through the reset queue per PDU (GET /bootenv/settings); the power-on "
+            "request is always sent once the power-off request went out. "
             "On POST also `text` (an environment's text instead of vars) or `from_snapshot`.",
             name=s, type={"type": "string", "enum": ["uboot", "custom"]}, description=s,
             vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a),
@@ -1075,6 +1118,17 @@ def openapi_schemas() -> dict[str, Any]:
         "BootenvDirty": obj("The unsaved-changes mark of a mapping, cleared: whether there "
                             "was one", mapping=s, dirty={"type": "object", "nullable": True},
                             cleared={"type": "boolean"}),
+        "BootenvSettings": obj(
+            "The bootloader environment's settings: the webhook resets' queue per PDU "
+            "(target: scheme, host, port) — in_flight requests at a time to a target (1–16, "
+            "default 1), gap_s seconds between requests to it (0–60, default 1), wait_max_s "
+            "a request may wait before its reset fails (5–3600, default 300); GET also has "
+            "power_on_pending (mapping: {since, job, target, tries, error}: a two-step "
+            "reset's power-on request not answered yet) and, for admins, queue (target: "
+            "{running, waiting})",
+            reset_queue=obj("The queue's settings", in_flight={"type": "integer"},
+                            gap_s={"type": "number"}, wait_max_s={"type": "number"}),
+            power_on_pending=o, queue=o),
     }
 
 
@@ -1170,6 +1224,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "name} | {\"default\": mapping} | {\"vars\": {...}} | "
                                    "{\"text\": \"...\"}. U-Boot's runtime variables (ver, "
                                    "stdout, filesize, ...) are left out." + who)},
+        "/bootenv/settings": {
+            "get": op("The bootloader environment's settings (the reset queue)",
+                      ("200", "BootenvSettings", "{reset_queue, power_on_pending, queue}"),
+                      operator=True, description=who.strip()),
+            "put": op("Change the bootloader environment's settings",
+                      ("200", "BootenvSettings", "{reset_queue}"), "BadRequest", write=True,
+                      body=json_body, description="Body {\"reset_queue\": {\"in_flight\", "
+                                                  "\"gap_s\", \"wait_max_s\"}} (a key left "
+                                                  "out: its default)." + cfg)},
         "/bootenv/defaults": {
             "get": op("The mappings' default environments", ("200", "BootenvDiff",
                                                             "{mappings: [{mapping, name, "
@@ -1242,7 +1305,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        parameters=[p("mid"), wait_q, profile_q], description=who.strip())},
         "/mappings/{mid}/bootenv/default": {
             "get": op("The mapping's default environment and how its board differs",
-                      ("200", "BootenvDefault", "{default, latest (snapshot), diff}"),
+                      ("200", "BootenvDefault", "{default, latest (snapshot), diff, dirty, "
+                                                "power_on_pending}"),
                       "NotFound", operator=True, parameters=[p("mid")],
                       description=who.strip()),
             "put": op("Assign the mapping's default environment", ("200", "BootenvDefault",

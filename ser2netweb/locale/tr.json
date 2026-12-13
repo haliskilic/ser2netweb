@@ -4146,5 +4146,16 @@
   "the board does not answer (busy?): nothing was reset": "kart yanıt vermiyor (meşgul mü?): hiçbir şey sıfırlanmadı",
   "validated on U-Boot in QEMU; real boards pending": "QEMU'da U-Boot ile doğrulandı; gerçek kartlarla denenmesi bekleniyor",
   "A reset may lose what saveenv left unstored in RAM (I accept)": "Bir sıfırlama, saveenv'in saklayamadan RAM'de bıraktığını kaybettirebilir (kabul ediyorum)",
-  "New board: its first boot’s “bad CRC” is expected": "Yeni kart: ilk açılışındaki “bad CRC” beklenen bir durum"
+  "New board: its first boot’s “bad CRC” is expected": "Yeni kart: ilk açılışındaki “bad CRC” beklenen bir durum",
+  "A two-step reset’s power-on request to {0} is not answered yet ({1}): the board may be powered off. It is sent again before the next job and at the next start.": "İki adımlı bir sıfırlamanın {0} adresine giden güç açma isteği henüz yanıtlanmadı ({1}): kartın gücü kapalı olabilir. Bir sonraki işten önce ve bir sonraki başlangıçta yeniden gönderilir.",
+  "A webhook reset (options.reset.method \"webhook\") is one request (webhook_mode \"single\": webhook_method, webhook_body) or two (webhook_mode \"two_step\": off_method, off_body, off_s seconds without power, then on_method, on_body); each goes through the reset queue of its PDU.": "Bir webhook sıfırlaması (options.reset.method \"webhook\") tek bir istektir (webhook_mode \"single\": webhook_method, webhook_body) ya da iki istek (webhook_mode \"two_step\": off_method, off_body, off_s saniye güçsüz, ardından on_method, on_body); her biri PDU'sunun sıfırlama kuyruğundan geçer.",
+  "Every webhook reset request waits in a queue per PDU (scheme, host and port): at most this many at a time, this far apart; one that waits longer fails its reset. A two-step reset’s power-on request is always sent once its power-off request went out.": "Her webhook sıfırlama isteği PDU başına bir kuyrukta bekler (şema, ana makine ve port): aynı anda en fazla bu kadarı, bu kadar arayla; daha uzun bekleyen isteğin sıfırlaması başarısız olur. İki adımlı bir sıfırlamanın güç açma isteği, güç kapatma isteği gönderildiyse her zaman gönderilir.",
+  "Longest wait (s)": "En uzun bekleme (sn)",
+  "Mapping {0}: a power-on request to {1} is not answered yet ({2}).": "{0} eşlemesi: {1} adresine giden bir güç açma isteği henüz yanıtlanmadı ({2}).",
+  "Power-off webhook URL (two steps)": "Güç kapatma webhook URL'si (iki adım)",
+  "Power-on webhook URL (two steps)": "Güç açma webhook URL'si (iki adım)",
+  "Requests at a time per PDU": "PDU başına aynı anda istek",
+  "Reset queue": "Sıfırlama kuyruğu",
+  "Seconds between requests": "İstekler arası saniye",
+  "reset queue: {0} ahead": "sıfırlama kuyruğu: önünde {0}"
 }

@@ -196,6 +196,8 @@
         if (running && pr.phase) {
           text += " · " + t("phase", "", t("ph_" + pr.phase, pr.phase));
           if (pr.total) text += " (" + (pr.done || pr.bytes || 0) + "/" + pr.total + ")";
+          // (a webhook reset waiting in the reset queue for its PDU)
+          if (typeof pr.queue === "number" && pr.queue > 0) text += " · " + t("queue_pos", "", pr.queue);
         }
         line.textContent = text;
         stop.hidden = !running;
@@ -269,6 +271,10 @@
       if (!r.ok) { P.info.appendChild(el("p", "err", why(r))); return; }
       var d = r.data;
       P.def = d.default;
+      if (d.power_on_pending) {   // (a two-step reset's power-on request not answered)
+        var pw = d.power_on_pending;
+        P.info.appendChild(el("p", "err", t("power_pending", "", pw.target || "", pw.error || "…")));
+      }
       if (d.dirty) {
         var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
         P.info.appendChild(warn);
@@ -459,7 +465,40 @@
     loadProfiles();
     loadSnapshots();
     loadDefaults();
+    loadSettings();
     loadJobs();
+  }
+  // the webhook resets' queue per PDU (an admin's settings; operators see them)
+  function loadSettings() {
+    var box = section("settings");
+    if (!box) return;
+    api("GET", "/bootenv/settings").then(function (r) {
+      box.innerHTML = "";
+      if (!r.ok) { box.appendChild(el("p", "err", why(r))); return; }
+      var q = r.data.reset_queue;
+      var inflight = input("number", String(q.in_flight), {min: "1", max: "16", step: "1"});
+      var gap = input("number", String(q.gap_s), {min: "0", max: "60", step: "0.1"});
+      var waitMax = input("number", String(q.wait_max_s), {min: "5", max: "3600", step: "1"});
+      [inflight, gap, waitMax].forEach(function (c) { c.disabled = !G.admin; });
+      box.appendChild(el("p", "muted", t("queue_intro")));
+      box.appendChild(row(field(t("queue_in_flight"), inflight), field(t("queue_gap"), gap),
+                          field(t("queue_wait_max"), waitMax)));
+      var pending = r.data.power_on_pending || {};
+      Object.keys(pending).forEach(function (mid) {
+        var pw = pending[mid] || {};
+        box.appendChild(el("p", "err", t("power_pending_map", "", mid, pw.target || "", pw.error || "…")));
+      });
+      var res = el("p");
+      if (G.admin) box.appendChild(row(btn(t("save"), "primary", function () {
+        var body = {reset_queue: {in_flight: Number(inflight.value), gap_s: Number(gap.value),
+                                  wait_max_s: Number(waitMax.value)}};
+        api("PUT", "/bootenv/settings", body).then(function (r2) {
+          res.className = r2.ok ? "" : "err";
+          res.textContent = r2.ok ? t("saved") : why(r2);
+        });
+      })));
+      box.appendChild(res);
+    });
   }
   function say(text, bad) {
     if (!G || !G.msg) return;
@@ -531,6 +570,7 @@
     box.appendChild(field(t("vars_text"), vars));
     box.appendChild(field(t("params_json"), params));
     box.appendChild(field(t("options_json"), options));
+    box.appendChild(el("p", "muted", t("reset_hint")));
     var customField = field(t("custom_json"), custom);
     box.appendChild(customField);
     function shown() { customField.hidden = type.value !== "custom"; }
@@ -539,9 +579,10 @@
     var secrets = {};
     if (G.admin) {
       box.appendChild(el("h4", "", t("credentials")));
-      ["stop_string", "login_password", "webhook_url", "webhook_header"].forEach(function (k) {
+      ["stop_string", "login_password", "webhook_url", "webhook_off_url", "webhook_on_url",
+       "webhook_header"].forEach(function (k) {
         var set = p && p.credentials && p.credentials[k];
-        var i = input(k === "webhook_url" || k === "webhook_header" ? "text" : "password", "",
+        var i = input(k.indexOf("webhook_") === 0 ? "text" : "password", "",
                       {placeholder: set ? t("is_set") : "", autocomplete: "off"});
         secrets[k] = i;
         box.appendChild(field(t("cred_" + k), i));

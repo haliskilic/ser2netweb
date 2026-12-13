@@ -6,7 +6,9 @@
           "profile": "uboot-base", "values": {"ipaddr": "192.168.1.53"},
           "mode": "merge",                              # or exact: how it returns to it
           "ram_addr": "",                               # "" = the profile's
-          "expect": {"serial#": "A1234"}}}}             # the board's identity, if given
+          "expect": {"serial#": "A1234"}}},             # the board's identity, if given
+      "reset_queue": {"in_flight": 1, "gap_s": 1,       # the webhook resets' queue per
+                      "wait_max_s": 300}}               # PDU (resetq.py; when not default)
 
 Admins edit it (Settings-like: it is not part of the live / default layer of mappings,
 ser2netweb/live.py): every change goes through AppState.edit_config and is written at
@@ -26,6 +28,7 @@ from ..i18n import _
 from ..sequences.model import SequenceError
 from . import envtext
 from .profile import NAME, parse_profile, ram_addr_ok, resolve_values
+from .resetq import QUEUE_DEFAULTS, QUEUE_LIMITS, settings_of
 
 DEFAULT_MODES = ("merge", "exact")
 IDENTITY_KEYS = ("serial#", "ethaddr", "board", "board_name")
@@ -67,6 +70,39 @@ def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
     else:
         notes.append("bootloader environment: bootenv.mappings is not an object, so it "
                      "was left out")
+    queue = raw.get("reset_queue")
+    if queue is not None:
+        try:
+            out["reset_queue"] = parse_reset_queue(queue)
+        except SequenceError as e:
+            out["reset_queue"] = settings_of(queue)
+            notes.append(f"bootloader environment: bootenv.reset_queue: {e}; the default "
+                         "is used there")
+    return out
+
+
+def reset_queue(section: dict[str, Any]) -> dict[str, float]:
+    """The webhook resets' queue settings (resetq.py), the defaults filled in."""
+    return settings_of(section.get("reset_queue"))
+
+
+def parse_reset_queue(raw: Any, path: str = "reset_queue") -> dict[str, float]:
+    """An admin's queue settings from JSON (a key left out: its default). Raises
+    SequenceError."""
+    if not isinstance(raw, dict):
+        raise SequenceError(path, _("must be a JSON object"))
+    unknown = sorted(set(raw) - set(QUEUE_DEFAULTS))
+    if unknown:
+        raise SequenceError(path, _("unknown fields: {0}").format(", ".join(unknown)))
+    out = dict(QUEUE_DEFAULTS)
+    for key, (low, high) in QUEUE_LIMITS.items():
+        value = raw.get(key, QUEUE_DEFAULTS[key])
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or value != value or not low <= value <= high \
+                or (key == "in_flight" and value != int(value)):
+            raise SequenceError(f"{path}.{key}", _("must be a number from {0} to {1}").format(
+                f"{low:g}", f"{high:g}"))
+        out[key] = int(value) if key == "in_flight" else float(value)
     return out
 
 
@@ -77,6 +113,8 @@ def to_raw(section: dict[str, Any]) -> dict[str, Any]:
         out["profiles"] = copy.deepcopy(section["profiles"])
     if section.get("mappings"):
         out["mappings"] = copy.deepcopy(section["mappings"])
+    if section.get("reset_queue") and reset_queue(section) != settings_of(None):
+        out["reset_queue"] = dict(reset_queue(section))
     return out
 
 
