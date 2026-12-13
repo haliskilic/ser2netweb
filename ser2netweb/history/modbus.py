@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Optional
 
-from ..engine.modbus import MAX_ADU, crc16, rtu_reply_length
+from ..engine.modbus import MAX_ADU, rtu_reply_length
 
 FUNCTIONS = {
     1: "Read Coils", 2: "Read Discrete Inputs", 3: "Read Holding Registers",
@@ -59,6 +59,33 @@ _COUNTED_REQUEST = {15: (6, 9), 16: (6, 9), 23: (10, 13), 20: (2, 5), 21: (2, 5)
 PIECE_GAP_NS = 100_000_000
 # values listed in a summary at most (the dict has them all)
 SUMMARY_VALUES = 16
+
+
+def _crc_table() -> list[int]:
+    table = []
+    for i in range(256):
+        c = i
+        for _ in range(8):
+            c = (c >> 1) ^ 0xA001 if c & 1 else c >> 1
+        table.append(c)
+    return table
+
+
+_CRC_TABLE = _crc_table()
+
+
+def crc16(data: bytes) -> int:
+    """Modbus RTU CRC-16 (engine.modbus.crc16's), a byte at a time from a table."""
+    crc = 0xFFFF
+    table = _CRC_TABLE
+    for b in data:
+        crc = (crc >> 8) ^ table[(crc ^ b) & 0xFF]
+    return crc
+
+
+def crc_ok(frame: bytes) -> bool:
+    """Does an RTU frame end in the CRC of what comes before it (little-endian)?"""
+    return len(frame) >= 4 and crc16(frame[:-2]) == (frame[-2] | (frame[-1] << 8))
 
 
 def function_name(fc: int) -> str:
@@ -192,9 +219,10 @@ def _response_fields(fc: int, b: bytes, out: dict[str, Any]) -> None:
         out["data"] = b.hex()
 
 
-def decode_rtu(frame: bytes, request: bool) -> dict[str, Any]:
+def decode_rtu(frame: bytes, request: bool, crc_good: bool = False) -> dict[str, Any]:
     """One RTU frame: unit + PDU + CRC (little-endian). A frame of fewer than 4 bytes is
-    decoded as far as it goes ("error": "too short")."""
+    decoded as far as it goes ("error": "too short"). `crc_good`: the CRC was checked
+    already and is right (not computed again)."""
     out: dict[str, Any] = {"proto": "rtu"}
     if len(frame) < 4:
         out.update(kind="request" if request else "response", unit=frame[0] if frame else 0,
@@ -204,7 +232,7 @@ def decode_rtu(frame: bytes, request: bool) -> dict[str, Any]:
         return out
     body = frame[:-2]
     got = frame[-2] | (frame[-1] << 8)
-    want = crc16(body)
+    want = got if crc_good else crc16(body)
     out["unit"] = body[0]
     out.update(decode_pdu(body[1:], request))
     out["crc"] = "ok" if got == want else "bad"
@@ -301,33 +329,42 @@ class ModbusDecoder:
     less than a frame (a serial port's read cut a frame in pieces) wait for the next
     event of the same direction that came within PIECE_GAP_NS and are decoded with it
     (the frame then belongs to the last of them, `pieces`: how many). Bytes that never
-    make a frame are left out. A response is paired with the request before it: Modbus
-    TCP by its transaction id (and session), RTU with the one request on the bus (the
-    same unit and function); both then carry the response time (see the module
-    docstring). `tcp`: also look for Modbus/TCP (a raw TCP mapping that carries it);
-    RTU is always looked for."""
+    make a frame are left out, and so is a record longer than MAX_EVENT (no Modbus
+    traffic: a few ADUs at most). A response is paired with the request before it, within
+    PAIR_WINDOW_NS: Modbus TCP by its transaction id (and session; at most MAX_PENDING
+    waiting), RTU with the one request on the bus (the same unit and function); both then
+    carry the response time (see the module docstring). `tcp`: also look for Modbus/TCP (a
+    raw TCP mapping that carries it); RTU is always looked for. `keep`: also collect the
+    frames in `decoded` (record no -> frames: a page of the events view); a download
+    streams with keep=False and holds nothing but the pieces and requests waiting."""
 
     MAX_PENDING = 64
+    MAX_EVENT = 4 * MAX_ADU
+    PAIR_WINDOW_NS = 10_000_000_000
 
-    def __init__(self, tcp: bool = True) -> None:
+    def __init__(self, tcp: bool = True, keep: bool = True) -> None:
         self.tcp = tcp
+        self.keep = keep
         self._pieces: dict[str, tuple[bytearray, int, int]] = {}   # dir -> (bytes, last ts, n)
         self._pending_rtu: Optional[tuple[int, int, dict[str, Any]]] = None   # (no, ts, frame)
         self._pending_tcp: dict[tuple[int, int], tuple[int, int, dict[str, Any]]] = {}
-        self.decoded: dict[int, list[dict[str, Any]]] = {}   # record no -> frames
+        self.decoded: dict[int, list[dict[str, Any]]] = {}   # record no -> frames (keep)
 
     def feed(self, event: Any) -> list[tuple[int, dict[str, Any]]]:
         direction = event.direction
         if direction not in ("to", "from") or not event.is_data:
             return []
         data = bytes(event.data)
+        if len(data) > self.MAX_EVENT:
+            self._pieces.pop(direction, None)
+            return []
         request = direction == "to"
         found: list[dict[str, Any]] = []
+        good = crc_ok(data)   # (once: the RTU frame alone, and whether it can be MBAP)
         # (an RTU read of address 0 looks like an MBAP header too: its CRC decides, and an
         # RTU frame of the length its function code gives stays one with a wrong CRC)
         adus = None
-        if self.tcp and not (len(data) >= 4
-                             and crc16(data[:-2]) == (data[-2] | (data[-1] << 8))):
+        if self.tcp and not good:
             length = (rtu_request_length if request else rtu_reply_length)(data)
             if length != len(data):
                 adus = split_tcp(data)
@@ -335,52 +372,54 @@ class ModbusDecoder:
             self._pieces.pop(direction, None)
             found = [decode_tcp(a, request) for a in adus]
         else:
-            frame = self._rtu(direction, data, event.ts, request)
+            frame = self._rtu(direction, data, event.ts, request, good)
             if frame is not None:
                 found = [frame]
         out = []
         for f in found:
             self._pair(f, event, request)
             out.append((event.no, f))
-        if found:
+        if found and self.keep:
             self.decoded.setdefault(event.no, []).extend(found)
         return out
 
     @staticmethod
-    def _verdict(whole: bytes, request: bool) -> tuple[str, bytes, bytes]:
-        """What bytes from the start of a frame are: ("frame", the frame, what follows it),
-        ("wait", ...) for less than a frame (its length known: "wait"; not known, as for a
-        function code that does not tell it or bytes that are no frame: "wait?"), or
-        ("none", ...)."""
-        if len(whole) >= 4 and crc16(whole[:-2]) == (whole[-2] | (whole[-1] << 8)):
-            return "frame", whole, b""     # (a frame its CRC vouches for)
+    def _verdict(whole: bytes, request: bool, good: Optional[bool] = None
+                 ) -> tuple[str, bytes, bytes, bool]:
+        """What bytes from the start of a frame are: ("frame", the frame, what follows it,
+        its CRC is right), ("wait", ...) for less than a frame (its length known: "wait";
+        not known, as for a function code that does not tell it or bytes that are no
+        frame: "wait?"), or ("none", ...). `good`: crc_ok(whole), when known already."""
+        if good is None:
+            good = crc_ok(whole)
+        if good:
+            return "frame", whole, b"", True     # (a frame its CRC vouches for)
         need = (rtu_request_length if request else rtu_reply_length)(whole)
         if need is None or len(whole) < need:
             if len(whole) >= MAX_ADU:
-                return "none", b"", b""
-            return ("wait?" if need is None else "wait"), b"", b""
+                return "none", b"", b"", False
+            return ("wait?" if need is None else "wait"), b"", b"", False
         first = whole[:need]
         if len(whole) == need:
-            return "frame", first, b""     # (one frame exactly: its CRC error is shown)
-        if crc16(first[:-2]) == (first[-2] | (first[-1] << 8)):
-            return "frame", first, whole[need:]
-        return "none", b"", b""            # (more than one frame, the first not one)
+            return "frame", first, b"", False    # (one frame exactly: its CRC error is shown)
+        if crc_ok(first):
+            return "frame", first, whole[need:], True
+        return "none", b"", b"", False           # (more than one frame, the first not one)
 
-    def _rtu(self, direction: str, data: bytes, ts: int,
-             request: bool) -> Optional[dict[str, Any]]:
+    def _rtu(self, direction: str, data: bytes, ts: int, request: bool,
+             good: bool) -> Optional[dict[str, Any]]:
         held = self._pieces.pop(direction, None)
-        tries = []
-        if held is not None and ts - held[1] <= PIECE_GAP_NS:
-            tries.append((held[0] + data, held[2] + 1))
-        tries.append((bytearray(data), 1))
-        verdicts = [(self._verdict(bytes(buf), request), buf, pieces) for buf, pieces in tries]
-        # this record alone as a whole frame first (what came before it was no frame
-        # then), then with what came before it, then waiting for more
-        alone = verdicts[-1]
-        order = ([alone] if alone[0][0] == "frame" and alone[0][2] == b"" and len(tries) > 1
-                 and crc16(data[:-2]) == (data[-2] | (data[-1] << 8)) else []) + verdicts
+        alone = self._verdict(data, request, good)
+        if good:   # (this record is a whole frame: what came before it was no frame)
+            order = [(alone, bytearray(data), 1)]
+        else:
+            order = []
+            if held is not None and ts - held[1] <= PIECE_GAP_NS:
+                buf = held[0] + data
+                order.append((self._verdict(bytes(buf), request), buf, held[2] + 1))
+            order.append((alone, bytearray(data), 1))
         for wanted in ("frame", "wait", "wait?"):
-            for (kind, frame_bytes, rest), buf, pieces in order:
+            for (kind, frame_bytes, rest, ok), buf, pieces in order:
                 if kind != wanted:
                     continue
                 if kind != "frame":
@@ -388,7 +427,7 @@ class ModbusDecoder:
                     return None
                 if rest:   # (the beginning of the next frame)
                     self._pieces[direction] = (bytearray(rest), ts, 1)
-                frame = decode_rtu(frame_bytes, request)
+                frame = decode_rtu(frame_bytes, request, crc_good=ok)
                 if pieces > 1:
                     frame["pieces"] = pieces
                     frame["summary"] = summary(frame)
@@ -398,17 +437,21 @@ class ModbusDecoder:
     def _pair(self, frame: dict[str, Any], event: Any, request: bool) -> None:
         if frame.get("error") == "too short":
             return
+        oldest = event.ts - self.PAIR_WINDOW_NS
         if frame["proto"] == "tcp":
             key = (int(event.sid), int(frame.get("tid", -1)))
+            pending = self._pending_tcp
             if request:
-                self._pending_tcp[key] = (event.no, event.ts, frame)
-                while len(self._pending_tcp) > self.MAX_PENDING:
-                    del self._pending_tcp[next(iter(self._pending_tcp))]
+                pending.pop(key, None)
+                pending[key] = (event.no, event.ts, frame)
+                while len(pending) > self.MAX_PENDING or (
+                        pending and next(iter(pending.values()))[1] < oldest):
+                    del pending[next(iter(pending))]
                 return
-            found = self._pending_tcp.pop(key, None)
+            found = pending.pop(key, None)
             if found is None:   # (a reply to everybody: the transaction id alone)
-                key2 = next((k for k in self._pending_tcp if k[1] == key[1]), None)
-                found = self._pending_tcp.pop(key2) if key2 is not None else None
+                key2 = next((k for k in pending if k[1] == key[1]), None)
+                found = pending.pop(key2) if key2 is not None else None
         else:
             if request:
                 self._pending_rtu = (event.no, event.ts, frame)
@@ -419,7 +462,7 @@ class ModbusDecoder:
                 found = None
             if found is not None:
                 self._pending_rtu = None
-        if found is None:
+        if found is None or found[1] < oldest:
             return
         no, ts, req = found
         rtt = round((event.ts - ts) / 1e6, 3)
@@ -444,6 +487,6 @@ def decode_events(events: Iterable[Any], tcp: bool = True) -> dict[int, list[dic
     return dec.decoded
 
 
-__all__ = ["FUNCTIONS", "EXCEPTIONS", "ModbusDecoder", "decode_events", "decode_pdu",
-           "decode_rtu", "decode_tcp", "function_name", "is_tcp_adu", "rtu_request_length",
-           "split_tcp", "summary"]
+__all__ = ["FUNCTIONS", "EXCEPTIONS", "ModbusDecoder", "crc16", "crc_ok", "decode_events",
+           "decode_pdu", "decode_rtu", "decode_tcp", "function_name", "is_tcp_adu",
+           "rtu_request_length", "split_tcp", "summary"]
