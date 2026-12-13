@@ -245,6 +245,9 @@ async def _slow_scan():
         await w.start()
         try:
             slow["on"] = True   # (the kernel prints its log in the reader's time)
+            # (a list taken within the clock's tick is fresh even for max_age=0: Windows'
+            # monotonic clock moves in steps of about 16 ms)
+            await asyncio.sleep(0.05)
             t0 = loop.time()
             got = await asyncio.gather(*(w.current(max_age=0.0) for _ in range(3)))
             took = loop.time() - t0
@@ -262,6 +265,7 @@ async def _slow_scan():
             assert [p["device"] for p in w.get()] == ["/dev/ttyS0", "/dev/ttyUSB0"]
             assert w.version == 2, "the list that came late is kept (a port came)"
             slow["on"] = "fail"
+            await asyncio.sleep(0.05)
             try:
                 await w.current(max_age=0.0)
             except OSError:
