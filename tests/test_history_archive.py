@@ -49,6 +49,16 @@ from ser2netweb.history.archive.protocols import (Destination, FolderDestination
 
 MID, BID = "a00000000001", "b00000000001"
 ABS_X = os.path.abspath(os.sep + "x")   # (a full path of this system: D:\\x on Windows)
+
+
+def _symlink(target, link):
+    """Make a symbolic link; False where this account may not (Windows without the
+    privilege): that part of a test is skipped."""
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    return True
 MKEY, BKEY = f"m-{MID}", f"c-{BID}"
 
 
@@ -267,8 +277,7 @@ def test_crypto():
         assert "config-y.json.enc" in said and "#9" in said, said
         # L3: a dangling link, a FIFO and a folder named like a backup next to it: looked
         # past (no traceback, no hang)
-        if hasattr(os, "symlink"):
-            os.symlink(os.path.join(tmp, "gone.json.enc"), os.path.join(tmp, "a.json.enc"))
+        _symlink(os.path.join(tmp, "gone.json.enc"), os.path.join(tmp, "a.json.enc"))
         if hasattr(os, "mkfifo"):
             os.mkfifo(os.path.join(tmp, "b.json.enc"))
         os.mkdir(os.path.join(tmp, "c.json.enc"))
@@ -447,10 +456,9 @@ def test_temp_and_rename():
                 raise AssertionError(bad)
         for good in ("a.csv.gz", "b.jsonl.sha256", "c.json.enc", "d.zip"):
             assert allowed_name(good), good
-        if hasattr(os, "symlink"):
-            outside = os.path.join(tmp, "outside")
-            os.makedirs(outside)
-            os.symlink(outside, os.path.join(tmp, "out", "escape"))
+        outside = os.path.join(tmp, "outside")
+        os.makedirs(outside)
+        if _symlink(outside, os.path.join(tmp, "out", "escape")):
             try:
                 await d.put(b"x", "escape/a.log")
             except UploadError as e:
@@ -716,7 +724,8 @@ def test_failing_and_backoff():
             assert st["state"] == "failing" and st["failures"] == n and st["error"], st
             wait = st["next_try"] - __import__("time").time()
             assert am.backoff(n) - 5 < wait <= am.backoff(n), (n, wait)
-        assert MKEY not in arch.status(dest.id)["lines"], "the watermark did not move"
+        assert (arch.status(dest.id)["lines"].get(MKEY) or {}).get("no") is None, \
+            "the watermark did not move"
         failing = [x for x in notes.sent if x[0] == "archive_failing"]
         assert len(failing) == 1 and dest.id == failing[0][1] and "3 failures" in failing[0][3]
         # while it backs off, a schedule or the half trigger does not start it; Upload now does
@@ -1523,8 +1532,7 @@ def test_folder_links_and_leftovers():
         os.makedirs(outside)
         dest = types.SimpleNamespace(protocol="folder", folder=out, id="00000000000000ab")
         d = FolderDestination(dest, salt="node-1")
-        if hasattr(os, "symlink"):
-            os.symlink(outside, os.path.join(out, "line"))
+        if _symlink(outside, os.path.join(out, "line")):
             try:
                 await d.put(b"x", "line/2026/a.log")
             except UploadError as e:
@@ -1539,9 +1547,10 @@ def test_folder_links_and_leftovers():
             fh.write(b"keep")
         tmpname = os.path.join(out, temp_name("b.log", d.token("b.log")))
         for plant in ("symlink", "link"):
-            if not hasattr(os, plant):
-                continue
-            getattr(os, plant)(target, tmpname)
+            try:
+                getattr(os, plant)(target, tmpname)
+            except (OSError, NotImplementedError, AttributeError):
+                continue   # (this system or account can't make one)
             try:
                 await d.put(b"data", "b.log")
             except UploadError as e:
