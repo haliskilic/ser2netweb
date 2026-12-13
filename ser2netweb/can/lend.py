@@ -350,6 +350,12 @@ class LendService:
         self.manager.state.audit(peer or lease.client, action, f"{name}: {detail}",
                                  user=lease.user)
 
+    def _history(self, lease: Lease, what: str, **details: Any) -> None:
+        """A LINE_EVENT in the bus's traffic history (its hub does not run while lent)."""
+        from .history import bus_event
+        bus_event(self.manager.state, lease.bus, what, lease.user, client=lease.client,
+                  busid=lease.busid, until=lease.until, **details)
+
     def _ops_lock(self) -> asyncio.Lock:
         if self._ops is None:
             self._ops = asyncio.Lock()
@@ -773,6 +779,7 @@ class LendService:
             with self._lock:
                 self.leases.pop(lease.bus, None)
             raise
+        self._history(lease, "lease-begin", product=lease.product, serial=lease.serial)
         self._bus_log(lease.bus, f"{lease.text()} ({lease.product or 'the adapter'}, bus id "
                                  f"{lease.busid}); its hub is stopped")
         self._ensure_task()
@@ -790,6 +797,7 @@ class LendService:
                 raise LendError("conflict", str(e)) from None
         lease.until = until
         self._bus_log(lease.bus, f"extended: {lease.text()}")
+        self._history(lease, "lease-extend")
 
     async def give_back(self, bus_id: str, *, user: str, admin: bool = False
                         ) -> Optional[Lease]:
@@ -826,6 +834,7 @@ class LendService:
         self._bus_log(lease.bus, f"ended ({reason}); it was {lease.text()}")
         # (the record names the holder: "given back by admin by admin" said it twice)
         self._audit(lease, "can_lend_end", reason.removesuffix(f" by {lease.user}"))
+        self._history(lease, "lease-end", reason=reason)
         if resume:
             await self.manager.end_lend(lease.bus)
 

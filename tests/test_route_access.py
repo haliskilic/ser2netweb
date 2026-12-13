@@ -12,12 +12,16 @@ made from another site:
            admin        admin only
            cluster-key  other cluster nodes, with the shared cluster key; never a session
            token-public, token-read, token-write, token-operator, token-admin,
-           token-admin-read
+           token-admin-read, token-none
                         the REST API: no token / any token / an operator or admin token
                         (token-operator: a GET only they may make, refused by its
                         handler) / an admin token (a change an operator token is refused
                         by its handler; token-admin-read: a GET only an admin token may
-                        make, refused by its handler); never a session cookie
+                        make, refused by its handler) / no token at all (token-none: a
+                        change only an admin's web session makes, under /api/...: the
+                        traffic history's sizes and deletions, its archive destinations'
+                        changes, tests and uploads, a token's scopes; refused by its
+                        handler for every token, an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -74,8 +78,9 @@ TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-wri
 TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
 TOKEN_CREDENTIALS = "token-credentials"
+TOKEN_NONE = "token-none"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -112,6 +117,7 @@ ROUTES = {
     ("POST", "/settings/api-token/revoke"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens/revoke"): (ADMIN, FORM),
+    ("POST", "/settings/api-tokens/scopes"): (ADMIN, FORM),  # a token's scopes (3.6.0)
     # an account's own access tokens (an admin also revokes the others')
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
@@ -124,6 +130,20 @@ ROUTES = {
     ("POST", "/settings/users/expiry"): (ADMIN, FORM),
     ("POST", "/settings/users/totp-reset"): (ADMIN, FORM),
     ("POST", "/settings/retention"): (ADMIN, FORM),
+    # Settings -> Traffic history (routes/history.py's data) and the dashboard's notice
+    ("POST", "/settings/history"): (ADMIN, FORM),
+    ("POST", "/settings/history/line"): (ADMIN, FORM),
+    ("POST", "/settings/history/delete"): (ADMIN, FORM),
+    ("POST", "/settings/history/notice"): (ADMIN, FORM),
+    # Settings -> Traffic history -> Archive destinations (routes/archive.py)
+    ("GET", "/settings/archive"): (ADMIN, NONE),
+    ("GET", "/settings/archive/new"): (ADMIN, NONE),
+    ("GET", "/settings/archive/{id}"): (ADMIN, NONE),
+    ("POST", "/settings/archive/save"): (ADMIN, FORM),
+    ("POST", "/settings/archive/delete"): (ADMIN, FORM),
+    ("POST", "/settings/archive/upload"): (ADMIN, FORM),
+    ("POST", "/settings/archive/host-key"): (ADMIN, FORM),
+    ("POST", "/settings/archive/passphrase"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
     ("POST", "/settings/users/{username}/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/signout"): (ADMIN, FORM),
@@ -203,6 +223,52 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
+    #      the jobs (an operator token starts and stops one; any token lists them)
+    ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/jobs"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/jobs/{jid}"): (TOKEN_READ, NONE),
+    ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
+    # this node's tokens with scopes, their scopes changed in place (an admin's token)
+    ("GET", "/api/v1/scoped-tokens"): (TOKEN_ADMIN_READ, NONE),
+    ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_NONE, NONE),   # (credentials: a session)
+    # ---- routes/history_nodes.py: the traffic history of every node through this one
+    #      (each node's rules and the token's role decide what of it, by the handler)
+    ("GET", "/api/v1/history/overview"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/search"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/verify"): (TOKEN_READ, NONE),
+    # ---- routes/history.py: the traffic history in the REST API (the traffic itself for
+    #      operator and admin tokens and the scope History: read, by the handler); its
+    #      sizes and deletions: an admin's web session only, no token
+    ("GET", "/api/v1/history"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/settings"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/settings"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}"): (TOKEN_READ, NONE),
+    ("DELETE", "/api/v1/history/{key}"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
+    # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
+    #      admin token; changing, testing or running one an admin's web session only (no
+    #      token at all, refused by the handler)
+    ("GET", "/api/v1/history/archive"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/preview"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive/test"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN_READ, NONE),
+    ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_NONE, NONE),
     # ---- routes/console_seq.py: the console's command library, jobs and file transfers
     #      (operators and admins only, reading too; the shared library: admins, refused by
     #      the handler) ----
@@ -342,6 +408,8 @@ ROUTES = {
     ("POST", "/api/v1/can/buses/{bid}/captures/{job}/fire"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/can/buses/{bid}/replays"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/replays/history"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/replays/history/preview"): (TOKEN_OPERATOR, NONE),
     ("GET", "/api/v1/can/buses/{bid}/replays/{job}"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays/{job}/pause"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays/{job}/resume"): (TOKEN_WRITE, NONE),
@@ -429,6 +497,8 @@ ROUTES = {
     ("POST", "/api/can/buses/{bid}/captures/{job}/fire"): (OPERATOR, HEADER),
     ("GET", "/api/can/buses/{bid}/replays"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/replays"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/replays/history"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/replays/history/preview"): (OPERATOR, NONE),
     ("GET", "/api/can/buses/{bid}/replays/{job}"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/replays/{job}/pause"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/replays/{job}/resume"): (OPERATOR, HEADER),
@@ -564,6 +634,47 @@ ROUTES = {
     # a Fleet updates page's Check now and Approve (3.5.0; signed only, the same way)
     ("POST", "/api/cluster/update/check"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/update/approve"): (CLUSTER_KEY, NONE),
+    # the traffic history read through another node (3.6.0; signed only)
+    ("POST", "/api/cluster/history"): (CLUSTER_KEY, NONE),
+    # ---- routes/history_nodes.py: every node's history through this one, the overview and
+    #      the session search (open-access visitors: this node only, by the handler)
+    ("GET", "/history"): (VIEWER, NONE),
+    ("GET", "/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/overview"): (VIEWER, NONE),
+    ("GET", "/api/history/search"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/verify"): (VIEWER, NONE),
+    # ---- routes/history.py: a line's History tab (the traffic itself for operators and
+    #      admins, by the handler), its own page, a mapping's panel; sizes and deletions
+    #      for admins
+    ("GET", "/api/history"): (VIEWER, NONE),
+    ("GET", "/api/history/settings"): (VIEWER, NONE),
+    ("PUT", "/api/history/settings"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}"): (VIEWER, NONE),
+    ("DELETE", "/api/history/{key}"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
+    # ---- routes/archive.py: the archive destinations page's calls (admins)
+    ("GET", "/api/history/archive"): (ADMIN, NONE),
+    ("POST", "/api/history/archive"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/preview"): (ADMIN, NONE),
+    ("POST", "/api/history/archive/test"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/passphrase"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/{id}"): (ADMIN, NONE),
+    ("PUT", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("DELETE", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/test"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/upload"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/{id}/host-key"): (ADMIN, HEADER),
+    ("GET", "/history/{key}"): (VIEWER, NONE),
+    ("GET", "/api/mappings/{mid}/history"): (VIEWER, NONE),
     # ---- routes/fleet.py: the Fleet updates page (admins: it acts on other nodes; its
     #      GETs that ask the nodes check the CSRF header in their handler)
     ("GET", "/fleet"): (ADMIN, NONE),
@@ -577,10 +688,16 @@ ROUTES = {
     ("POST", "/api/fleet/remove"): (ADMIN, HEADER),
     ("POST", "/api/fleet/confirm"): (ADMIN, HEADER),
     ("POST", "/api/fleet/scan"): (ADMIN, HEADER),
+    ("PATCH", "/api/scoped-tokens/{tid}"): (ADMIN, HEADER),   # a token's scopes (3.6.0)
     ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
     ("POST", "/api/cluster/rollout/stop"): (ADMIN, HEADER),
+    # ---- routes/replay.py: the History tab's Replay box (the form and Stop: operators)
+    ("GET", "/api/history/{key}/replay"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/replays"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/replay"): (OPERATOR, HEADER),
+    ("POST", "/api/replays/{jid}/stop"): (OPERATOR, HEADER),
     # ---- routes/changes.py: the change history (what each role sees: its handler; a CAN
     # bus's restore needs an admin, as its edits) ----
     ("GET", "/changes"): (VIEWER, NONE),
@@ -614,7 +731,8 @@ CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
                       "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                       "/api/cluster/update", "/api/cluster/update/install",
-                      "/api/cluster/update/check", "/api/cluster/update/approve"}
+                      "/api/cluster/update/check", "/api/cluster/update/approve",
+                      "/api/cluster/history"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
 
@@ -691,7 +809,7 @@ def test_inventory():
             continue
         if path.startswith("/api/v1"):  # token auth in the middleware, no cookies, no CSRF
             assert access in TOKEN_CLASSES and csrf == NONE, where
-            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS)) == (
+            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS, TOKEN_NONE)) == (
                 method in WRITE_METHODS), where
             continue
         assert access not in TOKEN_CLASSES, where
@@ -754,8 +872,9 @@ VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
-          "version": "9.9.9", "nid": "0000000000000000", "iid": "0000000000000000",
-          "jid": "nosuchjob", "sid": "000000000000"}
+          "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
+          "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
+          "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:
@@ -1028,7 +1147,8 @@ def _live(srv) -> None:
                     f"{method} {probe} token={bad} cookie={who and who.name} -> {st}"
             st, text = api(method, probe, token)
             if (access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write) or (
-                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token):
+                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token) or (
+                    access == TOKEN_NONE):
                 assert st == 403 and json.loads(text)["error"] == "forbidden", f"{method} {probe} -> {st}"
             else:  # past the token check: the handler answers (404, 400 for the bad body)
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"

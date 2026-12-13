@@ -233,8 +233,8 @@ def is_ours(registered: Optional[dict], name: str) -> bool:
 # service's (named services kept theirs inside %ProgramData%\\ser2net), so such a
 # directory isn't moved.
 _OWN_FOLDERS = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "can",
-                          "updates", "transfers", "jobs", "bootenv", "lost+found"})
-
+                          "updates", "history", "transfers", "jobs", "bootenv",
+                          "lost+found"})
 
 
 def plan_data_move(registered: Optional[dict], old_name: str, name: str, data_dir: str,

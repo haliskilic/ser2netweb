@@ -25,7 +25,16 @@ The REST API (an admin's token; no scope reaches these):
   GET    /api/v1/fleet/actions                 the last action's results
 and, on the node a page adds, with its admin's user name and password instead of a token
 (the sign-in's limits, two-factor code, audit; the credentials are not kept):
-  POST   /api/v1/fleet/enroll                  a token with a fleet scope, made now
+  POST   /api/v1/fleet/enroll                  a token with one or more scopes, made now
+and this node's own tokens with scopes (3.6.0):
+  GET    /api/v1/scoped-tokens                 every one, for an admin's token (never a
+                                               token or its hash)
+  PATCH  /api/v1/scoped-tokens/{tid}           403 for every token: a token's scopes are
+                                               credentials, changed by an admin's session
+  PATCH  /api/scoped-tokens/{tid}              (an admin's web session, X-CSRF-Token)
+                                               {"scopes": [...]}: its scopes changed, the
+                                               token itself stays (nothing has to be given
+                                               another one); also Settings -> REST API token
 """
 from __future__ import annotations
 
@@ -40,8 +49,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ... import notify
-from ...config import (API_TOKEN_NAME, API_TOKENS_MAX, FLEET_SCOPES, ConfigError,
-                       ScopedToken, new_api_token_id)
+from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_SCOPES,
+                       ConfigError, ScopedToken, new_api_token_id)
 from ...i18n import _
 from ...updates import fleet as _fleet
 from ...updates import fleetnet
@@ -114,6 +123,9 @@ def refusal_text(e: FleetRefused) -> str:
                             "http:// address, paste a token made on the node."),
             "old": _("This node runs a version before 3.5.0, which can’t make a token this "
                      "way: make one in its Settings → REST API token and paste it."),
+            "old-scopes": _("This node runs a version before 3.6.0, which makes tokens with "
+                            "a fleet scope only: reading its traffic history needs 3.6.0 "
+                            "there."),
             }.get(e.code, "") or _("Not done: {0}").format(str(e))
 
 
@@ -121,10 +133,10 @@ def scope_text(token: Optional[dict[str, Any]]) -> str:
     """What a remote node's token may do there, for the page."""
     if not token:
         return ""
-    if token.get("scope") == "fleet-update":
-        return _("Fleet: monitor and update")
-    if token.get("scope") == "fleet-monitor":
-        return _("Fleet: monitor")
+    scopes = token.get("scopes") or ([token["scope"]] if token.get("scope") else [])
+    if scopes:
+        from .common import scope_text as names
+        return names(scopes)
     if token.get("full"):
         return _("a full admin token: it grants more than this page needs")
     return _("a {0} token: monitor only").format(token.get("role") or "viewer")
@@ -162,6 +174,8 @@ def node_view(row: dict[str, Any]) -> dict[str, Any]:
         "ring": row.get("ring", ""), "ring_wait_days": row.get("ring_wait_days", -1),
         "can": row.get("can") or {},
         **({"token": {"role": token.get("role", ""), "scope": token.get("scope", ""),
+                      "scopes": list(token.get("scopes") or []),
+                      "history": bool(token.get("history")),
                       "full": bool(token.get("full"))}} if row.get("kind") == "remote"
            else {}),
         **({"tls": row.get("tls", ""), "fingerprint": row.get("fingerprint", ""),
@@ -282,8 +296,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     # ---- adding a node ----
     def add_form(request: Request, status_code: int = 200, **values: Any) -> Response:
         v = {"step": 1, "label": "", "url": "", "plain_http_trusted": False,
-             "may_install": True, "how": "paste", "user": "", "fingerprint": "",
-             "ca_valid": False, "error": "", "scope_hint": "", **values}
+             "may_install": True, "history": False, "how": "paste", "user": "",
+             "fingerprint": "", "ca_valid": False, "error": "", "scope_hint": "", **values}
         return render(request, "_fleet_add.html", status_code=status_code, **v)
 
     async def fleet_add_form(request: Request) -> Response:
@@ -301,6 +315,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "label": form.get("name", "").strip()[:64], "url": form.get("url", "").strip()[:512],
             "plain_http_trusted": form.get("plain_http_trusted") in ("1", "on"),
             "may_install": form.get("may_install") in ("1", "on"),
+            # (3.6.0: the token made there may read the traffic history too)
+            "history": form.get("history") in ("1", "on"),
             "how": "create" if form.get("how") == "create" else "paste",
             "user": form.get("user", "").strip()[:256]}
         try:
@@ -321,23 +337,29 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token = form.get("token", "").strip()
         by, ip = ctx.actor(request), client_ip(request)
         made = ""   # (the name of a token the node made for this page, until it is added)
+        note = ""   # (the token has fewer scopes than ticked: a node before 3.6.0)
         if values["how"] == "create" and not probe["https"]:
             return add_form(request, 400, **values, step=2, error=refusal_text(
                 FleetRefused("https-only", "https:// only")))
         if values["how"] == "create":
-            scope = "fleet-update" if values["may_install"] else "fleet-monitor"
+            # the scopes ticked: the fleet one by "may install updates", History: read
+            scopes = ["fleet-update" if values["may_install"] else "fleet-monitor"]
+            if values["history"]:
+                scopes.append("history-read")
             label = _label_for(state)
             try:
-                token = await state.fleet.enroll(
+                token, got = await state.fleet.enroll_scopes(
                     url=probe["url"], tls_sha256=probe["fingerprint"],
                     plain_http_trusted=values["plain_http_trusted"], user=values["user"],
                     password=form.get("password", ""), totp=form.get("totp", "").strip(),
-                    scope=scope, label=label)
+                    scopes=scopes, label=label)
             except FleetRefused as e:
                 state.log(f"fleet: {by} could not have a token made on {probe['url']}: "
                           f"{e.code}: {e}")
                 return add_form(request, 400, **values, step=2, error=refusal_text(e))
             made = label
+            if "history-read" in scopes and "history-read" not in got:
+                note = refusal_text(FleetRefused("old-scopes", ""))
         try:
             node = await state.fleet.add(
                 name=values["label"], url=probe["url"], token=token,
@@ -358,7 +380,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                  "not kept here: revoke it there (Settings → REST API "
                                  "token).").format(made)
             return add_form(request, 400, **values, step=2, error=error)
-        return render(request, "_fleet_added.html", node=node,
+        return render(request, "_fleet_added.html", node=node, note=note,
                       headers={"HX-Trigger": "refreshFleet"})
 
     async def fleet_remove(request: Request) -> Response:
@@ -382,6 +404,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         except FleetRefused as e:
             return PlainTextResponse(refusal_text(e), status_code=409)
         return Response("", headers={"HX-Trigger": "refreshFleet"})
+
+    # ---- a token's scopes, changed in place (3.6.0): an admin's session, as the Settings
+    # form (X-CSRF-Token: GuardMiddleware); no API token changes them
+    async def scoped_tokens_patch(request: Request) -> Response:
+        if deny := denied(request):
+            return deny
+        return await patch_token_scopes(state, request, ctx.actor(request),
+                                        client_ip(request))
 
     # ---- the scan ----
     def scan_panel(request: Request, status_code: int = 200, error: str = "",
@@ -435,6 +465,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/fleet/scan-form", fleet_scan_form),
         Route("/api/fleet/scan", fleet_scan_start, methods=["POST"]),
         Route("/api/fleet/scan", fleet_scan),
+        Route("/api/scoped-tokens/{tid}", scoped_tokens_patch, methods=["PATCH"]),
     ]
 
 
@@ -608,9 +639,26 @@ def api_routes(state: AppState) -> list[Route]:
     async def enroll(request: Request) -> Response:
         return await _enroll(state, request)
 
+    # ---- the tokens with scopes of this node (3.6.0): their scopes changed in place
+    async def list_scoped(request: Request) -> Response:
+        if not _admin_role(request, state):
+            return forbidden("reading the tokens with scopes")
+        used = state.api_token_used
+        return JSONResponse({"tokens": [scoped_token_view(t, used.get(t.id))
+                                        for t in state.config.scoped_api_tokens]})
+
+    async def patch_scoped(request: Request) -> Response:
+        # (a token's scopes are credentials: changed by an admin's web session only - the
+        # Settings form, PATCH /api/scoped-tokens/{tid} -, as the history's sizes)
+        return JSONResponse({"error": "forbidden", "detail": (
+            "a token's scopes are changed by an admin in the web UI (Settings -> REST API "
+            "token -> Scopes...): no API token changes them")}, status_code=403)
+
     return [
         Route(API_PREFIX + "/fleet/enroll", enroll, methods=["POST"],
               max_body_size=ENROLL_MAX_BODY),
+        Route(API_PREFIX + "/scoped-tokens", list_scoped, methods=["GET"]),
+        Route(API_PREFIX + "/scoped-tokens/{tid}", patch_scoped, methods=["PATCH"]),
         Route(API_PREFIX + "/fleet/nodes", list_nodes, methods=["GET"]),
         Route(API_PREFIX + "/fleet/nodes", add_node, methods=["POST"]),
         Route(API_PREFIX + "/fleet/nodes/{nid}", delete_node, methods=["DELETE"]),
@@ -648,19 +696,22 @@ async def _enroll(state: AppState, request: Request) -> Response:
     user, password = body.get("user") if isinstance(body, dict) else None, \
         body.get("password") if isinstance(body, dict) else None
     code = body.get("totp") if isinstance(body, dict) else None
-    scope = body.get("scope") if isinstance(body, dict) else None
     label = body.get("label") if isinstance(body, dict) else None
+    # the token's scopes: "scope", one (3.5.0), or "scopes", one or more (3.6.0)
+    scopes = _enroll_scopes(body) if isinstance(body, dict) else ()
     if not isinstance(body, dict) or set(body) - {"user", "password", "totp", "scope",
-                                                  "label"} \
+                                                  "scopes", "label"} \
             or not isinstance(user, str) or not user.strip() \
             or len(user) > auth.LOGIN_NAME_MAX or not isinstance(password, str) \
-            or not (code is None or isinstance(code, str)) or scope not in FLEET_SCOPES \
+            or not (code is None or isinstance(code, str)) or not scopes \
             or not isinstance(label, str) or not API_TOKEN_NAME.fullmatch(label.strip()):
         return JSONResponse({"error": "invalid_request", "detail": (
-            "user, password (text), scope (" + ", ".join(FLEET_SCOPES) + "), label "
-            "(1-64 letters, digits, '.', '_' or '-') and totp (the two-factor code, when "
-            "the account has two-factor sign-in) are needed")}, status_code=400)
+            "user, password (text), scope (one of " + ", ".join(ENROLL_SCOPES) + ") or "
+            "scopes (a list of them, not both), label (1-64 letters, digits, '.', '_' or "
+            "'-') and totp (the two-factor code, when the account has two-factor sign-in) "
+            "are needed")}, status_code=400)
     user, label = user.strip(), label.strip()
+    scope = ",".join(scopes)   # (as the log and the audit record name them)
     if state.rate_limiter.blocked(ip) or state.name_limiter.blocked(user):
         return JSONResponse({"error": "too_many_attempts",
                              "detail": "too many attempts: wait a few minutes"},
@@ -719,16 +770,74 @@ async def _enroll(state: AppState, request: Request) -> Response:
             if len(taken) >= API_TOKENS_MAX:
                 raise ConfigError(f"there are {API_TOKENS_MAX} tokens already, the most "
                                   "there can be")
-            state.config.scoped_api_tokens.append(ScopedToken(
-                id=new_api_token_id(), name=label, sha256=auth.hash_token(raw), role="viewer",
-                created=now, expires=0.0, scope=scope))
+            made = ScopedToken(id=new_api_token_id(), name=label, sha256=auth.hash_token(raw),
+                               role="viewer", created=now, expires=0.0, scopes=scopes)
+            state.config.scoped_api_tokens.append(made)
     except ConfigError as e:
         return JSONResponse({"error": "conflict", "detail": str(e)}, status_code=409)
-    state.log(f"REST API token {label!r} ({auth.SCOPE_LABELS[scope]}) made for another "
+    state.log(f"REST API token {label!r} ({auth.scope_label(made.scopes)}) made for another "
               f"node's Fleet updates page by {account.username} from {ip}")
-    state.audit(ip, "api_token_enroll", f"{label}:{scope}", user=account.username)
-    return JSONResponse({"token": raw, "name": label, "scope": scope, "created": now},
-                        status_code=201)
+    state.audit(ip, "api_token_enroll", f"{label}:{','.join(made.scopes)}",
+                user=account.username)
+    return JSONResponse({"token": raw, "name": label, "scope": made.scope,
+                         "scopes": list(made.scopes), "created": now}, status_code=201)
+
+
+# the scopes an enrolment may ask for: what another node's Fleet updates page and its
+# History overview use (never bootenv-apply: a provisioning script's token is made in
+# Settings -> REST API token)
+ENROLL_SCOPES = (*FLEET_SCOPES, "history-read")
+
+
+def _enroll_scopes(body: dict[str, Any]) -> tuple[str, ...]:
+    """The scopes an enrolment asks for: "scope" (one, as 3.5.0 sends it) or "scopes" (a
+    list of one or more, 3.6.0), not both; () when that is none or not one of
+    ENROLL_SCOPES."""
+    from ...config import normalize_scopes
+
+    if "scope" in body and "scopes" in body:
+        return ()
+    raw = body.get("scopes") if "scopes" in body else [body.get("scope")]
+    if not isinstance(raw, list) or not raw or len(raw) > 16 or not all(
+            isinstance(s, str) and s in ENROLL_SCOPES for s in raw):
+        return ()
+    return normalize_scopes(raw)
+
+
+async def patch_token_scopes(state: AppState, request: Request, by: str,
+                             ip: str) -> Response:
+    """PATCH /api/scoped-tokens/{tid} {"scopes": [...]} (an admin's web session): the
+    token's scopes changed, the token itself kept; audited (api_token_scopes)."""
+    from .common import set_token_scopes
+
+    body, bad = await _json_object(request, required=True)
+    if bad is not None or body is None:
+        return bad or JSONResponse({"error": "invalid_json"}, status_code=400)
+    scopes = body.get("scopes")
+    if set(body) != {"scopes"} or not isinstance(scopes, list) or not scopes \
+            or not all(isinstance(s, str) and s in API_TOKEN_SCOPES for s in scopes):
+        return JSONResponse({"error": "invalid_request", "detail": (
+            "body {\"scopes\": [one or more of " + ", ".join(API_TOKEN_SCOPES) + "]}")},
+            status_code=400)
+    tid = str(request.path_params["tid"])
+    try:
+        t, before = await set_token_scopes(state, tid, scopes)
+    except ConfigError as e:
+        known = any(t.id == tid for t in state.config.scoped_api_tokens)
+        return JSONResponse({"error": "invalid_request" if known else "not_found",
+                             "detail": str(e)}, status_code=400 if known else 404)
+    state.log(f"REST API token {t.name!r}: scopes {','.join(before)} -> "
+              f"{','.join(t.scopes)} (by {by})")
+    state.audit(ip, "api_token_scopes", f"{t.name}:{','.join(t.scopes)} (was "
+                f"{','.join(before)})", user=by)
+    return JSONResponse(scoped_token_view(t, state.api_token_used.get(t.id)))
+
+
+def scoped_token_view(t: Any, used: Optional[float] = None) -> dict[str, Any]:
+    """A token with scopes as GET /api/v1/scoped-tokens answers it (never its hash)."""
+    return {"id": t.id, "name": t.name, "scope": t.scope, "scopes": list(t.scopes),
+            "created": t.created, "expires": t.expires, "expired": t.expired(),
+            "last_used": used}
 
 
 def openapi_schemas() -> dict[str, Any]:
@@ -774,7 +883,9 @@ def openapi_schemas() -> dict[str, Any]:
             "can": {"type": "object", "additionalProperties": {"type": "string"},
                     "description": "action -> \"\" when it takes it, else why not"},
             "token": {"type": "object", "description": "a remote node: what its token may "
-                                                       "do there (role, scope, full: an "
+                                                       "do there (role, scope, scopes: all "
+                                                       "of them, history: it may read the "
+                                                       "traffic history there, full: an "
                                                        "admin's token)"},
             "tls": {"type": "string", "enum": ["pinned", "ca", ""]},
             "fingerprint": {"type": "string", "description": "the certificate it presented"},
@@ -803,8 +914,29 @@ def openapi_schemas() -> dict[str, Any]:
         "FleetToken": {"type": "object", "properties": {
             "token": {"type": "string", "description": "the token (shown once)"},
             "name": {"type": "string"},
-            "scope": {"type": "string", "enum": list(FLEET_SCOPES)},
-            "created": {"type": "number"}}}}
+            "scope": {"type": "string", "enum": list(ENROLL_SCOPES),
+                      "description": "the scope a release before 3.6.0 goes by (with "
+                                     "several: the narrowest fleet one)"},
+            "scopes": {"type": "array", "items": {"type": "string",
+                                                  "enum": list(ENROLL_SCOPES)},
+                       "description": "every scope of the token (1.10.0)"},
+            "created": {"type": "number"}}},
+        "ScopedToken": {"type": "object", "description": "A token with scopes of this node "
+                                                         "(API 1.10.0, feature "
+                                                         "`history-fleet`): never the token "
+                                                         "or its hash.", "properties": {
+            "id": {"type": "string"}, "name": {"type": "string"},
+            "scope": {"type": "string", "description": "the one a release before 3.6.0 "
+                                                       "reads"},
+            "scopes": {"type": "array", "items": {"type": "string",
+                                                  "enum": list(API_TOKEN_SCOPES)}},
+            "created": {"type": "number"}, "expires": {"type": "number",
+                                                       "description": "0: never"},
+            "expired": {"type": "boolean"},
+            "last_used": {"type": "number", "nullable": True,
+                          "description": "since this node started"}}},
+        "ScopedTokens": {"type": "object", "properties": {"tokens": {
+            "type": "array", "items": {"$ref": "#/components/schemas/ScopedToken"}}}}}
 
 
 def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
@@ -821,8 +953,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "description": "Body {\"user\", \"password\", \"totp\" (the two-factor code, "
                            "when the account has it), \"scope\" (fleet-monitor: GET /info, "
                            "/status, /health, /updates; fleet-update: also POST /updates, "
-                           "/updates/install, /updates/approve), \"label\" (the token's "
-                           "name)}, as application/json only. A local admin account only "
+                           "/updates/install, /updates/approve; history-read: the traffic "
+                           "history's reading calls) or \"scopes\" (1.10.0: a list of one "
+                           "or more of them, not both; the token reaches what any of them "
+                           "reaches), \"label\" (the token's name)}, as application/json "
+                           "only. A local admin account only "
                            "(a directory or SSO account is refused as a wrong password "
                            "is). The sign-in's limits hold: 429 too_many_attempts; a "
                            "refused try is recorded as a failed sign-in "
@@ -838,6 +973,26 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                     ("400", "BadRequest"), ("401", "Unauthorized"), ("403", "Forbidden"),
                     ("409", "Conflict"), ("415", "UnsupportedMediaType"),
                     ("429", "TooManyRequests"), ("503", "SetupIncomplete"))}}}},
+        "/scoped-tokens": {
+            "get": op("This node's tokens with scopes (never a token or its hash)",
+                      ("200", "ScopedTokens", "the tokens"), operator=True,
+                      description="Made in Settings -> REST API token or by POST "
+                                  "/fleet/enroll (feature `history-fleet`)." + admin)},
+        "/scoped-tokens/{tid}": {
+            "patch": op("Change the scopes of a token with scopes",
+                        ("200", "ScopedToken", "its scopes now"), "BadRequest", "NotFound",
+                        write=True, body=json_body,
+                        parameters=[{"name": "tid", "in": "path", "required": True,
+                                     "schema": {"type": "string"},
+                                     "description": "its id (GET /scoped-tokens)"}],
+                        description="403 for every token, an admin's too: a token's scopes "
+                                    "are credentials, changed by an admin in the web UI "
+                                    "(Settings -> REST API token -> Scopes..., or PATCH "
+                                    "/api/scoped-tokens/{tid} with an admin's session and "
+                                    "its X-CSRF-Token: body {\"scopes\": [one or more of "
+                                    + ", ".join(API_TOKEN_SCOPES) + "]}; the same token "
+                                    "reaches what they reach from now on, audited as "
+                                    "api_token_scopes; feature `history-fleet`).")},
         "/fleet/nodes": {
             "get": op("This node, the cluster's nodes and the remote nodes (Fleet updates)",
                       ("200", "FleetNodes", "the nodes"), operator=True,

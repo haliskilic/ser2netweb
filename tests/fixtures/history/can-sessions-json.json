@@ -1,0 +1,4 @@
+{"key": "c-b00000000001", "label": "bench", "from": null, "to": null, "exported": "2027-01-15T10:30:00.000000000Z", "sessions": [
+  {"sid": 1, "kind": "native", "user": "veli", "role": "operator", "peer": "10.0.0.8:4000", "opened": "2027-01-15T08:33:20.003000000Z", "closed": "2027-01-15T08:33:20.005000000Z", "open": false, "reason": "client-closed", "frames_in": 5, "frames_out": 2, "opened_ns": 1800002000003000000, "closed_ns": 1800002000005000000, "duration_s": 0.002}
+ ]
+}

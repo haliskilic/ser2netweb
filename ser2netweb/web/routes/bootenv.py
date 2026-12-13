@@ -66,7 +66,7 @@ def who_of_token(request: Request) -> Who:
     (it acts as an admin here: _rank)."""
     from .console_seq import who_of_token as console_who
     token = getattr(request.state, "api_token", None)
-    if token is not None and auth.token_scope(token) == SCOPE:
+    if token is not None and auth.has_scope(token, SCOPE):
         return Who(token.audit_label, SCOPE, token.audit_label, client_ip(request), True)
     return console_who(request)
 

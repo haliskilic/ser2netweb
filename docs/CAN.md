@@ -915,8 +915,10 @@ a frame refused on its own (an identifier the bus may not send, the rate limit) 
 and skipped; error frames of the file are never sent. Speed 0.01 to 1000, loops (0: until
 stopped), from and to (seconds of the file), only some identifiers or all but them, *Send
 under another ID* (`123=456, 18DAF110x=7E0`), only the frames the file has as received or
-as sent, one bus of a file with several, a fixed gap instead of the file's times, a gap
-between loops; step mode (a frame on *Next frame*), pause, resume, stop. Frames go at
+as sent, one bus of a file with several, a fixed gap instead of the file's times, or as
+fast as the bus takes them (`asap`: the file's times ignored), a gap between loops; step mode
+(a frame on *Next frame*), pause, resume, stop. A time range or a session of the bus's
+traffic history replays the same way ([Traffic history](#traffic-history)). Frames go at
 absolute times (delays never add up); the card shows how many went, how many were late and
 how long after their time they were on the bus. A file faster than the bus can take (a high
 speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. A
@@ -946,12 +948,117 @@ continuous trace's state, the settings), `GET`/`DELETE .../recordings/{name}`, `
 &until_seq=&ids=&exclude=&errors=&rx=&tx=&python_can=` (a download; `X-Frames` says how
 many), `POST .../recordings` (keep the ring as a file; operator tokens); `GET`/`POST
 .../captures`, `GET .../captures/{job}`, `POST .../captures/{job}/fire`, `.../stop`;
-`GET`/`POST .../replays` (JSON `{"file": a recording, "speed": 2, ...}`, or the log file
-itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `GET
+`GET`/`POST .../replays` (JSON `{"file": a recording, "speed": 2, ...}` or `"asap": true`, or the log file
+itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `POST
+.../replays/history` and `GET .../replays/history/preview` (the bus's traffic history), `GET
 .../replays/{job}`, `POST .../replays/{job}/pause`, `resume`, `step` (`{"count": n}`),
 `step-mode` (`{"on": true}`), `stop`; `GET`/`POST /can/timelines`, `GET`/`DELETE
 /can/timelines/{id}`, `POST .../stop`, `GET .../items?after=SEQ`, `GET
 .../export?format=text|csv|json` (operator tokens only, also for reading).
+
+## Traffic history
+
+Every CAN bus keeps a **traffic history** like every mapping (on by default, 100 MB per bus,
+a bounded circular store in `history/c-<bus id>/` of the data directory; sizes, off and
+deleting it are an admin's, in Settings → Traffic history and on the bus's History tab).
+It is not a recording you start: it is what the bus carried and who did what on it, always,
+back to the oldest segment the size keeps. What a CAN bus's history has:
+
+- **Every frame the bus delivered**: frames of the other nodes, error frames, and frames
+  other programs of this computer sent through the adapter (a `CAN_RX` record with the
+  identifier, the FD / BRS / ESI flags, the data and the adapter side's time stamp).
+- **Every frame a session sent**, with the session and what became of it: `ok` (it was on
+  the bus; its time is when the transmission completed), `refused` (the transmit policy said
+  no: transmission off, listen only, somebody else's transmit lock, an identifier the bus
+  may not send, the rate limit, ...), `expired` (not sent within its time), `failed` (in
+  flight at a bus-off, a flush, a restart, a lost adapter, or still queued when its session
+  closed). Periodic frames are frames of their session, also the beats that fail. A session
+  that closes while frames of it are still in the adapter keeps them: they are recorded
+  under it when they go, and its close after them (it waits at most 1 s for them, so a view
+  of the session may show up to a second of the bus after it ended; a frame that goes even
+  later still is its own, after its close). Frames its client still sends after the close
+  are not recorded. Refusals are recorded one by one up to
+  20 per second and session; beyond that a `tx-refused` event counts them (by refusal, the
+  first and last identifier), so a client that may not send can't fill the history. On an
+  adapter without transmit confirmations (python-can interfaces other than Kvaser and the
+  virtual one; the `adapter` event says `confirms_tx: false`) `ok` means the frame was handed
+  to the adapter and its time on the wire is over: whether a node acknowledged it is not
+  known.
+- **Sessions**: every web page, REST call, native stream, socketcand / SLCAN / cannelloni /
+  pcapng client, MQTT bridge and job (replays, captures, driver tests) that uses the bus:
+  its kind, user (account or token name), role, address and whether it may send, when it
+  opened and closed, why, and its frames in and out, refused (by refusal), expired and
+  failed.
+- **What happened to the bus**, each with who did it where a person did and the time it
+  happened: started and stopped, the adapter open, missing or failing, the bus state (error active, error warning,
+  error passive, bus-off) and the controller's restarts after a bus-off, a restart asked for
+  on the page, bit timing and modes set (wanted, what the adapter runs, the warning), transmit
+  and settings locks taken, released and expired, a flush, the LED blinked, a lease of the
+  adapter over USB/IP begun, extended and ended, replays, captures, exports, driver tests and
+  the rest-bus simulation started and ended, and the live settings: the bus created, changed
+  (which sections), started, stopped, restarted, deleted, a periodic frame or a database added
+  or removed, saved as default, put back to default. A person is named as the bus's sessions
+  name them (an account, `api-token:<name>`), with the personal access token they used
+  where there was one.
+
+**Loss is never silent.** The hub only queues for the history (its reader thread does
+nothing else for it). When that queue (100 000 frames, with those waiting for the history's
+memory) is full, the frames that did not fit are taken from the
+ring buffer afterwards while it still has them; what it no longer has is a *gap* record with
+the number of frames and their sequence numbers. Frames the kernel or the adapter dropped
+before ser2netweb saw them (a full socket buffer, an adapter overrun) are a gap too; so is
+traffic the history's writers could not keep (the disk, the memory budget shared by all
+lines). The History tab shows gaps where they are.
+
+**What it costs.** Measured on vcan with a sender at a steady rate, a periodic frame of the
+bus's own every 10 ms and sessions opening and closing (a shared 6-core desktop, the history
+on vs off, `tests/test_can_history_load.py`): at 1 Mbit/s full load (9000 classic frames of
+8 bytes per second, 30 s) every frame was recorded, about 56 KB/s went to disk (6.3 bytes per
+frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. When
+ser2netweb itself sends (9000 frames/s from a session), every echo was recorded and the
+history's queue peaked at 450 to 700 frames (17 runs). The history's threads let the GIL go
+after about a millisecond of their own CPU time while they keep up (not while they are
+behind); a single step of theirs (a block's compression, a garbage collection) can still take
+several milliseconds, more on a loaded computer. How long a frame takes to reach a session
+depends on how busy the computer is: in the median it was the same with and without the
+history (about 0.5 ms); the 99th percentile varied from run to run far more than the history
+changed it on a loaded machine (from a few to over a hundred milliseconds, with or without
+it), and it grows with the history when many busy Python threads share a heavily loaded
+computer. 100 MB keep about 30 minutes of a bus at full load, about five hours of one at
+10 % load: give a busy bus more (its History tab).
+
+**Replay from the history** (operators, as for replaying a recording): a time range, or one
+session, of the bus's history sent to the bus again, through the same replay as a log file's
+(above): as the person who starts it, through the bus's transmit policy and locks, refused
+when the bus can't send and ended when that changes, listed with the other replays (*Replay*
+tab) and paused, stepped and stopped there. On the *Replay* tab, *Replay from the history…*
+(or on the History tab, a time range or a session → *Replay to the bus*): from and to (to:
+empty for now), or a session number; the frames: all, received ones (`CAN_RX`: other nodes
+and other programs of this computer), or those ser2netweb's sessions sent (`ok`); a session
+alone sends its own frames. Speed 0.01 to 1000, *as fast as possible* (the recorded times
+ignored: at the bus's pace), loops, identifiers. *Preview* counts what would go (frames,
+received and sent ones, how long, the identifiers). Frames that never reached the bus
+(refused, expired, failed), error frames and frames in a gap are never sent; a remote request
+goes with the DLC the history kept (length 0 from a history written before it kept one). The
+range ends when the replay starts: its own frames, which the history records too, are never
+played again in a later loop. The frames are read from the history as they go (the card's
+frame count is an upper estimate until the first loop is over; *Stop* ends it at once, also in
+a large range; with several loops, one loop's frames are kept for the next ones when they fit
+in 8 MB, about 320 000 classic frames, else every loop reads the history again). The
+replay is timed by the steady-clock stamps the history keeps with the frames, so a step of
+the computer's clock (forward, back, the first time synchronisation of a computer without a
+battery-backed clock) is neither a pause nor a burst; `from` and `to` are the recorded
+times. As fast as possible, the gap between loops is kept and the card's lag is how long
+after it was handed over a frame was on the bus. The replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and
+in the audit log (`can_history_replay`, `can_job_start`, `can_job_end`).
+
+**REST:** `POST /api/v1/can/buses/{id}/replays/history` with `{"from": "2026-12-13T10:00:00Z",
+"to": ..., "session": n, "direction": "all" | "rx" | "tx", "speed": 2, "asap": true, "loops":
+1, "ids": "...", ...}` (`from` / `to`: RFC 3339, or ns since 1970 as a number or text; `from`
+or `session` is needed; operator tokens) answers like a recording's replay (`result.source`:
+`history`); `GET .../replays/history/preview?from=&to=&session=&direction=&ids=&exclude=`
+(operator tokens). The history itself (sessions, events, downloads, the chain check) is read
+under `/api/v1/history/c-<bus id>/...`.
 
 ## REST API, stream protocol, metrics
 

@@ -46,7 +46,7 @@ async def _within(sink: LoopSink, seconds: float) -> Optional[tuple[Any, ...]]:
     when it is cancelled)."""
     try:
         return await asyncio.wait_for(sink.get(), seconds)
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):   # (two classes before Python 3.11)
         return None
 
 

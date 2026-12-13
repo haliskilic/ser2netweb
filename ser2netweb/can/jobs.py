@@ -374,6 +374,7 @@ class Job:
             self.state = "running"
             self.started = time.time()
         self._record("can_job_start", f"{self.kind} {self.id}")
+        self._history("start", **self.history_details())
         self._thread.start()
         return self
 
@@ -420,6 +421,14 @@ class Job:
     def summary(self) -> str:
         """One sentence about the result so far, in the language of the caller."""
         return ""
+
+    def history_details(self) -> dict[str, Any]:
+        """What the bus's traffic history notes of the job when it starts (<kind>-start)."""
+        return {}
+
+    def history_result(self) -> dict[str, Any]:
+        """What the bus's traffic history notes of the job when it ends (<kind>-end)."""
+        return {}
 
     def port(self, **kw: Any) -> HubPort:
         """A session of the job on the hub (closed when the job ends)."""
@@ -526,6 +535,8 @@ class Job:
             self.ended = time.time()
         self._record("can_job_end", f"{self.kind} {self.id}: {state}"
                      + (f", {self.verdict}" if self.verdict else ""))
+        self._history("end", state=state, verdict=self.verdict,
+                      error=error["code"] if error else "", **self.history_result())
         self._done.set()
 
     def _cleanup(self) -> None:
@@ -557,6 +568,22 @@ class Job:
             self._audit(self.user, action, detail, self.peer)
         except Exception:
             LOG.exception("CAN job %s: writing the audit record failed", self.id)
+
+    def _history(self, phase: str, **details: Any) -> None:
+        """A LINE_EVENT <kind>-start / <kind>-end (replay-start, capture-end, ... as the
+        serial lines' replay-start / capture-start) in the bus's traffic history
+        (hub.history) by the job's user: at the start with the job's session, at the end
+        without (it is closed by then)."""
+        hist = getattr(self.hub, "history", None)
+        if hist is None:
+            return
+        what = f"{self.kind}-{phase}"
+        port = self._ports[0] if self._ports and phase == "start" else None
+        try:
+            hist.event(what, self.user, port.session.id if port is not None else 0,
+                       kind=self.kind, job=self.id, **details)
+        except Exception:
+            LOG.exception("CAN job %s: the traffic history's %s event failed", self.id, what)
 
 
 def may_configure(hub: Any, user: str, role: str) -> None:
@@ -617,20 +644,37 @@ class JobRegistry:
         self._jobs: dict[str, Job] = {}
 
     def add(self, job: Job) -> Job:
-        """Starts the job (JobError when it can't run, or `busy` beyond the limits)."""
-        bus_id = getattr(job.hub.bus, "id", "")
+        """Starts the job (JobError when it can't run, or `busy` beyond the limits). Its
+        place is taken under the registry's lock, its start (which may read files or the
+        traffic history) runs after it: the bus pages, which list the jobs on the event
+        loop, never wait for a start."""
         with self._lock:
-            self._prune_locked()
-            running = [j for j in self._jobs.values()
-                       if not j.finished and getattr(j.hub.bus, "id", "") == bus_id]
-            if len(running) >= self.per_bus:
-                raise JobError("busy", f"{len(running)} jobs run on this bus already; "
-                               "wait for one to end or cancel one.")
-            if job.configures and any(j.configures for j in running):
-                raise JobError("busy", "Another job changes the settings of this bus now.")
+            self._room_locked(job)
+            self._jobs[job.id] = job   # (its place while it starts: counted as running)
+        try:
             job.start()
-            self._jobs[job.id] = job
+        except BaseException:
+            with self._lock:
+                self._jobs.pop(job.id, None)
+            raise
         return job
+
+    def check_room(self, job: Job) -> None:
+        """JobError busy when add() would refuse `job` for the limits now: a cheap look
+        before a costly preparation (add() looks again)."""
+        with self._lock:
+            self._room_locked(job)
+
+    def _room_locked(self, job: Job) -> None:
+        bus_id = getattr(job.hub.bus, "id", "")
+        self._prune_locked()
+        running = [j for j in self._jobs.values()
+                   if not j.finished and getattr(j.hub.bus, "id", "") == bus_id]
+        if len(running) >= self.per_bus:
+            raise JobError("busy", f"{len(running)} jobs run on this bus already; "
+                           "wait for one to end or cancel one.")
+        if job.configures and any(j.configures for j in running):
+            raise JobError("busy", "Another job changes the settings of this bus now.")
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:

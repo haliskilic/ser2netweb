@@ -40,11 +40,16 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Kullanım](#kullanım):
   [başka programlarla paylaşılan seri portlar](#başka-programlarla-paylaşılan-seri-portlar-linux)
 - [Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)
+- [Seri ve ağ hatlarının trafik geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi):
+  [neler kaydedilir](#neler-kaydedilir) ·
+  [sanal cihaz olarak oynatma](#sanal-cihaz-olarak-oynatma)
 - [Konsol komutları ve diziler](#konsol-komutları-ve-diziler)
 - [Değişiklik geçmişi](#değişiklik-geçmişi)
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
+- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Geçmişe genel
+  bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -657,6 +662,13 @@ düzenlemeye gerek yok.
   sayılır (serial↔serial: A → B / B → A). Ağdan gelip cihaza yazılamayan veri (port açık
   değilken ya da bir UDP datagram'ı kuyruğu dolu bulduğunda) atılmış sayılır
   (`bytes_dropped`, `ser2net_mapping_bytes_dropped_total`), panoda işaretlenir ve loglanır.
+- **Trafik geçmişi** (3.6.0): her eşleme ve CAN hattı kimin ne zaman ve nereden bağlandığını,
+  cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
+  özet zinciriyle döngüsel bir depoda tutar; süzgeçli, canlı izlemeli ve Modbus çözen bir
+  Geçmiş sekmesi; metin, CSV, JSON Lines, pcapng, CAN kayıt biçimleri ya da ham arşiv olarak
+  indirme ([Trafik geçmişi](#trafik-geçmişi)); geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
+  da S3 uyumlu depolamaya dosya dosya gönderilmesi ve şifrelenmiş yapılandırma yedekleri
+  ([Arşiv hedefleri](#arşiv-hedefleri)).
 - **Konsol komutları ve diziler** (3.6.0): kayıtlı komutlar (ortak, eşlemeye özel, hesaba
   özel), bekleme, doğrulama, hız ayarı, yankı denetimi ve parametreler içeren adım adım
   diziler; sunucuda bir ya da birçok eşlemede, her birinin kendi değerleriyle (tablo ya da
@@ -1462,6 +1474,156 @@ kaydedilir; `config.json`'un biçimi değişmez.
   `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
   `live_save_all`, `live_revert_all` (REST API'ninkiler başında `api_` ile).
 
+## Seri ve ağ hatlarının trafik geçmişi
+
+Her eşleme bir trafik geçmişi tutar (varsayılan olarak açık, hat başına 100 MB,
+`data/history/`): hatta kimin konuştuğu, ne zaman, cihaza ne gidip ne geldiği. Bu bölüm bir
+seri ya da ağ hattının neleri kaydettiğini ve bir kısmının sanal cihaz olarak nasıl geri
+oynatıldığını anlatır; Geçmiş sekmesi, indirmeler, boyut ayarları ve yetkiler geçmişin kendi
+bölümünde anlatılır.
+
+### Neler kaydedilir
+
+**Oturumlar.** Bir hatta konuşan her taraf kendi numarası olan bir oturumdur (numaralar
+yeniden başlatmalardan sonra da sürer); 0 numaralı oturum cihaz tarafının kendisidir. Bir
+oturum türünü, adresini (`ip:port`), kullanıcıyı, rolünü ve yazıp yazamayacağını; kapanınca
+da nedenini ve iki yönde kaç bayt geçtiğini kaydeder (*in*: cihaza doğru gönderdiği, *out*:
+ona gönderilen). Hattın henüz geçmişi yokken bağlanmış bir taraf (geçmiş sonradan açıldı,
+kapatılıp yeniden açıldı, yavaş bir başlangıç) oturumunu ilk kaydedilen baytlarıyla (yalnızca
+izleyen biri ona gösterilen ilk şeyle) alır, `resumed` olarak işaretli: gönderdikleri hiçbir
+zaman 0 numaralı oturum olarak kaydedilmez. Sürdürülen bir oturumun kapanışında `resumed_at`
+vardır: bayt sayıları bağlantının tamamınındır. Açılan bir geçmiş `history-on` olayıyla
+başlar.
+
+| Tür | Kim | Kullanıcı |
+|---|---|---|
+| `raw`, `telnet`, `rfc2217` | eşlemenin portuna bağlanan bir TCP istemcisi | — (`tls_subject`: TLS istemci sertifikası) |
+| `tls` | aynısı TLS üzerinden (`protocol` hangisi olduğunu söyler) | — (`tls_subject`) |
+| `connect-out` | dışarı bağlanan bir eşlemenin hedefine bağlantısı | — |
+| `udp` | bir UDP eşlemesine gönderen her adres (2 dakika ya da eş zaman aşımı boyunca datagram gelmezse biter); saniyede en çok 20 yeni gönderen kendi oturumunu alır, ötekilerin datagramları bir oturumu paylaşır (`many senders`, sayıları tutulur) | — |
+| `modbus-tcp` | bir Modbus geçidinin Modbus/TCP master'ı | — |
+| `mqtt`, `sparkplug` | MQTT'den gelen yazmalar (`<base_topic>/tx`, bir noktanın `/set`'i) ya da Sparkplug B DCMD'leri | — (broker'ın istemcilerini broker bilir) |
+| `console` | web konsolu (yazabilir: operatörler ve yöneticiler) | oturum açmış kullanıcı |
+| `web` | bir hex görünümü ya da eşleme formundaki Modbus deneme okuması | oturum açmış kullanıcı |
+
+**Trafik.** Seri porta ulaşan her şey, gönderen oturumun adına *cihaza* olarak kaydedilir;
+ser2netweb'in kendisininkiler (yoklama metni, `openstr`, `closestr`, bir Modbus geçidinin
+yoklaması, bir darbenin kapatma yazması, bir güvenli değer) 0 numaralı oturumdur. Cihazın
+gönderdiği *cihazdan* olarak 0 numaralı oturuma kaydedilir (her istemci almıştır). Bir
+Modbus geçidinin yanıtı tek bir isteyene gider: o oturumun adına, master'ın gönderdiği unit
+id ve işlem numarasıyla kaydedilir, isteği de öyle; hiçbir isteğin beklemediği baytlar
+*dropped* olarak işaretlenir. Seriden seriye köprü *A>B* ve *B>A* kaydeder. Kaydedilen trafik
+gittiği gibi saklanır, cihaza yazılan parolalar dahil (gizleme yapılmaz). Her parça okunduğu
+ya da yazıldığı zamanı taşır; yakalama noktaları trafiği geçmişe toplu halde verir (her 250
+ms'de ya da 128 KB'ta bir), bu hiçbir zaman damgasını kaydırmaz. Toplanan trafik, kendisine
+yapılan her şeyden önce, toplandığı geçmişe gider: bir temizleme hemen önce gönderileni de
+siler, yeni bir boyut ya da geçmişin kapatılması o trafikten sonra gelir. Bir hattın geçmişi
+kapalıyken o hattan bir şey toplanmaz; bir çökme en çok son topluluğu kaybettirir.
+
+**Hat olayları**, her biri varsa ona neden olan kullanıcıyla ve adının yanında o kullanıcının
+nasıl davrandığıyla (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;
+`via`: bir küme çağrısının düğümü). Bir hesap adıyla, bir REST API anahtarı
+`api-token:<ad>` olarak, bir küme düğümünün kullanıcısı `auth` `cluster` ile
+`ali (via düğümA)` olarak gösterilir: yalnızca böyle adlandırılmış bir hesap kendi `auth`
+değerini gösterir.
+
+| Olay | Ne zaman |
+|---|---|
+| `port-open`, `port-close`, `port-error` | seri port açıldı (cihaz, ayarlar), kapandı, açılamadı ya da gitti (`lost`); başarısız bir açma her denemede değil, hata başına bir kez kaydedilir |
+| `serial-setting` | bir RFC 2217 istemcisi bir ayarı ya da hattı değiştirdi (ayar, değer, önceki değer; port almadıysa `refused`), oturumunun adına; o ayrıldıktan sonra `serial-settings-restored` |
+| `break` | bir seri BREAK (bir telnet istemcisinin, web konsolunun) |
+| `kick`, `refused` | yer açmak için atılan bir istemci (kendi oturumunun adına), izin listesi, en çok bağlantı sayısı ya da kapalı port yüzünden geri çevrilen bir bağlantı ya da datagram: adres ve neden başına dakikada en çok bir, hat başına dakikada en çok 20; kaç tanesinin atlandığı (`held`) ve kaç adresten geldiği bir sonrakiyle ya da dakika bitince (`why`: `held back`; en çok yeniden deneyen adreslerle `repeated` ve `repeats`) kaydedilir, böylece içeri alınmayan gönderenler geçmişi dolduramaz |
+| `write-refused` | geri çevrilen bir yazma: MQTT'den ya da Sparkplug B'den (salt okunur, geçersiz, çok uzun, meşgul), salt okunur bir Modbus geçidinin geri çevirdiği bir istek, yalnızca dinleyebilen bir istemcinin girdisi |
+| `live-change`, `start`, `stop`, `restart` | bir eşleme oluşturuldu, değiştirildi ya da silindi (canlı; içe aktarma, config.json'ın yeniden okunması ve bir yedekten geri yükleme ile de: `via`), başlatıldı, durduruldu, yeniden başlatıldı; hiçbir şey değişmeden kaydedilen bir form bir şey kaydetmez |
+| `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
+| `capture-start`, `capture-end` | süreli bir kayıt başladı, durduruldu ya da süresi doldu |
+| `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
+
+Bir yapılandırma değişikliğinin olayları config.json değişikliği aldıktan sonra yazılır:
+başarısız bir silme ya da kaydetme bir şey kaydetmez. Bir silmeyi varsayılan olarak kaydetmek
+de bir şey kaydetmez (eşlemenin hattı o zamana kapanmıştır; canlı silme kaydedilmişti).
+Sistem saatindeki bir sıçramayı ve boşlukları (kaydedilemeyen trafik) geçmişin kendisi
+kaydeder. Silinen bir eşleme geçmişini korur: bir yönetici silene kadar adıyla birlikte
+silinmiş olarak listelenir. Bir cihazın modem hatlarındaki değişiklikler (CTS, DSR, CD, RI)
+kaydedilmez.
+
+Başka özellikler için `ser2netweb/history/capture.py` bir hatta kayıt yazan yardımcıları
+içerir: `record_event(state, "m-<id>", what, user, **details)` (ayrıca `mapping_event`,
+`bus_event`) ve `to_device()`, `received()`, `close(reason)` ile
+`Session(line_of(state, key), kind, peer, user, role)`.
+
+### Sanal cihaz olarak oynatma
+
+Bir eşlemenin geçmişinden bir zaman aralığı ya da tek bir oturum, ser2netweb'in kaydedilen
+cihaz gibi yanıt verdiği geçici bir TCP portunda geri oynatılabilir: bir istemci programını,
+bir SCADA yapılandırmasını ya da bir betiği cihaz olmadan denemek için. **Seri porta hiçbir
+şey gönderilmez.** Oynatmaları operatörler ve yöneticiler başlatıp durdurur; izleyiciler
+listeyi portlar ve adresler olmadan görür (port, kaydedilen trafiği bağlanabilen herkese
+verir); aynı anda en çok 8 tanesi çalışır, dizinleri ve bellekte tuttukları 64 MB'ı
+paylaşır.
+
+- **Zamanlı:** bağlanan her istemci cihaz tarafını kaydedildiği gibi, baştan alır: kaydedilen
+  aralıklarla, daha hızlı ya da yavaş (*Hız*: 2 = iki kat hızlı) ya da olabildiğince hızlı
+  (*Hız* 0); *Döngü* ile tekrar tekrar (bir tur en az 0,1 s sürer). Aralık oynatma
+  başlarken sabitlenir. Oynatıldıkça geçmişten, bütün istemcileri ve turları için bir kez
+  okunur (en çok 8 MB'ı tutulur; daha uzun bir aralığı her istemci kendisi okur) ve
+  istemcinin aldığı kadar hızla gider; birbirine 10 ms'den yakın kayıtlar birlikte gider.
+  İstemcinin gönderdiği yok sayılır; gönderme yönünü kapatan bir istemci (`nc -N`, `socat
+  -u`) yayını yine alır ve aldığı sürece en çok bağlantı sayısından sayılır; göndermeyi
+  bıraktıktan sonra boşta kalma süresi boyunca hiçbir şey almayan istemci bırakılır.
+- **İstek/yanıt:** yoklamalı protokoller için. Bir oturumdan cihaza giden, cihazın yanıtına
+  kadar bir istektir (parçaları arasında 50 ms'den az, en çok 4 KB), bir sonraki isteğe ya
+  da bir saniyelik sessizliğe kadar geri gelen de yanıtı (en çok 64 KB); cihazın
+  yanıtlamadığı bir istek dışarıda kalır, hiçbir zaman sonrakine eklenmez. Bir istemci
+  kaydedilmiş bir istekle başlayan baytlar gönderdiğinde oradaki en uzun istek kaydedilen
+  yanıtıyla yanıtlanır (istek birkaç kez yanıtlanmışsa her seferinde bir sonraki yanıt,
+  kaydedildiği sırayla döner), ardından gönderdiğindeki bir sonraki istek: tek pakette gelen
+  iki istek de yanıtlanır; hiçbir isteğin başlamadığı baytlar atlanır; daha uzun bir isteğin
+  başlamadığı bir istek hemen yanıtlanır, daha uzun birinin başı olan gerisi için 0,2 s
+  bekler; eşleşmeyen 1 MB gönderen istemcinin bağlantısı kesilir; yanıtlarını sorduğundan
+  yavaş okuyan bir istemci onları okuduğu hızda alır. Eşleştirme, ne kaydedilmiş olursa
+  olsun, istemcinin gönderdiği her bayt için aynı kısa süreyi alır. İstekler oynatma
+  başlarken, bir düğümde bir oynatma için bir seferde dizinlenir (en çok 32 MB bellek, her
+  farklı yanıt bir kez tutulur, 30 saniye ve kaydedilmiş 64 MB trafik; daha uzun bir aralık
+  ilk kısmını dizinler ve bunu söyler; vazgeçilen bir başlatma dizinlemesini durdurur). Bir
+  Modbus geçidinin hattında port Modbus/TCP
+  konuşur: kaydedilen her istek (master'ın gönderdiği unit, PDU) aynı oturuma ve işleme giden
+  yanıtla eşleşir; yanıtı olmayan bir istek (çevrimdışı bir unit, bir yayın, bir zaman aşımı)
+  yanıtsız kalır; bir istemcinin isteği kaydedilen yanıtı kendi işlem numarasıyla alır, bir
+  yayın yazması kendi yankısını (geçidin yanıtladığı gibi), hiç kaydedilmemiş bir istek 0x0B
+  istisnası alır.
+- **Port.** Etkin ve kendisi dinleyen bir eşleme (bir TCP sunucusu, sabit yanıt adresi
+  olmayan bir UDP eşlemesi): oynatma onun gibi dinler (bağlandığı adres, ikisini de alıyorsa
+  IPv4 ve IPv6, izin verilen istemci IP'leri, bir TCP sunucusunun TLS sertifikası). Kendisi
+  dinlemeyen bir eşleme (dışarı bağlanan, yanıt adresi olan bir UDP eşlemesi, seriden seriye
+  bir köprü, devre dışı bir eşleme) ve silinmiş bir eşlemenin geçmişi (bir yönetici silene
+  kadar kalır): **yalnızca 127.0.0.1**. Her iki durumda da bir yönetici bunun yerine izin
+  verilen istemci IP'leriyle birlikte bir dinleme adresi verebilir (TLS'li bir eşlemenin
+  oynatması TLS'ini korur). Oynatma; boşta kalma süresi boyunca (varsayılan 10 dakika) hiçbir
+  istemci bağlı değilse, süre sınırında (varsayılan 1 saat, en çok 24 saat), eşlemesi
+  silinince, etkinleştirilince ya da devre dışı bırakılınca veya dinlediği yer değişince
+  (adres, izin verilen istemci IP'leri, TLS), portuna bir eşleme konunca, hattın geçmişi
+  silinince ve geçmişte oynattığının başı artık kalmayınca (daha küçük bir boyut ya da
+  dönen geçmiş) kapanır: bellekte tuttuğu hiçbir zaman geçmişten uzun yaşamaz. *Port* 0 boştaki herhangi bir portu alır; web
+  arayüzünün, bir port havuzunun, bir CAN hattının bir hizmetinin, başka bir eşlemenin ya
+  da başka bir oynatmanın portu geri çevrilir.
+- **Nereden:** bir eşlemenin Geçmiş sekmesindeki Oynatma kutusu (oradan bir oturum ya da
+  gösterilen aralık oynatılabilir) ve REST API (özellik `history-replay`; başlatmak ve
+  durdurmak için operatör anahtarı):
+  - `POST /api/v1/history/m-<id>/replay`, gövde `{"from": …, "to": …, "session": 3,
+    "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
+    (hepsi isteğe bağlı; zamanlar RFC 3339 ya da epoch ns; `mode` `timed` ya da `reply`;
+    bir yönetici anahtarı `"bind"` ve `"allowed"` ekleyebilir): 201 iş, `port` ve `address`
+    ile; 400 geçersiz, 403 yönetici anahtarı olmadan `bind`, 404 böyle bir eşleme yok, 409
+    `busy`, `empty` (orada oynatılacak bir şey yok), `port`;
+  - `GET /api/v1/jobs` (`?line=m-<id>`): çalışan ve biten son 50 oynatma (izleyici anahtarı
+    port ve adres almaz); `GET /api/v1/jobs/{id}`: biri, her istemcinin ilerlemesiyle;
+    `DELETE /api/v1/jobs/{id}`: durdurur.
+- **Kayıt:** denetim kaydında `replay_start` (adresiyle), `replay_stop` (kullanıcıyla) ve
+  `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
+  geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
+  `replay-end` (geçmişi izleyiciler de okur; istemcilerin adresleri uygulama günlüğündedir).
+
 ## Konsol komutları ve diziler
 
 Bir eşlemenin konsolunun (**İzle**) yanındaki **Komutlar** paneli, tarayıcıda değil
@@ -2222,6 +2384,17 @@ hattın değişiklikleri (formu, başlatma ve durdurma, sayfasında ayarlanan ad
 varsayılan olarak kaydedilene kadar bir eşlemeninki gibi canlıdır
 ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)).
 
+Her eşleme gibi her hat da bir **trafik geçmişi** tutar (varsayılan 100 MB): taşıdığı her
+çerçeve, bir oturumun gönderdiği her çerçeve ve sonucu (gönderildi, reddedildi, süresi
+doldu, başarısız), hattı kimlerin kullandığı (kullanıcısı, adresi, giren ve çıkan
+çerçeveleriyle oturumlar) ve hatta ne olduğu (hat durumu ve bus-off, ayarlanan bit
+zamanlaması, kilitler, ödünç vermeler, oynatmalar ve diğer işler, canlı değişiklikler,
+başlatma ve durdurma; her biri kimin yaptığıyla). Tutamadığı çerçeveler sessizce düşmez,
+boşluk olarak sayılır. Geçmişin bir zaman aralığı ya da tek bir oturumu, bir kaydın
+oynatılmasıyla aynı oynatma, gönderim kuralları ve kilitlerle, operatör olarak **hatta
+yeniden oynatılabilir** (Oynatma sekmesinde *Geçmişten oynat…*):
+[`docs/CAN.md`](../CAN.md#traffic-history) (İngilizce).
+
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
 kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
 araçlar için socketcand, SLCAN, cannelloni ve pcapng servisleriyle ulaşır. İstemcide bir
@@ -2246,6 +2419,418 @@ yapamadığı, istemci tarifleri, adım adım ödünç verme ve sorun giderme:
 **[`docs/CAN.md`](../CAN.md)** (İngilizce). Biri Linux'ta, biri Windows'ta iki Kvaser Leaf v3
 aynı hatta denendi: 10 kbit/s'ten 1 Mbit/s'e klasik CAN ve 1 Mbit/s / 8 Mbit/s'e kadar CAN FD
 ([gösterdikleri](../CAN.md#the-kvaser-leaf-v3-in-practice)).
+
+---
+
+## Trafik geçmişi
+
+Her eşleme ve CAN hattı (her **hat**) bir **trafik geçmişi** tutar: kimin ne zaman ve nereden
+bağlandığı, cihaza ne gönderildiği ve ne geri geldiği, hatta ne olduğu (port açıldı ya da hata
+verdi, bir ayar değişti ve kim değiştirdi, bir istemci reddedildi ya da atıldı, bir canlı
+değişiklik, başlatma ya da durdurma); hat başına bir boyuta kadar döngüsel bir depoda geriye
+doğru saklanır: bir hattın geçmişi dolunca önce en eski kayıtları gider. Her hat için açıktır,
+yükseltmeden sonra var olanlar için de (varsayılan her biri 100 MB) ve olduğu gibi kalan iz
+dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
+
+- **Ne kaydedilir:** her **oturum** (hatta konuşan bir taraf: bir TCP istemcisi, bir telnet /
+  RFC 2217 / TLS istemcisi, bir web konsolu, bir REST API gönderimi, bir Modbus TCP ana
+  cihazı, dışarı bağlanan bir bağlantı, bir MQTT / Sparkplug yazması, bir küme düğümü, bir CAN
+  istemcisi) türü, adresi, kullanıcı ya da token adı, rolü, TLS istemci sertifikası ve
+  yazabilip yazamadığıyla; ne zaman, neden bittiği ve ne kadar taşıdığıyla; ns zaman damgalı
+  **veri** ve yönü (cihaza: gönderen oturumla; cihazdan: her istemciye ya da Modbus ağ
+  geçidinin yanıtları gibi birine); alınan her **CAN çerçevesi** ve gönderilen her biri
+  oturumu ve sonucuyla; **hat olayları**; **boşluklar** (kaydedilemeyen trafik ve nedeni) ve
+  sistem saatinin sıçramaları. Oturum numaraları yeniden başlatmalarda sürer; #0 oturumu
+  cihaz tarafıdır.
+- **Diskte:** `data/history/<hat>/` (`m-<eşleme kimliği>`, `c-<hat kimliği>`): bağımsız
+  sıkıştırılmış bloklardan oluşan, zaman dizinli 4 MB'lık segmentler ve `manifest.json`.
+  Yazma trafiği asla bekletmez: kuyruğa alınır, sığmayan (çok yavaş bir disk) bir boşluk
+  kaydı olur. Veri diskinin taban sınırının altında (iz dosyalarının da durakladığı yer) yer
+  açmak için önce tüm hatların en eski segmentleri silinir, her hattın en yenisi kalır.
+- **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
+  ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
+  `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
+  (`history_anchors`). Bir
+  denetim (Geçmiş sekmesinde **Doğrula**, kendiliğinden her gün,
+  `GET /api/v1/history/<hat>/verify`, `ser2netweb history verify`) değiştirilmiş, araya
+  konmuş ya da çıkarılmış bir segmenti — ortadakileri ve en yenileri de — bulur: sekme
+  **doğrulandı** ya da **N numaralı segmentte bozuk** gösterir (bildirim *history_broken*).
+  Veri klasörünü ve denetim kaydını birlikte yeniden yazabilen birine (root) karşı koruma
+  değildir.
+- **Silinmiş bir eşleme ya da hat** geçmişini tutar (o zamanki adıyla *Ayarlar → Trafik
+  geçmişi → Silinmiş hatlar* altında listelenir), bir admin orada silene kadar.
+
+### Geçmiş sekmesi
+
+Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
+sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
+
+- **Başlık:** sınırının ne kadarının kullanıldığı, kapsam ("son 2 g 6 sa": en eski kaydından
+  en yenisine), **Doğrula** ile özet zincirinin durumu, kaydedip kaydetmediği (ya da neden
+  kaydetmediği) ve **İndir**. Boyut şimdiye kadarki yazma hızıyla bir saatten azını
+  kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
+  boyut formuyla birlikte.
+- **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
+  *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
+  üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
+  bir hesap (`ali (via hub)`, bir token'ın adı) ayırt edilir.
+- **Olaylar:** ms hassasiyetinde zaman (bu tarayıcının saat diliminde ya da UTC), oturum, yön
+  (▶ cihaza, ◀ cihazdan; seri↔seri köprüde A → B / B → A), uzunluk ve içerik: hex, metin
+  (eşlemenin konsol kodlamasında) ya da ikisi. Oturum açılışları, hat olayları ve boşluklar
+  öne çıkar. Süzgeçler: bir zaman aralığı, bir zamana *Git*, bir oturum, bir yön, olay türü
+  (trafik, oturumlar, hat olayları ve boşluklar), trafikte metin ya da hex arama, maskesiyle
+  bir CAN kimliği. 500'lük sayfalar (**En yeni**, **Daha eski**, **Daha yeni**); **Canlı
+  izle** yeni olayları geldikçe, yazıldıktan en çok bir saniye sonra gösterir (iki bakış
+  arasında bir sayfadan fazlasını getiren bir hatta en yeni olaylara atlar ve yaklaşık
+  kaçını atladığını söyler). Bir sayfa en çok 3 saniye okur: *Aramaya devam et* ileri gider.
+  Aynı hatta daha yeni bir sayfanız, hâlâ süren eski sayfanızı bitirir. Bir satır başlatabilen
+  ya da metni ters çevirebilen karakterler (denetim karakterleri, satır ayırıcıları, bidi
+  denetimleri) `·` olarak görünür.
+- **Modbus:** bir Modbus ağ geçidinin çerçeveleri baytlarının altında çözülmüş olarak
+  gösterilir (birim, fonksiyon, adres, adet, değerler, bir istisna ve adı, hatalı CRC, bir
+  Modbus/TCP çerçevesinin işlem numarası); her istek yanıtıyla eşlenir ve yanıt süresi
+  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir. Yalnızca
+  görüntüdür: geçmiş baytları olduğu gibi tutar.
+- **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
+  geçmişi sil** düğmesini bulur.
+- **Yeniden oynatma:** geçmişin yeniden oynatılması varsa (bir eşleme: *Sanal cihaz olarak
+  yeniden oynat*; bir CAN hattı: *Trafik geçmişinden yeniden oynat*, operatörler), her oturum
+  satırında **Yeniden oynat…**, Olaylar görünümünde **Bu aralığı yeniden oynat…** (gösterilen
+  olaylar) bulunur ve yeniden oynatmayı doldurur.
+
+### İndirmeler
+
+**İndir**, Olaylar görünümünün zaman aralığını ve süzgeçlerini alır (gzip isteğe bağlı):
+
+| Biçim | Ne için |
+|---|---|
+| Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
+| JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
+| pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
+| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
+| Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
+| Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan; oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
+
+Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
+aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
+sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
+tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
+başladığı dosyayı siler.
+
+Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
+iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
+denetimleri) ve 2 indirme, herkes için 8 ve 4; bu 4'ün biri operatörlere ve adminlere
+ayrılmıştır. Bir izleyicinin oturum listesi indirmelerinin kendi yerleri vardır (izleyici
+başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar; bir Geçmiş:
+okuma token'ının tüm çağrıları birlikte en çok 4 okuma ve 2 indirme. Bir indirme,
+istemci hepsini alana kadar yerini tutar: istemcisi bir dakika boyunca 1 KB/sn'den azını alan
+bir indirme yarıda kesilir (web sunucusu da yaklaşık 10 saniye hiçbir şey almayan bir istemciyi
+keser: çok yavaş bir bağlantıda daha dar bir aralık ya da gzip seçin). Sınırların üstündeki bir
+çağrı en çok 3 saniye bekler, sonra `429` yanıtlar; Geçmiş sekmesi bunu söyler ve olduğu gibi
+kalır (indirmeden önce sorar), başka bir nedenle reddedilen bir indirmede de öyle. Bir olaylar
+sayfası en çok yaklaşık 8 MB tutar ve yanıtlar (sonra `next` ile erken biter). Okuma, bir hattın topladığı bloğu hiç erken kesmez (sorgulayan
+bir istemci geçmişin daha kısa süre kapsamasına yol açmamalı); bir indirme onu hat başına 5
+saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar uzanır.
+
+### Kim neyi görür
+
+| | izleyici (viewer) | operatör | admin |
+|---|---|---|---|
+| Oturumlar, hat olayları, boyut, kapsam, zincir durumu | evet | evet | evet |
+| Trafiğin kendisi (baytlar, çerçeveler, Modbus alanları) ve içinde arama | – | evet | evet |
+| Oturum listesini indirme | evet | evet | evet |
+| Trafikle indirme (diğer her biçim, ham arşiv) | – | evet | evet |
+| Boyutlar, varsayılan, açık / kapalı | – | – | evet |
+| Bir hattın ya da silinmiş bir hattın geçmişini silme | – | – | evet |
+
+Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
+API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
+silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
+(History: read) kapsamlı bir token (*Ayarlar → REST API token → Diğer token'lar*) her hattın
+geçmişini trafiği ve indirmeleri dahil okur, başka hiçbir şeyi okuyamaz (`GET /api/v1/info`
+de): bir toplayıcı ya da SIEM için.
+
+### Boyutlar ve ayarlar
+
+*Ayarlar → Trafik geçmişi* (adminler): her hattın tuttuğu boyut (`history.default_mb`, 1 ile
+100000 MB arası, varsayılan 100), her hattın kendi boyutu ya da *kapalı* (kaydettikleri
+okunabilir kalır), silinmiş hatların geçmişleri ve disk: geçmişlerin ne kadar yer kapladığı,
+boyutlarının toplamı ve bu diskin yerinden fazlaysa bir uyarı. Bir hattın ayarı Geçmiş
+sekmesinde de vardır. Boyutlar eşleme formunda ya da eşlemenin REST çağrılarında yoktur: bir
+eşlemeyi değiştiren operatör geçmişini kapatamaz ya da küçültemez. Her değişiklik hemen
+`config.json`'a yazılır (canlı değişiklik değildir), hattın geçmişine ve denetim kaydına
+yazılır (`history_default`, `history_line`, `history_clear`, `history_delete`); boyutu
+küçültmek en eski kayıtları hemen siler.
+
+100 MB ne kadar yeter (ölçülmüştür; sıkıştırılabilen veri daha uzun yeter):
+
+| Hattaki trafik | Diskte | 100 MB yaklaşık |
+|---|---|---|
+| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 30 B/sn | 5 hafta |
+| Modbus RTU: saniyede 10 sorgu | 170 B/sn | 7 gün |
+| CAN: saniyede 1000 çerçeve (500 kbit/s'in yaklaşık %35'i) | 3,5 KB/sn | 8 saat |
+| 115200 baud, iki yönde yarı yüklü, sıkıştırılamayan veri | 12 KB/sn | 2 saat |
+| Kimsenin kullanmadığı bir hat | yalnızca oturumlar ve olaylar | aylar |
+
+Yükseltmeden sonra bir admin panoda bir kez bir bildirim görür: geçmiş kaydı açık ve
+boyutları bu düğümün diskinde ne kadar yer ayırıyor; *Ayarlar → Trafik geçmişi* bağlantısıyla.
+
+### REST API ve komut satırı
+
+`/api/v1/history` (API 1.10.0, özellik `traffic-history`): hatlar; `.../<hat>/sessions`,
+`.../events` (süzgeçler `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
+`can_mask`, `cursor`, `limit`, `order` ve `text=1`, `modbus=1`), `.../export?format=...`,
+`.../verify`. Zamanlar RFC 3339 ya da epoch ns'dir. Ayrıntılar: [REST API](#rest-api) ve
+`openapi.json`.
+
+```bash
+# bir eşlemenin son bir saatlik trafiği metin olarak, Modbus çözülmüş
+curl -H "Authorization: Bearer $TOKEN" -o plc.log \
+  "http://HOST:8080/api/v1/history/m-<eşleme kimliği>/export?format=text&modbus=1&from=2026-12-12T18:00:00Z"
+# indirilmiş bir ham arşivi çevrimdışı denetle ve Wireshark için pcapng'ye dönüştür
+ser2netweb history verify plc.zip
+ser2netweb history export plc.zip --format pcapng -o plc.pcapng
+```
+
+`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN]` bir hattı, her hattı
+ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre);
+`ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
+--text --hex --can-id --can-mask --modbus --utc --gzip -o DOSYA]` her indirme biçimini yazar.
+
+### Arşiv hedefleri
+
+*Ayarlar → Trafik geçmişi → Arşiv hedefleri…* (adminler) her hattın geçmişini başka
+yerlerdeki klasörlere ve sunuculara dosya dosya gönderir; böylece geçmiş, hattın döngüsel
+deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her hedef:
+
+| Tür | Nereye | Notlar |
+|---|---|---|
+| Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin. Sürücüsü ya da sunucusu olmayan bir yol (`\arsiv`, `/arsiv`) hiçbir Python sürümünde tam yol sayılmaz |
+| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
+| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
+| FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
+| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
+| WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
+| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün |
+
+Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
+
+- **Dosyalar:** seri ve ağ hatları için bir biçim (metin, CSV, JSON Lines, pcapng, ham arşiv)
+  ve CAN hatları için bir biçim (candump, ASC, TRC, BLF ya da aynıları), gzip (ham arşiv
+  hariç), her hat ya da seçilenler (*her hat* ile silinmiş bir hattın geçmişi de). Bir dosya
+  `data/history/.archive-tmp` içinde hazırlanır ve yazılırken gzip ile sıkıştırılır; geçmişin
+  saklandığı haliyle en fazla 256 MB'ını ve yazıldığı haliyle en fazla 256 MB tutar (orada
+  kesilen bir dışa aktarım sonraki dosyada sürer). Veri diskini (diğer hedeflerin dosyalarıyla
+  birlikte) geçmişin kayıt sildiği düzeyin (boş alan tabanı ve üstündeki pay) altına
+  indiremez: arşivleme hiçbir zaman geçmişe yer açmak için
+  kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş olduğunu söyler. Bir BLF dosyası
+  en fazla 500 000 kayıt tutar (gönderilmeden önce bütün olarak hazırlanır; kalanı sonraki
+  dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
+  sekmesinin ya da seri portların kullandıklarında asla.
+- **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
+  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Zamanlama ne olursa olsun,
+  **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
+  *Şimdi yükle* hemen gönderir. Yedekler işaretliyse `config.json`'daki bir değişiklik bir
+  sonraki denetimde bir yedek gönderir.
+- **Boşluk yok, çakışma yok:** bir hedef her hat için aldığı son kaydın numarasını ve hattın
+  geçmişinin kimliğini tutar (`data/history/archive.json`) ve her yükleme hemen onun ardından
+  başlar, yeniden başlatmadan sonra da. Bir dosyanın her denemesinden önce adı, kayıtları ve
+  SHA-256'sı da oraya yazılır: kaybolan bir yanıttan ya da bir çökmeden sonraki tur dosyayı
+  yerinde bulur (boyutu tam tutarsa) ve onu yeniden göndermek yerine tamamlar; boyutu
+  söylemeyen bir sunucuya dosya yeniden gönderilir (bir boşluk yerine bir kopya). Bozulup
+  yeniden yazılan bir `manifest.json` aynı geçmiştir (segmentleri aynıdır), hiçbir şey iki kez
+  gönderilmez. Yeniden başlayan bir
+  geçmiş — geçmişi silinip yeniden açılan bir hat, geri yüklenen bir yapılandırmanın geri
+  getirdiği bir eşleme ya da CAN hattı kimliği, kaybolan bir geçmiş klasörü: kayıt
+  numaraları yeniden başlar — ilk kaydından itibaren gönderilir ve sonraki dosya bunu söyler
+  ("history began again"). Ham arşiv, segment kapandığında segment segment gönderilir
+  (böylece `ser2netweb history verify` her zip'i tek başına doğrular). Bir hedefin biçimini
+  değiştirmek aynı kayıttan devam eder (metinden sonra ham arşiv, değişikliğin düştüğü
+  segmenti bütün olarak gönderir).
+- **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
+  bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
+  başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
+  itibaren *archive_failing* gönderir (sürdüğü sürece en fazla günde bir kez). Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
+  5 … 30 dakika): bu sırada yeniden hazırlanmaz, süre dolunca zamanlama ne olursa olsun kendi
+  turu onu yeniden dener (sayfa ne zaman olacağını söyler; *Şimdi yükle* hemen dener). BLF için `python-can` gerekir: o yoksa biçim
+  hedef kaydedilirken reddedilir.
+  Geçmişin geçebilecek bir nedenle okunamadığı bir dosya (dosya tanıtıcısı kalmamış, dosyayı
+  başka bir program tutuyor, bir zaman aşımı) hiç gönderilmez: hat o turda başarısız olur,
+  yerini korur ve bekleme süresinden sonra yeniden denenir; hiçbir şey atlanmaz. Dosyası
+  beklerken ya da hazırlanırken hattın sildiği kayıtlar (boyutu ya da azalan disk için en eski
+  segmenti) aşağıdaki gibi kaçırılmış olarak belirtilir, hiçbir zaman dosyada varmış gibi
+  gösterilmez. Yalnızca baytları bozuk olan, emin olmak için yeniden okunan bir blok atlanır:
+  ondan önceki kayıtlar gider, kayıtları sonraki dosyada (ve `.sha256`'sında) belirtilir,
+  durumda sayılır (`damaged`) ve loglanır; arşiv ondan sonra devam eder. Dosyalar teker teker
+  hazırlanır (bir dosyanın disk yeri beklerken değil, hazırlanırken ayrılır), böylece
+  hazırlanmaları seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
+- **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
+  olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
+  yeniden denenir (bir değişiklik bir sonraki denetimde dener; beklemeler geri ya da ileri
+  alınan bir saatin etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden
+  başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
+  bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
+  üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
+  boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
+  sildiği kayıtlar bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
+  dosyasının ilk satırı), sayılır (`ser2net_archive_missed_records_total`) ve hattın
+  geçmişine bir boşluk kaydı olarak yazılır. Bir sunucunun yanıtı duruma ve bildirimlere
+  yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
+  durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
+- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o
+  dosyanın her denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır;
+  S3 nesneleri zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur:
+  `sha256sum -c <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama
+  satırları: hat, dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir
+  başı** (denetim kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history
+  verify --anchor "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri
+  neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. **ser2netweb oradaki
+  hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin
+  boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi).
+  Başarısız bir denemenin bıraktığı geçici dosyanın üzerine aynı dosyanın sonraki denemesi
+  yazar; adının alınmış olduğu anlaşılan bir geçici dosya silinir (yalnızca belirtecinin
+  işaretlediği, bu düğümün kendi geçici dosyaları silinir).
+- **Dosya adları:** şu alanlarla bir şablon: `{node}` (bu düğümün adı), `{host}`, `{line}`
+  (eşlemenin ya da hattın adı), `{line_id}`, `{port}` (seri port, `ttyUSB0`, ya da CAN kanalı),
+  `{tcp}` (bir eşlemenin TCP portu), `{kind}` (`mapping` ya da `can`), `{date}` (`2026-12-13`),
+  `{time}` (`095800`), `{start}` ve `{end}` (ilk ve son kayıt, `20261213-095800`),
+  `{date:<strftime>}` (`{date:%Y/%m}` iki klasör oluşturur), `{utc_date}`, `{utc_time}`,
+  `{seq}` (dosyanın bu hedef ve hat için numarası, `000042`) ve `{ext}` (`log`, `csv.gz`,
+  `zip` …); serbest metin, alt klasörler için `/`. Bir ad her zaman biçiminin uzantısıyla
+  biter (şablon onunla bitmiyorsa `.{ext}` eklenir). Zamanlar bu düğümün yerel saatidir (UTC
+  için `utc_*` alanları). Her yerde güvenli olmayan karakterler `_` olur (`..` ve Windows'un
+  ayrılmış adları da); uzunluklar UTF-8 bayt olarak sayılır (bir alanın metni en fazla 64, bir
+  klasörün adı 240, bir dosyanınki 200: daha uzun bir adın ortası çıkarılır, başı, zamanları
+  ve uzantısı kalır). Form, adın şu an ne olacağını gösterir. Varsayılan:
+  `{node}/{line}/{date}/{line}_{port}_{start}_{end}.{ext}`.
+- **Yapılandırma yedekleri:** bir hedef yapılandırmayı da alabilir (`config.json`, her
+  değiştiğinde; indirilen bir yedekte olduğu gibi oturum anahtarı `secret_key` olmadan),
+  **yalnızca şifrelenmiş olarak**: önce bir **yedek parolası** belirleyin (en az 10 karakter).
+  scrypt onu birbirinden bağımsız iki anahtara dönüştürür (HKDF): bir X25519 anahtar çifti ve
+  bir kimlik doğrulama anahtarı. ser2netweb **açık anahtarı ve kimlik doğrulama anahtarını**
+  saklar, parolayı unutur: her yedek açık anahtara şifrelenir (her biri için yeni bir X25519
+  anahtarı, `age` gibi); AES-256-GCM anahtarı kimlik doğrulama anahtarından da türetilir,
+  başlığın tamamı bağlanır; yedek `{node}/config/{node}_config_<UTC tarih>_<UTC
+  saat>.json.enc` olarak (anahtarları adlandıran ama hiçbirini tutmayan `.sha256`'sıyla)
+  gönderilir. Böylece ne bu düğüm ne de yapılandırmasının bir kopyası (`config.json`,
+  `backups/`, indirilen bir yedek) bir yedeğin şifresini çözebilir, bir hedefteki yedekleri
+  okuyabilen biri de (her başlık açık anahtarı gösterir) çözülebilen bir yedek üretemez.
+  **Bir yedeği yalnızca parola çözer**: onu yedeklerden ayrı, güvenli bir yerde saklayın (bir
+  parola yöneticisi, mühürlü bir zarf); o olmadan kimse, ser2netweb de, bir yedeği okuyamaz.
+  Her yedeğin başlığı düğümü (`instance_id`), ne zaman yapıldığını ve numarasını (düğümün
+  yedeklediği her `config.json` değişikliğinde büyür, saniye olarak Unix zamanından hiç küçük
+  olmaz, böylece hiç baştan başlamaz) doğrulanmış olarak taşır; böylece
+  daha yeni bir adla konmuş eski bir yedek ayırt edilir:
+
+  ```bash
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
+  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
+  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  #   (aynı düğümün daha sonra yapılmış bir yedeği yanındaysa bir NOTE da)
+  ```
+
+  Parolayı değiştirmek iki anahtarı da yeniler ve yapılandırmayı onlarla yeniden gönderir
+  (önceden gönderilen yedekler eski parolayla açılmaya devam eder); kaldırmak her hedefin
+  yedeklerini durdurur. Bir yapılandırma yedeği, hedefe ulaşılabildiği her zaman gider, her hat
+  başarısız olduğunda da. Yerel bir yedeği geri yüklemek (Ayarlar → Yapılandırma yedekleri)
+  arşiv hedeflerini ya da yedek parolasını, trafik geçmişi ayarları işaretli olsa bile, hiçbir
+  zaman geri getirmez: oldukları gibi kalırlar.
+- **Kimlik bilgileri** (parolalar, özel anahtarlar ve parolaları, S3 gizli anahtarları)
+  `config.json`'da oradaki diğer sırlar gibi tutulur; hiçbir sayfada gösterilmez, REST API
+  tarafından yanıtlanmaz (biri belirlenmişse `********`; birini boş bırakan bir form ya da PUT
+  onu korur) ve hiçbir loga yazılmaz. **Saklanan bir sır yalnızca kaydedildiği hedefe gider:**
+  tür, sunucu, port, URL, hesap, klasör, kova, bölge, CA dosyası, *Bu ağa güveniyorum* ya da
+  *Hizmet hesabıyla kimlik doğrula* değiştiğinde — formda, REST API'de ya da formun
+  *Bağlantıyı sına*'sında — saklanan her sır yeniden yazılmalıdır. *Bağlantıyı sına* bağlanır,
+  oturum açar ve klasörü denetler (yoksa oluşturur; hiçbir dosya yazmaz); her admin için
+  dakikada en fazla 6 sınama. Onaylanmış bir SFTP ana makine anahtarı değiştiğinde de sırlar
+  yeniden yazılmalıdır. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
+  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
+  `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
+  `archive_upload`).
+- **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
+  `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
+  `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
+  başına `ser2net_archive_unsent_bytes` ve `ser2net_archive_behind`.
+- **REST API:** `/api/v1/history/archive` (özellik `history-archive`): hedefleri ve
+  durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
+  yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
+
+### Diğer düğümler ve Geçmişe genel bakış
+
+Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
+okuyarak gösterir:
+
+- **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
+  **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
+  oturumları, olayları, Doğrula ve indirmeleriyle. Bunlar hattın sahibi olan düğümden,
+  burada işlem yapan kullanıcıyı ve rolünü bildiren imzalı cluster istekleriyle (2.8'in ham
+  anahtarıyla asla) istenir; **o düğüm onlara kendi kurallarını uygular** — bir viewer orada
+  da trafik almaz — ve bir indirmeyi denetim kaydına `cluster-peer:<bu düğüm>/<kullanıcı>`
+  olarak yazar. Bağlantıya dikkat: düz HTTP sunan cluster düğümleri başka bir düğümün
+  hattının trafiğini (yazılan parolalar dahil), eşlemelerin ayarlarını zaten taşıdıkları gibi,
+  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Admin TLS*'i
+  açın.
+- **Uzak düğümler** ([Filo güncellemeleri](#filo-güncellemeleri)'nde adres ve token'la
+  eklenenler): geçmişleri, bu düğümün onlar için tuttuğu token'la, onlar için onaylanan
+  sertifika üzerinden (düz HTTP yalnızca *Bu ağa güveniyorum* ile) ve **yalnızca o token'ın
+  orada Geçmiş: okuma kapsamı varsa** okunur (token'ı düğüm üretirken ekleme penceresinde
+  işaretleyin ya da sonra o düğümde token'a yerinde ekleyin: *Ayarlar → REST API token'ı →
+  Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
+  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
+  geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
+  istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
+  o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
+  (`claimed by the calling node: "…"`; onun denetlediği token'dır ve yalnızca Geçmiş: okuma
+  kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya okumaları ve indirmeleri
+  arasında kendi yerlerini ve kendi süren aramalarını verir — bir token'ın beyanlı ya da
+  beyansız tüm çağrıları birlikte token'ın yerleri kadar (4 okuma, 2 indirme: ad bir beyandır)
+  ve o düğümün operatörlerine ve adminlerine ayırdığı indirme yeri onlarda kalır.
+- **Bu düğüm de kendi kullanıcısının rolünü uygular**: buradaki bir viewer başka bir düğümün
+  trafiğini görmez (bayt yok, onlarda arama yok, yalnızca oturum listesi indirilir), token
+  okuyabilse bile; operatörler ve adminler (ve burada Geçmiş: okuma kapsamlı bir token) orada
+  olduğu gibi görür. Boyut ve silme düğümün kendisinde değiştirilir. Açık erişimli bir
+  ziyaretçi (oturum açmadan) yalnızca bu düğümün geçmişini görür. Diğer düğümlerin adresleri,
+  sürümleri ve hataları (*Filo güncellemeleri* sayfasının adminlere gösterdiği envanter:
+  değişen bir sertifika, reddedilen bir bağlantı, token'ın orada yapabildikleri) her yanıtta
+  burada da adminler içindir: diğerleri adlarını, durumlarını ve sade bir nedeni görür.
+- **İndirmeler geldikçe aktarılır**, burada asla bütün olarak tutulmaz: bir cluster
+  düğümünden, her parçası imzalı ve aktarılmadan önce denetlenen bir akış olarak
+  (değiştirilmiş bir parça asla aktarılmaz), uzak bir düğümden onun sabitlenmiş TLS'i
+  üzerinden, aynı biçimde canlı tutma çerçeveleriyle (dakikalarca bir şey bulamayan süzülmüş
+  bir indirme sürer). Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm
+  yarıda hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir
+  dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
+  3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
+  (buradaki `history_export` düğümü adlandırır).
+- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
+  *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
+
+Üst çubuktaki **Geçmiş** (`/history`) **Geçmişe genel bakış**'tır: her düğümün — bu düğüm,
+cluster'ınkiler ve uzak düğümler — her hattı; düğümü, türü, sınırından kullanılan boyutu,
+kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
+yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
+adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
+adrese, kullanıcıya, türe ve zaman aralığına göre bulur — kim hangi hatta, nereden ve ne zaman
+konuştu, trafiğin kendisi asla — en yeniden başlayarak, her biri hattına bağlantılı.
+
+### Metrikler ve bildirimler
+
+`/metrics` her hat için `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
+`ser2net_history_coverage_seconds`, `ser2net_history_recording`, `ser2net_history_paused`,
+`ser2net_history_chain_ok` (denetlendikten sonra) ve açılıştan beri
+`ser2net_history_written_bytes_total`, `ser2net_history_gaps_total` ve
+`ser2net_history_dropped_total{unit="bytes|frames|records"}` verir. *history_paused* (bir
+hattın geçmişi yazılamıyor), *history_gap* (kaydedemediği trafik) ve *history_broken* (özet
+zinciri) bildirimleri *Ayarlar → Bildirimler*'de işaretlenene kadar kapalıdır.
+
+**Kişisel veri:** geçmiş kullanıcı adlarını, istemci adreslerini ve operatörler ile adminlerin
+görebileceği şekilde trafiği olduğu gibi tutar; bir cihaza yazılan parolalar dahil (hiçbir şey
+maskelenmez). Bkz. [PRIVACY.md](../PRIVACY.md); bu fazlaysa bir hat için kapatın ya da
+küçültün.
 
 ---
 
@@ -2526,11 +3111,120 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
 `/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
-orada çalışmaz olurlar. Üçüncü bir kapsam (3.6.0), **Önyükleyici: uygula**
-(`bootenv-apply`), yalnızca [önyükleyici ortamı](#önyükleyici-ortamı) çağrılarına
-(`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her kipte bir
-yöneticinin yaptığı gibi uygular; 3.6.0 öncesi bir sürüm böyle bir token'ı yok sayar (orada
-çalışmaz olur).
+orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (History: read)
+yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
+**Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](#önyükleyici-ortamı)
+çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
+kipte bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
+bir token'ı yok sayar (orada çalışmaz olur; aşağıya bakın).
+
+**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretleyin)** rolü,
+işaretlenen kapsamlarla tek bir token üretir — örneğin bu düğümün güncellemelerini ve
+geçmişini gösteren başka bir düğüm için *Filo: izleme* ve *Geçmiş: okuma* —; token,
+kapsamlarından herhangi birinin ulaştığı yere ulaşır, başka hiçbir yere ulaşmaz. Bir token'ın
+kapsamları bir admin tarafından web arayüzünde yerinde değiştirilir (satırındaki
+**Kapsamlar…**; bir adminin oturumunun betikleri için `PATCH /api/scoped-tokens/{id}`
+`{"scopes": [...]}`, oturumun `X-CSRF-Token`'ıyla): onu kullanan her şey yeni token gerekmeden
+çalışmaya devam eder, denetim kaydında `api_token_scopes` vardır. Kapsamlar kimlik bilgisidir,
+bu yüzden **hiçbir API token'ı onları değiştiremez**, adminin token'ı da (`PATCH
+/api/v1/scoped-tokens/{id}` `403` verir); bir adminin token'ı onları listeler (`GET
+/api/v1/scoped-tokens`, token'ı ya da özetini asla vermez). `GET /api/v1/info` onları
+`caller.scopes` içinde verir. `config.json`'da böyle bir token'ın `"scopes"` (hepsi) ve
+`"scope"` alanı vardır; ikincisi 3.6.0 öncesi bir sürümün okuduğudur: token'ın en dar filo
+kapsamı (*Filo: izleme ve güncelleme*'den önce *Filo: izleme*), yoksa 3.5'in bilmediği bir
+kapsam. Böylece sürüm düşürüldüğünde filo kapsamı olan bir token orada tam o kapsamı tutar
+(filo izlemesi sürer), olmayan orada yok sayılır — hiçbir zaman sahip olduğundan fazlasıyla
+değil. Elle yapılan bir düzenleme `"scope"`'u `"scopes"`'tan daha azını söyler hale getirirse
+token ikisinin de verdiğini tutar (açılışta bir not). Bu sürümün bilmediği bir kapsam (sonraki
+bir sürümünki) bir notla dışarıda bırakılır; hiç kapsamı kalmayan token yok sayılır ve hiçbir
+yere ulaşmaz.
+
+**Trafik geçmişi** ([Trafik geçmişi](#trafik-geçmişi); API 1.10.0, özellik
+`traffic-history`): `GET /history` her hattı listeler (`key`: `m-<eşleme kimliği>` ya da
+`c-<hat kimliği>`, `label`, `kind`, `used`, `limit`, ns cinsinden `oldest` / `newest`,
+`coverage_s`, `recording`, `paused`, `chain`, `deleted`); `GET /history/{key}` birini.
+`GET /history/{key}/sessions?from&to&cursor&limit` oturumları en yeniden başlayarak sayfalar
+(`next`: sonraki sayfanın imleci). `GET /history/{key}/events` olayları sayfalar (`from`,
+`to`: RFC 3339 ya da epoch ns; `session`, `dir` (`to`, `from`, `A>B`, `B>A`), `type` (virgülle
+ayrılmış kayıt türleri), `q` (metin), `qhex` (baytlar), `can_id` / `can_mask` (hex); `cursor`,
+`limit` 1–5000 (500), `order` `asc` / `desc`; `text=1` bir eşlemenin baytlarını metin olarak,
+`modbus=1` Modbus çerçevelerini ekler, Modbus ağ geçidinde varsayılan olarak açıktır); yanıtta
+`events` (`no`: imleç; ns cinsinden `ts`; `type`; `sid`; bir veri kaydının `dir`, `len` ve
+trafiği gören bir token için `hex`, `can_id`, `text`, `modbus`; bir JSON kaydının `attrs`; bir
+viewer token `meta` almaz), `next`, `complete` (`false`: sınır, yaklaşık 8 MB yanıt, 3
+saniyelik süre ya da aynı token'ın hattaki daha yeni bir sayfası yüzünden kesildi: `next` ile
+devam edin), `full` (sayfa sınırında ya da boyutunda bitti), `cancelled` (daha yeni bir sayfa
+onu bitirdi), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
+`sessions`'ı vardır. En yeni sayfa yazılmış olanı, en çok bir saniye eskisini gösterir. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
+asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
+`content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
+olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
+500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
+`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`). Okuyan her çağrı,
+token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4; biri operatör ve admin token'larına
+ayrılmış; bir viewer token'ın oturum listeleri: 1, tüm izleyiciler için 2) çalıştırırken `429`
+verir: `Retry-After` sonra yeniden deneyin. İstemcisi bir dakika boyunca 1 KB/sn'den azını
+alan bir indirme yarıda kesilir. `GET /history/{key}/verify`
+özet zincirini denetler (`status`: verified, broken, empty; `broken_at`, `problem`).
+`GET /history/settings` boyutları ve diski verir. Bir viewer token olayları trafiği olmadan
+alır; trafikte arama ya da trafiği içeren bir indirme için `403` alır; operatör ve admin
+token'ları ve Geçmiş: okuma hepsini alır. **Hiçbir token boyut değiştirmez ya da silmez**
+(`PUT /history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` her token'a,
+adminin token'ına da `403` verir): bunu bir admin web arayüzünde yapar.
+
+**Arşiv hedefleri** ([Arşiv hedefleri](#arşiv-hedefleri); API 1.10.0, özellik
+`history-archive`). Bir hedef geçmişi host'un dışına gönderir ve kimlik bilgileri tutar; bu
+yüzden **hiçbir token bir hedefi değiştirmez, sınamaz ya da çalıştırmaz** (bir adminin kendi
+erişim token'ı da): aşağıdaki üç `GET` dışındaki her çağrı her token'a `403` verir; bunları
+bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/history/archive/...`
+altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
+`GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
+token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
+failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
+`files`, `bytes`, `missed`, `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
+kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
+hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
+`GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
+bir dosyanın şu an alacağı adı verir. Bir hedefin yanıtında sırları, belirlenmişse `********`
+olarak yer alır. Web arayüzünün çağrıları: `POST /history/archive` bir hedef ekler (`name`, `protocol`: folder, sftp, ftps, ftp, smb,
+webdav, s3; `host`, `port`, `url`, `username`, `folder`, `bucket`, `region`, `s3_addressing`,
+`ca_file`, `plain_trusted`, `credentials`: `password`, `ssh_key`, `ssh_key_passphrase`,
+`secret_key`; `format`, `can_format`, `gzip`, `lines` (`[]`: her hat), `schedule`: hourly,
+daily, segment; `template`, `backups`, `enabled`); `PUT` (verilen alanlar değişir; verilmeyen,
+`""` ya da `********` olan bir sır korunur, `null` onu siler) ve
+`DELETE /history/archive/{id}`; `POST /history/archive/{id}/test` (ya da henüz kaydedilmemiş bir hedefle
+`POST /history/archive/test`; oradaki `id` kayıtlı bir hedefin sırlarını alır) bağlanır,
+oturum açar ve klasörü denetler, hiçbir dosya yazmaz: `ok`, `detail` ve anahtarı onaylanan
+anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
+`PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
+`POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
+`PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
+kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
+durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
+
+**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Geçmişe genel
+bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
+(`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
+düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
+`unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
+`detail`'i yalnızca bir adminin token'ı için, diğerlerine boş) ve onun `lines`'ını (`GET
+/history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
+`?nodes=local` yalnızca bu düğüm. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
+her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
+`all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
+eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
+saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (orada şimdi ona yer yok) ya da
+`error` (yanıt yok); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+`/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
+başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
+da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
+düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
+token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
+başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
+fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir.
+`/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
+yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
+metni, diğerleri için sade bir metindir ("<node> does not answer").
 
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](#konsol-komutları-ve-diziler)): operator ya da admin token'ı gerekir (viewer
@@ -3981,8 +4675,12 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
     hesabının**
     kullanıcı adı, parolası ve iki adımlı giriş kodu. Bunlar o düğüme bir kez, onaylanan
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
-    yukarıdaki kutunun istediği kapsamla bir token oluşturur (adı `fleet-<bu düğümün
-    adı>-<6 onaltılık basamak>`),
+    kutuların istediği kapsamlarla bir token oluşturur (*Güncelleme kurabilir* ile *Filo:
+    izleme ve güncelleme*, yoksa *Filo: izleme*, işaretlenmişse **Geçmiş: okuma** — bu düğüm
+    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-geçmişe-genel-bakış) de gösterir;
+    tek token, birden çok kapsam; adı `fleet-<bu düğümün adı>-<6 onaltılık basamak>`; 3.6.0
+    öncesi bir düğüm yalnızca filo kapsamını üretir ve sayfa orada geçmiş için 3.6 gerektiğini
+    söyler),
     giriş sınırlarını uygular ve onu denetim kaydına yazar (`api_token_enroll`). Bir dizin
     (LDAP) ya da SSO hesabı token oluşturamaz (bir token, dizinin hesap hakkında söylediğinden
     uzun yaşamamalı): bunun yerine bir token yapıştırın. Düğüm ardından eklenemezse (token'ı
@@ -4005,7 +4703,11 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   çalışır, ama sayfa onun
   gerektiğinden çok daha fazla yetki verdiği konusunda uyarır; bir viewer ya da operator
   token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
-  (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin.
+  (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin. **Geçmiş: okuma**
+  (3.6.0) trafik geçmişinin okuma çağrılarını ekler; bir token'ın birden çok kapsamı olabilir
+  (*Kapsamlar (aşağıda işaretleyin)* rolü) ve kapsamları o düğümde yerinde değiştirilir
+  (adminince, satırındaki *Kapsamlar…* ile; hiçbir API token'ı değiştiremez): yeni token yok,
+  burada yeniden eklemek yok. Tablonun *token:* satırı onları adlandırır.
 - **Sertifikalar.** İlk temastan itibaren bu düğüm uzak düğümle yalnızca o zaman onaylanan
   sertifikayı sunduğu sürece konuşur (parmak izi `tls_sha256` olarak tutulur) — self-signed
   bir sertifika olabilir — ya da bu sistemin güvendiği bir CA'nın adresteki sunucu adı için
@@ -4042,8 +4744,9 @@ token verilmeden adını ya da sürümünü söylemez: tablo onları düğüm ek
 - `GET /api/v1/fleet/nodes` (`?fresh=1`: her düğüme şimdi sor) — her düğüm: `key` (işlemlerin
   onu andığı ad: bir düğüm kimliği, uzak düğüm için `fleet:<id>`), `kind` (`self`, `peer`,
   `remote`), `name`, `addr`, `url`, `version`, `status`, `updates`, `ring`, `can` (her işlem:
-  `""` ya da neden olmadığı), uzak düğüm için `token` (`role`, `scope`, `full`: orada neler
-  yapabildiği — token'ın kendisi asla), `tls`, `fingerprint`, `pinned`, `plain_http`;
+  `""` ya da neden olmadığı), uzak düğüm için `token` (`role`, `scope`, `scopes`, `history`:
+  orada trafik geçmişini okuyabilir, `full`: orada neler yapabildiği — token'ın kendisi asla),
+  `tls`, `fingerprint`, `pinned`, `plain_http`;
 - `POST /api/v1/fleet/nodes` `{"url", "token", "name", "may_install", "plain_http_trusted",
   "tls_sha256"}` → 201; 409 `tls_unconfirmed` / `tls_mismatch` (`tls_sha256` ile: sunduğu
   sertifika; onu onaylayıp yeniden gönderin; güvenilen bir CA'nın o ad için verdiği bir
@@ -4057,10 +4760,13 @@ token verilmeden adını ya da sürümünü söylemez: tablo onları düğüm ek
   gibi);
 - bir sayfanın eklediği düğümde: `POST /api/v1/fleet/enroll` `{"user", "password", "totp",
   "scope", "label"}` (`application/json`; token'sız) → 201 `{"token", …}`; 401, 403 (admin
-  değil), 409 (ad alınmış), 429 (giriş sınırları);
+  değil), 409 (ad alınmış), 429 (giriş sınırları); 3.6.0 ayrıca `"scopes"` (`"scope"` yerine
+  bir liste) alır ve `scopes` ile yanıt verir;
 - `GET /api/v1/updates` yanıtının en üstünde her modda `ring` ve `ring_wait_days`,
   `GET /api/v1/info` yanıtında bu düğümün `name`'i, `id`'si ve çağıran token'ın `caller`'ı
-  (`role`, `scope`) vardır. REST API 1.9.0'da `fleet` özelliği vardır.
+  (`role`, `scope`; 3.6.0: `scopes`) vardır. REST API 1.9.0'da `fleet` özelliği vardır; 1.10.0'da
+  `history-fleet` (birden çok kapsam, `GET /api/v1/scoped-tokens`, diğer düğümlerin
+  geçmişi).
 
 `config.json`'da (yalnızca uzak düğüm varken yazılır; kapsamlı token'lar
 `scoped_api_tokens`'ta, yalnızca varken yazılır):
@@ -4268,6 +4974,14 @@ klasörünü verin:
   Yalnızca güncellemeler açıkken ya da komut satırından yapılan bir güncellemeden sonra
   yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila 45
   dakika sonra yapılır.
+- `history/` — her eşlemenin ve CAN hattının trafik geçmişi (3.6.0,
+  [Trafik geçmişi](#trafik-geçmişi)): hat başına bir klasör (`m-<eşleme kimliği>`,
+  `c-<hat kimliği>`), içinde segmentleri (`00000001.s2h`, ...) ve `manifest.json`; hattın
+  boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
+  bildirimi okuduğunda `notice.json`; her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
+  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
+  hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
+  özeldir.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
   kuruluma ait dosyası, `update-manifest.json`, `SHA256SUMS` ve `staged.json` (neyin
   doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken

@@ -103,7 +103,7 @@ def _floor(name, spec):
 # requirements-min.pins: the dependencies of the floors (no floor of ser2netweb's own)
 MIN_ONLY = {"anyio", "sniffio", "idna", "click", "typing-extensions", "colorama", "pyasn1",
             "cffi", "pycparser", "wrapt", "packaging", "bitstruct", "textparser", "crccheck",
-            "argparse-addons", "diskcache"}
+            "argparse-addons", "diskcache", "pyspnego", "bcrypt"}
 # its floor is its pin, which the other jobs run with; the minimum job runs without it
 MIN_LEFT_OUT = {"pyserial-asyncio-fast"}
 
@@ -141,8 +141,9 @@ def test_min_pins():
 def test_extras():
     _M, Requirement, _S, Version = rl._packaging()
     extras = project()["project"]["optional-dependencies"]
-    assert set(extras) == {"mqtt", "ldap", "oidc", "tls", "can", "dbc", "all"}, sorted(extras)
-    assert extras["all"] == ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc]"], extras["all"]
+    assert set(extras) == {"mqtt", "ldap", "oidc", "tls", "can", "dbc", "sftp", "smb",
+                           "all"}, sorted(extras)
+    assert extras["all"] == ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc,sftp,smb]"], extras["all"]
     pins = {rl.canonical(n): v for n, v, _m in
             rw.read_requirements(os.path.join(ROOT, "requirements-optional.txt"))}
     for dist, extra in optional.EXTRAS.items():
@@ -152,8 +153,8 @@ def test_extras():
         assert Version(_floor(dist, reqs[0].specifier)) <= Version(pins[dist]), reqs[0]
     # paho-mqtt from 1.6 (as requirements.txt says for a source install, CI's paho1 job)
     assert Requirement(extras["mqtt"][0]).specifier.contains(Version("1.6.1"))
-    print("extras mqtt / ldap / oidc / tls / can / dbc / all hold requirements-optional.txt's "
-          "pins  OK")
+    print("extras mqtt / ldap / oidc / tls / can / dbc / sftp / smb / all hold "
+          "requirements-optional.txt's pins  OK")
 
 
 def test_metadata():

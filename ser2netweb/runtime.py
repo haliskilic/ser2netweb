@@ -472,6 +472,10 @@ _service_name = ""   # (and the service's name, for the Settings page's hints)
 # stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it.
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
+# ... and when that ran out before the traffic history was closed, it gets this long of its
+# own: what the lines recorded is closed with its footer (traffic that can't be written in
+# time is counted, a GAP)
+SHUTDOWN_HISTORY_TIMEOUT_S = 4.0
 # The admin UI's address can't be used at start-up (another program has the port, or the
 # address is not on this machine yet): the mappings run meanwhile, and the UI tries again
 # after a backoff of at most this many seconds (as a mapping's listener does)
@@ -491,6 +495,13 @@ async def stop_engine(state: AppState) -> None:
         await asyncio.wait_for(state.stop_engine(), timeout=limit)
     except asyncio.TimeoutError:
         state.log(f"shutting down: still not done after {limit:g} s, exiting anyway")
+        history = getattr(state, "history", None)
+        if history is not None:
+            try:
+                await asyncio.wait_for(history.close(SHUTDOWN_HISTORY_TIMEOUT_S - 1.0),
+                                       timeout=SHUTDOWN_HISTORY_TIMEOUT_S)
+            except (asyncio.TimeoutError, Exception) as e:
+                state.log(f"shutting down: the traffic history was not closed cleanly ({e!r})")
 
 
 def service_main(config_path: str, name: str = "ser2netweb") -> int:

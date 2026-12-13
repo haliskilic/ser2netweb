@@ -1711,6 +1711,8 @@ class RecordManager:
         # is still coming): prune_uploads() leaves them; _upload_lock keeps the two apart
         self._uploading: set[str] = set()
         self._upload_lock = threading.Lock()
+        # bus id -> held while a history replay's source is checked (one at a time per bus)
+        self._history_gates: dict[str, threading.Lock] = {}
         set_signal_hook(self._signal_hook)
 
     @property
@@ -1787,6 +1789,9 @@ class RecordManager:
             job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
                             audit=self.can.job_audit(bus_id), path=path,
                             log=self._logger(bus_id), name=name, discard=discard)
+            job.check()          # (the file is read here, not under the registry's lock)
+            self.jobs.check_room(job)
+            job.check_source()
             return self.jobs.add(job)
         except BaseException:
             if discard:
@@ -1796,6 +1801,60 @@ class RecordManager:
             if discard:   # (from now on the replay keeps it, or it is gone)
                 with self._upload_lock:
                     self._uploading.discard(_norm_path(os.path.dirname(path)))
+
+    def _history_source(self, bus_id: str) -> tuple[Any, Any, str]:
+        """(the reader of the bus's traffic history, a function that has its store write
+        what it collected or None, the line's key). JobError when there is no history."""
+        history = getattr(self.can.state, "history", None)
+        if history is None:
+            raise JobError("unavailable", "This server keeps no traffic history.")
+        from ..history.manager import bus_key
+        key = bus_key(bus_id)
+        store = history.store(key)
+
+        def flush() -> None:
+            from .history_replay import FLUSH_S
+            feed = getattr(self.can.hub(bus_id), "history", None)
+            if feed is not None:   # (what the hub queued for the history, handed over)
+                feed.sync()
+            store.flush().result(timeout=FLUSH_S)
+
+        return history.reader(key), (flush if store is not None else None), key
+
+    def history_replay(self, bus_id: str, spec: Any, *, user: str, role: str,
+                       peer: str = "") -> Any:
+        """Starts a replay of a time range or a session of the bus's traffic history into
+        the bus (history_replay.HistoryReplayJob; operators): the same job, policy, locks
+        and refusals as replay() of a file. Blocking: the history is written and read
+        (check_source) here, before the job registry's lock, which the bus pages wait for."""
+        from .history_replay import HistoryReplayJob
+        hub = self._hub(bus_id)
+        reader, flush, key = self._history_source(bus_id)
+        job = HistoryReplayJob(hub, spec, user=user, role=role, peer=peer,
+                               audit=self.can.job_audit(bus_id), reader=reader, flush=flush,
+                               log=self._logger(bus_id), key=key)
+        job.check()
+        self.jobs.check_room(job)   # (the limits first: the check of the source is costly)
+        with self._lock:
+            gate = self._history_gates.setdefault(bus_id, threading.Lock())
+        if not gate.acquire(blocking=False):
+            raise JobError("busy", "Another replay from the traffic history of this bus is "
+                           "being started; try again in a moment.")
+        try:
+            job.check_source()
+        finally:
+            gate.release()
+        return self.jobs.add(job)
+
+    def history_preview(self, bus_id: str, spec: Any) -> dict[str, Any]:
+        """What history_replay() of `spec` would send (history_replay.preview). Blocking."""
+        from .history_replay import HistoryReplaySpec, preview
+        if self.can.state.config.get_can_bus(bus_id) is None:
+            raise JobError("not-found", f"No such CAN bus: {bus_id}.")
+        if not isinstance(spec, HistoryReplaySpec):
+            spec = HistoryReplaySpec.from_dict(spec)
+        reader, flush, _key = self._history_source(bus_id)
+        return preview(reader, spec, flush=flush)
 
     def upload_path(self, bus_id: str, name: str) -> str:
         """Where a log file uploaded for a replay of the bus goes: <data>/can/<bus id>/replay/

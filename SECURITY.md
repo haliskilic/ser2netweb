@@ -48,8 +48,13 @@ untrusted networks prefer TCP with TLS, or a firewall.
 the OIDC client secret, the SMTP password, the webhook URL, each mapping's MQTT broker
 password and MQTT client key password, the TLS key passwords (a mapping's, the admin UI's),
 the cluster key (and, during a planned key change, the previous one), the
-session key (`secret_key`) that signs sign-ins and the two-factor sign-in key of each
-account that uses it. Local passwords are scrypt hashes; the REST API tokens are stored
+session key (`secret_key`) that signs sign-ins, the two-factor sign-in key of each
+account that uses it, and the traffic history's archive destinations' credentials
+(passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`). Of
+the backup passphrase only the public key it gives is kept: nothing on the node decrypts the
+encrypted configuration backups the destinations receive. The authentication key the
+passphrase gives is kept there too (`history.archive.backup_secret.auth`): it seals each
+backup, so whoever reads a destination can't forge one; the passphrase alone decrypts. Local passwords are scrypt hashes; the REST API tokens are stored
 only as hashes. `backups/` holds earlier copies of the file (a
 downloaded backup leaves out the session key), and the mappings export (operator role)
 holds the MQTT passwords and the MQTT and TLS key passwords. On the host the data folder is owner-only (POSIX
@@ -58,7 +63,8 @@ the copies: a copied data folder or Docker volume, a disk or VM image, a downloa
 an export. Keep them like a password vault. If one leaked:
 - change the third-party credentials where they are issued — the LDAP service account's
   password, the OIDC client secret, the SMTP password, the webhook URL (a new one from the
-  chat service), the MQTT broker accounts — and enter the new ones in ser2netweb;
+  chat service), the MQTT broker accounts, the archive destinations' accounts and keys — and
+  enter the new ones in ser2netweb;
 - set a new cluster key on every node (Settings → LAN cluster → *Generate a new key and
   save*, with "keep accepting the current one for 7 days" unticked);
 - Settings → Web UI access → *Sign out everyone*: a new session key, so a sign-in made

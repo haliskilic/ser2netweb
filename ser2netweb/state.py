@@ -44,6 +44,10 @@ from .config import (
     valid_mapping_id,
 )
 from .contentwatch import ContentWatch
+from .engine.replay import ReplayManager
+from .history.archive.manager import ArchiveManager
+from .history.capture import MappingLines
+from .history.manager import HistoryManager
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
@@ -715,6 +719,14 @@ class AppState:
         self.ports = PortWatcher(interval=2.0, on_change=self.supervisor.ports_changed)
         # the hubs of the CAN buses (ser2netweb/can/manager.py); none runs while there is no bus
         self.can = CanManager(self)
+        # the traffic history of every mapping and CAN bus (ser2netweb/history/)
+        self.history = HistoryManager(self)
+        # each mapping's runner records into its line (opened before the runner starts)
+        self.supervisor.history = MappingLines(self.history)
+        # a mapping's history played as a virtual device on a temporary port (#205)
+        self.replays = ReplayManager(self)
+        # ... and its archive destinations (ser2netweb/history/archive/)
+        self.archive = ArchiveManager(self)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
@@ -1577,6 +1589,7 @@ class AppState:
         await self.sequences.load()  # (the console jobs kept on disk; interrupted ones)
         await self.bootenv.load()  # (the snapshots of mappings that are gone)
         await self.captures.end_overdue()  # (before any of them is traced again)
+        await self.history.start()  # (the lines' stores, before any of them runs)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
         await self.can.start_all()
@@ -1587,6 +1600,7 @@ class AppState:
         await self.clockwatch.start()
         await self.updates.start()  # (nothing at all while updates.mode is off)
         await self.rollout.resume()  # (a rollout under way before a restart goes on)
+        await self.archive.start()  # (the archive destinations' uploads)
         # run an immediate pass, then hourly, to enforce log retention
         self._maint_task = asyncio.create_task(self._log_maintenance_loop(), name="log-maintenance")
         self._requests_task = asyncio.create_task(self._account_requests_loop(),
@@ -1608,6 +1622,7 @@ class AppState:
         for records in (self.view_records, self.console_writes, self.api_auth_failures):
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
+        await self.archive.close()       # (an upload under way ends here; its watermark stays)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
         # (a bootloader environment job waiting for saveenv's answer gets it first, at most
         # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
@@ -1621,6 +1636,8 @@ class AppState:
         await self.cluster.stop()
         await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
         await self.supervisor.stop_all()
+        await self.replays.close()  # (their ends are recorded in the lines' histories)
+        await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
         await changes.stop_background(self)   # (halted above: its thread is done by now)
         # (last: the power-on requests not answered yet get their tail — scaled to how many

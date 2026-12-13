@@ -344,8 +344,8 @@ def cookie_path(conn: Conn, path: str = "/") -> str:
 class ProxyMiddleware:
     """In front of every request and WebSocket: on a connection from a trusted proxy, the
     client address and the scheme from X-Forwarded-For / X-Forwarded-Proto; under the
-    public URL's path, root_path. Pure ASGI (it runs for WebSockets too, which
-    BaseHTTPMiddleware doesn't); the settings are read for each request, so a change in
+    public URL's path, root_path. Pure ASGI, and it runs for WebSockets too (which
+    GuardMiddleware leaves to their handlers); the settings are read for each request, so a change in
     Settings applies at once."""
 
     def __init__(self, app: ASGIApp, state: AppState) -> None:

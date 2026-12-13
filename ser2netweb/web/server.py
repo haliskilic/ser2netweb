@@ -9,19 +9,21 @@ anonymous pseudo-user (see auth.anonymous_user) and role checks still apply.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import os
 import re
 import time
 import urllib.parse
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Awaitable, Callable, cast
 
 from markupsafe import Markup, escape
 from starlette.applications import Starlette
+from starlette.datastructures import MutableHeaders
 from starlette.middleware import Middleware
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, changes, clock, i18n, licences
@@ -36,9 +38,7 @@ from .routes.forms import escaped_text, in_text_box
 from .starlette_compat import RequestBodyLimitMiddleware
 
 if TYPE_CHECKING:
-    from starlette.middleware.base import RequestResponseEndpoint
-    from starlette.requests import Request
-    from starlette.responses import Response
+    from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
     from ..config import ApiToken, AppConfig
     from ..state import AppState
@@ -68,7 +68,9 @@ _CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                        # a fleet rollout's install request (signed only: routes/cluster.py)
                        "/api/cluster/update/install",
                        # a Fleet updates page's check and approval (signed only; 3.5.0)
-                       "/api/cluster/update/check", "/api/cluster/update/approve"}
+                       "/api/cluster/update/check", "/api/cluster/update/approve",
+                       # the traffic history read through another node (signed only; 3.6.0)
+                       "/api/cluster/history"}
 # ... and the files of the update relay, by their version and name (GET only)
 _CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | _CLUSTER_PEER_PATHS
@@ -163,30 +165,149 @@ def _monitoring_refusal(request: Request, path: str) -> PlainTextResponse | None
                              headers={"WWW-Authenticate": 'Bearer realm="ser2netweb"'})
 
 
-async def _answer(request: Request, call_next: RequestResponseEndpoint,
-                  state: AppState, user: str, via: str) -> Response:
-    """The handler's answer. One that failed with an exception (answered 500 by
-    server_error) is logged here, as the request line it would have had; its traceback
-    reaches all.log through uvicorn's error log (logsetup.LibraryLogHandler). `user` and
-    `via`: who writes what the handler saves to config.json (changes.set_author: the
-    change history's author of a version)."""
+class _Head:
+    """The head of a response on its way out (its http.response.start message) for what
+    sets headers and cookies on a Response (auth.set_cookie, auth.move_session,
+    GuardMiddleware._security_headers): `headers` changes the message's own header list,
+    set_cookie / delete_cookie add what a Starlette Response would."""
+
+    def __init__(self, message: Message) -> None:
+        self.status_code = int(message["status"])
+        message["headers"] = raw = list(message.get("headers") or [])
+        self.headers = MutableHeaders(raw=raw)
+
+    def _cookies_of(self, made: Response) -> None:
+        for value in made.headers.getlist("set-cookie"):
+            self.headers.append("set-cookie", value)
+
+    def set_cookie(self, *args: object, **kwargs: object) -> None:
+        made = Response()
+        made.set_cookie(*args, **kwargs)  # type: ignore[arg-type]
+        self._cookies_of(made)
+
+    def delete_cookie(self, *args: object, **kwargs: object) -> None:
+        made = Response()
+        made.delete_cookie(*args, **kwargs)  # type: ignore[arg-type]
+        self._cookies_of(made)
+
+
+async def _answer(app: ASGIApp, request: Request, scope: Scope, receive: Receive,
+                  send: Send, state: AppState,
+                  on_head: Callable[[Response], Awaitable[None] | None], *,
+                  user: str, via: str) -> None:
+    """Run the handler. `on_head` gets its answer's head (status and headers, which it may
+    change) before it is sent. A handler that fails with an exception before it answered
+    (answered 500 by server_error) is logged here, as the request line it would have had;
+    one that fails while its answer is under way (a download whose file can't be read on)
+    is logged as broken off, and the exception goes on: the connection is aborted, so the
+    client sees an incomplete answer, never a complete one. The traceback reaches all.log
+    through uvicorn's error log (logsetup.LibraryLogHandler). `user` and `via`: who writes
+    what the handler saves to config.json (changes.set_author: the change history's author
+    of a version; reset once the answer is done, as the handler runs in this context)."""
+    started = False
     ip = client_ip(request)
     author = changes.set_author(user, via, ip, f"{request.method} {proxy.route_path(request)}")
+
+    async def send_head(message: Message) -> None:
+        nonlocal started
+        if message["type"] == "http.response.start":
+            started = True
+            done = on_head(cast(Response, _Head(message)))
+            if done is not None:
+                await done
+        await send(message)
+
     try:
-        return await call_next(request)
+        await app(scope, receive, send_head)
     except Exception as e:
-        state.log(f"HTTP {ip} {request.method} {proxy.route_path(request)} -> 500 "
+        what = "broken off" if started else "500"
+        state.log(f"HTTP {ip} {request.method} {proxy.route_path(request)} -> {what} "
                   f"({type(e).__name__}: {e})")
         raise
     finally:
         changes.reset_author(author)
 
 
-class GuardMiddleware(BaseHTTPMiddleware):
-    """Single gate: cross-site refusal + CSRF + setup-redirect + session auth + security
-    headers + csrf cookie."""
+def _has_body(scope: Scope) -> bool:
+    """Does the request carry a body (a length above 0, or chunked)?"""
+    for k, v in scope.get("headers") or ():
+        if k == b"content-length":
+            return v.strip() not in (b"", b"0")
+        if k == b"transfer-encoding":
+            return True
+    return False
 
-    _cross_site_log: netguard.LogEvery | None = None
+
+async def until_gone(run: Callable[[Receive, Send], Awaitable[None]], scope: Scope,
+                     receive: Receive, send: Send) -> None:
+    """Handle a request (`run(receive, send)`); once its answer has begun, a client that
+    goes away before the answer's end ends it: the handling is cancelled, so a streamed
+    answer's generator closes and its finally blocks run (a CAN bus's live pcapng stream
+    lets go of its session, a history download of its place). Starlette 1.x does this for
+    a StreamingResponse itself; Starlette before it (0.46, Debian 13) doesn't with an ASGI
+    2.4 server, and a quiet stream went on for a client long gone. BaseHTTPMiddleware,
+    which GuardMiddleware was up to 3.5, did it for every answer. The watch reads `receive`
+    only once the answer has begun and the handler has had the request's body; a
+    disconnect after the answer's last byte (a background task's time) is no reason."""
+    head, body = asyncio.Event(), asyncio.Event()
+    flags = {"done": False, "gone": False}
+    if not _has_body(scope):
+        body.set()
+
+    async def recv() -> Message:
+        message = await receive()
+        if message["type"] != "http.request" or not message.get("more_body"):
+            body.set()
+        return message
+
+    async def snd(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            head.set()
+        elif message["type"] == "http.response.body" and not message.get("more_body"):
+            flags["done"] = True
+        await send(message)
+
+    task = asyncio.ensure_future(run(recv, snd))
+
+    async def watch() -> None:
+        await head.wait()
+        await body.wait()   # (the handler had the body: what comes now is its end, or none)
+        while not flags["done"]:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                if not flags["done"]:
+                    flags["gone"] = True
+                    task.cancel()
+                return
+
+    watcher = asyncio.ensure_future(watch())
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not flags["gone"]:   # (this request's own handling was cancelled)
+            raise
+    finally:
+        watcher.cancel()
+
+
+class GuardMiddleware:
+    """Single gate: cross-site refusal + CSRF + setup-redirect + session auth + security
+    headers + csrf cookie. A pure ASGI middleware: the handler's answer goes to the client
+    as it is made, and one that fails on the way (a streamed download) aborts the
+    connection instead of ending as if it were complete (what Starlette's
+    BaseHTTPMiddleware, which this was up to 3.5, does with a body that raises); a client
+    that goes away before its answer ends ends the handling (until_gone)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._cross_site_log: netguard.LogEvery | None = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":   # (WebSockets check in their handler, lifespan)
+            await self.app(scope, receive, send)
+            return
+        await until_gone(lambda rcv, snd: self.dispatch(Request(scope, rcv), scope, rcv, snd),
+                         scope, receive, send)
 
     def _cross_site_note(self, state: AppState) -> netguard.LogEvery:
         """Refused cross-site requests are logged at most once a minute."""
@@ -194,7 +315,8 @@ class GuardMiddleware(BaseHTTPMiddleware):
             self._cross_site_log = netguard.LogEvery(lambda msg: state.log(msg))
         return self._cross_site_log
 
-    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+    async def dispatch(self, request: Request, scope: Scope, receive: Receive,
+                       send: Send) -> None:
         state = request.app.state.appstate
         cfg = state.config
         # the path the UI's routes see: without the public URL's path when the request came
@@ -204,23 +326,20 @@ class GuardMiddleware(BaseHTTPMiddleware):
         # JSON REST API (/api/v1): bearer-token auth, no cookie session, no CSRF — and
         # English, like the logs (only the web UI is translated).
         if path.startswith("/api/v1"):
-            response = await self._dispatch_api(request, call_next, cfg, path)
-            self._security_headers(response, state, path, request)
-            return response
+            await self._dispatch_api(request, scope, receive, send, state, cfg, path)
+            return
 
         lang = i18n.negotiate(auth.cookie(request, i18n.COOKIE),
                               request.headers.get("accept-language"), cfg.admin_ui.language)
         request.state.lang = lang
         token = i18n.set_language(lang)
         try:
-            response = await self._dispatch_ui(request, call_next, state, cfg, path)
+            await self._dispatch_ui(request, scope, receive, send, state, cfg, path)
         finally:
             i18n.reset(token)
-        self._security_headers(response, state, path, request)  # also on a refusal or a redirect
-        return response
 
-    async def _dispatch_ui(self, request: Request, call_next: RequestResponseEndpoint,
-                           state: AppState, cfg: AppConfig, path: str) -> Response:
+    async def _dispatch_ui(self, request: Request, scope: Scope, receive: Receive, send: Send,
+                           state: AppState, cfg: AppConfig, path: str) -> None:
         ip = client_ip(request)
         early = self._gate_ui(request, state, cfg, path)
         if early is not None:  # refused or sent elsewhere before any handler ran
@@ -230,14 +349,25 @@ class GuardMiddleware(BaseHTTPMiddleware):
             if mode == "all" or logs_request(mode, request.method, path, early.status_code):
                 state.log_refused((ip, early.status_code),
                                   f"HTTP {ip} {request.method} {path} -> {early.status_code}")
-            return early
+            self._security_headers(early, state, path, request)  # also on a refusal
+            await early(scope, receive, send)
+            return
+
+        def on_head(response: Response) -> None:
+            self._ui_head(request, response, state, cfg, path, ip)
+            self._security_headers(response, state, path, request)
 
         user = getattr(request.state, "user", None)
-        response = await _answer(
-            request, call_next, state,
-            (user.username if user.source != "anonymous" else "(no login)") if user else "",
-            changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
+        await _answer(
+            self.app, request, scope, receive, send, state, on_head,
+            user=(user.username if user.source != "anonymous" else "(no login)") if user else "",
+            via=changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
 
+    @staticmethod
+    def _ui_head(request: Request, response: Response, state: AppState, cfg: AppConfig,
+                 path: str, ip: str) -> None:
+        """A web UI answer's head on its way out: its all.log line, the CSRF cookie and
+        header, a 2.8 session cookie moved."""
         # all.log: every state-changing request, plus meaningful page loads (skip the
         # static assets and the periodic poll endpoints), or less (admin_ui.request_log)
         if logs_request(cfg.admin_ui.request_log, request.method, path, response.status_code):
@@ -260,7 +390,6 @@ class GuardMiddleware(BaseHTTPMiddleware):
             response.headers["X-CSRF-Token"] = request.state.csrf_token
         if request.state.legacy_session is not None:
             auth.move_session(response, request, cfg, request.state.legacy_session)
-        return response
 
     def _gate_ui(self, request: Request, state: AppState, cfg: AppConfig,
                  path: str) -> Response | None:
@@ -304,9 +433,8 @@ class GuardMiddleware(BaseHTTPMiddleware):
 
         # CSRF: API/HTMX endpoints must carry a matching X-CSRF-Token header.
         # Plain HTML form posts (login/setup/settings/logout) carry _csrf in the
-        # body and are validated inside their handlers — the body must NOT be read
-        # here, since doing so in a BaseHTTPMiddleware drains the stream before the
-        # route handler can parse the form.
+        # body and are validated inside their handlers — the body is NOT read here:
+        # the handler reads it, once.
         if request.method in ("POST", "PUT", "DELETE", "PATCH") and path.startswith("/api/") \
                 and not _cluster_peer(path):  # peer-to-peer calls: key-authed, no cookie
             if not auth.csrf_token_matches(request, request.headers.get("x-csrf-token")):
@@ -334,29 +462,32 @@ class GuardMiddleware(BaseHTTPMiddleware):
                 request.state.user = user  # available to handlers for role checks
         return None
 
-    async def _dispatch_api(self, request: Request, call_next: RequestResponseEndpoint,
-                            cfg: AppConfig, path: str) -> Response:
+    async def _dispatch_api(self, request: Request, scope: Scope, receive: Receive,
+                            send: Send, state: AppState, cfg: AppConfig, path: str) -> None:
         """Gate for the JSON REST API: bearer-token auth, no cookies/CSRF, JSON errors.
         The token found (config.ApiToken) is request.state.api_token: its role and its
         name for the audit log. Requests are logged to all.log (but the successful polls
         of API_QUIET_PATHS), refusals one line per address and kind a minute; one refused
         for its token is recorded in the audit log too (api_auth_failed, bounded)."""
-        state = request.app.state.appstate
         ip = client_ip(request)
         early, token = self._gate_api(request, cfg, state, path)
+        by = f" by {token.audit_label}" if token is not None else ""
         if early is not None:
-            by = f" by {token.audit_label}" if token is not None else ""
             state.log_refused((ip, early.status_code),
                               f"HTTP {ip} {request.method} {path} -> {early.status_code}{by}")
-            return early
-        response = await _answer(request, call_next, state,
-                                 token.audit_label if token is not None else "",
-                                 changes.VIA_REST)
-        if not (request.method in ("GET", "HEAD") and response.status_code < 400
-                and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
-            by = f" by {token.audit_label}" if token is not None else ""
-            state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
-        return response
+            self._security_headers(early, state, path, request)
+            await early(scope, receive, send)
+            return
+
+        def on_head(response: Response) -> None:
+            if not (request.method in ("GET", "HEAD") and response.status_code < 400
+                    and (path in API_QUIET_PATHS or API_QUIET_PATTERN.fullmatch(path))):
+                state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
+            self._security_headers(response, state, path, request)
+
+        await _answer(self.app, request, scope, receive, send, state, on_head,
+                      user=token.audit_label if token is not None else "",
+                      via=changes.VIA_REST)
 
     @staticmethod
     def _gate_api(request: Request, cfg: AppConfig, state: AppState,
@@ -507,9 +638,8 @@ async def server_error(request: Request, exc: Exception) -> PlainTextResponse | 
 def build_app(state: AppState) -> Starlette:
     templates = make_templates()
     routes = build_routes(templates, state, STATIC_DIR)
-    # The body limit holds for every route, and sits inside GuardMiddleware: in front of
-    # it (Starlette(max_body_size=...)), a body over the limit would reach the handler as
-    # an exception group from BaseHTTPMiddleware's receive, a 500 instead of the 413.
+    # The body limit holds for every route, and sits inside GuardMiddleware, so its 413
+    # gets the security headers like every other answer.
     # ProxyMiddleware goes first: the client address, the scheme and the path prefix of a
     # request through a reverse proxy are what every check after it sees
     middleware = [Middleware(proxy.ProxyMiddleware, state=state),

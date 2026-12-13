@@ -466,6 +466,9 @@ pre.licence-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: 
 .send-grid > label.narrow { flex: 0 1 9rem; }
 /* a part of a tab (send a frame, the periodic list, ...) */
 .can-box { border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px 2px; margin: 0 0 12px; }
+dialog.can-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; padding: 14px 16px 6px; width: min(640px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; }
+dialog.can-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
 .can-connect[open] { border: 1px solid var(--border); border-radius: 8px; padding: 4px 14px 8px; background: var(--panel2); }
 .send-flags { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin-bottom: 10px; }
 .send-flags label.chk { margin: 0; }
@@ -588,6 +591,54 @@ tr.live-removed td.col-name > span:first-child { text-decoration: line-through; 
    where the column is narrow */
 .btn-group.live-actions { flex-wrap: wrap; justify-content: flex-end; }
 .row-actions .live-actions .btn { white-space: normal; text-align: center; }
+/* the Replay box of a History tab (_replay.html): its number fields stay narrow */
+.replay input[type=number] { width: 7rem; }
+/* ... and its fields stay in a narrow History tab (a mode's long name: the select wraps
+   under its label and takes the tab's width at most) */
+.replay .toolbar > label { max-width: 100%; }
+.replay select { max-width: 100%; }
+/* the traffic history's History tab (_history.html, static/history.js): the header facts,
+   the events (line events and gaps stand out, Modbus decoded under the bytes) */
+.history-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin-bottom: 8px; }
+.history-facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 0; flex: 1 1 24rem; min-width: 0; }
+.history-facts > div { min-width: 0; }
+.history-facts dt { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .4px; }
+.history-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.history-admin { margin: 8px 0; }
+.history-admin summary { cursor: pointer; color: var(--muted); }
+.history-admin form { margin: 8px 0; display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.history-admin input.narrow { width: 7rem; }
+.history-filters input[type="datetime-local"] { min-width: 0; }
+.history-toolbar { flex-wrap: wrap; }
+.history-continue { margin: 6px 0; }
+.history-scroll { max-height: 70vh; overflow: auto; }
+table.history-events td { padding: 4px 8px; font-size: 12.5px; }
+table.history-events td.h-content { min-width: 16rem; }
+table.history-events .h-text { color: var(--muted); white-space: pre-wrap; }
+table.history-events .h-modbus { color: var(--info); }
+table.history-events .h-modbus.bad { color: var(--err); }
+table.history-events tr.h-line_event td, table.history-events tr.h-clock td,
+table.history-events tr.h-mark td { background: var(--panel2); }
+table.history-events tr.h-gap td { color: var(--warn); background: rgba(210,153,34,.10); }
+table.history-events tr.h-session_open td, table.history-events tr.h-session_close td { color: var(--info); }
+table.history-events td.h-dir { text-align: center; }
+table.history-sessions tr.history-session { cursor: pointer; }
+table.history-sessions tr.history-session:focus-visible td { outline: 2px solid var(--accent); outline-offset: -2px; }
+.history-privacy { margin-top: 10px; font-size: 12px; }
+.history-cover-hint { margin: 0 0 8px; }
+table.history-sessions .h-replay { margin-left: 4px; }
+.history-filters input[type="datetime-local"] { width: 100%; min-width: 0; }
+.history-filters .history-jump { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
+.history-filters .history-jump input { width: auto; }
+table.history-lines td .sub, table.history-deleted td .sub { color: var(--muted); font-size: 12px; margin-top: 2px; }
+table.history-lines form.inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+table.history-lines form.inline input.narrow { width: 6.5rem; }
+/* a row's buttons wrap where its cell (or, on a phone, its card) is narrower than they are:
+   a window just wide enough for the table, a mapping's eight buttons */
+.row-actions .btn-group { flex-wrap: wrap; }
+@media (max-width: 940px) {
+  table.history-events td.h-content { min-width: 0; }
+}
 /* the change history (changes.html): a mapping's, CAN bus's or settings section's differences,
    with its Restore under them */
 .change-item { margin: 0 0 10px; }

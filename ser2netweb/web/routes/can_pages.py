@@ -195,6 +195,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         from ...can.bittiming import CONTROLLERS
         from .can import caller_of_session
         from .can_toolspec import choice_labels, tool_forms
+        from .history import history_context
+        from ...history.manager import bus_key
         caller = caller_of_session(request)
         return ctx.render(
             request, "can_bus.html", bus=bus, st=st, live=live, shell_name=shell_name,
@@ -208,6 +210,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             me=caller.user if caller is not None else "",
             personal_tokens_off=state.config.personal_tokens_enabled is not True,
             mappings=list(state.config.mappings), live_box=ops.can_bus_live_box(state, bus.id),
+            history=history_context(state, request, bus_key(bus.id), bus.label()),
             **roles(request))
 
     async def header(request: Request) -> Response:

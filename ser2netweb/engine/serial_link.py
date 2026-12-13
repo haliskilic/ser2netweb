@@ -28,6 +28,10 @@ The link's state, for the runner and anything built on it:
     logged when it differs from the last open's.
 While the port can't be opened, the log says so once, again only when the error changes or
 every FAILING_SUMMARY_S (FailureLog), and how long it was down once it opens again.
+
+``history`` (the runner's traffic history line) gets a LINE_EVENT for each open
+(port-open: device, settings), close (port-close) and failure (port-error: error, lost:
+the open port went away); a failed open again with the same error is not recorded twice.
 """
 from __future__ import annotations
 
@@ -38,6 +42,7 @@ import sys
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional
 
+from ..history.capture import NULL_LINE
 from . import portdiag, portlist, serial_io
 
 if TYPE_CHECKING:
@@ -181,6 +186,8 @@ class SerialLink:
         # no open has failed since (a hang-up, if the first try opens the same device)
         self._rdev: Optional[int] = None
         self._lost_rdev: Optional[int] = None
+        self.history: Any = NULL_LINE  # the runner's traffic history line
+        self._error_said = ""  # the last port-error recorded (not again while the same)
 
     @property
     def is_open(self) -> bool:
@@ -234,6 +241,9 @@ class SerialLink:
             st.state = "device-missing" if portdiag.missing(e) else "reconnecting"
             self._lost_rdev = None
         self._failures.failed(str(e))
+        if was_open or str(e) != self._error_said:
+            self._error_said = str(e)
+            self.history.event("port-error", error=str(e), lost=was_open)
         # (worked out at every failed open: the same error can come to mean something else,
         # a user just added to the device's group needs a restart)
         st.hint = None if was_open else await asyncio.to_thread(explain, e, self.settings)
@@ -266,6 +276,8 @@ class SerialLink:
         portdiag.opened(serial, self.owner, device)
         self._log(f"serial open: {device} @ {self.settings.compact()}"
                   f"{self._failures.recovered()}")
+        self._error_said = ""
+        self.history.event("port-open", device=device, settings=self.settings.compact())
         self._notes(notes)
         if changed:
             self._changed(serial)
@@ -280,6 +292,7 @@ class SerialLink:
         self.device = ""
         self.status.warnings = ()
         if had_serial:
+            self.history.event("port-close")
             self._changed(None)
         if w is not None:
             await close_stream(w, self._log)

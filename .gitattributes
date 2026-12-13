@@ -1,3 +1,5 @@
-# The CAN log golden files are compared byte for byte, line ends included: checked out
-# as they are stored, never converted (Git for Windows converts LF to CRLF by default).
+# The CAN log and traffic history golden files are compared byte for byte, line ends
+# included: checked out as they are stored, never converted (Git for Windows converts LF to
+# CRLF by default).
 tests/fixtures/can/** -text
+tests/fixtures/history/** -text

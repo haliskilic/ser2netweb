@@ -30,8 +30,13 @@ from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
+from .routes import replay as replay_routes
+from .routes import archive as archive_routes
+from .routes import history as history_routes
+from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
+from .routes.common import acting_user
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
 from .routes.system import METRICS_TYPE, metrics_text
@@ -52,7 +57,8 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "console-sequences", "change-history", "content-alerts",
+                "fleet", "history-replay", "traffic-history", "history-archive",
+                "history-fleet", "console-sequences", "change-history", "content-alerts",
                 "bootloader-env")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env",)
@@ -267,6 +273,7 @@ def build_api_routes(state: AppState) -> list[Route]:
                     raise ConfigError(conflict)
         except ConfigError as e:  # not saved: not created either
             return _not_saved(e)
+        await ops.record_change(state, mapping.id, "added", acting_user(request))
         await state.supervisor.apply_mapping(mapping)
         state.log(f"api: mapping created: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_create", f"{mapping.name} (live)",
@@ -324,6 +331,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         if not existing:
             return JSONResponse({"error": "not_found"}, status_code=404)
         same = existing.to_dict() == mapping.to_dict()
+        if not same:
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping updated: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_update", f"{mapping.name} (live)",
@@ -409,6 +418,8 @@ def build_api_routes(state: AppState) -> list[Route]:
             return _not_saved(e)
         except ops.StaleRevision:
             return JSONResponse(_STALE, status_code=412)
+        if not same:
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping patched: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_patch", f"{mapping.name} (live)",
@@ -421,7 +432,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         mid = request.path_params["mid"]
         try:
             removed = await ops.delete_mapping(
-                state, mid, expected=lambda m: _if_match(request, state, m))
+                state, mid, expected=lambda m: _if_match(request, state, m),
+                user=acting_user(request))
         except ConfigError as e:  # not deleted
             return _not_saved(e)
         except ops.StaleRevision:
@@ -456,7 +468,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         return JSONResponse(live_answer(live.MAPPING, mid, outcome,
@@ -507,7 +519,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=mids, can_buses=bids, ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         out: dict[str, Any] = {**outcome.to_json(), "count": len(outcome.changed),
@@ -527,7 +539,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, acting_user(request))
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -620,7 +632,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({"error": "validation", "detail": "minutes: a number from 1 to "
                                  f"{config.CAPTURE_MAX_S // 60} is expected"}, status_code=400)
         try:
-            until = await state.captures.begin(mid, minutes * 60)
+            until = await state.captures.begin(mid, minutes * 60, acting_user(request))
         except capture.CaptureRefused as e:
             if e.code == "not_found":
                 return JSONResponse(_NOT_FOUND, status_code=404)
@@ -648,7 +660,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse(_NOT_FOUND, status_code=404)
         warning = ""
         try:
-            ended = await state.captures.end(mid)
+            ended = await state.captures.end(mid, user=acting_user(request))
         except ConfigError as e:  # ended, but config.json could not keep it
             ended, warning = True, str(e)
         if ended:
@@ -696,7 +708,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({**answer, "rows": rows, "summary": ops.import_counts(rows),
                                  "valid": problem is None, "problem": problem, "applied": False})
         try:
-            rows, _new, _edit = await ops.import_mappings(state, plan, mode)
+            rows, _new, _edit = await ops.import_mappings(state, plan, mode, acting_user(request))
         except ConfigError as e:
             return JSONResponse({**answer, "error": "validation", "detail": str(e),
                                  "applied": False}, status_code=400)
@@ -764,7 +776,8 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     async def info(request: Request) -> JSONResponse:
         # (1.9.0: this node's name and id, and what the calling token is - its role and
-        # scope - which another node's Fleet updates page shows)
+        # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
+        # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
@@ -772,7 +785,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
-                                        "scope": auth.token_scope(token)}})
+                                        "scope": auth.token_scope(token),
+                                        "scopes": list(auth.token_scopes(token))}})
 
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
@@ -822,6 +836,15 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # a mapping's traffic history replayed as a virtual device, its jobs (routes/replay.py)
+        *replay_routes.api_routes(state),
+        # the traffic history's archive destinations (routes/archive.py; before the
+        # history's /history/{key})
+        *archive_routes.api_routes(state),
+        # the traffic history (routes/history.py)
+        # (the other nodes' history first: /history/{key} would take /history/overview)
+        *history_nodes_routes.api_routes(state),
+        *history_routes.api_routes(state),
         # the console's command library, sequences, jobs and file transfers
         *console_routes.api_routes(state),
         # the change history: the configuration's versions, differences, a restore
@@ -1136,9 +1159,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(replay_routes.openapi_schemas())
+    schemas.update(history_routes.openapi_schemas())
+    schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
+    schemas.update(history_nodes_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1375,6 +1402,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "TooManyRequests": _json("Error", "Too many failed attempts from this address or for "
                                           "this user name, or too many at the same time "
                                           "(too_many_attempts, busy): wait a few minutes."),
+        "HistoryBusy": {**_json("Error", "Too many traffic history reads or downloads run "
+                                         "now, the caller's own or everybody's (busy): try "
+                                         "again after Retry-After seconds."),
+                        "headers": {"Retry-After": {"description": "seconds to wait",
+                                                    "schema": {"type": "integer"}}}},
+        "InsufficientStorage": _json("Error", "No room on the data disk for what the call "
+                                              "makes (insufficient_storage): a traffic "
+                                              "history download in BLF."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1486,11 +1521,23 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
                                             "`name`, `id` and `caller` here, "
+                                            "`traffic-history` (1.10.0): the /history/... "
+                                            "calls and the token scope History: read, "
+                                            "`history-archive` (1.10.0): the "
+                                            "/history/archive/... calls, "
+                                            "`history-fleet` (1.10.0): the history of the "
+                                            "cluster's and the remote nodes through this one "
+                                            "(/history/overview, /history/search, "
+                                            "/history/nodes/...), tokens with several scopes "
+                                            "(`caller.scopes` here, `scopes` in POST "
+                                            "/fleet/enroll, /scoped-tokens), "
                                             "`console-sequences` (1.10.0): the console's "
                                             "command library, sequences, jobs and "
                                             "XMODEM/YMODEM transfers under /console/..., "
                                             "`change-history` (1.10.0): /config/versions, "
-                                            "/config/diff, /config/restore), "
+                                            "/config/diff, /config/restore, "
+                                            "`content-alerts` (1.10.0): a mapping's "
+                                            "`options.content_rules`, "
                                             "`bootloader-env` (1.10.0): a board's bootloader "
                                             "environment under /bootenv/... and "
                                             "/mappings/{id}/bootenv..., the token scope "
@@ -1716,8 +1763,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **replay_routes.openapi_paths(op),
+            **history_routes.openapi_paths(op),
+            **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),
+            **history_nodes_routes.openapi_paths(op),
         },
     }

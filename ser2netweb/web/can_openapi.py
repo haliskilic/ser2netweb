@@ -812,7 +812,8 @@ def record_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                    q("direction", enum=["all", "rx", "tx"]),
                                    q("gap_ms", "number"), q("loop_gap_ms", "number"),
                                    q("step", "boolean"), q("late_ms", "number"),
-                                   q("format"), q("max_age_ms", "integer")],
+                                   q("format"), q("max_age_ms", "integer"),
+                                   q("asap", "boolean", "as fast as the bus takes them")],
                        description="As the token's user, through the bus's transmit policy "
                                    "and locks. JSON {\"file\": a recording of the bus, "
                                    "...the replay's settings}; or the log file itself as the "
@@ -821,6 +822,28 @@ def record_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                    "settings as query parameters. 409 with reason: stopped, "
                                    "listen-only, tx-disabled, locked, busy."),
         },
+        "/can/buses/{bid}/replays/history": {"parameters": [bid], "post": op(
+            "Replay the bus's traffic history into the bus", ("201", "CanJob", "started"),
+            *capture_errors, write=True, body=body("CanHistoryReplay"),
+            description="A time range or one session of the bus's traffic history, as the "
+                        "token's user (operator or admin), through the bus's transmit policy "
+                        "and locks: the same replay job as a file's (listed and controlled "
+                        "under .../replays/{job}; result.source history). Frames that never "
+                        "reached the bus and error frames are never sent. 404 for a bus "
+                        "without a history or a session it no longer has; 409 with reason: "
+                        "stopped, listen-only, tx-disabled, locked, busy.")},
+        "/can/buses/{bid}/replays/history/preview": {"parameters": [bid], "get": op(
+            "What a replay of the bus's traffic history would send",
+            ("200", "CanHistoryPreview", "frames, rx, tx, first and last time, ids"),
+            "BadRequest", "NotFound", operator=True,
+            parameters=[q("from", text="ns since the epoch or RFC 3339"),
+                        q("to", text="ns since the epoch or RFC 3339 (default: now)"),
+                        q("session", "integer", "a session of the history"),
+                        q("direction", enum=["all", "rx", "tx"],
+                          text="default all (tx with a session)"),
+                        q("ids"), q("exclude", "boolean")],
+            description="Counted for at most a few seconds: `complete` false when it "
+                        "stopped there. Operator and admin tokens.")},
         "/can/buses/{bid}/replays/{job}": {"parameters": [bid, job], "get": op(
             "A replay's progress", ("200", "CanJob", "result: frames, sent, late, lag, "
                                                  "position_s, paused, step_mode"),
@@ -901,11 +924,27 @@ def record_schemas() -> dict[str, Any]:
                           post_s={"type": "number", "nullable": True}),
         "CanCaptures": obj("captures (CanJob, newest first).", id=s, captures=arr),
         "CanFire": obj("detail: a text for the file's note.", detail=s),
-        "CanReplay": obj("file (a recording of the bus), speed, loops (0 endless), start_s, "
+        "CanReplay": obj("file (a recording of the bus), speed, asap (as fast as the bus "
+                         "takes them, the times ignored), loops (0 endless), start_s, "
                          "end_s, ids, exclude, remap {id: id}, bus, direction (all, rx, tx), "
                          "gap_ms, loop_gap_ms, step, late_ms, format, max_age_ms.",
-                         file=s, speed=n, step=b),
+                         file=s, speed=n, step=b, asap=b),
         "CanReplays": obj("replays (CanJob, newest first), upload_max.", id=s, replays=arr),
+        "CanHistoryReplay": obj("from, to (ns since the epoch as a number or text, or RFC "
+                                "3339; to: default now, never later), session (a session of "
+                                "the history: its own frames, with direction all or rx also "
+                                "those received while it was open), direction (all, rx: "
+                                "frames received from the bus, tx: frames ser2netweb's "
+                                "sessions sent; default all, tx with a session), speed, asap "
+                                "(as fast as the bus takes them), loops (0 endless), start_s, "
+                                "end_s (from the range's first frame), ids, exclude, remap "
+                                "{id: id}, gap_ms, loop_gap_ms, step, late_ms, max_age_ms. "
+                                "from or session is needed.", session={"type": "integer"},
+                                speed=n, asap=b, step=b),
+        "CanHistoryPreview": obj("id, frames, rx, tx, skipped, first_ts, last_ts (ns as "
+                                 "text), duration_s, ids [{id, count}], distinct_ids, "
+                                 "complete, from, to, session.", frames={"type": "integer"},
+                                 complete=b),
         "CanReplayStep": obj("count: frames, 1 to 10000.", count={"type": "integer"}),
         "CanReplayStepMode": {"type": "object", "required": ["on"], "properties": {"on": b}},
         "CanTimelines": obj("timelines (CanTimeline, newest first), sources {buses [id, "

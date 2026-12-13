@@ -98,7 +98,11 @@ tls = ["cryptography>=43.0.0"]               # self-signed certificates in-proce
 # databases (DBC files need neither: ser2netweb reads them itself)
 can = ["python-can>=4.6.1"]                  # 4.6.0: slcan refuses a classic bit rate
 dbc = ["cantools>=40.0.0"]
-all = ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc]"]
+# the traffic history's archive destinations over SFTP and SMB (a folder, FTPS, WebDAV and
+# S3 need neither)
+sftp = ["asyncssh[bcrypt]>=2.20.0"]          # Debian 13; bcrypt: OpenSSH keys with a passphrase
+smb = ["smbprotocol>=1.9.0"]                 # EPEL 10
+all = ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc,sftp,smb]"]
 
 [project.scripts]
 ser2netweb = "ser2netweb.cli:main"

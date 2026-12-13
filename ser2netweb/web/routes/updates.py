@@ -285,7 +285,9 @@ def view(state: AppState) -> dict[str, Any]:
             # (root's installer trusts no cluster node: a release from one is installed
             # only when a source it trusts has the same)
             "peers_untrusted": [x.label() for x in s.sources if x.kind == "peer"]
-            if trusted is not None else []}
+            if trusted is not None else [],
+            # folders of another system kept in config.json, not used here
+            "elsewhere": [_source_label(e) for e in s.elsewhere]}
 
 
 def confirm(state: AppState, version: str) -> dict[str, Any]:

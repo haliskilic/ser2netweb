@@ -292,9 +292,28 @@ PORTABLE = [
     "test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
     "test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
     "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
-    "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
+    "test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
+    "test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
+    "test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
+    "test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
+    "test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
+    "test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
+    "test_history_capture.py",  # what serial/network lines record: sessions, data, events
+    "test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "test_history_events.py",   # line events with the acting user, the lines' wiring
+    "test_history_replay.py",   # a line's history replayed as a virtual device (#205)
+    "test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
+    "test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
+    "test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
+    "test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
+    "test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
+    "test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
+    "test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
     "test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
+    "test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
@@ -306,6 +325,7 @@ SOCAT = [
     "test_options_engine.py",
     "test_access_priority.py",
     "test_fullduplex.py",
+    "test_history_perf.py",     # 24 full-duplex bridges, history off vs on (PTYs)
     "test_v2_transports.py",
     "test_tls_bridge.py",
     "test_v2_console.py",

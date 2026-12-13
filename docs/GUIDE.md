@@ -37,11 +37,16 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
   [moving from the classic ser2net](#moving-from-the-classic-ser2net)
 - [Usage](#usage): [serial ports shared with other programs](#serial-ports-shared-with-other-programs-linux)
 - [Live and default settings](#live-and-default-settings)
+- [Traffic history of serial and network lines](#traffic-history-of-serial-and-network-lines):
+  [what is recorded](#what-is-recorded) ·
+  [replay as a virtual device](#replay-as-a-virtual-device)
 - [Console commands and sequences](#console-commands-and-sequences)
 - [Change history](#change-history)
 - [Content alerts](#content-alerts)
 - [Bootloader environment](#bootloader-environment)
 - [CAN buses](#can-buses)
+- [Traffic history](#traffic-history): [other nodes and the History
+  overview](#other-nodes-and-the-history-overview)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
 - [Run as a service](#run-as-a-service): [upgrading from 2.9.x](#upgrading-from-29x) ·
@@ -643,6 +648,13 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   B → A). Data from the network that could not be written to the device (its port was not
   open, or a UDP datagram found the queue full) is counted as dropped (`bytes_dropped`,
   `ser2net_mapping_bytes_dropped_total`), flagged on the dashboard and logged.
+- **Traffic history** (3.6.0): every mapping and CAN bus keeps who connected, when and from
+  where, what went to the device and came back, and what happened on the line, in a
+  circular store of a size per line with a hash chain; a History tab with filters, follow
+  mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
+  a raw archive ([Traffic history](#traffic-history)); the history sent to a folder, SFTP,
+  FTPS, SMB, WebDAV or S3-compatible storage file after file, and encrypted configuration
+  backups ([Archive destinations](#archive-destinations)).
 - **Console commands and sequences** (3.6.0): saved commands (shared, per mapping, per
   account), step-by-step sequences with waits, checks, pacing, an echo check and
   parameters, run on the server on one mapping or many at once with their own values (a
@@ -1406,6 +1418,156 @@ before; `config.json`'s format is unchanged.
   `mapping_save_default`, `mapping_revert`, `can_bus_save_default`, `can_bus_revert`,
   `live_save_all`, `live_revert_all` (the REST API's with `api_` in front).
 
+## Traffic history of serial and network lines
+
+Every mapping keeps a traffic history (on by default, 100 MB per line, `data/history/`):
+who talked on the line, when, and what went to the device and came back. This section says
+what a serial or network line records and how a part of it is played back as a virtual
+device; the History tab, the downloads, the size settings and the permissions are described
+with the history itself.
+
+### What is recorded
+
+**Sessions.** Each party that talks on a line is a session with a number of its own (the
+numbers go on across restarts); session 0 is the device side itself. A session records its
+kind, its address (`ip:port`), the user, its role and whether it may write, and when it
+closes why and how many bytes went each way (*in*: what it sent towards the device, *out*:
+what it was sent). A party that connected while the line had no history yet (the history
+turned on later, off and on again, a slow start) gets its session with its first recorded
+bytes (or, for one that only watches, with the first it is shown), marked `resumed`: what
+it sends is never recorded as session 0. The close of a resumed session has `resumed_at`:
+its byte counts are those of the whole connection. A history turned on starts with its
+`history-on` event.
+
+| Kind | Who | User |
+|---|---|---|
+| `raw`, `telnet`, `rfc2217` | a TCP client of the mapping's port | — (`tls_subject`: a TLS client certificate) |
+| `tls` | the same over TLS (`protocol` says which) | — (`tls_subject`) |
+| `connect-out` | the link of a connect-out mapping to its target | — |
+| `udp` | each sender of a UDP mapping (ends after 2 minutes without a datagram, or the peer timeout); at most 20 new senders a second get a session of their own, the datagrams of the others share one (`many senders`, their number counted) | — |
+| `modbus-tcp` | a Modbus/TCP master of a Modbus gateway | — |
+| `mqtt`, `sparkplug` | the writes from MQTT (`<base_topic>/tx`, a point's `/set`) or Sparkplug B DCMDs | — (the broker's clients are the broker's to know) |
+| `console` | the web console (may write: operators and admins) | the signed-in user |
+| `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |
+
+**Traffic.** What reaches the serial port is recorded as *to the device*, in the name of the
+session that sent it; ser2netweb's own (the poll string, `openstr`, `closestr`, a Modbus
+gateway's poll, a pulse's off-write, a safe value) is session 0. What the device sends is
+*from the device*, session 0 (every client got it). A Modbus gateway's reply goes to one
+requester: it is recorded in that session's name, with the unit id the master sent and its
+transaction id, and so is its request; bytes no request waited for are marked *dropped*. A
+serial-to-serial bridge records *A>B* and *B>A*. Recorded traffic is stored as it went,
+passwords typed to a device included (no redaction). Each chunk keeps the time it was read
+or written; the capture points hand the traffic to the history in batches (every 250 ms or
+128 KB), which moves no timestamp. What was collected goes to the history it was collected
+for, before anything done to it: a clear removes what was sent just before it, a new size
+or turning the history off comes after that traffic. While a line's history is off nothing
+of it is collected; a crash loses at most the last batch.
+
+**Line events**, each with the user who caused it where there is one, and how that user
+acts next to the name (`auth`: `local`, `ldap`, `oidc`, `anonymous`, `token`, `cluster`;
+`via`: the node of a cluster call). An account is shown by its name, a REST API token as
+`api-token:<name>`, a cluster node's user as `ali (via nodeA)` with `auth` `cluster`: an
+account that is merely named so shows its own `auth`.
+
+| Event | When |
+|---|---|
+| `port-open`, `port-close`, `port-error` | the serial port opened (device, settings), closed, could not be opened or went away (`lost`); a failed open is recorded once per error, not at every retry |
+| `serial-setting` | an RFC 2217 client changed a setting or line (setting, value, what it was; `refused` when the port did not take it), in its session's name; `serial-settings-restored` after it left |
+| `break` | a serial BREAK (a telnet client's, the web console's) |
+| `kick`, `refused` | a client kicked to make room (in its session's name), a connection or datagram refused by the allow-list, at max connections or with the port not open: at most one a minute per address and reason and 20 a minute per line; how many were held back (`held`) and from how many addresses is recorded with the next one, or when the minute is over (`why`: `held back`, with `repeated` and `repeats`: the addresses that retried most), so senders that are not let in can't fill the history |
+| `write-refused` | a write refused: from MQTT or Sparkplug B (read-only, invalid, too long, busy), a request a read-only Modbus gateway refused, the input of a client that may only listen |
+| `live-change`, `start`, `stop`, `restart` | a mapping created, changed or deleted (live; also by an import, a reload of config.json and a backup restore: `via`), started, stopped, restarted; a save of the form with nothing changed records nothing |
+| `save-default`, `revert` | a live change saved as default or put back |
+| `capture-start`, `capture-end` | a timed capture began, was stopped or ran out |
+| `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
+
+The events of a change of the configuration are written once config.json has the change: a
+deletion or a save that fails records nothing. Saving a deletion as default records nothing
+either (the mapping's line is closed by then; its live deletion was recorded). A clock step
+of the system clock and the gaps (traffic that could not be recorded) are recorded by the
+history itself. A deleted mapping keeps its history: it is listed as deleted, with its name,
+until an admin deletes it. Changes of a device's modem lines (CTS, DSR, CD, RI) are not
+recorded.
+
+For other features, `ser2netweb/history/capture.py` has the helpers that record into a
+line: `record_event(state, "m-<id>", what, user, **details)` (also `mapping_event`,
+`bus_event`) and `Session(line_of(state, key), kind, peer, user, role)` with `to_device()`,
+`received()` and `close(reason)`.
+
+### Replay as a virtual device
+
+A time range or one session of a mapping's history can be played back on a temporary TCP
+port, where ser2netweb answers as the recorded device: to try a client program, a SCADA
+configuration or a script without the device. **Nothing is sent to the serial port.**
+Operators and admins start and stop replays; viewers see the list without the ports and
+addresses (the port gives the recorded traffic to whoever may connect); at most 8 run at
+once, and their indexes and what they keep in memory share 64 MB.
+
+- **Timed:** each client that connects gets the device side as it was recorded, from the
+  start: with the recorded gaps, faster or slower (*Speed*: 2 = twice as fast), or as fast
+  as possible (*Speed* 0); with *Loop* again and again (a pass takes 0.1 s at least). The
+  range is fixed when the replay starts. It is read from the history as it plays, once for
+  all its clients and passes (up to 8 MB of it is kept; a longer range is read on by each
+  client), and paced by what the client takes; records due within 10 ms of each other go
+  out together. What the client sends is ignored; a client that closes its sending side
+  (`nc -N`, `socat -u`) still gets the stream, and counts against the max connections while
+  it does; one that got nothing for the idle time since it stopped sending is let go.
+- **Request/response:** for polled protocols. What went to the device from one session, up
+  to the device's answer, is a request (its chunks less than 50 ms apart, at most 4 KB),
+  what came back before the next request or a second's silence the answer (at most 64 KB);
+  a request the device did not answer is left out, never joined to the next one. When a
+  client sends bytes that begin with a recorded request, the longest one there is answered
+  with its recorded answer (when it was answered several times, the next answer each time,
+  in the recorded order, round and round), then the next request in what it sent: two
+  requests in one packet are both answered; bytes no request starts with are skipped; a
+  request that no longer one begins with is answered at once, one that begins a longer
+  request waits 0.2 s for the rest; a client that sends 1 MB that matches nothing is
+  disconnected; a client that reads its answers more slowly than it asks gets them as fast
+  as it reads. Matching takes the same short time for every byte a client sends, whatever
+  was recorded. The requests are indexed when the replay starts, one replay at a time on a
+  node (at most 32 MB of memory, each different answer kept once, 30 seconds and 64 MB of
+  recorded traffic; a longer range indexes its first part and says so; a start given up
+  stops its indexing). On
+  a Modbus gateway's line the port speaks Modbus/TCP: each recorded request (the unit the
+  master sent, the PDU) is paired with the reply that went to the same session and
+  transaction; a request without one (an offline unit, a broadcast, a timeout) stays
+  unanswered; a client's request gets the recorded reply under its own transaction id, a
+  broadcast write its echo (as the gateway answers it), one never recorded exception
+  0x0B.
+- **The port.** An enabled mapping that listens itself (a TCP server, a UDP mapping without
+  a fixed reply address): the replay listens like it (its bind address, IPv4 and IPv6 when
+  it takes both, its allowed client IPs, a TCP server's TLS certificate). A mapping that
+  does not (connect-out, a UDP mapping with a reply address, a serial-to-serial bridge, a
+  disabled mapping) and a deleted mapping's history (kept until an admin deletes it):
+  **127.0.0.1 only**. Either way an admin may give a bind address together with allowed
+  client IPs instead (a TLS mapping's replay keeps its TLS). The replay closes when no
+  client has been connected for the idle time (10 minutes by default), after its time limit
+  (1 hour by default, 24 hours at most), when its mapping is deleted, enabled or disabled,
+  or changes where it listens (address, allowed client IPs, TLS), when a mapping is set to
+  its port, when the line's history is deleted, and when the history no longer has the start
+  of what it plays (a smaller size, or the history going round): what it keeps in memory
+  never outlives the history.
+  *Port* 0 takes any free port; a port of the web UI, a port pool, a CAN bus's service,
+  another mapping or another replay is refused.
+- **Where:** the Replay box of a mapping's History tab (a session or the range shown can be
+  replayed from there), and the REST API (feature `history-replay`, operator tokens to start
+  and stop):
+  - `POST /api/v1/history/m-<id>/replay`, body `{"from": …, "to": …, "session": 3,
+    "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
+    (all optional; times in RFC 3339 or epoch ns; `mode` `timed` or `reply`; an admin
+    token may add `"bind"` and `"allowed"`): 201 the job, with its `port` and `address`;
+    400 invalid, 403 `bind` without an admin token, 404 no such mapping, 409 `busy`,
+    `empty` (nothing to replay there), `port`;
+  - `GET /api/v1/jobs` (`?line=m-<id>`): the replays running and the last 50 ended (a viewer
+    token gets no port or address); `GET /api/v1/jobs/{id}`: one, with each client's
+    progress; `DELETE /api/v1/jobs/{id}`: stop it.
+- **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
+  `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
+  `replay-start`, `replay-client`, `replay-end` in the line's own history, without the port,
+  its address or the clients' addresses (viewers read the history; the clients' addresses
+  are in the app log).
+
 ## Console commands and sequences
 
 Next to a mapping's console (**Monitor**), the **Commands** panel keeps commands and
@@ -2145,6 +2307,15 @@ frames are acknowledged at all. A bus's changes (its form, start and stop, the a
 settings set on its page) are live like a mapping's until saved as default
 ([Live and default settings](#live-and-default-settings)).
 
+Like every mapping, every bus keeps a **traffic history** (100 MB by default): every frame
+it carried, every frame a session sent with its result (sent, refused, expired, failed), who
+used the bus (sessions with their user, address, frames in and out) and what happened to it
+(bus state and bus-off, bit timing set, locks, leases, replays and other jobs, live changes,
+start and stop, each with who did it); frames it could not keep are counted as gaps, never
+dropped silently. A time range or one session of it can be **replayed to the bus**, as an
+operator, through the same replay, transmit policy and locks as a recording
+(*Replay from the history…* on the Replay tab): [`docs/CAN.md`](CAN.md#traffic-history).
+
 From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
 log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
 cansend-like `send`, `pcap` for `| wireshark -k -i -`, the bit rate, locks), a python-can
@@ -2167,6 +2338,410 @@ can't do, the client recipes, lending step by step and troubleshooting:
 **[`docs/CAN.md`](CAN.md)**. Two Kvaser Leaf v3, one on Linux and one on Windows, were
 checked on one bus: classic CAN from 10 kbit/s to 1 Mbit/s and CAN FD up to
 1 Mbit/s / 8 Mbit/s ([what they showed](CAN.md#the-kvaser-leaf-v3-in-practice)).
+
+---
+
+## Traffic history
+
+Every mapping and CAN bus (each **line**) keeps a **traffic history**: who connected, when and
+from where, what was sent to the device and what came back, and what happened on the line
+(the port opened or failed, a setting changed and by whom, a client refused or kicked, a live
+change, a start or stop), kept back in time in a circular store of a size per line: when a
+line's history is full, its oldest records go first. It is on for every line, the existing
+ones too after the upgrade (100 MB each by default), and it runs next to the trace files,
+timed captures and CAN recordings, which stay as they are.
+
+- **What it records:** each **session** (one party talking on the line: a TCP client, a
+  telnet / RFC 2217 / TLS client, a web console, a REST API send, a Modbus TCP master, a
+  connect-out link, an MQTT / Sparkplug write, a cluster node, a CAN client) with its kind,
+  address, user or token name, role, TLS client certificate and whether it may write, and
+  when it ended, why and how much it moved; the **data** with ns time stamps and its
+  direction (to the device with the session that sent it, from the device to every client
+  or, as the Modbus gateway's replies, to one); every **CAN frame** received, and each one
+  sent with its session and result; **line events**; **gaps** (traffic that could not be
+  recorded, and why) and steps of the system clock. Session numbers go on across restarts;
+  session #0 is the device side.
+- **On disk:** `data/history/<line>/` (`m-<mapping id>`, `c-<bus id>`): segments of 4 MB of
+  independently compressed blocks with a time index, and `manifest.json`. Writing never holds
+  up the traffic: it is queued, and what does not fit (a disk far too slow) becomes a gap
+  record. Below the data disk's floor (where trace files pause too) the oldest segments of
+  all lines are deleted first to make room, a line's newest one kept.
+- **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
+  every hour each line's chain head goes into `data/history/anchors.log`, whose lines are a
+  hash chain of their own; the audit log keeps the hash of its newest line
+  (`history_anchors`). A check
+  (**Verify** on the History tab, daily by itself, `GET /api/v1/history/<line>/verify`,
+  `ser2netweb history verify`) finds a segment changed, put in or removed, also in the
+  middle and also the newest ones: the tab shows **verified** or **broken at segment N**
+  (notification *history_broken*). It does not protect against someone who can rewrite the
+  data folder and the audit log alike (root).
+- **A deleted mapping or bus** keeps its history (it is listed under *Settings → Traffic
+  history → Deleted lines* with its name of the time) until an admin deletes it there.
+
+### The History tab
+
+**History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
+gives `/history/<line>`) and the **History** tab of a CAN bus's page:
+
+- **The header:** size used of its limit, coverage ("last 2 d 6 h": from its oldest to its
+  newest record), the hash chain's state with **Verify**, whether it records (or why not), and
+  **Download**. When the size covers less than an hour at the rate written so far (a busy
+  CAN bus), a hint says how long it covers, with the size form for admins.
+- **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
+  (frames) in and out, close reason. A click shows that session's events. Next to a user's
+  name, in the sessions and in the events, is how it acted: *[local account]*, *[LDAP]*,
+  *[Single sign-on (OIDC)]*, *[no sign-in]*, *[API token]* or *[cluster node, via hub]* (a
+  call another node passed on): an account whose name only reads like another (`ali (via hub)`,
+  a token's name) is told apart.
+- **Events:** time in ms (this browser's time zone, or UTC), session, direction (▶ to the
+  device, ◀ from it; A → B / B → A for a serial↔serial bridge), length and content as hex,
+  text (in the mapping's console encoding) or both. Session openings, line events and gaps
+  stand out. Filters: a time range, *Jump to* a time, a session, a direction, the kind of
+  event (traffic, sessions, line events and gaps), a text or hex search in the traffic, a CAN
+  id with a mask. Pages of 500 (**Newest**, **Older**, **Newer**); **Follow** shows new events
+  as they come, a second after they were written at most (on a line that brings more than a
+  page between two looks, it jumps to the newest events and says about how many it left
+  out). A page reads for at most 3 seconds: *Search on* goes further. A newer page of yours
+  on the same line ends your older one that still runs. Text that could start a line or turn
+  it around (control characters, line separators, bidi controls) shows as `·`.
+- **Modbus:** a Modbus gateway's frames are shown decoded under their bytes (unit, function,
+  address, count, values, an exception and its name, a wrong CRC, the transaction of a
+  Modbus/TCP frame) with each request paired with its response and the response time; for
+  another mapping that carries Modbus RTU, tick **Decode Modbus**. Display only: the history
+  keeps the bytes as they are.
+- **Admins** also find the line's size (the default, a size of its own, or off) and **Delete
+  this history** on the tab.
+- **Replay:** with the replay of the history there (a mapping: *Replay as a virtual device*;
+  a CAN bus: *Replay from the traffic history*, operators), each session row has **Replay…**
+  and the Events view **Replay this range…** (the events shown), which fill the replay in.
+
+### Downloads
+
+**Download** takes the Events view's time range and filters (gzip optional):
+
+| Format | For |
+|---|---|
+| Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
+| JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
+| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
+| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
+| Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
+| Sessions (CSV, JSON) | the session list only, without the traffic, in the order the sessions ended (those still open last) |
+
+Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
+line, the format, the range, the filters). A download that can't be read to its end (a block
+that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
+reports an incomplete download, never a whole one, and all.log says `broken off`;
+`ser2netweb history export` exits with 2 and deletes the file it had begun.
+
+Reading the history never holds up the bridges: pages, chain checks and downloads run in
+threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
+time and 8 and 4 for everybody, one of those 4 kept for operators and admins; a viewer's
+session-list downloads have places of their own (1 per viewer, 2 for all viewers), so they
+never hold an operator's; all the calls of one History: read token together have at
+most 4 reads and 2 downloads. A download holds its place until the client has it all: one
+whose client takes less than 1 KB/s for a minute is broken off (the web server itself cuts
+a client off that takes nothing for about 10 seconds: over a very slow link take a narrower
+range or gzip). A call over the limits waits up to 3 seconds and then answers `429`; the
+History tab then says so and stays as it is (it asks before it downloads), as it does for a
+download refused for another reason. An events page holds and answers about 8 MB at most
+(then it ends early, with `next`). Reading never cuts the block a line is collecting short (a client that polls must
+not make the history cover less time); a download writes it first at most once in 5
+seconds per line, so a file reaches to the last few seconds.
+
+### Who sees what
+
+| | viewer | operator | admin |
+|---|---|---|---|
+| Sessions, line events, size, coverage, chain state | yes | yes | yes |
+| The traffic itself (bytes, frames, Modbus fields) and searching it | – | yes | yes |
+| Downloading the session list | yes | yes | yes |
+| Downloading with the traffic (every other format, the raw archive) | – | yes | yes |
+| Sizes, the default, on / off | – | – | yes |
+| Deleting a line's history, or a deleted line's | – | – | yes |
+
+A viewer's Events view shows how much went which way, never what. API tokens follow their
+role (viewer, operator); **no token changes sizes or deletes** (an admin's token neither: an
+admin does it in the web UI). A token with the scope **History: read** (*Settings → REST API
+token → More tokens*) reads every line's history, its traffic and downloads included, and
+nothing else (also `GET /api/v1/info`): for a collector or a SIEM.
+
+### Sizes and settings
+
+*Settings → Traffic history* (admins): the size every line keeps (`history.default_mb`, 1 to
+100000 MB, 100 by default), each line's own size or *off* (what it has stays readable), the
+deleted lines' histories, and the disk: what the histories take, what their sizes add up to,
+and a warning when that is more than the disk has room for. A line's setting is also on its
+History tab. Sizes are not in the mapping form or the mapping REST calls: an operator who
+changes a mapping can't turn its history off or make it smaller. Every change is written to
+`config.json` at once (not a live change), recorded in the line's history and in the audit
+log (`history_default`, `history_line`, `history_clear`, `history_delete`); lowering a size
+deletes the oldest records at once.
+
+How long 100 MB lasts (measured; data that compresses lasts longer):
+
+| Traffic on the line | On disk | 100 MB keeps about |
+|---|---|---|
+| A GPS receiver: 2 NMEA sentences a second | 30 B/s | 5 weeks |
+| Modbus RTU: 10 polls a second | 170 B/s | 7 days |
+| CAN: 1000 frames a second (about 35 % of 500 kbit/s) | 3.5 KB/s | 8 hours |
+| 115200 baud, half loaded both ways, data that does not compress | 12 KB/s | 2 hours |
+| A line nobody uses | sessions and events only | months |
+
+After the upgrade an admin sees a notice once on the dashboard: history recording is on, and
+how much its sizes reserve on this node's disk, with a link to *Settings → Traffic history*.
+
+### REST API and the command line
+
+`/api/v1/history` (API 1.10.0, feature `traffic-history`): the lines; `.../<line>/sessions`,
+`.../events` (the filters `from`, `to`, `session`, `dir`, `type`, `q`, `qhex`, `can_id`,
+`can_mask`, `cursor`, `limit`, `order`, and `text=1`, `modbus=1`), `.../export?format=...`,
+`.../verify`. Times are RFC 3339 or epoch ns. Details: [REST API](#rest-api) and
+`openapi.json`.
+
+```bash
+# the last hour of a mapping's traffic as text, Modbus decoded
+curl -H "Authorization: Bearer $TOKEN" -o plc.log \
+  "http://HOST:8080/api/v1/history/m-<mapping id>/export?format=text&modbus=1&from=2026-12-12T18:00:00Z"
+# check a downloaded raw archive offline, and turn it into a pcapng for Wireshark
+ser2netweb history verify plc.zip
+ser2netweb history export plc.zip --format pcapng -o plc.pcapng
+```
+
+`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT]` checks one line,
+every line or an archive (with `--anchor`, against a chain head from the audit log);
+`ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
+--text --hex --can-id --can-mask --modbus --utc --gzip -o FILE]` writes any download format.
+
+### Archive destinations
+
+*Settings → Traffic history → Archive destinations…* (admins) sends each line's history to
+folders and servers elsewhere, file after file, so that it is kept longer than the line's
+circular store keeps it, and off this node. Each destination:
+
+| Kind | Where | Notes |
+|---|---|---|
+| Folder | a folder of this computer: a disk, a mounted SMB or NFS share; on Windows also a UNC path (`\\server\share\folder`) | the account ser2netweb runs as must be able to write there. Files are `0640`, never outside the folder: no folder is made through a symbolic link (or a Windows junction), and a planted link or second hard link at a temporary name is refused. On Windows only a drive's path (`D:\archive`) goes without **Authenticate as the service account**; a UNC path (also `\\?\UNC\…`) needs it ticked: Windows signs in to that server with this computer's own account, so point it only at a server of your own. A path without a drive or a server (`\archive`, `/archive`) is no full path, on every Python |
+| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables and the image have them; it is loaded only once an SFTP destination is used) |
+| FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
+| FTP | plain FTP | only with **I trust this network**: the password and the files cross the network in clear |
+| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`) |
+| WebDAV | an `https://` folder (Nextcloud, ownCloud, a NAS) | basic authentication over TLS; MKCOL, PUT, MOVE without overwriting |
+| S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen |
+
+A kind whose package is missing is listed as unavailable, with the command that installs it.
+
+- **Files:** one format for serial and network lines (text, CSV, JSON Lines, pcapng, raw
+  archive) and one for CAN buses (candump, ASC, TRC, BLF, or the same ones), gzip (not for the
+  raw archive), every line or chosen ones (a deleted line's history too, with *every line*).
+  A file is made in `data/history/.archive-tmp` and gzip-compressed while it is written; it
+  holds at most 256 MB of the history as stored and 256 MB as written (an export cut there goes
+  on in the next file). It may not take the data disk below the level the history drops
+  records down to (its free-space floor and the margin above it, with what the other
+  destinations' files hold): archiving never makes the history delete records to make room;
+  without the room the round fails and says how much is free. A BLF file holds at
+  most 500 000 records (it is made whole before it is sent; the rest goes in the next file).
+  Files are made and sent in the archive's own threads, never in the ones the History tab or
+  the serial ports use.
+- **When:** hourly (the default; a minute or two after the full hour), daily (after local
+  midnight) or when a segment of a line closes. Whatever the schedule, a line uploads **at
+  once when what the destination has not got yet reaches half of the line's size**, and
+  *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
+  at the next check.
+- **No gap, no overlap:** a destination keeps, per line, the number of the last record it got
+  and the identity of the line's history (`data/history/archive.json`), and each upload begins
+  right after it, also after a restart. Before each try of a file its name, records and
+  SHA-256 are noted there too: a round after a lost answer or a crash finds the file in place
+  (exactly its size) and finishes it instead of sending it again; a server that does not tell
+  the size gets the file again (a duplicate rather than a gap). A `manifest.json` that was
+  damaged and written again is still the same history (its segments are), so nothing is sent
+  twice. A history that begins again — a
+  line's history deleted and turned on again, a mapping or CAN bus id that a restored
+  configuration brings back, a lost history folder: its record numbers restart — is sent from
+  its first record, and the next file says so ("history began again"). The raw archive is
+  sent a segment at a time, once the segment is closed (so `ser2netweb history verify` checks
+  each zip on its own). Changing a destination's format goes on from the same record (raw
+  after text sends the segment the change falls in whole).
+- **Each line on its own:** a line that fails, whatever the reason (a folder the destination
+  refuses, a full quota, a format whose package is missing), does not stop the others: the
+  destination shows *some lines failed* with the line and why, and sends *archive_failing* for
+  that line from its third failure in a row (then at most once a day while it goes on). The
+  line then waits for its own back-off (30 s,
+  1, 2, 5 … 30 minutes): it is not made again meanwhile, and once the wait is over a round of
+  its own tries it again, whatever the schedule (the page says when; *Upload now* tries it at
+  once). BLF needs `python-can`: without it the format is
+  refused when the destination is saved. A read of the history that fails in a way that
+  may go by (no file descriptor left, a file another program holds, a time-out) is not sent
+  at all: the line fails that round, keeps its place and is tried again after its back-off;
+  nothing is passed over. Records the line dropped while their file waited or was made (its
+  oldest segment, for its size or a low disk) are said as missed (below), never claimed. Only
+  a block whose bytes are wrong, read again to be sure, is passed over: the records before it
+  go, its records are said in the next file (and its `.sha256`), counted in the status
+  (`damaged`) and logged, and the archive goes on after it. Files are made one at a time (the
+  disk room for one is taken when it is made, not while it waits), so making them never holds
+  up the serial bridges; sending them runs in parallel.
+- **A destination that can't be reached** (or where no line went) is tried again by a round
+  of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
+  change tries it at the next check; the waits run on a clock that a clock set back or
+  forward does not move; a pending retry survives a restart); from the third failure in a row
+  it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
+  go (its oldest segment holds records a destination has not got and the line is within two
+  segments of its size) sends *archive_behind*. Records a line dropped before they were sent
+  are said in the next file (a `.sha256` line, and the first line of a text file), counted
+  (`ser2net_archive_missed_records_total`) and written to the line's history as a gap record.
+  What a server answered goes into the status and the notifications only classified
+  (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
+  server's own text.
+- **On the destination:** each file goes under a temporary name first
+  (`.<name>.<token>.part`, the same for every try of that file from this node, renamed into
+  place without replacing anything; S3 objects appear whole anyway), and a
+  **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum -c <file>.sha256`
+  checks, then comment lines: the line, the records and times in the file, its format, the
+  line's **chain head** at the upload (an independent copy of the audit log's
+  `history_anchor`: `ser2netweb history verify --anchor "<the text after chain head:>"
+  data/history/<line>` finds what was cut or changed in the line since) and what was not
+  archived. **ser2netweb never deletes or writes over a file there**: a name that is taken
+  gets `-2`, `-3` …; keeping the destination's size in bounds is up to the destination (a
+  lifecycle rule, a cleanup job). A temporary file a failed try left behind is written over by
+  the next try of the same file; one whose name turned out to be taken is deleted (only this
+  node's own temporary files, which their token marks, are ever deleted).
+- **File names:** a template with the fields `{node}` (this node's name), `{host}`, `{line}`
+  (the mapping's or bus's name), `{line_id}`, `{port}` (the serial port, `ttyUSB0`, or CAN
+  channel), `{tcp}` (a mapping's TCP port), `{kind}` (`mapping` or `can`), `{date}`
+  (`2026-12-13`), `{time}` (`095800`), `{start}` and `{end}` (the first and last record,
+  `20261213-095800`), `{date:<strftime>}` (`{date:%Y/%m}` makes two folders), `{utc_date}`,
+  `{utc_time}`, `{seq}` (the file's number for this destination and line, `000042`) and
+  `{ext}` (`log`, `csv.gz`, `zip` …); free text, `/` for subfolders. A name always ends in its
+  format's extension (`.{ext}` is added when the template does not end with it). Times are
+  this node's local time (the `utc_*` fields for UTC). Characters that are not safe everywhere
+  become `_` (also `..`, and Windows' reserved names); lengths are counted in UTF-8 bytes (a
+  field's text at most 64, a folder's name 240, a file's 200: the middle of a longer name is
+  cut out, its start, times and extension stay). The form shows what the name would be now.
+  The default: `{node}/{line}/{date}/{line}_{port}_{start}_{end}.{ext}`.
+- **Configuration backups:** a destination can also receive the configuration
+  (`config.json` each time it changes, without the session key `secret_key`, as a downloaded
+  backup leaves it out), **only encrypted**: set a **backup passphrase** first (at least 10
+  characters). scrypt turns it into two keys of their own (HKDF): an X25519 key pair and an
+  authentication key. ser2netweb keeps the **public key and the authentication key** and
+  forgets the passphrase: each backup is encrypted to the public key (a new X25519 key for
+  each, as `age` does) with an AES-256-GCM key that also comes from the authentication key,
+  the whole header bound in, and goes to `{node}/config/{node}_config_<UTC date>_<UTC
+  time>.json.enc` (with its `.sha256`, which names the keys but holds none). So neither this
+  node nor a copy of its configuration (`config.json`, `backups/`, a downloaded backup) can
+  decrypt one, and whoever reads the backups on a destination (each header shows the public
+  key) can't make one that decrypts. **The passphrase alone decrypts a backup**: keep it
+  somewhere safe, apart from the backups (a password manager, a sealed envelope); without it
+  nobody, not ser2netweb either, can read one. Each backup's header names the node
+  (`instance_id`), when it was made and its number (larger for each change of `config.json` the
+  node backed up, never below the Unix time in seconds, so it never starts again), all
+  authenticated, so an older backup put under a newer name is told apart:
+
+  ```bash
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
+  ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
+  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  #   (and a NOTE when a backup of the same node made later lies next to it)
+  ```
+
+  Changing the passphrase gives both keys anew and sends the configuration again under them
+  (the backups sent before still open with the old passphrase); removing it stops the backups
+  of every destination. A configuration backup goes whenever the destination can be reached,
+  also when every line fails. Restoring a local backup (Settings → Configuration backups)
+  never brings back the archive destinations or the backup passphrase, not even with the
+  traffic-history settings ticked: they stay as they are.
+- **Credentials** (passwords, private keys and their passphrases, S3 secret keys) are kept in
+  `config.json` like the other secrets there, never shown in a page or answered by the REST API
+  (`********` where one is set; a form or a PUT that leaves one blank keeps it), and never
+  written to a log. **A stored secret goes only to the destination it was saved for:** when the
+  kind, server, port, URL, account, folder, bucket, region, CA file, *I trust this network* or
+  *Authenticate as the service account* changes — in the form, the REST API or a *Test
+  connection* of the form — every stored secret has to be typed again. *Test connection*
+  connects, signs in and checks the folder (it makes it when it is missing; it writes no
+  file); at most 6 tests a minute for each admin. A confirmed SFTP host key that changes needs
+  the secrets typed again too. Every change of a destination, every test, a confirmed host
+  key, the passphrase and *Upload now* are in the audit log (`archive_add`,
+  `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
+  `archive_passphrase`, `archive_upload`).
+- **Metrics:** per destination `ser2net_archive_up`, `ser2net_archive_failures`,
+  `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
+  `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
+  destination and line `ser2net_archive_unsent_bytes` and `ser2net_archive_behind`.
+- **REST API:** `/api/v1/history/archive` (feature `history-archive`): reading the
+  destinations and their status with an admin token; changing, testing or running one is an
+  admin's web session's only, no token does it. See [REST API](#rest-api).
+
+### Other nodes and the History overview
+
+Each node keeps its own lines' history; any node shows the others' too, read through it:
+
+- **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
+  cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
+  sessions, events, Verify and downloads. They are asked from the node that owns the line
+  with signed cluster requests (never the raw key of 2.8) that name the user acting here and
+  their role; **that node applies its own rules to them** — a viewer gets no traffic there
+  either — and records a download in its audit log as `cluster-peer:<this node>/<user>`.
+  Mind the link: cluster nodes that serve plain HTTP carry the traffic of another node's line
+  (typed passwords included) across the network in clear, as they carry the mappings'
+  settings already — turn on *Admin TLS* on the cluster's nodes where that matters.
+- **Remote nodes** of [Fleet updates](#fleet-updates) (added by address and token): their
+  history is read with the token this node keeps for them, over the certificate confirmed
+  for them (plain HTTP only with *I trust this network*), and **only when that token has
+  the scope History: read** there (tick it in the add dialog when the node makes the token,
+  or add it to the token on that node later, in place: *Settings → REST API token →
+  Scopes…*). A token without scopes — a viewer, operator or admin token pasted for 3.5's
+  *Fleet updates* — reads none of it: the overview says the token can't read the history
+  (give it the scope there, or re-enrol the node). Each request names the user acting here
+  (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
+  a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
+  checks, and only a History: read token's claim is written), and gives each such user
+  their own places among its reads and downloads and their own running searches - all the
+  calls of one token together, claimed or not, the token's places (4 reads, 2 downloads: the
+  name is a claim), and the download place that node keeps for its operators and admins
+  stays theirs.
+- **This node applies its user's role too**: a viewer here sees no traffic of another node
+  (no bytes, no search in them, only the session lists to download), even where the token
+  could read it; operators and admins (and a token with History: read here) see it as there.
+  Sizes and deletion are changed on the node itself. An open-access visitor (no login) sees
+  this node's history only. The other nodes' addresses, versions and errors (the inventory
+  the *Fleet updates* page shows admins: a changed certificate, a refused connection, what
+  the token may do there) are for admins here too, in every answer: others see their names,
+  their state and a plain reason.
+- **Downloads pass through as they come**, never held whole here: from a cluster node as a
+  stream whose every piece is signed and checked before it is passed on (an altered piece
+  never is), from a remote node over its pinned TLS, framed the same way with keep-alives
+  (a filtered download that finds nothing for minutes goes on). A download that breaks on the
+  way — altered, cut off, the owning node failing half-way — ends broken (the browser shows
+  it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
+  one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
+  the node).
+- **A node before 3.6.0** has no history to read: its line's page and the overview say
+  *History needs 3.6 on <node>* (REST: `501 old_node`).
+
+**History** in the top bar (`/history`) is the **History overview**: every line of every node
+— this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
+coverage, hash chain state and its **last archive** (the last upload to an [archive
+destination](#traffic-history), where there is one; blank otherwise); deleted lines are
+marked, and a node that can't be read is named with the reason. A line opens its History
+tab. **Search the sessions** finds sessions on every node by address, user, kind and time
+range — who talked on which line, from where and when, never the traffic itself — newest
+first, each linked to its line.
+
+### Metrics and notifications
+
+`/metrics` has per line `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
+`ser2net_history_coverage_seconds`, `ser2net_history_recording`, `ser2net_history_paused`,
+`ser2net_history_chain_ok` (once checked), and since the start
+`ser2net_history_written_bytes_total`, `ser2net_history_gaps_total` and
+`ser2net_history_dropped_total{unit="bytes|frames|records"}`. The notifications
+*history_paused* (a line's history can't be written), *history_gap* (traffic it could not
+record) and *history_broken* (its hash chain) are off until ticked in *Settings →
+Notifications*.
+
+**Personal data:** the history holds user names, client addresses and, for operators and
+admins to see, the traffic as it was, passwords typed to a device included (nothing is
+redacted). See [PRIVACY.md](PRIVACY.md); turn it off for a line, or make it smaller, where
+that is too much.
 
 ---
 
@@ -2427,11 +3002,116 @@ was last used (since ser2netweb started; never written to disk). The first token
 `GET /api/v1/info`, `/status`, `/health` and `/updates` only, **Fleet: monitor and update**
 also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` (*Fleet updates*
 under *Updates*); every other route refuses them. They are kept in `scoped_api_tokens`,
-which a release before 3.5.0 drops: there they stop working. A third scope (3.6.0),
-**Bootloader: apply** (`bootenv-apply`), reaches only the
+which a release before 3.5.0 drops: there they stop working. Two more scopes (3.6.0):
+**History: read** reaches the traffic history's reading calls only (below) and
+`GET /api/v1/info`; **Bootloader: apply** (`bootenv-apply`) reaches only the
 [bootloader environment](#bootloader-environment)'s calls (`/api/v1/bootenv/...`,
-`/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode; a
-release before 3.6.0 ignores such a token (it stops working there).
+`/api/v1/mappings/<id>/bootenv...`) and applies there as an admin does, in every mode. A
+release before 3.6.0 ignores a token with only these (it stops working there; see below).
+
+**Several scopes on one token** (3.6.0): the role **Scopes (tick them below)** makes one token
+with the scopes ticked — say *Fleet: monitor* and *History: read* for another node that
+shows this node's updates and its history — which reaches what any of them reaches, nothing
+else. A token's scopes are changed in place by an admin in the web UI (**Scopes…** on its
+row; for scripts of an admin's session, `PATCH /api/scoped-tokens/{id}` `{"scopes": [...]}`
+with its `X-CSRF-Token`): whatever uses it keeps working without a new token, and the audit
+log has `api_token_scopes`. Scopes are credentials, so **no API token changes them**, an
+admin's neither (`PATCH /api/v1/scoped-tokens/{id}` answers `403`); an admin's token lists
+them (`GET /api/v1/scoped-tokens`, never a token or its hash). `GET /api/v1/info` names them
+in `caller.scopes`. In `config.json` such a token has `"scopes"` (all of them) and `"scope"`,
+the one a release before 3.6.0 reads: the narrowest fleet scope it has (*Fleet: monitor*
+before *Fleet: monitor and update*), else one 3.5 does not know. So after a downgrade a token
+with a fleet scope keeps exactly that one there (fleet monitoring goes on), one without is
+ignored there — never with more than it had. Where an edit by hand makes `"scope"` say less
+than `"scopes"`, the token keeps what both give it (a note at the start). A scope this release
+does not know (one of a later release) is left out with a note; a token left with none is
+ignored, and reaches nothing.
+
+**Traffic history** ([Traffic history](#traffic-history); API 1.10.0, feature
+`traffic-history`):
+`GET /history` lists every line (`key`: `m-<mapping id>` or `c-<bus id>`, `label`, `kind`,
+`used`, `limit`, `oldest` / `newest` in ns, `coverage_s`, `recording`, `paused`, `chain`,
+`deleted`); `GET /history/{key}` one of them. `GET /history/{key}/sessions?from&to&cursor&limit`
+pages the sessions newest first (`next`: the cursor of the next page).
+`GET /history/{key}/events` pages the events (`from`, `to`: RFC 3339 or epoch ns; `session`,
+`dir` (`to`, `from`, `A>B`, `B>A`), `type` (comma-separated record types), `q` (text), `qhex`
+(bytes), `can_id` / `can_mask` (hex); `cursor`, `limit` 1–5000 (500), `order` `asc` / `desc`;
+`text=1` adds a mapping's bytes as text, `modbus=1` the Modbus frames, on by default for a
+Modbus gateway); the answer has `events` (`no`, the cursor; `ts` in ns; `type`; `sid`; a data
+record's `dir`, `len` and, for a token that sees the traffic, `hex`, `can_id`, `text`,
+`modbus`; a JSON record's `attrs`; a viewer token gets no `meta`), `next`, `complete`
+(`false`: cut short by the limit, at about 8 MB of answer, by the 3-second budget or by a
+newer page of the same token on the line: go on with `next`), `full` (the page ended at its
+limit or size), `cancelled` (a newer page ended it), `last` (where a tail goes on with
+`order=asc`) and the page's `sessions`. The newest page shows what was written, a second old
+at most. `GET /history/{key}/export?format=` text, csv, jsonl,
+pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
+`gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
+as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
+of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
+`from` and `to` are times of the years 1 to 9999 (else `400`). Every reading call answers
+`429` while the token runs 2 of them (2 downloads) or everybody 8 (4, one of them kept for
+operator and admin tokens; a viewer token's session lists: 1, and 2 for all viewers): try
+again after `Retry-After`. A download whose client takes less than 1 KB/s for a minute is
+broken off. `GET /history/{key}/verify`
+checks the hash chain (`status`: verified, broken, empty; `broken_at`, `problem`).
+`GET /history/settings` answers the sizes and the disk. A viewer token gets the events without
+the traffic, and `403` for a search in it or a download that holds it; operator and admin
+tokens and History: read get it all. **No token changes a size or deletes** (`PUT
+/history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` answer `403` to
+every token, an admin's too): an admin does that in the web UI.
+
+**Archive destinations** ([Archive destinations](#archive-destinations); API 1.10.0, feature
+`history-archive`). A destination sends the history off the host and holds credentials, so
+**no token changes, tests or runs one** (an admin's own access token neither): every call
+below but the three `GET`s answers `403` to every token; an admin does those in the web UI,
+whose page makes the same calls under `/api/history/archive/...` (an admin's session, the
+`X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
+admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
+`GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
+ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
+`next_due`, `files`, `bytes`, `missed`, `last_file`, `unsent` per line, `behind`, `lines`:
+each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
+package), the formats, schedules and template fields; `GET /history/archive/{id}` one
+destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
+would get now. A destination's answer has its secrets as `********` where set. The web UI's
+calls: `POST /history/archive` adds one (`name`, `protocol`: folder, sftp, ftps, ftp, smb, webdav, s3; `host`, `port`, `url`,
+`username`, `folder`, `bucket`, `region`, `s3_addressing`, `ca_file`, `plain_trusted`,
+`credentials`: `password`, `ssh_key`, `ssh_key_passphrase`, `secret_key`; `format`,
+`can_format`, `gzip`, `lines` (`[]`: every line), `schedule`: hourly, daily, segment;
+`template`, `backups`, `enabled`); `PUT` (the fields given change; a secret left out, `""` or
+`********` stays, `null` removes it) and `DELETE /history/archive/{id}`; `POST
+/history/archive/{id}/test` (or `POST /history/archive/test` with a destination not saved
+yet; `id` there takes a saved one's secrets) connects, signs in and checks the folder, writing
+no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed one
+`host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
+"ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
+(`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
+(`null` removes it), which is never answered. A failing line's own back-off is in its status
+as `line_next_try`, records of a block that can't be read as `damaged`.
+
+**Other nodes' history** (feature `history-fleet`; [Other nodes and the History
+overview](#other-nodes-and-the-history-overview)): `GET /history/overview` lists every node
+(`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
+updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
+`forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
+an admin's token only, empty for any other) with its `lines` (as `GET /history`, plus
+`archived`: the last upload to an archive destination, epoch seconds, or `null`);
+`?nodes=local` this node only. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
+searches the sessions of every node's lines (metadata only, newest first; `nodes`: `all`,
+`local` or node IDs; `truncated`: more matched than `limit` (at most 1000); `complete: false`
+(at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget,
+or it did not run there - `status` `busy` (no place for it there now) or `error` (no answer);
+one search per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
+its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
+through this node: the token's role applies here too (a viewer token gets no traffic), and that
+node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on
+<node>"), one that does not answer `502`; a remote node whose token has no History: read there
+`403`; an answer of another node larger than this node takes `413` (ask for fewer records);
+more than 8 downloads through this node at a time, or more than 3 of one user or token, `429`.
+A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
+The `detail` of another node's error is that node's own text for an admin's token, a plain
+one ("<node> does not answer") for any other.
 
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](#console-commands-and-sequences)): an operator or admin
@@ -3845,8 +4525,11 @@ are asked through their REST API with the token this node keeps for them.
     password and two-factor code of a **local admin account** of that node. They go to that
     node once, over the connection its confirmed certificate protects, and are kept nowhere;
     that node makes a
-    token with the scope the box above asks for (named `fleet-<this node's name>-<6 hex
-    digits>`), applies
+    token with the scopes the boxes ask for (*Fleet: monitor and update* with *May install
+    updates*, else *Fleet: monitor*, and **History: read** when ticked — this node then
+    shows that node's [traffic history](#other-nodes-and-the-history-overview) too; one
+    token, several scopes; named `fleet-<this node's name>-<6 hex digits>`; a node before
+    3.6.0 makes the fleet scope alone, and the page says history needs 3.6 there), applies
     its sign-in limits and records it in its audit log (`api_token_enroll`). A directory
     (LDAP) or SSO account can't make one (a token must not outlive what the directory says
     of the account): paste a token instead. Should the node then not be added (its token
@@ -3868,7 +4551,10 @@ are asked through their REST API with the token this node keeps for them.
   *Approve* from another node of the cluster. A full admin token works too, but the page warns
   that it grants far more than it needs; a viewer or operator token is monitor only. A node
   before 3.5.0 has no scopes: give it a viewer token (monitor only) or an admin token
-  (monitor and update).
+  (monitor and update). **History: read** (3.6.0) adds the traffic history's reading calls;
+  a token may have several scopes (the role *Scopes (tick them below)*), and its scopes are
+  changed on that node in place by its admin (*Scopes…* on its row; no API token may):
+  no new token, nothing to re-add here. The table's *token:* line names them.
 - **Certificates.** From the first contact on, this node talks to the remote node only while
   it presents the certificate confirmed then (its fingerprint is kept as `tls_sha256`) — a
   self-signed certificate is fine — or one a CA this system trusts issued for the address's
@@ -3905,8 +4591,9 @@ tell its name or version before a token is given: the table shows them once it i
 - `GET /api/v1/fleet/nodes` (`?fresh=1`: ask every node now) — each node: `key` (what the
   actions name it by: a node ID, `fleet:<id>` for a remote node), `kind` (`self`, `peer`,
   `remote`), `name`, `addr`, `url`, `version`, `status`, `updates`, `ring`, `can` (each
-  action: `""` or why not), for a remote node its `token` (`role`, `scope`, `full`: what it
-  may do there — never the token), `tls`, `fingerprint`, `pinned`, `plain_http`;
+  action: `""` or why not), for a remote node its `token` (`role`, `scope`, `scopes`,
+  `history`: it may read the traffic history there, `full`: what it may do there — never the
+  token), `tls`, `fingerprint`, `pinned`, `plain_http`;
 - `POST /api/v1/fleet/nodes` `{"url", "token", "name", "may_install", "plain_http_trusted",
   "tls_sha256"}` → 201; 409 `tls_unconfirmed` / `tls_mismatch` (with `tls_sha256`, the
   certificate it presents: confirm it and send it again; not needed for one a trusted CA
@@ -3920,10 +4607,13 @@ tell its name or version before a token is given: the table shows them once it i
   `GET /api/v1/updates/rollout`);
 - on the node a page adds: `POST /api/v1/fleet/enroll` `{"user", "password", "totp",
   "scope", "label"}` (`application/json`; no token) → 201 `{"token", …}`; 401, 403 (not an
-  admin), 409 (the name is taken), 429 (the sign-in's limits);
+  admin), 409 (the name is taken), 429 (the sign-in's limits); 3.6.0 also takes `"scopes"`
+  (a list, instead of `"scope"`) and answers `scopes`;
 - `GET /api/v1/updates` has `ring` and `ring_wait_days` at the top in every mode, and
   `GET /api/v1/info` this node's `name`, `id` and the calling token's `caller` (`role`,
-  `scope`). The REST API 1.9.0 has the feature `fleet`.
+  `scope`; 3.6.0: `scopes`). The REST API 1.9.0 has the feature `fleet`; 1.10.0
+  `history-fleet` (several scopes, `GET /api/v1/scoped-tokens`, the other nodes'
+  history).
 
 In `config.json` (written only when there are remote nodes; the tokens with a scope in
 `scoped_api_tokens`, written only when there are some):
@@ -4122,6 +4812,13 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   run well by an early-ring node and which ones failed it (*Update rings*). Written only
   while updates are on, or after an update from the command line (see *Updates*). Deleted,
   the next check comes 15 to 45 minutes after the next start.
+- `history/` — the traffic history of every mapping and CAN bus (3.6.0,
+  [Traffic history](#traffic-history)): a folder per line (`m-<mapping id>`, `c-<bus id>`) with
+  its segments (`00000001.s2h`, ...) and `manifest.json`, kept up to the line's size; a gone
+  line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
+  notice; `archive.json`, what each archive destination has of each line (its watermark,
+  [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
+  one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

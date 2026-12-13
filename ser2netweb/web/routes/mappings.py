@@ -24,11 +24,13 @@ from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll,
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
+from ...history.capture import Session, line_of
+from ...history.manager import mapping_key
 from ...sequences import library as console_library
-from . import ops, updates
+from . import history, ops, updates
 from .common import (
-    TRIGGER, Ctx, LiveTable, action_done, bytesize, console_interactive, has_role, notice,
-    read_form, reason, sees_to_device, start_failed,
+    TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
+    console_interactive, has_role, notice, read_form, reason, sees_to_device, start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -172,6 +174,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # (routes/updates.py)
             update=updates.banner(state) if is_admin else None,
             update_result=updates.result_banner(state) if is_admin else None,
+            # once after the upgrade: every line records its traffic (routes/history.py)
+            history_notice=await history.upgrade_notice(state) if is_admin else None,
         )
 
     async def mapping_duplicate(request: Request) -> Response:
@@ -199,6 +203,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         ctx.audit(request, "mapping_duplicate", f"{dup.name} (live)"
                   + (" without its console commands (library size)" if too_large else ""))
+        await ops.record_change(state, dup.id, "added", acting_user(request))
         text = _("Copied as “{0}” (disabled: it uses the same serial port).").format(dup.name)
         if too_large:
             return Response("", headers={**TRIGGER, **notice(
@@ -242,7 +247,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ids = [i for i in form.getlist("ids") if i]
         if not ids or len(ids) > 500:
             return PlainTextResponse(_("Select one or more mappings."), status_code=400)
-        results = await ops.apply_actions(state, ids, action)  # one save for all
+        results = await ops.apply_actions(state, ids, action,  # one save for all
+                                          acting_user(request))
         done, refused, failed = [], [], []
         for mid, res in zip(dict.fromkeys(ids), results, strict=True):
             if res.error is not None:  # (this one can't be started; the others go on)
@@ -360,7 +366,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not poll.points:
             return render(request, "_modbus_read.html", rows=[], error=_("There are no points "
                                                                           "to read."))
-        rows = await read_now(poll.points)
+        # (a session of the traffic history: who put these requests on the bus)
+        session = Session(line_of(state, mapping_key(m.id)), "web", client_ip(request),
+                          acting_user(request), getattr(current_user(request), "role", ""),
+                          may_write=False, action="modbus-read", points=len(poll.points))
+        try:
+            rows = await read_now(poll.points, session=session)
+        finally:
+            session.close("done")
         return render(request, "_modbus_read.html", error=None, more=len(poll.points) > len(rows),
                       rows=[{"name": p.name, "unit": p.unit, "value": v, "error": e}
                             for p, v, e in rows])
@@ -455,7 +468,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _traces_panel(request, m, error=_(
                 "Choose how long to record: 15 minutes, 1 hour or 24 hours."))
         try:
-            until = await state.captures.begin(m.id, minutes * 60)
+            until = await state.captures.begin(m.id, minutes * 60, acting_user(request))
         except capture.CaptureRefused:  # (traced already; deleted meanwhile)
             return await _traces_panel(request, m, error=_(
                 "This mapping is traced already (its trace file name is set): there is "
@@ -477,7 +490,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         error = ""
         try:
-            ended = await state.captures.end(m.id)
+            ended = await state.captures.end(m.id, user=acting_user(request))
         except ConfigError as e:  # ended, but config.json could not keep it
             ended, error = True, str(e)
         if ended:
@@ -528,7 +541,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         form = await read_form(request)
-        ok, msg, saved = await ops.save_mapping_from_form(state, form)
+        ok, msg, saved = await ops.save_mapping_from_form(state, form, acting_user(request))
         if not ok or saved is None:
             return _form_error(render, request, state, form, msg)
         state.log(f"mapping saved: {msg}")
@@ -563,7 +576,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         else why not (the change stays live)."""
         try:
             await live.save_default(state, mappings=mids, can_buses=(),
-                                    ip=ctx.client_ip(request), user=ctx.actor(request))
+                                    ip=ctx.client_ip(request), user=ctx.actor(request),
+                                    actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _("It was applied live, but not saved as default: {0}").format(
                 ops.live_refusal(e))
@@ -587,7 +601,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(),
-                               ip=ctx.client_ip(request), user=ctx.actor(request))
+                               ip=ctx.client_ip(request), user=ctx.actor(request),
+                               actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return live_refused(e)
         done = outcome.mappings[0] if outcome.mappings else None
@@ -628,7 +643,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             outcome = await op(state, mappings=None if kind == "mappings" else (),
                                can_buses=None if kind == "can_buses" else (),
-                               ip=ctx.client_ip(request), user=ctx.actor(request))
+                               ip=ctx.client_ip(request), user=ctx.actor(request),
+                               actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return live_refused(e)
         n = len(outcome.changed)
@@ -654,7 +670,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         try:
-            removed = await ops.delete_mapping(state, request.path_params["mid"])
+            removed = await ops.delete_mapping(state, request.path_params["mid"],
+                                               user=acting_user(request))
         except ConfigError as e:  # not deleted
             return PlainTextResponse(_("Not deleted: {0}").format(e), status_code=400)
         if removed is None:
@@ -670,7 +687,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return PlainTextResponse(_("Unknown action"), status_code=400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, acting_user(request))
         if not res.found:  # (ops answers in English: the REST API and the cluster peers use it too)
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         if res.error is not None:  # nothing changed (a serial port in use, config.json, ...)

@@ -113,6 +113,51 @@ def _new_id() -> str:
 _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 # device names Windows reserves, with any extension too (logs/NUL.log is the NUL device)
 _WINDOWS_DEVICE_NAME = re.compile(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])")
+_WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+# a full path on Windows: a drive's (C:\…, C:/…), or two separators and then a server and
+# a share (\\server\share…, //server/share…, \\?\UNC\server\share…, \\?\C:\…, \\.\…).
+# Written out rather than ntpath.isabs, whose answer changed with Python's version:
+# 3.10 says no for a share's root (\\server\share), up to 3.12 it says yes for \x and /x
+# (a path on the current drive) and \??\…, 3.13 says no to them; \x, /x, C:x and \??\…
+# are none here.
+_WINDOWS_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]")
+
+
+def full_path(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` a full path of this system (`windows`: Windows', else POSIX's)? On Windows
+    a drive's path or a share's (_WINDOWS_FULL_PATH), elsewhere one that begins with "/".
+    The same answer on every Python (os.path.isabs / ntpath.isabs are not asked: their
+    answer changed with the version). What the archive's folder destinations and the
+    update folders take."""
+    if windows:
+        return _WINDOWS_FULL_PATH.match(path) is not None
+    return path.startswith("/")
+
+
+def elsewhere_folder(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` no full path of this system but one of a system a config.json may come
+    from (a Windows path on Linux, a POSIX one on Windows, \\x as Python before 3.13 took
+    it on Windows)? Such an update folder is kept in config.json and not used here."""
+    if not path or len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
+        return False
+    return not full_path(path, windows) and (full_path(path, not windows)
+                                             or path[:1] in ("\\", "/"))
+
+
+def archive_folder_problem(folder: str, service_account: bool,
+                           windows: bool = os.name == "nt") -> Optional[str]:
+    """Why a folder archive destination's path can't be used (None when it can): a full
+    path of this system (full_path: C:\\x is none on Linux, /x none on Windows); on Windows
+    only a drive's path without "authenticate as the service account" (a UNC path,
+    \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to a server as this computer's account,
+    or name one)."""
+    if not folder or not full_path(folder, windows):
+        return _("The folder is a full path of this computer (/mnt/archive, "
+                 "D:\\archive, \\\\server\\share\\folder).")
+    if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
+        return _("A UNC path signs in to its server as this computer’s service "
+                 "account: tick “Authenticate as the service account” to allow it.")
+    return None
 
 
 def valid_mapping_id(value: Any) -> bool:
@@ -222,7 +267,8 @@ def _icacls_private(path: str, grants: list[str]) -> None:
 # another name with --config): all.log and audit.log with their rotated copies, logs/,
 # traces/, backups/, tls/ (a generated certificate), admin-requests/ (ser2netweb/accounts.py),
 # can/ (the CAN buses' own files: ser2netweb/can/manager.py), updates/ (a release that is
-# downloaded to be installed: ser2netweb/updates/install/), the instance lock
+# downloaded to be installed: ser2netweb/updates/install/), history/ (the traffic history
+# of the mappings and CAN buses: ser2netweb/history/), the instance lock
 # (ser2netweb/datalock.py), setup-code.txt (ser2netweb/state.py), the Sparkplug B bdSeq
 # file (ser2netweb/engine/sparkplug_node.py), hang.log of the loop watchdog (ser2netweb/watchdog.py), the
 # Windows service's service.log (ser2netweb/winservice.py), each with a kept older copy, and the
@@ -234,6 +280,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
+                       "history",            # (ser2netweb/history/)
                        "transfers",          # (ser2netweb/sequences/jobs.py: uploads)
                        "jobs",               # (ser2netweb/sequences/store.py)
                        "bootenv",            # (ser2netweb/bootenv/snapshots.py)
@@ -3151,9 +3198,8 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
 RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
-                            "fleet", "healthz",
-                            "lang", "licenses", "login", "logout", "metrics", "settings",
-                            "setup", "static"})
+                            "fleet", "healthz", "history", "lang", "licenses", "login",
+                            "logout", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3541,6 +3587,11 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "can_alert", "can_alert_cleared",
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
                  "update_available", "update_installed", "update_failed",
+                 # a line's traffic history (3.6.0): not written, a gap, its chain broken
+                 "history_paused", "history_gap", "history_broken",
+                 # its archive destinations (#197): one that fails, a line about to drop
+                 # data a destination has not got yet
+                 "archive_failing", "archive_behind",
                  # a mapping's content rule matched its traffic, or was switched off because
                  # its regular expression took too long (ser2netweb/contentwatch.py)
                  "content_match", "content_rule_off",
@@ -3652,15 +3703,16 @@ _UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 
 
-def update_folder_problem(path: Any) -> Optional[str]:
-    """Why `path` can't be an update folder (None when it can): an absolute path of this
-    system (a Windows share \\\\server\\share\\... too), without control characters."""
+def update_folder_problem(path: Any, windows: bool = os.name == "nt") -> Optional[str]:
+    """Why `path` can't be an update folder (None when it can): a full path of this system
+    (full_path; on Windows a drive's or a share's, \\\\server\\share\\... too, the same on
+    every Python), without control characters."""
     if not isinstance(path, str) or not path.strip():
         return _("An update folder needs a path.")
     path = path.strip()
     if len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
         return _("The update folder {0} is not a usable path.").format(_shown(path))
-    if not (os.path.isabs(path) or ntpath.isabs(path) or posixpath.isabs(path)):
+    if not full_path(path, windows):
         return _("The update folder {0} is not an absolute path.").format(_shown(path))
     return None
 
@@ -3803,6 +3855,12 @@ class UpdateSettings:
     # (3.5.0; a release before it notes them as unknown and leaves them out when it saves)
     ring: str = "main"
     ring_wait_days: int = 0
+    # folder sources of another system (elsewhere_folder: a config.json copied over from
+    # Windows, say): not used here, written back to config.json as they were, each at its
+    # place in the list (elsewhere_at: its index there; none: after the others), so a
+    # config copied back or read by another release keeps them, in their order
+    elsewhere: list[dict[str, str]] = field(default_factory=list)
+    elsewhere_at: list[int] = field(default_factory=list)
 
     @property
     def active(self) -> bool:
@@ -3825,7 +3883,8 @@ class UpdateSettings:
         d = dict(d)
         raw_sources, raw_window = d.get("sources"), d.get("window")
         u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
-                                          skip=("sources", "window")))
+                                          skip=("sources", "window", "elsewhere",
+                                                "elsewhere_at")))
         mode = u.mode.strip().lower()
         if mode not in UPDATE_MODES:
             said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
@@ -3840,7 +3899,8 @@ class UpdateSettings:
                         f"hours: {used} is used")
             u.check_every_h = used
         if "sources" in d:
-            u.sources = _update_sources(raw_sources, path, notes, said)
+            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere,
+                                        u.elsewhere_at)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
         ring = u.ring.strip().lower()
@@ -3859,7 +3919,7 @@ class UpdateSettings:
         return u
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
+        return {"mode": self.mode, "sources": self.written_sources(),
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
                 "allow_peer_install": self.allow_peer_install,
@@ -3867,6 +3927,15 @@ class UpdateSettings:
                 **({"ring": self.ring} if self.ring != "main" else {}),
                 **({"ring_wait_days": self.ring_wait_days} if self.ring_wait_days != 0
                    else {})}
+
+    def written_sources(self) -> list[dict[str, str]]:
+        """updates.sources as config.json gets it: the sources, and another system's
+        folders (elsewhere) back at their places."""
+        out: list[dict[str, str]] = [s.to_dict() for s in self.sources]
+        for i, entry in enumerate(self.elsewhere):
+            at = self.elsewhere_at[i] if i < len(self.elsewhere_at) else len(out)
+            out.insert(min(max(at, 0), len(out)), dict(entry))
+        return out
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3903,11 +3972,15 @@ class UpdateSettings:
         self.window.validate()
 
 
-def _update_sources(raw: Any, path: str, notes: list[FieldNote],
-                    said: list[str]) -> list[UpdateSource]:
+def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str],
+                    elsewhere: Optional[list[dict[str, str]]] = None,
+                    elsewhere_at: Optional[list[int]] = None) -> list[UpdateSource]:
     """updates.sources from config.json: the usable entries, in order; a note for each one
-    left out. Unreadable as a whole: none (nothing is contacted then; Settings -> Updates
-    says so), never GitHub in its place."""
+    left out. A folder of another system (elsewhere_folder) goes to `elsewhere` instead:
+    not used, but kept in config.json. Unreadable as a whole: none (nothing is contacted
+    then; Settings -> Updates says so), never GitHub in its place."""
+    elsewhere = [] if elsewhere is None else elsewhere
+    elsewhere_at = [] if elsewhere_at is None else elsewhere_at
     where = f"{path}sources"
     if isinstance(raw, (str, dict)):
         raw = [raw]
@@ -3937,6 +4010,13 @@ def _update_sources(raw: Any, path: str, notes: list[FieldNote],
                                               else ""} if own else {}))
         with i18n.english():  # (the log's language)
             problem = source.problem()
+        if problem and kind == "folder" and elsewhere_folder(source.path):
+            if source.to_dict() not in elsewhere and len(elsewhere) < UPDATE_SOURCES_MAX:
+                elsewhere_at.append(len(out) + len(elsewhere))   # (its place as written)
+                elsewhere.append(source.to_dict())
+            said.append(f"{at}: {problem.rstrip('.')} on this computer: not used, kept in "
+                        "config.json (a folder of another system)")
+            continue
         if problem:
             said.append(f"{at}: {problem.rstrip('.')}: left out")
             continue
@@ -4168,6 +4248,394 @@ class FleetSettings:
         return next((n for n in self.nodes if n.id == node_id), None)
 
 
+# ---------------------------------------------------------------------------
+# Traffic history (ser2netweb/history/): what every mapping and CAN bus keeps of its
+# sessions, events and traffic, up to a size per line
+# ---------------------------------------------------------------------------
+HISTORY_MB_DEFAULT = 100
+HISTORY_MB_MAX = 100000
+
+
+def history_key_kind(key: Any) -> Optional[tuple[str, str]]:
+    """("mapping" | "can", the id) of a traffic history line key ("m-<mapping id>",
+    "c-<CAN bus id>"), None for anything else."""
+    if isinstance(key, str) and key[:2] in ("m-", "c-") and valid_mapping_id(key[2:]):
+        return ("mapping" if key[0] == "m" else "can"), key[2:]
+    return None
+
+
+def history_mb(value: Any) -> int:
+    """A traffic history size in MB as an edit gives it: a whole number from 1 to
+    HISTORY_MB_MAX (also as text). Raises ConfigError."""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= HISTORY_MB_MAX:
+        raise ConfigError(_("The traffic history size is a whole number of MB from {0} to "
+                            "{1}.").format(1, HISTORY_MB_MAX))
+    return value
+
+
+def history_line_entry(value: Any) -> dict[str, Any]:
+    """A line's traffic history setting as an edit gives it: {} (the default size),
+    {"mb": N} (its own size) or {"off": true} (none kept); {"off": false} reads as {}.
+    Raises ConfigError."""
+    if not isinstance(value, dict) or set(value) - {"mb", "off"} or (
+            "off" in value and not isinstance(value["off"], bool)) or (
+            value.get("off") is True and "mb" in value):
+        raise ConfigError(_("A line's traffic history setting has a size (mb), or off, or "
+                            "neither for the default size."))
+    if value.get("off") is True:
+        return {"off": True}
+    if "mb" in value:
+        return {"mb": history_mb(value["mb"])}
+    return {}
+
+
+# The archive destinations of the traffic history (#197, ser2netweb/history/archive/): where
+# each line's history is sent, file after file, and the configuration backups (encrypted)
+ARCHIVE_PROTOCOLS = ("folder", "sftp", "ftps", "ftp", "smb", "webdav", "s3")
+ARCHIVE_SCHEDULES = ("hourly", "daily", "segment")
+# the formats a destination writes (history/export.FORMATS that hold the traffic):
+# serial / network lines, and CAN buses
+ARCHIVE_FORMATS = ("text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_CAN_FORMATS = ("candump", "asc", "trc", "blf", "text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_DESTINATIONS_MAX = 20
+ARCHIVE_NAME_MAX = 64
+ARCHIVE_FIELD_MAX = 500           # host, user name, folder, URL, ...
+ARCHIVE_SECRET_MAX = 16384        # a password, a private key (PEM), a secret key
+# the destination's secrets (in its `credentials`): never shown, answered back or logged
+ARCHIVE_SECRETS = ("password", "ssh_key", "ssh_key_passphrase", "secret_key")
+_ARCHIVE_HOST_KEY = re.compile(r"(ssh-ed25519|ssh-ed448|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)"
+                               r"|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)"
+                               r" [A-Za-z0-9+/]+={0,3}")
+_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_S3_REGION = re.compile(r"[a-z0-9-]{1,40}")
+
+
+@dataclass
+class ArchiveDestination:
+    """One archive destination (Settings -> Traffic history -> Archive destinations):
+
+    protocol   folder | sftp | ftps | ftp | smb | webdav | s3 (protocols.PROTOCOLS)
+    host, port the server (sftp, ftp(s), smb; port 0: the protocol's own)
+    url        webdav: the WebDAV folder's https:// address; s3: the endpoint
+               (https://s3.eu-central-1.amazonaws.com, a MinIO server's address)
+    username   the account (s3: the access key id)
+    folder     folder: this computer's folder (a mounted share, a UNC path); sftp, ftp(s),
+               webdav: the remote folder; smb: share/folder; s3: the key prefix
+    bucket, region, s3_addressing ("path" | "virtual")   s3
+    host_key   sftp: the server's host key an admin confirmed ("ssh-ed25519 AAAA...")
+    ca_file    ftps, webdav, s3: a CA certificate file of this computer for a private CA
+    plain_trusted   "I trust this network": plain FTP, unencrypted SMB, an http:// URL
+    service_account folder on Windows: a path that is no drive's (\\\\server\\share, \\\\?\\UNC\\…)
+                    is allowed only with it ticked: Windows signs in there as this
+                    computer's service account
+    credentials     {password, ssh_key, ssh_key_passphrase, secret_key}: secrets, never
+                    shown or answered back (REDACTED), never logged
+    format, can_format   the file format of serial / network lines and of CAN buses
+    gzip, lines ([] all, else these line keys), schedule (hourly | daily | segment),
+    template (template.py), backups (the configuration backups too, encrypted with the
+    admin's passphrase: ArchiveSettings.backup_secret), enabled."""
+    id: str = ""
+    name: str = ""
+    protocol: str = "folder"
+    enabled: bool = True
+    host: str = ""
+    port: int = 0
+    url: str = ""
+    username: str = ""
+    folder: str = ""
+    bucket: str = ""
+    region: str = ""
+    s3_addressing: str = "path"
+    host_key: str = ""
+    ca_file: str = ""
+    plain_trusted: bool = False
+    service_account: bool = False
+    credentials: dict[str, str] = field(default_factory=dict)
+    format: str = "text"
+    can_format: str = "candump"
+    gzip: bool = True
+    lines: list[str] = field(default_factory=list)
+    schedule: str = "hourly"
+    template: str = ""
+    backups: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.template:
+            from .history.archive import template as _template
+            self.template = _template.DEFAULT
+
+    def secret(self, name: str) -> str:
+        value = (self.credentials or {}).get(name)
+        return value if isinstance(value, str) else ""
+
+    def problem(self) -> Optional[str]:
+        """Why this destination can't be kept (None when it can), in the page's language."""
+        from .history.archive import template as _template
+
+        if not _FLEET_ID.fullmatch(self.id or ""):
+            return _("An archive destination needs an ID of 16 hex digits.")
+        name = self.name if isinstance(self.name, str) else ""
+        if not name.strip() or len(name) > ARCHIVE_NAME_MAX or any(
+                ord(c) < 32 or ord(c) == 127 for c in name):
+            return _("A destination’s name is 1 to {0} characters, no control "
+                     "characters.").format(ARCHIVE_NAME_MAX)
+        if self.protocol not in ARCHIVE_PROTOCOLS:
+            return _("{0} is not a kind of archive destination (one of {1}).").format(
+                self.protocol, ", ".join(ARCHIVE_PROTOCOLS))
+        for key in ("host", "url", "username", "folder", "bucket", "region", "ca_file",
+                    "host_key", "template"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or len(value) > ARCHIVE_FIELD_MAX or any(
+                    ord(c) < 32 or ord(c) == 127 for c in value):
+                return _("{0}: text of at most {1} characters, no control characters.").format(
+                    key, ARCHIVE_FIELD_MAX)
+        for flag in ("enabled", "plain_trusted", "gzip", "backups", "service_account"):
+            if not isinstance(getattr(self, flag), bool):
+                return _("{0}: use true or false (JSON booleans), not a string.").format(flag)
+        if isinstance(self.port, bool) or not isinstance(self.port, int) or not \
+                0 <= self.port <= 65535:
+            return _("The port is a number from 1 to 65535 (0: the protocol’s own).")
+        if not isinstance(self.credentials, dict) or any(
+                k not in ARCHIVE_SECRETS or not isinstance(v, str) or len(v) > ARCHIVE_SECRET_MAX
+                for k, v in self.credentials.items()):
+            return _("The credentials are a password, a private key and its passphrase, or a "
+                     "secret key, each as text.")
+        p = self.protocol
+        if p == "folder" and (problem := archive_folder_problem(self.folder.strip(),
+                                                                self.service_account)):
+            return problem
+        if p in ("sftp", "ftps", "ftp", "smb"):
+            host = self.host.strip()
+            if not host or any(c in host for c in " /\\@") or len(host) > 253:
+                return _("The server’s host name or IP address is missing.")
+        if p == "smb" and not self.folder.replace("\\", "/").strip("/"):
+            return _("SMB needs the share (and a folder in it), as share/folder.")
+        if p == "smb" and (not self.username.strip() or not self.secret("password")):
+            return _("SMB needs a user name and a password (never this computer’s own "
+                     "sign-in).")
+        if p in ("webdav", "s3"):
+            u = urllib.parse.urlsplit(self.url.strip())
+            if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
+                    or u.username or u.password:
+                return _("The address is an https:// URL (user name and password go in their "
+                         "own fields).")
+            if u.scheme == "http" and not self.plain_trusted:
+                return _("An http:// address sends the password and the files in clear: use "
+                         "https://, or tick “I trust this network”.")
+        if p == "s3":
+            if not _S3_BUCKET.fullmatch(self.bucket) or ".." in self.bucket:
+                return _("The bucket name is 3 to 63 lower-case letters, digits, dots and "
+                         "hyphens.")
+            if self.region and not _S3_REGION.fullmatch(self.region):
+                return _("The region is a name such as eu-central-1 (blank: us-east-1).")
+            if self.s3_addressing not in ("path", "virtual"):
+                return _("S3 addressing is path or virtual.")
+            if not self.username.strip() or not self.secret("secret_key"):
+                return _("S3 needs an access key and its secret key.")
+        if p == "ftp" and not self.plain_trusted:
+            return _("Plain FTP sends the password and the files in clear: tick “I trust "
+                     "this network”, or use FTPS or SFTP.")
+        if p == "sftp" and self.host_key and not _ARCHIVE_HOST_KEY.fullmatch(self.host_key):
+            return _("The SSH host key is not one (as “ssh-ed25519 AAAA…”).")
+        if self.format not in ARCHIVE_FORMATS:
+            return _("{0} is not a format for serial and network lines (one of {1}).").format(
+                self.format, ", ".join(ARCHIVE_FORMATS))
+        if self.can_format not in ARCHIVE_CAN_FORMATS:
+            return _("{0} is not a format for CAN buses (one of {1}).").format(
+                self.can_format, ", ".join(ARCHIVE_CAN_FORMATS))
+        if self.schedule not in ARCHIVE_SCHEDULES:
+            return _("The schedule is hourly, daily or when a segment closes.")
+        if not isinstance(self.lines, list) or any(history_key_kind(k) is None for k in self.lines):
+            return _("The lines are all, or a list of line keys (m-… for a mapping, c-… for "
+                     "a CAN bus).")
+        if problem := _template.problem(self.template):
+            return problem
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["credentials"] = {k: v for k, v in sorted(self.credentials.items()) if v}
+        return d
+
+
+@dataclass
+class ArchiveSettings:
+    """history.archive: the destinations, and backup_secret: the public key the admin's
+    backup passphrase gives, with its scrypt salt and parameters (archive/crypto.py; it
+    decrypts nothing; {} while none is set, and no destination receives the configuration
+    backups then). The destinations' credentials are secrets."""
+    destinations: list[ArchiveDestination] = field(default_factory=list)
+    backup_secret: dict[str, Any] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "ArchiveSettings":
+        """The section as config.json has it: a destination that can't be used is left out,
+        with a note (in `said`, English, for the log)."""
+        from .history.archive import crypto as _crypto
+
+        said = [] if said is None else said
+        out = ArchiveSettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history.archive {_shown(d)} is not an object: no archive destination "
+                        "is used")
+            return out
+        secret = d.get("backup_secret") or {}
+        if secret and _crypto.secret_problem(secret):
+            said.append("history.archive.backup_secret is not a backup key: no configuration "
+                        "backup is sent until an admin sets the backup passphrase again")
+        elif secret:
+            out.backup_secret = dict(secret)
+        raw = d.get("destinations", [])
+        if not isinstance(raw, list):
+            said.append(f"history.archive.destinations {_shown(raw)} is not a list: no archive "
+                        "destination is used")
+            raw = []
+        for i, item in enumerate(raw):
+            at = f"history.archive.destinations[{i}]"
+            if not isinstance(item, dict):
+                said.append(f"{at} {_shown(item)} is not an object: left out")
+                continue
+            dest = ArchiveDestination()
+            for f in dataclasses.fields(ArchiveDestination):
+                if f.name in item:
+                    setattr(dest, f.name, item[f.name])
+            dest.id = str(dest.id or "").strip().lower()
+            if not _FLEET_ID.fullmatch(dest.id) or any(x.id == dest.id for x in out.destinations):
+                dest.id = new_api_token_id()
+            if isinstance(dest.credentials, dict):
+                dest.credentials = {k: v for k, v in dest.credentials.items()
+                                    if isinstance(v, str) and v}
+            if dest.backups is True and not out.backup_secret:
+                dest.backups = False
+                said.append(f"{at}: the configuration backups need the backup passphrase: "
+                            "not sent")
+            with i18n.english():
+                problem = dest.problem()
+            if problem:
+                said.append(f"{at} ({_shown(dest.name)}): {problem} It was left out")
+                continue
+            if len(out.destinations) >= ARCHIVE_DESTINATIONS_MAX:
+                said.append(f"history.archive: more than {ARCHIVE_DESTINATIONS_MAX} "
+                            "destinations: the rest were left out")
+                break
+            out.destinations.append(dest)
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"destinations": [d.to_dict() for d in self.destinations]}
+        if self.backup_secret:
+            out["backup_secret"] = dict(self.backup_secret)
+        return out
+
+    def get(self, dest_id: str) -> Optional[ArchiveDestination]:
+        return next((d for d in self.destinations if d.id == dest_id), None)
+
+    def empty(self) -> bool:
+        return not self.destinations and not self.backup_secret
+
+
+
+@dataclass
+class HistorySettings:
+    """The `history` section (3.6.0): the traffic history of the mappings and CAN buses
+    (ser2netweb/history/). Every line keeps up to default_mb MB unless `lines` has an entry
+    for its key ("m-<mapping id>" / "c-<CAN bus id>"): {"mb": N} (its own size) or
+    {"off": true} (none kept; what it has stays). Changed by admins only (Settings ->
+    Traffic history, a line's History tab; never in the mapping form or its REST PATCH,
+    where an operator could lower it), written to config.json at once (not a live change,
+    ser2netweb/live.py), and only when it differs from the default (100 MB for every line).
+    A release before 3.6.0 notes the section as an unknown key, does not use it and leaves
+    it out when it saves config.json (the newest backup keeps it)."""
+    default_mb: int = HISTORY_MB_DEFAULT
+    lines: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # the archive destinations (#197; written only when there are any)
+    archive: ArchiveSettings = field(default_factory=ArchiveSettings)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "HistorySettings":
+        """The section as config.json has it: a size outside 1..HISTORY_MB_MAX is brought
+        into it, an entry that can't be used is left out (the line keeps the default
+        size), each with a note (in `said`, English, for the log)."""
+        said = [] if said is None else said
+        out = HistorySettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history {_shown(d)} is not an object: every line keeps "
+                        f"{HISTORY_MB_DEFAULT} MB of traffic history")
+            return out
+
+        def clamped(raw: Any, what: str, default: int) -> int:
+            try:
+                return history_mb(raw)
+            except ConfigError:
+                pass
+            number = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) and \
+                not (isinstance(raw, float) and not math.isfinite(raw)) else None
+            # (NaN, Infinity, 1e400: the default; a whole number of any size is clamped)
+            mb = default if number is None else min(max(int(number), 1), HISTORY_MB_MAX)
+            said.append(f"{what} {_shown(raw)} is not 1..{HISTORY_MB_MAX} MB: {mb} is used")
+            return mb
+
+        if "default_mb" in d:
+            out.default_mb = clamped(d["default_mb"], "history.default_mb", HISTORY_MB_DEFAULT)
+        if "archive" in d:
+            out.archive = ArchiveSettings.from_dict(d["archive"], said)
+        for k in sorted(set(d) - {"default_mb", "lines", "archive"}):
+            said.append(f"history.{k}: not a setting of this version: left out")
+        lines = d.get("lines", {})
+        if not isinstance(lines, dict):
+            said.append(f"history.lines {_shown(lines)} is not an object: every line keeps "
+                        "the default size")
+            lines = {}
+        for key, entry in lines.items():
+            at = f"history.lines.{key}"
+            if history_key_kind(key) is None:
+                said.append(f"history.lines: {_shown(key)} is not the key of a mapping or a "
+                            "CAN bus (m-<id>, c-<id>): left out")
+                continue
+            try:
+                value = history_line_entry(entry)
+            except ConfigError:
+                if isinstance(entry, dict) and set(entry) == {"mb"}:
+                    value = {"mb": clamped(entry["mb"], f"{at}.mb", out.default_mb)}
+                else:
+                    said.append(f"{at} {_shown(entry)} is not a size (mb) or off alone: the "
+                                "default size is used")
+                    continue
+            if value:
+                out.lines[key] = value
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        out = {"default_mb": self.default_mb,
+               "lines": {k: dict(v) for k, v in sorted(self.lines.items())}}
+        if not self.archive.empty():
+            out["archive"] = self.archive.to_dict()
+        return out
+
+    def validate(self) -> None:
+        history_mb(self.default_mb)
+        for key, entry in self.lines.items():
+            if history_key_kind(key) is None:
+                raise ConfigError(_("{0} is not the traffic history key of a mapping or a CAN "
+                                    "bus.").format(key))
+            if not entry or history_line_entry(entry) != entry:
+                raise ConfigError(_("A line's traffic history setting has a size (mb), or "
+                                    "off, or neither for the default size."))
+
+    def limit_mb(self, key: str) -> Optional[int]:
+        """The MB the line `key` keeps, None when its history is off."""
+        entry = self.lines.get(key) or {}
+        if entry.get("off") is True:
+            return None
+        return int(entry.get("mb") or self.default_mb)
+
+
 class AccountNameError(ValueError):
     """An LDAP/OIDC sign-in can't have an account under its name (upsert_external_user).
     The text says why, for the log."""
@@ -4325,21 +4793,60 @@ class PersonalToken(ApiToken):
 
 # the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
 # "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
-# installs updates; nothing else (web/auth.py, SCOPE_ROUTES); and (3.6.0) "bootenv-apply":
-# the bootloader environment's calls only, as an admin applies (web/routes/bootenv.py)
+# installs updates; for a collector of the traffic history (3.6.0): "history-read" reads
+# every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES); and
+# (3.6.0) "bootenv-apply": the bootloader environment's calls only, as an admin applies
+# (web/routes/bootenv.py). FLEET_SCOPES: the scopes 3.5 knows: a token's legacy `scope`
+# (scoped_token_dict) is one of them when it has one, so a 3.5 node reads the token with
+# no more than it has (3.6.0: several scopes)
 FLEET_SCOPES = ("fleet-monitor", "fleet-update")
-API_TOKEN_SCOPES = (*FLEET_SCOPES, "bootenv-apply")
+API_TOKEN_SCOPES = (*FLEET_SCOPES, "history-read", "bootenv-apply")
+
+
+def normalize_scopes(scopes: Iterable[str]) -> tuple[str, ...]:
+    """A token's scopes as kept: the known ones (API_TOKEN_SCOPES), once each, in that
+    order; "fleet-update" holds everything "fleet-monitor" reaches, so with both only
+    "fleet-update" is kept."""
+    given = {s for s in scopes if isinstance(s, str)}
+    if "fleet-update" in given:
+        given.discard("fleet-monitor")
+    return tuple(s for s in API_TOKEN_SCOPES if s in given)
+
+
+def legacy_scope(scopes: Iterable[str]) -> str:
+    """The single scope config.json's `scope` keeps for a release before 3.6.0, which
+    reads only that: the narrowest fleet scope the token has (fleet-monitor before
+    fleet-update), so a 3.5 node gives it no more than it has; for a token without a
+    fleet scope its first scope, which 3.5 does not know - it then ignores the token
+    (never gives it more)."""
+    scopes = list(scopes)
+    for s in FLEET_SCOPES:
+        if s in scopes:
+            return s
+    return scopes[0] if scopes else ""
 
 
 @dataclass
 class ScopedToken(ApiToken):
-    """A REST API token that reaches only the routes of its `scope` (API_TOKEN_SCOPES;
-    auth.SCOPE_ROUTES), whatever its role says: made in Settings -> API tokens or by
-    POST /api/v1/fleet/enroll, for the Fleet updates page of another node. Its role is
-    "viewer" (the least: no code that looks at the role alone gives it more). Kept in
-    config.json's scoped_api_tokens, which a release before 3.5.0 drops: the token then
-    stops working there (it never acts beyond its scope)."""
+    """A REST API token that reaches only the routes of its scopes (API_TOKEN_SCOPES;
+    auth.SCOPE_ROUTES: the routes of any of them), whatever its role says: made in
+    Settings -> API tokens or by POST /api/v1/fleet/enroll, for the Fleet updates page of
+    another node or a collector of the traffic history. Its role is "viewer" (the least:
+    no code that looks at the role alone gives it more). `scopes` (3.6.0) are all of
+    them; `scope` is the one a release before 3.6.0 reads (legacy_scope), set from
+    `scopes` - a token made with `scope` alone has that one (set_scopes changes them).
+    Kept in config.json's scoped_api_tokens, which a release before 3.5.0 drops: the
+    token then stops working there (it never acts beyond its scopes)."""
     scope: str = "fleet-monitor"
+    scopes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        self.set_scopes(self.scopes or ((self.scope,) if self.scope else ()))
+
+    def set_scopes(self, scopes: Iterable[str]) -> None:
+        """Its scopes (normalize_scopes), and `scope` from them."""
+        self.scopes = normalize_scopes(scopes)
+        self.scope = legacy_scope(self.scopes)
 
 
 def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], list[str]]:
@@ -4355,9 +4862,10 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
     notes: list[str] = []
     for i, item in enumerate(raw, 1):
         digest = item.get("sha256") if isinstance(item, dict) else None
-        scope = item.get("scope") if isinstance(item, dict) else None
+        # (3.6.0: "scopes", all of them, read before "scope", the one older releases read)
+        scopes = _token_scopes(item, i, notes) if isinstance(item, dict) else ()
         if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
-                and scope in API_TOKEN_SCOPES):
+                and scopes):
             notes.append(f"REST API: scoped_api_tokens entry #{i} is not a token with a "
                          f"scope ({', '.join(API_TOKEN_SCOPES)}), so it was ignored: that "
                          "token no longer works")
@@ -4377,13 +4885,59 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
             name = new_name
         tokens.append(ScopedToken(id=tid, name=name, sha256=digest.strip().lower(),
                                   role="viewer", created=_epoch(item.get("created")),
-                                  expires=_epoch(item.get("expires")), scope=scope))
+                                  expires=_epoch(item.get("expires")), scopes=scopes))
     return tokens, notes
 
 
+def _token_scopes(item: dict, i: int, notes: list[str]) -> tuple[str, ...]:
+    """The scopes of a scoped_api_tokens entry: its "scopes" (3.6.0) when it has that key -
+    the ones this release knows, a note for the others (the token keeps only the known
+    ones) - else its "scope" (3.5.0); () when that leaves none (the token is ignored)."""
+    if "scopes" not in item:
+        scope = item.get("scope")
+        return (scope,) if isinstance(scope, str) and scope in API_TOKEN_SCOPES else ()
+    raw = item.get("scopes")
+    if not isinstance(raw, list) or not all(isinstance(s, str) for s in raw):
+        return ()
+    unknown = [s for s in raw if s not in API_TOKEN_SCOPES]
+    known = normalize_scopes(raw)
+    if unknown and known:
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has scopes this release does "
+                     f"not know ({', '.join(repr(s[:40]) for s in unknown[:5])}): the token "
+                     "works with its other scopes only")
+    # "scope" is what 3.5 reads: one that says less than "scopes" (an entry edited by hand,
+    # as 3.5's docs describe) limits it - the token gets what both readings give it
+    legacy = item.get("scope")
+    if known and "scope" in item and not (isinstance(legacy, str)
+                                          and legacy in API_TOKEN_SCOPES):
+        # (one that is none - mistyped, empty, null - says nothing 3.5 would take: the
+        # token is not taken here either)
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has a scope that is none "
+                     f"({str(legacy)[:40]!r}) next to its scopes, so it was ignored")
+        return ()
+    if known and isinstance(legacy, str) and legacy in API_TOKEN_SCOPES \
+            and legacy != legacy_scope(known):
+        both = normalize_scopes(s if _scope_covers(legacy, s) else legacy
+                                for s in known if _scope_covers(legacy, s)
+                                or _scope_covers(s, legacy))
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has the scope {legacy!r} and the "
+                     f"scopes {list(known)}, which say different things: it keeps what both "
+                     f"give it ({', '.join(both) or 'nothing: it is ignored'})")
+        known = both
+    return known
+
+
+def _scope_covers(a: str, b: str) -> bool:
+    """Does the scope `a` reach everything the scope `b` reaches?"""
+    return a == b or (a == "fleet-update" and b == "fleet-monitor")
+
+
 def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:
-    """A scoped token as config.json keeps it (no role: the scope decides)."""
-    return {"id": t.id, "name": t.name, "sha256": t.sha256, "scope": t.scope,
+    """A scoped token as config.json keeps it (no role: the scopes decide): "scopes", all of
+    them (3.6.0), and "scope", the one a release before 3.6.0 reads (legacy_scope: a 3.5
+    node never gives the token more than it has)."""
+    return {"id": t.id, "name": t.name, "sha256": t.sha256,
+            "scope": legacy_scope(t.scopes), "scopes": list(t.scopes),
             "created": t.created, "expires": t.expires}
 
 
@@ -4647,6 +5201,8 @@ class AppConfig:
     updates: UpdateSettings = field(default_factory=UpdateSettings)
     # the remote nodes of the Fleet updates page (3.5.0; written only when there are any)
     fleet: FleetSettings = field(default_factory=FleetSettings)
+    # the traffic history's sizes (3.6.0; written only when they differ from the default)
+    history: HistorySettings = field(default_factory=HistorySettings)
     # the console's saved commands and sequences: shared, per mapping, per account
     # (3.6.0; ser2netweb/sequences/library.py; written only when it has some)
     console_library: dict[str, Any] = field(default_factory=_library.empty)
@@ -4686,7 +5242,7 @@ class AppConfig:
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
-               "scoped_api_tokens", "fleet", "session_timeout_s",
+               "scoped_api_tokens", "fleet", "history", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
@@ -4712,6 +5268,8 @@ class AppConfig:
         pools, pool_notes = _pools(d.get("pools"))
         fleet_notes: list[str] = []
         fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes)
+        history_notes: list[str] = []
+        history = HistorySettings.from_dict(d.get("history"), history_notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
         library_notes: list[str] = []
@@ -4734,6 +5292,7 @@ class AppConfig:
                                                          "notifications."),
             updates=updates,
             fleet=fleet,
+            history=history,
             console_library=console_library,
             bootenv=bootenv,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
@@ -4811,6 +5370,7 @@ class AppConfig:
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
         cfg.load_notes += fleet_notes
+        cfg.load_notes += history_notes
         cfg.load_notes += library_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
@@ -4977,6 +5537,9 @@ class AppConfig:
             **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
             # only when there are remote nodes (a release before 3.5.0 drops the key)
             **({"fleet": self.fleet.to_dict()} if self.fleet.nodes else {}),
+            # only when it is not the default (a release before 3.6.0 drops the key; every
+            # line keeps 100 MB of traffic history when there is none)
+            **({"history": self.history.to_dict()} if self.history != HistorySettings() else {}),
             # only when it has something (a release before 3.6.0 drops the key, with the
             # saved commands)
             **({"console_library": raw} if (raw := _library.to_raw(self.console_library))
@@ -5407,7 +5970,7 @@ class AppConfig:
     def _validate_scoped_tokens(self) -> None:
         names = {t.name.casefold() for t in self.api_tokens}
         for t in self.scoped_api_tokens:
-            if t.scope not in API_TOKEN_SCOPES:
+            if not t.scopes or any(s not in API_TOKEN_SCOPES for s in t.scopes):
                 raise ConfigError(_("The API token {0} has no scope of {1}.").format(
                     t.name, _choices(API_TOKEN_SCOPES)))
             if t.name.casefold() in names:
@@ -5430,7 +5993,7 @@ class AppConfig:
                self._validate_scoped_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
                            ("notifications", "notifications"), ("updates", "updates"),
-                           ("fleet", "fleet updates")):
+                           ("fleet", "fleet updates"), ("history", "traffic history")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:

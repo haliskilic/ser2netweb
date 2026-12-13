@@ -11,7 +11,10 @@ others are stopped). For each language (the English images in --out, the Turkish
 --out/tr for README.md and docs/tr/REHBER.md) it captures the sign-in page, the dashboard,
 the LAN cluster panel, a new mapping's form, the console in its hex view, Settings →
 Notifications and the Fleet updates page — at 1280 px and device scale 1, panels as single elements, so they can be
-read at README size and keep the repository small. --as-version shows that version in
+read at README size and keep the repository small. --pages history takes the traffic
+history: a Modbus gateway's History tab (its events, decoded) from a history written
+before the node starts (made-up traffic of a made-up master), and Settings → Traffic
+history. --as-version shows that version in
 the UI (screenshots taken before the release commit bumps ser2netweb/__init__.py). Needs
 socat on PATH for the console (else that one is skipped). Run it where nothing else uses
 the network, e.g. a throwaway network namespace. Not part of the app or the test suite.
@@ -81,7 +84,7 @@ def demo_mappings(gps_device: str, mapping_port: int) -> list[dict]:
          "serial": {"port": gps_device or "/dev/ttyUSB1", "baudrate": 38400},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                      "port": mapping_port}},
-        {"name": "Modbus-GW", "enabled": False,
+        {"id": HISTORY_GW, "name": "Modbus-GW", "enabled": False,
          "serial": {"port": "/dev/ttyUSB2", "baudrate": 9600, "parity": "E"},
          "network": {"mode": "server", "protocol": "modbus", "bind_ip": "0.0.0.0", "port": 1502},
          "mqtt": {"enabled": True, "host": "broker.example.com", "base_topic": "plant/line1"},
@@ -151,6 +154,55 @@ def demo_can_buses() -> list[dict]:
          "tx": {"enabled": True, "periodic": [
              {"id": "tester", "can_id": "7E0", "data": "0210030000000000", "period_ms": 100}]}},
     ]
+
+
+# the Modbus gateway's id (the History tab's address) and its history (made-up traffic)
+HISTORY_GW = "d3m0modbusgw"
+
+
+def write_history_demo(folder: str) -> None:
+    """A history of the Modbus gateway in <data>/history/ before the node starts: a master
+    polls two units over a few minutes (one of them once answers with an exception), an
+    operator looks at the line from the web console; the node goes on writing it."""
+    from ser2netweb.engine.modbus import rtu_wrap
+    from ser2netweb.history.store import HistoryStore
+
+    now = time.time_ns()
+    clock = {"t": now - 25 * 60 * 10**9}
+
+    def wall() -> int:
+        clock["t"] += 7_000_000
+        return clock["t"]
+
+    st = HistoryStore(os.path.join(folder, "history", f"m-{HISTORY_GW}"), f"m-{HISTORY_GW}",
+                      limit=100 * 1024 * 1024, label="Modbus-GW", kind="mapping",
+                      wall_ns=wall, ref_ns=wall)
+    st.event("port-open", port="/dev/ttyUSB2", baudrate=9600, parity="E")
+    master = st.open_session("modbus-tcp", "10.20.0.31:50122", "", "", may_write=True)
+    for i in range(24):
+        unit = 1 if i % 3 else 2
+        tid = 100 + i
+        st.to_device(master, rtu_wrap(unit, bytes([4, 0, 0, 0, 2])))
+        if unit == 2 and i == 9:
+            st.from_device(rtu_wrap(unit, bytes([0x84, 0x02])), master, unit=unit, tid=tid)
+        else:
+            value = 2150 + i * 3
+            st.from_device(rtu_wrap(unit, bytes([4, 4, 0x41, 0xAC, value >> 8, value & 0xFF])),
+                           master, unit=unit, tid=tid)
+        clock["t"] += 30 * 10**9
+    st.to_device(master, rtu_wrap(1, bytes([6, 0, 10, 0, 1])))
+    st.from_device(rtu_wrap(1, bytes([6, 0, 10, 0, 1])), master, unit=1, tid=200)
+    viewer = st.open_session("web", "10.20.0.8:61002", "operator1", "operator")
+    st.close_session(viewer, "closed", bytes_in=0, bytes_out=0)
+    st.close()
+
+
+def prepare_a(folder: str, can: bool, history: bool) -> None:
+    """The files the first node reads at start: the CAN database, the gateway's history."""
+    if can:
+        write_can_db(folder)
+    if history:
+        write_history_demo(folder)
 
 
 def write_can_db(folder: str) -> None:
@@ -268,6 +320,8 @@ def capture(page, base: str, lang: str, out: str, cluster_port: int, console: bo
         capture_main(page, base, shot, cluster_port, console)
     if "can" in pages:
         capture_can(page, base, shot)
+    if "history" in pages:
+        capture_history(page, base, shot)
     page.click("form[action$='/logout'] button")
     page.wait_for_url(f"{base}/login")
 
@@ -313,6 +367,24 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
         print("warning: the second node did not appear on the Fleet updates page")
     page.wait_for_timeout(800)
     shot("07-fleet.png", "#fleet")
+
+
+def capture_history(page, base: str, shot) -> None:
+    """The Modbus gateway's History tab (its events, the Modbus fields decoded) and
+    Settings → Traffic history."""
+    page.goto(f"{base}/")
+    page.wait_for_selector("table.grid")
+    page.click(f"#m-{HISTORY_GW}-history")
+    page.wait_for_function("() => { const b = document.querySelector('#form-panel "
+                           "[data-h-sessions]'); return b && !b.textContent.includes('…'); }")
+    page.click("#form-panel [data-h-tab=events]")
+    page.wait_for_selector("#form-panel [data-h-events] .h-modbus")
+    page.wait_for_timeout(500)
+    shot("08-history.png", "#form-panel",
+         css="#form-panel .history-scroll { max-height: 520px; }")
+    page.goto(f"{base}/settings")
+    page.wait_for_load_state("networkidle")
+    shot("09-settings-history.png", "#traffic-history")
 
 
 def ui_call(page, method: str, path: str, body: dict | None = None) -> int:
@@ -421,9 +493,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--lang", nargs="+", default=["en", "tr"], choices=["en", "tr"])
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "screenshots"))
-    ap.add_argument("--pages", nargs="+", default=["main", "can"], choices=["main", "can"],
+    ap.add_argument("--pages", nargs="+", default=["main", "can", "history"],
+                    choices=["main", "can", "history"],
                     help="main: the sign-in, dashboard, cluster, console, mapping form and "
-                         "Settings shots; can: the CAN pages")
+                         "Settings shots; can: the CAN pages; history: a History tab and "
+                         "Settings → Traffic history")
     ap.add_argument("--as-version", default="", help="the version the UI shows")
     args = ap.parse_args()
     tmp = tempfile.mkdtemp(prefix="ser2net_shots_")
@@ -431,6 +505,7 @@ def main() -> int:
     cluster = {"enabled": True, "key": CLUSTER_KEY,
                "discovery_port": free_port(socket.SOCK_DGRAM)}
     can = "can" in args.pages
+    history = "history" in args.pages
     socat, stop, gps = start_gps(tmp) if "main" in args.pages else (None, None, "")
     nodes = []
     try:
@@ -439,7 +514,7 @@ def main() -> int:
             "users": users(),
             "cluster": cluster, "mappings": demo_mappings(gps, mapping_port),
             "can_buses": demo_can_buses() if can else []}, args.as_version,
-            prepare=write_can_db if can else None))
+            prepare=lambda folder: prepare_a(folder, can, history)))
         nodes.append(start_node(tmp, "b", {
             "admin_ui": {"bind_ip": "0.0.0.0", "port": ui_b, "node_name": "gateway-b"},
             "users": users()[:1],

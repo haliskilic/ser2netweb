@@ -1,0 +1,560 @@
+"""The files of a line's traffic history (data/history/<key>/) and their layout.
+
+    manifest.json        {"format", "key", "kind", "label", "deleted", "anchor", "anchor_seq",
+                          "updated_ns"}: anchor is the chain value before the oldest segment
+                          kept (hex), anchor_seq that segment's number
+    00000001.s2h ...     the segments, numbered from 1; the newest is the one written
+
+A segment:
+
+    header   magic "S2NH" | format u16 | flags u16 | seq u64 | created_ns i64 |
+             prev_chain 32 bytes | key_len u16 | key (UTF-8) | crc32 u32 (of all before it)
+    blocks   each: magic "S2NB" | raw_len u32 | comp_len u32 | min_ts i64 | max_ts i64 |
+             mono_ns i64 | first_no u64 | nrec u32 | crc32 u32 (of the header before it and
+             the compressed bytes) | comp_len bytes: the records (records.py), compressed
+             with zlib on their own (level 1)
+    footer   (once the segment is closed) zlib-compressed JSON: the block index, the
+             record numbers, counts per type, the session index ("sx": where each session
+             opened or closed in it has its SESSION_OPEN / SESSION_CLOSE record, see
+             encode_session_index), the sessions still open at its end, the next session
+             id; then the trailer: body_sha256 32 | chain 32 | footer_len u32 | footer
+             crc32 u32 | magic "S2NF"
+
+min_ts / max_ts are the smallest and largest record time in the block (ns since the
+epoch), mono_ns the steady clock (clockwatch.steady) when the block was written, first_no
+the line's number of its first record (numbers go on across segments and restarts) and
+nrec how many records it has.
+
+The body of a segment is everything before its footer. chain(n) = SHA-256(chain(n-1) ||
+SHA-256(body(n))); the header of segment n holds chain(n-1) and its trailer chain(n), and
+the manifest's anchor is the chain value before the oldest segment kept (32 zero bytes for
+a line whose first segment is still there). A segment without a footer is the one being
+written, or one a crash left (cut back to its last whole block and closed at the next
+start).
+
+What a reader takes from a file is bounded, so a crafted segment or archive can't make it
+take memory without end: a block decompresses to at most its raw_len (RAW_MAX at most:
+above the largest record a store writes, store.RECORD_MAX, and a block's worth more), a
+footer to FOOTER_RAW_MAX, and a file larger than SEGMENT_FILE_MAX is no segment.
+"""
+from __future__ import annotations
+
+import array
+import bisect
+import hashlib
+import itertools
+import json
+import os
+import re
+import secrets
+import struct
+import sys
+import time
+import zlib
+from typing import Any, Callable, NamedTuple, Optional
+
+from .records import FormatError, decode_block
+
+SEG_MAGIC = b"S2NH"
+BLOCK_MAGIC = b"S2NB"
+FOOT_MAGIC = b"S2NF"
+FORMAT = 2          # (1: blocks without base_ts; still read, never written: records.py)
+FORMATS = (1, 2)
+ZERO_CHAIN = bytes(32)
+SUFFIX = ".s2h"
+MANIFEST = "manifest.json"
+
+SEG_HEAD = struct.Struct("<4sHHQq32sH")
+BLOCK_HEAD = struct.Struct("<4sIIqqqQI")
+_CRC = struct.Struct("<I")
+BLOCK_HEAD_LEN = BLOCK_HEAD.size + _CRC.size
+TRAILER = struct.Struct("<32s32sII4s")
+KEY_MAX = 200
+RAW_MAX = 32 * 1024 * 1024      # a block's raw or compressed length past this is damage
+FOOTER_MAX = 16 * 1024 * 1024   # a footer's compressed length ...
+FOOTER_RAW_MAX = 8 * 1024 * 1024    # ... its JSON (a writer's: a few MB at most) ...
+FOOTER_CONTAINERS_MAX = 400_000     # ... and its objects and lists (blocks, sessions)
+SEGMENT_FILE_MAX = 64 * 1024 * 1024   # a larger file is no segment (none is read whole)
+I64 = 1 << 63
+NO_MAX = 1 << 62      # a record number this high is damage (they go on from 1, by one)
+RESYNC_TRIES = 4096   # places a block header is looked for after a damaged block
+_NAME = re.compile(r"(\d{8,20})\.s2h")
+BUSY_RETRY_S = 2.0
+
+
+class SegHeader(NamedTuple):
+    seq: int
+    created_ns: int
+    prev_chain: bytes
+    key: str
+    length: int   # bytes of the header
+    fmt: int = FORMAT
+
+
+class BlockRef(NamedTuple):
+    offset: int     # of its header in the segment
+    comp_len: int
+    raw_len: int
+    min_ts: int
+    max_ts: int
+    mono_ns: int
+    first_no: int
+    nrec: int
+
+    @property
+    def end(self) -> int:
+        return self.offset + BLOCK_HEAD_LEN + self.comp_len
+
+    @property
+    def last_no(self) -> int:
+        return self.first_no + self.nrec - 1
+
+
+class Footer(NamedTuple):
+    body_end: int
+    body_sha256: bytes
+    chain: bytes
+    meta: dict[str, Any]
+
+
+def segment_name(seq: int) -> str:
+    return f"{seq:08d}{SUFFIX}"
+
+
+def segment_seq(name: str) -> Optional[int]:
+    m = _NAME.fullmatch(name)
+    return int(m.group(1)) if m else None
+
+
+def list_segments(folder: str) -> list[tuple[int, str]]:
+    """(seq, path) of the segment files in `folder`, oldest first; [] when it can't be
+    listed."""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    found = [(seq, os.path.join(folder, n)) for n in names
+             if (seq := segment_seq(n)) is not None]
+    return sorted(found)
+
+
+def chain_next(prev: bytes, body_sha256: bytes) -> bytes:
+    return hashlib.sha256(prev + body_sha256).digest()
+
+
+# ---------------------------------------------------------------------------- header
+def build_header(key: str, seq: int, created_ns: int, prev_chain: bytes,
+                 fmt: int = FORMAT) -> bytes:
+    k = key.encode("utf-8")[:KEY_MAX]
+    head = SEG_HEAD.pack(SEG_MAGIC, fmt, 0, seq, created_ns, prev_chain, len(k)) + k
+    return head + _CRC.pack(zlib.crc32(head))
+
+
+def parse_header(buf: bytes) -> SegHeader:
+    """The header at the start of `buf`. Raises FormatError."""
+    if len(buf) < SEG_HEAD.size:
+        raise FormatError("the segment is shorter than its header")
+    magic, fmt, _flags, seq, created, prev, klen = SEG_HEAD.unpack_from(buf)
+    if magic != SEG_MAGIC:
+        raise FormatError("not a history segment (no S2NH header)")
+    if fmt not in FORMATS:
+        raise FormatError(f"segment format {fmt} is not known to this version")
+    end = SEG_HEAD.size + klen
+    if klen > KEY_MAX or len(buf) < end + _CRC.size:
+        raise FormatError("the segment header is cut off")
+    (crc,) = _CRC.unpack_from(buf, end)
+    if crc != zlib.crc32(buf[:end]):
+        raise FormatError("the segment header's checksum is wrong")
+    return SegHeader(seq, created, prev, buf[SEG_HEAD.size:end].decode("utf-8", "replace"),
+                     end + _CRC.size, fmt)
+
+
+# ---------------------------------------------------------------------------- blocks
+def build_block(raw: bytes | bytearray, min_ts: int, max_ts: int, mono_ns: int, first_no: int,
+                nrec: int) -> bytes:
+    comp = zlib.compress(raw, 1)
+    head = BLOCK_HEAD.pack(BLOCK_MAGIC, len(raw), len(comp), min_ts, max_ts, mono_ns,
+                           first_no, nrec)
+    return head + _CRC.pack(zlib.crc32(comp, zlib.crc32(head))) + comp
+
+
+def check_block(buf: bytes, pos: int, offset: int) -> tuple[Optional[BlockRef], str]:
+    """The block whose header is at buf[pos:] (offset: where that is in the segment):
+    (its BlockRef, "") when it is whole and its checksum is right; (None, "") when buf
+    ends before it does (a block still being written, or cut off); (None, why) for a
+    damaged one."""
+    if len(buf) - pos < BLOCK_HEAD_LEN:
+        return None, ""
+    magic, raw_len, comp_len, min_ts, max_ts, mono, first_no, nrec = \
+        BLOCK_HEAD.unpack_from(buf, pos)
+    if magic != BLOCK_MAGIC:
+        return None, f"no block header at offset {offset}"
+    if raw_len > RAW_MAX or comp_len > RAW_MAX:
+        return None, f"the block at offset {offset} has an impossible length"
+    if first_no >= NO_MAX:
+        return None, f"the block at offset {offset} has an impossible record number"
+    end = pos + BLOCK_HEAD_LEN + comp_len
+    if end > len(buf):
+        return None, ""
+    (crc,) = _CRC.unpack_from(buf, pos + BLOCK_HEAD.size)
+    if zlib.crc32(buf[pos + BLOCK_HEAD_LEN:end], zlib.crc32(buf[pos:pos + BLOCK_HEAD.size])) \
+            != crc:
+        return None, f"the block at offset {offset} has a wrong checksum"
+    return BlockRef(offset, comp_len, raw_len, min_ts, max_ts, mono, first_no, nrec), ""
+
+
+def scan_blocks(buf: bytes, base: int, start: int,
+                stop: Optional[int] = None) -> tuple[list[BlockRef], int, str]:
+    """Walk the blocks of a segment from file offset `start` (buf holds the file from
+    offset `base`) up to `stop` (default: the end of buf): (the whole blocks, the offset
+    after the last of them, why the walk stopped early: "" when it reached `stop` or a
+    block cut off at the end, else the damage found)."""
+    end = len(buf) if stop is None else stop - base
+    view = buf[:end] if end < len(buf) else buf
+    blocks: list[BlockRef] = []
+    pos = start - base
+    while pos < len(view):
+        ref, why = check_block(view, pos, base + pos)
+        if ref is None:
+            if not why and stop is not None:
+                why = f"the block at offset {base + pos} is cut off"
+            return blocks, base + pos, why
+        blocks.append(ref)
+        pos += BLOCK_HEAD_LEN + ref.comp_len
+    return blocks, base + pos, ""
+
+
+def scan_resync(buf: bytes, start: int) -> tuple[list[BlockRef], int, list[tuple[int, int]], str]:
+    """scan_blocks() of a whole segment file (buf) from offset `start` that goes on after
+    damage: (the whole blocks, the offset after the last of them, the damaged places with
+    whole blocks after them as (offset, bytes), why the walk ended before the end of buf:
+    "" when it reached it or a block cut off there, else the damage after the last whole
+    block: a torn tail either way)."""
+    blocks, end, why = scan_blocks(buf, 0, start)
+    damaged: list[tuple[int, int]] = []
+    while why:
+        ref = resync(buf, 0, end)
+        if ref is None:
+            break
+        damaged.append((end, ref.offset - end))
+        more, end, why = scan_blocks(buf, 0, ref.offset)
+        blocks += more
+    return blocks, end, damaged, why
+
+
+def resync(buf: bytes, base: int, start: int) -> Optional[BlockRef]:
+    """The first whole block (header and checksum right) whose header begins after file
+    offset `start` (buf holds the file from offset `base`), None when there is none: where
+    the blocks go on after a damaged one. Looks at RESYNC_TRIES places at most."""
+    pos = start - base + 1
+    for _try in range(RESYNC_TRIES):
+        pos = buf.find(BLOCK_MAGIC, pos)
+        if pos < 0:
+            return None
+        ref, _why = check_block(buf, pos, base + pos)
+        if ref is not None:
+            return ref
+        pos += 1
+    return None
+
+
+def inflate(comp: bytes, raw_len: int, offset: int) -> bytes:
+    """A block's compressed bytes decompressed: exactly raw_len bytes (never more are made).
+    Raises FormatError."""
+    d = zlib.decompressobj()
+    try:
+        raw = d.decompress(comp, raw_len + 1)
+    except zlib.error as e:
+        raise FormatError(f"the block at offset {offset} does not decompress: {e}") from None
+    if len(raw) != raw_len or not d.eof or d.unconsumed_tail or d.unused_data:
+        raise FormatError(f"the block at offset {offset} has the wrong length")
+    return raw
+
+
+def block_records(buf: bytes, pos: int, ref: BlockRef,
+                  fmt: int = FORMAT) -> list[tuple[int, int, int, bytes]]:
+    """The records of the block whose header is at buf[pos:] (checked by check_block), of a
+    segment of format `fmt`. Raises FormatError."""
+    comp = buf[pos + BLOCK_HEAD_LEN:pos + BLOCK_HEAD_LEN + ref.comp_len]
+    raw = inflate(comp, ref.raw_len, ref.offset)
+    recs = decode_block(raw, ref.min_ts, fmt)
+    if len(recs) != ref.nrec:
+        raise FormatError(f"the block at offset {ref.offset} has the wrong number of records")
+    return recs
+
+
+# ---------------------------------------------------------------------------- footer
+def build_footer(meta: dict[str, Any], body_sha256: bytes, chain: bytes) -> bytes:
+    payload = zlib.compress(json.dumps(meta, separators=(",", ":"), ensure_ascii=False,
+                                       default=str).encode("utf-8"), 6)
+    return payload + TRAILER.pack(body_sha256, chain, len(payload), zlib.crc32(payload),
+                                  FOOT_MAGIC)
+
+
+def read_footer(read_at: Callable[[int, int], bytes], size: int,
+                header_len: int) -> Optional[Footer]:
+    """The footer of a segment of `size` bytes (read_at(offset, n) reads from it), None
+    when it has none (still written, or cut off) or it is damaged."""
+    if size < header_len + TRAILER.size:
+        return None
+    tail = read_at(size - TRAILER.size, TRAILER.size)
+    if len(tail) != TRAILER.size:
+        return None
+    body_sha, chain, flen, crc, magic = TRAILER.unpack(tail)
+    if magic != FOOT_MAGIC or flen > FOOTER_MAX:
+        return None
+    body_end = size - TRAILER.size - flen
+    if body_end < header_len:
+        return None
+    payload = read_at(body_end, flen)
+    if len(payload) != flen or zlib.crc32(payload) != crc:
+        return None
+    try:
+        d = zlib.decompressobj()
+        text = d.decompress(payload, FOOTER_RAW_MAX + 1)
+        if len(text) > FOOTER_RAW_MAX or not d.eof:
+            return None
+        if text.count(b"{") + text.count(b"[") > FOOTER_CONTAINERS_MAX:
+            return None   # (tiny objects by the million: no footer a writer makes)
+        meta = json.loads(text.decode("utf-8"))
+    except (zlib.error, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    return Footer(body_end, body_sha, chain, meta)
+
+
+def meta_int(meta: Any, key: str, default: Optional[int] = None) -> Optional[int]:
+    """meta[key] when it is a whole number within a signed 64-bit range (not a bool), else
+    `default`: what a footer, a manifest or a record says is read with it, so a crafted
+    value is damage, not a crash."""
+    v = meta.get(key) if isinstance(meta, dict) else None
+    if isinstance(v, int) and not isinstance(v, bool) and -I64 <= v < I64:
+        return v
+    return default
+
+
+def _whole(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and -I64 <= v < I64
+
+
+def footer_blocks(meta: dict[str, Any]) -> list[BlockRef]:
+    """The block index a footer holds. Raises FormatError when it is not one."""
+    raw = meta.get("blocks", [])
+    if not isinstance(raw, list):
+        raise FormatError("the footer's block index is damaged")
+    out = []
+    for b in raw:
+        if not isinstance(b, list) or len(b) != len(BlockRef._fields) or not all(
+                _whole(v) for v in b):
+            raise FormatError("the footer's block index is damaged")
+        ref = BlockRef(*b)
+        if ref.offset < 0 or not 0 <= ref.comp_len <= RAW_MAX or not 0 <= ref.raw_len <= RAW_MAX \
+                or not 0 <= ref.first_no < NO_MAX or ref.nrec < 0:
+            raise FormatError("the footer's block index is damaged")
+        out.append(ref)
+    return out
+
+
+# ---------------------------------------------------------------------------- sessions
+# A segment's session index (the footer's "sx"): for every session with a SESSION_OPEN or
+# SESSION_CLOSE record in the segment, by session id, the record numbers of both (-1: not
+# in this segment). Three lists of whole numbers, small and alike, so that they compress to
+# a few bytes a session:
+#   "sid"    the first session id, then the step to each next one (> 0)
+#   "o"      the open record's number - the segment's first_no, as the step from the last
+#            such value (0 at first); null: opened before this segment
+#   "c"      the close record's number - the open record's (opened here), else - first_no;
+#            null: not closed in this segment
+SX_MAX = 1 << 24      # sessions in one segment's index at most (a writer rolls far below)
+
+
+class SessionIndex(NamedTuple):
+    """A segment's sessions, sorted by id: sids, open / close record numbers (-1: none)."""
+    sids: Any       # array("q") each
+    opens: Any
+    closes: Any
+
+    def find(self, sid: int) -> Optional[tuple[int, int]]:
+        i = bisect.bisect_left(self.sids, sid)
+        if i < len(self.sids) and self.sids[i] == sid:
+            return self.opens[i], self.closes[i]
+        return None
+
+
+def session_index(entries: dict[int, list[int]]) -> SessionIndex:
+    """A SessionIndex of {sid: [open_no, close_no]} (-1: none)."""
+    sids, opens, closes = array.array("q"), array.array("q"), array.array("q")
+    for sid in sorted(entries):
+        o, c = entries[sid]
+        sids.append(sid)
+        opens.append(o)
+        closes.append(c)
+    return SessionIndex(sids, opens, closes)
+
+
+def encode_session_index(ix: SessionIndex, first_no: int) -> dict[str, list[Any]]:
+    """The footer's "sx" of a segment whose first record is number first_no."""
+    sid_out: list[Any] = []
+    o_out: list[Any] = []
+    c_out: list[Any] = []
+    last_sid, last_o = 0, 0
+    for sid, o, c in zip(ix.sids, ix.opens, ix.closes, strict=True):
+        sid_out.append(sid - last_sid)
+        last_sid = sid
+        if o >= 0:
+            rel = o - first_no
+            o_out.append(rel - last_o)
+            last_o = rel
+            c_out.append(c - o if c >= 0 else None)
+        else:
+            o_out.append(None)
+            c_out.append(c - first_no if c >= 0 else None)
+    return {"sid": sid_out, "o": o_out, "c": c_out}
+
+
+def decode_session_index(sx: Any, first_no: int, next_no: int) -> SessionIndex:
+    """The footer's "sx" read back (record numbers within first_no .. next_no - 1). Raises
+    FormatError when it is not one."""
+    bad = FormatError("the footer's session index is damaged")
+    if not isinstance(sx, dict):
+        raise bad
+    sid_in, o_in, c_in = sx.get("sid"), sx.get("o"), sx.get("c")
+    if not (isinstance(sid_in, list) and isinstance(o_in, list) and isinstance(c_in, list)
+            and len(sid_in) == len(o_in) == len(c_in) <= SX_MAX):
+        raise bad
+    # (a page of sessions reads every segment's index: in passes C does, not a loop)
+    if not sid_in:
+        return SessionIndex(array.array("q"), array.array("q"), array.array("q"))
+    try:   # (an array takes whole numbers only: text, a float or a list raises)
+        deltas = array.array("q", sid_in)
+        o_d = array.array("q", [0 if v is None else v for v in o_in])
+        array.array("q", [0 if v is None else v for v in c_in])
+        if min(deltas) <= 0:
+            raise bad
+        sids = array.array("q", itertools.accumulate(deltas))
+        opens = array.array("q", [-1 if v is None else first_no + a for a, v in
+                                  zip(itertools.accumulate(o_d), o_in, strict=True)])
+        closes = array.array("q", [-1 if v is None else (o + v if o >= 0 else first_no + v)
+                                   for o, v in zip(opens, c_in, strict=True)])
+    except (TypeError, OverflowError):
+        raise bad from None
+    if sids[-1] >= 1 << 32:
+        raise bad
+    for nos, given in ((opens, o_in), (closes, c_in)):
+        kept = [n for n, v in zip(nos, given, strict=True) if v is not None]
+        if kept and (min(kept) < first_no or max(kept) >= next_no):
+            raise bad
+    if min(map(max, opens, closes)) < 0:   # (neither its open nor its close)
+        raise bad
+    return SessionIndex(sids, opens, closes)
+
+
+def footer_sessions(meta: dict[str, Any]) -> Optional[SessionIndex]:
+    """A footer's session index ("sx"; a footer an earlier build wrote has the sessions
+    whole in "sessions"); None when it is damaged (a reader then reads the segment's
+    records for it)."""
+    first, nxt = meta_int(meta, "first_no"), meta_int(meta, "next_no")
+    try:
+        if "sx" in meta:
+            if first is None or nxt is None:
+                return None
+            return decode_session_index(meta["sx"], first, nxt)
+    except FormatError:
+        return None
+    entries: dict[int, list[int]] = {}
+    old = meta.get("sessions") or []
+    if not isinstance(old, list):
+        return None
+    for e in old:
+        sid = meta_int(e, "sid")
+        if sid is None or not 0 < sid < 1 << 32:
+            return None
+        o, c = meta_int(e.get("open"), "no"), meta_int(e.get("close"), "no")
+        entries[sid] = [o if o is not None else -1, c if c is not None else -1]
+    return session_index(entries)
+
+
+def file_reader(fh) -> Callable[[int, int], bytes]:
+    def read_at(offset: int, n: int) -> bytes:
+        fh.seek(offset)
+        return fh.read(n)
+    return read_at
+
+
+# ---------------------------------------------------------------------------- manifest
+def read_manifest(folder: str) -> Optional[dict[str, Any]]:
+    """manifest.json of a line's folder, None when it is missing or not one."""
+    try:
+        with open(os.path.join(folder, MANIFEST), "rb") as fh:
+            raw = fh.read(1024 * 1024)
+    except OSError:
+        return None
+    return parse_manifest(raw)
+
+
+def parse_manifest(raw: bytes) -> Optional[dict[str, Any]]:
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    try:
+        anchor = bytes.fromhex(str(doc.get("anchor", "")))
+    except (TypeError, ValueError):
+        return None
+    seq = meta_int(doc, "anchor_seq")
+    if len(anchor) != 32 or seq is None or not 1 <= seq < 1 << 62:
+        return None
+    # (what the readers and the store use is of its type: a crafted value is left out)
+    doc["anchor_seq"] = seq
+    for k in ("key", "label", "kind"):
+        if k in doc and not isinstance(doc[k], str):
+            doc.pop(k)
+    doc["deleted"] = doc.get("deleted") is True
+    created = meta_int(doc, "created_ns")
+    if created is None:
+        doc.pop("created_ns", None)
+    else:
+        doc["created_ns"] = created
+    if "dropped" in doc:
+        notes = doc["dropped"]
+        doc["dropped"] = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) \
+            else []
+    return doc
+
+
+def write_manifest(folder: str, doc: dict[str, Any]) -> None:
+    """Write manifest.json whole (a new file beside it, renamed over it). Raises OSError."""
+    path = os.path.join(folder, MANIFEST)
+    doc = {**doc, "format": FORMAT, "updated_ns": time.time_ns()}
+    tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write((json.dumps(doc, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        while_busy(os.replace, tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def while_busy(op: Callable[..., Any], *args: Any) -> Any:
+    """op(*args); on Windows, while another handle has the file open (PermissionError: a
+    sharing violation, a reader that has it open for a moment), tried again for up to
+    BUSY_RETRY_S."""
+    end = time.monotonic() + BUSY_RETRY_S
+    while True:
+        try:
+            return op(*args)
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= end:
+                raise
+            time.sleep(0.02)

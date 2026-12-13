@@ -190,7 +190,74 @@ async def metrics_text(state: AppState) -> str:
         lines.append(f"ser2net_mqtt_messages_dropped_total{{{_label(m)}}} "
                      f"{mq.get('dropped', 0)}")
     lines += can_metrics(state)
+    lines += await history_metrics(state)
+    lines += archive_metrics(state)
     return exposition(lines)
+
+
+async def history_metrics(state: AppState) -> list[str]:
+    """The traffic history of every line (ser2netweb/history/): what it takes and may take,
+    how far back it reaches, whether it records, and since the start what it wrote and
+    what its gap records said was not recorded; its hash chain once it was checked."""
+    history = getattr(state, "history", None)
+    if history is None:
+        return []
+    try:
+        items = await history.lines()
+    except Exception as e:  # (the other metrics are served all the same)
+        state.log(f"metrics: the traffic history's lines can't be read: {e!r}")
+        return []
+    lines: list[str] = []
+    for i in items:
+        lbl = (f'line="{_metric_label(i["key"])}",kind="{_metric_label(i["kind"])}",'
+               f'name="{_metric_label(str(i["label"]))}"')
+        oldest, newest = i.get("oldest"), i.get("newest")
+        coverage = (newest - oldest) / 1e9 if oldest is not None and newest is not None else 0
+        lines += [f"ser2net_history_bytes{{{lbl}}} {i['used']}",
+                  f"ser2net_history_coverage_seconds{{{lbl}}} {coverage:.3f}",
+                  f"ser2net_history_recording{{{lbl}}} {1 if i['recording'] else 0}",
+                  f"ser2net_history_paused{{{lbl}}} {1 if i['paused'] else 0}"]
+        if i.get("limit") is not None:
+            lines.append(f"ser2net_history_limit_bytes{{{lbl}}} {i['limit']}")
+        if i.get("chain") in ("verified", "broken", "empty"):
+            lines.append(f"ser2net_history_chain_ok{{{lbl}}} {0 if i['chain'] == 'broken' else 1}")
+        st = history.store(i["key"])
+        totals = (st.usage().get("totals") or {}) if st is not None else {}
+        if totals:
+            lines.append(f"ser2net_history_written_bytes_total{{{lbl}}} {totals.get('written', 0)}")
+            lines.append(f"ser2net_history_gaps_total{{{lbl}}} {totals.get('gaps', 0)}")
+            for unit in ("bytes", "frames", "records"):
+                lines.append(f'ser2net_history_dropped_total{{{lbl},unit="{unit}"}} '
+                             f"{totals.get(unit, 0)}")
+    return lines
+
+
+def archive_metrics(state: AppState) -> list[str]:
+    """The archive destinations of the traffic history (ser2netweb/history/archive/): whether
+    the last round went, failures in a row, the last success, what went since the start,
+    and per line what a destination has not got yet and whether it is about to be lost."""
+    archive = getattr(state, "archive", None)
+    if archive is None:
+        return []
+    lines: list[str] = []
+    for dest in state.config.history.archive.destinations:
+        st = archive.status(dest.id)
+        lbl = (f'destination="{_metric_label(dest.id)}",name="{_metric_label(dest.name)}",'
+               f'protocol="{_metric_label(dest.protocol)}"')
+        lines += [f"ser2net_archive_up{{{lbl}}} {0 if st['state'] in ('failing', 'host-key', 'unavailable') else 1}",
+                  f"ser2net_archive_failures{{{lbl}}} {int(st.get('failures') or 0)}",
+                  f"ser2net_archive_files_total{{{lbl}}} {int(st.get('files') or 0)}",
+                  f"ser2net_archive_uploaded_bytes_total{{{lbl}}} {int(st.get('bytes') or 0)}",
+                  f"ser2net_archive_missed_records_total{{{lbl}}} {int(st.get('missed') or 0)}"]
+        if st.get("last_ok"):
+            lines.append(f"ser2net_archive_last_success_timestamp_seconds{{{lbl}}} "
+                         f"{float(st['last_ok']):.3f}")
+        behind = set(st.get("behind") or [])
+        for key, unsent in sorted((st.get("unsent") or {}).items()):
+            ll = f'{lbl},line="{_metric_label(key)}"'
+            lines.append(f"ser2net_archive_unsent_bytes{{{ll}}} {int(unsent)}")
+            lines.append(f"ser2net_archive_behind{{{ll}}} {1 if key in behind else 0}")
+    return lines
 
 
 # The states of a CAN bus's engine (CanHub.state) and of its link (LinkInfo.state):
@@ -304,6 +371,40 @@ METRIC_INFO = {
     "ser2net_can_tec": ("gauge", "The adapter's transmit error counter"),
     "ser2net_can_rec": ("gauge", "The adapter's receive error counter"),
     "ser2net_can_sessions": ("gauge", "Clients of the CAN bus (pages, streams, services)"),
+    "ser2net_history_bytes": ("gauge", "Bytes the line's traffic history takes on the disk"),
+    "ser2net_history_limit_bytes": ("gauge", "Bytes the line's traffic history may take "
+                                             "(left out while it is off)"),
+    "ser2net_history_coverage_seconds": ("gauge", "Seconds from the oldest to the newest "
+                                                  "record of the line's traffic history"),
+    "ser2net_history_recording": ("gauge", "1 while the line's traffic history records"),
+    "ser2net_history_paused": ("gauge", "1 while the line's traffic history can't be written "
+                                        "(disk full, write error)"),
+    "ser2net_history_chain_ok": ("gauge", "1 when the last check of the line's hash chain "
+                                          "found it intact, 0 broken (left out until checked)"),
+    "ser2net_history_written_bytes_total": ("counter", "Bytes written to the line's traffic "
+                                                       "history since ser2netweb started"),
+    "ser2net_history_gaps_total": ("counter", "Gap records of the line's traffic history "
+                                              "since ser2netweb started"),
+    "ser2net_history_dropped_total": ("counter", "Traffic the line's history could not "
+                                                 "record since ser2netweb started (label unit: "
+                                                 "bytes, frames, records)"),
+    "ser2net_archive_up": ("gauge", "1 while the archive destination takes the traffic history "
+                                    "(0: its last round failed, an SFTP host key waits, its "
+                                    "package is missing)"),
+    "ser2net_archive_failures": ("gauge", "Failed rounds of the archive destination in a row"),
+    "ser2net_archive_files_total": ("counter", "Files sent to the archive destination since "
+                                               "ser2netweb started"),
+    "ser2net_archive_uploaded_bytes_total": ("counter", "Bytes sent to the archive destination "
+                                                        "since ser2netweb started"),
+    "ser2net_archive_missed_records_total": ("counter", "Records lines dropped before the "
+                                                        "archive destination got them, since "
+                                                        "ser2netweb started"),
+    "ser2net_archive_last_success_timestamp_seconds": ("gauge", "When the archive destination's "
+                                                                "last round went (unix time)"),
+    "ser2net_archive_unsent_bytes": ("gauge", "Stored traffic history of the line the archive "
+                                              "destination has not got yet (bytes)"),
+    "ser2net_archive_behind": ("gauge", "1 while the line is about to drop traffic history the "
+                                        "archive destination has not got yet"),
 }
 
 # The states a mapping's runner has (RunnerStatus.state): ser2net_mapping_state has one

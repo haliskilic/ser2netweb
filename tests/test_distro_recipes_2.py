@@ -107,10 +107,12 @@ def pyproject() -> tuple[set[str], set[str]]:
         return norm(re.match(r"[A-Za-z0-9._-]+", req).group(0))
 
     required = {name(r) for r in project["dependencies"] if 'python_version < "3.11"' not in r}
-    # (not the CAN buses' extras, which the recipes leave out: optional.NOT_PACKAGED)
+    # (not the CAN buses' extras and, for now, the archive destinations' SFTP and SMB, which
+    # the recipes leave out: optional.NOT_PACKAGED)
+    left_out = ("can", "dbc", "sftp", "smb")
     extras = {name(r) for extra, reqs in project["optional-dependencies"].items()
-              if extra not in ("all", "can", "dbc") for r in reqs}
-    assert {name(r) for x in ("can", "dbc") for r in project["optional-dependencies"][x]} \
+              if extra not in ("all", *left_out) for r in reqs}
+    assert {name(r) for x in left_out for r in project["optional-dependencies"][x]} \
         == set(optional.NOT_PACKAGED)
     return required, extras
 
