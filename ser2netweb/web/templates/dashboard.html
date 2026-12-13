@@ -5,8 +5,23 @@
   <link rel="stylesheet" href="{{ base }}/static/xterm.css?v={{ asset_version }}">
   <script src="{{ base }}/static/xterm.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/xterm-addon-fit.js?v={{ asset_version }}" defer></script>
+  {#- a mapping's History tab opens in #form-panel too (static/history.js) #}
+  <script src="{{ base }}/static/history.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
+{% if history_notice %}
+{#- once, for admins, after the upgrade to 3.6.0 (routes/history.py upgrade_notice):
+    every line records its traffic; gone once an admin has read it #}
+<div class="banner notice" id="history-notice">
+  <p><strong>{{ _("Traffic history is recording") }}</strong>: {{ ngettext("ser2netweb now keeps a circular history of who connected and what was sent and received on %(num)s mapping or CAN bus, up to %(size)s in all on this node’s disk.", "ser2netweb now keeps a circular history of who connected and what was sent and received on its %(num)s mappings and CAN buses, up to %(size)s in all on this node’s disk.", history_notice.lines, size=history_notice.reserved_text) }}
+    {{ _("Each line keeps its newest records within its size; the sizes, or turning it off for a line, are under Settings → Traffic history.") }}</p>
+  <form method="post" action="{{ base }}/settings/history/notice" class="inline mt-sm">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <a class="btn sm" href="{{ base }}/settings#traffic-history">{{ _("Settings → Traffic history") }}</a>
+    <button class="btn sm" type="submit" id="history-notice-dismiss">{{ _("Got it") }}</button>
+  </form>
+</div>
+{% endif %}
 {% if update_result %}
 {#- how the last installation of an update ended, for admins, for a day
     (routes/updates.py result_banner()); an installer's own reason is English #}

@@ -292,6 +292,11 @@ PORTABLE = [
     "test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
     "test_history_events.py",   # line events with the acting user, the lines' wiring
     "test_history_replay.py",   # a line's history replayed as a virtual device (#205)
+    "test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
+    "test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
+    "test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
+    "test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

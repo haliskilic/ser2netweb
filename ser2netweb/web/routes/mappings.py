@@ -24,7 +24,7 @@ from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll,
 from ...engine import netinfo, portlist
 from ...i18n import _, ngettext
 from ...notify import no_data_for
-from . import ops, updates
+from . import history, ops, updates
 from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from .common import (
@@ -173,6 +173,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # (routes/updates.py)
             update=updates.banner(state) if is_admin else None,
             update_result=updates.result_banner(state) if is_admin else None,
+            # once after the upgrade: every line records its traffic (routes/history.py)
+            history_notice=await history.upgrade_notice(state) if is_admin else None,
         )
 
     async def mapping_duplicate(request: Request) -> Response:

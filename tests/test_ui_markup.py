@@ -159,8 +159,9 @@ def test_mappings_table():
         assert "<img" not in out and "&lt;img" in out, "mapping name/path must be escaped"
         assert "by-<wbr>id/" in out, "device paths should get soft line breaks"
         n_btn = sum(1 for n in root.walk() if n.tag == "button")
-        # (with Trace for every mapping: a timed capture is started there)
-        assert n_btn == (8 + 7 + 8 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
+        # (with Trace for every mapping: a timed capture is started there; History for every
+        # mapping and every role: its traffic history)
+        assert n_btn == (8 + 7 + 8 + 3 if can_edit else 3 * 3), f"unexpected button count {n_btn}"
         err = next(n for n in root.walk() if "err-small" in n.classes())
         assert err.attrs.get("title", "").endswith(BY_ID), "full error belongs in the tooltip"
         # the counters say what they count; dropped data is flagged in the same cell
@@ -980,7 +981,7 @@ def test_polled_controls_keep_their_ids():
 
 def test_panel_openers_scroll_it_into_view():
     """The form panel sits above the table: every button that opens it (Add, a row's Edit /
-    Log / Monitor / Trace, a peer's Edit) and the form itself (an error re-render) scroll
+    Log / Monitor / Trace / History, a peer's Edit) and the form itself (an error re-render) scroll
     it into view (show:top); the log's and the traces' own refreshes don't (no jumping).
     Each panel has a heading app.js can focus, and the form's error banner is an alert."""
     env = make_templates().env
@@ -995,7 +996,8 @@ def test_panel_openers_scroll_it_into_view():
                                "mappings": [{"id": "x1", "name": "a", "enabled": True}]}]))
     openers = [n for root in (rows, cluster, parse(dashboard())) for n in root.walk()
                if n.attrs.get("hx-target") == "#form-panel"]
-    assert len(openers) == 4 + 1 + 1, [o.attrs for o in openers]   # Edit Log Monitor Trace / Edit / Add
+    # Edit Log Monitor Trace History / Edit / Add
+    assert len(openers) == 5 + 1 + 1, [o.attrs for o in openers]
     for o in openers:
         assert o.attrs.get("hx-swap") == "innerHTML show:top", o.attrs
     form = parse(env.get_template("_mapping_form.html").render(
@@ -1337,7 +1339,18 @@ def bus_page_ctx(bus, can_operate, is_admin, may_configure):
                                                        for n in SERVICE_PORTS],
                 service_host=lambda ip: ip, bitrates=BITRATES, data_bitrates=DATA_BITRATES,
                 export_formats=EXPORT_FORMATS, can_operate=can_operate, is_admin=is_admin,
-                mappings=[types.SimpleNamespace(id="m1", name=EVIL)])
+                mappings=[types.SimpleNamespace(id="m1", name=EVIL)],
+                history=history_ctx("c-" + bus.id, bus.name, "can", can_operate, is_admin))
+
+
+def history_ctx(key, label, kind, content, is_admin):
+    """What routes/history.history_context gives a page's History tab."""
+    from ser2netweb.history import export as hx
+    return {"key": key, "label": label, "kind": kind, "content": content,
+            "is_admin": is_admin, "modbus": "" if kind == "can" else "option",
+            "encoding": "utf-8",
+            "formats": [{"name": f.name, "title": f.title} for f in hx.formats_for(kind, content)],
+            "default_mb": 100, "max_mb": 100000, "page": 500}
 
 
 def test_can_bus_page():
@@ -1352,20 +1365,27 @@ def test_can_bus_page():
     operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
                 "tools", "diagnosis", "bittiming"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), viewer + ["clients"]),
-            (can_buses()[0], (True, False, False), operator + ["clients"]),
-            (can_buses()[0], (True, True, True), operator + ["settings", "clients"]),
-            (lends, (True, True, True), operator + ["settings", "clients", "lending"])):
+            (can_buses()[0], (False, False, False), viewer + ["clients", "history"]),
+            (can_buses()[0], (True, False, False), operator + ["clients", "history"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "history",
+                                                     "lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
-        tabs = [n for n in root.walk() if n.attrs.get("role") == "tab"]
+        # (the page's tabs; the History tab has a tablist of its own inside its panel)
+        tabs = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-tab" in n.attrs]
         assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
-        panels = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("role") == "tabpanel"}
+        panels = {n.attrs["id"]: n for n in root.walk()
+                  if n.attrs.get("role") == "tabpanel" and "data-tab-panel" in n.attrs}
         assert len(panels) == len(tabs), (len(panels), len(tabs))
-        for i, t in enumerate(tabs):
-            p = panels[t.attrs["aria-controls"]]
-            assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
-            assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
-            assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
+        inner = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-h-tab" in n.attrs]
+        assert [t.attrs["data-h-tab"] for t in inner] == ["sessions", "events"], inner
+        every = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("role") == "tabpanel"}
+        for group, where in ((tabs, panels), (inner, every)):
+            for i, t in enumerate(group):
+                p = where[t.attrs["aria-controls"]]
+                assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
+                assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
+                assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
         scripts = [n for n in root.walk() if n.tag == "script"]
         assert all(n.attrs.get("src") for n in scripts), "no inline script (CSP)"
         srcs = [n.attrs["src"] for n in scripts]

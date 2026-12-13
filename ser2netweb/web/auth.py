@@ -572,7 +572,9 @@ def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
 
 # What a REST API token with a scope (config.ScopedToken) may reach: (method, path) under
 # /api/v1, nothing else (no other route, no WebSocket). "fleet-monitor": what another
-# node's Fleet updates page shows; "fleet-update": also check now, approve, install.
+# node's Fleet updates page shows; "fleet-update": also check now, approve, install;
+# "history-read" (3.6.0): the traffic history's reading calls (every line's sessions, its
+# events with their content, downloads, the chain check; routes/history.py) and GET /info.
 _FLEET_READ = frozenset({("GET", "/api/v1/info"), ("GET", "/api/v1/status"),
                          ("GET", "/api/v1/health"), ("GET", "/api/v1/updates")})
 SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
@@ -580,9 +582,16 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
     "fleet-update": _FLEET_READ | {("POST", "/api/v1/updates"),
                                    ("POST", "/api/v1/updates/install"),
                                    ("POST", "/api/v1/updates/approve")},
+    "history-read": frozenset({("GET", "/api/v1/info")}),
+}
+# ... and the paths with a part that varies (a line's key), as (method, pattern)
+SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "history-read": (("GET", re.compile(r"/api/v1/history(?:/[mc]-[A-Za-z0-9_]{1,64}"
+                                        r"(?:/(?:sessions|events|export|verify))?)?")),),
 }
 # (the logs and the REST API's answers are English: the pages translate their own)
-SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update"}
+SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update",
+                "history-read": "History: read"}
 
 
 def token_scope(token: ApiToken | None) -> str:
@@ -597,7 +606,8 @@ def scope_allows(scope: str, method: str, path: str) -> bool:
     if not scope:
         return True
     method = "GET" if method == "HEAD" else method
-    return (method, path) in SCOPE_ROUTES.get(scope, frozenset())
+    return (method, path) in SCOPE_ROUTES.get(scope, frozenset()) or any(
+        method == m and pattern.fullmatch(path) for m, pattern in SCOPE_PATTERNS.get(scope, ()))
 
 
 def scope_may_install(token: ApiToken | None) -> bool:
@@ -772,9 +782,8 @@ def new_csrf_token() -> str:
 def csrf_token_matches(request: HTTPConnection, token: object) -> bool:
     """Compare a supplied token (header or form field) against the CSRF cookie.
 
-    Deliberately does NOT read the request body — reading it inside a
-    BaseHTTPMiddleware would drain the stream before the route handler can parse
-    the form. API/HTMX requests pass the token via the X-CSRF-Token header
+    Deliberately does NOT read the request body — reading it in the middleware
+    would drain the stream before the route handler can parse the form. API/HTMX requests pass the token via the X-CSRF-Token header
     (checked in middleware); plain HTML form posts pass _csrf in the body and are
     validated by their handlers, which read the form exactly once.
     """

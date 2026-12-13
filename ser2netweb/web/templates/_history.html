@@ -1,0 +1,210 @@
+{#- A line's History tab (the traffic history, #191): on the dashboard's mapping panel
+    (_history_panel.html), the CAN bus page's History tab and the page /history/<key>.
+    `history`: routes/history.py history_context() (key, label, kind, content: may see the
+    traffic, is_admin, modbus: always / option / "", encoding, formats, default_mb,
+    max_mb, page). static/history.js fills it from /api/history/<key>/... #}
+{% set h = history %}
+<div class="history" data-history data-key="{{ h.key }}" data-kind="{{ h.kind }}"
+     data-content="{{ '1' if h.content else '0' }}" data-admin="{{ '1' if h.is_admin else '0' }}"
+     data-modbus="{{ h.modbus }}" data-page="{{ h.page }}" data-label="{{ h.label }}"
+     data-texts="{{ {
+       'loading': _('Loading…'),
+       'none_sessions': _('No sessions in this range.'),
+       'none_events': _('No events match.'),
+       'used': _('%(used)s of %(limit)s', used='{0}', limit='{1}'),
+       'used_off': _('%(used)s (recording is off)', used='{0}'),
+       'coverage': _('last %(span)s', span='{0}'),
+       'coverage_none': _('nothing recorded yet'),
+       'from_to': _('%(oldest)s to %(newest)s', oldest='{0}', newest='{1}'),
+       'chain_verified': _('verified'),
+       'chain_broken': _('broken at segment %(seq)s', seq='{0}'),
+       'chain_empty': _('empty'),
+       'chain_unknown': _('not checked yet'),
+       'chain_checking': _('checking…'),
+       'recording': _('recording'),
+       'paused': _('paused: %(why)s', why='{0}'),
+       'off': _('off'),
+       'deleted': _('the line is deleted: its history is kept until an admin deletes it'),
+       'device': _('device'),
+       'everyone': _('to every client'),
+       'open': _('open'),
+       'not_kept': _('not kept'),
+       'session_of': _('Events of session #%(sid)s', sid='{0}'),
+       'more': _('More…'),
+       'searched': _('Searched up to record %(no)s within the time limit: go on to search further.', no='{0}'),
+       'search_on': _('Search on'),
+       'search_replaced': _('This search was ended by a newer one of yours.'),
+       'busy': _('Too many downloads or searches of the traffic history run now: try again in a moment.'),
+       'no_room': _('There is no room on the data disk for this download now.'),
+       'follow_skipped': _('Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).', num='{0}'),
+       'shown': _('%(num)s events', num='{0}'),
+       'gap': _('not recorded: %(what)s', what='{0}'),
+       'confirm_delete': _('Delete the traffic history of “%(name)s”? What it has recorded is deleted for good (a line that records goes on with an empty history).', name='{0}'),
+       'deleted_done': _('The history was deleted.'),
+       'cleared_done': _('The history was cleared; recording goes on.'),
+       'saved': _('Saved.'),
+       'failed': _('That did not work (HTTP {0}).'),
+       'd': _('%(n)s d', n='{0}'), 'h': _('%(n)s h', n='{0}'), 'm': _('%(n)s min', n='{0}'),
+       's': _('%(n)s s', n='{0}'),
+       'auths': {'local': _('local account'), 'ldap': 'LDAP', 'oidc': _('Single sign-on (OIDC)'),
+                 'anonymous': _('no sign-in'), 'token': _('API token'), 'cluster': _('cluster node')},
+       'via': _('via %(node)s', node='{0}'),
+       'kinds': {'to': _('to the device'), 'from': _('from the device'), 'A>B': 'A → B', 'B>A': 'B → A'},
+       'types': {'session_open': _('session opened'), 'session_close': _('session closed'),
+                 'line_event': _('line event'), 'gap': _('gap'), 'clock': _('clock step'),
+                 'mark': _('history mark'), 'can_rx': _('received from the bus'), 'can_tx': _('sent to the bus')},
+       'mb_unit': _('unit'), 'mb_fc': _('FC'), 'mb_addr': _('address'), 'mb_count': _('count'),
+       'mb_values': _('values'), 'mb_value': _('value'), 'mb_exception': _('exception'),
+       'mb_crc_bad': _('CRC bad'), 'mb_rtt': _('answered in %(ms)s ms', ms='{0}'),
+       'mb_request': _('request'), 'mb_response': _('response'), 'mb_tid': _('transaction'),
+       'replay': _('Replay…'),
+       'cover_hint': _('At the rate written so far this size covers about %(span)s; an admin can make it larger.', span='{0}'),
+       'cover_hint_admin': _('At the rate written so far this size covers about %(span)s.', span='{0}')
+     }|tojson|forceescape }}">
+  <div class="history-head">
+    <dl class="history-facts">
+      <div><dt>{{ _("Size") }}</dt><dd data-h-used>…</dd></div>
+      <div><dt>{{ _("Coverage") }}</dt><dd data-h-coverage>…</dd></div>
+      <div><dt>{{ _("Hash chain") }}</dt><dd><span data-h-chain>…</span>
+        <button type="button" class="btn sm" data-h-verify id="h-verify-{{ h.key }}">{{ _("Verify") }}</button></dd></div>
+      <div><dt>{{ _("Recording") }}</dt><dd data-h-state>…</dd></div>
+    </dl>
+    <div class="actions">
+      <button type="button" class="btn sm primary" data-h-download-toggle aria-expanded="false" aria-controls="h-download-{{ h.key }}">{{ _("⤓ Download") }}</button>
+    </div>
+  </div>
+  {#- a line whose size covers little at the rate written so far (CAN buses fill fast) #}
+  <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
+  <p class="banner warn" data-h-notice hidden></p>
+
+  <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
+    <div class="send-grid">
+      <label>{{ _("Format") }}
+        <select name="format" data-h-format>
+          {% for f in h.formats %}<option value="{{ f.name }}">{{ f.title }}</option>{% endfor %}
+        </select></label>
+      <label data-h-content-field>{{ _("Bytes as") }}
+        <select name="content">
+          <option value="hex">{{ _("hex") }}</option><option value="text">{{ _("text") }}</option><option value="both">{{ _("hex and text") }}</option>
+        </select></label>
+    </div>
+    <div class="send-flags">
+      <label class="chk"><input type="checkbox" name="gzip" value="1"> {{ _("gzip-compressed (.gz)") }}</label>
+      <label class="chk"><input type="checkbox" name="utc" value="1"> {{ _("times in UTC") }}</label>
+      <button type="submit" class="btn primary">{{ _("Download") }}</button>
+    </div>
+    <p class="muted">{{ _("The time range and the filters of the Events view apply (a raw archive takes whole segments of the range). Every download is recorded in the audit log.") }}{% if not h.content %} {{ _("As a viewer you can download the session list only.") }}{% endif %}</p>
+  </form>
+
+  {% if h.is_admin %}
+  <details class="history-admin">
+    <summary>{{ _("Size and deletion (admins)") }}</summary>
+    <form class="inline" data-h-limit>
+      <label class="chk"><input type="radio" name="mode" value="default"> {{ _("the default size (%(mb)s MB)", mb=h.default_mb) }}</label>
+      <label class="chk"><input type="radio" name="mode" value="mb"> {{ _("its own size:") }}</label>
+      <input type="number" name="mb" min="1" max="{{ h.max_mb }}" aria-label="{{ _('MB') }}" class="narrow"> MB
+      <label class="chk"><input type="radio" name="mode" value="off"> {{ _("off (what it has stays)") }}</label>
+      <button type="submit" class="btn sm">{{ _("Save") }}</button>
+    </form>
+    <p class="muted">{{ _("Lowering the size deletes the oldest records at once. Every change is recorded in the line’s history and in the audit log.") }}</p>
+    <button type="button" class="btn sm danger" data-h-delete>{{ _("Delete this history…") }}</button>
+  </details>
+  {% endif %}
+
+  <div class="tabs" role="tablist" aria-label="{{ _('What to show of the history') }}">
+    <button type="button" role="tab" class="tab" id="h-{{ h.key }}-tab-sessions" aria-controls="h-{{ h.key }}-sessions" aria-selected="true" tabindex="0" data-h-tab="sessions">{{ _("Sessions") }}</button>
+    <button type="button" role="tab" class="tab" id="h-{{ h.key }}-tab-events" aria-controls="h-{{ h.key }}-events" aria-selected="false" tabindex="-1" data-h-tab="events">{{ _("Events") }}</button>
+  </div>
+
+  <div data-h-view="sessions" role="tabpanel" id="h-{{ h.key }}-sessions" aria-labelledby="h-{{ h.key }}-tab-sessions">
+    <div class="table-scroll">
+      <table class="grid stackable th-wrap history-sessions">
+        <thead><tr><th>{{ _("No.") }}</th><th>{{ _("Kind") }}</th><th>{{ _("Who") }}</th><th>{{ _("Address") }}</th><th>{{ _("Opened") }}</th><th>{{ _("Closed") }}</th><th>{{ _("Duration") }}</th><th>{{ _("In / Out") }}</th><th>{{ _("Close reason") }}</th></tr></thead>
+        <tbody data-h-sessions><tr class="empty"><td colspan="9" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+      </table>
+    </div>
+    <button type="button" class="btn sm" data-h-sessions-more hidden>{{ _("More…") }}</button>
+  </div>
+
+  <div data-h-view="events" role="tabpanel" id="h-{{ h.key }}-events" aria-labelledby="h-{{ h.key }}-tab-events" hidden>
+    <form class="history-filters" data-h-filters>
+      <div class="send-grid">
+        <label class="wide">{{ _("Records from") }} <input type="datetime-local" name="from" step="0.001"></label>
+        <label class="wide">{{ _("Records until") }} <input type="datetime-local" name="to" step="0.001"></label>
+        <label class="narrow">{{ _("Session") }} <input type="number" name="session" min="0"></label>
+        <label>{{ _("Direction") }}
+          <select name="dir">
+            <option value="">{{ _("both") }}</option>
+            {% if h.kind == 'can' %}<option value="from">{{ _("received from the bus") }}</option><option value="to">{{ _("sent to the bus") }}</option>
+            {% else %}<option value="to">{{ _("to the device") }}</option><option value="from">{{ _("from the device") }}</option><option value="A>B">A → B</option><option value="B>A">B → A</option>{% endif %}
+          </select></label>
+        <label>{{ _("Events") }}
+          <select name="type">
+            <option value="">{{ _("all") }}</option>
+            <option value="{{ 'can_rx,can_tx' if h.kind == 'can' else 'to_device,from_device,pair' }}">{{ _("traffic only") }}</option>
+            <option value="session_open,session_close">{{ _("sessions only") }}</option>
+            <option value="line_event,gap,clock,mark">{{ _("line events and gaps") }}</option>
+          </select></label>
+        {% if h.content %}
+        <label>{{ _("Text") }} <input type="search" name="q" autocomplete="off" spellcheck="false"></label>
+        <label>{{ _("Hex") }} <input type="text" name="qhex" autocomplete="off" spellcheck="false" placeholder="01 03"></label>
+        {% if h.kind == 'can' %}
+        <label class="narrow">{{ _("CAN id") }} <input type="text" name="can_id" autocomplete="off" spellcheck="false" placeholder="123 / 18FF50E5x"></label>
+        <label class="narrow">{{ _("Mask") }} <input type="text" name="can_mask" autocomplete="off" spellcheck="false" placeholder="7FF"></label>
+        {% endif %}
+        {% endif %}
+      </div>
+      <div class="send-flags">
+        <button type="submit" class="btn sm primary">{{ _("Apply") }}</button>
+        <button type="reset" class="btn sm">{{ _("Clear") }}</button>
+        <label class="history-jump">{{ _("Jump to") }} <input type="datetime-local" name="jump" step="0.001"></label>
+        <button type="button" class="btn sm" data-h-jump>{{ _("Go") }}</button>
+      </div>
+    </form>
+    <div class="toolbar history-toolbar">
+      <button type="button" class="btn sm" data-h-newest>{{ _("Newest") }}</button>
+      <button type="button" class="btn sm" data-h-older>{{ _("◀ Older") }}</button>
+      <button type="button" class="btn sm" data-h-newer>{{ _("Newer ▶") }}</button>
+      <label class="chk"><input type="checkbox" data-h-follow> {{ _("Follow") }}</label>
+      <label class="chk"><input type="checkbox" data-h-utc> {{ _("UTC") }}</label>
+      {% if h.content and h.kind == 'mapping' %}
+      <label>{{ _("Show") }}
+        <select data-h-show>
+          {#- (a Modbus gateway's bytes are no text: hex and the decoded frames) #}
+          <option value="hex"{% if h.modbus == 'always' %} selected{% endif %}>{{ _("hex") }}</option><option value="text">{{ _("text") }}</option><option value="both"{% if h.modbus != 'always' %} selected{% endif %}>{{ _("hex and text") }}</option>
+        </select></label>
+      {% if h.modbus == 'option' %}<label class="chk" title="{{ _('Show the bytes decoded as Modbus RTU / TCP (display only: the history keeps the bytes as they are)') }}"><input type="checkbox" data-h-modbus> {{ _("Decode Modbus") }}</label>
+      {% elif h.modbus == 'always' %}<span class="tag" title="{{ _('A Modbus gateway: its frames are shown decoded') }}">{{ _("Modbus decoded") }}</span>{% endif %}
+      {% endif %}
+      {#- (shown when a replay plug-in is on the page: see the slot below) #}
+      <button type="button" class="btn sm" data-history-replay data-h-replay-range hidden>{{ _("Replay this range…") }}</button>
+      <span class="muted" data-h-status role="status" aria-live="polite"></span>
+    </div>
+    <div class="history-continue" data-h-continue hidden><span class="muted" data-h-continue-text></span> <button type="button" class="btn sm" data-h-continue-go>{{ _("Search on") }}</button></div>
+    <div class="table-scroll history-scroll" data-h-scroll>
+      <table class="grid stackable history-events{% if not h.content %} no-content{% endif %}">
+        <thead><tr><th>{{ _("Time") }}</th><th>{{ _("Session") }}</th><th>{{ _("Dir.") }}</th><th>{{ _("Length") }}</th>{% if h.content %}<th>{{ _("Content") }}</th>{% else %}<th>{{ _("Event") }}</th>{% endif %}</tr></thead>
+        <tbody data-h-events><tr class="empty"><td colspan="5" class="muted">{{ _("Loading…") }}</td></tr></tbody>
+      </table>
+    </div>
+    {% if not h.content %}<p class="muted">{{ _("As a viewer you see the sessions, the line events and how much went each way, not the traffic itself.") }}</p>{% endif %}
+  </div>
+
+  {#- ======================== REPLAY SLOT ========================
+      The replay lanes plug in here: a template named _history_replay_mapping.html (a
+      serial / network line: the virtual device's box, e.g. <div hx-get=".../api/history/
+      {{ history.key }}/replay" hx-trigger="load" hx-swap="outerHTML">) or
+      _history_replay_can.html, included when it exists, with this template's context
+      (`history` above). Nothing shows while there is none.
+      Once a replay is there (a mapping: an element in this slot; a CAN bus: the page's
+      [data-history-replay-dialog], _can_history_replay.html), static/history.js shows
+      buttons with data-history-replay: one per session row (data-session) and "Replay this
+      range" (data-from / data-to: ns since the epoch as text, the events shown). A CAN bus's
+      dialog script opens on them; for a mapping history.js reloads the box in this slot
+      with ?session= or ?from=&to=. #}
+  <div class="history-replay" data-history-slot="replay">
+    {% include ["_history_replay_" ~ h.kind ~ ".html"] ignore missing %}
+  </div>
+
+  <p class="muted history-privacy">{{ _("The history holds personal data (user names, client addresses) and, for operators and admins, the traffic as it was: passwords typed to a device included. It is kept up to its size and deleted by admins.") }}</p>
+</div>

@@ -1,0 +1,10 @@
+{#- A mapping's History tab in the dashboard's panel (#form-panel): routes/history.py
+    mapping_panel(); static/history.js (loaded by the dashboard) fills it in #}
+<div class="form-head">
+  <h3 id="panel-title" tabindex="-1">{{ _("History — %(name)s", name=mapping_name|softbreak) }}</h3>
+  <div class="actions">
+    <a class="btn sm" id="history-page-link" href="{{ base }}/history/{{ history.key }}">{{ _("Open on a page of its own") }}</a>
+    <button type="button" class="btn sm" id="history-close" data-cancel>{{ _("Close") }}</button>
+  </div>
+</div>
+{% include "_history.html" %}

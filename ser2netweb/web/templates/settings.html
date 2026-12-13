@@ -17,7 +17,7 @@
     of its <section>; another one, at the top), which takes the keyboard focus (app.js);
     `submitted`: what a refused form had, shown again in it #}
 {% macro feedback(name) -%}
-{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups'] else 'account' -%}
+{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups', 'traffic-history'] else 'account' -%}
 {%- if where == name -%}
 {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
@@ -249,6 +249,90 @@
   </form>
   {% endwith %}
 </section>
+
+{% if history_view %}
+{#- the traffic history (#191; routes/history.py settings_view): admins only #}
+{% set hv = history_view %}
+{% set ht = hv.totals %}
+<section class="panel panel-narrow" id="traffic-history">
+  <div class="panel-head"><h2>{{ _("Traffic history") }}</h2></div>
+  {{ feedback('traffic-history') }}
+  <p class="muted mb-sm">{{ _("Every mapping and CAN bus keeps a circular history of its sessions (who, from where, when), its line events and its traffic, up to a size per line: the oldest records go first. Each line’s History tab shows it; operators and admins see the traffic itself, viewers the sessions and events. Sizes and deletions are admins’ only, and audited.") }}</p>
+  {% if ht.free is not none and not ht.fits %}
+  <div class="banner warn">{{ _("The sizes add up to %(planned)s, but the disk has room for %(room)s of history (%(free)s free now, below %(floor)s free nothing more is written): %(short)s short. When the disk fills up, the oldest records of all lines are deleted first; lower the sizes, or turn the history off for some lines.", planned=size_text(ht.planned), room=size_text([ht.free + ht.used - ht.floor, 0]|max), free=size_text(ht.free), floor=size_text(ht.floor), short=size_text(ht.short)) }}</div>
+  {% endif %}
+  <p class="muted mb-sm">{{ _("The histories take %(used)s now; their sizes add up to %(planned)s.", used=size_text(ht.used), planned=size_text(ht.planned)) }}{% if ht.free is not none %} {{ _("The data folder’s disk: %(free)s free of %(total)s.", free=size_text(ht.free), total=size_text(ht.total)) }}{% endif %}</p>
+  {% set hs = submitted.history or {} %}
+  <form method="post" action="{{ base }}/settings/history" class="authform">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label>{{ _("Size of each line’s history (MB)") }} <span class="muted">({{ _("1 to %(max)s; 100 by default; a line may have its own below", max=hv.max_mb) }})</span>
+      <input type="number" name="default_mb" min="1" max="{{ hv.max_mb }}" value="{{ hs.default_mb or hv.default_mb }}" required></label>
+    <button class="btn" type="submit">{{ _("Save") }}</button>
+  </form>
+  {% if hv.lines %}
+  <h3 class="mt-sm">{{ _("Lines") }}</h3>
+  {#- each line: its name, what it takes of its size, since when, its hash chain; its size #}
+  {% macro since(l) -%}
+  {%- if l.coverage_s is not none %}{{ _("since %(time)s UTC", time=l.oldest_time[:16]|replace('T', ' ')) }}{% else %}{{ _("nothing recorded yet") }}{% endif -%}
+  {%- endmacro %}
+  {% macro chain(l) -%}
+  {%- if l.chain == 'verified' %}{{ _("chain verified") }}{% elif l.chain == 'broken' %}<span class="tag-warn">{{ _("chain broken at segment %(seq)s", seq=l.broken_at) }}</span>{% elif l.chain == 'empty' %}{{ _("chain empty") }}{% else %}{{ _("chain not checked yet") }}{% endif -%}
+  {%- endmacro %}
+  <div class="table-scroll">
+  <table class="grid stackable th-wrap history-lines">
+    <thead><tr><th>{{ _("Line") }}</th><th>{{ _("Size") }}</th></tr></thead>
+    <tbody>
+    {% for l in hv.lines %}
+      <tr>
+        <td class="col-name"><a href="{{ base }}/history/{{ l.key }}">{{ l.label|softbreak }}</a>{% if l.kind == 'can' %} <span class="tag">CAN</span>{% endif %} <span class="muted mono">{{ l.key }}</span>
+          <div class="sub">{{ size_text(l.used) }} / {% if l.off %}{{ _("off") }}{% else %}{{ size_text(l.limit) }}{% endif %} · {{ since(l) }} · {{ chain(l) }}</div>
+          {% if l.paused %}<div class="warn-small">⚠ {{ _("not recording: %(why)s", why=l.error or l.paused) }}</div>{% endif %}</td>
+        <td data-label="{{ _('Size') }}">
+          <form method="post" action="{{ base }}/settings/history/line" class="inline">
+            <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+            <input type="hidden" name="key" value="{{ l.key }}">
+            <select name="mode" aria-label="{{ _('Size of the history of %(name)s', name=l.label) }}">
+              <option value="default"{% if not l.own_limit %} selected{% endif %}>{{ _("default (%(mb)s MB)", mb=hv.default_mb) }}</option>
+              <option value="mb"{% if l.own_limit and not l.off %} selected{% endif %}>{{ _("own size") }}</option>
+              <option value="off"{% if l.off %} selected{% endif %}>{{ _("off") }}</option>
+            </select>
+            <input type="number" name="mb" min="1" max="{{ hv.max_mb }}" class="narrow" value="{{ l.limit_mb if l.own_limit and not l.off else '' }}" aria-label="{{ _('MB') }}">
+            <button class="btn sm" type="submit">{{ _("Save") }}</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% if hv.deleted %}
+  <h3 class="mt-sm">{{ _("Deleted lines") }}</h3>
+  <p class="muted mb-sm">{{ _("The histories of mappings and CAN buses that were deleted are kept, and count on the disk, until an admin deletes them here.") }}</p>
+  <div class="table-scroll">
+  <table class="grid stackable th-wrap history-deleted">
+    <thead><tr><th>{{ _("Line") }}</th><th></th></tr></thead>
+    <tbody>
+    {% for l in hv.deleted %}
+      <tr>
+        <td class="col-name"><a href="{{ base }}/history/{{ l.key }}">{{ l.label|softbreak }}</a> <span class="muted mono">{{ l.key }}</span>
+          <div class="sub">{{ size_text(l.used) }} · {{ since(l) }}</div></td>
+        <td class="col-actions">
+          <form method="post" action="{{ base }}/settings/history/delete" class="inline"
+                data-confirm="{{ _('Delete the traffic history of “%(name)s” for good?', name=l.label) }}">
+            <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+            <input type="hidden" name="key" value="{{ l.key }}">
+            <button class="btn sm danger" type="submit">{{ _("Delete") }}</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
 
 <section class="panel panel-narrow" id="users">
   <div class="panel-head"><h2>{{ _("Users") }}</h2></div>
@@ -547,6 +631,9 @@
         'update_available': _("New ser2netweb release (found by the update check: Settings → Updates; once per release)"),
         'update_installed': _("ser2netweb updated (the first start of a newer version on this node)"),
         'update_failed': _("Update failed (an update this node installed itself did not work)"),
+        'history_paused': _("Traffic history not recording (a line’s history can’t be written: the disk is full or can’t be written)"),
+        'history_gap': _("Traffic history has a gap (traffic a line’s history could not record)"),
+        'history_broken': _("Traffic history chain broken (a line’s history was changed or cut: checked daily and from its History tab)"),
       } %}
       {% set event_hints = {
         'client_connected': _("sends the client’s IP address"),
@@ -861,7 +948,7 @@
     {% for t in api_token_rows %}
       <tr>
         <td class="mono">{{ t.name }}{% if t.expired %} <span class="tag">{{ _("expired") }}</span>{% endif %}<br><span class="muted">{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</span></td>
-        <td class="mono">{% if t.scope %}{{ {'fleet-monitor': _("Fleet: monitor"), 'fleet-update': _("Fleet: monitor and update")}.get(t.scope, t.scope) }}{% else %}{{ t.role }}{% endif %}</td>
+        <td class="mono">{% if t.scope %}{{ {'fleet-monitor': _("Fleet: monitor"), 'fleet-update': _("Fleet: monitor and update"), 'history-read': _("History: read")}.get(t.scope, t.scope) }}{% else %}{{ t.role }}{% endif %}</td>
         <td>
           <form method="post" action="{{ base }}/settings/api-tokens/revoke" class="inline"
                 data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401; the other tokens keep working.', name=t.name) }}">
@@ -883,12 +970,13 @@
     <div class="grid2">
       <label>{{ _("Name") }} <input type="text" name="name" value="{{ nt.name }}" placeholder="{{ _('e.g. %(example)s', example='prometheus') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
       <label>{{ _("Role") }} <span class="muted">({{ _("viewer = read-only") }})</span>
-        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
+        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update', 'history-read'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
           <option value="fleet-monitor"{% if nt.role == 'fleet-monitor' %} selected{% endif %}>{{ _("Fleet: monitor") }}</option>
-          <option value="fleet-update"{% if nt.role == 'fleet-update' %} selected{% endif %}>{{ _("Fleet: monitor and update") }}</option></select>
+          <option value="fleet-update"{% if nt.role == 'fleet-update' %} selected{% endif %}>{{ _("Fleet: monitor and update") }}</option>
+          <option value="history-read"{% if nt.role == 'history-read' %} selected{% endif %}>{{ _("History: read") }}</option></select>
       </label>
     </div>
-    <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }}</p>
+    <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }} {{ _("For a collector of the traffic history: “History: read” reads every line’s history, its traffic and downloads included (GET /api/v1/history/…, and /info), and nothing else.") }}</p>
     <label>{{ _("Expires after (days)") }} <span class="muted">({{ _("empty or 0 = never · at most %(max)s", max=api_token_days_max) }})</span>
       <input type="number" name="expires_days" min="0" max="{{ api_token_days_max }}" value="{{ nt.expires_days }}">
     </label>

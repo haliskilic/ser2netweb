@@ -1,0 +1,6 @@
+{"key": "m-a00000000001", "label": "PLC-1", "from": null, "to": null, "exported": "2027-01-15T10:30:00.000000000Z", "sessions": [
+  {"sid": 1, "kind": "raw", "user": "ali", "role": "operator", "peer": "10.0.0.5:51234", "may_write": true, "opened": "2027-01-15T08:00:00.004000000Z", "closed": "2027-01-15T08:00:00.009000000Z", "open": false, "reason": "client-closed", "bytes_in": 26, "bytes_out": 22, "opened_ns": 1800000000004000000, "closed_ns": 1800000000009000000, "duration_s": 0.005},
+  {"sid": 2, "kind": "telnet", "user": "", "role": "", "peer": "10.0.0.6:40000", "may_write": true, "opened": "2027-01-15T08:00:00.010000000Z", "closed": "2027-01-15T08:00:00.056000000Z", "open": false, "reason": "shutdown", "opened_ns": 1800000000010000000, "closed_ns": 1800000000056000000, "duration_s": 0.046},
+  {"sid": 3, "kind": "console", "user": "admin", "role": "admin", "peer": "192.0.2.10:6000", "opened": "2027-01-15T08:00:00.056000000Z", "closed": "2027-01-15T08:00:00.056000000Z", "open": false, "reason": "shutdown", "opened_ns": 1800000000056000000, "closed_ns": 1800000000056000000, "duration_s": 0.0}
+ ]
+}

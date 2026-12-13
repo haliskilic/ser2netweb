@@ -90,8 +90,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     cross_site_note = netguard.LogEvery(lambda msg: state.log(msg))
 
     async def _authorize(websocket: WebSocket) -> tuple[User | None, str | None]:
-        """The user a WebSocket acts as, or None (after closing it). BaseHTTPMiddleware
-        does NOT run for the WebSocket scope, so authenticate here; a WebSocket that a
+        """The user a WebSocket acts as, or None (after closing it). GuardMiddleware
+        lets the WebSocket scope through unchecked, so authenticate here; a WebSocket that a
         page of another site opens is rejected (CSWSH guard), by the same rule as the
         UI's forms (auth.cross_site): a reverse proxy that passes the browser's address
         as Host, X-Forwarded-Host or Forwarded host= works for both, and so does a page of
