@@ -354,7 +354,10 @@ container. More in [DOCKER.md](DOCKER.md#can-buses).
 **CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
 second and load, error state with the counters, and clients; Start / Stop / Restart
 (operators), Edit / Delete (admins); a bus with a live change has its badge, with *Save as
-default* and *Back to default* for admins, and a banner counts the buses' live changes. `/can/bittiming` is the bit-timing calculator,
+default* and *Back to default* for admins, and a banner counts the buses' live changes. A
+bus's page links its **Change history**: the configuration's versions that changed it, the
+differences, and *Restore as it was* (admins; a live change, without its MQTT passwords:
+[guide](GUIDE.md#change-history)). `/can/bittiming` is the bit-timing calculator,
 `/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
 with **Blink its LED** on its bus's page when the adapter can (`POST
 /api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN

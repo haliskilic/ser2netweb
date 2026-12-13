@@ -648,17 +648,21 @@
         'history_broken': _("Traffic history chain broken (a line’s history was changed or cut: checked daily and from its History tab)"),
         'archive_failing': _("Archive destination failing (the traffic history can’t be sent to it: three tries in a row failed, or an SFTP host key waits for confirmation)"),
         'archive_behind': _("Archive destination behind (a line is about to drop traffic history that a destination has not got yet)"),
+        'content_match': _("Traffic content matched (a mapping’s content rules, set in its form: a text, regular expression or hex bytes in what the device sends or is sent)"),
+        'content_rule_off': _("Content rule switched off (searches of its regular expression took longer than 100 ms three times within 10 minutes; it stays off until it is switched on again in the mapping’s form; also sent where “Traffic content matched” is ticked)"),
+        'board_power_off': _("Board may be powered off (a two-step webhook reset’s power-on request failed; it is retried until it is answered or an admin cancels it — or the power-on store could not be read; also sent where “Serial device lost” is ticked)"),
       } %}
       {% set event_hints = {
         'client_connected': _("sends the client’s IP address"),
         'client_disconnected': _("sends the client’s IP address"),
         'login_failed': _("sends the account name, or “(unknown user)”, and the IP address"),
+        'content_match': _("sends an excerpt of the traffic, unless personal data is left out"),
       } %}
       {% for e in notify_events %}
       <label class="chk"><input type="checkbox" name="notify_event_{{ e }}" {% if e in notify.events %}checked{% endif %}> {{ event_labels[e] }}{% if e in event_hints %} <span class="muted">({{ event_hints[e] }})</span>{% endif %}</label>
       {% endfor %}
       <input type="hidden" name="notify_privacy_fields" value="1">
-      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> {{ _("Leave out personal data: IP addresses only as their network (10.0.5.x; IPv6 /48), no account names") }}</label>
+      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> {{ _("Leave out personal data: IP addresses only as their network (10.0.5.x; IPv6 /48), no account names, no traffic excerpts") }}</label>
       <label>{{ _("Repeat interval (minutes)") }} <span class="muted">({{ _("0 = every time") }})</span>
         <input type="number" name="notify_repeat_min" min="0" max="1440" step="any" value="{{ '%g'|format(notify.repeat_s / 60) }}"></label>
     </fieldset>
@@ -1000,10 +1004,11 @@
     <div class="grid2">
       <label>{{ _("Name") }} <input type="text" name="name" value="{{ nt.name }}" placeholder="{{ _('e.g. %(example)s', example='prometheus') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
       <label>{{ _("Role") }} <span class="muted">({{ _("viewer = read-only") }})</span>
-        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update', 'history-read', 'scopes'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
+        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update', 'history-read', 'bootenv-apply', 'scopes'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
           <option value="fleet-monitor"{% if nt.role == 'fleet-monitor' %} selected{% endif %}>{{ _("Fleet: monitor") }}</option>
           <option value="fleet-update"{% if nt.role == 'fleet-update' %} selected{% endif %}>{{ _("Fleet: monitor and update") }}</option>
           <option value="history-read"{% if nt.role == 'history-read' %} selected{% endif %}>{{ _("History: read") }}</option>
+          <option value="bootenv-apply"{% if nt.role == 'bootenv-apply' %} selected{% endif %}>{{ _("Bootloader: apply") }}</option>
           <option value="scopes"{% if nt.role == 'scopes' %} selected{% endif %}>{{ _("Scopes (tick them below)") }}</option></select>
       </label>
     </div>
@@ -1013,7 +1018,7 @@
       <label class="chk"><input type="checkbox" name="scope" value="{{ value }}" id="api-token-scope-{{ value }}"{% if value in (nt.scopes or []) %} checked{% endif %}> {{ label }}</label>
       {% endfor %}
     </fieldset>
-    <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }} {{ _("For a collector of the traffic history: “History: read” reads every line’s history, its traffic and downloads included (GET /api/v1/history/…, and /info), and nothing else.") }}</p>
+    <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }} {{ _("For a collector of the traffic history: “History: read” reads every line’s history, its traffic and downloads included (GET /api/v1/history/…, and /info), and nothing else.") }} {{ _("“Bootloader: apply” reaches only the bootloader environment’s calls (/api/v1/bootenv/…, /api/v1/mappings/{id}/bootenv…) and applies there as an admin does, in every mode: for provisioning scripts.") }}</p>
     <label>{{ _("Expires after (days)") }} <span class="muted">({{ _("empty or 0 = never · at most %(max)s", max=api_token_days_max) }})</span>
       <input type="number" name="expires_days" min="0" max="{{ api_token_days_max }}" value="{{ nt.expires_days }}">
     </label>
@@ -1120,6 +1125,11 @@
   {% endif %}
 </section>
 {% endif %}
+
+<section class="panel panel-narrow" id="change-history">
+  <div class="panel-head"><h2>{{ _("Change history") }}</h2><a class="btn sm" href="{{ base }}/changes">{{ _("Open change history →") }}</a></div>
+  <p class="muted">{{ _("The configuration’s versions with when, who and what changed; the differences between any two, or with what runs now; one mapping or CAN bus restored from a version as a live change.") }}</p>
+</section>
 
 {% if is_admin %}
 <section class="panel panel-narrow" id="backups">

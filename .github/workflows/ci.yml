@@ -203,12 +203,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         # every supported Python; a draft pull request: 3.13 alone (the reduced suite)
-        python-version: ${{ fromJSON(github.event.pull_request.draft && '["3.13"]' || '["3.10", "3.11", "3.12", "3.13", "3.14"]') }}
-        # The py3.12 legs (the binaries' and the image's Python) also install the pinned
-        # optional packages, so the LDAP / OIDC / MQTT / CAN / SFTP / SMB code paths run with
-        # ldap3, authlib, paho-mqtt, python-can, cantools, asyncssh and smbprotocol; the other
-        # legs keep testing ser2netweb without them. (None for a draft: an include that matches no leg would add one, without an os.)
-        include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"python-version":"3.12","optional":true}]') }}
+        python-version: ${{ fromJSON(github.event.pull_request.draft && '["3.13"]' || '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]') }}
+        # The py3.12 legs (the binaries' and the image's Python) and the py3.15 legs (the
+        # newest Python, where the compiled wheels of cryptography, cffi and bitstruct come
+        # last) also install the pinned optional packages, so the LDAP / OIDC / MQTT / CAN /
+        # SFTP / SMB code paths run with ldap3, authlib, paho-mqtt, python-can, cantools,
+        # asyncssh and smbprotocol; the other legs keep testing ser2netweb without them. (None
+        # for a draft: an include that matches no leg would add one, without an os.)
+        include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"python-version":"3.12","optional":true},{"python-version":"3.15","optional":true}]') }}
     env:
       # tests/test_dead_peer.py: run the real half-open-connection scenarios (they
       # blackhole a loopback flow — iptables via passwordless sudo on Linux, WinDivert
@@ -245,7 +247,7 @@ jobs:
           rm -rf lib
       - name: Install dependencies (+ cryptography for the in-process certificate tests)
         run: pip install -r requirements.txt cryptography
-      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN / SFTP / SMB; py3.12 legs)
+      - name: Install the optional packages (MQTT / LDAP / OIDC / CAN / SFTP / SMB; py3.12 and py3.15 legs)
         if: matrix.optional
         run: pip install -r requirements-optional.txt
       - name: Install socat (Linux)
@@ -287,45 +289,6 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 10
         run: python tests/stress_24.py 8 512 100 --cycles 2
-
-  # The newest Python, before its wheels have all settled: shows what breaks there
-  # without blocking a merge (not in ci-ok's needs, continue-on-error). Move it into the
-  # matrix above once it passes. Not run for a release (github.workflow_ref is then
-  # release.yml's), which it must not hold up.
-  test-next:
-    name: test ${{ matrix.os }} py3.15 (not required)
-    if: ${{ !github.event.pull_request.draft && !contains(github.workflow_ref, '/.github/workflows/release.yml@') }}
-    runs-on: ${{ matrix.os }}
-    continue-on-error: true
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    env:
-      SER2NETWEB_BLACKHOLE_TESTS: "1"
-      SER2NETWEB_SERVICE_TESTS: "1"
-      SER2NETWEB_SKIP_PIN_CHECKS: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.15"
-          allow-prereleases: true
-      - run: pip install -r requirements.txt cryptography
-      - name: Install socat (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y socat
-      - name: Install pydivert (Windows dead-peer test)
-        if: runner.os == 'Windows'
-        run: pip install pydivert==4.0.1
-      - name: Run portable test suite (Windows)
-        if: runner.os == 'Windows'
-        run: python tests/run_all.py -v
-      - name: Run full test suite incl. socat data-path (Linux)
-        if: runner.os == 'Linux'
-        run: python tests/run_all.py --socat -v
 
   # The oldest dependencies pyproject.toml allows, the floors distributions build
   # ser2netweb with (docs/PACKAGING.md): requirements-min.pins has each of them exactly,
@@ -500,7 +463,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04-arm, macos-latest]
-        python-version: ["3.10", "3.14"]
+        python-version: ["3.10", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -613,7 +576,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python-version: ["3.10", "3.14"]
+        python-version: ["3.10", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -674,7 +637,7 @@ jobs:
   # run's gate is named "ci-ok (draft: reduced suite)", never ci-ok: the required check
   # comes from a full run only (a re-run of a draft run, which keeps its draft payload, or a
   # draft run that outlived the ready_for_review one can't stand in for it).
-  # test-next and min-deps are left out on purpose: they may fail.
+  # min-deps is left out on purpose: it may fail.
   ci-ok:
     name: "${{ github.event.pull_request.draft && 'ci-ok (draft: reduced suite)' || 'ci-ok' }}"
     if: always()

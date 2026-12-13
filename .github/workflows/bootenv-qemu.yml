@@ -1,0 +1,148 @@
+name: Bootloader environment (QEMU U-Boot)
+
+# A real U-Boot per year it was packaged in Debian (u-boot-qemu: the qemu_arm and
+# qemu_arm64 builds; the oldest Debian has is 2019.07, as U-Boot's qemu_arm board itself is
+# from 2017), each booted in QEMU's virt machine with a flash drive for its environment and
+# its serial console mapped through ser2netweb: tests/qemu_bootenv.py reads the
+# environment, writes it with method A (loady + crc32 + env import) and B (setenv lines),
+# checks it after a reset, runs a factory reset with protected variables written back and
+# an exact apply, refuses names a command line would read, rolls a stopped write back,
+# checks that a colleague's console command is neither repeated nor a line left typed run,
+# writes and reads values with backslashes, stops the server in the middle of a write's
+# rollback (the mapping stays marked), reads a value of several lines, counts every save
+# by saveenv's return code, leaves a board that runs a colleague's silent command alone,
+# leaves a continuation prompt, rolls a write stopped mid-line back, reads a hidden
+# ".name", refuses to save after a reset that shows "bad CRC", and reads it all again
+# after a power cycle. Odd cases (no env import, the simple parser, no crc32, keyed
+# autoboot, other media's saveenv answers, ...) are tests/test_bootenv_sim.py's.
+#
+# QEMU comes from a Debian 13 container (QEMU 10.0): Ubuntu 24.04's QEMU 8.2 times out
+# U-Boot's buffered writes to the pflash drive, so saveenv fails there whatever the job
+# does. The container image and the U-Boot packages are pinned by their digests;
+# qemu-system-arm and python3 come from the image's Debian 13 apt (signed by Debian, not
+# pinned), the Python packages from requirements.txt's pins.
+#
+# Not a merge condition yet: a workflow of its own (ci.yml's ci-ok doesn't need it), on pull
+# requests and pushes to main that touch the bootloader environment, the console sequences
+# it builds on, the engine and web layer the test drives or its harness; weekly (so main
+# doesn't regress unseen); and by hand.
+on:
+  pull_request:
+    paths:
+      - "ser2netweb/bootenv/**"
+      - "ser2netweb/sequences/**"
+      - "ser2netweb/engine/**"
+      - "ser2netweb/workerproc.py"
+      - "ser2netweb/state.py"
+      - "ser2netweb/config.py"
+      - "ser2netweb/web/api.py"
+      - "ser2netweb/web/auth.py"
+      - "ser2netweb/web/routes/bootenv.py"
+      - "ser2netweb/web/routes/console_seq.py"
+      - "requirements.txt"
+      - "tests/qemu_bootenv.py"
+      - "tests/_asgi.py"
+      - "tests/_server.py"
+      - ".github/workflows/bootenv-qemu.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ser2netweb/bootenv/**"
+      - "ser2netweb/sequences/**"
+      - "ser2netweb/engine/**"
+      - "ser2netweb/workerproc.py"
+      - "ser2netweb/state.py"
+      - "ser2netweb/config.py"
+      - "ser2netweb/web/api.py"
+      - "ser2netweb/web/auth.py"
+      - "ser2netweb/web/routes/bootenv.py"
+      - "ser2netweb/web/routes/console_seq.py"
+      - "requirements.txt"
+      - "tests/qemu_bootenv.py"
+      - "tests/_asgi.py"
+      - "tests/_server.py"
+      - ".github/workflows/bootenv-qemu.yml"
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootenv-qemu-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qemu:
+    name: U-Boot ${{ matrix.uboot.version }} ${{ matrix.arch }} (QEMU)
+    runs-on: ubuntu-24.04
+    container:
+      # debian:trixie-20261123-slim
+      image: debian@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm, arm64]
+        uboot:
+          - {version: "2019.07", deb: "u-boot-qemu_2019.07+dfsg-1_all.deb",
+             sha1: "b9e65f6bbc745943083a575d2d67c8a597269c57",
+             sha256: "e79ae7b0bb6b118a726ef62d5b63596b0e9ef67dbe8e1467be9e18e7fa58c418"}
+          - {version: "2021.01", deb: "u-boot-qemu_2021.01+dfsg-5_all.deb",
+             sha1: "83366ad67756312b8275c247fdbde0f8775a1d9f",
+             sha256: "ded78c6eb5bec443933f015baf2303afde458f65121aed6b32c50409ff8d3d15"}
+          - {version: "2023.01", deb: "u-boot-qemu_2023.01+dfsg-2_all.deb",
+             sha1: "7562ca1ee2ffc0692e99870a471728ad2a8ccc38",
+             sha256: "3db349c5543d10b28a29dfef4a361abaced7402f4d48407304422acc3472cd44"}
+          - {version: "2024.01", deb: "u-boot-qemu_2024.01+dfsg-5_all.deb",
+             sha1: "a42a9a41089f2ac56f90dec32bfc43bdf123379e",
+             sha256: "34145b998c42d2ccae4b94fe585c3263a39d04152fd71c012cf864990e3e1e62"}
+          - {version: "2025.01", deb: "u-boot-qemu_2025.01-3_all.deb",
+             sha1: "c2714f4886d9aa15433751cf3e543f5ad9a54971",
+             sha256: "f43cb84dbb23bca2853b5422e28bc03d7b174dd19f41030990fd1e5fdade5234"}
+    steps:
+      - name: QEMU, Python and curl from Debian 13
+        run: |
+          apt-get update -q
+          apt-get install -y -q --no-install-recommends qemu-system-arm python3 python3-venv \
+            curl ca-certificates
+          qemu-system-aarch64 --version
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ser2netweb's requirements
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q -r requirements.txt
+      - name: U-Boot ${{ matrix.uboot.version }} from snapshot.debian.org (checked by its digests)
+        env:
+          DEB: ${{ matrix.uboot.deb }}
+          SHA1: ${{ matrix.uboot.sha1 }}
+          SHA256: ${{ matrix.uboot.sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/uboot-deb"
+          curl -fsSL --retry 5 --retry-delay 10 -o "$RUNNER_TEMP/uboot-deb/$DEB" \
+            "https://snapshot.debian.org/file/$SHA1"
+          echo "$SHA1  $RUNNER_TEMP/uboot-deb/$DEB" | sha1sum -c -
+          echo "$SHA256  $RUNNER_TEMP/uboot-deb/$DEB" | sha256sum -c -
+          dpkg-deb -x "$RUNNER_TEMP/uboot-deb/$DEB" "$RUNNER_TEMP/uboot"
+          ls -l "$RUNNER_TEMP/uboot/usr/lib/u-boot/qemu_arm" "$RUNNER_TEMP/uboot/usr/lib/u-boot/qemu_arm64"
+      - name: Read, apply A and B, reset, factory, exact, refusals, rollback, power cycle
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ matrix.uboot.version }}
+        run: |
+          dir=qemu_arm
+          if [ "$ARCH" = arm64 ]; then dir=qemu_arm64; fi
+          "$RUNNER_TEMP/venv/bin/python" tests/qemu_bootenv.py \
+            --uboot "$RUNNER_TEMP/uboot/usr/lib/u-boot/$dir/u-boot.bin" \
+            --arch "$ARCH" --label "$VERSION" --out qemu-bootenv-out
+      - name: The jobs' transcripts and the summary
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: qemu-bootenv-${{ matrix.uboot.version }}-${{ matrix.arch }}
+          path: qemu-bootenv-out
+          if-no-files-found: ignore
+          retention-days: 14

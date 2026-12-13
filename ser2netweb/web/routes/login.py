@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from starlette.responses import RedirectResponse
 
-from ... import notify
+from ... import changes, notify
 from ...config import (
     AccountNameError, ConfigError, User, external_name, external_name_problem, fold,
     new_pwd_version,
@@ -115,6 +115,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if _person(source, username) in refused:
             return
         accounts = []
+        changes.act_as(username)   # (the change history's author of what is saved)
         try:
             async with state.edit_config(keep_on_failure=True):  # ended in memory anyway
                 accounts = state.config.external_accounts(username, source)
@@ -199,6 +200,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         a removed admin's rights): that is logged as a warning."""
         before = state.config.usable_admin_count()
         user = None
+        changes.act_as(username)   # (the change history's author of what is saved)
         try:
             # saved only when the account changed (a repeated sign-in writes nothing); used
             # even when it can't be saved: the sign-in goes on, and it is made again later
@@ -368,6 +370,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if state.config.get_user(user.username) is not user or user.password_hash != old:
                 return  # changed meanwhile
             user.password_hash = new
+            changes.act_as(user.username)   # (the change history's author)
             try:  # only this hash changes: an unrelated setting must not stop it
                 await state.write_config(validate=False)
             except OSError as e:
@@ -477,6 +480,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         """A logout the revocation list has no room for: end all of the account's
         sessions instead (pwd_version + 1), which ends the copies of its cookies too."""
         user = None
+        changes.act_as(username)   # (the change history's author of what is saved)
         try:
             async with state.edit_config(keep_on_failure=True):  # ended in memory anyway
                 user = state.config.get_user(username)
@@ -551,6 +555,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if err:
             return setup_page(request, 400, err, typed)
         pw_hash = await state.password_work.run(auth.hash_password, pw)
+        changes.act_as(username)   # (the change history's author: the first admin)
         try:
             async with state.edit_config():
                 # checked again here: another setup request may have finished while this one

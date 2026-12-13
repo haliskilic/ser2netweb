@@ -40,7 +40,7 @@ TARBALL_URL = HOMEPAGE + "/archive/refs/tags/{tag}.tar.gz"
 PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
 # The formula's Python: the newest one every CI test leg runs ser2netweb on (ci.yml), and one
 # Homebrew's cryptography formula is built for.
-PYTHON = "3.14"
+PYTHON = "3.15"
 # PyPI package -> the Homebrew formula that provides it (a depends_on, not a resource)
 PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser": "cryptography"}
 # requirements-optional.txt's pins the formula leaves out: the CAN buses' python-can and

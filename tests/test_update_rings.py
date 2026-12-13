@@ -616,7 +616,7 @@ def make_state(tmp, peers=None, **updates):
     st.lines, st.audits = [], []
     st.log = st.lines.append
     st.audit = lambda ip, action, detail="", user="": st.audits.append((ip, action, detail, user))
-    st.store = types.SimpleNamespace(backup_current=lambda: "")
+    st.store = types.SimpleNamespace(backup_current=lambda **_kw: "")
     if peers is not None:
         st.cluster = peers
     return st

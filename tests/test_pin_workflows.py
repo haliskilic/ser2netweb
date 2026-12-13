@@ -17,7 +17,7 @@ from _workflows import jobs, key, permissions, read, steps, uses
 
 def test_one_job_checks_the_pins():
     ci = jobs(read("ci.yml"))
-    for job in ("test", "test-next", "coverage"):
+    for job in ("test", "coverage"):
         assert re.search(r'(?m)^      SER2NETWEB_SKIP_PIN_CHECKS: "1"$', ci[job]), job
     vendor = ci["vendor"]
     assert key(vendor, "name") == "offline wheels match requirements.txt"

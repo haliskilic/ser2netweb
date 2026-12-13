@@ -49,8 +49,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from ... import notify
-from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, ConfigError,
-                       ScopedToken, new_api_token_id)
+from ...config import (API_TOKEN_NAME, API_TOKEN_SCOPES, API_TOKENS_MAX, FLEET_SCOPES,
+                       ConfigError, ScopedToken, new_api_token_id)
 from ...i18n import _
 from ...updates import fleet as _fleet
 from ...updates import fleetnet
@@ -706,7 +706,7 @@ async def _enroll(state: AppState, request: Request) -> Response:
             or not (code is None or isinstance(code, str)) or not scopes \
             or not isinstance(label, str) or not API_TOKEN_NAME.fullmatch(label.strip()):
         return JSONResponse({"error": "invalid_request", "detail": (
-            "user, password (text), scope (one of " + ", ".join(API_TOKEN_SCOPES) + ") or "
+            "user, password (text), scope (one of " + ", ".join(ENROLL_SCOPES) + ") or "
             "scopes (a list of them, not both), label (1-64 letters, digits, '.', '_' or "
             "'-') and totp (the two-factor code, when the account has two-factor sign-in) "
             "are needed")}, status_code=400)
@@ -783,17 +783,23 @@ async def _enroll(state: AppState, request: Request) -> Response:
                          "scopes": list(made.scopes), "created": now}, status_code=201)
 
 
+# the scopes an enrolment may ask for: what another node's Fleet updates page and its
+# History overview use (never bootenv-apply: a provisioning script's token is made in
+# Settings -> REST API token)
+ENROLL_SCOPES = (*FLEET_SCOPES, "history-read")
+
+
 def _enroll_scopes(body: dict[str, Any]) -> tuple[str, ...]:
     """The scopes an enrolment asks for: "scope" (one, as 3.5.0 sends it) or "scopes" (a
     list of one or more, 3.6.0), not both; () when that is none or not one of
-    API_TOKEN_SCOPES."""
+    ENROLL_SCOPES."""
     from ...config import normalize_scopes
 
     if "scope" in body and "scopes" in body:
         return ()
     raw = body.get("scopes") if "scopes" in body else [body.get("scope")]
     if not isinstance(raw, list) or not raw or len(raw) > 16 or not all(
-            isinstance(s, str) and s in API_TOKEN_SCOPES for s in raw):
+            isinstance(s, str) and s in ENROLL_SCOPES for s in raw):
         return ()
     return normalize_scopes(raw)
 
@@ -908,11 +914,11 @@ def openapi_schemas() -> dict[str, Any]:
         "FleetToken": {"type": "object", "properties": {
             "token": {"type": "string", "description": "the token (shown once)"},
             "name": {"type": "string"},
-            "scope": {"type": "string", "enum": list(API_TOKEN_SCOPES),
+            "scope": {"type": "string", "enum": list(ENROLL_SCOPES),
                       "description": "the scope a release before 3.6.0 goes by (with "
                                      "several: the narrowest fleet one)"},
             "scopes": {"type": "array", "items": {"type": "string",
-                                                  "enum": list(API_TOKEN_SCOPES)},
+                                                  "enum": list(ENROLL_SCOPES)},
                        "description": "every scope of the token (1.10.0)"},
             "created": {"type": "number"}}},
         "ScopedToken": {"type": "object", "description": "A token with scopes of this node "

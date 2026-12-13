@@ -149,11 +149,134 @@ one without a fleet scope stops working there - none gets more than it had.
   `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
   Docker image bundle them. A destination kind whose package is missing is shown as
   unavailable with the command that installs it.
+- **Console commands, sequences and XMODEM/YMODEM file sending** (#199,
+  [guide](docs/GUIDE.md#console-commands-and-sequences)): next to a mapping's console, a
+  *Commands* panel keeps saved commands and sequences in three lists — shared (admins edit),
+  this mapping's (operators edit) and the account's own — in `config.json`
+  (`console_library`, written at once, not a live setting). A command sends text, hex bytes
+  or a key (Ctrl-C, BREAK, …), once or every N seconds for a time or a count chosen at its
+  start (1 h by default, 24 h at most); a sequence sends, waits for a text or
+  a regular expression, verifies, pauses, stops on error texts, paces characters and lines,
+  checks the device's echo and asks for parameters (`{ipaddr}`, checked and previewed). Both
+  run **on the server**, also on many mappings at once with their own values (a table or
+  CSV) and a result each. While a sequence or a transfer runs it alone writes to the device:
+  what other clients, consoles and the poll string send is discarded and counted, MQTT writes
+  get an error result, RFC 2217 line-setting changes and BREAKs are not applied, and the
+  start dialog lists them first; everyone keeps receiving. Jobs show each step's result and a
+  downloadable transcript, are audited, and are kept on disk across restarts (`jobs/`: the last
+  500 or 200 MB; one cut short by a stop of ser2netweb shows as interrupted); copying a
+  mapping copies its commands. Files of up to 64 MB go out with XMODEM
+  (checksum / CRC-16), XMODEM-1K or YMODEM (batch), with retries and cancel. The REST API
+  1.10.0 offers it all under `/api/v1/console` (feature `console-sequences`; `?wait=` up to
+  60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
+  compiled and run in a separate worker process with a time limit (a too slow or invalid one
+  is refused when saved, or fails its step), never in ser2netweb's own process.
+- **Notifications on traffic content** (#194, [guide](docs/GUIDE.md#content-alerts)): a
+  mapping can have up to 20 content rules (the mapping form's *Content alerts*,
+  `options.content_rules` in the REST API) — a text, a regular expression or hex bytes in
+  what the device sends, what is sent to it, or both, each with a name, the least time
+  between its notifications (60 s by default) and an on/off switch. A match is written to
+  the mapping's log and sent as the new notification *Traffic content matched*
+  (`content_match`, ticked in Settings → *Notifications*) with the rule, the direction, the
+  time and a short excerpt; the generic JSON webhook gets them as fields (`mapping_id`,
+  `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …); Slack, Discord and
+  Teams get the excerpt as plain text (no pings, no masked links, no formatting). The
+  matches a rule's interval holds back are counted in its next notification; the content
+  notifications have a queue and a limit of their own (10 a minute, shared fairly: the rules
+  that notified lately share 6, each its part; one held back waits, its match logged at once,
+  and goes out as soon as there is room, the longest unnotified rule first, so a rare alert
+  goes out within a minute), so they never hold up or use up the device and link events'.
+  The rules run off the event loop on
+  what the mapping's runner hands to its monitors, find a pattern split over several reads,
+  match text line by line in the mapping's console text encoding — a line once it is
+  complete (also after a pause without traffic: a second for what the device sends, a
+  prompt; five seconds for what is sent to it), never while it is still arriving — and hex
+  in the raw bytes; text and hex rules search each
+  batch in C code. **Regular expressions run in a separate process**, fed by a thread of
+  their own with the mappings taking turns, where each search (at most 1024 characters) may
+  take 100 ms of processor time; a rule over it in three batches within 10 minutes is
+  switched off —
+  written disabled with the reason (`disabled_reason`, live and in `config.json`), logged
+  and sent as the new notification *Content rule switched off* (`content_rule_off`, also
+  where *Traffic content matched* is ticked) — and a search that can't be stopped ends the
+  process, which starts afresh, so the other rules, the data and the web UI go on. A save
+  runs each new or changed regular expression over test texts first and refuses one whose
+  search takes ten times the limit there (and warns about one over it or near it); the
+  shapes known to take long (`(a+)+`,
+  `.*a.*b`, a back reference) are warned about. With *Leave out personal data* on,
+  `content_match` carries no excerpt (the rule, the direction, the time and the mapping
+  only). The rules are mapping settings, live until saved as default. REST API
+  feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
+  release before 3.6.0 drops them).
+- **Bootloader resets by webhook in one or two steps, through a queue per PDU** (#221,
+  [guide](docs/GUIDE.md#bootloader-environment)): a profile's webhook reset is one request
+  (a PDU's power-cycle call) or two — power off, a wait (`off_s`, default 5 s), power on —
+  each with its own URL (a secret), method and body, the parameters an admin's only. Every
+  request waits in a queue per target (scheme, host, port): one at a time and a second apart
+  by default (an admin's settings on the Bootloader page, `GET/PUT /api/v1/bootenv/settings`),
+  with the job's place in it in its progress; one waiting longer than 300 s fails the reset.
+  A board is never left powered off: the power-on request is pinned on disk before the power
+  off goes out (owner-only), so the outlet switched off is the one switched on (a rotated
+  token is picked up by itself; another target only by an admin's explicit choice); it goes
+  once the board's own power-off ended, ahead in the queue and never timed out, whatever
+  happens (a stop, a failure, a server stop — which sends no new power-off, sends the kept
+  power-ons first, ending a running reset's wait, and gives the ones still unanswered a last
+  wait at its very end, up to 2 minutes with the admin's gap —; else first at the next
+  start); one not answered is retried in the background until it is or an admin cancels
+  it, notified as *Board may be powered off* (on by default), and blocks only its own
+  mapping's and outlet's jobs. A job on a mapping whose profile resets by webhook holds its
+  outlet for its whole run (one board, two consoles). Every request is audited. Command and
+  DTR / RTS resets are unchanged.
+- **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
+  [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
+  and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
+  board's identity), compared with a profile, another snapshot or the mapping's **default
+  environment**, and written: profiles with parameters (`{ipaddr}`), applied in merge, exact
+  or factory (`env default -a`) mode, single variables, many boards at once with values per
+  mapping or per the board's `serial#`, or a **text file applied in one go** from the REST
+  API (`?wait=` up to 60 s). Each apply reaches the prompt (a reset by the board's command,
+  a DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the
+  board, keeps a backup, checks size, identity, write-once and protected variables and the
+  RAM address first, writes with **loady + crc32 + env import**, **setenv** lines escaped
+  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux (base64
+  through the console), reads it all back and only then runs `saveenv`: nothing is stored
+  before, a failed or stopped write is rolled back (a reset, or the values put back; else the
+  mapping is marked — on disk before the first change, so also when the server stops or
+  crashes mid-way — and no job saves its environment until the board is reset), and
+  `saveenv` counts as stored only on its return code (`saveenv && echo <nonce>` on hush;
+  on the simple parser a known answer, else "storage unknown"), a failure is tried again
+  and reported as "storage unknown" with how to recover, and a server stop, a restart or an
+  update waits for its answer. A job never starts with a bare Enter (U-Boot would repeat
+  the last command): Ctrl-U and a blank line; it never resets a board that does not answer
+  (it may run someone's command) unless asked to and nobody used the console for a minute;
+  after a reset that shows "bad CRC, using default environment" nothing is saved over the
+  stored environment. Hidden variables (".name") are read with `printenv -a`. `ethaddr`, `serial#` and the profile's protected variables are written back in
+  every mode; forcing is an admin's flag. Names and values that a command line would read
+  (`;`, `$`, a leading `-`, control characters, backslashes on a setenv line) never reach a
+  board; the reset webhook takes an admin's values only.
+  Operators read, compare, apply saved profiles in merge mode and return a board to its
+  default; exact / factory mode, profiles and defaults are an admin's, and a new API token
+  scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
+  mode and reach nothing else. Profiles' secret fields (the stop string, the Linux password,
+  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env` (listed
+  under `preview` in `GET /api/v1/info`); tested against a U-Boot simulator and, in CI,
+  Debian's U-Boot 2019.07–2025.01 in QEMU — real boards and vendor U-Boots not yet, so it
+  ships as a preview (marked on its pages) and automatic board resets are off until an
+  admin sets a profile's reset. After a `saveenv` that did not report success no job resets
+  the board until it is stored or someone acknowledges the loss of its RAM copy.
 
 ### Changed
 - `/history` is a page of the web UI now: a public URL (Settings → *Reverse proxy*) whose
   path begins with it is left out at the start, with a note, as one beginning with another
   page is.
+- **Docker and systemd give a stop up to 3 minutes** (#221): `docker-compose.yml`'s
+  `stop_grace_period` is 180 s (was 30 s; `docker run --stop-timeout 180`), and the systemd
+  units — also the packages', the NixOS module's and the snap's — set `TimeoutStopSec=180`
+  (systemd's default is 90 s). A stop is still done in seconds; it takes longer only while a
+  bootloader job waits for saveenv's answer (up to 30 s) or power-on requests of two-step
+  webhook resets are still unanswered (up to 2 minutes, at its very end). An existing compose
+  file or `docker run` keeps its 30 s until it is changed: power-on requests cut off then are
+  sent first at the next start.
 
 ### Fixed
 - **An update folder on a Windows share is taken on every Python.** Settings → Updates'
@@ -180,6 +303,22 @@ one without a fleet scope stops working there - none gets more than it had.
   waited for frames with a timeout whose error it did not catch on Python 3.10 (where
   asyncio's TimeoutError is a class of its own): the stream stopped at the first quiet
   2 seconds and looked complete. It now runs until the reader stops it.
+- **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
+  The parser process of a standalone (onefile) build unpacked its own copy of the bundle
+  (about 60 MB) for every database it read, and left that copy in the temporary folder when
+  a parse was stopped (too slow, too much memory). It now runs from the server's own unpacked
+  copy; helper processes are asked to end (their input closed) and killed only when stuck,
+  ignore a Ctrl+C or service stop meant for the server, and on Windows end with it. The
+  timeout and the memory watch now reach the parser itself (before, its launcher), so **in
+  the Windows standalone build the parser's 1024 MB memory limit applies for the first
+  time**: a very large ARXML file that loaded there before may now be stopped with "needed
+  more than 1024 MB of memory".
+- The CAN bus form's script refuses a field key that would reach an object's prototype
+  (`__proto__`, `constructor`, `prototype`); the keys come from the form itself, so nothing
+  could set one, but the guard keeps it that way (code scanning alert 37).
+- `ser2netweb-can attach --vcan` refuses an empty or blank interface name, which would have
+  bound the CAN socket to every CAN interface of the host, with a message instead of a
+  traceback (code scanning alert 36).
 
 ## [3.5.0] — 2026-12-11
 **Update rings and fleet updates.** Nodes of a LAN cluster can be put in an early or a main

@@ -51,6 +51,11 @@ ExecStart=/usr/bin/python3 /opt/ser2netweb/ser2netweb.py --data-dir /opt/ser2net
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
+# A stop may take up to 3 minutes (systemd's default 90 s would kill it sooner): a
+# bootloader job's saveenv answer (up to 30 s) and the power-on requests of two-step
+# webhook resets still unanswered (up to 120 s, at its very end) are waited for, so no
+# board is left powered off (docs/GUIDE.md: "Bootloader environment"). Usually seconds.
+TimeoutStopSec=180
 # Open files: each running mapping holds about three (serial port, listener, log) plus
 # one per client. systemd's default soft limit is 1024; ser2netweb also raises its soft
 # limit at start (toward the hard limit, at most 65536), so an older copy of this unit

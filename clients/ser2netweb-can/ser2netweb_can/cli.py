@@ -618,7 +618,11 @@ def cmd_attach(ctx: Context) -> int:
     port: Any
     if a.vcan:
         from .bridge_vcan import VcanPort
-        port = VcanPort(a.vcan)
+        try:
+            port = VcanPort(a.vcan)
+        except BridgeError as e:
+            ctx.err.write(f"ser2netweb-can: {e}\n")
+            return EXIT_FAILED
     else:
         from .bridge_kvaser import KvaserVirtualPort
         port = KvaserVirtualPort(a.kvaser_virtual)

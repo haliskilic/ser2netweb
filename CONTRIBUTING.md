@@ -14,7 +14,7 @@ you to sign the one-time [Contributor License Agreement](https://gist.github.com
 ### Development setup
 ```bash
 git clone https://github.com/haliskilic/ser2netweb && cd ser2netweb
-python3 -m venv .venv && . .venv/bin/activate      # Python 3.10 – 3.14
+python3 -m venv .venv && . .venv/bin/activate      # Python 3.10 – 3.15
 pip install -r requirements.txt cryptography        # + requirements-optional.txt for MQTT/LDAP/OIDC
 python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 ```
@@ -33,8 +33,8 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 | Known vulnerabilities | `pip install pip-audit && pip-audit -r requirements.txt` |
 | Workflow lint | `pip install zizmor && zizmor --offline .` (settings in `.github/zizmor.yml`) |
 
-The `ci-ok` job passes only when every other CI job passed (the not-required newest-Python
-leg and "minimum dependencies" aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
+The `ci-ok` job passes only when every other CI job passed ("minimum dependencies"
+aside); it is the check a merge waits for, so a new job in `ci.yml` goes into its
 `needs` (`tests/test_ci_gate.py` checks that). A draft pull request runs a reduced suite
 for quick feedback: ruff, mypy, the workflow lint and the tests on Linux and Windows with
 Python 3.13, gated by the check `ci-ok (draft: reduced suite)`; the required `ci-ok` comes
@@ -170,13 +170,14 @@ only Python 3.10 installs; `.github/workflows/dependency-graph.yml`
 alerts too.
 
 ### Python versions
-CI tests Python 3.10–3.14 on Linux and Windows; the newest release (3.15) runs too, without
-blocking a merge, until its wheels have settled. Python 3.10 is past its end of life but
-stays supported while distributions people run ser2netweb on ship it (Ubuntu 22.04): it keeps
-the last dependency releases that support it (the `python_version < "3.11"` pins). It is
-dropped once one of those frozen pins has a known vulnerability that no release supporting
-3.10 fixes (the py3.10 dependency audit reports it), announced in the release notes one
-minor release ahead.
+CI tests Python 3.10–3.15 on Linux and Windows. A new Python release joins the required matrix
+once ser2netweb's dependencies and extras install on it and the suite passes there (until then
+it can run as a job that doesn't block a merge). Python 3.10 is past its end of life but stays
+supported while distributions people run ser2netweb on ship it (Ubuntu 22.04): it keeps the
+last dependency releases that support it (the `python_version < "3.11"` pins). It is dropped
+once one of those frozen pins has a known vulnerability that no release supporting 3.10 fixes
+(the py3.10 dependency audit reports it), announced in the release notes one minor release
+ahead.
 
 ### Third-party code
 Runtime dependencies are pinned exactly. When one has a bug its maintainers have not
@@ -303,7 +304,7 @@ bkz. `NOTICE`).
 ### Geliştirme ortamı
 ```bash
 git clone https://github.com/haliskilic/ser2netweb && cd ser2netweb
-python3 -m venv .venv && . .venv/bin/activate      # Python 3.10 – 3.14
+python3 -m venv .venv && . .venv/bin/activate      # Python 3.10 – 3.15
 pip install -r requirements.txt cryptography        # MQTT/LDAP/OIDC için + requirements-optional.txt
 python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 ```
@@ -316,8 +317,8 @@ workflow denetimi (`zizmor`). `tests/offline_first_start.sh python3`, `lib/`'i o
 bir checkout'ta çevrimdışı ilk açılışı dener (CI'da her test leg'inde, ayrıca Linux arm64,
 macOS ve QEMU altında armv7).
 
-`ci-ok` işi ancak diğer bütün CI işleri geçince geçer (zorunlu olmayan en yeni Python leg'i
-ve "minimum dependencies" hariç); birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
+`ci-ok` işi ancak diğer bütün CI işleri geçince geçer ("minimum dependencies" hariç);
+birleştirme onu bekler, bu yüzden `ci.yml`'ye eklenen her iş onun `needs` listesine
 de girer (`tests/test_ci_gate.py` bunu denetler). Taslak (draft) bir pull request hızlı geri
 bildirim için kısaltılmış bir set çalıştırır: ruff, mypy, workflow denetimi ve Linux ile
 Windows'ta Python 3.13 ile testler; bunların kapısı `ci-ok (draft: reduced suite)`
@@ -455,13 +456,14 @@ yalnızca en yeni Python için okur, yalnızca Python 3.10'un kurduğu pin'ler e
 tamamını `main`'den grafiğe gönderir, böylece onlar için de uyarı çıkar.
 
 ### Python sürümleri
-CI, Python 3.10–3.14'ü Linux ve Windows'ta test eder; en yeni sürüm (3.15) de çalışır, ama
-wheel'ları oturana kadar birleştirmeyi engellemez. Python 3.10'un ömrü doldu, ama ser2netweb'in
-kullanıldığı dağıtımlar onu getirdiği sürece (Ubuntu 22.04) desteklenir: onu destekleyen
-son bağımlılık sürümlerinde kalır (`python_version < "3.11"` pin'leri). Bu donmuş
-pin'lerden birinde, 3.10'u destekleyen hiçbir sürümün düzeltmediği bilinen bir güvenlik
-açığı çıkınca (py3.10 bağımlılık denetimi bunu bildirir) bırakılır; bu, bir minor sürüm
-önceden sürüm notlarında duyurulur.
+CI, Python 3.10–3.15'i Linux ve Windows'ta test eder. Yeni bir Python sürümü, ser2netweb'in
+bağımlılıkları ve ekleri onda kurulup test takımı orada geçince zorunlu matrise girer (o
+zamana kadar birleştirmeyi engellemeyen bir iş olarak çalışabilir). Python 3.10'un ömrü doldu,
+ama ser2netweb'in kullanıldığı dağıtımlar onu getirdiği sürece (Ubuntu 22.04) desteklenir: onu
+destekleyen son bağımlılık sürümlerinde kalır (`python_version < "3.11"` pin'leri). Bu donmuş
+pin'lerden birinde, 3.10'u destekleyen hiçbir sürümün düzeltmediği bilinen bir güvenlik açığı
+çıkınca (py3.10 bağımlılık denetimi bunu bildirir) bırakılır; bu, bir minor sürüm önceden
+sürüm notlarında duyurulur.
 
 ### Üçüncü taraf kodu
 Çalışma zamanı bağımlılıkları tam sürümle sabitlenir. Birindeki bir hata yayımlanmış bir

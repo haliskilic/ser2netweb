@@ -30,7 +30,7 @@ from starlette.responses import (
     HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse,
 )
 
-from ... import __version__, live
+from ... import __version__, changes, live
 from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
@@ -775,6 +775,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # "Apply and save as default" (3.4.0): refused, the change stays live
         out: dict[str, Any] = {"ok": True, "name": msg, "saved": False}
         if form.get("save_default") == "1":
+            changes.act_as(actor)   # (the change history's author: who acted on that node)
             try:
                 await live.save_default(state, mappings=[saved.id], can_buses=(), ip=ip,
                                         user=actor, actor=peer_user(actor))
@@ -801,6 +802,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         mid = form.get("mapping_id", "")
         op = live.save_default if save else live.revert
+        changes.act_as(_peer_actor(a, form))   # (the change history's author)
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
                                user=_peer_actor(a, form), actor=peer_user(_peer_actor(a, form)))

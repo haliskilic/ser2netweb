@@ -103,7 +103,8 @@ def test_form(srv, b) -> None:
         audit = fh.read()
     assert "(HSTS 86400 s)" in audit and "(HSTS 0 s)" in audit, audit[-600:]
     # a backup made before (one year) shows up in the restore preview
-    backups = sorted(os.listdir(os.path.join(srv.data, "backups")))
+    backups = sorted(n for n in os.listdir(os.path.join(srv.data, "backups"))
+                     if n.startswith("config-"))   # (not authors.json)
     st, _, page = b.get(f"/settings?restore={backups[0]}")
     assert st == 200 and f"HSTS max-age (seconds): 0 → {YEAR}" in page, page[-3000:]
     print("Settings → Admin TLS: set, checked, kept by an older form, logged and audited; "

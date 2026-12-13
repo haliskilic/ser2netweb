@@ -26,7 +26,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.templating import Jinja2Templates
 
-from .. import __version__, clock, i18n, licences
+from .. import __version__, changes, clock, i18n, licences
 from ..config import node_name
 from ..engine import netguard
 from ..explain import explain
@@ -193,15 +193,20 @@ class _Head:
 
 async def _answer(app: ASGIApp, request: Request, scope: Scope, receive: Receive,
                   send: Send, state: AppState,
-                  on_head: Callable[[Response], Awaitable[None] | None]) -> None:
+                  on_head: Callable[[Response], Awaitable[None] | None], *,
+                  user: str, via: str) -> None:
     """Run the handler. `on_head` gets its answer's head (status and headers, which it may
     change) before it is sent. A handler that fails with an exception before it answered
     (answered 500 by server_error) is logged here, as the request line it would have had;
     one that fails while its answer is under way (a download whose file can't be read on)
     is logged as broken off, and the exception goes on: the connection is aborted, so the
     client sees an incomplete answer, never a complete one. The traceback reaches all.log
-    through uvicorn's error log (logsetup.LibraryLogHandler)."""
+    through uvicorn's error log (logsetup.LibraryLogHandler). `user` and `via`: who writes
+    what the handler saves to config.json (changes.set_author: the change history's author
+    of a version; reset once the answer is done, as the handler runs in this context)."""
     started = False
+    ip = client_ip(request)
+    author = changes.set_author(user, via, ip, f"{request.method} {proxy.route_path(request)}")
 
     async def send_head(message: Message) -> None:
         nonlocal started
@@ -215,11 +220,12 @@ async def _answer(app: ASGIApp, request: Request, scope: Scope, receive: Receive
     try:
         await app(scope, receive, send_head)
     except Exception as e:
-        ip = client_ip(request)
         what = "broken off" if started else "500"
         state.log(f"HTTP {ip} {request.method} {proxy.route_path(request)} -> {what} "
                   f"({type(e).__name__}: {e})")
         raise
+    finally:
+        changes.reset_author(author)
 
 
 def _has_body(scope: Scope) -> bool:
@@ -351,7 +357,11 @@ class GuardMiddleware:
             self._ui_head(request, response, state, cfg, path, ip)
             self._security_headers(response, state, path, request)
 
-        await _answer(self.app, request, scope, receive, send, state, on_head)
+        user = getattr(request.state, "user", None)
+        await _answer(
+            self.app, request, scope, receive, send, state, on_head,
+            user=(user.username if user.source != "anonymous" else "(no login)") if user else "",
+            via=changes.VIA_CLUSTER if _cluster_peer(path) else changes.VIA_WEB)
 
     @staticmethod
     def _ui_head(request: Request, response: Response, state: AppState, cfg: AppConfig,
@@ -475,7 +485,9 @@ class GuardMiddleware:
                 state.log(f"HTTP {ip} {request.method} {path} -> {response.status_code}{by}")
             self._security_headers(response, state, path, request)
 
-        await _answer(self.app, request, scope, receive, send, state, on_head)
+        await _answer(self.app, request, scope, receive, send, state, on_head,
+                      user=token.audit_label if token is not None else "",
+                      via=changes.VIA_REST)
 
     @staticmethod
     def _gate_api(request: Request, cfg: AppConfig, state: AppState,
