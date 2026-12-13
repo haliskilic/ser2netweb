@@ -282,9 +282,9 @@ async def _reload(state, author: dict[str, Any]) -> tuple[bool, str]:
             raw = json.loads(text)
             if not isinstance(raw, dict):
                 raise ValueError("not a JSON object")
-            # (a mapping or CAN bus without an id gets the one every reading of this text
-            # gives it: the change history reads the version kept below alike)
-            fill_missing_ids(raw, text)
+            # (a mapping or CAN bus without an id gets the one derived from itself, as every
+            # reading of it does: the change history reads the version kept below alike)
+            fill_missing_ids(raw)
             new = AppConfig.from_dict(raw)
             keep_env_address(new.admin_ui)
         except FileNotFoundError:

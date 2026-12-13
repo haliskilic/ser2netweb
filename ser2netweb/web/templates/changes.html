@@ -28,6 +28,7 @@
   <summary><strong>{{ x.name|softbreak }}</strong> <span class="tag">{{ x.label }}</span></summary>
   {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
   {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
+  {% if diff.restorable and allowed and x.change != 'added' and x.transmit_off %}<p class="muted">{{ _("Restored, it sends nothing by itself: these come back off until someone starts them on its page: %(fields)s.", fields=x.transmit_off) }}</p>{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' and x.missing %}<p class="muted">{{ _("Restored, these secret fields stay empty and must be filled in: %(fields)s.", fields=x.missing) }}</p>{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' %}
   {% set question = _('Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) if kind == 'mapping' else _('Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) %}

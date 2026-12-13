@@ -39,6 +39,7 @@ from ser2netweb import changes, clock
 from ser2netweb import config as config_module
 from ser2netweb.config import AppConfig, ConfigStore
 from ser2netweb.config import MappingConfig as MappingConfigT
+from ser2netweb.config import PortPool
 from ser2netweb.web.api import API_FEATURES, openapi_spec
 from ser2netweb.web.auth import hash_password, hash_token
 
@@ -256,22 +257,58 @@ def test_diff() -> None:
                   "personal_tokens", "scoped_api_tokens", "tls_key", "client_key",
                   "unknown_keys"}   # (unknown_keys: in memory only)
 
-    def walk(obj, seen=()):
-        for f in dc.fields(obj):
+    import typing
+
+    def classes(hint, found):
+        """The dataclasses a field's type names, through list[...], dict[..., X],
+        Optional[...] / unions and tuples (N6)."""
+        if isinstance(hint, type) and dc.is_dataclass(hint):
+            found.add(hint)
+            return
+        for arg in typing.get_args(hint):
+            classes(arg, found)
+
+    def walk(cls, seen):
+        if cls in seen:
+            return
+        seen.add(cls)
+        hints = typing.get_type_hints(cls)
+        for f in dc.fields(cls):
             yield f.name
-            value = getattr(obj, f.name, None)
-            if dc.is_dataclass(value) and type(value) not in seen:
-                yield from walk(value, (*seen, type(value)))
-    names = set(walk(AppConfig())) | set(walk(MappingConfigT())) | set(walk(CanBusConfig()))
-    from ser2netweb import config as cfg_mod
-    for cls in ("ApiToken", "PersonalToken", "ScopedToken", "User", "FleetNode"):
-        names |= {f.name for f in dc.fields(getattr(cfg_mod, cls))}
+            nested: set = set()
+            classes(hints.get(f.name), nested)
+            for sub in nested:
+                yield from walk(sub, seen)
+    seen: set = set()
+    names = set(walk(AppConfig, seen)) | set(walk(MappingConfigT, seen)) | \
+        set(walk(CanBusConfig, seen))
+    from ser2netweb.can.config import AlertRule, E2eRule, PeriodicJob
+    from ser2netweb.config import ModbusPoint
+    assert {PortPool, ModbusPoint, PeriodicJob, E2eRule, AlertRule} <= seen, \
+        "the walk reaches the dataclasses in lists and nested types"
     unclassified = sorted(n for n in names if any(w in n.lower() for w in looks)
                           and not changes.secret_field(n) and n not in not_secret)
     assert not unclassified, f"secret or not? {unclassified}"
     for name in ("api_key", "private_key", "signing_key", "access_key"):
         assert changes.secret_field(name), name
     print("secrets: every field that looks like one is masked or named a file  OK")
+
+    # the same endpoint includes how the broker is trusted (N3): a version that checks it
+    # less does not get the current password
+    now = {"mqtt": {"host": "b", "port": 8883, "username": "u", "tls": True,
+                    "tls_check_hostname": True, "ca_file": "", "password": "current"}}
+    old = {"mqtt": dict(now["mqtt"], tls_check_hostname=False, ca_file="/etc/old-ca.pem",
+                        password="old")}
+    for kind in (changes.MAPPING, changes.CAN_BUS):
+        values, missing = changes.secret_plan(kind, old, now)
+        assert values[("mqtt", "password")] == "" and missing == [{
+            "field": "mqtt.password", "reason": "endpoint",
+            "differs": ["mqtt.tls_check_hostname", "mqtt.ca_file"]}], (kind, missing)
+        values, missing = changes.secret_plan(kind, dict(old, mqtt=dict(now["mqtt"],
+                                                                         password="old")), now)
+        assert values[("mqtt", "password")] == "current" and not missing
+    print("restore: the current password stays only with the same broker, user and TLS "
+          "trust  OK")
 
 
 def test_match_audit() -> None:
@@ -393,7 +430,8 @@ def test_versions_and_restore() -> None:
                                   {"version": first, "mapping": B})
             assert st == 200 and out == {
                 "kind": "mapping", "id": B, "name": "beta", "version": first, "as_new": True,
-                "changed": True, "secrets_missing": [], "databases_left": [], "saved": False,
+                "changed": True, "secrets_missing": [], "databases_left": [], "transmit_off": [],
+                "saved": False,
                 "live_change": "added"}, out
             assert [m.id for m in a.state.config.mappings] == [A, B]
             assert a.state.config.get_mapping(B).serial.baudrate == 19200
@@ -525,6 +563,7 @@ def test_pages() -> None:
                 async with a.state.edit_config():
                     a.state.config.get_mapping(B).serial.baudrate = 38400
                     a.state.config.ldap.bind_dn = "cn=other"
+                    a.state.config.pools = [PortPool(name="lab", port=45371)]
                 await asyncio.sleep(0)
             run(a, change())
             from ser2netweb import live
@@ -539,6 +578,7 @@ def test_pages() -> None:
             st, page, _h = view.call("GET", f"/changes?a={first}&b=live")
             assert st == 200 and "beta" in page and "serial.baudrate" in page and \
                 "38400" not in page and "Viewers see which settings differ" in page and \
+                "pools[lab]" in page and "45371" not in page and \
                 "ldap.bind_dn" not in page and "1 more settings section differs" in page and \
                 "/changes/restore" not in page
             assert not any(s in page for s in SECRETS)
@@ -777,10 +817,21 @@ def test_store_authors() -> None:
         at(1_800_000_400.0)
         cfg.session_timeout_s = 901
         store.save(cfg, author={"user": "erin (token:laptop)", "via": "rest"})
-        assert sum(v.get("user", "").startswith("erin") for v in store.authors().values()) == 2
+        # ... through another cluster node, in another letter case (an LDAP name typed so),
+        # and named in another one's request (N5)
+        for k, author in enumerate(({"user": "cluster-peer:node-b/erin", "via": "cluster"},
+                                    {"user": "Erin", "via": "web"},
+                                    {"user": "admin", "via": "web",
+                                     "what": "POST /settings/users/erin/delete"})):
+            at(1_800_000_410.0 + k)
+            cfg.session_timeout_s = 902 + k
+            store.save(cfg, author=author)
+        assert sum("erin" in v.get("user", "").casefold() for v in store.authors().values()) == 4
         store.remove_account("erin")
-        assert not any(v.get("user", "").startswith("erin") for v in store.authors().values()), \
-            store.authors()
+        assert not any("erin" in v.get("user", "").casefold()
+                       for v in store.authors().values()), store.authors()
+        assert [v["what"] for v in store.authors().values() if v.get("user") == "admin"] == [
+            "POST /settings/users/…/delete"], store.authors()
         # age-pruned backups take their notes with them at once (L1)
         for i in range(4):
             at(1_800_000_500.0 + i)
@@ -811,6 +862,20 @@ def test_versions_without_ids() -> None:
     at every parse - no deleted-and-added mapping, and a restore from that version finds
     it."""
     from ser2netweb import reload
+    # derived from the item itself: two alike told apart by their order, the same after an
+    # edit elsewhere, never another item's id; an id of another type is from_dict's to derive
+    def ids(items):
+        doc = {"mappings": items}
+        config_module.fill_missing_ids(doc)
+        return [m["id"] for m in doc["mappings"]]
+    twins = [{"name": "t"}, {"name": "t"}, {"name": "u", "id": ["odd"]}]
+    first_ids = ids(json.loads(json.dumps(twins)))
+    assert first_ids[0] != first_ids[1] and first_ids[2] == ["odd"], first_ids
+    edited = json.loads(json.dumps(twins))
+    edited.insert(0, {"id": "zz", "name": "other"})
+    assert ids(edited)[1:3] == first_ids[:2]
+    clash = [{"id": first_ids[0], "name": "x"}, {"name": "t"}]
+    assert len(set(ids(clash))) == 2
     try:
         with App(config()) as a:
             at(time.time() - 3600)
@@ -839,8 +904,118 @@ def test_versions_without_ids() -> None:
             # a restore from that version finds it (here: as it is, nothing to do)
             done = run(a, changes.restore(a.state, newest, changes.MAPPING, live_id))
             assert done.changed is False and done.as_new is False, done
-            print("versions: a mapping without an id gets the same id at the start, a reload "
-                  "and every reading of its version; no phantom difference; restorable  OK")
+            # an unrelated edit of the file keeps its id (N1): derived from itself
+            doc["mappings"][1]["serial"]["baudrate"] = 57600
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(doc))
+            ok, why = run(a, reload.reload_config(a.state, "SIGHUP"))
+            assert ok and "by-hand" not in why, why
+            assert a.state.config.mappings[-1].id == live_id
+            vs = run(a, changes.versions(a.state, "admin"))
+            assert vs[2].changes is not None and vs[2].changes.mappings == [
+                (B, "beta", "changed")], vs[2].changes
+            # a whole backup restored (Settings) names it alike
+            admin = Client(a, user="admin")
+            st, _out, _h = admin.call("POST", "/settings/backups/restore", fields={
+                "_csrf": CSRF, "name": newest})
+            assert st in (200, 303), st
+            assert a.state.config.mappings[-1].id == live_id
+            d = run(a, changes.compare(a.state, newest, "live", "admin"))
+            assert d.same, d.to_json()
+            print("versions: a mapping without an id gets the same id at the start, a reload, "
+                  "a whole backup restored and every reading of its version, also after edits "
+                  "of the rest of the file; no phantom difference; restorable  OK")
+    finally:
+        at(None)
+
+
+def test_list_agrees_with_diff() -> None:
+    """A hand edit that keeps written_by and changes nothing that counts (a default value
+    left out, an empty list added): the versions list says nothing changed, as the
+    difference does (N2); a backup nothing can read shows as unreadable, and the list still
+    answers (N4)."""
+    from ser2netweb import reload
+    try:
+        with App(config()) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            at(None)
+            doc = on_disk(a)
+            doc["mappings"][1]["options"].pop("banner", None)
+            doc["pools"] = []
+            with open(a.state.store.path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            ok, why = run(a, reload.reload_config(a.state, "SIGHUP"))
+            assert ok, why
+            names = a.state.store.backup_names()
+            assert len(names) == 2, names
+            d = run(a, changes.compare(a.state, names[1], names[0], "admin"))
+            assert d.same, d.to_json()
+            view = Client(a, VIEW_T)
+            st, out, _h = view.call("GET", "/api/v1/config/versions")
+            assert st == 200 and out["versions"][2]["changes"] == {
+                "mappings": [], "can_buses": [], "settings": [], "settings_hidden": 0}, \
+                out["versions"][2]
+            st, out, _h = view.call("GET", f"/api/v1/config/versions?mapping={B}")
+            assert [v["id"] for v in out["versions"]] == ["live", "default", names[1]], out
+            # a backup cut short, and one nested beyond reason (json and from_dict may give up:
+            # RecursionError): the list still answers, the first shows as unreadable
+            folder = a.state.store.backup_dir
+            with open(os.path.join(folder, "config-20200101T000000Z.json"), "w",
+                      encoding="utf-8") as fh:
+                fh.write('{"mappings": [{"id": "x1"')
+            with open(os.path.join(folder, "config-20200101T000001Z.json"), "w",
+                      encoding="utf-8") as fh:
+                fh.write('{"extra_notes": ' + '{"k": ' * 3000 + "{}" + "}" * 3000 + "}")
+            for client in (view, Client(a, ADMIN_T)):
+                st, out, _h = client.call("GET", "/api/v1/config/versions")
+                assert st == 200, (st, out)
+                vers = {v["id"]: v for v in out["versions"]}
+                assert vers["config-20200101T000000Z.json"]["readable"] is False, vers
+            st, out, _h = view.call("GET", "/api/v1/config/diff?from=config-20200101T000000Z.json")
+            assert st == 409 and out["error"] == "unreadable", (st, out)
+            st, page, _h = Client(a, user="view").call("GET", "/changes")
+            assert st == 200 and "This backup can’t be read as a configuration." in page
+            print("versions: the list's summary is the difference's; a backup nothing can "
+                  "read shows so, never a failed list  OK")
+    finally:
+        at(None)
+
+
+def test_can_restore_sends_nothing() -> None:
+    """A CAN bus restored from a version never starts sending by itself (N7): a periodic
+    frame on in the version that doesn't run now, the rest-bus simulation's start with the
+    bus and transmission (off now) come back off; the page says so before."""
+    bus = {"id": BUS, "name": "lab", "enabled": False,
+           "adapter": {"backend": "sim", "channel": "s2n-hist"},
+           "bus": {"bitrate": 125000, "listen_only": False},
+           "tx": {"enabled": True, "periodic": [{"id": "p1", "can_id": "123", "data": "01",
+                                                  "period_ms": 100, "enabled": True}]},
+           "signals": {"autostart": True}}
+    try:
+        with App(config(can_buses=[bus])) as a:
+            at(time.time() - 3600)
+            run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            at(None)
+            live_bus = a.state.config.get_can_bus(BUS)
+            live_bus.tx.enabled = False
+            live_bus.tx.periodic = []
+            live_bus.signals.autostart = False
+            admin = Client(a, user="admin")
+            st, page, _h = admin.call("GET", f"/changes?a={first}&b=live&can_bus={BUS}")
+            assert "it sends nothing by itself: these come back off until someone starts " \
+                   "them on its page: tx.periodic[p1], signals.autostart, tx.enabled." in page, \
+                page[-3000:]
+            st, out, _h = Client(a, ADMIN_T).call("POST", "/api/v1/config/restore",
+                                                  {"version": first, "can_bus": BUS})
+            assert st == 200 and out["transmit_off"] == [
+                "tx.periodic[p1]", "signals.autostart", "tx.enabled"], out
+            b = a.state.config.get_can_bus(BUS)
+            assert len(b.tx.periodic) == 1 and b.tx.periodic[0].enabled is False and \
+                b.signals.autostart is False and b.tx.enabled is False, b.tx
+            print("restore: a CAN bus comes back sending nothing by itself (periodic frames, "
+                  "the rest-bus start, transmission), said before and after  OK")
     finally:
         at(None)
 
@@ -899,6 +1074,8 @@ def main() -> None:
     test_capture_keeps_the_version_time()
     test_versions_without_ids()
     test_lazy_summaries()
+    test_list_agrees_with_diff()
+    test_can_restore_sends_nothing()
     print("\nPASS: change history: versions, differences, restore")
 
 

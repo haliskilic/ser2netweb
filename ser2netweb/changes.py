@@ -17,9 +17,10 @@ CAN buses were added, removed or changed, which settings sections changed) and w
 Everything is read off the event loop. What changed into each backup is worked out once per
 pair of files (kept by name, size and mtime), by one task per backups folder that concurrent
 listings share (single flight); a listing waits for it at most SUMMARY_WAIT_S and shows the
-rest as pending (Version.pending). Two files one release wrote are compared as JSON; others
-are read as configurations first. A listing reads the backups' first bytes only
-(version_infos), not each whole file.
+rest as pending (Version.pending); each is read as a configuration, as compare() reads
+it, so the list and a difference agree. A listing reads the backups' first bytes only
+(version_infos), not each whole file; a backup that can't be read is shown so, it never
+fails the list.
 
 **Who.** Each write of config.json notes its author next to the backup it makes
 (ConfigStore.authors): {"user", "via", "ip", "what", "time"}, `via` one of VIA_WEB (a
@@ -37,7 +38,7 @@ newest backup. Only records of configuration changes count (_NOT_CHANGES: no sig
 download, export or refusal). A version is compared as AppConfig.from_dict reads it now
 (normalized), so a backup an older release wrote differs from a newer one only where a
 setting does; a mapping or CAN bus without an id gets the id every reading of that file
-gives it (config.fill_missing_ids: the start and a reload too), and this node's identity
+derived from itself (config.fill_missing_ids: the start and a reload too), and this node's identity
 and session key are never a difference.
 
 **Differences.** ``await compare(state, a, b, role, mapping=..., can_bus=...)`` -> Diff:
@@ -141,7 +142,8 @@ _NOT_CHANGES = re.compile(r"^(login|logout|oidc_login|audit_|view|console)|_fail
 # a secret of a mapping or a CAN bus belongs to its endpoint: kept by restore() only when
 # the version's endpoint is the current item's (section, fields)
 SECRET_ENDPOINTS = {
-    ("mqtt", "password"): ("mqtt", ("host", "port", "username", "tls")),
+    ("mqtt", "password"): ("mqtt", ("host", "port", "username", "tls", "tls_check_hostname",
+                                    "ca_file")),
     ("mqtt", "client_key_password"): ("mqtt", ("client_key", "client_cert")),
     ("network", "tls_key_password"): ("network", ("tls_key",)),
 }
@@ -266,16 +268,16 @@ def full(cfg: AppConfig) -> dict[str, Any]:
 def normalized(doc: Any, text: Optional[str] = None) -> dict[str, Any]:
     """A backup's JSON (`doc`, read from `text`) as this version reads it
     (full(AppConfig.from_dict(doc))). A mapping or CAN bus without an id gets the one every
-    reading of that text gives it (config.fill_missing_ids: the start and a reload of it
-    gave it the same). Raises UnreadableVersion for anything else than a configuration."""
+    reading of it gives it (config.fill_missing_ids: derived from itself, as the start and a
+    reload do). Raises UnreadableVersion for anything else than a configuration."""
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
-    fill_missing_ids(doc, text if text is not None else json.dumps(doc, sort_keys=True))
+    fill_missing_ids(doc)
     try:
         cfg = AppConfig.from_dict(doc)
-    except (ConfigError, ValueError, TypeError, AttributeError) as e:
-        raise UnreadableVersion(str(e)) from None
-    return full(cfg)
+        return full(cfg)
+    except (ConfigError, ValueError, TypeError, AttributeError, RecursionError) as e:
+        raise UnreadableVersion(str(e) or type(e).__name__) from None
 
 
 def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
@@ -290,8 +292,8 @@ def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
         raise UnreadableVersion(str(e)) from None
     try:
         return text, json.loads(text)
-    except ValueError as e:
-        raise UnreadableVersion(str(e)) from None
+    except (ValueError, RecursionError) as e:   # (RecursionError: nested beyond reason)
+        raise UnreadableVersion(str(e) or type(e).__name__) from None
 
 
 # the last versions read, normalized, by (path, size, mtime): read them, never change them
@@ -667,46 +669,37 @@ def author_view(author: dict[str, Any], role: str) -> dict[str, Any]:
 _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
 # per backups folder: the one task that works out the summaries missing (single flight)
 _FILLERS: dict[str, asyncio.Future] = {}
-
-
-def _raw(text: str) -> Optional[dict[str, Any]]:
-    """A backup's JSON as it is, for a summary without reading it as a configuration: when
-    it is a release's own file (written_by) whose mappings and CAN buses all have an id;
-    None otherwise."""
-    try:
-        doc = json.loads(text)
-    except ValueError:
-        return None
-    if not isinstance(doc, dict) or not doc.get("written_by"):
-        return None
-    for key in ("mappings", "can_buses"):
-        items = doc.get(key) or []
-        if not isinstance(items, list) or not all(
-                isinstance(x, dict) and valid_mapping_id(x.get("id")) for x in items):
-            return None
-    return doc
+# per backups folder: the backups found unreadable ((name, size and mtime)): shown so
+_UNREADABLE: dict[str, set[tuple]] = {}
 
 
 def _pair_summary(state: AppState, older: str, newer: str,
-                  read: dict[str, tuple[str, Optional[dict]]]) -> Optional[Summary]:
-    """What changed from backup `older` to `newer`; None when one can't be read. Two files
-    one release wrote are compared as they are (to_dict writes every setting, so they differ
-    only where a setting does); others, read as configurations (normalized). `read`: the
-    backups read already ({name: (text, _raw)}: each is read once for its two pairs).
+                  read: dict[str, Optional[dict]]) -> Optional[Summary]:
+    """What changed from backup `older` to `newer`, as compare() tells it (both read as
+    configurations: normalized); None when one can't be read (noted in _UNREADABLE).
+    `read`: the backups read already ({name: normalized, or None}: each is read once for its
+    two pairs). Never raises: a file nothing can make sense of is one that can't be read.
     Blocking."""
     for name in (older, newer):
         if name not in read:
             try:
-                text, _doc = _read_backup(state, name)
+                text, doc = _read_backup(state, name)
+                read[name] = normalized(doc, text)
             except (UnknownVersion, UnreadableVersion):
-                return None
-            read[name] = (text, _raw(text))
-    a, b = read[older][1], read[newer][1]
-    if a is not None and b is not None and a.get("written_by") == b.get("written_by"):
-        return Summary.of(diff(a, b))
+                read[name] = None
+            except Exception as e:   # (whatever a file holds: never the whole list's 500)
+                state.log(f"change history: backup {name} can't be compared: {e!r}")
+                read[name] = None
+            if read[name] is None:
+                path = os.path.join(state.store.backup_dir, name)
+                _UNREADABLE.setdefault(state.store.backup_dir, set()).add((name, _stamp(path)))
+    a, b = read[older], read[newer]
+    if a is None or b is None:
+        return None
     try:
-        return Summary.of(diff(_load(state, older), _load(state, newer)))
-    except (UnknownVersion, UnreadableVersion):
+        return Summary.of(diff(a, b))
+    except Exception as e:   # (as above)
+        state.log(f"change history: {older} and {newer} can't be compared: {e!r}")
         return None
 
 
@@ -719,19 +712,23 @@ def _pairs(state: AppState, names: list[str]) -> list[tuple]:
 def _summaries(state: AppState, names: list[str]) -> None:
     """Work out what changed into each backup (newest first) from the one before it, newest
     pair first, into _SUMMARIES (each as it is done, so a listing that waits no longer shows
-    what is done); the pairs of backups gone since are dropped. Kept by the two files'
+    what is done), read as configurations as compare() reads them (so the list and a
+    difference agree); the pairs of backups gone since are dropped. Kept by the two files'
     names, sizes and modification times (a backup is written once: remove_account gives the
     ones it rewrites a new modification time). Blocking."""
     store = state.store
     known = _SUMMARIES.setdefault(store.backup_dir, {})
     pairs = _pairs(state, names)
-    read: dict[str, tuple[str, Optional[dict]]] = {}
+    read: dict[str, Optional[dict]] = {}
     for i, pair in enumerate(pairs):
         if pair not in known:
             known[pair] = _pair_summary(state, names[i + 1], names[i], read)
         read.pop(names[i], None)   # (the next pair takes i + 1 and i + 2)
     wanted = set(pairs)
     _SUMMARIES[store.backup_dir] = {k: v for k, v in known.items() if k in wanted}
+    there = set(names)
+    _UNREADABLE[store.backup_dir] = {x for x in _UNREADABLE.get(store.backup_dir, set())
+                                     if x[0] in there}
 
 
 _WRITTEN_BY = re.compile(rb'"written_by"\s*:\s*"([^"\\]{0,40})"')
@@ -899,6 +896,7 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
     summaries = await _summaries_now(state, names)
+    unreadable = _UNREADABLE.get(state.store.backup_dir, set())   # (found by the summaries)
     current = bool(infos) and bool(infos[0].get("current"))
     async with state.config_lock:   # (a consistent view of what runs, read in a thread)
         changes, disk = await asyncio.to_thread(
@@ -926,8 +924,10 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
             when = float(calendar.timegm(time.strptime(info["file_time"],
                                                        "%Y-%m-%d %H:%M:%S")))
         summary, pending = summaries[i] if i < len(summaries) else (None, False)
+        path = os.path.join(state.store.backup_dir, info["name"])
         v = Version(info["name"], BACKUP, when, info.get("written_by"),
-                    bool(info.get("current")), bool(info.get("readable")), summary,
+                    bool(info.get("current")), bool(info.get("readable")) and (
+                        info["name"], _stamp(path)) not in unreadable, summary,
                     previous=names[i + 1] if i + 1 < len(names) else None,
                     pending=pending, author=authors.get(info["name"]))
         out.append(v)
@@ -996,12 +996,15 @@ class Restored:
     # ({"field", "reason": "none" | "endpoint", "differs": [paths]}: secret_plan)
     secrets_missing: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     databases_left: list[str] = dataclasses.field(default_factory=list)
+    # a CAN bus's sending that comes back off until someone starts it (transmit_plan)
+    transmit_off: list[str] = dataclasses.field(default_factory=list)
     failed: list[str] = dataclasses.field(default_factory=list)   # "name: why not running"
 
     def to_json(self) -> dict[str, Any]:
         return {"kind": self.kind, "id": self.id, "name": self.name,
                 "version": self.version, "as_new": self.as_new, "changed": self.changed,
-                "secrets_missing": self.secrets_missing, "databases_left": self.databases_left}
+                "secrets_missing": self.secrets_missing, "databases_left": self.databases_left,
+                "transmit_off": self.transmit_off}
 
 
 def _secrets(kind: str) -> tuple[tuple[str, str], ...]:
@@ -1034,6 +1037,39 @@ def secret_plan(kind: str, version: dict[str, Any], current: Optional[dict[str, 
     return values, missing
 
 
+def transmit_plan(version: dict[str, Any], live_now: Optional[dict[str, Any]]) -> list[str]:
+    """What of a CAN bus's own sending a restore from its version (`version`, its JSON) turns
+    off, so that the bus never starts sending by itself (`live_now`: the bus as it runs now,
+    None: it doesn't): a periodic frame the version has on that doesn't run now
+    ("tx.periodic[<id>]"), the rest-bus simulation's start with the bus
+    ("signals.autostart") and transmission itself ("tx.enabled") when they are off now. A
+    user starts them again (the bus page)."""
+    now = live_now or {}
+    now_tx, ver_tx = now.get("tx") or {}, version.get("tx") or {}
+    running = {job.get("id") for job in now_tx.get("periodic") or []
+               if isinstance(job, dict) and job.get("enabled") and job.get("id")}
+    off = [f"tx.periodic[{job.get('id') or job.get('can_id')}]"
+           for job in ver_tx.get("periodic") or []
+           if isinstance(job, dict) and job.get("enabled") and job.get("id") not in running]
+    if (version.get("signals") or {}).get("autostart") and not (
+            now.get("signals") or {}).get("autostart"):
+        off.append("signals.autostart")
+    if ver_tx.get("enabled") and not now_tx.get("enabled"):
+        off.append("tx.enabled")
+    return off
+
+
+def _transmit_off(bus: Any, off: list[str]) -> None:
+    """Turn off on `bus` (a CanBusConfig) what transmit_plan named."""
+    for job in bus.tx.periodic:
+        if f"tx.periodic[{job.id or job.can_id}]" in off:
+            job.enabled = False
+    if "signals.autostart" in off:
+        bus.signals.autostart = False
+    if "tx.enabled" in off:
+        bus.tx.enabled = False
+
+
 def _current(state: AppState, kind: str, item_id: str) -> tuple[Any, Any]:
     """(the live item, the default's) of a mapping (CAN bus); None where there is none."""
     if kind == MAPPING:
@@ -1044,13 +1080,15 @@ def _current(state: AppState, kind: str, item_id: str) -> tuple[Any, Any]:
 def preview(state: AppState, kind: str, version_item: dict[str, Any]) -> dict[str, Any]:
     """What a restore of `version_item` (an item of a version's normalized JSON) would do
     now, for the page before it is asked: {"as_new": neither live nor the default has it,
-    "secrets_missing": secret_plan's}."""
+    "secrets_missing": secret_plan's, "transmit_off": a CAN bus's transmit_plan}."""
     item_id = str(version_item.get("id") or "")
     now, default = _current(state, kind, item_id)
     holder = now if now is not None else default
     _values, missing = secret_plan(kind, version_item,
                                    holder.to_dict() if holder is not None else None)
-    return {"as_new": now is None and default is None, "secrets_missing": missing}
+    return {"as_new": now is None and default is None, "secrets_missing": missing,
+            "transmit_off": transmit_plan(version_item, now.to_dict() if now is not None
+                                          else None) if kind == CAN_BUS else []}
 
 
 def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
@@ -1068,7 +1106,7 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     """Put mapping (kind MAPPING) or CAN bus (CAN_BUS) `item_id` back as backup `version`
     has it, live (see the module doc). Its secrets: secret_plan's. Whether it runs stays as
     it is live (as a capture's end: a start or a stop is live too); one that is not live
-    runs as the version has it. Raises UnknownVersion, UnreadableVersion, NotInVersion,
+    runs as the version has it. A CAN bus never starts sending by itself: transmit_plan. Raises UnknownVersion, UnreadableVersion, NotInVersion,
     ConfigError (refused as an edit would be; nothing changed)."""
     from . import reload  # (it imports what imports this module)
     if kind not in (MAPPING, CAN_BUS):
@@ -1080,7 +1118,7 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     text, doc = await asyncio.to_thread(_read_backup, state, version)
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
-    fill_missing_ids(doc, text)   # (the ids the versions list and the reload gave it)
+    fill_missing_ids(doc)   # (the ids the versions list and a reload gave it)
     try:
         cfg = AppConfig.from_dict(doc)
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
@@ -1104,6 +1142,10 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
             setattr(getattr(item, section), key, value)
         if now is not None:
             item.enabled = now.enabled
+        if kind == CAN_BUS:   # (never sends by itself: what it would start comes back off)
+            out.transmit_off = transmit_plan(version_d, now.to_dict() if now is not None
+                                             else None)
+            _transmit_off(item, out.transmit_off)
         out.as_new = now is None and default is None
         return now
 

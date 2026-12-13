@@ -3943,5 +3943,7 @@
   "Secrets are never taken from a version; these are empty now and must be filled in: {0}.": "Gizli bilgiler hiçbir zaman bir sürümden alınmaz; bunlar şu an boş ve doldurulmaları gerekir: {0}.",
   "Viewers see which settings differ, not their values: the web UI shows a mapping’s settings to operators, in its form.": "İzleyiciler hangi ayarların farklı olduğunu görür, değerlerini değil: web arayüzü bir eşlemenin ayarlarını operatörlere, formunda gösterir.",
   "{0} (none now)": "{0} (şu an yok)",
-  "{0} (the version uses another endpoint: {1})": "{0} (sürüm başka bir uç nokta kullanıyor: {1})"
+  "{0} (the version uses another endpoint: {1})": "{0} (sürüm başka bir uç nokta kullanıyor: {1})",
+  "It sends nothing by itself: these come back off until someone starts them on its page: {0}.": "Kendiliğinden hiçbir şey göndermez: bunlar, biri sayfasında başlatana kadar kapalı gelir: {0}.",
+  "Restored, it sends nothing by itself: these come back off until someone starts them on its page: %(fields)s.": "Geri yüklenirse kendiliğinden hiçbir şey göndermez: bunlar, biri sayfasında başlatana kadar kapalı gelir: %(fields)s."
 }

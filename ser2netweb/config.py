@@ -5643,7 +5643,7 @@ class ConfigStore:
         else:
             text, seen = self.read_current()
             doc = json.loads(text)
-            filled = fill_missing_ids(doc, text)
+            filled = fill_missing_ids(doc)
             config = AppConfig.from_dict(doc)
             config.ids_created = config.ids_created or filled
             self.note_read(seen)
@@ -5913,7 +5913,7 @@ class ConfigStore:
                     _replace_file(self.backup_dir, self._authors_path(),
                                   json.dumps(kept, indent=1, ensure_ascii=False))
                 else:
-                    os.remove(self._authors_path())
+                    remove_when_free(self._authors_path())
                 return len(set(before) - set(kept))
             except OSError as e:
                 self.log(f"WARNING: could not update who wrote the configuration backups "
@@ -5921,13 +5921,31 @@ class ConfigStore:
                 return 0
 
     def remove_author(self, username: str) -> int:
-        """Take the notes of what the account named `username` wrote (as itself or with one
-        of its access tokens) out of AUTHORS_FILE; how many there were. Blocking."""
+        """Take the notes of what the account named `username` wrote out of AUTHORS_FILE: as
+        itself, with one of its access tokens ("NAME (token:…)") or through another cluster
+        node ("cluster-peer:NODE/NAME"), in any letter case (an LDAP / SSO name is matched so:
+        the spelling typed at a sign-in is noted); and the name out of the requests the
+        others' notes keep ("POST /settings/users/NAME/delete" -> ".../…/delete"). Returns
+        how many notes went. Blocking."""
+        name = username.casefold()
+
         def mine(author: dict[str, Any]) -> bool:
-            user = str(author.get("user") or "")
-            return user == username or user.startswith(f"{username} (")
+            user = str(author.get("user") or "").casefold()
+            return (user == name or user.startswith(f"{name} (")
+                    or (user.startswith("cluster-peer:") and user.rpartition("/")[2] == name))
+
+        def redacted(author: dict[str, Any]) -> dict[str, Any]:
+            what = str(author.get("what") or "")
+            method, _sp, path = what.partition(" ")
+            parts = path.split("/")
+            if not any(urllib.parse.unquote(p).casefold() == name for p in parts):
+                return author
+            path = "/".join("…" if urllib.parse.unquote(p).casefold() == name else p
+                            for p in parts)
+            return {**author, "what": f"{method} {path}"}
         return self._rewrite_authors(
-            lambda kept: {k: v for k, v in kept.items() if not mine(v)}, f"account {username}")
+            lambda kept: {k: redacted(v) for k, v in kept.items() if not mine(v)},
+            f"account {username}")
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
@@ -6022,7 +6040,7 @@ class ConfigStore:
                 gone += 1
         with self._authors_lock:
             try:
-                os.remove(self._authors_path())
+                remove_when_free(self._authors_path())
             except FileNotFoundError:
                 pass
             except OSError as e:   # (Windows: another handle has it open; the backups are gone)
@@ -6057,22 +6075,52 @@ class ConfigStore:
             return fh.read()
 
 
-def fill_missing_ids(doc: Any, text: str) -> bool:
-    """Give each mapping and CAN bus of a config.json's JSON (`doc`, read from `text`) that
-    has no id one derived from the text and its place in its list, in place: the same at
-    every reading of the same file (the start, a reload, the change history reading a
-    backup of it), so they all name it alike (else from_dict makes a random one each time).
+def _item_identity(key: str, item: dict) -> str:
+    """What names a mapping (CAN bus) of a config.json that has no id: its kind and name (a
+    nameless one: its device and port / adapter), as fill_missing_ids derives its id from."""
+    def part(section: str, name: str) -> Any:
+        value = item.get(section)
+        return value.get(name) if isinstance(value, dict) else None
+    name = item.get("name")
+    if key == "mappings":
+        what = [item.get("kind") or "net", name] if name else [
+            item.get("kind") or "net", part("serial", "port"), part("network", "port")]
+    else:
+        what = [name] if name else [part("adapter", "backend"), part("adapter", "channel")]
+    return json.dumps([key, *what], sort_keys=True, default=str)
+
+
+def fill_missing_ids(doc: Any) -> bool:
+    """Give each mapping and CAN bus of a config.json's JSON (`doc`) that has no id one
+    derived from itself, in place: from its kind and name (a nameless one: its device and
+    port / adapter), and among several alike from their order. So every reading of a file
+    names it alike (the start, a reload, a whole backup restored, the change history reading
+    a version), also after edits of other items or settings; a change of its own name (or of
+    the order of items alike) gives it another. Else from_dict makes a random one each time.
     Returns whether it gave any."""
     if not isinstance(doc, dict):
         return False
-    seed = hashlib.sha256(text.encode("utf-8", "backslashreplace")).hexdigest()
     filled = False
     for key in ("mappings", "can_buses"):
-        items = doc.get(key)
-        for i, item in enumerate(items if isinstance(items, list) else ()):
-            if isinstance(item, dict) and not item.get("id"):
-                item["id"] = hashlib.sha256(f"{seed}|{key}|{i}".encode()).hexdigest()[:12]
-                filled = True
+        listed = doc.get(key)
+        items = [x for x in (listed if isinstance(listed, list) else ()) if isinstance(x, dict)]
+        # (an id of another type, even a list: from_dict derives one from it, _mapping_id_from)
+        taken = {x["id"] for x in items if isinstance(x.get("id"), str) and x["id"]}
+        seen: dict[str, int] = {}
+        for item in items:
+            if item.get("id"):
+                continue
+            identity = _item_identity(key, item)
+            n = seen.get(identity, 0)
+            while True:   # (the n-th alike; never an id another item has)
+                derived = hashlib.sha256(f"{identity}|{n}".encode()).hexdigest()[:12]
+                n += 1
+                if derived not in taken:
+                    break
+            seen[identity] = n
+            item["id"] = derived
+            taken.add(derived)
+            filled = True
     return filled
 
 
@@ -6220,6 +6268,22 @@ def replace_when_free(src: str, dst: str,
         except PermissionError:
             if done is not None and done():
                 return
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
+def remove_when_free(path: str) -> None:
+    """os.remove(path), tried again while the file is in use (REPLACE_WAIT_S: Windows refuses
+    while a reader has it open); one that is gone already is fine."""
+    end = time.monotonic() + REPLACE_WAIT_S
+    while True:
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
             if time.monotonic() >= end:
                 raise
             time.sleep(0.05)

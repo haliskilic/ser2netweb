@@ -128,7 +128,8 @@ def _item_view(x: changes.ItemDiff, hide: bool,
     return {"id": x.id, "name": x.name, "change": x.change, "label": change_label(x.change),
             "rows": _field_rows(x.fields, hide),
             "as_new": bool(preview and preview["as_new"]),
-            "missing": missing_text(preview["secrets_missing"]) if preview else ""}
+            "missing": missing_text(preview["secrets_missing"]) if preview else "",
+            "transmit_off": ", ".join(preview["transmit_off"]) if preview else ""}
 
 
 def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
@@ -226,7 +227,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                         "can_buses": [view(x) for x in found.can_buses],
                         "settings": [{"section": s.section, "title": section_label(s.section),
                                       "label": change_label(s.change),
-                                      "rows": _field_rows(s.fields)} for s in found.settings]}
+                                      "rows": _field_rows(s.fields, hide)}
+                                     for s in found.settings]}
             except changes.UnknownVersion:
                 error = error or _("No such version: it may have been deleted meanwhile.")
             except changes.UnreadableVersion as e:
@@ -318,6 +320,9 @@ def restored_text(done: changes.Restored) -> str:
     if done.secrets_missing:
         parts.append(_("Secrets are never taken from a version; these are empty now and must "
                        "be filled in: {0}.").format(missing_text(done.secrets_missing)))
+    if done.transmit_off:
+        parts.append(_("It sends nothing by itself: these come back off until someone starts "
+                       "them on its page: {0}.").format(", ".join(done.transmit_off)))
     if done.databases_left:
         parts.append(_("Database files it attached are no longer stored, attach them again: "
                        "{0}.").format(", ".join(done.databases_left)))
@@ -564,6 +569,12 @@ def openapi_schemas() -> dict[str, Any]:
             "databases_left": {"type": "array", "items": {"type": "string"},
                                "description": "a CAN bus's database files that are no "
                                               "longer stored (left out)"},
+            "transmit_off": {"type": "array", "items": {"type": "string"},
+                             "description": "a CAN bus never starts sending by itself: what "
+                                            "the version has on and the bus does not run now "
+                                            "comes back off until someone starts it "
+                                            "(tx.periodic[<id>], signals.autostart, "
+                                            "tx.enabled)"},
             "saved": {"type": "boolean", "description": "false: a live change"},
             "live_change": {"type": "string", "nullable": True},
             "warnings": {"type": "array", "items": {"type": "string"},
@@ -600,7 +611,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                          "schema": {"type": "string", "default": changes.LIVE},
                          "description": "a version's id"}, *item],
             description="Secrets are never shown. A viewer or operator token gets the "
-                        "mappings, the CAN buses and the port pools; the other settings "
+                        "mappings, the CAN buses and the port pools (their values as a GET of "
+                        "them gives a viewer token, also those of items deleted since and of "
+                        "earlier versions); the other settings "
                         "sections (accounts, tokens, sign-in, the cluster, notifications, "
                         "updates) only an admin token (settings_hidden: how many differ). "
                         "404 for an unknown version, 409 `unreadable` for a backup this "

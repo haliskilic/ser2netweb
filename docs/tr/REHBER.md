@@ -1632,10 +1632,14 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   (`mapping_save_default`, `config_backup_restore`, …; giriş, okuma ya da indirme değil).
   Canlı satırı canlı değişikliklerinin denetim kayıtlarını listeler. `config.json`'un yeniden
   yüklenmesi (SIGHUP, `--reload`, *config.json'u yeniden yükle*) uyguladığı dosyayı da bir
-  sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi kendi sürümünü almaz (en yeni
-  sürümü günceller; o sürüm zamanını ve yazanını korur). Elle `id`'siz yazılmış bir eşleme ya
-  da CAN hattı açılışta, yeniden yüklemede ve geçmişte aynı kimliği alır (dosyadan
-  türetilir); böylece sürümleri aynı şekilde karşılaştırılır ve geri yüklenir. Her sürümde
+  sürüm olarak saklar. Zamanlı bir kaydın başlaması ve bitmesi, başka bir şey değişmediyse
+  kendi sürümünü almaz (en yeni sürümü günceller; o sürüm zamanını ve yazanını korur). Elle
+  `id`'siz yazılmış bir eşleme ya da CAN hattı kendi türünden ve adından (adsız biri
+  cihazından ve portundan ya da adaptöründen; birbirinin aynısı olanlar sıralarından)
+  türetilen bir kimlik alır: açılışta, yeniden yüklemede, geri yüklenen bir yedekte ve
+  geçmişte aynıdır, dosyanın geri kalanı düzenlense de; böylece sürümleri aynı şekilde
+  karşılaştırılır ve geri yüklenir; adını değiştirmek ona başka bir kimlik verir. Burada
+  kaydedilen her değişiklik kimlikleri `config.json`'a yazar. Her sürümde
   neyin değiştiği bir kez, arka planda hesaplanır: açılıştan hemen sonra büyük bir
   yapılandırmanın eski sürümleri birkaç saniye *Hesaplanıyor* gösterir. Bu düğümün kimliği
   (`instance_id`) ve oturum anahtarı ayar değildir, fark olarak hiç görünmez.
@@ -1660,9 +1664,14 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   token'lar bu yolla asla geri yüklenmez:** gizli alanlar (MQTT ve TLS anahtar parolaları)
   eski sürümden değil, mevcut eşlemeden ya da hattan — canlı olandan, yoksa varsayılandan
   (yalnızca canlıda silinmişse) — alınır, o da yalnızca sürüm aynı uç noktayı kullanıyorsa
-  (MQTT broker'ının adresi, portu, kullanıcısı ve TLS'i; istemci anahtarı; TLS anahtar
-  dosyası): başka bir broker'a bağlanan bir sürümü geri yüklemek, mevcut parolayı oraya
-  göndermek yerine parolayı boş bırakır. Yeni olarak geri gelende boş kalırlar. Sayfa (geri
+  (MQTT broker'ının adresi, portu, kullanıcısı, TLS'i, ad denetimi ve CA dosyası; istemci
+  anahtarı; TLS anahtar dosyası): başka bir broker'a bağlanan ya da onu daha az denetleyen
+  bir sürümü geri yüklemek, mevcut parolayı oraya göndermek yerine parolayı boş bırakır. Bir
+  CAN hattı hiçbir zaman kendiliğinden göndermeye başlamaz: sürümde açık olup şu an
+  çalışmayan bir periyodik çerçeve, rest-bus simülasyonunun hatla birlikte başlaması ve
+  (şu an kapalıysa) gönderimin kendisi, biri sayfasında başlatana kadar kapalı gelir; sayfa
+  hangilerinin olduğunu geri yüklemeden önce ve sonra söyler (REST yanıtında
+  `transmit_off`). Yeni olarak geri gelende boş kalırlar. Sayfa (geri
   yüklemeden önce ve sonra) ile REST yanıtı (`secrets_missing`: alan ve neden: `none` ya da
   farklı ayarlarla `endpoint`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
   (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
@@ -1804,7 +1813,9 @@ değişiklik, bir düzenleme gibi denetlenir (`400`); bilinmeyen bir sürüm ya 
 olmayan bir kimlik için `404`, okunamayan bir yedek için `409`. Gizli bilgiler, sürüm aynı
 uç noktayı kullanıyorsa mevcut öğeninkiler olarak kalır; `secrets_missing`, sürümde ayarlı
 olup şu an boş olan ve doldurulması gereken alanları sayar (bir `PATCH` ile): `{"field",
-"reason": "none" | "endpoint", "differs": [...]}`. `GET /config/versions`'ta
+"reason": "none" | "endpoint", "differs": [...]}`; `transmit_off` bir CAN hattının
+gönderiminden neyin kapalı geldiğini (`tx.periodic[<id>]`, `signals.autostart`,
+`tx.enabled`). `GET /config/versions`'ta
 `"pending": true`, `changes`'i henüz hesaplanmamış bir sürümü işaretler (sonraki bir çağrı
 onu getirir).
 ```bash

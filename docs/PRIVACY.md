@@ -186,9 +186,12 @@ or `docker logs`.
    the directory still gives it a role: remove it there too.
 2. Settings → *Configuration backups* → *Remove it from the backups* (the backups made
    before the deletion still hold the account and its password hash). This also takes the
-   account's entries (and those of its access tokens) out of `backups/authors.json`, which
-   names who wrote each backup; those versions then show the audit records near their time
-   instead (step 3).
+   account's entries out of `backups/authors.json`, which names who wrote each backup: as
+   itself, with its access tokens or through another cluster node (`cluster-peer:NODE/NAME`),
+   in any letter case; and its name out of the requests the other entries keep. Those
+   versions then show the audit records near their time instead (step 3). A name that was
+   never an account in a backup (such as a user on another cluster node) is not offered
+   there: *Delete all backups* removes authors.json with them.
 3. Logs: ser2netweb doesn't edit its logs; the records go as they rotate (above). To remove them
    sooner, stop ser2netweb and delete or edit `audit.log*` and `all.log*` (that also removes the
    records of everyone else in them: decide by your own rules), and the journal
@@ -405,9 +408,13 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
 1. Ayarlar → *Kullanıcılar* → *Sil*. Bir LDAP / SSO hesabı, dizin ona hâlâ bir rol veriyorsa
    bir sonraki girişte geri gelir: onu orada da kaldırın.
 2. Ayarlar → *Yapılandırma yedekleri* → *Yedeklerden çıkar* (silmeden önce alınan yedekler
-   hesabı ve parola hash'ini hâlâ içerir). Bu, hesabın (ve erişim token'larının) kayıtlarını
-   her yedeği kimin yazdığını tutan `backups/authors.json`'dan da çıkarır; o sürümler bundan
-   sonra zamanlarına yakın denetim kayıtlarını gösterir (3. adım).
+   hesabı ve parola hash'ini hâlâ içerir). Bu, hesabın kayıtlarını her yedeği kimin yazdığını
+   tutan `backups/authors.json`'dan da çıkarır: kendisi olarak, erişim token'larıyla ya da
+   başka bir küme düğümü üzerinden (`cluster-peer:DÜĞÜM/AD`), harf büyüklüğüne bakmadan; adını
+   da diğer kayıtların tuttuğu isteklerden çıkarır. O sürümler bundan sonra zamanlarına yakın
+   denetim kayıtlarını gösterir (3. adım). Hiçbir yedekte hesap olmamış bir ad (başka bir küme
+   düğümündeki bir kullanıcı gibi) orada sunulmaz: *Tüm yedekleri sil* authors.json'u da
+   onlarla birlikte siler.
 3. Log'lar: ser2netweb log'larını düzenlemez; kayıtlar döndükçe gider (yukarıda). Daha erken
    kaldırmak için ser2netweb'i durdurun ve `audit.log*` ile `all.log*` dosyalarını silin ya da
    düzenleyin (bu, içlerindeki herkesin kayıtlarını da kaldırır: kendi kurallarınıza göre

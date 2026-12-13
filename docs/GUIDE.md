@@ -1575,10 +1575,13 @@ restart runs):
   `config_backup_restore`, …; no sign-in, read or download). The Live row lists the audit
   records of its live changes. A reload of `config.json` (SIGHUP, `--reload`, *Reload
   config.json*) keeps the file it applied as a version too. A timed capture's begin and end
-  take no version of their own (they update the newest, which keeps its time and author). A
-  mapping or CAN bus written by hand without an `id` gets the same id at the start, at a
-  reload and in the history (derived from the file), so its versions compare and restore
-  alike. What changed into each version is worked out once, in the background: right after a
+  take no version of their own when nothing else changed (they update the newest, which
+  keeps its time and author). A mapping or CAN bus written by hand without an `id` gets one
+  derived from its own kind and name (a nameless one: from its device and port, or its
+  adapter; several alike: by their order), the same at the start, at a reload, in a restored
+  backup and in the history, also after edits of the rest of the file, so its versions
+  compare and restore alike; renaming it gives it another id. Any change saved here writes
+  the ids into `config.json`. What changed into each version is worked out once, in the background: right after a
   start, a big configuration's older versions show *Being worked out* for a few seconds.
   This node's identity (`instance_id`) and session key are no settings and never show as a
   difference.
@@ -1600,9 +1603,13 @@ restart runs):
   never restored this way:** the secret fields (MQTT and TLS key passwords) are taken from
   the current mapping or bus — the live one, else the default (one deleted live only) —
   never from the old version, and only where the version uses the same endpoint (the MQTT
-  broker's host, port, user and TLS; the client key; the TLS key file): restoring a version
-  that pointed at another broker leaves the password empty rather than sending the current
-  one there. One restored as new has them empty. The page (before and after the restore) and
+  broker's host, port, user, TLS, hostname check and CA file; the client key; the TLS key
+  file): restoring a version that pointed at another broker, or checked it less, leaves the
+  password empty rather than sending the current one there. A CAN bus never starts sending
+  by itself: a periodic frame the version has on that doesn't run now, the rest-bus
+  simulation's start with the bus and transmission itself (when off now) come back off until
+  someone starts them on its page; the page says which before and after the restore
+  (`transmit_off` in the REST answer). One restored as new has them empty. The page (before and after the restore) and
   the REST answer (`secrets_missing`: the field, and why: `none`, or `endpoint` with the
   settings that differ) name the fields to fill in. A CAN bus's database files that are no
   longer stored are left out
@@ -1738,7 +1745,8 @@ than `pools` for an admin token only). `POST /config/restore` with `{"version": 
 or an id it doesn't have, `409` for a backup that can't be read. The secrets stay the
 current item's where the version uses the same endpoint; `secrets_missing` lists those the
 version has set that are empty now and must be filled in (a `PATCH`): `{"field", "reason":
-"none" | "endpoint", "differs": [...]}`. In `GET /config/versions`, `"pending": true` marks a
+"none" | "endpoint", "differs": [...]}`; `transmit_off` what of a CAN bus's sending comes
+back off (`tx.periodic[<id>]`, `signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
 version whose `changes` are not worked out yet (a later call has them).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
