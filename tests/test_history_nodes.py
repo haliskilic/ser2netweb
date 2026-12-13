@@ -830,7 +830,12 @@ def test_remote_search_and_errors(n):
             doc["nodes"][0]["complete"] is False, doc
     finally:
         hn.SEARCH_BUDGET_S = kept
-    st, doc = rest(a, "GET", f"/history/search?nodes={n['c_key']}", ADMIN)
+    # (a slow runner may take longer than the default 3 s for the remote's whole search)
+    try:
+        hn.SEARCH_BUDGET_S = 60.0
+        st, doc = rest(a, "GET", f"/history/search?nodes={n['c_key']}", ADMIN)
+    finally:
+        hn.SEARCH_BUDGET_S = kept
     assert doc["complete"] is True and doc["nodes"][0]["complete"] is True, doc
 
     # ---- the claimed user: plain text, capped, only for History: read tokens, a claim

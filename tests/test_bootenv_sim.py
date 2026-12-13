@@ -53,12 +53,10 @@ FAST = {"timeout_s": 5, "autoboot": {"timeout_s": 10}}
 
 
 def free_port():
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    # (never a port handed out before in this process: two mappings given the same free
+    # port clash when the second binds — _server.free_port says why)
+    from _server import free_port as given_once
+    return given_once()
 
 
 def mapping(mid, path):
