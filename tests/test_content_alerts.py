@@ -1227,10 +1227,12 @@ def test_frozen_worker_entry():
     finally:
         contentworker.worker_main = saved
     assert contentworker.worker_command()[-1] == "ser2netweb.contentworker:worker_main"
-    # the command line and environment of a frozen build's worker: itself with WORKER_ARG,
-    # its PyInstaller variables kept (the child runs from the bundle the parent unpacked)
-    # and nothing of the server's own
+    # the command line and environment of a frozen build's worker (workerproc, as the
+    # server's other helpers): itself with WORKER_ARG, its PyInstaller variables kept (the
+    # child runs from the bundle the parent unpacked) and nothing of the server's own
     import sys as _sys
+
+    from ser2netweb import workerproc
     environ = {"PATH": "/usr/bin", "TEMP": "/tmp", "_PYI_APPLICATION_HOME_DIR": "/tmp/_MEIx1",
                "_PYI_ARCHIVE_FILE": "/opt/s2n/ser2netweb", "_PYI_PARENT_PROCESS_LEVEL": "1",
                "_MEIPASS2": "/tmp/_MEIx1", "PYINSTALLER_RESET_ENVIRONMENT": "1",
@@ -1239,15 +1241,15 @@ def test_frozen_worker_entry():
               if k not in ("PYINSTALLER_RESET_ENVIRONMENT", "SER2NETWEB_ADMIN_PASSWORD",
                            "PYTHONPATH")}
     assert not getattr(_sys, "frozen", False)
-    assert contentworker.child_env(environ) == {"PATH": "/usr/bin", "TEMP": "/tmp"}, \
+    assert workerproc.child_env(environ) == {"PATH": "/usr/bin", "TEMP": "/tmp"}, \
         "not frozen: no bootloader variables"
     was = (getattr(_sys, "frozen", None), _sys.executable)
     _sys.frozen, _sys.executable = True, "/opt/s2n/ser2netweb"   # type: ignore[attr-defined]
     try:
         assert contentworker.worker_command() == ["/opt/s2n/ser2netweb",
                                                   "--content-regex-worker"]
-        assert contentworker.child_env(environ) == frozen, contentworker.child_env(environ)
-        assert "_MEIPASSX" not in contentworker.child_env({"_MEIPASSX": "1"})
+        assert workerproc.child_env(environ) == frozen, workerproc.child_env(environ)
+        assert "_MEIPASSX" not in workerproc.child_env({"_MEIPASSX": "1"})
     finally:
         if was[0] is None:
             del _sys.frozen
@@ -1266,9 +1268,19 @@ def test_frozen_worker_entry():
     assert "no answer within 0.5 s, twice" in res[0].strike and w.ended not in (0, None), \
         (res, w.ended)
     w.stop()
+    # the process ignores SIGINT and SIGTERM (the server stops it after its jobs)
+    if hasattr(signal, "SIGTERM") and _sys.platform != "win32":
+        w = contentworker.RegexWorker(lambda msg: None)
+        assert w._usable() and w._proc is not None
+        w._proc.send_signal(signal.SIGTERM)
+        assert w.run(Lines().feed([("ALARM 2\n", 1)]),
+                     [contentworker.Rule("k", r"ALARM (\d+)")])[0].found.total == 1 and \
+            w.starts == 1, "a SIGTERM ended it"
+        w.stop()
     print("a frozen build's regex process reaches worker_main; its command line and "
-          "environment (PyInstaller variables kept, nothing else of the server's); an idle "
-          "worker exits through its stdin, a stuck one is killed  OK")
+          "environment (workerproc: PyInstaller variables kept, nothing else of the "
+          "server's); an idle worker exits through its stdin, a stuck one is killed; it "
+          "ignores SIGTERM  OK")
 
 
 async def watcher_masked():

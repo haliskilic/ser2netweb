@@ -5,10 +5,12 @@ Python's re has no timeout, and it holds the GIL while it searches: in the serve
 regular expression that takes very long would stop every other rule, and the rest of the
 server with them. Here it can only hold up this process, which is ended and started afresh.
 
-The server (RegexWorker) starts the process when a mapping has a regular expression rule:
-the same Python, isolated (-I, a bare environment: child_env); a frozen build runs itself
-with WORKER_ARG, which cli.main hands to worker_main() before anything else, and keeps its
-PyInstaller variables, so the child runs from the bundle the parent unpacked. Only one
+The server (RegexWorker) starts the process when a mapping has a regular expression rule,
+as the server's other helpers (ser2netweb/workerproc.py): the same Python, isolated (-I, a
+bare environment); a frozen build runs itself with WORKER_ARG, which cli.main hands to
+worker_main() before anything else, and keeps its PyInstaller variables, so the child runs
+from the bundle the parent unpacked; on Windows it is in the job object that ends it with
+the server. It ignores SIGINT and SIGTERM (the server stops it after its jobs). Only one
 thread of the server talks to it (contentwatch's regex thread, or the edit's probe on a
 pool of its own; never a thread of the event loop's default executor), over stdin and
 stdout, one JSON object per line. The process keeps nothing of a rule between requests
@@ -44,8 +46,8 @@ logged (RegexWorker.skipped), as when the process is not ready.
 
 An idle process is stopped by closing its stdin (it exits by itself) and killed only when
 it is still there after STOP_S; a stuck one is killed at once; either is waited for and its
-pipes closed (as ser2netweb/workerproc.py of #207 does; it replaces this code at the 3.6.0
-integration). A start does not hold up the caller longer than START_WAIT_S: until the
+pipes closed (workerproc.stop / workerproc.kill). A start does not hold up the caller
+longer than START_WAIT_S: until the
 process says it is ready, regular expression rules find nothing (skipped, logged; the
 text and hex rules go on), and one that never gets ready is tried again after RETRY_S,
 logged once per streak.
@@ -85,13 +87,6 @@ REFUSE_S = 10 * LIMIT_S   # the edit's probe refuses a pattern one of whose sear
 WARM_S = 0.05         # the probe's process works this long first (the clock speeds up)
 _LOOKAROUND = re.compile(r"\(\?<?[=!]|\\[AZz]")
 
-_BOOT = ("import sys, json\n"
-         "sys.path[:] = json.loads(sys.argv[1])\n"
-         "mod, _, fn = sys.argv[2].partition(':')\n"
-         "import importlib\n"
-         "raise SystemExit(getattr(importlib.import_module(mod), fn)())\n")
-
-
 class Rule(NamedTuple):
     """A regex rule as the process gets it; `touch`: where (Segment.base offset) a match of
     it that reached the end of a line searched at a pause began (-1: none)."""
@@ -116,35 +111,9 @@ class Result(NamedTuple):
 
 
 def worker_command(target: str = _WORKER) -> list[str]:
-    """The command line of the process."""
-    if getattr(sys, "frozen", False):
-        return [sys.executable, WORKER_ARG]
-    path = [os.path.abspath(p) for p in sys.path]      # (it runs in another folder)
-    return [sys.executable, "-I", "-B", "-c", _BOOT, json.dumps(path), target]
-
-
-# what starting a program needs; nothing else of the server's (tokens, paths)
-_ENV_KEEP = ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "LANG",
-             "LC_ALL", "LC_CTYPE", "HOME", "USERPROFILE")
-# a frozen (PyInstaller) build's bootloader variables (_PYI_*, and _MEIPASS2 of older
-# releases): with them the child runs from the bundle the parent unpacked; without them a
-# one-file build unpacks the whole bundle again at every start and leaves it behind when
-# the child is killed (PYINSTALLER_RESET_ENVIRONMENT, which asks for exactly that, is never
-# passed on). The same rules as workerproc.child_env (#207), which replaces this at the
-# 3.6.0 integration.
-_FROZEN_PREFIXES = ("_PYI_",)
-_FROZEN_NAMES = ("_MEIPASS2",)
-
-
-def child_env(environ: Any = None) -> dict[str, str]:
-    """The process's environment: _ENV_KEEP of `environ` (os.environ), and in a frozen build
-    (sys.frozen) its bootloader variables too."""
-    environ = os.environ if environ is None else environ
-    env = {k: v for k, v in environ.items() if k in _ENV_KEEP}
-    if getattr(sys, "frozen", False):
-        env.update({k: v for k, v in environ.items()
-                    if k.startswith(_FROZEN_PREFIXES) or k in _FROZEN_NAMES})
-    return env
+    """The command line of the process (workerproc.command)."""
+    from . import workerproc   # (here: the process itself needs none of it)
+    return workerproc.command(WORKER_ARG, target)
 
 
 def slow_reason(took: float, limit: float = LIMIT_S) -> str:
@@ -224,16 +193,10 @@ class RegexWorker:
         if self._proc is None:
             if time.monotonic() - self._failed_at < RETRY_S:
                 return False
-            import subprocess
-            import tempfile
-            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" \
-                else 0
+            from . import workerproc
             try:
-                proc = subprocess.Popen(worker_command(self.target), stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                        env=child_env(), cwd=tempfile.gettempdir(),
-                                        creationflags=flags, text=True, encoding="ascii",
-                                        bufsize=1)
+                proc = workerproc.popen(worker_command(self.target), text=True,
+                                        encoding="ascii", bufsize=1)
             except OSError as e:
                 self._fail(f"could not be started: {e}")
                 return False
@@ -271,28 +234,18 @@ class RegexWorker:
         return None if line is None else line.strip()
 
     def _end(self, graceful: bool) -> None:
-        """End the process (as workerproc.stop / kill, #207): `graceful` (it is idle) by
-        closing its stdin, which ends its loop, killed only when it is still there after
-        STOP_S; else (a stuck search) killed at once. Then waited for, its pipes closed."""
+        """End the process: `graceful` (it is idle) by closing its stdin, which ends its
+        loop, killed only when it is still there after STOP_S (workerproc.stop); else (a
+        stuck search) killed at once (workerproc.kill). Either way waited for, its pipes
+        closed."""
         proc, self._proc = self._proc, None
         if proc is None:
             return
-        import subprocess
-        if graceful and proc.poll() is None:
-            with contextlib.suppress(Exception):
-                if proc.stdin is not None:
-                    proc.stdin.close()
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=STOP_S)
-        if proc.poll() is None:
-            with contextlib.suppress(OSError):
-                proc.kill()
-        with contextlib.suppress(Exception):
-            proc.wait(timeout=5)
-        for stream in (proc.stdin, proc.stdout, proc.stderr):
-            with contextlib.suppress(Exception):
-                if stream is not None:
-                    stream.close()
+        from . import workerproc
+        if graceful:
+            workerproc.stop(proc, STOP_S)
+        else:
+            workerproc.kill(proc)
         self.ended = proc.returncode
 
     @property
@@ -910,6 +863,8 @@ def _line_ranges(text: str) -> list[tuple[int, int]]:
 def worker_main() -> int:
     """The process (WORKER_ARG of a frozen build runs this): requests from stdin, answers to
     stdout, until stdin ends."""
+    from . import workerproc
+    workerproc.ignore_stop_signals()   # (the server stops it, after its jobs)
     if hasattr(signal, "SIGVTALRM"):
         signal.signal(signal.SIGVTALRM, _alarm)
     inp, out = sys.stdin, sys.stdout
