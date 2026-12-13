@@ -73,13 +73,15 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   request waits in a queue per target (scheme, host, port): one at a time and a second apart
   by default (an admin's settings on the Bootloader page, `GET/PUT /api/v1/bootenv/settings`),
   with the job's place in it in its progress; one waiting longer than 300 s fails the reset.
-  A board is never left powered off: a record of the power-on request is kept on disk before
-  the power off goes out (no URL or secret: the request is made from the profile as it is
-  when sent); the power-on goes once the board's own power-off ended, ahead in the queue and
-  never timed out, whatever happens (a stop, a failure, a server stop — which waits for
-  them —; else first at the next start); one not answered is retried in the background
-  until it is or an admin cancels it, notified as *Board may be powered off*, and blocks
-  only its own mapping's jobs. Two mappings switching one outlet reset it one at a time.
+  A board is never left powered off: the power-on request is pinned on disk before the power
+  off goes out (owner-only), so the outlet switched off is the one switched on (a rotated
+  token is picked up by itself; another target only by an admin's explicit choice); it goes
+  once the board's own power-off ended, ahead in the queue and never timed out, whatever
+  happens (a stop, a failure, a server stop — which sends no new power-off and waits for
+  the kept power-ons —; else first at the next start); one not answered is retried in the
+  background until it is or an admin cancels it, notified as *Board may be powered off* (on
+  by default), and blocks only its own mapping's and outlet's jobs. A job on a mapping whose
+  profile resets by webhook holds its outlet for its whole run (one board, two consoles).
   Every request is audited. Command and DTR / RTS resets are unchanged.
 - **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
   [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
