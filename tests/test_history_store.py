@@ -70,6 +70,7 @@ from ser2netweb import storage
 from ser2netweb.can.frame import CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, Frame
 from ser2netweb.history import cli as history_cli
 from ser2netweb.history import pool as pool_module
+from ser2netweb.history import reader as reader_module
 from ser2netweb.history import records as R
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import (HistoryReader, anchor_text, parse_anchor, time_ordered,
@@ -597,6 +598,19 @@ def test_sessions():
             ("raw", "10.0.0.3:9", "done", 3, False) and one["closed"] >= one["opened"]
         mid = r.sessions(from_ns=times[10] + 1, to_ns=times[12] - 1)
         assert [s["sid"] for s in mid["sessions"]] == [13, 12, 1], mid
+        # the same as a stream (an export): each once it ended, the open ones last
+        streamed = list(r.iter_sessions())
+        assert [s["sid"] for s in streamed] == list(range(2, 27)) + [1], streamed
+        assert {s["sid"]: s for s in streamed} == r.session_table()
+        assert [s["sid"] for s in r.iter_sessions(times[10] + 1, times[12] - 1)] == [12, 13, 1]
+        stop = threading.Event()
+        stop.set()
+        try:
+            list(r.iter_sessions(cancel=stop))
+        except reader_module.Cancelled:
+            pass
+        else:
+            raise AssertionError("a cancelled session list went on")
         # the opening of session 1 is dropped by the limit; it is still open: from SNAPSHOT
         rng = random.Random(1)
         for _ in range(60):
@@ -605,16 +619,18 @@ def test_sessions():
         wait_for(lambda: read_manifest(f)["anchor_seq"] > 1, what="a drop")
         t = r.session_table()
         assert 2 not in t, sorted(t)
+        assert {s["sid"]: s for s in r.iter_sessions()} == t
         assert t[keep]["open"] and t[keep]["open_no"] is None and t[keep]["user"] == "alice" \
             and t[keep]["opened"] is not None and t[keep]["tls_subject"] == "CN=x", t[keep]
         assert opened_at - 10**9 < t[keep]["opened"] <= opened_at + 10**9
         st.close()
         t = HistoryReader(f).session_table()
         assert not t[keep]["open"] and t[keep]["reason"] == "shutdown"
+        assert {s["sid"]: s for s in HistoryReader(f).iter_sessions()} == t
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    print("sessions: newest first in pages, a time window; one whose opening was dropped "
-          "comes from the next SNAPSHOT  OK")
+    print("sessions: newest first in pages, a time window, as a stream (cancelled too); one "
+          "whose opening was dropped comes from the next SNAPSHOT  OK")
 
 
 # ---------------------------------------------------------------------------- limit

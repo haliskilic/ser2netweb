@@ -275,6 +275,7 @@ class HistoryStore:
         self._blk_types = [0] * 16          # its records per type
         self._blk_loss = [0, 0, 0]          # bytes, frames, records in it (lost if unwritten)
         self._blk_sess: list[tuple[int, int, int]] = []   # (record in it, 1: close, sid)
+        self._blk_off: Optional[int] = None  # the offset of its CAN records (OFFSET record)
         self._wake_pending = False          # the pool will wake the writer (COALESCE_S)
         self._slice_end = 0.0               # time.perf_counter() the writer breathes at
         self._yield_s = self.YIELD_S
@@ -350,18 +351,23 @@ class HistoryStore:
         if data:
             self._data(R.PAIR, 0, R.pair_payload(tag, data), {})
 
-    def can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> None:
+    def can_rx(self, frames: Any, mono_ns: Optional[int] = None, *,
+               offset_ns: Optional[int] = None) -> None:
         """Frames from the bus (can.frame.Frame: ts, can_id, flags, data), in order.
         mono_ns: the steady clock (clockwatch.steady, ns) when the newest of them was
-        received (default: now); see _fix for how the frames' times are checked."""
+        received (default: now); or offset_ns: the wall clock minus the steady clock when
+        they were taken (a frame's steady time is its ts - offset_ns; kept with the
+        records: Event.mono_ns). See _fix for how the frames' times are checked."""
         frames = tuple(frames)
         if not frames or self._closing:
             return
-        if not self._offer((_CAN, frames, self._mono(mono_ns)), len(frames) * self.FRAME_COST):
+        if not self._offer((_CAN, frames, *self._can_clock(frames, mono_ns, offset_ns)),
+                           len(frames) * self.FRAME_COST):
             with self._lock:
                 self._lost["frames"] += len(frames)
 
-    def offer_can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can_rx(self, frames: Any, mono_ns: Optional[int] = None, *,
+                     offset_ns: Optional[int] = None) -> bool:
         """can_rx() for a caller that keeps what does not fit (the CAN bus's history feed,
         can/history.py): False, with nothing queued and nothing counted as lost, when the
         memory budget has no room for the frames now; the caller tries again later, or
@@ -369,18 +375,21 @@ class HistoryStore:
         frames = tuple(frames)
         if not frames or self._closing:
             return True
-        return self._offer((_CAN, frames, self._mono(mono_ns)), len(frames) * self.FRAME_COST)
+        return self._offer((_CAN, frames, *self._can_clock(frames, mono_ns, offset_ns)),
+                           len(frames) * self.FRAME_COST)
 
-    def offer_can(self, items: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can(self, items: Any, mono_ns: Optional[int] = None, *,
+                  offset_ns: Optional[int] = None) -> bool:
         """Frames from the bus and the results of frames sessions sent, in the order they
         happened, as one hand-over: each item a can.frame.Frame (received, as can_rx) or a
         (sid, frame, result) tuple (sent, as can_tx). One memory reservation and one queue
         item for all; False (nothing queued, nothing counted) when the budget has no room
-        for them now. mono_ns: as can_rx."""
+        for them now. mono_ns / offset_ns: as can_rx."""
         items = tuple(items)
         if not items or self._closing:
             return True
-        return self._offer((_CANMIX, items, self._mono(mono_ns)), len(items) * self.FRAME_COST)
+        return self._offer((_CANMIX, items, *self._can_clock(items, mono_ns, offset_ns)),
+                           len(items) * self.FRAME_COST)
 
     def data_batch(self, records: Any, mono_ns: Optional[int] = None) -> None:
         """Traffic records a capture point collected, in order: (rtype, ts ns, sid, payload
@@ -400,28 +409,32 @@ class HistoryStore:
             with self._lock:
                 self._lost["bytes"] += size
 
-    def can_tx(self, sid: int, frame: Any, result: str, mono_ns: Optional[int] = None) -> None:
+    def can_tx(self, sid: int, frame: Any, result: str, mono_ns: Optional[int] = None, *,
+               offset_ns: Optional[int] = None) -> None:
         """A frame session `sid` had sent, and what became of it (records.CAN_RESULTS:
         ok, refused, expired, failed). frame: a can.frame.Frame (its ts is used, checked as
-        a received frame's) or a TxRequest (now is)."""
-        if not self.offer_can_tx(sid, frame, result, mono_ns):
+        a received frame's) or a TxRequest (now is). mono_ns / offset_ns: as can_rx."""
+        if not self.offer_can_tx(sid, frame, result, mono_ns, offset_ns=offset_ns):
             with self._lock:
                 self._lost["frames"] += 1
 
     def offer_can_tx(self, sid: int, frame: Any, result: str,
-                     mono_ns: Optional[int] = None) -> bool:
+                     mono_ns: Optional[int] = None, *, offset_ns: Optional[int] = None) -> bool:
         """can_tx() for a caller that keeps what does not fit (as offer_can_rx): False,
         with nothing queued and nothing counted, when the memory budget has no room now."""
-        return self.offer_can_tx_many([(sid, frame, result)], mono_ns)
+        return self.offer_can_tx_many([(sid, frame, result)], mono_ns, offset_ns=offset_ns)
 
-    def offer_can_tx_many(self, items: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can_tx_many(self, items: Any, mono_ns: Optional[int] = None, *,
+                          offset_ns: Optional[int] = None) -> bool:
         """offer_can_tx() of several (sid, frame, result), in order: one memory
         reservation and one queue item for all of them; False (nothing queued, nothing
-        counted) when the budget has no room for them now."""
+        counted) when the budget has no room for them now. mono_ns / offset_ns: as
+        can_rx."""
         items = tuple(items)
         if not items or self._closing:
             return True
-        return self._offer((_CANMIX, items, self._mono(mono_ns)), len(items) * self.FRAME_COST)
+        return self._offer((_CANMIX, items, *self._can_clock(items, mono_ns, offset_ns)),
+                           len(items) * self.FRAME_COST)
 
     def event(self, what: str, user: str = "", sid: int = 0, *, ts: Optional[int] = None,
               mono_ns: Optional[int] = None, **details: Any) -> None:
@@ -461,6 +474,16 @@ class HistoryStore:
         if mono_ns.__class__ is int:
             return mono_ns
         return self._ref()
+
+    def _can_clock(self, items: tuple, mono_ns: Any,
+                   offset_ns: Any) -> tuple[int, Optional[int]]:
+        """(the steady time of a CAN hand-over's newest item, its offset or None): with
+        offset_ns, the newest stamp - offset_ns."""
+        if offset_ns.__class__ is not int:
+            return self._mono(mono_ns), None
+        stamps = [ts for ts in (getattr(it[1] if len(it) == 3 else it, "ts", 0) for it in items)
+                  if ts.__class__ is int and ts]
+        return (max(stamps) - offset_ns if stamps else self._mono(mono_ns)), offset_ns
 
     def _offer(self, item: tuple, cost: int) -> bool:
         if not self._pool.reserve(self, cost):
@@ -1054,10 +1077,10 @@ class HistoryStore:
                 self._after_write()
             return
         if kind == _CAN:
-            self._take_can(item[1], item[2])
+            self._take_can(item[1], item[2], item[3])
             return
         if kind == _CANMIX:
-            self._take_mixed(item[1], item[2])
+            self._take_mixed(item[1], item[2], item[3])
             return
         if kind == _META:
             _k, rtype, ts, sid, payload, meta = item
@@ -1172,15 +1195,24 @@ class HistoryStore:
             if i & 63 == 63:
                 self._breathe()
 
-    def _take_can(self, frames: tuple, m: int) -> None:
+    def _mark_offset(self, offset: Optional[int], ts: int) -> None:
+        """An OFFSET record before CAN records whose offset differs from the block's."""
+        if offset == self._blk_off:   # (a new block's is None)
+            return
+        self._add(R.OFFSET, ts, 0, b"" if offset is None else _I64.pack(offset))
+        self._blk_off = offset
+
+    def _take_can(self, frames: tuple, m: int, offset: Optional[int] = None) -> None:
         """The frames of a can_rx() hand-over (received by steady time m: their stamps are
         checked by _fix): CAN_RX_BATCH records of CAN_PIECE frames at most (a frame the
-        columns can't hold, or a piece with a stamp _fix changes: a CAN_RX record each)."""
+        columns can't hold, or a piece with a stamp _fix changes: a CAN_RX record each);
+        their offset (offset_ns) in an OFFSET record when it is not the block's."""
         step = self.CAN_PIECE
         lo, hi = self._window(m)
         for i in range(0, len(frames), step):
             piece = frames[i:i + step]
             t0 = piece[0].ts
+            self._mark_offset(offset, t0)
             enc = R.can_batch_payload(piece, t0)
             times = None
             if enc is None or enc[1] < lo or enc[2] > hi:
@@ -1194,8 +1226,8 @@ class HistoryStore:
                     self._add(R.CAN_RX, t, 0, R.can_payload(
                         f.can_id, f.flags, f.data, getattr(f, "length", 0)))
             else:
-                payload, lo, hi = enc
-                self._add(R.CAN_RX_BATCH, t0, 0, payload, len(piece), lo, hi, R.CAN_RX)
+                payload, p_lo, p_hi = enc
+                self._add(R.CAN_RX_BATCH, t0, 0, payload, len(piece), p_lo, p_hi, R.CAN_RX)
             if len(self._raw) >= self.BLOCK_RAW_MAX:
                 try:
                     self._seal()
@@ -1212,7 +1244,7 @@ class HistoryStore:
             self._totals["clamped"] += 1
         return fixed
 
-    def _take_mixed(self, items: tuple, m: int) -> None:
+    def _take_mixed(self, items: tuple, m: int, offset: Optional[int] = None) -> None:
         """offer_can()'s and offer_can_tx_many()'s items: runs of received frames as
         _take_can, a sent frame's result as a CAN_TX record (an item that is none is left
         out and counted: _bad_item)."""
@@ -1222,11 +1254,12 @@ class HistoryStore:
                 run.append(item)
                 continue
             if run:
-                self._take_can(tuple(run), m)
+                self._take_can(tuple(run), m, offset)
                 run = []
             try:
                 sid, frame, result = item
                 ts = getattr(frame, "ts", 0) or m + self._offset_at(m)
+                self._mark_offset(offset, ts)
                 payload = R.can_tx_payload(result, frame.can_id, frame.flags, frame.data,
                                            getattr(frame, "length", 0))
                 self._add(R.CAN_TX, self._fixed(ts, m), _sid_in(sid), payload)
@@ -1241,7 +1274,7 @@ class HistoryStore:
                     self._missed["frames"] += len(items) - n - 1
                     raise
         if run:
-            self._take_can(tuple(run), m)
+            self._take_can(tuple(run), m, offset)
 
     def _breathe(self) -> None:
         """After YIELD_EVERY_S of work in a row, sleep YIELD_S: the GIL goes to the threads
@@ -1270,6 +1303,7 @@ class HistoryStore:
         self._blk_types = [0] * 16
         self._blk_loss = [0, 0, 0]
         self._blk_sess = []
+        self._blk_off = None
 
     def _miss(self, item: tuple) -> None:
         """While paused: traffic is counted, the records that say who did what are held."""
@@ -1447,7 +1481,8 @@ class HistoryStore:
         held = None
         if self._blk_n:  # (never so: every caller writes its block first)
             held = (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-                    self._blk_since, self._blk_types, self._blk_loss, self._blk_sess)
+                    self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
+                    self._blk_off)
             self._reset_block()
         self._add(R.SNAPSHOT, created, 0, R.json_payload(self._snapshot(seq)))
         self._seal()
@@ -1458,7 +1493,8 @@ class HistoryStore:
         self._renew = None
         if held is not None:
             (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-             self._blk_since, self._blk_types, self._blk_loss, self._blk_sess) = held
+             self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
+             self._blk_off) = held
 
     def _snapshot(self, seq: int) -> dict[str, Any]:
         with self._lock:
@@ -1993,6 +2029,9 @@ class _Replay:
         self.min_ts: Optional[int] = None
         self.max_ts: Optional[int] = None
         self.damaged: list[BlockRef] = []
+
+
+_I64 = struct.Struct("<q")
 
 
 def _sid_of(v: Optional[int]) -> int:

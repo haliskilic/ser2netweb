@@ -171,32 +171,39 @@ class Line:
         if st is not None:
             st.data_batch(records, mono_ns)
 
-    def can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> None:
+    def can_rx(self, frames: Any, mono_ns: Optional[int] = None, *,
+               offset_ns: Optional[int] = None) -> None:
         st = self.store
         if st is not None:
-            st.can_rx(frames, mono_ns)
+            st.can_rx(frames, mono_ns, offset_ns=offset_ns)
 
-    def offer_can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can_rx(self, frames: Any, mono_ns: Optional[int] = None, *,
+                     offset_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_rx(frames, mono_ns) if st is not None else True
+        return st.offer_can_rx(frames, mono_ns, offset_ns=offset_ns) if st is not None else True
 
-    def offer_can(self, items: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can(self, items: Any, mono_ns: Optional[int] = None, *,
+                  offset_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can(items, mono_ns) if st is not None else True
+        return st.offer_can(items, mono_ns, offset_ns=offset_ns) if st is not None else True
 
-    def can_tx(self, sid: int, frame: Any, result: str, mono_ns: Optional[int] = None) -> None:
+    def can_tx(self, sid: int, frame: Any, result: str, mono_ns: Optional[int] = None, *,
+               offset_ns: Optional[int] = None) -> None:
         st = self.store
         if st is not None:
-            st.can_tx(sid, frame, result, mono_ns)
+            st.can_tx(sid, frame, result, mono_ns, offset_ns=offset_ns)
 
     def offer_can_tx(self, sid: int, frame: Any, result: str,
-                     mono_ns: Optional[int] = None) -> bool:
+                     mono_ns: Optional[int] = None, *, offset_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_tx(sid, frame, result, mono_ns) if st is not None else True
+        return st.offer_can_tx(sid, frame, result, mono_ns, offset_ns=offset_ns) \
+            if st is not None else True
 
-    def offer_can_tx_many(self, items: Any, mono_ns: Optional[int] = None) -> bool:
+    def offer_can_tx_many(self, items: Any, mono_ns: Optional[int] = None, *,
+                          offset_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_tx_many(items, mono_ns) if st is not None else True
+        return st.offer_can_tx_many(items, mono_ns, offset_ns=offset_ns) \
+            if st is not None else True
 
     def event(self, what: str, user: str = "", sid: int = 0, *, ts: Optional[int] = None,
               mono_ns: Optional[int] = None, **details: Any) -> None:
@@ -236,6 +243,10 @@ class HistoryManager:
         self._anchor_due = 0.0
         self._anchor_task: Optional[asyncio.Task] = None
         self._closing: list[HistoryStore] = []   # stores close() closes (a second call waits)
+        # called by delete() with (key, "cleared" | "deleted") before it clears or deletes a
+        # line's history (a capture point's collected traffic, a replay's index)
+        self.on_clear: list[Callable[[str, str], None]] = []
+        self._first: dict[str, tuple[str, dict[str, Any]]] = {}   # a store's first record
         self.pool = WriterPool(log=state.log)
         self.pool.dormant = self._dormant
         self._present_keys: frozenset[str] = frozenset()   # (for the pool's threads)
@@ -279,7 +290,7 @@ class HistoryManager:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
         for key in list(self._lines):
-            self._settle(key)
+            self.settle(key)
         self._closing += self._stores.values()
         self._stores.clear()
         for line in self._lines.values():
@@ -468,6 +479,7 @@ class HistoryManager:
         st = self._stores.get(key)
         if st is None:
             return None
+        self.settle(key)
         return await asyncio.wait_for(asyncio.wrap_future(st.chain_head()), STORE_WAIT_S)
 
     def _dormant(self) -> list[tuple[str, bool]]:
@@ -542,7 +554,7 @@ class HistoryManager:
                 to_open.append((key, kind, label, settings, limit))
                 continue
             if st.limit != limit:
-                self._settle(key)
+                self.settle(key)
                 st.set_limit(limit)
             if self._pushed.get(key) != (label, settings):
                 self._pushed[key] = (label, settings)
@@ -580,13 +592,16 @@ class HistoryManager:
         if self._closed:
             await asyncio.to_thread(st.close)
             return None
+        first = self._first.pop(key, None)
+        if first is not None:   # (before any capture point has the store: its first record)
+            st.event(first[0], **first[1])
         self._stores[key] = st
         self._pushed[key] = (label, settings)
         self.line(key).store = st
         return st
 
     async def _close_store(self, key: str, deleted: bool) -> None:
-        self._settle(key)
+        self.settle(key)
         st = self._stores.pop(key, None)
         self._pushed.pop(key, None)
         line = self._lines.get(key)
@@ -712,6 +727,7 @@ class HistoryManager:
         reader = self.reader(key)
         st = self._stores.get(key)
         if st is not None:  # (what was anchored may still wait to be written)
+            self.settle(key)
             await asyncio.wait_for(asyncio.wrap_future(st.flush()), STORE_WAIT_S)
         result = await asyncio.get_running_loop().run_in_executor(
             executor, reader.verify, self._anchors.get(key))
@@ -730,6 +746,7 @@ class HistoryManager:
         st = self._stores.get(key)
         head = None
         if st is not None:
+            self.settle(key)
             head = await asyncio.wait_for(asyncio.wrap_future(st.chain_head()), STORE_WAIT_S)
         return await asyncio.to_thread(write_archive, os.path.join(self.folder, key), out,
                                        from_ns, to_ns, head)
@@ -749,7 +766,7 @@ class HistoryManager:
             for key, st in list(self._stores.items()):
                 limit = self.limit(key)
                 if limit is not None and st.limit != limit:
-                    self._settle(key)
+                    self.settle(key)
                     st.set_limit(limit, user)
             self.state.audit(ip, "history_default", f"{was} MB -> {value} MB", user)
             await self._sync()
@@ -777,17 +794,16 @@ class HistoryManager:
             limit = self.limit(key)
             st = self._stores.get(key)
             if st is not None:
-                self._settle(key)
+                self.settle(key)
             if st is not None and limit is None:
                 st.event("history-off", user=user)
                 await self._close_store(key, deleted=False)
             elif st is not None and limit is not None:
                 st.set_limit(limit, user)
             elif limit is not None and key in self.present():
+                self._first[key] = ("history-on", {"user": user, "limit": limit})
                 await self._sync()
-                st = self._stores.get(key)
-                if st is not None:
-                    st.event("history-on", user=user, limit=limit)
+                self._first.pop(key, None)
             self.state.audit(ip, "history_line", f"{key}: {_describe(was)} -> "
                              f"{_describe(entry)}", user)
 
@@ -829,7 +845,7 @@ class HistoryManager:
         for key, st in list(self._stores.items()):
             limit = self.limit(key)
             if limit is None or st.limit != limit:
-                self._settle(key)
+                self.settle(key)
             if limit is None:
                 st.event("history-off", user=user)
                 await self._close_store(key, deleted=False)
@@ -837,12 +853,12 @@ class HistoryManager:
                 st.set_limit(limit, user)
         if self._closed:   # (the engine is not running: its start opens what is on)
             return
-        recording = set(self._stores)
+        for key in self.present():
+            limit = self.limit(key)
+            if key not in self._stores and before.limit_mb(key) is None and limit is not None:
+                self._first[key] = ("history-on", {"user": user, "limit": limit})
         await self._sync()
-        for key in set(self._stores) - recording:
-            st = self._stores[key]
-            if before.limit_mb(key) is None:
-                st.event("history-on", user=user, limit=st.limit)
+        self._first.clear()
 
     async def delete(self, key: str, *, user: str = "", ip: str = "local") -> str:
         """Delete a line's history. A line that records is cleared (its store goes on: a
@@ -858,7 +874,8 @@ class HistoryManager:
             st = self._stores.get(key)
             folder = os.path.join(self.folder, key)
             if st is not None:
-                self._settle(key)
+                self.settle(key)
+                self._cleared(key, "cleared")
                 await asyncio.wrap_future(st.clear(user))
                 done = "cleared"
             else:
@@ -866,6 +883,7 @@ class HistoryManager:
                     raise ConfigError(_("There is no mapping or CAN bus with the traffic "
                                         "history key {0}.").format(key))
                 man = await asyncio.to_thread(read_manifest, folder) or {}
+                self._cleared(key, "deleted")
                 with self._readers_lock:
                     r = self._readers.pop(key, None)
                 if r is not None:
@@ -887,13 +905,20 @@ class HistoryManager:
             return done
 
 
+    def _cleared(self, key: str, why: str) -> None:
+        for fn in list(self.on_clear):
+            try:
+                fn(key, why)
+            except Exception as e:  # (never in the way of the delete)
+                self.state.log(f"history {key}: an on_clear callback failed: {e!r}")
+
     def _remove(self, folder: str) -> None:
         with self.pool.room_lock:
             _remove_tree(folder)
 
-    def _settle(self, key: str) -> None:
+    def settle(self, key: str) -> None:
         """What a capture point collected for the line (Line.settle) goes to its store now,
-        before the manager acts on it."""
+        before the manager acts on it (also before a chain head, a verify, an archive)."""
         line = self._lines.get(key)
         settle = line.settle if line is not None else None
         if settle is not None:

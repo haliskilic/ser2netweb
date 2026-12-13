@@ -558,22 +558,31 @@ def test_delete_resets_the_chain_head():
     h, key = env.state.history, mapping_key(A)
     try:
         env.run(h.start())
+        cleared: list = []
+        h.on_clear.append(lambda k, why: cleared.append((k, why)))
         for i in range(300):
             h.line(key).from_device(b"before %d " % i + bytes(200))
         assert env.run(h.write_anchors()) == 1
         old = h.anchor(key)
+        assert env.run(h.delete(key, user="admin")) == "cleared"
         env.run(h.set_line(key, {"off": True}, user="admin"))
         assert env.run(h.delete(key, user="admin")) == "deleted"
+        assert cleared == [(key, "cleared"), (key, "deleted")], cleared
         assert h.anchor(key) is None and key not in read_anchors(
             os.path.join(h.folder, "anchors.log"))
         env.run(h.close())
         h._anchors.clear()
         env.run(h.start())   # (a restart: the old head is not read back)
         assert h.anchor(key) is None and h.anchors_problem == ""
+        h.line(key).settle = lambda: h.line(key).from_device(b"collected")
         env.run(h.set_line(key, {}, user="admin"))   # on again: a new folder, same key
         h.line(key).from_device(b"after")
-        v = env.run(h.verify(key))
+        v = env.run(h.verify(key))   # (settles first: "collected" is in it)
         assert v["ok"] and v["anchor"] is None, v
+        first = env.events(key, types=list(R.NAMES.values()))
+        assert [e.name for e in first[:2]] == ["snapshot", "line_event"], first[:3]
+        assert first[1].attrs["what"] == "history-on", first[1].attrs   # (its first record)
+        assert [e.data for e in first if e.is_data] == [b"after", b"collected"], first
         with HistoryReader(os.path.join(h.folder, key)) as r:
             assert r.verify(old)["status"] == "broken"   # (what the reset spares it)
     finally:

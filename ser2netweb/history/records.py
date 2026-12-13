@@ -40,7 +40,9 @@ reads as 0).
 A META record (JSON) belongs to the data record right after it in the same block (the
 writer never splits the two): the Modbus gateway's unit id and transaction id of a reply
 that went to one requester, for example. Readers merge it into that record (Event.meta)
-and do not list it on its own.
+and do not list it on its own. An OFFSET record (i64, the wall clock minus the steady clock
+when the CAN frames after it in the block were taken; empty: not given) gives those
+records their Event.mono_ns; it is not listed on its own either.
 """
 from __future__ import annotations
 
@@ -64,6 +66,8 @@ CLOCK = 11
 SNAPSHOT = 12
 MARK = 13
 CAN_RX_BATCH = 14   # (inside blocks only: decode_block turns it into CAN_RX records)
+OFFSET = 15         # (inside blocks only: the wall - steady offset of the CAN records after
+#                     it in the block, i64; empty: none; readers give each Event.mono_ns)
 
 # session ids (u32)
 SID_DEVICE = 0                  # the device side, ser2netweb itself
@@ -369,7 +373,7 @@ class Event:
     cursor), ts (ns), type, sid and payload, and the decoded fields below. A META record
     before it is in `meta` (a dict, else None)."""
 
-    __slots__ = ("no", "ts", "type", "sid", "payload", "meta", "_attrs")
+    __slots__ = ("no", "ts", "type", "sid", "payload", "meta", "_attrs", "steady")
 
     def __init__(self, no: int, ts: int, rtype: int, sid: int, payload: bytes,
                  meta: Optional[dict[str, Any]] = None) -> None:
@@ -380,6 +384,7 @@ class Event:
         self.payload = payload
         self.meta = meta
         self._attrs: Optional[dict[str, Any]] = None
+        self.steady: Optional[int] = None   # (a CAN record's, from an OFFSET record)
 
     def __repr__(self) -> str:
         return f"Event(no={self.no}, ts={self.ts}, type={self.name}, sid={self.sid}, " \
@@ -462,11 +467,15 @@ class Event:
 
     @property
     def mono_ns(self) -> Optional[int]:
-        """The steady clock (clockwatch.steady, ns) when a control record was handed over,
-        None for the others: compare it with a CLOCK record's ref_ns to tell by time, not
-        record order, on which side of a wall-clock step it happened."""
+        """The steady clock (clockwatch.steady, ns) when a control record happened (given,
+        else handed over), or when a CAN frame was taken (when its hand-over gave the
+        clock's offset: ts - offset_ns); None for the others: compare it with a CLOCK
+        record's ref_ns to tell by time, not record order, on which side of a wall-clock
+        step it happened."""
+        if self.steady is not None:
+            return self.steady
         v = self.attrs.get("mono_ns") if self.type in JSON_TYPES else None
-        return v if isinstance(v, int) else None
+        return v if isinstance(v, int) and not isinstance(v, bool) else None
 
     @property
     def attrs(self) -> dict[str, Any]:

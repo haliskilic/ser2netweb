@@ -263,6 +263,10 @@ class SegInfo:
         return max((b.max_ts for b in self.blocks), default=None)
 
 
+class Cancelled(Exception):
+    """A scan whose `cancel` event was set (iter_sessions)."""
+
+
 class _Scan:
     """How far a scan got (for the cursor of a page cut short)."""
 
@@ -405,18 +409,27 @@ class HistoryReader:
         try:
             recs = self._records(info, ref)
         except (OSError, FormatError) as e:
-            why = "dropped" if isinstance(e, FileNotFoundError) and self._dropped(info) \
-                else "damaged"
+            if isinstance(e, FileNotFoundError) and self._dropped(info):
+                gap = {"why": "dropped"}
+            else:   # (kind "io": reading failed, that may go by; "format": wrong bytes)
+                gap = {"why": "damaged", "kind": "io" if isinstance(e, OSError) else "format"}
             return [Event(ref.first_no, ref.min_ts, R.GAP, 0, R.json_payload(
-                {"why": why, "records": ref.nrec, "seq": info.seq, "error": str(e)}))]
+                {**gap, "records": ref.nrec, "seq": info.seq, "error": str(e)}))]
         out = []
         meta: Optional[dict[str, Any]] = None
+        offset: Optional[int] = None
         no = ref.first_no
         for rtype, ts, sid, payload in recs:
             if rtype == R.META:
                 meta = Event(no, ts, rtype, sid, payload).attrs
+            elif rtype == R.OFFSET:
+                offset = int.from_bytes(payload, "little", signed=True) \
+                    if len(payload) == 8 else None
             else:
-                out.append(Event(no, ts, rtype, sid, payload, meta))
+                ev = Event(no, ts, rtype, sid, payload, meta)
+                if offset is not None and (rtype == R.CAN_RX or rtype == R.CAN_TX):
+                    ev.steady = ts - offset
+                out.append(ev)
                 meta = None
             no += 1
         return out
@@ -574,6 +587,77 @@ class HistoryReader:
             if sid != last:
                 last = sid
                 yield sid
+
+    def iter_sessions(self, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
+                      cancel: Optional[threading.Event] = None) -> Iterator[dict[str, Any]]:
+        """The sessions open at some time in [from_ns, to_ns] (session() items), in one pass
+        over the segments: each as soon as the history says it ended (within a segment by
+        sid), those still open at the history's end last (by sid). Only the sessions open
+        at a time are held, whatever the history's size (an export of all of them). Raises
+        Cancelled once `cancel` is set (checked at each segment)."""
+        infos = self.segments()
+
+        def wanted(s: dict[str, Any]) -> bool:
+            opened, closed = s.get("opened"), s.get("closed")
+            if to_ns is not None and opened is not None and opened > to_ns:
+                return False
+            return not (from_ns is not None and closed is not None and closed < from_ns)
+
+        def attrs_of(at: Optional[tuple[int, int]], rtype: int) -> tuple[dict[str, Any],
+                                                                         Optional[int]]:
+            if at is None:
+                return {}, None
+            rec = self._record_at(infos[at[0]], at[1])
+            if rec is None:
+                return {}, None
+            a = Event(0, rec[1], rec[0], rec[2], rec[3]).attrs if rec[0] == rtype else {}
+            return _session_attrs(a), rec[1]
+
+        def built(sid: int, opened_at: Any, close_at: Optional[tuple[int, int]],
+                  ended: Optional[int] = None) -> dict[str, Any]:
+            s: dict[str, Any] = {"sid": sid}
+            if isinstance(opened_at, dict):   # (open at the start: from the first SNAPSHOT)
+                a = dict(opened_at)
+                opened = a.pop("ts", None)
+                s.update(_session_attrs(a), opened=opened, open_no=None)
+            else:
+                a, ts = attrs_of(opened_at, R.SESSION_OPEN)
+                s.update(a, opened=ts, open_no=opened_at[1] if opened_at else None)
+            if close_at is not None:
+                a, ts = attrs_of(close_at, R.SESSION_CLOSE)
+                s.update(a, closed=ts, close_no=close_at[1], open=False)
+            elif ended is not None:
+                s.update(closed=ended, close_no=None, open=False, reason="not-recorded")
+            else:
+                s.update(closed=None, close_no=None, open=True)
+            return s
+
+        held: dict[int, Any] = {}   # sid -> (segment, open record number) or SNAPSHOT attrs
+        for n, info in enumerate(infos):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled("the session list was cancelled")
+            if n == 0:
+                held.update(self._snap_sessions(info))
+            else:
+                snap = self._snapshot(info)
+                if snap:
+                    listed = self._snap_sessions(info)
+                    for sid in sorted(s for s in held if s not in listed):
+                        s = built(sid, held.pop(sid), None, snap.get("ts"))
+                        if wanted(s):
+                            yield s
+            ix = self._index(info)
+            for sid, o, c in zip(ix.sids, ix.opens, ix.closes, strict=True):
+                if o >= 0:
+                    held[sid] = (n, o)
+                if c >= 0:
+                    s = built(sid, held.pop(sid, None), (n, c))
+                    if wanted(s):
+                        yield s
+        for sid in sorted(held):
+            s = built(sid, held[sid], None)
+            if wanted(s):
+                yield s
 
     def session_info(self, sids: Iterable[int]) -> dict[int, dict[str, Any]]:
         """session() of these sessions (those the history knows of): what a page of events
@@ -1188,6 +1272,7 @@ def anchor_time(head: Optional[dict[str, Any]]) -> str:
     return t.strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-__all__ = ["HistoryReader", "SegInfo", "write_archive", "verify_path", "open_source",
+__all__ = ["HistoryReader", "SegInfo", "Cancelled", "write_archive", "verify_path",
+           "open_source",
            "anchor_text", "parse_anchor", "anchor_time", "reset_text", "read_anchors",
            "time_ordered", "PAGE_MAX"]

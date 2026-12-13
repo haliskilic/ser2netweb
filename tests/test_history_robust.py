@@ -48,7 +48,7 @@ import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_history_store import KEY, Clock, _cli, all_events, plain, store, tmpdir, wait_for
+from test_history_store import KEY, _cli, all_events, plain, store, tmpdir, wait_for
 
 from ser2netweb.can.frame import Frame
 from ser2netweb.history import reader as reader_module
@@ -458,6 +458,7 @@ def test_untrusted_archives():
         peak = tracemalloc.get_traced_memory()[1]
         tracemalloc.stop()
         assert evs[0].type == R.GAP and evs[0].attrs["why"] == "damaged", evs
+        assert evs[0].attrs["kind"] == "format", evs[0].attrs
         assert peak < 8 * MB, peak
         # a footer that would inflate past FOOTER_RAW_MAX is no footer
         real = segment_module.FOOTER_RAW_MAX
@@ -616,19 +617,34 @@ def test_big_clock_steps_keep_times():
     forward, and minutes later a correction steps it back. What was taken before each step
     and handed over after it keeps its own time (by its steady stamp), a bogus stamp is
     brought into the window, and clock_steps() places every control record."""
+    class Manual:
+        """Clocks only the test moves (the writer's thread reads them too: no tick per
+        reading, so a wall time and its steady time always belong together)."""
+
+        def __init__(self) -> None:
+            self.start, self.now, self.jump = 1_000_000_000 * 10**9, 0, 0   # (2001)
+
+        def wall(self) -> int:
+            return self.start + self.now + self.jump
+
+        def ref(self) -> int:
+            return self.start + self.now
+
     years = 5 * 365 * 86400 * 10**9
     d = tmpdir()
     pool = WriterPool(threads=1)
     try:
-        clock = Clock(start=1_000_000_000 * 10**9)   # (2001: the clock it booted with)
+        clock = Manual()
         f = os.path.join(d, KEY)
-        st = store(f, clock=clock, pool=pool)
+        st = store(f, pool=pool, wall_ns=clock.wall, ref_ns=clock.ref)
         st.flush().result(10)
 
         def taken() -> tuple:
+            clock.now += 10**6
             return clock.wall(), clock.ref()
 
         t1, m1 = taken()
+        clock.now += 10**6
         clock.jump = years                 # the first NTP sync
         st.flush().result(10)              # (the writer sees the step)
         sid = st.open_session("raw", ts=t1, mono_ns=m1)
@@ -637,11 +653,17 @@ def test_big_clock_steps_keep_times():
                              (sid, Frame(2, t1, 0, 0x101, 0, 1, b"\x02", 0), "ok"),
                              Frame(3, t1, 0, 0x102, 0, 1, b"\x03", 0)], mono_ns=m1)
         st.data_batch([(R.FROM_DEVICE, t1, 0, b"serial before", None)], mono_ns=m1)
+        # the CAN feed's way: the clock's offset when the hub took them (a frame's steady
+        # time = ts - offset_ns), given back as Event.mono_ns
+        assert st.offer_can_rx([Frame(6, t1, 0, 0x105, 0, 1, b"\x06", 0)], offset_ns=t1 - m1)
+        assert st.offer_can_tx_many([(sid, Frame(7, t1, 0, 0x106, 0, 1, b"\x07", 0), "ok")],
+                                    offset_ns=t1 - m1)
         t2, m2 = taken()
         st.event("between", ts=t2, mono_ns=m2)
         st.flush().result(10)
-        clock.start += 180 * 10**9         # three minutes on ...
+        clock.now += 180 * 10**9           # three minutes on ...
         t3, m3 = taken()
+        clock.now += 10**6
         clock.jump = years - 7200 * 10**9  # ... a correction: two hours back
         st.flush().result(10)
         st.event("before-second", ts=t3, mono_ns=m3)
@@ -661,6 +683,8 @@ def test_big_clock_steps_keep_times():
         assert [can[b].ts for b in (b"\x01", b"\x02", b"\x03", b"\x04")] == [t1, t1, t1, t3]
         assert can[b"\x02"].type == R.CAN_TX and can[b"\x02"].sid == sid
         assert [e.ts for e in evs if e.data == b"serial before"] == [t1]
+        assert [(can[b].ts, can[b].mono_ns) for b in (b"\x06", b"\x07")] == [(t1, m1)] * 2
+        assert can[b"\x01"].mono_ns is None and can[b"\x07"].type == R.CAN_TX
         assert abs(can[b"\x05"].ts - (m4 + years - 7200 * 10**9)) <= 3600 * 10**9
         assert st.usage()["totals"]["clamped"] == 1, st.usage()["totals"]
         assert next(e for e in evs if e.type == R.SESSION_OPEN).ts == t1
@@ -731,6 +755,7 @@ def test_dropped_during_a_download_and_ranged_archive():
         # a time range before the head's segment: the archive keeps no head it can't hold
         f = os.path.join(d, "ranged")
         st = store(f)
+        st.flush().result(10)   # (the first SNAPSHOT before the traffic it precedes)
         for _ in range(200):
             st.from_device(os.urandom(300))
         head = st.chain_head().result(10)
