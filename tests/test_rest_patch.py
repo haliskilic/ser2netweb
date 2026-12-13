@@ -92,10 +92,10 @@ def test_spec():
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
             # (the trace files, the CAN timelines and the preview of a CAN bus's history
-            # replay are the GETs a viewer token may not make, a fleet rollout's status and
-            # the Fleet updates page's GETs the ones only an admin token may; a search in a
-            # line's traffic history and a download that holds the traffic are refused to a
-            # viewer token)
+            # replay are the GETs a viewer token may not make, a fleet rollout's status, the
+            # Fleet updates page's GETs and the history's archive destinations the ones only
+            # an admin token may; a search in a line's traffic history and a download that
+            # holds the traffic are refused to a viewer token)
             assert ("403" in codes) == (method in ("POST", "PUT", "PATCH", "DELETE")
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
@@ -103,7 +103,8 @@ def test_spec():
                                         or rel in ("/history/{key}/events",
                                                    "/history/{key}/export")
                                         or rel == "/updates/rollout"
-                                        or rel in ("/fleet/nodes", "/fleet/actions")),\
+                                        or rel in ("/fleet/nodes", "/fleet/actions")
+                                        or rel.startswith("/history/archive")),\
                 (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":

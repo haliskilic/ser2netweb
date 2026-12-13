@@ -643,7 +643,9 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   where, what went to the device and came back, and what happened on the line, in a
   circular store of a size per line with a hash chain; a History tab with filters, follow
   mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
-  a raw archive ([Traffic history](#traffic-history)).
+  a raw archive ([Traffic history](#traffic-history)); the history sent to a folder, SFTP,
+  FTPS, SMB, WebDAV or S3-compatible storage file after file, and encrypted configuration
+  backups ([Archive destinations](#archive-destinations)).
 
 ### Notifications
 
@@ -1771,6 +1773,163 @@ every line or an archive (with `--anchor`, against a chain head from the audit l
 `ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
 --text --hex --can-id --can-mask --modbus --utc --gzip -o FILE]` writes any download format.
 
+### Archive destinations
+
+*Settings → Traffic history → Archive destinations…* (admins) sends each line's history to
+folders and servers elsewhere, file after file, so that it is kept longer than the line's
+circular store keeps it, and off this node. Each destination:
+
+| Kind | Where | Notes |
+|---|---|---|
+| Folder | a folder of this computer: a disk, a mounted SMB or NFS share; on Windows also a UNC path (`\\server\share\folder`) | the account ser2netweb runs as must be able to write there. Files are `0640`, never outside the folder: no folder is made through a symbolic link (or a Windows junction), and a planted link or second hard link at a temporary name is refused. On Windows only a drive's path (`D:\archive`) goes without **Authenticate as the service account**; a UNC path (also `\\?\UNC\…`, `\??\UNC\…`) needs it ticked: Windows signs in to that server with this computer's own account, so point it only at a server of your own |
+| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables and the image have them; it is loaded only once an SFTP destination is used) |
+| FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
+| FTP | plain FTP | only with **I trust this network**: the password and the files cross the network in clear |
+| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`) |
+| WebDAV | an `https://` folder (Nextcloud, ownCloud, a NAS) | basic authentication over TLS; MKCOL, PUT, MOVE without overwriting |
+| S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen |
+
+A kind whose package is missing is listed as unavailable, with the command that installs it.
+
+- **Files:** one format for serial and network lines (text, CSV, JSON Lines, pcapng, raw
+  archive) and one for CAN buses (candump, ASC, TRC, BLF, or the same ones), gzip (not for the
+  raw archive), every line or chosen ones (a deleted line's history too, with *every line*).
+  A file is made in `data/history/.archive-tmp` and gzip-compressed while it is written; it
+  holds at most 256 MB of the history as stored and 256 MB as written (an export cut there goes
+  on in the next file). It may not take the data disk below the level the history drops
+  records down to (its free-space floor and the margin above it, with what the other
+  destinations' files hold): archiving never makes the history delete records to make room;
+  without the room the round fails and says how much is free. A BLF file holds at
+  most 500 000 records (it is made whole before it is sent; the rest goes in the next file).
+  Files are made and sent in the archive's own threads, never in the ones the History tab or
+  the serial ports use.
+- **When:** hourly (the default; a minute or two after the full hour), daily (after local
+  midnight) or when a segment of a line closes. Whatever the schedule, a line uploads **at
+  once when what the destination has not got yet reaches half of the line's size**, and
+  *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
+  at the next check.
+- **No gap, no overlap:** a destination keeps, per line, the number of the last record it got
+  and the identity of the line's history (`data/history/archive.json`), and each upload begins
+  right after it, also after a restart. Before each try of a file its name, records and
+  SHA-256 are noted there too: a round after a lost answer or a crash finds the file in place
+  (exactly its size) and finishes it instead of sending it again; a server that does not tell
+  the size gets the file again (a duplicate rather than a gap). A `manifest.json` that was
+  damaged and written again is still the same history (its segments are), so nothing is sent
+  twice. A history that begins again — a
+  line's history deleted and turned on again, a mapping or CAN bus id that a restored
+  configuration brings back, a lost history folder: its record numbers restart — is sent from
+  its first record, and the next file says so ("history began again"). The raw archive is
+  sent a segment at a time, once the segment is closed (so `ser2netweb history verify` checks
+  each zip on its own). Changing a destination's format goes on from the same record (raw
+  after text sends the segment the change falls in whole).
+- **Each line on its own:** a line that fails, whatever the reason (a folder the destination
+  refuses, a full quota, a format whose package is missing), does not stop the others: the
+  destination shows *some lines failed* with the line and why, and sends *archive_failing* for
+  that line from its third failure in a row (then at most once a day while it goes on). The
+  line then waits for its own back-off (30 s,
+  1, 2, 5 … 30 minutes): it is not made again meanwhile, and once the wait is over a round of
+  its own tries it again, whatever the schedule (the page says when; *Upload now* tries it at
+  once). BLF needs `python-can`: without it the format is
+  refused when the destination is saved. A read of the history that fails in a way that
+  may go by (no file descriptor left, a file another program holds, a time-out) is not sent
+  at all: the line fails that round, keeps its place and is tried again after its back-off;
+  nothing is passed over. Records the line dropped while their file waited or was made (its
+  oldest segment, for its size or a low disk) are said as missed (below), never claimed. Only
+  a block whose bytes are wrong, read again to be sure, is passed over: the records before it
+  go, its records are said in the next file (and its `.sha256`), counted in the status
+  (`damaged`) and logged, and the archive goes on after it. Files are made one at a time (the
+  disk room for one is taken when it is made, not while it waits), so making them never holds
+  up the serial bridges; sending them runs in parallel.
+- **A destination that can't be reached** (or where no line went) is tried again by a round
+  of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
+  change tries it at the next check; the waits run on a clock that a clock set back or
+  forward does not move; a pending retry survives a restart); from the third failure in a row
+  it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
+  go (its oldest segment holds records a destination has not got and the line is within two
+  segments of its size) sends *archive_behind*. Records a line dropped before they were sent
+  are said in the next file (a `.sha256` line, and the first line of a text file), counted
+  (`ser2net_archive_missed_records_total`) and written to the line's history as a gap record.
+  What a server answered goes into the status and the notifications only classified
+  (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
+  server's own text.
+- **On the destination:** each file goes under a temporary name first
+  (`.<name>.<token>.part`, the same for every try of that file from this node, renamed into
+  place without replacing anything; S3 objects appear whole anyway), and a
+  **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum -c <file>.sha256`
+  checks, then comment lines: the line, the records and times in the file, its format, the
+  line's **chain head** at the upload (an independent copy of the audit log's
+  `history_anchor`: `ser2netweb history verify --anchor "<the text after chain head:>"
+  data/history/<line>` finds what was cut or changed in the line since) and what was not
+  archived. **ser2netweb never deletes or writes over a file there**: a name that is taken
+  gets `-2`, `-3` …; keeping the destination's size in bounds is up to the destination (a
+  lifecycle rule, a cleanup job). A temporary file a failed try left behind is written over by
+  the next try of the same file; one whose name turned out to be taken is deleted (only this
+  node's own temporary files, which their token marks, are ever deleted).
+- **File names:** a template with the fields `{node}` (this node's name), `{host}`, `{line}`
+  (the mapping's or bus's name), `{line_id}`, `{port}` (the serial port, `ttyUSB0`, or CAN
+  channel), `{tcp}` (a mapping's TCP port), `{kind}` (`mapping` or `can`), `{date}`
+  (`2026-12-13`), `{time}` (`095800`), `{start}` and `{end}` (the first and last record,
+  `20261213-095800`), `{date:<strftime>}` (`{date:%Y/%m}` makes two folders), `{utc_date}`,
+  `{utc_time}`, `{seq}` (the file's number for this destination and line, `000042`) and
+  `{ext}` (`log`, `csv.gz`, `zip` …); free text, `/` for subfolders. A name always ends in its
+  format's extension (`.{ext}` is added when the template does not end with it). Times are
+  this node's local time (the `utc_*` fields for UTC). Characters that are not safe everywhere
+  become `_` (also `..`, and Windows' reserved names); lengths are counted in UTF-8 bytes (a
+  field's text at most 64, a folder's name 240, a file's 200: the middle of a longer name is
+  cut out, its start, times and extension stay). The form shows what the name would be now.
+  The default: `{node}/{line}/{date}/{line}_{port}_{start}_{end}.{ext}`.
+- **Configuration backups:** a destination can also receive the configuration
+  (`config.json` each time it changes, without the session key `secret_key`, as a downloaded
+  backup leaves it out), **only encrypted**: set a **backup passphrase** first (at least 10
+  characters). scrypt turns it into two keys of their own (HKDF): an X25519 key pair and an
+  authentication key. ser2netweb keeps the **public key and the authentication key** and
+  forgets the passphrase: each backup is encrypted to the public key (a new X25519 key for
+  each, as `age` does) with an AES-256-GCM key that also comes from the authentication key,
+  the whole header bound in, and goes to `{node}/config/{node}_config_<UTC date>_<UTC
+  time>.json.enc` (with its `.sha256`, which names the keys but holds none). So neither this
+  node nor a copy of its configuration (`config.json`, `backups/`, a downloaded backup) can
+  decrypt one, and whoever reads the backups on a destination (each header shows the public
+  key) can't make one that decrypts. **The passphrase alone decrypts a backup**: keep it
+  somewhere safe, apart from the backups (a password manager, a sealed envelope); without it
+  nobody, not ser2netweb either, can read one. Each backup's header names the node
+  (`instance_id`), when it was made and its number (larger for each change of `config.json` the
+  node backed up, never below the Unix time in seconds, so it never starts again), all
+  authenticated, so an older backup put under a newer name is told apart:
+
+  ```bash
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
+  ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
+  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  #   (and a NOTE when a backup of the same node made later lies next to it)
+  ```
+
+  Changing the passphrase gives both keys anew and sends the configuration again under them
+  (the backups sent before still open with the old passphrase); removing it stops the backups
+  of every destination. A configuration backup goes whenever the destination can be reached,
+  also when every line fails. Restoring a local backup (Settings → Configuration backups)
+  never brings back the archive destinations or the backup passphrase, not even with the
+  traffic-history settings ticked: they stay as they are.
+- **Credentials** (passwords, private keys and their passphrases, S3 secret keys) are kept in
+  `config.json` like the other secrets there, never shown in a page or answered by the REST API
+  (`********` where one is set; a form or a PUT that leaves one blank keeps it), and never
+  written to a log. **A stored secret goes only to the destination it was saved for:** when the
+  kind, server, port, URL, account, folder, bucket, region, CA file, *I trust this network* or
+  *Authenticate as the service account* changes — in the form, the REST API or a *Test
+  connection* of the form — every stored secret has to be typed again. *Test connection*
+  connects, signs in and checks the folder (it makes it when it is missing; it writes no
+  file); at most 6 tests a minute for each admin. A confirmed SFTP host key that changes needs
+  the secrets typed again too. Every change of a destination, every test, a confirmed host
+  key, the passphrase and *Upload now* are in the audit log (`archive_add`,
+  `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
+  `archive_passphrase`, `archive_upload`).
+- **Metrics:** per destination `ser2net_archive_up`, `ser2net_archive_failures`,
+  `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
+  `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
+  destination and line `ser2net_archive_unsent_bytes` and `ser2net_archive_behind`.
+- **REST API:** `/api/v1/history/archive` (feature `history-archive`): reading the
+  destinations and their status with an admin token; changing, testing or running one is an
+  admin's web session's only, no token does it. See [REST API](#rest-api).
+
 ### Metrics and notifications
 
 `/metrics` has per line `ser2net_history_bytes`, `ser2net_history_limit_bytes`,
@@ -2043,6 +2202,35 @@ the traffic, and `403` for a search in it or a download that holds it; operator 
 tokens and History: read get it all. **No token changes a size or deletes** (`PUT
 /history/settings`, `PUT /history/{key}/settings`, `DELETE /history/{key}` answer `403` to
 every token, an admin's too): an admin does that in the web UI.
+
+**Archive destinations** ([Archive destinations](#archive-destinations); API 1.10.0, feature
+`history-archive`). A destination sends the history off the host and holds credentials, so
+**no token changes, tests or runs one** (an admin's own access token neither): every call
+below but the three `GET`s answers `403` to every token; an admin does those in the web UI,
+whose page makes the same calls under `/api/history/archive/...` (an admin's session, the
+`X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
+admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
+`GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
+ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
+`next_due`, `files`, `bytes`, `missed`, `last_file`, `unsent` per line, `behind`, `lines`:
+each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
+package), the formats, schedules and template fields; `GET /history/archive/{id}` one
+destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
+would get now. A destination's answer has its secrets as `********` where set. The web UI's
+calls: `POST /history/archive` adds one (`name`, `protocol`: folder, sftp, ftps, ftp, smb, webdav, s3; `host`, `port`, `url`,
+`username`, `folder`, `bucket`, `region`, `s3_addressing`, `ca_file`, `plain_trusted`,
+`credentials`: `password`, `ssh_key`, `ssh_key_passphrase`, `secret_key`; `format`,
+`can_format`, `gzip`, `lines` (`[]`: every line), `schedule`: hourly, daily, segment;
+`template`, `backups`, `enabled`); `PUT` (the fields given change; a secret left out, `""` or
+`********` stays, `null` removes it) and `DELETE /history/archive/{id}`; `POST
+/history/archive/{id}/test` (or `POST /history/archive/test` with a destination not saved
+yet; `id` there takes a saved one's secrets) connects, signs in and checks the folder, writing
+no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed one
+`host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
+"ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
+(`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
+(`null` removes it), which is never answered. A failing line's own back-off is in its status
+as `line_next_try`, records of a block that can't be read as `damaged`.
 
 ---
 
@@ -3638,7 +3826,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   [Traffic history](#traffic-history)): a folder per line (`m-<mapping id>`, `c-<bus id>`) with
   its segments (`00000001.s2h`, ...) and `manifest.json`, kept up to the line's size; a gone
   line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
-  notice. Private to ser2netweb's account, as the rest of the data folder.
+  notice; `archive.json`, what each archive destination has of each line (its watermark,
+  [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
+  one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

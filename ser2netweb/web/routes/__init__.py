@@ -19,6 +19,7 @@ One module per area; each exposes ``routes(ctx)``:
   can_pages  the CAN buses' pages (/can, /can/{id}) and the fragments they poll
   can_record the CAN recordings' calls (with can.py's) and the timeline's page
   history    the traffic history: the History tab's calls (/api/history/...), its pages
+  archive    its archive destinations: Settings -> Traffic history -> Archive destinations
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
 """
 from __future__ import annotations
@@ -29,8 +30,8 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import (can, can_pages, can_record, cluster, console, fleet, history, login,
-               mappings, replay, settings, system, totp)
+from . import (archive, can, can_pages, can_record, cluster, console, fleet, history,
+               login, mappings, replay, settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -73,6 +74,9 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *login.routes(ctx),
         *totp.routes(ctx),
         *settings.routes(ctx),
+        # the traffic history's archive destinations (/settings/archive, /api/history/archive:
+        # before the history's /api/history/{key})
+        *archive.routes(ctx),
         # JSON REST API (bearer-token auth, enforced in GuardMiddleware)
         *build_api_routes(state),
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break

@@ -80,7 +80,9 @@ ACCOUNT_FILES = {"debian": "debian/debian", "fedora": "fedora", "opensuse": "ope
 # the one dependency no distribution here packages: the built-in transport stands in
 LEFT_OUT = "pyserial-asyncio-fast"
 # the extras the recipes leave out: the CAN buses' (SocketCAN adapters need neither package)
+# and, for now, the archive destinations' SFTP and SMB (optional.NOT_PACKAGED)
 CAN_EXTRAS = {"can", "dbc"}
+ARCHIVE_EXTRAS = {"sftp", "smb"}
 # PyPI name -> the distribution's package (runtime dependencies and the extras' packages)
 NAMES = {
     "debian": {"pyserial": "python3-serial", "starlette": "python3-starlette",
@@ -139,7 +141,7 @@ def pyproject():
             assert name == LEFT_OUT or marker == 'python_version < "3.11"', text
     extras = {}
     for extra, reqs in project["optional-dependencies"].items():
-        if extra not in ("all", *CAN_EXTRAS):
+        if extra not in ("all", *CAN_EXTRAS, *ARCHIVE_EXTRAS):
             for text in reqs:
                 name, floor, _m = _requirement(text)
                 extras[name] = floor
@@ -421,7 +423,7 @@ def test_check_steps():
 def test_distro_file():
     # (Fedora's and Alpine's names of the extras' packages: python3-<name>, py3-<name>)
     packaged = [d for d in optional.EXTRAS if d not in optional.NOT_PACKAGED]
-    assert {optional.EXTRAS[d] for d in optional.NOT_PACKAGED} == CAN_EXTRAS
+    assert {optional.EXTRAS[d] for d in optional.NOT_PACKAGED} == CAN_EXTRAS | ARCHIVE_EXTRAS
     names = dict(NAMES, fedora={d: f"python3-{d}" for d in packaged},
                  alpine={d: f"py3-{d}" for d in packaged})
     for name in ("debian", "fedora", "opensuse", "arch", "alpine"):

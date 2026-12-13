@@ -74,6 +74,47 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events
   *history_paused*, *history_gap* and *history_broken* (each line's hash chain is checked
   daily), off for every notification setting until ticked.
+- **Traffic history: archive destinations** (#197,
+  [guide](docs/GUIDE.md#archive-destinations), admins): *Settings → Traffic history →
+  Archive destinations* sends each line's history elsewhere, file after file — a folder
+  (also a mounted SMB / NFS share, or on Windows a UNC path with *Authenticate as the service
+  account*), SFTP (the host key pinned once an admin confirms its fingerprint; off the event
+  loop; OpenSSH keys with a passphrase), FTPS (certificate checked), SMB (an account of its
+  own, encrypted), WebDAV over HTTPS or S3-compatible storage (SigV4, conditional PUTs);
+  plain FTP and unencrypted transfers only with *I trust this network*. Each upload begins
+  where the one before ended (a watermark per destination and line, tied to the line's
+  history, kept across restarts; a lost answer finishes the file in place instead of sending
+  it again; a history that begins again is sent from its first record): no gap, no overlap.
+  Files are compressed while they are made, capped, and never take the data disk below its
+  floor; a failing line does not stop the others. Hourly, daily or when a
+  segment closes, and at once when half of a line's size has not been sent; one format for
+  serial / network lines and one for CAN buses, gzip, every line or chosen ones, a file name
+  template (`{node}/{line}/{date}/...`, local time, `/` for folders) with a live preview.
+  Files go under a temporary name first, each with a `.sha256` next to it that holds the
+  line's chain head; ser2netweb never deletes or writes over a remote file. A destination
+  that can't be reached is tried again with a back-off; the notifications *archive_failing*
+  and *archive_behind* (a line about to drop what a destination has not got) and the
+  `ser2net_archive_*` metrics tell; data dropped before it was sent is said in the next file
+  and written to the history as a gap. *Test connection* writes no file (at most 6 a minute,
+  audited). Credentials are never shown, answered or logged, and go only to the destination
+  they were saved for (another server, port, account or folder needs them typed again);
+  every change is audited. REST API:
+  `GET /api/v1/history/archive` (feature `history-archive`) reads the destinations and their
+  status with an admin token; changing, testing or running one is an admin's web session's
+  only (`403` for every token, an admin's too), as for the history's sizes.
+- **Encrypted configuration backups to an archive destination** (#197): with a backup
+  passphrase set, a destination can also receive `config.json` each time it changes (without
+  the session key), encrypted to the public key of a key pair the passphrase gives (scrypt,
+  X25519, HKDF, AES-256-GCM): only the public key is kept, so nothing on the node or in a copy
+  of its configuration decrypts a backup. Each backup is also sealed with an authentication
+  key the passphrase gives, so whoever reads a destination can't make one that decrypts, and
+  its header names the node, the time and the backup's number (authenticated);
+  `ser2netweb backup decrypt FILE` reads one back with the passphrase alone and says which
+  backup it is.
+- **The extras `sftp` and `smb`** (#197): `pip install "ser2netweb[sftp]"` (asyncssh, bcrypt) and
+  `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
+  Docker image bundle them. A destination kind whose package is missing is shown as
+  unavailable with the command that installs it.
 
 ### Changed
 - `/history` is a page of the web UI now: a public URL (Settings → *Reverse proxy*) whose

@@ -24,6 +24,9 @@ one that stops writing (disk full, a write error) sends history_paused, one whos
 records say traffic was not recorded history_gap; each line's hash chain is checked
 HISTORY_FIRST_VERIFY_S after the start and then every HISTORY_VERIFY_S, one line at a time,
 and a broken one (also one found by a check from its History tab) sends history_broken.
+An archive destination of the traffic history (ser2netweb/history/archive/) that keeps
+failing sends archive_failing, a line about to drop what a destination has not got yet
+archive_behind (the archive's manager reports both through emit()).
 Each enabled event is sent to the configured webhook (generic JSON, Slack, Microsoft
 Teams Workflows, Discord or Telegram) and/or by e-mail (SMTP), from a worker task so
 a slow endpoint never holds anything up. A CAN bus's alert rules (ser2netweb/can/alerts.py)
@@ -109,6 +112,8 @@ def title(event: str) -> str:
         "history_paused": _("traffic history not recording"),
         "history_gap": _("traffic history has a gap"),
         "history_broken": _("traffic history chain broken"),
+        "archive_failing": _("archive destination failing"),
+        "archive_behind": _("archive destination behind"),
         "test": _("test notification"),
     }.get(event, event)
 

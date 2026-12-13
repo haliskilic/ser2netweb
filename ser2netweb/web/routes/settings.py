@@ -47,6 +47,7 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
+from . import archive as archive_routes
 from . import history as history_routes
 from . import ops
 from . import updates as updates_view
@@ -193,6 +194,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
         # Settings -> Traffic history: the lines, the deleted ones, the disk
         history_view = await history_routes.settings_view(state) if admin else None
+        # ... and its archive destinations (routes/archive.py)
+        archive_view = await archive_routes.settings_view(state) if admin else None
         # config.json edited outside ser2netweb: not in use yet, or replaced by a save since
         outside = await asyncio.to_thread(state.store.changed_on_disk) if admin else None
         replaced = state.store.replaced_edit if admin else None
@@ -254,7 +257,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       trace_days=state.config.trace_max_age_days, trace_days_max=TRACE_DAYS_MAX,
                       log_days=state.config.log_max_age_days, log_days_max=LOG_DAYS_MAX,
                       backups_min=BACKUPS_MIN_KEPT, disk=disk, size_text=storage.size_text,
-                      history_view=history_view,
+                      history_view=history_view, archive_view=archive_view,
                       pools_text=pools_text(state.config.pools), pool_rows=ops.pool_rows(state),
                       ldap=state.config.ldap, ldap_problem=ldap_problem,
                       ldap_tls_problem=state.ldap_tls_problem,
@@ -2104,7 +2107,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         2.8) restores everything else, as before. The traffic-history settings stay as
         they are unless `history` is ticked (an older backup's smaller sizes would delete
         history); with it, each change is applied and recorded as an admin's change of
-        them (HistoryManager.changing)."""
+        them (HistoryManager.changing). The archive destinations and the backup passphrase
+        (history.archive) always stay as they are: a backup would bring back an old SFTP
+        host key with its stored password, deleted destinations with their credentials, or
+        take the passphrase away (they are set on their own page)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2141,6 +2147,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      "scoped_api_tokens", "fleet"}
         if not with_history:
             keep.add("history")
+        archive_differs = False
         notes: list[str] = []
         moved: list[str] = []
         dropped: list[tuple[str, str]] = []
@@ -2160,9 +2167,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
                 moved = restored.find_moved_tls_files(state.data_dir)
+                kept_archive = cur.history.archive
                 for f in dataclasses.fields(AppConfig):
                     if f.name not in keep | {"mappings", "can_buses"}:
                         setattr(cur, f.name, getattr(restored, f.name))
+                if with_history:   # (never the archive destinations: see above)
+                    archive_differs = cur.history.archive != kept_archive
+                    cur.history.archive = kept_archive
                 # the backup's mappings and CAN buses are the new defaults: what has no live
                 # change runs them (one it has as it is keeps its object, its runner's), a
                 # live change stays (live.rebase)
@@ -2236,6 +2247,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   _("User accounts, the REST API token and the cluster key were kept."))
         if not with_history and restored.history != cur.history:
             ok.append(_("Its traffic-history settings were not restored."))
+        elif with_history and archive_differs:
+            ok.append(_("Its archive destinations and backup passphrase were not restored: "
+                        "they stay as they are (Settings → Traffic history → Archive "
+                        "destinations)."))
         if changes:
             ok.append(_("Access-related changes: {0}.").format("; ".join(changes)))
         resp = await _tls_answer(request, "backups", switched, ok=" ".join(ok + notes))

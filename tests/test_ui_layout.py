@@ -1504,7 +1504,17 @@ def main():
               "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
                           "peers": [f"127.0.0.1:{ui_b}"]},
               "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())],
-              "can_buses": demo_can_buses()}
+              "can_buses": demo_can_buses(),
+              # an archive destination with a long name and folder that can't be reached
+              # (its status line too): Settings -> Traffic history -> Archive destinations
+              "history": {"archive": {"destinations": [{
+                  "id": "00000000000000a1", "protocol": "sftp",
+                  "name": "Long-term archive · data centre B · rack 12 · cold storage",
+                  "host": "archive-gateway.datacentre-b.example-industries.internal",
+                  "username": "ser2netweb-production-line-1",
+                  "folder": "/srv/archive/ser2netweb/production-line-1/hall-b/east-wing",
+                  "credentials": {"password": "x"}, "format": "jsonl",
+                  "can_format": "blf", "schedule": "daily"}]}}}
     nodes = [start_node(node_a, backup=True), start_node(node_b)]
     clients, problems, browser_errors = [], [], []
     base = f"http://127.0.0.1:{ui_a}"
@@ -1677,6 +1687,10 @@ def main():
                     check(f"{lang} CAN bit timing @{w}")
                     can_timeline()
                     check(f"{lang} CAN timeline @{w}")
+                    page.goto(f"{base}/settings/archive/00000000000000a1")
+                    page.wait_for_selector("[data-archive-form] [data-archive-preview]")
+                    page.wait_for_timeout(300)   # (the preview of the file name)
+                    check(f"{lang} archive destinations @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
                     for view in ("Log", "Monitor", "Edit", "Trace", "History"):

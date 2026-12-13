@@ -19,8 +19,9 @@ made from another site:
                         by its handler; token-admin-read: a GET only an admin token may
                         make, refused by its handler) / no token at all (token-none: a
                         change only an admin's web session makes, under /api/...: the
-                        traffic history's sizes and deletions; refused by its handler for
-                        every token, an admin's too); never a session cookie
+                        traffic history's sizes and deletions, its archive destinations'
+                        changes, tests and uploads; refused by its handler for every token,
+                        an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -133,6 +134,15 @@ ROUTES = {
     ("POST", "/settings/history/line"): (ADMIN, FORM),
     ("POST", "/settings/history/delete"): (ADMIN, FORM),
     ("POST", "/settings/history/notice"): (ADMIN, FORM),
+    # Settings -> Traffic history -> Archive destinations (routes/archive.py)
+    ("GET", "/settings/archive"): (ADMIN, NONE),
+    ("GET", "/settings/archive/new"): (ADMIN, NONE),
+    ("GET", "/settings/archive/{id}"): (ADMIN, NONE),
+    ("POST", "/settings/archive/save"): (ADMIN, FORM),
+    ("POST", "/settings/archive/delete"): (ADMIN, FORM),
+    ("POST", "/settings/archive/upload"): (ADMIN, FORM),
+    ("POST", "/settings/archive/host-key"): (ADMIN, FORM),
+    ("POST", "/settings/archive/passphrase"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
     ("POST", "/settings/users/{username}/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/signout"): (ADMIN, FORM),
@@ -231,6 +241,20 @@ ROUTES = {
     ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
     ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
+    # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
+    #      admin token; changing, testing or running one an admin's web session only (no
+    #      token at all, refused by the handler)
+    ("GET", "/api/v1/history/archive"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/preview"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive/test"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN_READ, NONE),
+    ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_NONE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -485,6 +509,18 @@ ROUTES = {
     ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
     ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
+    # ---- routes/archive.py: the archive destinations page's calls (admins)
+    ("GET", "/api/history/archive"): (ADMIN, NONE),
+    ("POST", "/api/history/archive"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/preview"): (ADMIN, NONE),
+    ("POST", "/api/history/archive/test"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/passphrase"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/{id}"): (ADMIN, NONE),
+    ("PUT", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("DELETE", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/test"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/upload"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/{id}/host-key"): (ADMIN, HEADER),
     ("GET", "/history/{key}"): (VIEWER, NONE),
     ("GET", "/api/mappings/{mid}/history"): (VIEWER, NONE),
     # ---- routes/fleet.py: the Fleet updates page (admins: it acts on other nodes; its
@@ -679,7 +715,7 @@ CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
           "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
-          "jid": "0000000000000000"}
+          "jid": "0000000000000000", "id": "00000000000000ff"}
 
 
 def probe_path(method: str, path: str) -> str:

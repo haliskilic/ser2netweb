@@ -28,6 +28,7 @@ from .routes import can as can_routes
 from .routes import can_lend, ops
 from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
+from .routes import archive as archive_routes
 from .routes import history as history_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
@@ -52,7 +53,7 @@ API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet", "history-replay", "traffic-history")
+                "fleet", "history-replay", "traffic-history", "history-archive")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -805,6 +806,9 @@ def build_api_routes(state: AppState) -> list[Route]:
         *fleet_routes.api_routes(state),
         # a mapping's traffic history replayed as a virtual device, its jobs (routes/replay.py)
         *replay_routes.api_routes(state),
+        # the traffic history's archive destinations (routes/archive.py; before the
+        # history's /history/{key})
+        *archive_routes.api_routes(state),
         # the traffic history (routes/history.py)
         *history_routes.api_routes(state),
     ]
@@ -1082,6 +1086,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(fleet_routes.openapi_schemas())
     schemas.update(replay_routes.openapi_schemas())
     schemas.update(history_routes.openapi_schemas())
+    schemas.update(archive_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1435,7 +1440,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "scope, `ring` in GET /updates in every mode, "
                                             "`name`, `id` and `caller` here), "
                                             "`traffic-history` (1.10.0): the /history/... "
-                                            "calls and the token scope History: read).")},
+                                            "calls and the token scope History: read, "
+                                            "`history-archive` (1.10.0): the "
+                                            "/history/archive/... calls).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1659,5 +1666,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **fleet_routes.openapi_paths(op),
             **replay_routes.openapi_paths(op),
             **history_routes.openapi_paths(op),
+            **archive_routes.openapi_paths(op),
         },
     }

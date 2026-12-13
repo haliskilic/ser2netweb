@@ -722,6 +722,11 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         from ser2netweb.history import cli as history_cli
 
         return history_cli.main(argv[1:])
+    if argv[:1] == ["backup"]:  # (cryptography: says so when it is missing)
+        apply_lib_override()
+        from ser2netweb.history.archive import crypto as backup_crypto
+
+        return backup_crypto.main(argv[1:])
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:

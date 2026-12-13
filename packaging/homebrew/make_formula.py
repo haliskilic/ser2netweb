@@ -43,10 +43,13 @@ PYTHON = "3.14"
 # PyPI package -> the Homebrew formula that provides it (a depends_on, not a resource)
 PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser": "cryptography"}
 # requirements-optional.txt's pins the formula leaves out: the CAN buses' python-can and
-# cantools with what only they need (macOS has no SocketCAN; ser2netweb/optional.py's
-# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" instead)
+# cantools with what only they need (macOS has no SocketCAN), and for now the archive
+# destinations' asyncssh (SFTP) and smbprotocol (SMB) with theirs (ser2netweb/optional.py's
+# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" / "[sftp]" /
+# "[smb]" instead)
 LEFT_OUT = {"python-can", "wrapt", "packaging", "cantools", "bitstruct", "textparser",
-            "crccheck", "argparse-addons"}
+            "crccheck", "argparse-addons", "asyncssh", "bcrypt", "smbprotocol", "pyspnego",
+            "sspilib"}
 # how `ser2netweb --about` (ser2netweb/cli.py print_about) names those of them it lists
 ABOUT_NAMES = ("python-can", "cantools")
 # Where the formula is used: macOS and Linux (Intel and ARM), CPython PYTHON. A package any of
