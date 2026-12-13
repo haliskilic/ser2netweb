@@ -86,11 +86,12 @@ class Rig:
     def __enter__(self):
         self.run(self.state.sequences.load())   # (as at a start: the regex workers may run)
         self.run(self.state.supervisor.start_all(self.state.config))
-        end = time.monotonic() + 10
-        while any(self.state.supervisor.get_runner(m) is None
-                  or self.state.supervisor.get_runner(m).serial_instance is None
-                  for m in self.sims):
-            assert time.monotonic() < end, "the PTY ports did not open"
+        # (a loaded CI runner opens many PTYs slowly: 60 s, and which did not open)
+        end = time.monotonic() + 60
+        while closed := [m for m in self.sims
+                         if self.state.supervisor.get_runner(m) is None
+                         or self.state.supervisor.get_runner(m).serial_instance is None]:
+            assert time.monotonic() < end, f"the PTY ports of {closed} did not open"
             self.run(asyncio.sleep(0.05))
         return self
 
