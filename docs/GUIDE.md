@@ -1678,7 +1678,7 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 | Format | For |
 |---|---|
 | Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
-| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
 | JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
 | pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
 | candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
@@ -1693,9 +1693,15 @@ reports an incomplete download, never a whole one, and all.log says `broken off`
 
 Reading the history never holds up the bridges: pages, chain checks and downloads run in
 threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
-time and 8 and 4 for everybody; a call over that waits up to 3 seconds and then answers
-`429` (try again). An events page answers about 8 MB at most (then it ends early, with
-`next`). Reading never cuts the block a line is collecting short (a client that polls must
+time and 8 and 4 for everybody, one of those 4 kept for operators and admins; a viewer's
+session-list downloads have places of their own (1 per viewer, 2 for all viewers), so they
+never hold an operator's. A download holds its place until the client has it all: one
+whose client takes less than 1 KB/s for a minute is broken off (the web server itself cuts
+a client off that takes nothing for about 10 seconds: over a very slow link take a narrower
+range or gzip). A call over the limits waits up to 3 seconds and then answers `429`; the
+History tab then says so and stays as it is (it asks before it downloads), as it does for a
+download refused for another reason. An events page holds and answers about 8 MB at most
+(then it ends early, with `next`). Reading never cuts the block a line is collecting short (a client that polls must
 not make the history cover less time); a download writes it first at most once in 5
 seconds per line, so a file reaches to the last few seconds.
 
@@ -2025,8 +2031,10 @@ pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the sam
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
 `from` and `to` are times of the years 1 to 9999 (else `400`). Every reading call answers
-`429` while the token runs 2 of them (2 downloads) or everybody 8 (4): try again after
-`Retry-After`. `GET /history/{key}/verify`
+`429` while the token runs 2 of them (2 downloads) or everybody 8 (4, one of them kept for
+operator and admin tokens; a viewer token's session lists: 1, and 2 for all viewers): try
+again after `Retry-After`. A download whose client takes less than 1 KB/s for a minute is
+broken off. `GET /history/{key}/verify`
 checks the hash chain (`status`: verified, broken, empty; `broken_at`, `problem`).
 `GET /history/settings` answers the sizes and the disk. A viewer token gets the events without
 the traffic, and `403` for a search in it or a download that holds it; operator and admin

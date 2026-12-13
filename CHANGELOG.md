@@ -66,7 +66,9 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   (*Settings → REST API token → More tokens*) reaches these reading calls and `GET /info`,
   nothing else: for a collector or a SIEM. The history's reads and downloads run in threads
   of their own, never holding up the bridges: at most 2 reads and 2 downloads per user and 8
-  and 4 for everybody at a time (`429` beyond); reading never cuts a line's blocks short.
+  and 4 for everybody at a time (`429` beyond; one download place kept for operators and
+  admins, a viewer's session lists in places of their own, a client that takes less than
+  1 KB/s for a minute cut off); reading never cuts a line's blocks short.
 - **Metrics and notifications of the traffic history** (#191): `ser2net_history_bytes`,
   `_limit_bytes`, `_coverage_seconds`, `_recording`, `_paused`, `_chain_ok`,
   `_written_bytes_total`, `_gaps_total` and `_dropped_total` per line; the notification events

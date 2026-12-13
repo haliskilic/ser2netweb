@@ -1708,7 +1708,7 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
   giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
   olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
-  *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token'ı]* ya da *[cluster düğümü, hub
+  *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
   üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
   bir hesap (`ali (via hub)`, bir token'ın adı) ayırt edilir.
 - **Olaylar:** ms hassasiyetinde zaman (bu tarayıcının saat diliminde ya da UTC), oturum, yön
@@ -1742,7 +1742,7 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 | Biçim | Ne için |
 |---|---|
 | Metin (`.log`) | ms, UTC farkı, oturum ve adresiyle iz biçimi: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; oturumlar, hat olayları ve boşluklar kendi satırlarında, Modbus ` \| ` ardından çözülmüş |
-| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
+| CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
 | JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
 | pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında; bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
 | candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
@@ -1757,9 +1757,15 @@ başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
 iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
-denetimleri) ve 2 indirme, herkes için 8 ve 4. Bunun üstündeki bir çağrı en çok 3 saniye bekler,
-sonra `429` yanıtlar (yeniden deneyin). Bir olaylar sayfası en çok yaklaşık 8 MB yanıtlar
-(sonra `next` ile erken biter). Okuma, bir hattın topladığı bloğu hiç erken kesmez (sorgulayan
+denetimleri) ve 2 indirme, herkes için 8 ve 4; bu 4'ün biri operatörlere ve adminlere
+ayrılmıştır. Bir izleyicinin oturum listesi indirmelerinin kendi yerleri vardır (izleyici
+başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar. Bir indirme,
+istemci hepsini alana kadar yerini tutar: istemcisi bir dakika boyunca 1 KB/sn'den azını alan
+bir indirme yarıda kesilir (web sunucusu da yaklaşık 10 saniye hiçbir şey almayan bir istemciyi
+keser: çok yavaş bir bağlantıda daha dar bir aralık ya da gzip seçin). Sınırların üstündeki bir
+çağrı en çok 3 saniye bekler, sonra `429` yanıtlar; Geçmiş sekmesi bunu söyler ve olduğu gibi
+kalır (indirmeden önce sorar), başka bir nedenle reddedilen bir indirmede de öyle. Bir olaylar
+sayfası en çok yaklaşık 8 MB tutar ve yanıtlar (sonra `next` ile erken biter). Okuma, bir hattın topladığı bloğu hiç erken kesmez (sorgulayan
 bir istemci geçmişin daha kısa süre kapsamasına yol açmamalı); bir indirme onu hat başına 5
 saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar uzanır.
 
@@ -2106,8 +2112,10 @@ asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
 `507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`). Okuyan her çağrı,
-token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4) çalıştırırken `429` verir:
-`Retry-After` sonra yeniden deneyin. `GET /history/{key}/verify`
+token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4; biri operatör ve admin token'larına
+ayrılmış; bir viewer token'ın oturum listeleri: 1, tüm izleyiciler için 2) çalıştırırken `429`
+verir: `Retry-After` sonra yeniden deneyin. İstemcisi bir dakika boyunca 1 KB/sn'den azını
+alan bir indirme yarıda kesilir. `GET /history/{key}/verify`
 özet zincirini denetler (`status`: verified, broken, empty; `broken_at`, `problem`).
 `GET /history/settings` boyutları ve diski verir. Bir viewer token olayları trafiği olmadan
 alır; trafikte arama ya da trafiği içeren bir indirme için `403` alır; operatör ve admin
