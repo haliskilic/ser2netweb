@@ -226,9 +226,7 @@ def still_damaged(reader: Any, first_no: int) -> bool:
     not passed over."""
     for info in reader.segments():
         for ref in info.blocks:
-            if ref.first_no == first_no:
-                with reader._lock:
-                    reader._cache.clear()
+            if ref.first_no == first_no:   # (a block that can't be read is never cached)
                 evs = reader._events_of(info, ref)
                 return len(evs) == 1 and hx.damage_of(evs[0]) is not None and \
                     evs[0].attrs.get("kind") == "format"
@@ -294,6 +292,8 @@ class _Range:
                     continue
                 if ev.no > self.upto:
                     break
+                if ev.attrs.get("why") == "dropped":   # (the limit dropped its segment
+                    raise _Replan(self.after)           # while it was read: missed)
                 if ev.attrs.get("kind") != "format":   # (reading failed: it may go by)
                     raise hx.ExportError(f"the history could not be read ({why}): tried "
                                          "again later")

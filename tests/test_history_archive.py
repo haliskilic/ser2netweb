@@ -1890,7 +1890,7 @@ def test_transient_read_error_is_retried():
             assert a.loop.run_until_complete(arch.round(dest.id)) is True
             before = arch.status(dest.id)["lines"][MKEY]["no"]
             _traffic(a, MKEY, 300, size=60, seed=7)
-            real = hr.HistoryReader._block
+            real = hr.HistoryReader._raw
             hit = []
 
             def flaky(self, info, ref):
@@ -1901,11 +1901,11 @@ def test_transient_read_error_is_retried():
                     raise FormatError("the block's checksum is wrong (once)")
                 return real(self, info, ref)
 
-            hr.HistoryReader._block = flaky
+            hr.HistoryReader._raw = flaky
             try:
                 assert a.loop.run_until_complete(arch.round(dest.id)) is False
             finally:
-                hr.HistoryReader._block = real
+                hr.HistoryReader._raw = real
             st = arch.status(dest.id)
             assert hit and st["lines"][MKEY]["no"] == before, (kind, st["lines"])
             assert "tried again later" in st["error"] and not st["damaged"], (kind, st)
