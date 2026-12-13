@@ -1012,11 +1012,19 @@ class ReplayJob:
                 self._server = await netguard.start_server(
                     self._on_client, b.hosts, try_port, ssl=b.ssl, allowed=b.allowed,
                     log=self.manager.log)
-                break
             except netguard.BindError as e:
                 if port or attempt == 4:
                     raise ReplayRefused("port", _("The port can't be opened: {0}").format(
                         e)) from None
+                continue
+            got = self._server.sockets[0].getsockname()[1]
+            wanted = getattr(self.manager, "port_wanted", None)   # (a stand-in has none)
+            if port or attempt == 4 or wanted is None or not wanted(got):
+                break
+            # (any free port: not one a mapping that is not running now is set to, which
+            # would end this replay as soon as it was noticed)
+            self._server.close()
+            self._server = None
         assert self._server is not None  # noqa: S101 - (the loop breaks or raises)
         self.port = self._server.sockets[0].getsockname()[1]
         self.address = host_port(b.shown, self.port)
@@ -1474,6 +1482,11 @@ class ReplayManager:
             raise ReplayRefused("not_found", _("There is no mapping with the traffic history "
                                                "key {0}.").format(key))
         return m
+
+    def port_wanted(self, port: int) -> bool:
+        """Is `port` an enabled server mapping's (which takes it once it runs)?"""
+        return any(m.enabled and m.kind == "net" and m.network.mode == "server" and
+                   m.network.port == port for m in self.state.config.mappings)
 
     def _check_port(self, port: int, hosts: Sequence[str]) -> None:
         """A port asked for: not one of ser2netweb's own listeners (the web UI, a port pool,

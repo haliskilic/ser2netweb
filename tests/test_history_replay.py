@@ -503,7 +503,11 @@ def run_review(a: App) -> None:
         return await probe, got
     assert st == 201, job
     worst, got = loop.run_until_complete(looped(job["port"]))
-    assert worst < 0.1 and 0 < got <= 8 * 20, (worst, got)   # (a pass takes 100 ms at least)
+    # (a pass takes 100 ms at least: at most 10 + 1 in a second; a coarse clock, Windows,
+    # gives many chunks the first one's time: a pass is all of them)
+    per_pass = sum(len(e.data) for e in events(a, one)
+                   if e.type == R.FROM_DEVICE and e.ts == first_ns)
+    assert worst < 0.1 and 0 < got <= per_pass * 11, (worst, got, per_pass)
     robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
     print("timed: the loop is never kept (speed 0, 40000 chunks; loop on one chunk)  OK")
 
@@ -966,6 +970,20 @@ def run_rereview(a: App, tls: bool) -> None:
         print("binding: TLS SKIPPED (no openssl)")
 
 
+def _threads_now() -> str:
+    """What the replays' threads do now (for a test that stalls)."""
+    import sys as _sys
+    import traceback
+    pool = replay_mod._POOL[0] if replay_mod._POOL else None
+    out = [f"read pool queue {pool._work_queue.qsize() if pool else None}"]
+    frames = _sys._current_frames()
+    for t in threading.enumerate():
+        if t.name.startswith(("replay-", "history")) and t.ident in frames:
+            stack = "".join(traceback.format_stack(frames[t.ident], limit=6))
+            out.append(f"--- {t.name}:\n{stack}")
+    return "\n".join(out)
+
+
 def run_round4(a: App, tls: bool) -> None:
     """The regressions of the third review of PR #210, through the app's own replays."""
     loop = a.loop
@@ -1146,8 +1164,8 @@ def run_round4(a: App, tls: bool) -> None:
                     got += len(data)
             except asyncio.TimeoutError:
                 raise AssertionError(f"a client got {got} of {want} B: {job.to_dict()}, "
-                                     f"reads {job.source.reads if job.source else None}") \
-                    from None
+                                     f"reads {job.source.reads if job.source else None}; "
+                                     f"{_threads_now()}") from None
             finally:
                 w.close()
             return got
