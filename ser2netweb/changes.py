@@ -1359,12 +1359,16 @@ def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
 
 
 async def restore(state: AppState, version: str, kind: str, item_id: str, *,
-                  ip: str = "local", user: str = "", api: bool = False) -> Restored:
+                  ip: str = "local", user: str = "", api: bool = False,
+                  actor: Any = None) -> Restored:
     """Put mapping (kind MAPPING) or CAN bus (CAN_BUS) `item_id` back as backup `version`
     has it, live (see the module doc). Its secrets: secret_plan's. Whether it runs stays as
     it is live (as a capture's end: a start or a stop is live too); one that is not live
-    runs as the version has it. A CAN bus never starts sending by itself: transmit_plan. Raises UnknownVersion, UnreadableVersion, NotInVersion,
-    ConfigError (refused as an edit would be; nothing changed)."""
+    runs as the version has it. A CAN bus never starts sending by itself: transmit_plan.
+    The line's traffic history gets a live-change event (via "change-history", the
+    version) by `actor` (history.capture.Actor; default `user`), as every other live
+    change. Raises UnknownVersion, UnreadableVersion, NotInVersion, ConfigError (refused
+    as an edit would be; nothing changed)."""
     from . import reload  # (it imports what imports this module)
     if kind not in (MAPPING, CAN_BUS):
         raise ValueError(kind)
@@ -1452,6 +1456,8 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                 raise ConfigError(problem)
     if before is None:
         return out
+    await _record_restore(state, kind, item_id, "added" if existing is None else "changed",
+                          actor if actor is not None else user, version)
     # what runs follows, as a revert's (only this one changed: the others stay as they are)
     applied = await reload.apply_changes(state, before)
     mine = f"{name}: " if kind == MAPPING else f"CAN bus {name}: "
@@ -1465,6 +1471,31 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                 f"{name} from {when} UTC" + (" as new" if out.as_new else "") + " (live)",
                 user=user)
     return out
+
+
+async def _record_restore(state: AppState, kind: str, item_id: str, change: str, who: Any,
+                          version: str) -> None:
+    """restore()'s LINE_EVENT live-change in the restored line's traffic history (its line
+    opened first when it is new there), as the form's and the REST API's changes write
+    theirs (web/routes/ops.record_change, the CAN routes' _note). Never raises."""
+    from .history.capture import bus_event, mapping_event
+    from .history.manager import bus_key
+    try:
+        if kind == MAPPING:
+            lines = getattr(state.supervisor, "history", None)
+            if lines is not None:
+                await lines.ready(item_id)
+            mapping_event(state, item_id, "live-change", who, change=change,
+                          via="change-history", version=version)
+        else:
+            history = getattr(state, "history", None)
+            if history is not None:
+                await history.ensure(bus_key(item_id))
+            bus_event(state, item_id, "live-change", who, change=change,
+                      via="change-history", version=version)
+    except Exception as e:  # (the restore itself is done: the event is a record of it)
+        state.log(f"change history: the restore was not recorded in the traffic history "
+                  f"({type(e).__name__}: {e})")
 
 
 def item_present(d: dict[str, Any], kind: str, item_id: str) -> bool:

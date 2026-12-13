@@ -16,7 +16,8 @@ Checked, on the web app in this process (tests/_asgi.py) with the history runnin
   * history.capture: record_event / mapping_event / Session for other features, peer_user,
     RepeatGate;
   * a REST call with the token of api_token_hash behind a public URL's path is recorded as
-    api-token (auth token); a CAN bus's save-default by a token is recorded with its auth.
+    api-token (auth token); a CAN bus's save-default by a token is recorded with its auth;
+  * a change-history restore of a mapping or a CAN bus is a live-change by who restored it.
 
 Run: python3 tests/test_history_events.py
 """
@@ -295,10 +296,60 @@ def test_can_actor() -> None:
     print("a CAN bus's save-default by a token: recorded with auth token  OK")
 
 
+def test_restore_events() -> None:
+    """A change-history restore (#192) is a live change in the restored line's history, by
+    who restored it (via change-history, the version), as every other live change is: a
+    mapping from the page by the signed-in user and from the REST API by its token, a CAN
+    bus by an admin token."""
+    with App(config()) as a:
+        a.loop.run_until_complete(a.state.write_config())   # (the version restored)
+        a.loop.run_until_complete(a.state.history.start())
+        try:
+            first = a.state.store.backup_names()[0]
+            op, robot, root = Client(a, user="op"), Client(a, token=OP_T), Client(a, token=ADMIN_T)
+            key = mapping_key(A)
+            for who, client in (("api-token:robot", robot), ("op", op)):
+                st, body = robot.call("PATCH", f"/api/v1/mappings/{A}", {"name": "alpha2"})
+                assert st == 200, body
+                if client is robot:
+                    st, body = robot.call("POST", "/api/v1/config/restore",
+                                          {"version": first, "mapping": A})
+                    assert st == 200 and body["changed"] is True, body
+                else:
+                    st, body = op.call("POST", "/changes/restore", fields={
+                        "_csrf": CSRF, "version": first, "kind": "mapping", "id": A})
+                    assert st in (200, 303), (st, body)
+                assert a.state.config.get_mapping(A).name == "alpha"
+                ch = line_events(events(a, key), "live-change")[-1].attrs
+                assert (ch["user"], ch["auth"], ch["via"], ch["version"], ch["change"]) == (
+                    who, "token" if client is robot else "local", "change-history", first,
+                    "changed"), ch
+            st, body = root.call("PATCH", f"/api/v1/can/buses/{BUS}", {"notes": "x"})
+            assert st == 200, body
+            st, body = root.call("POST", "/api/v1/config/restore",
+                                 {"version": first, "can_bus": BUS})
+            assert st == 200 and body["changed"], body
+            ch = line_events(events(a, f"c-{BUS}"), "live-change")[-1].attrs
+            assert (ch["user"], ch["auth"], ch["via"], ch["version"]) == (
+                "api-token:root", "token", "change-history", first), ch
+            # the same version again changes nothing: nothing is recorded
+            n = len(line_events(events(a, key), "live-change"))
+            st, body = robot.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert st == 200 and body["changed"] is False, body
+            assert len(line_events(events(a, key), "live-change")) == n
+        finally:
+            a.loop.run_until_complete(a.state.supervisor.stop_all())
+            a.loop.run_until_complete(a.state.history.close())
+    print("a change-history restore: a live change by who restored it (the page's user, a "
+          "token), via change-history, with the version; a mapping and a CAN bus  OK")
+
+
 def main() -> int:
     test_helpers()
     test_events()
     test_can_actor()
+    test_restore_events()
     print("\nPASS")
     return 0
 
