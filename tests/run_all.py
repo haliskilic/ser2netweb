@@ -280,7 +280,7 @@ PORTABLE = [
     "test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
     "test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
     "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
-    "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
+    "test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
     "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
     "test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
@@ -300,6 +300,7 @@ PORTABLE = [
     "test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
     "test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
     "test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
+    "test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

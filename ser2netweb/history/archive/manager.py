@@ -458,6 +458,14 @@ def _bare(mark: Optional[dict[str, Any]]) -> dict[str, Any]:
     return {k: v for k, v in (mark or {}).items() if k != "intent"}
 
 
+def _sent_of(mark: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """The time a file of the line last went to the destination, kept over a watermark
+    entry made again (the files there stay)."""
+    sent = (mark or {}).get("sent")
+    return {"sent": sent} if isinstance(sent, (int, float)) and not isinstance(sent, bool) \
+        else {}
+
+
 def _segments_and_manifest(reader: Any) -> tuple[list, Optional[dict[str, Any]]]:
     return reader.segments(), reader.manifest()
 
@@ -923,6 +931,17 @@ class ArchiveManager(_Changes):
 
     def destination(self, dest_id: str) -> Any:
         return self.settings.get(dest_id)
+
+    def last_upload(self, key: str) -> Optional[float]:
+        """When a file of the line's history last went to one of the destinations (epoch
+        seconds), None when none has one (the History overview's "Last archive")."""
+        times = []
+        for m in self._marks.values():
+            lines = m.get("lines")
+            mark = lines.get(key) if isinstance(lines, dict) else None
+            if isinstance(mark, dict) and _sent_of(mark):
+                times.append(float(mark["sent"]))
+        return max(times) if times else None
 
     def forget(self, dest_id: str) -> None:
         """A deleted destination: its watermarks and status go."""
@@ -1453,7 +1472,8 @@ class ArchiveManager(_Changes):
             if restarted(mark, gen, infos):
                 self._note_restart(dest, key, label, mark, infos)
                 mark = m["lines"][key] = {"gen": gen, "seq": (mark or {}).get("seq") or 0,
-                                          "restarted": True, "at": _now()}
+                                          "restarted": True, "at": _now(),
+                                          **_sent_of(mark)}
                 await self._save()
             p = plan(infos, mark, raw)
             if p is None:
@@ -1556,7 +1576,9 @@ class ArchiveManager(_Changes):
     async def _done(self, dest: Any, conn: Any, key: str, path: str, upto: int, seq: int,
                     size: int, side: str, gen: Any, seg: Optional[list] = None) -> None:
         m = self._marks_of(dest.id)
-        m["lines"][key] = {"no": upto, "seq": seq, "gen": gen, "seg": seg, "at": _now()}
+        now = _now()   # ("sent": a file of the line went there; "at" moves without one too)
+        m["lines"][key] = {"no": upto, "seq": seq, "gen": gen, "seg": seg, "at": now,
+                           "sent": now}
         st = self._st(dest.id)
         st["files"] = int(st.get("files") or 0) + 1
         st["bytes"] = int(st.get("bytes") or 0) + size

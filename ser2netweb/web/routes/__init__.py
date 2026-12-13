@@ -20,6 +20,7 @@ One module per area; each exposes ``routes(ctx)``:
   can_record the CAN recordings' calls (with can.py's) and the timeline's page
   history    the traffic history: the History tab's calls (/api/history/...), its pages
   archive    its archive destinations: Settings -> Traffic history -> Archive destinations
+  history_nodes  the traffic history of the other nodes through this one, the overview
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
 """
 from __future__ import annotations
@@ -31,7 +32,7 @@ from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
 from . import (archive, can, can_pages, can_record, cluster, console, fleet, history,
-               login, mappings, replay, settings, system, totp)
+               history_nodes, login, mappings, replay, settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -82,6 +83,9 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break
         *console.routes(ctx),
         # the traffic history's calls for the History tab (/api/history), its pages
+        # (the other nodes' history and the overview first: /api/history/{key} would take
+        # /api/history/overview)
+        *history_nodes.routes(ctx),
         *history.routes(ctx),
         *mappings.routes(ctx),
         # the CAN buses' calls for the pages (/api/can) and their stream

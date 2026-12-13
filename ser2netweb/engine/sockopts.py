@@ -101,3 +101,24 @@ def describe(net) -> str:
         return "keepalive off"
     return (f"keepalive {net.keepalive_idle_s}s/{net.keepalive_interval_s}s"
             f"x{net.keepalive_count}")
+
+
+# How a socket is shut down to end a read of it under way in another thread (end_reads).
+# The read side only: the read then sees a clean end. Shutting down both sides makes a TLS
+# read that sees the end try to send an alert on a socket that can no longer send; the
+# error that leaves in the reading thread's OpenSSL error queue then fails that thread's
+# next TLS read of another connection already open (a pool thread reading another node's
+# download; a new connection clears it). Windows does not end a read under way for the
+# read side alone, so both sides there.
+END_READS_HOW = socket.SHUT_RDWR if sys.platform == "win32" else socket.SHUT_RD
+
+
+def end_reads(sock) -> None:
+    """Ends a read of `sock` under way in another thread at once (END_READS_HOW); the
+    caller closes the socket after. Never raises."""
+    if sock is None:
+        return
+    try:
+        sock.shutdown(END_READS_HOW)
+    except OSError:
+        pass

@@ -574,7 +574,10 @@ def personal_tokens_off(cfg: AppConfig, token: ApiToken | None) -> bool:
 # /api/v1, nothing else (no other route, no WebSocket). "fleet-monitor": what another
 # node's Fleet updates page shows; "fleet-update": also check now, approve, install;
 # "history-read" (3.6.0): the traffic history's reading calls (every line's sessions, its
-# events with their content, downloads, the chain check; routes/history.py) and GET /info.
+# events with their content, downloads, the chain check; routes/history.py) and GET /info,
+# also those of the other nodes' lines through this one, the overview and the session
+# search (routes/history_nodes.py). A token with several scopes (3.6.0) reaches what any
+# of them reaches (scopes_allow); each scope's routes stay its own entry here.
 _FLEET_READ = frozenset({("GET", "/api/v1/info"), ("GET", "/api/v1/status"),
                          ("GET", "/api/v1/health"), ("GET", "/api/v1/updates")})
 SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
@@ -587,7 +590,12 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
 # ... and the paths with a part that varies (a line's key), as (method, pattern)
 SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "history-read": (("GET", re.compile(r"/api/v1/history(?:/[mc]-[A-Za-z0-9_]{1,64}"
-                                        r"(?:/(?:sessions|events|export|verify))?)?")),),
+                                        r"(?:/(?:sessions|events|export|verify))?)?")),
+                     # (the other nodes' lines through this one, the overview, the search)
+                     ("GET", re.compile(r"/api/v1/history/(?:overview|search|nodes/"
+                                        r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}(?:/[mc]-"
+                                        r"[A-Za-z0-9_]{1,64}(?:/(?:sessions|events|export"
+                                        r"|verify))?)?)"))),
 }
 # (the logs and the REST API's answers are English: the pages translate their own)
 SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monitor and update",
@@ -595,9 +603,41 @@ SCOPE_LABELS = {"fleet-monitor": "Fleet: monitor", "fleet-update": "Fleet: monit
 
 
 def token_scope(token: ApiToken | None) -> str:
-    """The scope of a token ("" for one without: its role decides)."""
+    """The scope of a token as a release before 3.6.0 reads it ("" for one without: its
+    role decides): with several scopes the narrowest fleet one (config.legacy_scope). Not
+    for asking whether a token has a scope: has_scope / token_scopes."""
     scope = getattr(token, "scope", "") if token is not None else ""
     return scope if isinstance(scope, str) else ""
+
+
+# what a token with scopes has when none of them is one this release knows: a scope no
+# route has, so it reaches nothing (never read as a token without scopes, whose role decides)
+NO_SCOPE = "<none>"
+
+
+def token_scopes(token: ApiToken | None) -> tuple[str, ...]:
+    """Every scope of a token (() for one without: its role decides; a token with scopes
+    but none known: (NO_SCOPE,), which reaches nothing)."""
+    if token is None:
+        return ()
+    scopes = getattr(token, "scopes", None)
+    if isinstance(scopes, (tuple, list)):
+        known = tuple(s for s in scopes if isinstance(s, str) and s)
+        return known or (NO_SCOPE,)
+    scope = token_scope(token)
+    return (scope,) if scope else ()
+
+
+def has_scope(token: ApiToken | None, scope: str) -> bool:
+    """Does the token have this scope (among others, perhaps)?"""
+    return scope in token_scopes(token)
+
+
+def scope_label(scopes: tuple[str, ...] | list[str] | str) -> str:
+    """The scopes as the logs and the REST API's answers name them ("Fleet: monitor,
+    History: read")."""
+    items = [scopes] if isinstance(scopes, str) else list(scopes)
+    return ", ".join(SCOPE_LABELS.get(s, s) for s in items)
 
 
 def scope_allows(scope: str, method: str, path: str) -> bool:
@@ -610,9 +650,15 @@ def scope_allows(scope: str, method: str, path: str) -> bool:
         method == m and pattern.fullmatch(path) for m, pattern in SCOPE_PATTERNS.get(scope, ()))
 
 
+def scopes_allow(scopes: tuple[str, ...] | list[str], method: str, path: str) -> bool:
+    """May a token with these scopes make this request: does any of them reach it? (No
+    scopes: yes, its role decides.)"""
+    return not scopes or any(scope_allows(s, method, path) for s in scopes if s)
+
+
 def scope_may_install(token: ApiToken | None) -> bool:
     """Does the token's scope let it check, approve and install updates (fleet-update)?"""
-    return token_scope(token) == "fleet-update"
+    return has_scope(token, "fleet-update")
 
 
 class TokenRefusal:
@@ -668,16 +714,17 @@ def check_api_token(conn: HTTPConnection, cfg: AppConfig, state: AppState, what:
         used[acting.id] = time.time()
     from ..config import ROLE_RANK
 
-    # a token with a scope reaches its routes only (default deny: also no WebSocket)
-    if scope := token_scope(acting):
+    # a token with scopes reaches their routes only (default deny: also no WebSocket)
+    if scopes := token_scopes(acting):
         from . import proxy
 
         http = conn.scope.get("type") == "http"
         method = str(conn.scope.get("method") or "") if http else "WS"
         path = proxy.route_path(conn)
-        if not scope_allows(scope, method, path):
+        if not scopes_allow(scopes, method, path):
             return TokenRefusal(403, {"error": "forbidden", "detail": (
-                f"this API token's scope ({SCOPE_LABELS.get(scope, scope)}) does not reach "
+                f"this API token's scope{'s' if len(scopes) > 1 else ''} "
+                f"({scope_label(scopes)}) do{'' if len(scopes) > 1 else 'es'} not reach "
                 f"{method} {path[:200]}")}), acting
         return None, acting
     # a 'viewer' token is read-only: block state-changing methods

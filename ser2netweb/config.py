@@ -4648,17 +4648,55 @@ class PersonalToken(ApiToken):
 # installs updates; and for a collector of the traffic history (3.6.0): "history-read"
 # reads every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES)
 API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update", "history-read")
+# the scopes 3.5 knows: a token's legacy `scope` (scoped_token_dict) is one of them when it
+# has one, so a 3.5 node reads the token with no more than it has (3.6.0: several scopes)
+FLEET_SCOPES = ("fleet-monitor", "fleet-update")
+
+
+def normalize_scopes(scopes: Iterable[str]) -> tuple[str, ...]:
+    """A token's scopes as kept: the known ones (API_TOKEN_SCOPES), once each, in that
+    order; "fleet-update" holds everything "fleet-monitor" reaches, so with both only
+    "fleet-update" is kept."""
+    given = {s for s in scopes if isinstance(s, str)}
+    if "fleet-update" in given:
+        given.discard("fleet-monitor")
+    return tuple(s for s in API_TOKEN_SCOPES if s in given)
+
+
+def legacy_scope(scopes: Iterable[str]) -> str:
+    """The single scope config.json's `scope` keeps for a release before 3.6.0, which
+    reads only that: the narrowest fleet scope the token has (fleet-monitor before
+    fleet-update), so a 3.5 node gives it no more than it has; for a token without a
+    fleet scope its first scope, which 3.5 does not know - it then ignores the token
+    (never gives it more)."""
+    scopes = list(scopes)
+    for s in FLEET_SCOPES:
+        if s in scopes:
+            return s
+    return scopes[0] if scopes else ""
 
 
 @dataclass
 class ScopedToken(ApiToken):
-    """A REST API token that reaches only the routes of its `scope` (API_TOKEN_SCOPES;
-    auth.SCOPE_ROUTES), whatever its role says: made in Settings -> API tokens or by
-    POST /api/v1/fleet/enroll, for the Fleet updates page of another node. Its role is
-    "viewer" (the least: no code that looks at the role alone gives it more). Kept in
-    config.json's scoped_api_tokens, which a release before 3.5.0 drops: the token then
-    stops working there (it never acts beyond its scope)."""
+    """A REST API token that reaches only the routes of its scopes (API_TOKEN_SCOPES;
+    auth.SCOPE_ROUTES: the routes of any of them), whatever its role says: made in
+    Settings -> API tokens or by POST /api/v1/fleet/enroll, for the Fleet updates page of
+    another node or a collector of the traffic history. Its role is "viewer" (the least:
+    no code that looks at the role alone gives it more). `scopes` (3.6.0) are all of
+    them; `scope` is the one a release before 3.6.0 reads (legacy_scope), set from
+    `scopes` - a token made with `scope` alone has that one (set_scopes changes them).
+    Kept in config.json's scoped_api_tokens, which a release before 3.5.0 drops: the
+    token then stops working there (it never acts beyond its scopes)."""
     scope: str = "fleet-monitor"
+    scopes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        self.set_scopes(self.scopes or ((self.scope,) if self.scope else ()))
+
+    def set_scopes(self, scopes: Iterable[str]) -> None:
+        """Its scopes (normalize_scopes), and `scope` from them."""
+        self.scopes = normalize_scopes(scopes)
+        self.scope = legacy_scope(self.scopes)
 
 
 def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], list[str]]:
@@ -4674,9 +4712,10 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
     notes: list[str] = []
     for i, item in enumerate(raw, 1):
         digest = item.get("sha256") if isinstance(item, dict) else None
-        scope = item.get("scope") if isinstance(item, dict) else None
+        # (3.6.0: "scopes", all of them, read before "scope", the one older releases read)
+        scopes = _token_scopes(item, i, notes) if isinstance(item, dict) else ()
         if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
-                and scope in API_TOKEN_SCOPES):
+                and scopes):
             notes.append(f"REST API: scoped_api_tokens entry #{i} is not a token with a "
                          f"scope ({', '.join(API_TOKEN_SCOPES)}), so it was ignored: that "
                          "token no longer works")
@@ -4696,13 +4735,59 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
             name = new_name
         tokens.append(ScopedToken(id=tid, name=name, sha256=digest.strip().lower(),
                                   role="viewer", created=_epoch(item.get("created")),
-                                  expires=_epoch(item.get("expires")), scope=scope))
+                                  expires=_epoch(item.get("expires")), scopes=scopes))
     return tokens, notes
 
 
+def _token_scopes(item: dict, i: int, notes: list[str]) -> tuple[str, ...]:
+    """The scopes of a scoped_api_tokens entry: its "scopes" (3.6.0) when it has that key -
+    the ones this release knows, a note for the others (the token keeps only the known
+    ones) - else its "scope" (3.5.0); () when that leaves none (the token is ignored)."""
+    if "scopes" not in item:
+        scope = item.get("scope")
+        return (scope,) if isinstance(scope, str) and scope in API_TOKEN_SCOPES else ()
+    raw = item.get("scopes")
+    if not isinstance(raw, list) or not all(isinstance(s, str) for s in raw):
+        return ()
+    unknown = [s for s in raw if s not in API_TOKEN_SCOPES]
+    known = normalize_scopes(raw)
+    if unknown and known:
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has scopes this release does "
+                     f"not know ({', '.join(repr(s[:40]) for s in unknown[:5])}): the token "
+                     "works with its other scopes only")
+    # "scope" is what 3.5 reads: one that says less than "scopes" (an entry edited by hand,
+    # as 3.5's docs describe) limits it - the token gets what both readings give it
+    legacy = item.get("scope")
+    if known and "scope" in item and not (isinstance(legacy, str)
+                                          and legacy in API_TOKEN_SCOPES):
+        # (one that is none - mistyped, empty, null - says nothing 3.5 would take: the
+        # token is not taken here either)
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has a scope that is none "
+                     f"({str(legacy)[:40]!r}) next to its scopes, so it was ignored")
+        return ()
+    if known and isinstance(legacy, str) and legacy in API_TOKEN_SCOPES \
+            and legacy != legacy_scope(known):
+        both = normalize_scopes(s if _scope_covers(legacy, s) else legacy
+                                for s in known if _scope_covers(legacy, s)
+                                or _scope_covers(s, legacy))
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has the scope {legacy!r} and the "
+                     f"scopes {list(known)}, which say different things: it keeps what both "
+                     f"give it ({', '.join(both) or 'nothing: it is ignored'})")
+        known = both
+    return known
+
+
+def _scope_covers(a: str, b: str) -> bool:
+    """Does the scope `a` reach everything the scope `b` reaches?"""
+    return a == b or (a == "fleet-update" and b == "fleet-monitor")
+
+
 def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:
-    """A scoped token as config.json keeps it (no role: the scope decides)."""
-    return {"id": t.id, "name": t.name, "sha256": t.sha256, "scope": t.scope,
+    """A scoped token as config.json keeps it (no role: the scopes decide): "scopes", all of
+    them (3.6.0), and "scope", the one a release before 3.6.0 reads (legacy_scope: a 3.5
+    node never gives the token more than it has)."""
+    return {"id": t.id, "name": t.name, "sha256": t.sha256,
+            "scope": legacy_scope(t.scopes), "scopes": list(t.scopes),
             "created": t.created, "expires": t.expires}
 
 
@@ -5716,7 +5801,7 @@ class AppConfig:
     def _validate_scoped_tokens(self) -> None:
         names = {t.name.casefold() for t in self.api_tokens}
         for t in self.scoped_api_tokens:
-            if t.scope not in API_TOKEN_SCOPES:
+            if not t.scopes or any(s not in API_TOKEN_SCOPES for s in t.scopes):
                 raise ConfigError(_("The API token {0} has no scope of {1}.").format(
                     t.name, _choices(API_TOKEN_SCOPES)))
             if t.name.casefold() in names:

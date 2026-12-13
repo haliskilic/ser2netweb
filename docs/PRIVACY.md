@@ -159,7 +159,15 @@ itself.
   it through the REST API, also with a token of the scope *History: read* (a collector); the
   notifications *history_paused*, *history_gap* and *history_broken* name the line and the
   reason, no traffic. A download holds what the line held: client addresses, user names and
-  the traffic itself, passwords typed to a device included.
+  the traffic itself, passwords typed to a device included. Another node of the LAN cluster,
+  and a node that added this one to its *Fleet updates* with a token that has the scope
+  *History: read* here (only that: a token without scopes reads none of it, whatever its
+  role), read it too, for its signed-in users (3.6.0: the History overview, a line's History
+  tab there): the cluster request names that node's user and role, this node applies its
+  rules to them and records a download as `cluster-peer:<node>/<user>`; the fleet request
+  names that node's user (`X-Ser2net-Acting-User`), recorded with a download as its claim; a
+  cluster node's session search sees the sessions' addresses and user names. Between cluster
+  nodes that serve plain HTTP it crosses the network in clear.
 - **Archive destinations of the traffic history** (Settings → *Traffic history* → *Archive
   destinations*, none by default; admins only): each destination an admin adds receives the
   history of its lines, file after file, and keeps it as long as it keeps files (ser2netweb
@@ -410,7 +418,16 @@ başka hiçbiri varsayılan olarak açık değildir.
   okuduğunda çıkar; *Geçmiş: okuma* kapsamlı bir token'la da (bir toplayıcı). *history_paused*,
   *history_gap* ve *history_broken* bildirimleri hattı ve nedeni bildirir, trafiği değil. Bir
   indirme hattın tuttuğunu içerir: istemci adresleri, kullanıcı adları ve trafiğin kendisi,
-  bir cihaza yazılan parolalar dahil.
+  bir cihaza yazılan parolalar dahil. LAN cluster'ın başka bir düğümü ve bu düğümü, burada
+  *Geçmiş: okuma* kapsamı olan bir token'la *Filo güncellemeleri*'ne eklemiş bir düğüm (yalnızca
+  bu: kapsamı olmayan bir token, rolü ne olursa olsun, ondan hiçbir şey okuyamaz) de onu kendi
+  oturum açmış kullanıcıları için okur (3.6.0: oradaki Geçmişe genel bakış, bir hattın Geçmiş
+  sekmesi): cluster isteği o düğümün kullanıcısını ve rolünü bildirir, bu düğüm onlara kendi
+  kurallarını uygular ve bir indirmeyi `cluster-peer:<düğüm>/<kullanıcı>` olarak kaydeder;
+  filo isteği o düğümün kullanıcısını bildirir (`X-Ser2net-Acting-User`), bir indirmeyle onun
+  beyanı olarak kaydedilir; bir cluster düğümünün oturum araması oturumların adreslerini ve
+  kullanıcı adlarını görür. Düz HTTP sunan cluster düğümleri arasında ağda açık metin olarak
+  gider.
 - **Trafik geçmişinin arşiv hedefleri** (Ayarlar → *Trafik geçmişi* → *Arşiv hedefleri*,
   varsayılan olarak hiçbiri; yalnızca adminler): bir adminin eklediği her hedef, hatlarının
   geçmişini dosya dosya alır ve dosyaları tuttuğu sürece tutar (ser2netweb orada hiçbir şeyi

@@ -963,8 +963,23 @@
     {% for t in api_token_rows %}
       <tr>
         <td class="mono">{{ t.name }}{% if t.expired %} <span class="tag">{{ _("expired") }}</span>{% endif %}<br><span class="muted">{{ _("created %(date)s", date=t.created) }} · {% if t.expires %}{{ _("expires %(date)s", date=t.expires) }}{% else %}{{ _("never expires") }}{% endif %} · {{ _("last used: %(time)s", time=t.last_used) }}</span></td>
-        <td class="mono">{% if t.scope %}{{ {'fleet-monitor': _("Fleet: monitor"), 'fleet-update': _("Fleet: monitor and update"), 'history-read': _("History: read")}.get(t.scope, t.scope) }}{% else %}{{ t.role }}{% endif %}</td>
+        <td class="mono">{% if t.scopes %}{{ t.scope_text }}{% else %}{{ t.role }}{% endif %}</td>
         <td>
+          {#- a token with scopes: its scopes changed in place (3.6.0), nothing that uses it
+              needs another token #}
+          {% if t.scopes %}
+          <details class="token-scopes" id="api-token-scopes-{{ t.id }}">
+            <summary class="btn sm">{{ _("Scopes…") }}</summary>
+            <form method="post" action="{{ base }}/settings/api-tokens/scopes" class="inline">
+              <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+              <input type="hidden" name="id" value="{{ t.id }}">
+              {% for value, label in scope_choices %}
+              <label class="chk"><input type="checkbox" name="scope" value="{{ value }}"{% if value in t.scopes or (value == 'fleet-monitor' and 'fleet-update' in t.scopes) %} checked{% endif %}> {{ label }}</label>
+              {% endfor %}
+              <button class="btn sm" type="submit">{{ _("Save the scopes") }}</button>
+            </form>
+          </details>
+          {% endif %}
           <form method="post" action="{{ base }}/settings/api-tokens/revoke" class="inline"
                 data-confirm="{{ _('Revoke the token “%(name)s”? Everything that uses it gets 401; the other tokens keep working.', name=t.name) }}">
             <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -985,12 +1000,19 @@
     <div class="grid2">
       <label>{{ _("Name") }} <input type="text" name="name" value="{{ nt.name }}" placeholder="{{ _('e.g. %(example)s', example='prometheus') }}" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="64" pattern="[A-Za-z0-9._\-]{1,64}" title="{{ _("A token name is 1-64 characters: English letters, digits, '.', '_' or '-'.") }}" required></label>
       <label>{{ _("Role") }} <span class="muted">({{ _("viewer = read-only") }})</span>
-        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update', 'history-read'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
+        <select name="role" id="api-token-role-new"><option value="viewer"{% if nt.role not in ['operator', 'fleet-monitor', 'fleet-update', 'history-read', 'scopes'] %} selected{% endif %}>viewer</option><option value="operator"{% if nt.role == 'operator' %} selected{% endif %}>operator</option>
           <option value="fleet-monitor"{% if nt.role == 'fleet-monitor' %} selected{% endif %}>{{ _("Fleet: monitor") }}</option>
           <option value="fleet-update"{% if nt.role == 'fleet-update' %} selected{% endif %}>{{ _("Fleet: monitor and update") }}</option>
-          <option value="history-read"{% if nt.role == 'history-read' %} selected{% endif %}>{{ _("History: read") }}</option></select>
+          <option value="history-read"{% if nt.role == 'history-read' %} selected{% endif %}>{{ _("History: read") }}</option>
+          <option value="scopes"{% if nt.role == 'scopes' %} selected{% endif %}>{{ _("Scopes (tick them below)") }}</option></select>
       </label>
     </div>
+    <fieldset class="token-scopes-new">
+      <legend>{{ _("Scopes, for the role “Scopes (tick them below)”: one token, several of them") }}</legend>
+      {% for value, label in scope_choices %}
+      <label class="chk"><input type="checkbox" name="scope" value="{{ value }}" id="api-token-scope-{{ value }}"{% if value in (nt.scopes or []) %} checked{% endif %}> {{ label }}</label>
+      {% endfor %}
+    </fieldset>
     <p class="muted">{{ _("For another node’s Fleet updates page: “Fleet: monitor” reads only the version, the status and the update check (GET /api/v1/info, /status, /health, /updates); “Fleet: monitor and update” may also check now, approve and install updates (POST /api/v1/updates, …/approve, …/install). Nothing else: no mappings, settings or CAN buses.") }} {{ _("For a collector of the traffic history: “History: read” reads every line’s history, its traffic and downloads included (GET /api/v1/history/…, and /info), and nothing else.") }}</p>
     <label>{{ _("Expires after (days)") }} <span class="muted">({{ _("empty or 0 = never · at most %(max)s", max=api_token_days_max) }})</span>
       <input type="number" name="expires_days" min="0" max="{{ api_token_days_max }}" value="{{ nt.expires_days }}">

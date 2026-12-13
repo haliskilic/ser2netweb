@@ -10,6 +10,7 @@
   <nav>
     <a href="{{ base }}/">{{ _("Mappings") }}</a>
     <a href="{{ base }}/can" title="{{ _('CAN buses') }}">CAN</a>
+    <a href="{{ base }}/history" title="{{ _('The traffic history of every line of every node') }}">{{ _("History") }}</a>
     {% set u = request.state.user %}
     {% if u and u.role == 'admin' and u.source != 'anonymous' %}<a href="{{ base }}/fleet" title="{{ _('The updates of this node, the cluster’s nodes and other nodes') }}">{{ _("Fleet updates") }}</a>{% endif %}
     <a href="{{ base }}/settings">{{ _("Settings") }}</a>

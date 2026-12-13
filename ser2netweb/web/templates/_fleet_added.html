@@ -5,4 +5,5 @@
     <button type="button" class="btn sm" id="fleet-added-close" data-cancel>{{ _("Close") }}</button>
   </div>
   <div class="banner ok" role="status">{{ _("%(name)s (%(url)s) is on this page now.", name=node.name, url=node.url) }}{% if not node.may_install %} {{ _("Monitor only.") }}{% endif %}</div>
+  {% if note %}<div class="banner warn" role="status">{{ note }}</div>{% endif %}
 </div>

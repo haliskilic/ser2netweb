@@ -273,6 +273,51 @@ def csrf_failed() -> PlainTextResponse:
     return PlainTextResponse(_("CSRF validation failed. Reload the page."), status_code=403)
 
 
+def plain_text(value: Any, limit: int) -> str:
+    """`value` as text another party sent for a log or audit line: without control and
+    format characters (C0, C1, bidirectional overrides such as U+202E, zero-width ones,
+    line and paragraph separators), at most `limit` characters, trimmed."""
+    import unicodedata
+
+    text = "".join(c for c in str(value or "")[:limit * 4]
+                   if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Zl", "Zp"))
+    return text[:limit].strip()
+
+
+# the "role" of Settings -> API tokens' form for a token with scopes (3.6.0: the scopes
+# ticked, one or more; a single scope as the role still works, as 3.5's form sent it)
+SCOPES_ROLE = "scopes"
+
+
+def scope_text(scopes: Any) -> str:
+    """A token's scopes as the pages name them, in their language."""
+    names = {"fleet-monitor": _("Fleet: monitor"),
+             "fleet-update": _("Fleet: monitor and update"),
+             "history-read": _("History: read")}
+    items = [scopes] if isinstance(scopes, str) else list(scopes or ())
+    return ", ".join(names.get(s, s) for s in items)
+
+
+async def set_token_scopes(state: AppState, token_id: str,
+                           scopes: list[str]) -> tuple[Any, tuple[str, ...]]:
+    """Give the token with scopes `token_id` these scopes (config.normalize_scopes), saved
+    in config.json: (the token, its scopes before). Raises ConfigError (no such token, no
+    scope left)."""
+    from ...config import API_TOKEN_SCOPES, ConfigError, normalize_scopes
+
+    wanted = normalize_scopes(scopes)
+    if not wanted or any(s not in API_TOKEN_SCOPES for s in scopes):
+        raise ConfigError(_("A token with scopes keeps one or more: tick them, or revoke the "
+                            "token."))
+    async with state.edit_config():
+        token = next((t for t in state.config.scoped_api_tokens if t.id == token_id), None)
+        if token is None:
+            raise ConfigError(_("No such token (it may have been revoked already)."))
+        before = token.scopes
+        token.set_scopes(wanted)
+    return token, before
+
+
 def has_role(user: User | None, role: str) -> bool:
     """`user` (an account, the open-access pseudo-user or None) has `role` or a higher one."""
     return user is not None and ROLE_RANK.get(user.role, 0) >= ROLE_RANK[role]
