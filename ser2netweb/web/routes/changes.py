@@ -35,7 +35,7 @@ from ...config import REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, valid_
 from ...i18n import _
 from .. import auth, proxy
 from ..starlette_compat import Route
-from .common import Ctx, client_ip, csrf_failed, read_form
+from .common import Ctx, acting_user, client_ip, csrf_failed, read_form
 from .settings import _Flash
 
 if TYPE_CHECKING:
@@ -291,7 +291,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         version, item_id = form.get("version") or "", form.get("id") or ""
         try:
             done = await changes.restore(state, version, kind, item_id,
-                                         ip=client_ip(request), user=ctx.actor(request))
+                                         ip=client_ip(request), user=ctx.actor(request),
+                                         actor=acting_user(request))
         except changes.UnknownVersion:
             error = _("No such version: it may have been deleted meanwhile.")
         except changes.UnreadableVersion as e:
@@ -420,7 +421,8 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(403, "forbidden", "restoring a CAN bus needs an admin token")
         try:
             done = await changes.restore(state, version, kind, item_id, ip=client_ip(request),
-                                         user=_caller(request), api=True)
+                                         user=_caller(request), api=True,
+                                         actor=acting_user(request))
         except changes.UnknownVersion:
             return _error(404, "not_found", f"no version {version}")
         except changes.NotInVersion:

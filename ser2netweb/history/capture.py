@@ -25,9 +25,12 @@ For other features (content alerts, command sequences, jobs ...):
         "cluster-peer:A/ali" reads "ali (via A)".
 
 What `what` names (serial and network lines): port-open, port-close, port-error,
-serial-setting (an RFC 2217 client, sid = its session), serial-settings-restored, break,
-kick, refused, write-refused, live-change, start, stop, restart, save-default, revert,
-capture-start, capture-end, replay-start, replay-client, replay-end. The engine writes
+serial-setting (an RFC 2217 client, sid = its session; a job's DTR / RTS),
+serial-settings-restored, break, kick, refused, write-refused (also why "held": discarded
+while a job holds the port), live-change (also via "change-history": changes.restore),
+start, stop, restart, save-default, revert, capture-start, capture-end, replay-start,
+replay-client, replay-end, job-start, job-end, hold-start, hold-end (sequences/port.py,
+sequences/jobs.py). The engine writes
 history-limit, history-off, history-on, history-cleared itself.
 
 For the engine: NULL_LINE (what a runner records into when it has no line), RepeatGate (at

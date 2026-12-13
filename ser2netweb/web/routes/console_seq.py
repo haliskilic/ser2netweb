@@ -39,7 +39,7 @@ from ...sequences.model import (Command, Sequence, SequenceError, compile_sequen
                                 parse_command, parse_item, parse_sequence, resolve_params)
 from ...sequences.regexwork import check_params, check_regexes, probe_sequence
 from ...sequences.xmodem import FILE_MAX_BYTES, PROTOCOLS, FileSource, Source
-from .common import Ctx, client_ip, current_user
+from .common import Ctx, acting_user, client_ip, current_user
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -63,12 +63,13 @@ def who_of_token(request: Request) -> Who:
     token acts as its account, with its account's personal library)."""
     token = getattr(request.state, "api_token", None)
     ip = client_ip(request)
+    actor = acting_user(request)   # (the traffic history's name of the job's session)
     if token is None:
-        return Who("api-token", "viewer", "api-token", ip, True)
+        return Who("api-token", "viewer", "api-token", ip, True, actor=actor)
     if isinstance(token, PersonalToken):
         return Who(token.user, token.role, token.audit_label, ip, True, account=token.user,
-                   token=token.id)
-    return Who(token.audit_label, token.role, token.audit_label, ip, True)
+                   token=token.id, actor=actor)
+    return Who(token.audit_label, token.role, token.audit_label, ip, True, actor=actor)
 
 
 def job_user(conn: HTTPConnection) -> str:
@@ -86,9 +87,11 @@ def who_of_session(request: Request) -> Optional[Who]:
     if u is None:
         return None
     ip = client_ip(request)
+    actor = acting_user(request)   # (the traffic history's name of the job's session)
     if u.source == "anonymous":
-        return Who(job_user(request), u.role, "(no login)", ip, False)
-    return Who(job_user(request), u.role, u.username, ip, False, account=u.username)
+        return Who(job_user(request), u.role, "(no login)", ip, False, actor=actor)
+    return Who(job_user(request), u.role, u.username, ip, False, account=u.username,
+               actor=actor)
 
 
 def _rank(who: Who) -> int:

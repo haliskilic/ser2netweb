@@ -8,8 +8,8 @@ port.attach; a replay of recorded traffic; ...).
     print(hold.other_writers(runner))             # who would be refused: [{"kind", "label"}]
     try:
         async with hold.held(runner, "replay “boot.log” (job 1a2b…, admin)", job="1a2b…") as h:
-            await hold.write(runner, h, b"...")    # False: the port is not open
-            await hold.send_break(runner, h)
+            await hold.write(runner, h, b"...", sid=session.sid)  # False: the port is not open
+            await hold.send_break(runner, h, sid=session.sid, user=session.user)
         print(h.report())   # {"bytes": n, "sources": [{"source", "bytes", "breaks",
                             #  "settings", "messages"}]}: what the others were refused
     except hold.Busy as e:
@@ -26,7 +26,9 @@ left the port. Everyone keeps receiving the device's output. A
 Modbus gateway, whose Sparkplug NCMD / DCMD write to its bus, and a serial-to-serial
 bridge take no hold (unsupported). One hold per mapping at a time; it ends with the
 `async with` block, and a mapping that stops or restarts ends it too (a new runner has
-none).
+none). What the holder sends is recorded in the line's traffic history in the name of the
+session given (`sid`: its history.capture.Session, of kind "job" in its starter's name, as
+port.attach opens one); without one, as ser2netweb's own (session 0).
 """
 from __future__ import annotations
 
@@ -63,14 +65,18 @@ async def held(runner: MappingRunner, label: str, job: str = "") -> AsyncIterato
         runner.release_writers(h)
 
 
-async def write(runner: MappingRunner, h: WriterHold, data: bytes) -> bool:
-    """Write as the holder (drain()ed); False when the port is not open."""
-    return await runner.serial_write(data, h.label, hold=h)
+async def write(runner: MappingRunner, h: WriterHold, data: bytes, *, sid: int = 0) -> bool:
+    """Write as the holder (drain()ed); False when the port is not open. `sid`: the
+    holder's session in the line's traffic history (history.capture.Session.sid), which
+    the bytes are recorded in the name of (0: ser2netweb's own)."""
+    return await runner.serial_write(data, h.label, sid=sid, hold=h)
 
 
-async def send_break(runner: MappingRunner, h: WriterHold) -> bool:
-    """A serial BREAK as the holder; False when none was sent."""
-    return await runner.send_break(h.label, hold=h)
+async def send_break(runner: MappingRunner, h: WriterHold, *, sid: int = 0,
+                     user: str = "") -> bool:
+    """A serial BREAK as the holder (a LINE_EVENT "break" by session `sid` / `user`);
+    False when none was sent."""
+    return await runner.send_break(h.label, sid, user, hold=h)
 
 
 def other_writers(runner: Any) -> list[dict]:

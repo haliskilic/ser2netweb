@@ -10,6 +10,13 @@ attach() takes the runner's exclusive-writer hold (bridge.MappingRunner.hold_wri
 exclusive=False for a single command, which writes like any client) and watches the
 device's output as a console does (runner.add_monitor: an open-on-connect port opens for
 it). The mapping stopping or restarting closes the inbox: the job ends ("mapping_stopped").
+With `who` (the job's starter: jobs.Who) the job is a session of kind "job" in the line's
+traffic history, in that user's name: what it sends, its BREAKs, the DTR / RTS lines it
+sets (serial-setting, as an RFC 2217 client's) and what it receives are recorded and
+counted there (never as session 0, ser2netweb's own). An exclusive job's hold is a
+hold-start and a hold-end event in its session, the end with what other writers sent
+meanwhile and was discarded or refused (WriterHold.report(): by whom, how many bytes);
+each of those sessions gets a write-refused event (why "held") at its first refusal.
 """
 from __future__ import annotations
 
@@ -21,6 +28,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from ..engine.bridge import MappingRunner
 from ..engine.writerhold import WriterHold
+from ..history.capture import Actor
+from ..history.capture import Session as LineSession
 from .engine import Inbox, LinkError
 
 if TYPE_CHECKING:
@@ -80,10 +89,28 @@ def frame_seconds(ser: Any, conf: Any) -> float:
 
 class RunnerLink:
     """engine.Link on a runner: writes as the hold's owner (or, without a hold, as any
-    writer named `label`)."""
+    writer named `label`); in the traffic history in the name of `session` (the job's;
+    None: ser2netweb's own, session 0)."""
 
-    def __init__(self, runner: MappingRunner, label: str, hold: Optional[WriterHold]) -> None:
-        self.runner, self.label, self.hold = runner, label, hold
+    def __init__(self, runner: MappingRunner, label: str, hold: Optional[WriterHold],
+                 session: Optional[LineSession] = None) -> None:
+        self.runner, self.label, self.hold, self.session = runner, label, hold, session
+
+    def _sid(self) -> int:
+        return self.session.sid if self.session is not None else 0
+
+    def event(self, what: str, **details: Any) -> None:
+        """A LINE_EVENT in the job's session (ser2netweb's own, session 0, without one).
+        The history only queues; it never keeps a job from going on."""
+        try:
+            if self.session is not None:
+                self.session.event(what, self.session.user, **details)
+            else:
+                history = getattr(self.runner, "history", None)
+                if history is not None:
+                    history.event(what, "", 0, **details)
+        except Exception:
+            pass
 
     def _check(self) -> None:
         held = self.runner.writer_hold
@@ -94,13 +121,19 @@ class RunnerLink:
 
     async def write(self, data: bytes) -> None:
         self._check()
-        if not await self.runner.serial_write(data, self.label, hold=self.hold):
+        # (the runner records it in the session's name once the port has it)
+        if not await self.runner.serial_write(data, self.label, sid=self._sid(),
+                                              hold=self.hold):
             self._check()
             raise LinkError("port", "the serial port is not open")
+        if self.session is not None:
+            self.session.bytes_in += len(data)
 
     async def send_break(self) -> None:
         self._check()
-        if not await self.runner.send_break(self.label, hold=self.hold):
+        if not await self.runner.send_break(
+                self.label, self._sid(),
+                self.session.user if self.session is not None else "", hold=self.hold):
             raise LinkError("port", "no serial BREAK was sent: the serial port is not open, "
                                     "or it can't send one")
 
@@ -118,6 +151,7 @@ class RunnerLink:
         ser = self.runner.serial_instance
         if ser is None:
             return False
+        was = {"dtr": getattr(ser, "dtr", None), "rts": getattr(ser, "rts", None)}
         try:
             if dtr is not None:
                 ser.dtr = dtr
@@ -125,6 +159,10 @@ class RunnerLink:
                 ser.rts = rts
         except Exception:
             return False
+        # (in the line's history as an RFC 2217 client's line change is: a board's reset)
+        for name, value in (("dtr", dtr), ("rts", rts)):
+            if value is not None:
+                self.event("serial-setting", setting=name, value=value, was=was[name])
         return True
 
     async def wait_open(self, timeout: float = PORT_OPEN_WAIT_S) -> bool:
@@ -139,13 +177,16 @@ class RunnerLink:
 
 
 class _Monitor:
-    """A job's view of the device's output (runner.add_monitor, as a console's)."""
+    """A job's view of the device's output (runner.add_monitor, as a console's); counted
+    as received in the job's traffic history session."""
 
-    def __init__(self, inbox: Inbox) -> None:
-        self.inbox = inbox
+    def __init__(self, inbox: Inbox, session: Optional[LineSession] = None) -> None:
+        self.inbox, self.session = inbox, session
 
     def feed(self, data: bytes) -> None:
         self.inbox.feed(data)
+        if self.session is not None:
+            self.session.received(len(data))
 
     def close(self) -> None:
         self.inbox.close("the mapping stopped or restarted")
@@ -156,15 +197,21 @@ class Attached:
     link: RunnerLink
     inbox: Inbox
     hold: Optional[WriterHold]
+    session: Optional[LineSession] = None   # the job's in the traffic history (`who`)
 
 
 @contextlib.asynccontextmanager
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
-                 encoding: str = "utf-8", job: str = "") -> AsyncIterator[Attached]:
+                 encoding: str = "utf-8", job: str = "", who: Any = None,
+                 meta: Optional[dict[str, Any]] = None, start: Optional[dict[str, Any]] = None,
+                 keep_session: bool = False) -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
     holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
     exclusive job first waits for what the previous hold left to do (runner.deferred_done:
-    its last bytes out, a leaving client's line settings put back)."""
+    its last bytes out, a leaving client's line settings put back). `who`: the job's
+    session in the line's traffic history (`meta`: more of its attributes; `start`: the
+    details of its job-start event, first in it), closed here unless `keep_session` (the
+    caller closes it, with the job's end: jobs.py)."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
     if exclusive:
@@ -179,11 +226,39 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     elif runner.writer_hold is not None:
         raise Busy(runner.writer_hold.label)
     inbox = Inbox(encoding)
-    mon = _Monitor(inbox)
+    session = _history_session(runner, label, job, who, meta)
+    mon = _Monitor(inbox, session)
+    link = RunnerLink(runner, label, hold, session)
     runner.add_monitor(mon)
+    if session is not None and start is not None:
+        link.event("job-start", **start)
+    if hold is not None:
+        link.event("hold-start", job=job, label=label)
     try:
-        yield Attached(RunnerLink(runner, label, hold), inbox, hold)
+        yield Attached(link, inbox, hold, session)
     finally:
         runner.discard_monitor(mon)
         if hold is not None:
             runner.release_writers(hold)
+            report = hold.report()   # (who sent what meanwhile: discarded or refused)
+            link.event("hold-end", job=job, label=label, discarded=report["bytes"],
+                       sources=report["sources"])
+        if session is not None and not keep_session:
+            session.close("job ended")
+
+
+def _history_session(runner: MappingRunner, label: str, job: str, who: Any,
+                     meta: Optional[dict[str, Any]] = None) -> Optional[LineSession]:
+    """The job's session in the line's traffic history (kind "job", `who`'s name, address
+    and role), or None without a starter or a line."""
+    line = getattr(runner, "history", None)
+    if who is None or line is None:
+        return None
+    actor = getattr(who, "actor", None)
+    if not isinstance(actor, str) or not actor:
+        actor = Actor(who.user, "token") if getattr(who, "rest", False) else who.user
+    try:   # (the history only queues; it never keeps a job from running)
+        return LineSession(line, "job", who.ip, actor, who.role, job=job, label=label,
+                           may_write=True, **(meta or {}))
+    except Exception:
+        return None

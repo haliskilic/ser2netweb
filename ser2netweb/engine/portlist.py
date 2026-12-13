@@ -188,6 +188,7 @@ def snapshot() -> list[dict[str, Any]]:
     linux = sys.platform.startswith("linux")
     by_id = _links(BY_ID_DIR) if linux else {}
     by_path = _links(BY_PATH_DIR) if linux else {}
+    consoles = portdiag.active_consoles()   # (once per scan, not once per port)
     ports = []
     for p in _ports():
         d = _normalize(p)
@@ -195,7 +196,7 @@ def snapshot() -> list[dict[str, Any]]:
         d["by_id"] = by_id.get(real)
         d["by_path"] = by_path.get(real)
         d["hardware"] = has_hardware(d["device"])
-        d["warnings"] = portdiag.port_warnings(d["device"])
+        d["warnings"] = portdiag.port_warnings(d["device"], consoles)
         d["access"] = portdiag.access(d["device"])
         ports.append(d)
     ports.sort(key=lambda d: d["device"])

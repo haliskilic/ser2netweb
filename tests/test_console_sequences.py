@@ -36,6 +36,7 @@ from test_protocol_commands import pump, runner_with_port, sb
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import bridge
+from ser2netweb.history.capture import Session as LineSession
 from ser2netweb.sequences import engine, hold, jobs, library, model, store
 from ser2netweb.sequences.model import SequenceError
 from ser2netweb.sequences.port import Busy, Gone, attach, unsupported_code
@@ -680,8 +681,106 @@ async def _bulk_memory():
           "summary, the steps are on disk  OK")
 
 
+class _Line:
+    """A traffic history line that keeps what it is told (history.manager.Line's calls)."""
+
+    def __init__(self) -> None:
+        self.store = object()   # (a store is open: sessions get ids)
+        self.records: list = []
+        self._sid = 0
+
+    def open_session(self, kind, peer="", user="", role="", **attrs):
+        self._sid += 1
+        self.records.append(("open", self._sid, kind, str(user), peer, role, attrs))
+        return self._sid
+
+    def close_session(self, sid, reason="", **counters):
+        self.records.append(("close", sid, reason, counters))
+
+    def to_device(self, sid, data, **meta):
+        self.records.append(("to", sid, bytes(data)))
+
+    def event(self, what, user="", sid=0, **details):
+        self.records.append(("event", what, sid, str(user), details))
+
+    def __getattr__(self, name):   # from_device, pair, lost, set_settings, ...
+        return lambda *a, **k: None
+
+
+async def _hold_in_history():
+    """A job in the line's traffic history (3.6.0): a session of kind job in its starter's
+    name, its bytes, its DTR / RTS changes and BREAK in that session; the hold's start and
+    end (the end with what the others lost); a client's refused writes and BREAK noted
+    once each in the client's own session, never as session 0."""
+    device = await FakeDevice().start()
+    logs: list[str] = []
+    line = _Line()
+    who = jobs.Who("alice", "operator", "alice", "10.0.0.9")
+    try:
+        async with running(raw_mapping(), device, logs) as runner:
+            runner.history = line   # (before the client: its session is in this line)
+            port = runner._server.sockets[0].getsockname()[1]
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            await until(lambda: runner.status.client_count == 1)
+            client = next(rec[1] for rec in line.records if rec[0] == "open")
+            async with attach(runner, "sequence “t” (job 7, alice)", job="7", who=who,
+                              meta={"job_kind": "sequence"}) as att:
+                job = att.session.sid
+                assert job != client and att.session.user == "alice"
+                for chunk in (b"one", b"two"):   # (noted once: the totals at the end)
+                    w.write(chunk)
+                    await w.drain()
+                    await until(lambda c=chunk: runner.writer_hold.discarded and
+                                sum(runner.writer_hold.discarded.values()) >= 3 * (
+                                    1 + (c == b"two")))
+                assert not await runner.send_break("client x", 0, "")
+                await att.link.write(b"from-job\n")
+                assert att.link.set_lines(dtr=False) and att.link.set_lines(dtr=True)
+                await att.link.send_break()   # (raises when none was sent)
+            await until(lambda: any(rec[:3] == ("close", job, "job ended")
+                                    for rec in line.records))
+            # the public hold API writes in the name of the session it is given
+            async with hold.held(runner, "replay (job 8, bob)", job="8") as h:
+                other = LineSession(line, "job", "10.0.0.8", "bob", "operator", job="8")
+                assert await hold.write(runner, h, b"held-write\n", sid=other.sid)
+                assert await hold.send_break(runner, h, sid=other.sid, user="bob")
+            w.close()
+    finally:
+        await device.close()
+    recs = line.records
+    opened = next(rec for rec in recs if rec[:2] == ("open", job))
+    assert opened[2:6] == ("job", "alice", "10.0.0.9", "operator") and \
+        opened[6]["job"] == "7" and opened[6]["job_kind"] == "sequence", opened
+    assert ("to", job, b"from-job\n") in recs and not any(
+        rec[0] == "to" and rec[1] == 0 for rec in recs), recs
+    mine = [(rec[1], rec[4]) for rec in recs if rec[0] == "event" and rec[2] == job]
+    whats = [m[0] for m in mine]
+    assert whats[0] == "hold-start" and whats[-1] == "hold-end", whats
+    assert [m[1] for m in mine if m[0] == "serial-setting"] == [
+        {"setting": "dtr", "value": False, "was": True},
+        {"setting": "dtr", "value": True, "was": False}], mine
+    assert "break" in whats, whats
+    end = mine[-1][1]
+    assert end["discarded"] == 6 and end["job"] == "7" and any(
+        x["source"].startswith("client 127.0.0.1") and x["bytes"] == 6
+        for x in end["sources"]) and any(x["source"] == "client x" and x["breaks"] == 1
+                                          for x in end["sources"]), end
+    refused = [rec for rec in recs if rec[0] == "event" and rec[1] == "write-refused"]
+    data = [rec for rec in refused if rec[2] == client]
+    assert len(data) == 1 and data[0][4]["why"] == "held" and data[0][4]["job"] == "7" and \
+        data[0][4]["bytes"] == 3, refused
+    assert any(rec[4].get("refused") == "break" and rec[4]["source"] == "client x"
+               for rec in refused), refused
+    assert ("to", other.sid, b"held-write\n") in recs and any(
+        rec[:4] == ("event", "break", other.sid, "bob") for rec in recs), recs
+    print("hold in the traffic history: the job's session in its starter's name (its bytes, "
+          "DTR changes, BREAK), hold-start / hold-end with what the others lost, a client's "
+          "refused writes noted once in its own session  OK")
+
+
 def test_hold():
     asyncio.run(asyncio.wait_for(_hold_on_runner(), 60))
+    asyncio.run(asyncio.wait_for(_hold_in_history(), 60))
     asyncio.run(asyncio.wait_for(_hold_rfc2217_and_mqtt(), 60))
     asyncio.run(asyncio.wait_for(_hold_close_string_and_restore(), 60))
     asyncio.run(asyncio.wait_for(_bulk_memory(), 60))

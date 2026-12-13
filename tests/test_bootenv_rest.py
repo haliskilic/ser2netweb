@@ -42,11 +42,16 @@ from _uboot_sim import UBootSim, device_sim
 
 from ser2netweb.config import REDACTED
 from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.history import capture
+from ser2netweb.history import records as R
+from ser2netweb.history.manager import mapping_key
+from ser2netweb.history.reader import HistoryReader
 from ser2netweb.web.auth import hash_password, hash_token
 
 PW = "bootenv-rest-pw-1"
 CSRF = "bootenv-rest-csrf"
 VIEW_T, OP_T, ADMIN_T, SCOPE_T = "s2n_bview", "s2n_bop", "s2n_badmin", "s2n_bscope"
+MULTI_T = "s2n_bmulti"   # a token with several scopes (3.6.0): Fleet: monitor + Bootloader: apply
 A, B, C = "map_a", "map_b", "map_c"
 
 
@@ -83,6 +88,10 @@ def config(ports):
                                  "expires": 0}],
             "scoped_api_tokens": [{"id": "00000000000000b4", "name": "provision",
                                    "sha256": hash_token(SCOPE_T), "scope": "bootenv-apply",
+                                   "created": time.time(), "expires": 0},
+                                  {"id": "00000000000000b5", "name": "fleet-and-boot",
+                                   "sha256": hash_token(MULTI_T), "scope": "fleet-monitor",
+                                   "scopes": ["fleet-monitor", "bootenv-apply"],
                                    "created": time.time(), "expires": 0}]}
 
 
@@ -154,6 +163,8 @@ def test_bootenv_rest():
         for d in devices.values():
             a.loop.run_until_complete(d.start())
         a.loop.run_until_complete(a.state.write_config())
+        # (the traffic history records the mappings, as in production: _job_sessions)
+        a.loop.run_until_complete(a.state.history.start())
         a.loop.run_until_complete(a.state.supervisor.start_all(a.state.config))
         end = time.monotonic() + 15
         while not all(d.is_open for d in devices.values()):
@@ -165,6 +176,74 @@ def test_bootenv_rest():
             a.loop.run_until_complete(a.state.sequences.stop_all())
             for d in devices.values():
                 a.loop.run_until_complete(d.close())
+            a.loop.run_until_complete(a.state.supervisor.stop_all())
+            a.loop.run_until_complete(a.state.history.close())
+
+
+def _multi_scope(a, sims):
+    """A token with several scopes, bootenv-apply among them (3.6.0, #216 with #213): it
+    applies as the scope alone does (an admin's modes too), reaches its other scope's
+    routes, and nothing else."""
+    multi = Client(a, MULTI_T)
+    st, out = multi.call("POST", f"/mappings/{A}/bootenv/apply?wait=60",
+                         {"profile": "exact1", "mode": "exact"})
+    done(st, out)
+    st, out = multi.call("GET", f"/mappings/{A}/bootenv/default")
+    assert st in (200, 404), (st, out)   # (reached: no default yet is a 404 of its own)
+    st, h, text = a.call("GET", "/api/v1/status", headers=multi.headers)
+    assert st == 200, (st, text)         # (Fleet: monitor)
+    for path in ("/api/v1/console/jobs", f"/api/v1/mappings/{A}", "/api/v1/history"):
+        st, h, text = a.call("GET", path, headers=multi.headers)
+        assert st == 403 and "Bootloader: apply" in text and "Fleet: monitor" in text, \
+            (path, st, text)
+    print("a token with several scopes, Bootloader: apply among them, applies in every "
+          "mode and reaches its other scope's routes, nothing else  OK")
+
+
+def _line_events(a, mid):
+    """What the mapping's traffic history holds now (its Recorder and store flushed)."""
+    key = mapping_key(mid)
+    capture.line_of(a.state, key).flush()
+    store = a.state.history.store(key)
+    assert store is not None, f"{mid} records its traffic"
+    store.flush().result(10)
+    with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
+        return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
+
+
+def _job_sessions(a):
+    """The bootloader jobs above wrote to map_a as sessions of kind "job" in its traffic
+    history, in the name of who started them (never session 0, ser2netweb's own)."""
+    evs = _line_events(a, A)
+    jobs = {e.sid: e.attrs for e in evs if e.type == R.SESSION_OPEN
+            and e.attrs.get("kind") == "job"}
+    users = {(s.get("user"), s.get("auth")) for s in jobs.values()}
+    assert ("api-token:robot", "token") in users and \
+        ("api-token:provision", "token") in users and \
+        ("api-token:fleet-and-boot", "token") in users, users
+    sent = [e for e in evs if e.type == R.TO_DEVICE]
+    assert sent and all(e.sid in jobs for e in sent), \
+        [(e.sid, bytes(e.data[:20])) for e in sent if e.sid not in jobs][:5]
+    by_job = {sid: sum(len(e.data) for e in sent if e.sid == sid) for sid in jobs}
+    closes = {e.sid: e.attrs for e in evs if e.type == R.SESSION_CLOSE and e.sid in jobs}
+    assert closes and all(c.get("reason") == "done" and c.get("bytes_in") == by_job[sid]
+                          for sid, c in closes.items()), (closes, by_job)
+    assert all(s.get("job") and s.get("peer") == "127.0.0.1" and s.get("job_kind") == "bootenv"
+               and s.get("title") for s in jobs.values()), jobs
+    # each job: job-start, hold-start (it holds the port), hold-end (what others lost
+    # meanwhile), job-end (its result), in its session, by its user
+    line_events = [e for e in evs if e.type == R.LINE_EVENT and e.sid in jobs]
+    for sid, s in jobs.items():
+        mine = [e.attrs.get("what") for e in line_events if e.sid == sid]
+        mine = [w for w in mine if w in ("job-start", "hold-start", "hold-end", "job-end")]
+        assert mine == ["job-start", "hold-start", "hold-end", "job-end"], (sid, mine)
+        end = next(e.attrs for e in line_events if e.sid == sid
+                   and e.attrs.get("what") == "job-end")
+        assert end.get("state") == "done" and end.get("job") == s["job"] and \
+            end.get("user") == s["user"] and end.get("discarded") == 0, end
+    print("traffic history: a bootloader job is a session of kind job in its starter's name "
+          "(the token, its address, the job's id, kind and title): job-start, its hold, "
+          "job-end with its result; every byte it sent is its own, counted at its close  OK")
 
 
 def _checks(a, sims):
@@ -267,6 +346,8 @@ def _checks(a, sims):
         assert st == 403 and "Bootloader: apply" in text, (path, st, text)
     st, h, text = a.call("POST", f"/api/v1/mappings/{A}/bootenv", headers=scoped.headers)
     assert st == 403 and "Bootloader: apply" in text, (st, text)
+    _multi_scope(a, sims)
+    _job_sessions(a)
     # the dirty mark: an admin's to clear
     st, out = op.call("DELETE", f"/mappings/{A}/bootenv/dirty")
     assert st == 403
@@ -515,6 +596,15 @@ def _checks(a, sims):
     assert sims[C].stored["k"] == "v" and sims[C].boots > boots
     st, text = op.call("GET", f"/bootenv/jobs/{out['job']}/transcript")
     assert st == 200 and "DTR pulse" in text and "hunter2" not in text, text[:2000]
+    # the pulse is in the line's traffic history, in the job's session, as an RFC 2217
+    # client's line change would be
+    evs = _line_events(a, C)
+    sid = next(e.sid for e in evs if e.type == R.SESSION_OPEN
+               and e.attrs.get("job") == out["job"])
+    pulse = [(e.attrs.get("value"), e.attrs.get("user")) for e in evs
+             if e.type == R.LINE_EVENT and e.sid == sid
+             and e.attrs.get("what") == "serial-setting" and e.attrs.get("setting") == "dtr"]
+    assert pulse == [(True, "api-token:robot"), (False, "api-token:robot")], pulse
 
     # ---- bulk with targets; the pages' calls
     st, out = ui_op.call("POST", "/bootenv/apply-bulk?wait=60", {
