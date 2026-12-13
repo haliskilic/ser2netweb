@@ -188,18 +188,29 @@ def test_live_verify_and_tails():
             fh.write(bytes(4096))
         v = verify_path(f)
         assert v["ok"] and v["tail"]["bytes"] == 4196, v
-        # damage with a whole block after it, in the newest segment: broken
-        with open(segs[-1][1], "r+b") as fh:
+        # damage with a whole block after it, in the newest segment (without its footer, as a
+        # crash leaves it): broken. (A segment of its own with a block per flush, so the
+        # blocks don't depend on how fast this machine is.)
+        f2 = os.path.join(d, "blocks")
+        st = store(f2, segment_bytes=1 << 20)
+        for _ in range(5):
+            st.from_device(os.urandom(200))
+            st.flush().result(10)
+        st.close()
+        (seq2, path2), = list_segments(f2)
+        with open(path2, "rb") as fh:
+            data = fh.read()
+        foot = read_footer(lambda o, n: data[o:o + n], len(data), parse_header(data).length)
+        with open(path2, "r+b") as fh:
             fh.truncate(foot.body_end)
-        refs = blocks_of(segs[-1][1])
-        assert len(refs) >= 3
-        with open(segs[-1][1], "r+b") as fh:
-            fh.seek(refs[1].offset + BLOCK_HEAD_LEN + 2)
+        refs = blocks_of(path2)
+        assert len(refs) == 6, refs   # (the SNAPSHOT's and one per flush)
+        with open(path2, "r+b") as fh:
+            fh.seek(refs[2].offset + BLOCK_HEAD_LEN + 2)
             b = fh.read(1)
-            fh.seek(refs[1].offset + BLOCK_HEAD_LEN + 2)
+            fh.seek(refs[2].offset + BLOCK_HEAD_LEN + 2)
             fh.write(bytes([b[0] ^ 0xFF]))
-        v = verify_path(f)
-        assert not v["ok"] and v["broken_at"] == segs[-1][0], v
+        assert verify_path(f2)["ok"] is False and verify_path(f2)["broken_at"] == seq2
     finally:
         stop.set()
         shutil.rmtree(d, ignore_errors=True)

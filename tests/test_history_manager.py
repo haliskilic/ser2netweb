@@ -49,6 +49,8 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from _server import free_port
+
 from ser2netweb import storage
 from ser2netweb.config import (HISTORY_MB_MAX, AppConfig, ConfigError, ConfigStore,
                                HistorySettings, history_line_entry, history_mb)
@@ -516,7 +518,7 @@ def test_chain_heads():
 
 
 def test_anchors_log_written_again():
-    env = Env({"mappings": [mapping(A, "PLC-1", 24171)]})
+    env = Env({"mappings": [mapping(A, "PLC-1", free_port())]})
     h, key = env.state.history, mapping_key(A)
     path = os.path.join(h.folder, "anchors.log")
     real = manager_module.ANCHORS_MAX
@@ -619,7 +621,7 @@ def test_readers_are_bounded():
 
 
 def test_close_in_time_and_opens_after_close():
-    env = Env({"mappings": [mapping(A, "PLC-1", 24161)]})
+    env = Env({"mappings": [mapping(A, "PLC-1", free_port())]})
     h, key = env.state.history, mapping_key(A)
     try:
         env.run(h.start())
